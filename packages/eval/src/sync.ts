@@ -39,7 +39,8 @@ export async function syncFromUpstream(req: SyncRequest, store: EvalStore, blobs
     if (blobs.has(hash)) continue;
     const res = await fetchImpl(`${base}/blobs/${hash}`, { headers });
     if (!res.ok) throw new Error(`upstream blob ${hash}: HTTP ${res.status}`);
-    blobs.put(Buffer.from(await res.arrayBuffer()));
+    const actual = blobs.put(Buffer.from(await res.arrayBuffer()));
+    if (actual !== hash) throw new Error(`upstream blob ${hash} hash mismatch: got ${actual}`);
     blobsFetched++;
   }
   store.importDatasetVersion(ds, verPayload.version, verPayload.cases);

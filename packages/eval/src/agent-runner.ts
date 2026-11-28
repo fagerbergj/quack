@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import type { Verdict } from '@quack/judge';
 import type { DeploymentFile, EvalAdapter, EvalService } from '@quack/sdk';
-import { childPort } from '@quack/session';
+import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
 import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
 import type { BlobStore } from './blobs.ts';
 import { drive, stopChild, type Answered } from './driver.ts';
@@ -141,6 +141,12 @@ function evaluateAgentPass(verdict: Verdict | null, assertions: AgentTrialAssert
   return budgetsOk(criteria.budgets, metrics);
 }
 
+/** Builds an allowlisted trial environment: toolchain basics + deployment provider keys only, never host secrets. */
+export function buildTrialEnv(deployment: DeploymentFile, trialEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const allowed = providerEnv(parseDeployment(deployment));
+  return { ...shellEnv(source, allowed), ...trialEnv };
+}
+
 async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, subject: AgentSubject, environment: EnvironmentProfile, scratchDir: string, sessionDir: string, deps: AgentRunnerDeps) {
   const now = deps.now ?? Date.now;
   const deployFile = join(scratchDir, 'deployment.json');
@@ -149,7 +155,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const token = randomUUID();
   const tokenFile = join(sessionDir, '.launch-token');
   writeFileSync(tokenFile, token, { mode: 0o600 });
-  const fullEnv = { ...process.env, ...env, QUACK_CONFIG: deployFile, QUACK_AGENT: agentFile, QUACK_SESSION_TOKEN_FILE: tokenFile, PORT: '0' };
+  const fullEnv = buildTrialEnv(deps.deployment, { ...env, QUACK_CONFIG: deployFile, QUACK_AGENT: agentFile, QUACK_SESSION_TOKEN_FILE: tokenFile, PORT: '0' });
   const started = now();
   const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
@@ -229,9 +235,14 @@ export async function runAgentTrial(
   const sessionDir = preserve ? join(deps.sessionsDir!, sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_')) : mkdtempSync(join(tmpdir(), 'quack-eval-session-'));
   mkdirSync(sessionDir, { recursive: true });
   const scratchDir = mkdtempSync(join(tmpdir(), 'quack-eval-cfg-'));
-  const workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
-  const { doubles, vcr, factsFile } = await startEnvDoubles(body, environment, scratchDir, deps);
+  let workspace: ReturnType<typeof prepareWorkspace> | undefined;
+  let doubles: EvalService[] = [];
+  let vcr: VcrServer | undefined;
   try {
+    workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
+    const started = await startEnvDoubles(body, environment, scratchDir, deps);
+    doubles = started.doubles;
+    vcr = started.vcr;
     const env: Record<string, string> = {
       QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
       QUACK_SESSION_DIR: sessionDir,
@@ -239,7 +250,7 @@ export async function runAgentTrial(
       ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
       ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
       ...(vcr && { QUACK_WEB_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
-      ...(factsFile && { QUACK_SLEEPER_FACTS_FILE: factsFile }),
+      ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
       ...Object.assign({}, ...doubles.map((d) => d.env)),
     };
     if (deps.executeTrial) return await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
@@ -248,7 +259,7 @@ export async function runAgentTrial(
   } finally {
     await Promise.all(doubles.map((d) => d.close()));
     await vcr?.close();
-    workspace.close();
+    workspace?.close();
     rmSync(scratchDir, { recursive: true, force: true });
     if (!preserve) rmSync(sessionDir, { recursive: true, force: true });
   }

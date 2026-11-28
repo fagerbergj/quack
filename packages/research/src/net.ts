@@ -28,7 +28,7 @@ export const isPublicAddress = (address: string): boolean => {
   return v4 ? isPublicAddress(v4) : !NON_PUBLIC_V6.check(address, 'ipv6');
 };
 
-export type GetOptions = { maxBytes: number; timeoutMs: number; /** Only tests replace the address policy; configuration never reaches it. */ isPublic?: (ip: string) => boolean; maxRedirects?: number };
+export type GetOptions = { maxBytes: number; timeoutMs: number; /** Only tests replace the address policy; configuration never reaches it. */ isPublic?: (ip: string) => boolean; /** Eval-only VCR proxy URL; bypasses direct egress when explicitly provided. */ proxy?: string; maxRedirects?: number };
 export type Fetched = { url: string; status: number; contentType: string; body: Buffer };
 
 // Validates at connect time, on the addresses the socket will use, so a name that re-resolves cannot rebind to a private host.
@@ -72,13 +72,34 @@ function once(url: URL, o: GetOptions): Promise<{ res: IncomingMessage; body: Bu
   });
 }
 
+async function readStream(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Buffer> {
+  if (!body) return Buffer.alloc(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new Error(`response is larger than ${maxBytes} bytes`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
 /** GET with redirects followed by hand, so every hop is checked; refuses non-public hosts and oversized bodies. */
 export async function safeGet(start: string, o: GetOptions): Promise<Fetched> {
-  const proxy = !o.isPublic ? process.env.QUACK_WEB_FETCH_PROXY : undefined;
-  if (proxy) {
-    const res = await fetch(`${proxy}?url=${encodeURIComponent(start)}`, { signal: AbortSignal.timeout(o.timeoutMs) });
-    const body = Buffer.from(await res.arrayBuffer());
-    if (body.length > o.maxBytes) throw new Error(`response is larger than ${o.maxBytes} bytes`);
+  if (o.proxy) {
+    const res = await fetch(`${o.proxy}?url=${encodeURIComponent(start)}`, { signal: AbortSignal.timeout(o.timeoutMs) });
+    if (Number(res.headers.get('content-length')) > o.maxBytes) throw new Error(`response is larger than ${o.maxBytes} bytes`);
+    const body = await readStream(res.body, o.maxBytes);
     return { url: start, status: res.status, contentType: res.headers.get('content-type') ?? '', body };
   }
   let url = new URL(start);

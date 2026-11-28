@@ -96,7 +96,8 @@ type Page = { text: string; record: Omit<SourceRecord, 'id'> } | { failed: strin
 export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => boolean) {
   const load = async (url: string): Promise<Page> => {
     try {
-      const got = await safeGet(url, { maxBytes: config.maxFetchBytes ?? 5_000_000, timeoutMs: 20_000, isPublic });
+      const proxy = !isPublic ? process.env.QUACK_WEB_FETCH_PROXY : undefined;
+      const got = await safeGet(url, { maxBytes: config.maxFetchBytes ?? 5_000_000, timeoutMs: 20_000, isPublic, proxy });
       if (got.status >= 400) return { failed: `${got.url} answered ${got.status}` };
       const text = await toText(got.body, got.contentType);
       return { text, record: { url: got.url, ...(got.url !== url && { asked: url }), fetchedAt: 0, hash: createHash('sha256').update(got.body).digest('hex'), chars: text.length } };

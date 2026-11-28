@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { fetchComparisonMarkdown, type ComparisonReport } from './api.ts';
+import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalSessionRecord } from './api.ts';
 
 const fmtPct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
 const fmtUsd = (v: number) => `$${v.toFixed(4)}`;
@@ -14,6 +14,14 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], string> = {
 
 export function ComparisonView({ report, onClose, onError }: { report: ComparisonReport; onClose: () => void; onError: (m: string) => void }) {
   const [copied, setCopied] = useState(false);
+  const [inspected, setInspected] = useState<EvalSessionRecord>();
+  const inspect = async (key: string) => {
+    try {
+      setInspected(await getEvalSession(key));
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
   const copyMd = async () => {
     try {
       const md = await fetchComparisonMarkdown(report.id);
@@ -78,13 +86,34 @@ export function ComparisonView({ report, onClose, onError }: { report: Compariso
                   <td className="py-2 pr-3 tabular-nums">{fmtPct(c.candidatePassRate)}</td>
                   <td className="py-2 pr-3 tabular-nums text-muted">{c.baselineActiveMs}ms → {c.candidateActiveMs}ms</td>
                   <td className="py-2 flex gap-2">
-                    {c.baselineSessionKey && <a href={`#/s/${encodeURIComponent(c.baselineSessionKey)}`} className="text-accent-ink underline">base</a>}
-                    {c.candidateSessionKey && <a href={`#/s/${encodeURIComponent(c.candidateSessionKey)}`} className="text-accent-ink underline">cand</a>}
+                    {c.baselineSessionKey && <button type="button" onClick={() => inspect(c.baselineSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">base</button>}
+                    {c.candidateSessionKey && <button type="button" onClick={() => inspect(c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">cand</button>}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {inspected && (
+        <div role="region" aria-label="Trial session" className="mb-4 rounded-xl border border-line bg-canvas p-3 text-xs">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="font-mono font-semibold text-ink">{inspected.sessionKey}</span>
+            <button type="button" onClick={() => setInspected(undefined)} className="cursor-pointer border-0 bg-transparent text-muted hover:text-ink">Close</button>
+          </div>
+          <p className="m-0 mb-2 text-muted">
+            status {inspected.outcome.status} · {inspected.turns} turns · {inspected.usage.input} in / {inspected.usage.cacheRead} cached / {inspected.usage.output} out
+          </p>
+          {Object.entries(inspected.artifacts).map(([kind, vs]) => {
+            const last = vs.at(-1);
+            return last && (
+              <details key={kind} open className="mt-1">
+                <summary className="cursor-pointer font-medium text-ink">{kind} v{last.version}{last.verdict ? ` (${last.verdict.passed ? 'passed' : 'failed'} · ${last.verdict.score.toFixed(2)})` : ''}</summary>
+                <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-2 text-[11px] text-ink">{last.content}</pre>
+              </details>
+            );
+          })}
         </div>
       )}
 

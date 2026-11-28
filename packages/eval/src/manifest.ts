@@ -2,6 +2,7 @@ import type { ExtensionManifest, PageRoute } from '@quack/sdk';
 import { createEvalApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
 
+// Operator routes behind Authentik/tailnet, matching schedules and contracts.
 const EVAL_PAGES: PageRoute[] = [
   { method: 'GET', path: '/datasets' },
   { method: 'POST', path: '/datasets' },
@@ -21,6 +22,7 @@ const EVAL_PAGES: PageRoute[] = [
   { method: 'POST', path: '/runs' },
   { method: 'GET', path: /^\/runs\/.+$/ },
   { method: 'POST', path: /^\/runs\/.+$/ },
+  { method: 'GET', path: /^\/sessions\/.+$/ },
   { method: 'GET', path: '/comparisons' },
   { method: 'POST', path: '/comparisons' },
   { method: 'GET', path: /^\/comparisons\/.+$/ },

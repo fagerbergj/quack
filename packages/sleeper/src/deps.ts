@@ -42,5 +42,5 @@ export function sessionNews(env: Env = process.env): NewsSearch | undefined {
 /** A job's wiring from the environment: the Sleeper API, with the players dump from the Sleeper app, and, when QUACK_EXA_API_KEY is set, news. */
 export function depsFromEnv(env: Env = process.env): LineupDeps {
   // Without the Exa key the news checks are simply not scored, and the verdict says so.
-  return { client: sessionClient(env), news: sessionNews(env), now: () => evalNowMs(env) };
+  return { client: sessionClient(env), news: sessionNews(env), now: () => evalNowMs(env), ...(env.QUACK_SLEEPER_FACTS_FILE && { pinnedFactsFile: env.QUACK_SLEEPER_FACTS_FILE }) };
 }

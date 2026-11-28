@@ -96,6 +96,16 @@ export const fetchComparisonMarkdown = async (id: string): Promise<string> => {
   return res.text();
 };
 
+export type EvalSessionRecord = {
+  sessionKey: string;
+  turns: number;
+  outcome: { status: string; reason?: string };
+  usage: { input: number; cacheRead: number; output: number };
+  artifacts: Record<string, Array<{ version: number; content: string; verdict?: { passed: boolean; score: number } | null }>>;
+};
+
+export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));
+
 export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
 export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);
 export const listSuites = () => apiFetch('apps/eval/suites').then((r) => json<{ suites: EvalSuite[] }>(r)).then((d) => d.suites);

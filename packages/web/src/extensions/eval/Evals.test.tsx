@@ -76,9 +76,14 @@ describe('Evals', () => {
     'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
     'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
     'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
+    'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': {
+      sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' },
+      usage: { input: 500, cacheRead: 200, output: 120 },
+      artifacts: { 'github.review': [{ version: 1, content: 'LGTM review body', verdict: { passed: true, score: 0.9 } }] },
+    },
   }));
 
-  test('renders runs with failed count, compares runs with F1/time, and toggles baseline', async () => {
+  test('renders runs with failed count, compares runs with F1/time, inspects trial session, and toggles baseline', async () => {
     render(<Evals rows={undefined} />);
     expect(await screen.findByText('base-v1')).toBeInTheDocument();
     expect(screen.getByText('gold')).toBeInTheDocument();
@@ -91,7 +96,10 @@ describe('Evals', () => {
     expect(screen.getByText('F1')).toBeInTheDocument();
     expect(screen.getByText('Escalation')).toBeInTheDocument();
     expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'cand' })).toHaveAttribute('href', '#/s/eval%3Ar2%3Ac1%3A0');
+
+    fireEvent.click(screen.getByRole('button', { name: 'cand' }));
+    expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
+    expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Set baseline' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));

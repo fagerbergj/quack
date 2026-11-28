@@ -7,8 +7,26 @@ import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import { evalNowMs, inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { runEvalCli } from '../src/cli.ts';
-import { bundleRepoRefs, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
+import { buildTrialEnv, bundleRepoRefs, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
 import type { EvalCase } from '../src/types.ts';
+
+test('buildTrialEnv passes toolchain and provider keys only, stripping host secrets', () => {
+  const deployment = { providers: { local: { baseUrl: 'http://127.0.0.1:11436/v1', models: { qwen: {} } } } } as never;
+  const hostEnv = {
+    PATH: '/usr/bin',
+    QUACK_LOCAL_API_KEY: 'local-key',
+    QUACK_ADMIN_TOKEN: 'secret-admin',
+    LANGFUSE_SECRET_KEY: 'secret-lf',
+    QUACK_PROXY_SECRET: 'secret-proxy',
+  };
+  const out = buildTrialEnv(deployment, { QUACK_SESSION_KEY: 'eval:r1:c1:0' }, hostEnv);
+  assert.equal(out.PATH, '/usr/bin');
+  assert.equal(out.QUACK_LOCAL_API_KEY, 'local-key');
+  assert.equal(out.QUACK_SESSION_KEY, 'eval:r1:c1:0');
+  assert.equal(out.QUACK_ADMIN_TOKEN, undefined);
+  assert.equal(out.LANGFUSE_SECRET_KEY, undefined);
+  assert.equal(out.QUACK_PROXY_SECRET, undefined);
+});
 
 test('evalNowMs parses frozen ISO timestamps, epoch ms, and falls back to wall clock', () => {
   assert.equal(evalNowMs({ QUACK_EVAL_NOW: '2026-11-28T10:00:00.000Z' }), Date.parse('2026-11-28T10:00:00.000Z'));

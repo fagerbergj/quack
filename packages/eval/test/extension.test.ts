@@ -148,10 +148,13 @@ test('datasets, immutable versions, judge track execution, baselines, comparison
     assert.match(md.data, /# Eval Comparison: cand-v2 vs base-v1/);
     assert.match(md.data, /Compatibility Warnings/);
 
-    // Regrade baseline run
+    // Regrade baseline run (enqueues and re-runs judge trials under the new criteria)
     const regraded = await req(app, 'POST', `/runs/${r1.data.id}/regrade`, { criteria: { track: 'judge', maxEscalationRate: 0.2 } });
     assert.equal(regraded.status, 201);
-    assert.equal(regraded.data.status, 'completed');
+    await app.waitIdle();
+    const doneRegrade = await req(app, 'GET', `/runs/${regraded.data.id}`);
+    assert.equal(doneRegrade.data.status, 'completed');
+    assert.equal(doneRegrade.data.summary.completedTrials, 2);
   } finally {
     await app.stop();
   }
@@ -188,7 +191,16 @@ test('capture from distributor export, upstream sync to local dev server, and re
     },
   });
 
-  const dev = createEvalApp(makeCtx({ fetch: inProcessFetch((r, s) => prod.handle(r, s)) }), { adapters: [TEST_ADAPTER], now: () => new Date(nowMs) });
+  const seenUpstreamHosts: string[] = [];
+  const prodFetch = inProcessFetch((r, s) => prod.handle(r, s));
+  const dev = createEvalApp(makeCtx({ fetch: async () => new Response('wrong fetch', { status: 500 }) }), {
+    adapters: [TEST_ADAPTER],
+    now: () => new Date(nowMs),
+    upstreamFetch: async (url, init) => {
+      seenUpstreamHosts.push(new URL(String(url)).host);
+      return prodFetch(url, init);
+    },
+  });
   try {
     // Capture a judge case from distributor export on prod
     const ds = (await req(prod, 'POST', '/datasets', { name: 'prod-judge', track: 'judge' })).data;
@@ -203,8 +215,9 @@ test('capture from distributor export, upstream sync to local dev server, and re
     await req(prod, 'POST', `/runs/${baseRun.id}/baseline`, { isBaseline: true, tag: 'gold' });
 
     // Sync dataset + blobs + baseline run from prod into local dev server
-    const syncRes = await req(dev, 'POST', '/sync', { upstreamUrl: 'http://prod', dataset: 'prod-judge', baselineRunId: baseRun.id });
+    const syncRes = await req(dev, 'POST', '/sync', { upstreamUrl: 'https://prod.example', dataset: 'prod-judge', baselineRunId: baseRun.id });
     assert.equal(syncRes.status, 200);
+    assert.ok(seenUpstreamHosts.length > 0 && seenUpstreamHosts.every((h) => h === 'prod.example'));
     assert.equal(syncRes.data.casesImported, 1);
     assert.equal(syncRes.data.blobsFetched, 1);
     assert.equal(syncRes.data.baselineRunId, baseRun.id);
@@ -366,6 +379,7 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
       ['GET', '/datasets'], ['POST', '/datasets'], ['GET', '/datasets/ds1/versions'], ['POST', '/datasets/ds1/versions'],
       ['POST', '/cases/capture'], ['PATCH', '/cases/h1'],
       ['GET', '/runs'], ['POST', '/runs'], ['GET', '/runs/r1/watch'], ['POST', '/runs/r1/baseline'], ['POST', '/runs/r1/cancel'],
+      ['GET', '/sessions/eval:r1:c1:0'],
       ['POST', '/comparisons'], ['GET', '/comparisons/c1/markdown'],
       ['GET', '/models'], ['PUT', '/rates/local/qwen'],
       ['GET', '/suites'], ['POST', '/suites'], ['POST', '/suites/s1/run'],
@@ -373,6 +387,16 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
     for (const [method, path] of webCalls) {
       assert.ok(pageRoutes.some((r) => r.method === method && (typeof r.path === 'string' ? r.path === path : r.path.test(path))), `manifest.pages missing ${method} ${path}`);
     }
+
+    // Per-track body validation rejects malformed case payloads with 400.
+    const badCase = await req(app, 'POST', `/datasets/${ds.id}/cases`, { title: 'Bad', body: { artifactKind: 'test.artifact', versions: [] } });
+    assert.equal(badCase.status, 400);
+
+    // Same case id/body in a second dataset gets a distinct hash and never overwrites the first.
+    const ds2 = app.store.createDataset({ name: 'sse-ds-2', track: 'judge' });
+    const c2 = app.store.addDraftCase({ id: 'c1', datasetId: ds2.id, track: 'judge', title: 'C1', body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
+    assert.notEqual(c2.hash, app.store.getVersionCases(ds.id, 1)[0]!.hash);
+    assert.equal(app.store.getVersionCases(ds.id, 1)[0]!.datasetId, ds.id);
   } finally {
     await app.stop();
   }

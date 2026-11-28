@@ -6,7 +6,7 @@ import type { Step, StepContext } from '@quack/workflows';
 import { cardsKind } from './lineup/card.ts';
 import type { LineupInput } from './lineup/facts.ts';
 
-type JudgeDeps = { now?: () => number };
+type JudgeDeps = { now?: () => number; pinnedFactsFile?: string };
 
 /** How a card is judged from the facts it was built on: a declaration over the named inputs those facts give. */
 export type CardJudging<F> = { declaration: Declaration; inputs: (f: F) => unknown };
@@ -33,8 +33,7 @@ export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
     {
       name: 'facts', kind: 'code',
       run: async (c) => {
-        const pinned = process.env.QUACK_SLEEPER_FACTS_FILE;
-        if (pinned) return JSON.parse(readFileSync(pinned, 'utf8')) as JsonValue;
+        if (deps.pinnedFactsFile) return JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue;
         return (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
       },
     },

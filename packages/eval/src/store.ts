@@ -135,8 +135,8 @@ const str = (v: unknown): string => String(v);
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
 const num = (v: unknown): number => Number(v);
 
-export const hashCase = (track: EvalTrack, id: string, title: string, tags: string[], body: AgentCaseBody | JudgeCaseBody, labels: AgentLabels | JudgeLabels): string =>
-  createHash('sha256').update(JSON.stringify({ track, id, title, tags: [...tags].sort(), body, labels })).digest('hex');
+export const hashCase = (datasetId: string, track: EvalTrack, id: string, title: string, tags: string[], body: AgentCaseBody | JudgeCaseBody, labels: AgentLabels | JudgeLabels): string =>
+  createHash('sha256').update(JSON.stringify({ datasetId, track, id, title, tags: [...tags].sort(), body, labels })).digest('hex');
 
 const parse = <T>(s: unknown): T | undefined => (typeof s === 'string' && s ? (JSON.parse(s) as T) : undefined);
 
@@ -258,7 +258,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     const id = input.id ?? `case_${randomUUID().slice(0, 10)}`;
     const tags = [...new Set(input.tags ?? [])].sort();
     const labels = input.labels ?? {};
-    const hash = hashCase(input.track, id, input.title, tags, input.body, labels);
+    const hash = hashCase(input.datasetId, input.track, id, input.title, tags, input.body, labels);
     const at = iso();
     db.prepare(`INSERT OR REPLACE INTO cases (hash, id, dataset_id, track, title, tags_json, body_json, labels_json, provenance_json, draft, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`)

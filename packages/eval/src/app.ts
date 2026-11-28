@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { rmSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
@@ -9,9 +9,10 @@ import { adaptersOf } from './adapters.ts';
 import { defaultAgentsDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase } from './capture.ts';
-import { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.ts';
+import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
+import { readSession } from './record.ts';
 import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
@@ -58,6 +59,7 @@ export type EvalAppDeps = {
   executeTrial?: TrialExecutor;
   executeAgentTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
   blobs?: BlobStore;
+  upstreamFetch?: typeof fetch;
 };
 
 export type EvalApp = App & {
@@ -88,17 +90,11 @@ function deploymentRateOf(ctx: AppContext, provider: string, modelId: string): M
   };
 }
 
-async function listDeploymentModels(ctx: AppContext, store: EvalStore, resolve: boolean) {
+type ProviderMap = Record<string, { models?: Record<string, { contextWindow?: number }> }>;
+const MODELS_CACHE_MS = 60_000;
+
+function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: ProviderMap) {
   const rates = new Map(store.listRates().map((r) => [`${r.provider}/${r.modelId}`, r]));
-  let providers = (ctx.deployment.providers ?? {}) as Record<string, { models?: Record<string, { contextWindow?: number }> }>;
-  if (resolve) {
-    try {
-      const resolved = await resolveDeployment(parseDeployment(ctx.deployment));
-      providers = resolved.providers as typeof providers;
-    } catch {
-      // Fall back to static deployment config when an upstream provider is unreachable.
-    }
-  }
   const models: Array<{ provider: string; modelId: string; contextWindow?: number; rate?: ModelRate }> = [];
   for (const [provider, cfg] of Object.entries(providers)) {
     for (const [modelId, meta] of Object.entries(cfg.models ?? {})) {
@@ -106,6 +102,21 @@ async function listDeploymentModels(ctx: AppContext, store: EvalStore, resolve: 
     }
   }
   return { models, rates: store.listRates() };
+}
+
+function validateCaseBody(track: EvalTrack, body: unknown) {
+  if (!body || typeof body !== 'object') throw new BadRequest('body must be an object');
+  const b = body as Record<string, unknown>;
+  if (track === 'judge') {
+    if (typeof b.artifactKind !== 'string' || !b.artifactKind.trim()) throw new BadRequest('judge case body.artifactKind is required');
+    if (!Array.isArray(b.versions) || b.versions.length === 0) throw new BadRequest('judge case body.versions must be non-empty');
+    return;
+  }
+  if (typeof b.agentKind !== 'string' || !b.agentKind.trim()) throw new BadRequest('agent case body.agentKind is required');
+  if (!Array.isArray(b.inputs)) throw new BadRequest('agent case body.inputs must be an array');
+  if (!b.fixture || typeof b.fixture !== 'object' || typeof (b.fixture as Record<string, unknown>).docs !== 'object') {
+    throw new BadRequest('agent case body.fixture.docs is required');
+  }
 }
 
 type RouteCtx = { method: string; url: URL; match: RegExpExecArray; req: IncomingMessage; res: ServerResponse };
@@ -133,6 +144,20 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const adapters = deps.adapters ?? adaptersOf([...(ctx.manifests ?? [])]);
   let cachedModels = deps.models;
   const modelsOf = async () => (cachedModels ??= buildModels(await resolveDeployment(parseDeployment(ctx.deployment))));
+  let resolvedProviders: { at: number; providers: ProviderMap } | undefined;
+  async function listModels() {
+    const fallback = (ctx.deployment.providers ?? {}) as ProviderMap;
+    if (ctx.dbPath === ':memory:') return formatDeploymentModels(ctx, store, fallback);
+    if (!resolvedProviders || +now() - resolvedProviders.at >= MODELS_CACHE_MS) {
+      try {
+        const r = await resolveDeployment(parseDeployment(ctx.deployment));
+        resolvedProviders = { at: +now(), providers: r.providers as ProviderMap };
+      } catch {
+        return formatDeploymentModels(ctx, store, resolvedProviders?.providers ?? fallback);
+      }
+    }
+    return formatDeploymentModels(ctx, store, resolvedProviders.providers);
+  }
   const gitSha = deps.gitSha ?? ctx.env.QUACK_GIT_SHA ?? 'dev';
   const agentsDir = deps.agentsDir ?? defaultAgentsDir();
   const lfConfig = settings.langfuseMirror ? langfuseFromEnv(ctx.env) : undefined;
@@ -189,19 +214,24 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return { prunedSessions, deletedBlobs };
   }
 
-  async function regradeRun(source: EvalRun, newCriteria?: EvalCriteria): Promise<EvalRun> {
+  function regradeRun(source: EvalRun, newCriteria?: EvalCriteria, newSubject?: EvalSubject): EvalRun {
+    if (source.track !== 'judge') throw new BadRequest('regrade is only supported for judge runs; start an agent run with evaluatorModels to regrade agent trials');
     const cases = store.getVersionCases(source.datasetId, source.datasetVersion);
-    const cloned = store.createRun({
+    const run = store.createRun({
       track: source.track, suiteId: source.suiteId, name: `${source.name} (regraded)`, gitSha,
-      subject: source.subject, datasetId: source.datasetId, datasetVersion: source.datasetVersion,
-      environment: source.environment, criteria: newCriteria ?? source.criteria, repeat: source.repeat, seed: source.seed,
+      subject: newSubject ?? source.subject, datasetId: source.datasetId, datasetVersion: source.datasetVersion,
+      criteria: newCriteria ?? source.criteria, repeat: source.repeat, seed: source.seed,
     }, cases);
-    const byKey = new Map(store.listTrials(source.id).map((t) => [`${t.caseId}:${t.repeatIndex}`, t]));
-    for (const nt of store.listTrials(cloned.id)) {
-      const ot = byKey.get(`${nt.caseId}:${nt.repeatIndex}`);
-      if (ot?.status === 'completed') store.updateTrial(nt.id, { status: 'completed', sessionKey: ot.sessionKey, delivered: ot.delivered, verdict: ot.verdict, assertions: ot.assertions, passed: ot.passed, metrics: ot.metrics, finishedAt: now().toISOString() });
-    }
-    return store.updateRun(cloned.id, { status: 'completed', summary: summarizeRun(cloned, store.listTrials(cloned.id)), finishedAt: now().toISOString() })!;
+    void scheduler.kick();
+    return run;
+  }
+
+  async function readEvalSession(key: string) {
+    if (!sessionsDir) throw new NotFound('eval sessions are not persisted');
+    const dir = join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_'));
+    if (!existsSync(dir)) throw new NotFound(`no preserved eval session: ${key}`);
+    const record = await readSession(dir);
+    return { sessionKey: key, turns: record.turns, outcome: record.outcome, usage: record.usage, artifacts: record.artifacts };
   }
 
   const needDataset = (raw: string | undefined) => {
@@ -279,6 +309,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }
       if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
+      validateCaseBody(ds.track, b.body);
       send(res, 201, store.addDraftCase({
         id: typeof b.id === 'string' ? b.id : undefined, datasetId: ds.id, track: ds.track,
         title: requireString(b.title, 'title'), tags: Array.isArray(b.tags) ? (b.tags as string[]) : [],
@@ -317,7 +348,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const upstreamUrl = typeof b.upstreamUrl === 'string' ? b.upstreamUrl : settings.upstreamUrl;
       if (!upstreamUrl) throw new BadRequest('upstreamUrl is required (in body or eval settings)');
       const token = typeof b.token === 'string' ? b.token : (settings.upstreamTokenEnv ? ctx.env[settings.upstreamTokenEnv] : undefined);
-      send(res, 200, await syncFromUpstream({ upstreamUrl, token, datasetIdOrName: requireString(b.dataset, 'dataset'), version: b.version ? Number(b.version) : undefined, baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : undefined }, store, blobs, ctx.fetch));
+      send(res, 200, await syncFromUpstream({ upstreamUrl, token, datasetIdOrName: requireString(b.dataset, 'dataset'), version: b.version ? Number(b.version) : undefined, baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : undefined }, store, blobs, deps.upstreamFetch ?? fetch));
     }],
     [/^\/suites$/, async ({ method, req, res }) => {
       if (method === 'GET') return void send(res, 200, { suites: store.listSuites() });
@@ -360,9 +391,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/runs\/([^/]+)\/regrade$/, async ({ method, match, req, res }) => {
       if (method !== 'POST') return void methodNotAllowed(res, 'POST');
       const b = await readJson(req);
-      send(res, 201, await regradeRun(needRun(match[1]), b.criteria as EvalCriteria | undefined));
+      send(res, 201, regradeRun(needRun(match[1]), b.criteria as EvalCriteria | undefined, b.subject as EvalSubject | undefined));
     }],
     [/^\/runs\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needRun(match[1])) : methodNotAllowed(res, 'GET'))],
+    [/^\/sessions\/(.+)$/, async ({ method, match, res }) => (method === 'GET' ? send(res, 200, await readEvalSession(decodeParam(match[1]))) : methodNotAllowed(res, 'GET'))],
     [/^\/comparisons$/, async ({ method, req, res }) => {
       if (method === 'GET') return void send(res, 200, { comparisons: store.listComparisons() });
       if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
@@ -383,7 +415,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (!cmp) throw new NotFound('no such comparison');
       send(res, 200, cmp);
     }],
-    [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listDeploymentModels(ctx, store, ctx.dbPath !== ':memory:')) : methodNotAllowed(res, 'GET'))],
+    [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
     [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {
       if (method !== 'PUT') return void methodNotAllowed(res, 'PUT');
       const b = await readJson(req);
