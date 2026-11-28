@@ -134,11 +134,6 @@ export const getDashboard = (opts?: { datasetId?: string; suiteId?: string; trac
 export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?: EvalTrack; namePrefix?: string; repeat?: number; arms: Array<{ label: string; subject: Record<string, unknown> }> }) =>
   post<{ runs: EvalRun[] }>('/matrix', body);
 
-export const listPreferences = (opts: { datasetId?: string; leftRunId?: string; rightRunId?: string }) => {
-  const qs = new URLSearchParams({ ...(opts.datasetId && { datasetId: opts.datasetId }), ...(opts.leftRunId && { leftRunId: opts.leftRunId }), ...(opts.rightRunId && { rightRunId: opts.rightRunId }) }).toString();
-  return apiFetch(`apps/eval/preferences${qs ? `?${qs}` : ''}`).then((r) => json<{ preferences: AbPreference[] }>(r)).then((d) => d.preferences);
-};
-
 export const savePreference = (body: { datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; note?: string; blind?: boolean }) =>
   post<AbPreference>('/preferences', body);
 
