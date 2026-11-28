@@ -15,3 +15,4 @@ export { isSessionKey, SESSION_KEY } from './session-key.ts';
 export { escapeTerm, unescapeTerm } from './query.ts';
 export { approvalOpenedData, artifactDeliveredData, artifactSealedData, assertSealFits, eventBytes, EVENT_MAX_BYTES } from './channel.ts';
 export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './title.ts';
+export { evalNow, evalNowMs } from './clock.ts';

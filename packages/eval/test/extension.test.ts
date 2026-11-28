@@ -1,0 +1,341 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createModels } from '@earendil-works/pi-ai';
+import type { Declaration, Rubric, Verdict } from '@quack/judge';
+import { inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { createEvalApp, mirrorRunToLangfuse, openBlobStore, settingsProblems } from '../src/index.ts';
+import type { EvalRun } from '../src/types.ts';
+
+const TEST_RUBRIC: Rubric = {
+  name: 'test.rubric',
+  version: 1,
+  threshold: 0.8,
+  criteria: [{ id: 'quality', checks: [{ id: 'valid', label: 'valid output', weight: 1, code: (a) => ({ met: a.includes('good') ? 1 : 0 }) }] }],
+};
+const TEST_DECL: Declaration = { scopes: {}, checks: {} };
+const TEST_ADAPTER: EvalAdapter = {
+  kind: 'test.artifact',
+  judge: { rubric: TEST_RUBRIC, declaration: TEST_DECL, inputs: async (_s, c) => ({ body: c }) },
+};
+
+function makeCtx(over: Partial<AppContext> = {}): AppContext {
+  return {
+    settings: { maxConcurrency: 2, defaultRetainDays: 7 },
+    dbPath: ':memory:',
+    distributorUrl: 'http://dist.local',
+    fetch: async () => new Response('{}', { status: 200 }),
+    peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: { local: { models: { qwen: {} } }, clef: { models: { clef: {} } } } } as never,
+    env: {},
+    subscribe: () => () => {},
+    ...over,
+  };
+}
+
+async function req(app: ReturnType<typeof createEvalApp>, method: string, path: string, body?: unknown) {
+  const f = inProcessFetch((r, s) => app.handle(r, s));
+  const res = await f(`http://eval${path}`, {
+    method,
+    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const ct = res.headers.get('content-type') ?? '';
+  const data = res.status === 204 ? null : ct.includes('application/json') ? await res.json() : await res.text();
+  return { status: res.status, data };
+}
+
+test('settingsProblems validates eval settings cleanly', () => {
+  assert.deepEqual(settingsProblems(undefined), []);
+  assert.deepEqual(settingsProblems({ maxConcurrency: 2, defaultRetainDays: 14, upstreamUrl: 'http://100.64.0.6:18081/apps/eval', langfuseMirror: true }), []);
+  assert.ok(settingsProblems({ maxConcurrency: 0 }).length > 0);
+  assert.ok(settingsProblems({ bogus: true }).length > 0);
+  assert.ok(settingsProblems({ upstreamUrl: 'not-a-url' }).length > 0);
+});
+
+test('datasets, immutable versions, judge track execution, baselines, comparison reports, and markdown', async () => {
+  let clock = Date.parse('2026-11-28T12:00:00Z');
+  const app = createEvalApp(makeCtx(), {
+    adapters: [TEST_ADAPTER],
+    models: createModels(),
+    now: () => new Date((clock += 1000)),
+    gitSha: 'aaaa1111bbbb2222',
+  });
+  try {
+    // Configure model rates
+    const rateRes = await req(app, 'PUT', '/rates/local/qwen', { inputPerMillion: 1, outputPerMillion: 2, cacheReadPerMillion: 0.1, localEquivalent: true });
+    assert.equal(rateRes.status, 200);
+    const modelsRes = await req(app, 'GET', '/models');
+    assert.equal(modelsRes.status, 200);
+    assert.equal((modelsRes.data.models as Array<{ modelId: string; rate: { inputPerMillion: number } }>).find((m) => m.modelId === 'qwen')?.rate.inputPerMillion, 1);
+
+    // Create Judge dataset and capture 2 cases from fake distributor exports
+    const dsRes = await req(app, 'POST', '/datasets', { name: 'judge-core', track: 'judge', description: 'core cases' });
+    assert.equal(dsRes.status, 201);
+    const dsId = dsRes.data.id;
+
+    // Empty pin is refused
+    const emptyPin = await req(app, 'POST', `/datasets/${dsId}/versions`, { note: 'empty' });
+    assert.equal(emptyPin.status, 500);
+
+    const blob1 = app.blobs.put(JSON.stringify({ body: 'good artifact' }));
+    const blob2 = app.blobs.put(JSON.stringify({ body: 'bad artifact' }));
+    const c1 = await req(app, 'POST', `/datasets/${dsId}/cases`, {
+      id: 'c1', title: 'Good case',
+      body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good artifact', evidenceInputsBlob: blob1 }] },
+      labels: { expectedPassed: true },
+    });
+    const c2 = await req(app, 'POST', `/datasets/${dsId}/cases`, {
+      id: 'c2', title: 'Bad case',
+      body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'bad artifact', evidenceInputsBlob: blob2 }] },
+      labels: { expectedPassed: false },
+    });
+    assert.equal(c1.status, 201);
+    assert.equal(c2.status, 201);
+
+    // Patch draft label and pin v1
+    const patched = await req(app, 'PATCH', `/cases/${c2.data.hash}`, { title: 'Bad case updated' });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.data.title, 'Bad case updated');
+
+    const v1 = await req(app, 'POST', `/datasets/${dsId}/versions`, { note: 'initial gold' });
+    assert.equal(v1.status, 201);
+    assert.equal(v1.data.version, 1);
+    assert.equal(v1.data.caseHashes.length, 2);
+
+    // Start Baseline Judge Run
+    const r1 = await req(app, 'POST', '/runs', {
+      track: 'judge', datasetId: dsId, name: 'base-v1',
+      subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null },
+      criteria: { track: 'judge', requireZeroOutages: true },
+      repeat: 1,
+    });
+    assert.equal(r1.status, 201);
+    await app.waitIdle();
+
+    const r1Done = await req(app, 'GET', `/runs/${r1.data.id}`);
+    assert.equal(r1Done.data.status, 'completed');
+    assert.equal(r1Done.data.summary.passRate, 1);
+    assert.equal(r1Done.data.summary.f1, 1);
+
+    // Promote to baseline
+    const baseRes = await req(app, 'POST', `/runs/${r1.data.id}/baseline`, { isBaseline: true, tag: 'prod-v1' });
+    assert.equal(baseRes.data.isBaseline, true);
+    assert.equal(baseRes.data.baselineTag, 'prod-v1');
+
+    // Run candidate via Suite with custom criteria that differs -> checks drift warning & comparison
+    const suiteRes = await req(app, 'POST', '/suites', {
+      name: 'judge-regression', track: 'judge', datasetId: dsId, datasetVersion: 1,
+      criteria: { track: 'judge', requireZeroOutages: true, maxEscalationRate: 0.2 }, defaultRepeat: 1,
+    });
+    assert.equal(suiteRes.status, 201);
+    const r2 = await req(app, 'POST', `/suites/${suiteRes.data.id}/run`, {
+      name: 'cand-v2',
+      subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null },
+    });
+    assert.equal(r2.status, 201);
+    await app.waitIdle();
+
+    const cmp = await req(app, 'POST', '/comparisons', { baselineRunId: r1.data.id, candidateRunId: r2.data.id });
+    assert.equal(cmp.status, 201);
+    assert.equal(cmp.data.verdict, 'pass');
+    assert.ok((cmp.data.warnings as Array<{ code: string }>).some((w) => w.code === 'criteria-drift'));
+
+    const md = await req(app, 'GET', `/comparisons/${cmp.data.id}/markdown`);
+    assert.equal(md.status, 200);
+    assert.match(md.data, /# Eval Comparison: cand-v2 vs base-v1/);
+    assert.match(md.data, /Compatibility Warnings/);
+
+    // Regrade baseline run
+    const regraded = await req(app, 'POST', `/runs/${r1.data.id}/regrade`, { criteria: { track: 'judge', maxEscalationRate: 0.2 } });
+    assert.equal(regraded.status, 201);
+    assert.equal(regraded.data.status, 'completed');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('capture from distributor export, upstream sync to local dev server, and retention sweep', async () => {
+  const sessionsDir = mkdtempSync(join(tmpdir(), 'quack-eval-sessions-'));
+  let nowMs = Date.parse('2026-11-28T12:00:00Z');
+  const exportFetch: typeof fetch = async (url) => {
+    if (String(url).endsWith('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'test:s1', agent: 'reviewer', title: 'PR #101' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Review PR #101' }] }],
+        artifacts: [{ kind: 'test.artifact', version: 1, hash: 'h1', content: 'good artifact', sealedAt: 1000, verdict: null }],
+        docs: { 'github.pr': { pr: { owner: 'o', repo: 'r', number: 101, headSha: 'abc', baseSha: 'def', state: 'open' } } },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const prod = createEvalApp(makeCtx({ fetch: exportFetch, settings: { defaultRetainDays: 7, sessionsDir } }), {
+    adapters: [TEST_ADAPTER],
+    now: () => new Date(nowMs),
+    executeTrial: async (run, trial) => {
+      const key = `eval:${run.id}:${trial.caseId}:${trial.repeatIndex}`;
+      const dir = join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_'));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'marker.txt'), 'kept');
+      return {
+        sessionKey: key, delivered: [{ ok: true }], verdict: { run: '1', passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'test@1', checks: [], undecided: [] } as Verdict,
+        assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, passed: true,
+        metrics: { wallMs: 100, queueWaitMs: 10, activeMs: 90, judgeMs: 0, turns: 2, revisions: 0, requestsByModel: { m: 2 }, tokens: { input: 100, cacheRead: 0, cacheWrite: 0, output: 50, reasoning: 0 }, estimatedCostUsd: 0.001 },
+      };
+    },
+  });
+
+  const dev = createEvalApp(makeCtx({ fetch: inProcessFetch((r, s) => prod.handle(r, s)) }), { adapters: [TEST_ADAPTER], now: () => new Date(nowMs) });
+  try {
+    // Capture a judge case from distributor export on prod
+    const ds = (await req(prod, 'POST', '/datasets', { name: 'prod-judge', track: 'judge' })).data;
+    const cap = await req(prod, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'test:s1', artifactKind: 'test.artifact' });
+    assert.equal(cap.status, 201);
+    await req(prod, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+
+    // Run baseline + non-baseline on prod
+    const baseRun = (await req(prod, 'POST', '/runs', { track: 'judge', datasetId: ds.id, name: 'base', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' } } })).data as EvalRun;
+    const tempRun = (await req(prod, 'POST', '/runs', { track: 'judge', datasetId: ds.id, name: 'temp', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' } } })).data as EvalRun;
+    await prod.waitIdle();
+    await req(prod, 'POST', `/runs/${baseRun.id}/baseline`, { isBaseline: true, tag: 'gold' });
+
+    // Sync dataset + blobs + baseline run from prod into local dev server
+    const syncRes = await req(dev, 'POST', '/sync', { upstreamUrl: 'http://prod', dataset: 'prod-judge', baselineRunId: baseRun.id });
+    assert.equal(syncRes.status, 200);
+    assert.equal(syncRes.data.casesImported, 1);
+    assert.equal(syncRes.data.blobsFetched, 1);
+    assert.equal(syncRes.data.baselineRunId, baseRun.id);
+    assert.equal((await req(dev, 'GET', `/runs/${baseRun.id}`)).status, 200);
+
+    // Advance fake clock 10 days -> retention sweep prunes tempRun session & orphan blob, keeps baseRun session!
+    const orphanBlob = prod.blobs.put('unreferenced');
+    nowMs += 10 * 86_400_000;
+    const sweep = await req(prod, 'POST', '/retention/sweep');
+    assert.equal(sweep.status, 200);
+    assert.equal(sweep.data.prunedSessions, 1);
+    assert.equal(sweep.data.deletedBlobs, 1);
+    assert.equal(prod.blobs.has(orphanBlob), false);
+
+    const baseTrials = (await req(prod, 'GET', `/runs/${baseRun.id}/trials`)).data.trials;
+    const tempTrials = (await req(prod, 'GET', `/runs/${tempRun.id}/trials`)).data.trials;
+    assert.equal(existsSync(join(sessionsDir, baseTrials[0].sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_'))), true);
+    assert.equal(existsSync(join(sessionsDir, tempTrials[0].sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_'))), false);
+  } finally {
+    await prod.stop();
+    await dev.stop();
+    rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test('durable scheduler recovers interrupted running trials and supports cancellation', async () => {
+  const app = createEvalApp(makeCtx(), {
+    adapters: [TEST_ADAPTER],
+    executeTrial: async () => ({
+      passed: true,
+      metrics: { wallMs: 10, queueWaitMs: 0, activeMs: 10, judgeMs: 5, turns: 0, revisions: 0, requestsByModel: {}, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }, estimatedCostUsd: 0 },
+    }),
+  });
+  try {
+    const ds = app.store.createDataset({ name: 'recovery', track: 'judge' });
+    const b = app.blobs.put('{}');
+    app.store.addDraftCase({ id: 'c1', datasetId: ds.id, track: 'judge', title: 'Case 1', body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
+    app.store.pinVersion(ds.id, 'v1');
+    const cases = app.store.getVersionCases(ds.id, 1);
+    const run = app.store.createRun({
+      track: 'judge', name: 'interrupted', gitSha: 'abc', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'judge' }, repeat: 1, seed: 1,
+    }, cases);
+    const trial = app.store.listTrials(run.id)[0]!;
+    app.store.updateRun(run.id, { status: 'running' });
+    app.store.updateTrial(trial.id, { status: 'running' });
+
+    app.start!();
+    await app.waitIdle();
+    assert.equal(app.store.getRun(run.id)?.status, 'completed');
+
+    // Cancel a queued run
+    const run2 = app.store.createRun({
+      track: 'judge', name: 'cancel-me', gitSha: 'abc', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'judge' }, repeat: 1, seed: 2,
+    }, cases);
+    const cancelled = await req(app, 'POST', `/runs/${run2.id}/cancel`);
+    assert.equal(cancelled.data.status, 'cancelled');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('langfuse one-way mirror posts datasets, OTLP traces, run links, scores, and never throws on outage', async () => {
+  const calls: string[] = [];
+  const okFetch: typeof fetch = async (url, init) => {
+    calls.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
+    if (String(url).includes('/api/public/v2/datasets/')) return new Response('', { status: 404 });
+    return new Response(JSON.stringify({ errors: [] }), { status: 200 });
+  };
+  const blobs = openBlobStore();
+  const c = { hash: 'h1', id: 'c1', datasetId: 'd1', track: 'judge' as const, title: 'Case 1', tags: [], body: { artifactKind: 'k', versions: [{ version: 1, content: 'x', evidenceInputsBlob: blobs.put('{}') }] }, labels: {}, provenance: { capturedAt: '2026-11-28T00:00:00Z' }, draft: false, createdAt: '2026-11-28T00:00:00Z' };
+  const run: EvalRun = { id: 'r1', track: 'judge', name: 'mirror-run', status: 'completed', gitSha: 'abc', subject: { track: 'judge', artifactKind: 'k', judgeModel: { provider: 'local', modelId: 'qwen' } }, datasetId: 'd1', datasetVersion: 1, criteria: { track: 'judge' }, repeat: 1, seed: 1, isBaseline: false, createdAt: '2026-11-28T00:00:00Z' };
+  const trial = { id: 't1', runId: 'r1', caseId: 'c1', caseHash: 'h1', repeatIndex: 0, status: 'completed' as const, delivered: [], verdict: null, passed: true, metrics: { wallMs: 50, queueWaitMs: 0, activeMs: 50, judgeMs: 50, turns: 0, revisions: 0, requestsByModel: {}, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }, estimatedCostUsd: 0 }, createdAt: '2026-11-28T00:00:00Z', finishedAt: '2026-11-28T00:01:00Z' };
+
+  const res = await mirrorRunToLangfuse({ baseUrl: 'http://lf.local', publicKey: 'pk', secretKey: 'sk' }, 'ds-name', [c], run, [trial], okFetch);
+  assert.equal(res.error, undefined);
+  assert.equal(res.mirrored, 1);
+  assert.ok(calls.includes('POST /api/public/otel/v1/traces'));
+  assert.ok(calls.includes('POST /api/public/dataset-run-items'));
+  assert.ok(calls.includes('POST /api/public/ingestion'));
+
+  const down = await mirrorRunToLangfuse({ baseUrl: 'http://lf.local', publicKey: 'pk', secretKey: 'sk' }, 'ds-name', [c], run, [trial], async () => new Response('down', { status: 503 }));
+  assert.equal(down.mirrored, 0);
+  assert.match(down.error ?? '', /503/);
+});
+
+test('deployment model prices load automatically and transcript capture reconstructs research and github fixtures', async () => {
+  const exportFetch: typeof fetch = async (url) => {
+    if (String(url).includes('research%3Ar1')) {
+      return new Response(JSON.stringify({
+        session: { key: 'research:r1', agent: 'researcher', title: 'Lint research' },
+        transcript: [
+          { kind: 'pi.user', model: [{ role: 'user', content: 'Research linters' }] },
+          { kind: 'pi.tool-result', model: [{ toolName: 'web_search', content: [{ type: 'text', text: '## ts linter\n1. Oxlint\n   https://oxc.rs/docs\n   Fast linter' }] }] },
+          { kind: 'pi.tool-result', model: [{ toolName: 'web_fetch', content: [{ type: 'text', text: '[s1] https://oxc.rs/docs\n\nOxlint is fast.' }] }] },
+        ],
+        artifacts: [{ kind: 'test.artifact', version: 1, hash: 'h1', content: 'good report', sealedAt: 1000, verdict: null }],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    if (String(url).includes('github%3A')) {
+      return new Response(JSON.stringify({
+        session: { key: 'github:acme/demo#42', agent: 'reviewer', title: 'Fix bug' },
+        transcript: [
+          { kind: 'pi.user', model: [{ role: 'user', content: 'Review PR' }] },
+          { kind: 'pi.tool-result', model: [{ toolName: 'checkout_pr', content: [{ type: 'text', text: 'acme/demo#42 by alice: Fix bug\n\nChecked out 1234567890abcdef in ./repo; diff against origin/main\n\nDescription:\nFixes it.' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response('{}', { status: 404 });
+  };
+  const app = createEvalApp(makeCtx({
+    fetch: exportFetch,
+    deployment: { providers: { local: { models: { flash: { price: { input: 0.15, output: 0.47, cacheRead: 0.015 } } } } } } as never,
+  }), { adapters: [TEST_ADAPTER] });
+  try {
+    const models = (await req(app, 'GET', '/models')).data.models as Array<{ modelId: string; rate?: { inputPerMillion: number; outputPerMillion: number } }>;
+    assert.equal(models.find((m) => m.modelId === 'flash')?.rate?.inputPerMillion, 0.15);
+    assert.equal(models.find((m) => m.modelId === 'flash')?.rate?.outputPerMillion, 0.47);
+
+    const ds = (await req(app, 'POST', '/datasets', { name: 'agent-cap', track: 'agent' })).data;
+    const rCase = (await req(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'research:r1' })).data;
+    assert.ok(rCase.body.fixture.docs['research.sources'].sources.length === 1);
+    assert.ok(rCase.body.fixture.docs['research.sources'].found.length === 1);
+    assert.ok(rCase.body.fixture.httpCassetteBlob);
+
+    const gCase = (await req(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'github:acme/demo#42' })).data;
+    assert.equal(gCase.body.fixture.docs['github.pr'].pr.headSha, '1234567890abcdef');
+    assert.equal(gCase.body.fixture.workspace.owner, 'acme');
+  } finally {
+    await app.stop();
+  }
+});

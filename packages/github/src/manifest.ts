@@ -21,6 +21,7 @@ export const manifest: ExtensionManifest = {
   actions: [reviewPullRequest],
   session: (config) => {
     const { url, token } = appEndpoint('github');
-    return githubSessionExtensions({ ...(config as Partial<GithubSessionConfig>), serviceUrl: url, serviceToken: token });
+    const gitBaseUrl = process.env.QUACK_GITHUB_GIT_BASE_URL || (config as Partial<GithubSessionConfig>)?.gitBaseUrl;
+    return githubSessionExtensions({ ...(config as Partial<GithubSessionConfig>), ...(gitBaseUrl && { gitBaseUrl }), serviceUrl: url, serviceToken: token });
   },
 };

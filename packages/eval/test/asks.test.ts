@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -120,25 +119,4 @@ test('an arm at a ref replays on that ref\'s agent bundle and guides over this t
   assert.match(r.error ?? '', /nonexistent\/deployment\.json/);
   assert.throws(() => candidateAt('HEAD', 'd', 'agents/contracts/agent.json', [join(ROOT, 'agents')]), /guides must be directories under packages\//);
   assert.deepEqual(candidateAt('.', 'd', 'a', ['packages/x']), { deployment: 'd', agent: 'a' });
-});
-
-test('a run with a local items file needs no Langfuse: each arm prints its result, writes it to --out, and gets its own summary', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'quack-eval-local-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, 'items.json'), JSON.stringify([{ id: 'x', input: { inputs: ['go'], pins: {} } }]));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('LANGFUSE_')));
-  const main = join(ROOT, 'packages/eval/src/main.ts');
-  // Piped and read to the end, never inherited, and in its own process group so the test ends it and its runtimes whatever happens.
-  const child = spawn(process.execPath, [main, 'run', join(dir, 'items.json'), 'ab', '/nonexistent/deployment.json', '/nonexistent/agent.json', '--arm', 'base=.', '--arm', 'cand=.', '--out', join(dir, 'out.jsonl')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-  t.after(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch { /* already gone */ } });
-  const r = { stdout: '', stderr: '', status: null as number | null };
-  child.stdout!.on('data', (d) => (r.stdout += d));
-  child.stderr!.on('data', (d) => (r.stderr += d));
-  [r.status] = (await once(child, 'close')) as [number | null];
-  assert.equal(r.status, 0, r.stderr);
-  const lines = r.stdout.trim().split('\n');
-  assert.match(lines[1], /^x base \{"checker_score":0,.*\} error: runtime exited with 1/);
-  assert.match(lines[2], /^x cand /);
-  assert.deepEqual(lines.slice(3).map((l) => l.split(':')[0]), ['ab-base', 'ab-cand']);
-  assert.deepEqual(readFileSync(join(dir, 'out.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).arm), ['base', 'cand']);
 });

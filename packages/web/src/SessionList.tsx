@@ -96,7 +96,7 @@ export function SessionList({ rows, selected, error, now }: { rows: Row[] | unde
   // The default view is the workspace's own rows; a search or filter asks the server again on each workspace refresh.
   const plain = q === DEFAULT_Q;
   const { data: found, error: listError } = useLoad(() => (plain ? Promise.resolve(undefined) : loadRows(q)), [q, rows], undefined);
-  const shown = plain ? rows?.filter((r) => r.state !== 'archived') : found;
+  const shown = plain ? rows?.filter((r) => r.state !== 'archived' && !r.key.startsWith('eval:')) : found;
   const g = group(shown ?? []);
   return (
     <section aria-label="Sessions" className="flex min-h-0 flex-1 flex-col">

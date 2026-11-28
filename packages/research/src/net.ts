@@ -74,6 +74,13 @@ function once(url: URL, o: GetOptions): Promise<{ res: IncomingMessage; body: Bu
 
 /** GET with redirects followed by hand, so every hop is checked; refuses non-public hosts and oversized bodies. */
 export async function safeGet(start: string, o: GetOptions): Promise<Fetched> {
+  const proxy = !o.isPublic ? process.env.QUACK_WEB_FETCH_PROXY : undefined;
+  if (proxy) {
+    const res = await fetch(`${proxy}?url=${encodeURIComponent(start)}`, { signal: AbortSignal.timeout(o.timeoutMs) });
+    const body = Buffer.from(await res.arrayBuffer());
+    if (body.length > o.maxBytes) throw new Error(`response is larger than ${o.maxBytes} bytes`);
+    return { url: start, status: res.status, contentType: res.headers.get('content-type') ?? '', body };
+  }
   let url = new URL(start);
   for (let hop = 0; hop <= (o.maxRedirects ?? 5); hop++) {
     const { res, body } = await once(url, o);

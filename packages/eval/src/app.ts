@@ -1,0 +1,416 @@
+import { randomInt } from 'node:crypto';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { MutableModels } from '@earendil-works/pi-ai';
+import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
+import { adaptersOf } from './adapters.ts';
+import { defaultAgentsDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
+import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
+import { captureCase } from './capture.ts';
+import { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.ts';
+import { runJudgeTrial } from './judge-runner.ts';
+import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
+import { createScheduler, type TrialExecutor } from './scheduler.ts';
+import { settingsProblems, type EvalSettings } from './settings.ts';
+import { openEvalStore, type EvalStore } from './store.ts';
+import { syncFromUpstream } from './sync.ts';
+import type { AgentCriteria, AgentSubject, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate } from './types.ts';
+
+class BadRequest extends Error {}
+class NotFound extends Error {}
+class TooLarge extends Error {}
+
+const http = serviceHttp();
+const { send } = http;
+
+type JsonBody = Record<string, unknown>;
+
+async function readJson(req: IncomingMessage): Promise<JsonBody> {
+  const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
+  if (!raw.length) return {};
+  try {
+    return JSON.parse(raw.toString('utf8')) as JsonBody;
+  } catch {
+    throw new BadRequest('body is not JSON');
+  }
+}
+
+const requireString = (v: unknown, name: string): string => {
+  if (typeof v !== 'string' || !v.trim()) throw new BadRequest(`${name} must be a non-empty string`);
+  return v.trim();
+};
+
+const requireTrack = (v: unknown): EvalTrack => {
+  if (v !== 'agent' && v !== 'judge') throw new BadRequest('track must be "agent" or "judge"');
+  return v;
+};
+
+const decodeParam = (raw: string | undefined) => safeDecode(raw ?? '') ?? '';
+
+export type EvalAppDeps = {
+  adapters?: EvalAdapter[];
+  models?: MutableModels;
+  now?: () => Date;
+  gitSha?: string;
+  agentsDir?: string;
+  executeTrial?: TrialExecutor;
+  executeAgentTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
+  blobs?: BlobStore;
+};
+
+export type EvalApp = App & {
+  start: () => void;
+  stop: () => Promise<void>;
+  store: EvalStore;
+  blobs: BlobStore;
+  waitIdle: () => Promise<void>;
+  sweepRetention: () => { prunedSessions: number; deletedBlobs: number };
+};
+
+function langfuseFromEnv(env: NodeJS.ProcessEnv) {
+  const [baseUrl, publicKey, secretKey] = [env.LANGFUSE_BASE_URL, env.LANGFUSE_PUBLIC_KEY, env.LANGFUSE_SECRET_KEY];
+  return baseUrl && publicKey && secretKey ? { baseUrl, publicKey, secretKey } : undefined;
+}
+
+type ModelPrice = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number };
+
+function deploymentRateOf(ctx: AppContext, provider: string, modelId: string): ModelRate | undefined {
+  const providers = (ctx.deployment.providers ?? {}) as Record<string, { models?: Record<string, { price?: ModelPrice }> }>;
+  const p = providers[provider]?.models?.[modelId]?.price;
+  if (!p) return undefined;
+  return {
+    provider, modelId,
+    inputPerMillion: p.input ?? 0, cacheReadPerMillion: p.cacheRead ?? 0,
+    cacheWritePerMillion: p.cacheWrite ?? 0, outputPerMillion: p.output ?? 0, reasoningPerMillion: p.reasoning ?? 0,
+    localEquivalent: provider === 'local' || provider === 'clef',
+  };
+}
+
+async function listDeploymentModels(ctx: AppContext, store: EvalStore, resolve: boolean) {
+  const rates = new Map(store.listRates().map((r) => [`${r.provider}/${r.modelId}`, r]));
+  let providers = (ctx.deployment.providers ?? {}) as Record<string, { models?: Record<string, { contextWindow?: number }> }>;
+  if (resolve) {
+    try {
+      const resolved = await resolveDeployment(parseDeployment(ctx.deployment));
+      providers = resolved.providers as typeof providers;
+    } catch {
+      // Fall back to static deployment config when an upstream provider is unreachable.
+    }
+  }
+  const models: Array<{ provider: string; modelId: string; contextWindow?: number; rate?: ModelRate }> = [];
+  for (const [provider, cfg] of Object.entries(providers)) {
+    for (const [modelId, meta] of Object.entries(cfg.models ?? {})) {
+      models.push({ provider, modelId, ...(meta?.contextWindow && { contextWindow: meta.contextWindow }), rate: rates.get(`${provider}/${modelId}`) ?? deploymentRateOf(ctx, provider, modelId) });
+    }
+  }
+  return { models, rates: store.listRates() };
+}
+
+type RouteCtx = { method: string; url: URL; match: RegExpExecArray; req: IncomingMessage; res: ServerResponse };
+type Route = [RegExp, (c: RouteCtx) => Promise<void> | void];
+
+function resolveRunInputs(store: EvalStore, raw: JsonBody) {
+  const track = requireTrack(raw.track);
+  const ds = store.getDataset(requireString(raw.datasetId, 'datasetId'));
+  if (!ds) throw new NotFound(`no such dataset: ${raw.datasetId}`);
+  if (ds.track !== track) throw new BadRequest(`dataset ${ds.name} is track "${ds.track}", not "${track}"`);
+  const version = raw.datasetVersion === 'latest' || raw.datasetVersion === undefined ? ds.latestVersion : Number(raw.datasetVersion);
+  if (!Number.isInteger(version) || version < 1) throw new BadRequest(`dataset ${ds.name} has no pinned version ${version}`);
+  const cases = store.getVersionCases(ds.id, version);
+  if (!cases.length) throw new BadRequest(`dataset ${ds.name}@v${version} has no cases`);
+  return { track, ds, version, cases };
+}
+
+/** First-class Quack Eval extension app mounted at `/apps/eval`. */
+export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp {
+  const settings = checkedSettings<EvalSettings>('eval', ctx.settings, settingsProblems) ?? {};
+  const now = deps.now ?? (() => new Date());
+  const store = openEvalStore(ctx.dbPath, now);
+  const blobs = deps.blobs ?? openBlobStore(blobDirFor(ctx.dbPath));
+  const sessionsDir = settings.sessionsDir ?? (ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-sessions'));
+  const adapters = deps.adapters ?? adaptersOf([...(ctx.manifests ?? [])]);
+  let cachedModels = deps.models;
+  const modelsOf = async () => (cachedModels ??= buildModels(await resolveDeployment(parseDeployment(ctx.deployment))));
+  const gitSha = deps.gitSha ?? ctx.env.QUACK_GIT_SHA ?? 'dev';
+  const agentsDir = deps.agentsDir ?? defaultAgentsDir();
+  const lfConfig = settings.langfuseMirror ? langfuseFromEnv(ctx.env) : undefined;
+
+  const effectiveRate = (provider: string, modelId: string) => store.getRate(provider, modelId) ?? deploymentRateOf(ctx, provider, modelId);
+
+  const execute: TrialExecutor = deps.executeTrial ?? (async (run, trial, evalCase) => {
+    if (run.track === 'judge') {
+      return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`);
+    }
+    return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
+      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), executeTrial: deps.executeAgentTrial,
+    }, { runId: run.id, repeatIndex: trial.repeatIndex });
+  });
+
+  const scheduler = createScheduler({
+    store, execute, maxConcurrency: settings.maxConcurrency ?? 2, now,
+    onRunComplete: async (run, trials) => {
+      if (!lfConfig) return;
+      const ds = store.getDataset(run.datasetId);
+      const cases = store.getVersionCases(run.datasetId, run.datasetVersion);
+      if (ds) await mirrorRunToLangfuse(lfConfig, ds.name, cases, run, trials, ctx.fetch);
+    },
+  });
+
+  function startRun(raw: JsonBody): EvalRun {
+    const { track, ds, version, cases } = resolveRunInputs(store, raw);
+    const repeat = raw.repeat === undefined ? 1 : Number(raw.repeat);
+    if (!Number.isInteger(repeat) || repeat < 1) throw new BadRequest('repeat must be a positive integer');
+    const subject = raw.subject as EvalSubject;
+    if (!subject || subject.track !== track) throw new BadRequest(`subject.track must be "${track}"`);
+    const run = store.createRun({
+      track, suiteId: typeof raw.suiteId === 'string' ? raw.suiteId : undefined, name: requireString(raw.name ?? `${ds.name}-v${version}`, 'name'),
+      gitSha, subject, datasetId: ds.id, datasetVersion: version,
+      environment: track === 'agent' ? ((raw.environment as EvalRun['environment']) ?? { networkMode: 'strict-offline' }) : undefined,
+      criteria: (raw.criteria ?? { track }) as EvalCriteria, repeat, seed: raw.seed === undefined ? randomInt(2 ** 31) : Number(raw.seed),
+    }, cases);
+    void scheduler.kick();
+    return run;
+  }
+
+  function sweepRetention() {
+    const cutoff = new Date(+now() - (settings.defaultRetainDays ?? 14) * 86_400_000).toISOString();
+    let prunedSessions = 0;
+    if (sessionsDir) {
+      for (const key of store.prunableSessions(cutoff)) {
+        rmSync(join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_')), { recursive: true, force: true });
+        prunedSessions++;
+      }
+    }
+    const referenced = store.referencedBlobs();
+    let deletedBlobs = 0;
+    for (const h of blobs.list()) if (!referenced.has(h) && blobs.remove(h)) deletedBlobs++;
+    return { prunedSessions, deletedBlobs };
+  }
+
+  async function regradeRun(source: EvalRun, newCriteria?: EvalCriteria): Promise<EvalRun> {
+    const cases = store.getVersionCases(source.datasetId, source.datasetVersion);
+    const cloned = store.createRun({
+      track: source.track, suiteId: source.suiteId, name: `${source.name} (regraded)`, gitSha,
+      subject: source.subject, datasetId: source.datasetId, datasetVersion: source.datasetVersion,
+      environment: source.environment, criteria: newCriteria ?? source.criteria, repeat: source.repeat, seed: source.seed,
+    }, cases);
+    const byKey = new Map(store.listTrials(source.id).map((t) => [`${t.caseId}:${t.repeatIndex}`, t]));
+    for (const nt of store.listTrials(cloned.id)) {
+      const ot = byKey.get(`${nt.caseId}:${nt.repeatIndex}`);
+      if (ot?.status === 'completed') store.updateTrial(nt.id, { status: 'completed', sessionKey: ot.sessionKey, delivered: ot.delivered, verdict: ot.verdict, assertions: ot.assertions, passed: ot.passed, metrics: ot.metrics, finishedAt: now().toISOString() });
+    }
+    return store.updateRun(cloned.id, { status: 'completed', summary: summarizeRun(cloned, store.listTrials(cloned.id)), finishedAt: now().toISOString() })!;
+  }
+
+  const needDataset = (raw: string | undefined) => {
+    const ds = store.getDataset(decodeParam(raw));
+    if (!ds) throw new NotFound('no such dataset');
+    return ds;
+  };
+  const needRun = (raw: string | undefined) => {
+    const r = store.getRun(decodeParam(raw));
+    if (!r) throw new NotFound('no such run');
+    return r;
+  };
+  const needSuite = (raw: string | undefined) => {
+    const id = decodeParam(raw);
+    const s = store.getSuite(id) ?? store.getSuiteByName(id);
+    if (!s) throw new NotFound('no such suite');
+    return s;
+  };
+
+  function watchRun({ match, req, res }: RouteCtx) {
+    const run = needRun(match[1]);
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    const trials = store.listTrials(run.id);
+    const completed = trials.filter((t) => t.status === 'completed' || t.status === 'failed').length;
+    res.write(`data: ${JSON.stringify({ type: 'snapshot', run, completed, total: trials.length })}\n\n`);
+    if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') return void res.end();
+    const off = scheduler.subscribe(run.id, (ev) => {
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled') { off(); res.end(); }
+    });
+    req.once('close', off);
+  }
+
+  const routes: Route[] = [
+    [/^\/datasets$/, async ({ method, url, req, res }) => {
+      if (method === 'GET') return void send(res, 200, { datasets: store.listDatasets((url.searchParams.get('track') as EvalTrack | null) ?? undefined) });
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      send(res, 201, store.createDataset({ name: requireString(b.name, 'name'), track: requireTrack(b.track), description: typeof b.description === 'string' ? b.description : '' }));
+    }],
+    [/^\/datasets\/([^/]+)\/versions\/(\d+)$/, ({ method, match, res }) => {
+      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      const ds = needDataset(match[1]);
+      const ver = Number(match[2]);
+      const v = store.listVersions(ds.id).find((x) => x.version === ver);
+      if (!v) throw new NotFound(`no version ${ver}`);
+      send(res, 200, { version: v, cases: store.getVersionCases(ds.id, ver) });
+    }],
+    [/^\/datasets\/([^/]+)\/versions$/, async ({ method, match, req, res }) => {
+      const ds = needDataset(match[1]);
+      if (method === 'GET') return void send(res, 200, { versions: store.listVersions(ds.id), drafts: store.listDraftCases(ds.id) });
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      send(res, 201, store.pinVersion(ds.id, typeof b.note === 'string' ? b.note : '', Array.isArray(b.caseHashes) ? b.caseHashes : undefined));
+    }],
+    [/^\/datasets\/([^/]+)\/cases$/, async ({ method, match, url, req, res }) => {
+      const ds = needDataset(match[1]);
+      if (method === 'GET') {
+        const ver = url.searchParams.get('version');
+        const cases = ver ? store.getVersionCases(ds.id, Number(ver)) : [...store.listDraftCases(ds.id), ...(ds.latestVersion ? store.getVersionCases(ds.id, ds.latestVersion) : [])];
+        return void send(res, 200, { cases });
+      }
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      send(res, 201, store.addDraftCase({
+        id: typeof b.id === 'string' ? b.id : undefined, datasetId: ds.id, track: ds.track,
+        title: requireString(b.title, 'title'), tags: Array.isArray(b.tags) ? (b.tags as string[]) : [],
+        body: b.body as never, labels: (b.labels as never) ?? {}, provenance: (b.provenance as never) ?? { capturedAt: now().toISOString() },
+      }));
+    }],
+    [/^\/datasets\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needDataset(match[1])) : methodNotAllowed(res, 'GET'))],
+    [/^\/cases\/capture$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      const ds = needDataset(requireString(b.datasetId, 'datasetId'));
+      const draft = await captureCase({ ...b, datasetId: ds.id, track: ds.track }, { distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, adapters, blobs, now });
+      send(res, 201, store.addDraftCase(draft));
+    }],
+    [/^\/cases\/([^/]+)$/, async ({ method, match, req, res }) => {
+      const h = decodeParam(match[1]);
+      if (method === 'GET') {
+        const c = store.getCaseByHash(h);
+        if (!c) throw new NotFound('no such case');
+        return void send(res, 200, c);
+      }
+      if (method !== 'PATCH') return void methodNotAllowed(res, 'GET, PATCH');
+      const updated = store.patchDraftCase(h, await readJson(req));
+      if (!updated) throw new NotFound('no such case');
+      send(res, 200, updated);
+    }],
+    [/^\/blobs\/([0-9a-f]{64})$/, ({ method, match, res }) => {
+      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      const buf = isBlobHash(match[1]!) ? blobs.get(match[1]!) : undefined;
+      if (!buf) throw new NotFound('no such blob');
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length }).end(buf);
+    }],
+    [/^\/sync$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      const upstreamUrl = typeof b.upstreamUrl === 'string' ? b.upstreamUrl : settings.upstreamUrl;
+      if (!upstreamUrl) throw new BadRequest('upstreamUrl is required (in body or eval settings)');
+      const token = typeof b.token === 'string' ? b.token : (settings.upstreamTokenEnv ? ctx.env[settings.upstreamTokenEnv] : undefined);
+      send(res, 200, await syncFromUpstream({ upstreamUrl, token, datasetIdOrName: requireString(b.dataset, 'dataset'), version: b.version ? Number(b.version) : undefined, baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : undefined }, store, blobs, ctx.fetch));
+    }],
+    [/^\/suites$/, async ({ method, req, res }) => {
+      if (method === 'GET') return void send(res, 200, { suites: store.listSuites() });
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      const track = requireTrack(b.track);
+      send(res, 201, store.putSuite({
+        name: requireString(b.name, 'name'), track, datasetId: requireString(b.datasetId, 'datasetId'),
+        datasetVersion: (b.datasetVersion as number | 'latest' | undefined) ?? 'latest', environment: b.environment as EvalRun['environment'],
+        criteria: (b.criteria as EvalCriteria | undefined) ?? { track }, defaultRepeat: Number(b.defaultRepeat ?? 1), baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : null,
+      }));
+    }],
+    [/^\/suites\/([^/]+)\/run$/, async ({ method, match, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const s = needSuite(match[1]);
+      const b = await readJson(req);
+      send(res, 201, startRun({ ...b, suiteId: s.id, track: s.track, datasetId: s.datasetId, datasetVersion: b.datasetVersion ?? s.datasetVersion, environment: b.environment ?? s.environment, criteria: b.criteria ?? s.criteria, repeat: b.repeat ?? s.defaultRepeat, name: b.name ?? s.name }));
+    }],
+    [/^\/suites\/([^/]+)$/, ({ method, match, res }) => {
+      if (method === 'GET') return void send(res, 200, needSuite(match[1]));
+      if (method !== 'DELETE') return void methodNotAllowed(res, 'GET, DELETE');
+      if (!store.deleteSuite(decodeParam(match[1]))) throw new NotFound('no such suite');
+      res.writeHead(204).end();
+    }],
+    [/^\/runs$/, async ({ method, url, req, res }) => {
+      if (method === 'GET') {
+        return void send(res, 200, { runs: store.listRuns({ track: (url.searchParams.get('track') as EvalTrack | null) ?? undefined, suiteId: url.searchParams.get('suiteId') ?? undefined, datasetId: url.searchParams.get('datasetId') ?? undefined, baselineOnly: url.searchParams.get('baselineOnly') === 'true' }) });
+      }
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      send(res, 201, startRun(await readJson(req)));
+    }],
+    [/^\/runs\/([^/]+)\/watch$/, (c) => (c.method === 'GET' ? watchRun(c) : methodNotAllowed(c.res, 'GET'))],
+    [/^\/runs\/([^/]+)\/trials$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, { trials: store.listTrials(needRun(match[1]).id) }) : methodNotAllowed(res, 'GET'))],
+    [/^\/runs\/([^/]+)\/cancel$/, ({ method, match, res }) => (method === 'POST' ? send(res, 200, scheduler.cancel(needRun(match[1]).id)) : methodNotAllowed(res, 'POST'))],
+    [/^\/runs\/([^/]+)\/baseline$/, async ({ method, match, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      send(res, 200, store.setBaseline(needRun(match[1]).id, b.isBaseline !== false, typeof b.tag === 'string' ? b.tag : undefined));
+    }],
+    [/^\/runs\/([^/]+)\/regrade$/, async ({ method, match, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      send(res, 201, await regradeRun(needRun(match[1]), b.criteria as EvalCriteria | undefined));
+    }],
+    [/^\/runs\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needRun(match[1])) : methodNotAllowed(res, 'GET'))],
+    [/^\/comparisons$/, async ({ method, req, res }) => {
+      if (method === 'GET') return void send(res, 200, { comparisons: store.listComparisons() });
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      const [base, cand] = [needRun(requireString(b.baselineRunId, 'baselineRunId')), needRun(requireString(b.candidateRunId, 'candidateRunId'))];
+      const caseMap = new Map([...store.getVersionCases(base.datasetId, base.datasetVersion), ...store.getVersionCases(cand.datasetId, cand.datasetVersion)].map((c) => [c.hash, c]));
+      send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now)));
+    }],
+    [/^\/comparisons\/([^/]+)\/markdown$/, ({ method, match, res }) => {
+      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      const cmp = store.getComparison(decodeParam(match[1]));
+      if (!cmp) throw new NotFound('no such comparison');
+      res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' }).end(renderComparisonMarkdown(cmp));
+    }],
+    [/^\/comparisons\/([^/]+)$/, ({ method, match, res }) => {
+      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      const cmp = store.getComparison(decodeParam(match[1]));
+      if (!cmp) throw new NotFound('no such comparison');
+      send(res, 200, cmp);
+    }],
+    [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listDeploymentModels(ctx, store, ctx.dbPath !== ':memory:')) : methodNotAllowed(res, 'GET'))],
+    [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {
+      if (method !== 'PUT') return void methodNotAllowed(res, 'PUT');
+      const b = await readJson(req);
+      send(res, 200, store.putRate({
+        provider: decodeParam(match[1]), modelId: decodeParam(match[2]),
+        inputPerMillion: Number(b.inputPerMillion ?? 0), cacheReadPerMillion: Number(b.cacheReadPerMillion ?? 0),
+        cacheWritePerMillion: Number(b.cacheWritePerMillion ?? 0), outputPerMillion: Number(b.outputPerMillion ?? 0),
+        reasoningPerMillion: Number(b.reasoningPerMillion ?? 0), localEquivalent: Boolean(b.localEquivalent),
+      }));
+    }],
+    [/^\/retention\/sweep$/, ({ method, res }) => (method === 'POST' ? send(res, 200, sweepRetention()) : methodNotAllowed(res, 'POST'))],
+  ];
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    try {
+      const url = new URL(req.url ?? '/', 'http://eval');
+      const method = req.method ?? 'GET';
+      for (const [pattern, fn] of routes) {
+        const match = pattern.exec(url.pathname);
+        if (match) return await fn({ method, url, match, req, res });
+      }
+      sendProblem(res, 404, 'not found');
+    } catch (err) {
+      if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
+      if (err instanceof BadRequest) return sendProblem(res, 400, err.message);
+      if (err instanceof NotFound) return sendProblem(res, 404, err.message);
+      sendProblem(res, 500, (err as Error).message);
+    }
+  }
+
+  return {
+    handle,
+    start: () => scheduler.start(),
+    async stop() {
+      await scheduler.stop();
+      store.close();
+    },
+    store,
+    blobs,
+    waitIdle: () => scheduler.waitIdle(),
+    sweepRetention,
+  };
+}

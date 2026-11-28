@@ -1,0 +1,38 @@
+import type { ExtensionManifest, PageRoute } from '@quack/sdk';
+import { createEvalApp } from './app.ts';
+import { settingsProblems } from './settings.ts';
+
+const EVAL_PAGES: PageRoute[] = [
+  { method: 'GET', path: '/datasets' },
+  { method: 'POST', path: '/datasets' },
+  { method: 'GET', path: /^\/datasets\/.+$/ },
+  { method: 'POST', path: /^\/datasets\/.+$/ },
+  { method: 'POST', path: '/cases/capture' },
+  { method: 'GET', path: /^\/cases\/.+$/ },
+  { method: 'PATCH', path: /^\/cases\/.+$/ },
+  { method: 'GET', path: /^\/blobs\/[0-9a-f]{64}$/ },
+  { method: 'POST', path: '/sync' },
+  { method: 'GET', path: '/suites' },
+  { method: 'POST', path: '/suites' },
+  { method: 'GET', path: /^\/suites\/.+$/ },
+  { method: 'DELETE', path: /^\/suites\/.+$/ },
+  { method: 'POST', path: /^\/suites\/.+\/run$/ },
+  { method: 'GET', path: '/runs' },
+  { method: 'POST', path: '/runs' },
+  { method: 'GET', path: /^\/runs\/.+$/ },
+  { method: 'POST', path: /^\/runs\/.+$/ },
+  { method: 'GET', path: '/comparisons' },
+  { method: 'POST', path: '/comparisons' },
+  { method: 'GET', path: /^\/comparisons\/.+$/ },
+  { method: 'GET', path: '/models' },
+  { method: 'PUT', path: /^\/rates\/.+$/ },
+  { method: 'POST', path: '/retention/sweep' },
+];
+
+/** First-class Quack Eval extension manifest mounted at `/apps/eval`. */
+export const manifest: ExtensionManifest = {
+  name: 'eval',
+  settings: settingsProblems,
+  pages: EVAL_PAGES,
+  app: (ctx) => createEvalApp(ctx),
+};

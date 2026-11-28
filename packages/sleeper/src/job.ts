@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { JsonValue } from '@earendil-works/chord';
 import type { Schema } from '@earendil-works/pi-schema';
 import type { Declaration, Judged, Rubric } from '@quack/judge';
@@ -29,7 +30,14 @@ export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
   const judgeOf = cardJudge(job.rubric, job);
   const facts = (c: StepContext) => c.prior.facts as unknown as F;
   return [
-    { name: 'facts', kind: 'code', run: async (c) => (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue },
+    {
+      name: 'facts', kind: 'code',
+      run: async (c) => {
+        const pinned = process.env.QUACK_SLEEPER_FACTS_FILE;
+        if (pinned) return JSON.parse(readFileSync(pinned, 'utf8')) as JsonValue;
+        return (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
+      },
+    },
     { name: 'card', kind: 'judged', artifact: cardsKind, schema: job.schema, prompt: (c) => job.prompt(facts(c)), card: (c, d) => job.card(facts(c), d as unknown as D), judge: (c) => judgeOf(facts(c)) },
   ];
 }

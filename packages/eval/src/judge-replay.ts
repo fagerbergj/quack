@@ -9,7 +9,6 @@ import { obj } from '@earendil-works/pi-schema';
 import type { Context } from '@earendil-works/chord/context';
 import { defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { rejudge, type CheckDecl, type DecisionModelRef, type Declaration, type Inputs, type JudgeOptions, type ModelRef, type Rubric } from '@quack/judge';
-import { extensionList, loadManifests } from '@quack/runtime/catalog';
 import type { EvalAdapter, RecordedSession } from '@quack/sdk';
 import { adaptersOf } from './adapters.ts';
 import { CAUSES, choiceOf, decisionOnly, outcomes, type Cause, type Outcome } from './decision-only.ts';
@@ -29,7 +28,10 @@ export function packagesTar(top: string, ref: string): Buffer {
 
 /** An arm's adapters and judge engine as they stood at ref (`.` is this tree). */
 export async function armAt(ref: string): Promise<Pick<Arm, 'adapters' | 'rejudge'>> {
-  if (ref === '.') return { adapters: adaptersOf(await loadManifests()) };
+  if (ref === '.') {
+    const { loadManifests } = await import('@quack/runtime/catalog');
+    return { adapters: adaptersOf(await loadManifests()) };
+  }
   const dir = mkdtempSync(join(tmpdir(), 'quack-arm-'));
   // The arm reads its tree lazily (the contracts lint finds @types/node under it), so it must outlive this call.
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }));
@@ -54,8 +56,9 @@ export function linkTree(dir: string): void {
 /** The adapters and engine of the `packages/` tree in dir. */
 export async function loadArm(dir: string): Promise<Pick<Arm, 'adapters' | 'rejudge'>> {
   linkTree(dir);
+  const { extensionList, loadManifests } = await import('@quack/runtime/catalog');
   const at = (pkg: string) => pathToFileURL(join(dir, 'packages', pkg, 'src/index.ts')).href;
-  const specs = extensionList().filter((s) => s.startsWith('@quack/')).map((s) => at(s.slice(7)));
+  const specs = extensionList().filter((s) => s.startsWith('@quack/') && s !== '@quack/eval').map((s) => at(s.slice(7)));
   const engine = (await import(at('judge'))) as typeof import('@quack/judge');
   return { adapters: adaptersOf(await loadManifests(specs)), rejudge: engine.rejudge };
 }
