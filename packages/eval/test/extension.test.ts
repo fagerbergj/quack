@@ -193,7 +193,7 @@ test('capture from distributor export, upstream sync to local dev server, and re
 
   const seenUpstreamHosts: string[] = [];
   const prodFetch = inProcessFetch((r, s) => prod.handle(r, s));
-  const dev = createEvalApp(makeCtx({ fetch: async () => new Response('wrong fetch', { status: 500 }) }), {
+  const dev = createEvalApp(makeCtx({ settings: { upstreamUrl: 'https://prod.example' }, fetch: async () => new Response('wrong fetch', { status: 500 }) }), {
     adapters: [TEST_ADAPTER],
     now: () => new Date(nowMs),
     upstreamFetch: async (url, init) => {
@@ -391,6 +391,13 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
     // Per-track body validation rejects malformed case payloads with 400.
     const badCase = await req(app, 'POST', `/datasets/${ds.id}/cases`, { title: 'Bad', body: { artifactKind: 'test.artifact', versions: [] } });
     assert.equal(badCase.status, 400);
+
+    // Subject validation rejects missing judgeModel/agent, and capture/sync refuse host paths & unconfigured origins.
+    assert.equal((await req(app, 'POST', '/runs', { track: 'judge', datasetId: ds.id, subject: { track: 'judge', artifactKind: 'test.artifact' } })).status, 400);
+    assert.equal((await req(app, 'POST', '/cases/capture', { datasetId: ds.id, gitRepoDir: '/etc' })).status, 400);
+    assert.equal((await req(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'k', sourceUrl: 'http://169.254.169.254' })).status, 400);
+    assert.equal((await req(app, 'POST', '/sync', { dataset: 'x', upstreamUrl: 'http://169.254.169.254' })).status, 400);
+    assert.equal((await req(app, 'GET', '/sessions/..')).status, 404);
 
     // Same case id/body in a second dataset gets a distinct hash and never overwrites the first.
     const ds2 = app.store.createDataset({ name: 'sse-ds-2', track: 'judge' });

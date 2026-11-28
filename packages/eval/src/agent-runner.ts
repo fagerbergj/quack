@@ -249,7 +249,7 @@ export async function runAgentTrial(
       QUACK_SESSION_KEY: sessionKey,
       ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
       ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
-      ...(vcr && { QUACK_WEB_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
+      ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
       ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
       ...Object.assign({}, ...doubles.map((d) => d.env)),
     };

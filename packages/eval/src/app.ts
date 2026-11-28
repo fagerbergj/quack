@@ -104,6 +104,39 @@ function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: Pr
   return { models, rates: store.listRates() };
 }
 
+const isModelRef = (v: unknown): boolean =>
+  Boolean(v && typeof v === 'object' && typeof (v as Record<string, unknown>).provider === 'string' && (v as Record<string, unknown>).provider && typeof (v as Record<string, unknown>).modelId === 'string' && (v as Record<string, unknown>).modelId);
+
+function validateSubject(track: EvalTrack, raw: unknown): EvalSubject {
+  if (!raw || typeof raw !== 'object') throw new BadRequest('subject must be an object');
+  const s = raw as Record<string, unknown>;
+  if (s.track !== track) throw new BadRequest(`subject.track must be "${track}"`);
+  if (track === 'judge') {
+    if (typeof s.artifactKind !== 'string' || !s.artifactKind.trim()) throw new BadRequest('judge subject.artifactKind is required');
+    if (!isModelRef(s.judgeModel)) throw new BadRequest('judge subject.judgeModel must have provider and modelId');
+    if (s.decisionModel != null && !isModelRef(s.decisionModel)) throw new BadRequest('judge subject.decisionModel must have provider and modelId');
+    return raw as EvalSubject;
+  }
+  if (typeof s.agent !== 'string' || !s.agent.trim()) throw new BadRequest('agent subject.agent is required');
+  if (s.model !== undefined && !isModelRef(s.model)) throw new BadRequest('agent subject.model must have provider and modelId');
+  return raw as EvalSubject;
+}
+
+function sameOrigin(a: string, b: string): boolean {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+function resolveAllowedUrl(requested: unknown, configured: string | undefined, allowHostPaths: boolean | undefined, field: string): string | undefined {
+  if (requested === undefined || requested === '') return configured;
+  if (typeof requested !== 'string' || !URL.canParse(requested)) throw new BadRequest(`${field} must be a valid URL`);
+  if (allowHostPaths || (configured && sameOrigin(requested, configured))) return requested;
+  throw new BadRequest(`${field} requires matching eval.settings.upstreamUrl or eval.settings.allowHostPaths`);
+}
+
 function validateCaseBody(track: EvalTrack, body: unknown) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be an object');
   const b = body as Record<string, unknown>;
@@ -153,7 +186,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
         const r = await resolveDeployment(parseDeployment(ctx.deployment));
         resolvedProviders = { at: +now(), providers: r.providers as ProviderMap };
       } catch {
-        return formatDeploymentModels(ctx, store, resolvedProviders?.providers ?? fallback);
+        resolvedProviders = { at: +now(), providers: resolvedProviders?.providers ?? fallback };
       }
     }
     return formatDeploymentModels(ctx, store, resolvedProviders.providers);
@@ -187,8 +220,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const { track, ds, version, cases } = resolveRunInputs(store, raw);
     const repeat = raw.repeat === undefined ? 1 : Number(raw.repeat);
     if (!Number.isInteger(repeat) || repeat < 1) throw new BadRequest('repeat must be a positive integer');
-    const subject = raw.subject as EvalSubject;
-    if (!subject || subject.track !== track) throw new BadRequest(`subject.track must be "${track}"`);
+    const subject = validateSubject(track, raw.subject);
     const run = store.createRun({
       track, suiteId: typeof raw.suiteId === 'string' ? raw.suiteId : undefined, name: requireString(raw.name ?? `${ds.name}-v${version}`, 'name'),
       gitSha, subject, datasetId: ds.id, datasetVersion: version,
@@ -214,12 +246,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return { prunedSessions, deletedBlobs };
   }
 
-  function regradeRun(source: EvalRun, newCriteria?: EvalCriteria, newSubject?: EvalSubject): EvalRun {
+  function regradeRun(source: EvalRun, newCriteria?: EvalCriteria, newSubject?: unknown): EvalRun {
     if (source.track !== 'judge') throw new BadRequest('regrade is only supported for judge runs; start an agent run with evaluatorModels to regrade agent trials');
+    const subject = newSubject === undefined ? source.subject : validateSubject(source.track, newSubject);
     const cases = store.getVersionCases(source.datasetId, source.datasetVersion);
     const run = store.createRun({
       track: source.track, suiteId: source.suiteId, name: `${source.name} (regraded)`, gitSha,
-      subject: newSubject ?? source.subject, datasetId: source.datasetId, datasetVersion: source.datasetVersion,
+      subject, datasetId: source.datasetId, datasetVersion: source.datasetVersion,
       criteria: newCriteria ?? source.criteria, repeat: source.repeat, seed: source.seed,
     }, cases);
     void scheduler.kick();
@@ -227,7 +260,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   }
 
   async function readEvalSession(key: string) {
-    if (!sessionsDir) throw new NotFound('eval sessions are not persisted');
+    if (!sessionsDir || !key.startsWith('eval:') || key.includes('..')) throw new NotFound(`no preserved eval session: ${key}`);
     const dir = join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_'));
     if (!existsSync(dir)) throw new NotFound(`no preserved eval session: ${key}`);
     const record = await readSession(dir);
@@ -320,8 +353,12 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/cases\/capture$/, async ({ method, req, res }) => {
       if (method !== 'POST') return void methodNotAllowed(res, 'POST');
       const b = await readJson(req);
+      if (!settings.allowHostPaths && (b.exportFile || b.sessionDir || b.gitRepoDir)) {
+        throw new BadRequest('exportFile, sessionDir, and gitRepoDir require eval.settings.allowHostPaths');
+      }
+      const sourceUrl = b.sourceUrl ? resolveAllowedUrl(b.sourceUrl, settings.upstreamUrl, settings.allowHostPaths, 'sourceUrl') : undefined;
       const ds = needDataset(requireString(b.datasetId, 'datasetId'));
-      const draft = await captureCase({ ...b, datasetId: ds.id, track: ds.track }, { distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, adapters, blobs, now });
+      const draft = await captureCase({ ...b, sourceUrl, datasetId: ds.id, track: ds.track }, { distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, adapters, blobs, now });
       send(res, 201, store.addDraftCase(draft));
     }],
     [/^\/cases\/([^/]+)$/, async ({ method, match, req, res }) => {
@@ -345,8 +382,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/sync$/, async ({ method, req, res }) => {
       if (method !== 'POST') return void methodNotAllowed(res, 'POST');
       const b = await readJson(req);
-      const upstreamUrl = typeof b.upstreamUrl === 'string' ? b.upstreamUrl : settings.upstreamUrl;
-      if (!upstreamUrl) throw new BadRequest('upstreamUrl is required (in body or eval settings)');
+      const upstreamUrl = resolveAllowedUrl(b.upstreamUrl, settings.upstreamUrl, settings.allowHostPaths, 'upstreamUrl');
+      if (!upstreamUrl) throw new BadRequest('upstreamUrl is required in eval.settings.upstreamUrl');
       const token = typeof b.token === 'string' ? b.token : (settings.upstreamTokenEnv ? ctx.env[settings.upstreamTokenEnv] : undefined);
       send(res, 200, await syncFromUpstream({ upstreamUrl, token, datasetIdOrName: requireString(b.dataset, 'dataset'), version: b.version ? Number(b.version) : undefined, baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : undefined }, store, blobs, deps.upstreamFetch ?? fetch));
     }],

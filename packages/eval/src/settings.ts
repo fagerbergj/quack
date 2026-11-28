@@ -4,6 +4,7 @@ export type EvalSettings = {
   upstreamUrl?: string;
   upstreamTokenEnv?: string;
   langfuseMirror?: boolean;
+  allowHostPaths?: boolean;
   sessionsDir?: string;
   runtimePath?: string;
 };
@@ -17,6 +18,7 @@ const CHECKS: Record<string, [ok: (v: unknown) => boolean, message: string]> = {
   upstreamUrl: [(v) => isStr(v) && URL.canParse(v as string), 'upstreamUrl must be a valid URL'],
   upstreamTokenEnv: [isStr, 'upstreamTokenEnv must be a string'],
   langfuseMirror: [(v) => typeof v === 'boolean', 'langfuseMirror must be a boolean'],
+  allowHostPaths: [(v) => typeof v === 'boolean', 'allowHostPaths must be a boolean'],
   sessionsDir: [isStr, 'sessionsDir must be a string'],
   runtimePath: [isStr, 'runtimePath must be a string'],
 };

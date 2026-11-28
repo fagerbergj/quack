@@ -154,7 +154,7 @@ test('runAgentTrial injects frozen clock, VCR proxies, sleeper pinned facts, and
     assert.equal(out.sessionKey, 'eval:run1:pr-1:0');
     assert.equal(capturedEnv.QUACK_EVAL_NOW, '2026-11-28T09:00:00Z');
     assert.equal(capturedEnv.QUACK_SESSION_LISTENER_URL, 'http://127.0.0.1:1');
-    assert.ok(capturedEnv.QUACK_WEB_FETCH_PROXY.includes('/__fetch'));
+    assert.ok(capturedEnv.QUACK_EVAL_FETCH_PROXY.includes('/__fetch'));
     assert.ok(capturedEnv.QUACK_EXA_URL.includes('/__svc/exa'));
     assert.ok(capturedEnv.QUACK_SLEEPER_API_URL.includes('/__svc/sleeper'));
     assert.ok(capturedEnv.QUACK_SLEEPER_FACTS_FILE);
