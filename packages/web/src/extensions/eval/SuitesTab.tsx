@@ -1,10 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { createSuite, runSuite, type Dataset, type DeploymentModelRow, type EvalSuite, type EvalTrack } from './api.ts';
-
-const splitModel = (s: string) => {
-  const i = s.indexOf('/');
-  return i > 0 ? { provider: s.slice(0, i), modelId: s.slice(i + 1) } : undefined;
-};
+import { createSuite, runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalSuite, type EvalTrack } from './api.ts';
 
 export function SuitesTab({ suites, datasets, models, reload, setError, onLaunched }: {
   suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[];
@@ -19,7 +14,7 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
   const [selectedModel, setSelectedModel] = useState('');
   const [busyId, setBusyId] = useState('');
 
-  const matching = datasets.filter((d) => d.track === track);
+  const matching = datasets.filter((d) => d.track === track && d.latestVersion > 0);
   const chosenDs = datasetId && matching.some((d) => d.id === datasetId) ? datasetId : (matching[0]?.id ?? '');
   const modelOptions = models.map((m) => `${m.provider}/${m.modelId}`);
   const activeModel = selectedModel || modelOptions[0] || '';
@@ -62,7 +57,7 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
           <option value="judge">Judge</option>
         </select>
         <select value={chosenDs} onChange={(e) => setDatasetId(e.target.value)} className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink">
-          {matching.length === 0 && <option value="">No datasets</option>}
+          {matching.length === 0 && <option value="">No pinned datasets</option>}
           {matching.map((d) => <option key={d.id} value={d.id}>{d.name} (v{d.latestVersion})</option>)}
         </select>
         <input type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" className="w-16 rounded-lg border border-line bg-canvas px-2 py-1.5 text-xs text-ink" />

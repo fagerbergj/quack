@@ -1,22 +1,27 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { useLoad } from '../../useLoad.ts';
 import { captureCase, createDataset, getDatasetVersions, patchCase, pinDatasetVersion, type Dataset, type DatasetVersion, type EvalCase, type EvalTrack } from './api.ts';
 
+const EMPTY_DETAIL: { versions: DatasetVersion[]; drafts: EvalCase[] } = { versions: [], drafts: [] };
+
 function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => void; setError: (m: string) => void }) {
-  const [versions, setVersions] = useState<DatasetVersion[]>([]);
-  const [drafts, setDrafts] = useState<EvalCase[]>([]);
+  const { data: detail, error: loadError, reload: reloadDetail } = useLoad(() => getDatasetVersions(ds.id), [ds.id], EMPTY_DETAIL);
   const [sessionKey, setSessionKey] = useState('');
+  const [artifactKind, setArtifactKind] = useState('');
   const [note, setNote] = useState('');
 
-  const load = useCallback(() => getDatasetVersions(ds.id).then((d) => (setVersions(d.versions), setDrafts(d.drafts)), (e: Error) => setError(e.message)), [ds.id, setError]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
+
+  const { versions, drafts } = detail;
 
   const onCapture = async (e: FormEvent) => {
     e.preventDefault();
     if (!sessionKey.trim()) return;
     try {
-      await captureCase({ datasetId: ds.id, sessionKey: sessionKey.trim() });
+      await captureCase({ datasetId: ds.id, sessionKey: sessionKey.trim(), ...(artifactKind.trim() && { artifactKind: artifactKind.trim() }) });
       setSessionKey('');
-      await load();
+      setArtifactKind('');
+      reloadDetail();
       reload();
     } catch (err) {
       setError((err as Error).message);
@@ -27,7 +32,7 @@ function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => vo
     try {
       await pinDatasetVersion(ds.id, note);
       setNote('');
-      await load();
+      reloadDetail();
       reload();
     } catch (err) {
       setError((err as Error).message);
@@ -40,7 +45,7 @@ function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => vo
         ? { ...c.labels, quality: value || undefined }
         : { ...c.labels, expectedPassed: value === '' ? undefined : value === 'pass' };
       await patchCase(c.hash, { labels });
-      await load();
+      reloadDetail();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -59,8 +64,9 @@ function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => vo
         </div>
       </div>
 
-      <form onSubmit={onCapture} className="mb-3 flex gap-2">
-        <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" className="min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs text-ink" />
+      <form onSubmit={onCapture} className="mb-3 flex flex-wrap gap-2">
+        <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" className="min-w-48 flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs text-ink" />
+        <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Artifact kind (optional)" className="w-40 rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink" />
         <button type="submit" className="cursor-pointer rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-medium text-ink hover:bg-soft">Capture</button>
       </form>
 

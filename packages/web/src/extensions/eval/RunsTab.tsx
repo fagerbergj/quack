@@ -1,12 +1,23 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { cancelEvalRun, compareEvalRuns, setRunBaseline, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
+import { probeSignIn } from '../../auth.ts';
+import { cancelEvalRun, compareEvalRuns, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
-const splitModel = (s: string) => {
-  const i = s.indexOf('/');
-  return i > 0 ? { provider: s.slice(0, i), modelId: s.slice(i + 1) } : undefined;
-};
+const REOPEN_MS = 2_000;
+
+function buildSubject(track: EvalTrack, fields: { agent: string; model: string; artifactKind: string; judgeModel: string; decisionModel: string }) {
+  if (track === 'agent') {
+    const m = fields.model.trim() ? splitModel(fields.model) : undefined;
+    if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
+    return { subject: { track: 'agent', agent: fields.agent, ...(m && { model: m }) } };
+  }
+  const jm = splitModel(fields.judgeModel);
+  if (!jm) return { error: 'Judge model must be provider/model, e.g. local/qwen.' };
+  const dm = fields.decisionModel.trim() ? splitModel(fields.decisionModel) : null;
+  if (fields.decisionModel.trim() && !dm) return { error: 'Decision model must be provider/model, e.g. clef/clef.' };
+  return { subject: { track: 'judge', artifactKind: fields.artifactKind, judgeModel: jm, decisionModel: dm } };
+}
 
 function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Dataset[]; models: DeploymentModelRow[]; onStarted: () => void; onError: (m: string) => void }) {
   const [track, setTrack] = useState<EvalTrack>('judge');
@@ -26,12 +37,11 @@ function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Datase
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chosenId) return onError('Pin at least one dataset version before starting a run.');
+    const built = buildSubject(track, { agent, model, artifactKind, judgeModel, decisionModel });
+    if ('error' in built) return onError(built.error!);
     setBusy(true);
     try {
-      const subject = track === 'judge'
-        ? { track: 'judge', artifactKind, judgeModel: splitModel(judgeModel), decisionModel: decisionModel ? splitModel(decisionModel) : null }
-        : { track: 'agent', agent, ...(model && { model: splitModel(model) }) };
-      await startEvalRun({ track, datasetId: chosenId, name: name || `${track}-run`, subject, repeat: Number(repeat) || 1 });
+      await startEvalRun({ track, datasetId: chosenId, name: name || `${track}-run`, subject: built.subject, repeat: Number(repeat) || 1 });
       onError('');
       onStarted();
     } catch (err) {
@@ -112,10 +122,26 @@ export function RunsTab({ runs, datasets, models, reload, setError }: { runs: Ev
   const activeId = runs.find((r) => r.status === 'queued' || r.status === 'running')?.id;
   useEffect(() => {
     if (!activeId || typeof EventSource === 'undefined') return;
-    const es = new EventSource(`apps/eval/runs/${encodeURIComponent(activeId)}/watch`);
-    es.onmessage = () => reload();
-    es.onerror = () => es.close();
-    return () => es.close();
+    let es: EventSource | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let live = true;
+    const open = () => {
+      if (!live) return;
+      es = new EventSource(`apps/eval/runs/${encodeURIComponent(activeId)}/watch`);
+      es.addEventListener('update', () => reload());
+      es.onerror = () => {
+        if (es?.readyState === EventSource.CLOSED && live) {
+          void probeSignIn();
+          retry = setTimeout(open, REOPEN_MS);
+        }
+      };
+    };
+    open();
+    return () => {
+      live = false;
+      clearTimeout(retry);
+      es?.close();
+    };
   }, [activeId, reload]);
 
   const visible = runs.filter((r) => (filter === 'all' || r.track === filter) && (!baselinesOnly || r.isBaseline));
@@ -169,7 +195,7 @@ export function RunsTab({ runs, datasets, models, reload, setError }: { runs: Ev
       </div>
 
       {launching && <LaunchForm datasets={datasets} models={models} onStarted={() => (setLaunching(false), reload())} onError={setError} />}
-      {report && <ComparisonView report={report} onClose={() => setReport(undefined)} />}
+      {report && <ComparisonView report={report} onClose={() => setReport(undefined)} onError={setError} />}
 
       {runs.filter((r) => r.status === 'completed').length > 1 && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">
@@ -200,7 +226,7 @@ export function RunsTab({ runs, datasets, models, reload, setError }: { runs: Ev
                   </div>
                   <div className="mt-0.5 text-xs tabular-nums text-muted">
                     v{r.datasetVersion} · {r.gitSha.slice(0, 8)}
-                    {r.summary && ` · pass ${pct(r.summary.passRate)} (${r.summary.passedTrials}/${r.summary.completedTrials}) · $${r.summary.totalCostUsd.toFixed(4)} · p50 ${r.summary.medianActiveMs}ms`}
+                    {r.summary && ` · pass ${pct(r.summary.passRate)} (${r.summary.passedTrials}/${r.summary.totalTrials}${r.summary.failedTrials ? `, ${r.summary.failedTrials} failed` : ''}) · $${r.summary.totalCostUsd.toFixed(4)} · p50 ${r.summary.medianActiveMs}ms`}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

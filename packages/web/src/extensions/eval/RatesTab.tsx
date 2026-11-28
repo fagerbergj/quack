@@ -13,7 +13,9 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
       await saveModelRate({
         provider: row.provider, modelId: row.modelId,
         inputPerMillion: Number(inRate) || 0, cacheReadPerMillion: Number(cacheRate) || 0,
-        cacheWritePerMillion: 0, outputPerMillion: Number(outRate) || 0, reasoningPerMillion: 0,
+        cacheWritePerMillion: row.rate?.cacheWritePerMillion ?? 0,
+        outputPerMillion: Number(outRate) || 0,
+        reasoningPerMillion: row.rate?.reasoningPerMillion ?? 0,
         localEquivalent: localEq,
       });
       setSaved(true);
@@ -27,11 +29,12 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
     <li className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
       <span className="min-w-44 font-mono text-ink">{row.provider}/{row.modelId}</span>
       <div className="flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1 text-muted">In $/1M<input type="number" step="0.01" value={inRate} onChange={(e) => setInRate(e.target.value)} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
-        <label className="flex items-center gap-1 text-muted">Cache $/1M<input type="number" step="0.01" value={cacheRate} onChange={(e) => setCacheRate(e.target.value)} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
-        <label className="flex items-center gap-1 text-muted">Out $/1M<input type="number" step="0.01" value={outRate} onChange={(e) => setOutRate(e.target.value)} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
-        <label className="flex items-center gap-1 text-muted"><input type="checkbox" checked={localEq} onChange={(e) => setLocalEq(e.target.checked)} />local-eq</label>
-        <button type="button" onClick={save} className="cursor-pointer rounded-lg border border-line bg-canvas px-3 py-1 font-medium text-ink hover:bg-soft">{saved ? 'Saved' : 'Save'}</button>
+        <label className="flex items-center gap-1 text-muted">In $/1M<input type="number" step="0.01" value={inRate} onChange={(e) => (setInRate(e.target.value), setSaved(false))} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
+        <label className="flex items-center gap-1 text-muted">Cache $/1M<input type="number" step="0.01" value={cacheRate} onChange={(e) => (setCacheRate(e.target.value), setSaved(false))} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
+        <label className="flex items-center gap-1 text-muted">Out $/1M<input type="number" step="0.01" value={outRate} onChange={(e) => (setOutRate(e.target.value), setSaved(false))} className="w-20 rounded-md border border-line bg-canvas px-2 py-1 text-ink" /></label>
+        <label className="flex items-center gap-1 text-muted"><input type="checkbox" checked={localEq} onChange={(e) => (setLocalEq(e.target.checked), setSaved(false))} />local-eq</label>
+        <button type="button" onClick={save} className="cursor-pointer rounded-lg border border-line bg-canvas px-3 py-1 font-medium text-ink hover:bg-soft">Save</button>
+        {saved && <span role="status" className="text-accent-ink">Saved</span>}
       </div>
     </li>
   );

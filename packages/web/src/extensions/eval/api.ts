@@ -79,8 +79,15 @@ export const listRuns = (opts?: { track?: EvalTrack; baselineOnly?: boolean }) =
   return apiFetch(`apps/eval/runs${qs ? `?${qs}` : ''}`).then((r) => json<{ runs: EvalRun[] }>(r)).then((d) => d.runs);
 };
 
+export const splitModel = (s: string) => {
+  const i = s.indexOf('/');
+  const provider = i > 0 ? s.slice(0, i).trim() : '';
+  const modelId = i > 0 ? s.slice(i + 1).trim() : '';
+  return provider && modelId ? { provider, modelId } : undefined;
+};
+
 export const startEvalRun = (body: Record<string, unknown>) => post<EvalRun>('/runs', body);
-export const setRunBaseline = (runId: string, isBaseline: boolean, tag?: string) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/baseline`, { isBaseline, tag });
+export const setRunBaseline = (runId: string, isBaseline: boolean) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/baseline`, { isBaseline });
 export const cancelEvalRun = (runId: string) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/cancel`, {});
 export const compareEvalRuns = (baselineRunId: string, candidateRunId: string) => post<ComparisonReport>('/comparisons', { baselineRunId, candidateRunId });
 export const fetchComparisonMarkdown = async (id: string): Promise<string> => {

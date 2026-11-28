@@ -221,18 +221,31 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return s;
   };
 
+  const openStreams = new Set<() => void>();
+
   function watchRun({ match, req, res }: RouteCtx) {
     const run = needRun(match[1]);
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
+    // no-transform and X-Accel-Buffering keep reverse proxies from buffering SSE frames.
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
     const trials = store.listTrials(run.id);
     const completed = trials.filter((t) => t.status === 'completed' || t.status === 'failed').length;
-    res.write(`data: ${JSON.stringify({ type: 'snapshot', run, completed, total: trials.length })}\n\n`);
+    res.write(`event: update\ndata: ${JSON.stringify({ type: 'snapshot', run, completed, total: trials.length })}\n\n`);
     if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') return void res.end();
-    const off = scheduler.subscribe(run.id, (ev) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
-      if (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled') { off(); res.end(); }
+    const beat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
+    beat.unref();
+    let off = () => {};
+    const end = () => {
+      if (!openStreams.delete(end)) return;
+      clearInterval(beat);
+      off();
+      res.end();
+    };
+    openStreams.add(end);
+    off = scheduler.subscribe(run.id, (ev) => {
+      res.write(`event: update\ndata: ${JSON.stringify(ev)}\n\n`);
+      if (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled') end();
     });
-    req.once('close', off);
+    req.once('close', end);
   }
 
   const routes: Route[] = [
@@ -405,6 +418,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     handle,
     start: () => scheduler.start(),
     async stop() {
+      for (const close of [...openStreams]) close();
       await scheduler.stop();
       store.close();
     },

@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import type { Declaration, Rubric, Verdict } from '@quack/judge';
 import { inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
-import { createEvalApp, mirrorRunToLangfuse, openBlobStore, settingsProblems } from '../src/index.ts';
+import { createEvalApp, manifest, mirrorRunToLangfuse, openBlobStore, settingsProblems } from '../src/index.ts';
 import type { EvalRun } from '../src/types.ts';
 
 const TEST_RUBRIC: Rubric = {
@@ -335,6 +335,44 @@ test('deployment model prices load automatically and transcript capture reconstr
     const gCase = (await req(app, 'POST', '/cases/capture', { datasetId: ds.id, sessionKey: 'github:acme/demo#42' })).data;
     assert.equal(gCase.body.fixture.docs['github.pr'].pr.headSha, '1234567890abcdef');
     assert.equal(gCase.body.fixture.workspace.owner, 'acme');
+  } finally {
+    await app.stop();
+  }
+});
+
+test('watch SSE sends proxy-safe headers and manifest page allowlist covers every web API route', async () => {
+  const app = createEvalApp(makeCtx(), { adapters: [TEST_ADAPTER] });
+  try {
+    const ds = app.store.createDataset({ name: 'sse-ds', track: 'judge' });
+    const b = app.blobs.put('{}');
+    app.store.addDraftCase({ id: 'c1', datasetId: ds.id, track: 'judge', title: 'C1', body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
+    app.store.pinVersion(ds.id, 'v1');
+    const run = app.store.createRun({
+      track: 'judge', name: 'done', gitSha: 'abc', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'qwen' } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'judge' }, repeat: 1, seed: 1,
+    }, app.store.getVersionCases(ds.id, 1));
+    app.store.updateRun(run.id, { status: 'completed' });
+
+    const f = inProcessFetch((r, s) => app.handle(r, s));
+    const sse = await f(`http://eval/runs/${run.id}/watch`);
+    assert.equal(sse.status, 200);
+    assert.equal(sse.headers.get('cache-control'), 'no-cache, no-transform');
+    assert.equal(sse.headers.get('x-accel-buffering'), 'no');
+    const body = await sse.text();
+    assert.match(body, /^event: update\ndata: /);
+
+    const pageRoutes = manifest.pages ?? [];
+    const webCalls: Array<[string, string]> = [
+      ['GET', '/datasets'], ['POST', '/datasets'], ['GET', '/datasets/ds1/versions'], ['POST', '/datasets/ds1/versions'],
+      ['POST', '/cases/capture'], ['PATCH', '/cases/h1'],
+      ['GET', '/runs'], ['POST', '/runs'], ['GET', '/runs/r1/watch'], ['POST', '/runs/r1/baseline'], ['POST', '/runs/r1/cancel'],
+      ['POST', '/comparisons'], ['GET', '/comparisons/c1/markdown'],
+      ['GET', '/models'], ['PUT', '/rates/local/qwen'],
+      ['GET', '/suites'], ['POST', '/suites'], ['POST', '/suites/s1/run'],
+    ];
+    for (const [method, path] of webCalls) {
+      assert.ok(pageRoutes.some((r) => r.method === method && (typeof r.path === 'string' ? r.path === path : r.path.test(path))), `manifest.pages missing ${method} ${path}`);
+    }
   } finally {
     await app.stop();
   }

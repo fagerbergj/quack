@@ -30,9 +30,12 @@ export function Evals(_props: { rows: Row[] | undefined }) {
           {([['runs', 'Runs'], ['suites', 'Suites'], ['datasets', 'Datasets'], ['rates', 'Model rates']] as const).map(([id, label]) => (
             <button
               key={id}
+              id={`eval-tab-${id}`}
               type="button"
               role="tab"
               aria-selected={tab === id}
+              aria-controls={`eval-panel-${id}`}
+              tabIndex={tab === id ? 0 : -1}
               onClick={() => setTab(id)}
               className={`cursor-pointer rounded-lg border-0 px-3 py-1.5 text-xs font-semibold ${tab === id ? 'bg-soft text-ink' : 'bg-transparent text-muted hover:text-ink'}`}
             >
@@ -44,10 +47,14 @@ export function Evals(_props: { rows: Row[] | undefined }) {
 
       {error && <p role="alert" className="text-sm text-danger">{error}</p>}
       {!data && !error && <p className="text-sm text-muted">Loading evals…</p>}
-      {data && tab === 'runs' && <RunsTab runs={data.runs} datasets={data.datasets} models={data.models} reload={reload} setError={setActionError} />}
-      {data && tab === 'suites' && <SuitesTab suites={data.suites} datasets={data.datasets} models={data.models} reload={reload} setError={setActionError} onLaunched={() => { reload(); setTab('runs'); }} />}
-      {data && tab === 'datasets' && <DatasetsTab datasets={data.datasets} reload={reload} setError={setActionError} />}
-      {data && tab === 'rates' && <RatesTab models={data.models} reload={reload} setError={setActionError} />}
+      {data && (
+        <div role="tabpanel" id={`eval-panel-${tab}`} aria-labelledby={`eval-tab-${tab}`}>
+          {tab === 'runs' && <RunsTab runs={data.runs} datasets={data.datasets} models={data.models} reload={reload} setError={setActionError} />}
+          {tab === 'suites' && <SuitesTab suites={data.suites} datasets={data.datasets} models={data.models} reload={reload} setError={setActionError} onLaunched={() => { reload(); setTab('runs'); }} />}
+          {tab === 'datasets' && <DatasetsTab datasets={data.datasets} reload={reload} setError={setActionError} />}
+          {tab === 'rates' && <RatesTab models={data.models} reload={reload} setError={setActionError} />}
+        </div>
+      )}
     </div>
   );
 }
