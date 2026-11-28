@@ -6,12 +6,18 @@ import { ComparisonView } from './ComparisonView.tsx';
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 const REOPEN_MS = 2_000;
 
-function buildSubject(track: EvalTrack, fields: { agent: string; model: string; artifactKind: string; judgeModel: string; decisionModel: string }) {
-  if (track === 'agent') {
-    const m = fields.model.trim() ? splitModel(fields.model) : undefined;
-    if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
-    return { subject: { track: 'agent', agent: fields.agent, ...(m && { model: m }) } };
-  }
+type LaunchFields = { agent: string; model: string; promptOverride: string; temperature: string; thinkingLevel: string; artifactKind: string; judgeModel: string; decisionModel: string };
+
+function buildAgentSubject(fields: LaunchFields) {
+  const m = fields.model.trim() ? splitModel(fields.model) : undefined;
+  if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
+  const temp = fields.temperature.trim() ? Number(fields.temperature) : undefined;
+  const params = { ...(temp !== undefined && Number.isFinite(temp) && { temperature: temp }), ...(fields.thinkingLevel.trim() && { thinkingLevel: fields.thinkingLevel.trim() }) };
+  const model = m ? { ...m, ...(Object.keys(params).length > 0 && { params }) } : undefined;
+  return { subject: { track: 'agent', agent: fields.agent, ...(model && { model }), ...(fields.promptOverride.trim() && { promptOverride: fields.promptOverride }) } };
+}
+
+function buildJudgeSubject(fields: LaunchFields) {
   const jm = splitModel(fields.judgeModel);
   if (!jm) return { error: 'Judge model must be provider/model, e.g. local/qwen.' };
   const dm = fields.decisionModel.trim() ? splitModel(fields.decisionModel) : null;
@@ -19,12 +25,17 @@ function buildSubject(track: EvalTrack, fields: { agent: string; model: string; 
   return { subject: { track: 'judge', artifactKind: fields.artifactKind, judgeModel: jm, decisionModel: dm } };
 }
 
+const buildSubject = (track: EvalTrack, fields: LaunchFields) => (track === 'agent' ? buildAgentSubject(fields) : buildJudgeSubject(fields));
+
 function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Dataset[]; models: DeploymentModelRow[]; onStarted: () => void; onError: (m: string) => void }) {
   const [track, setTrack] = useState<EvalTrack>('judge');
   const [datasetId, setDatasetId] = useState('');
   const [name, setName] = useState('');
   const [agent, setAgent] = useState('reviewer');
   const [model, setModel] = useState('');
+  const [promptOverride, setPromptOverride] = useState('');
+  const [temperature, setTemperature] = useState('');
+  const [thinkingLevel, setThinkingLevel] = useState('');
   const [artifactKind, setArtifactKind] = useState('github.review');
   const [judgeModel, setJudgeModel] = useState('');
   const [decisionModel, setDecisionModel] = useState('');
@@ -37,7 +48,7 @@ function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Datase
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chosenId) return onError('Pin at least one dataset version before starting a run.');
-    const built = buildSubject(track, { agent, model, artifactKind, judgeModel, decisionModel });
+    const built = buildSubject(track, { agent, model, promptOverride, temperature, thinkingLevel, artifactKind, judgeModel, decisionModel });
     if ('error' in built) return onError(built.error!);
     setBusy(true);
     try {
@@ -85,6 +96,23 @@ function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Datase
             Model override (provider/model)
             <input list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-sm text-ink" />
           </label>
+          <details className="sm:col-span-2 rounded-lg border border-line bg-canvas px-3 py-2 text-xs">
+            <summary className="cursor-pointer font-medium text-muted">Prompt &amp; parameter overrides (A/B)</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-muted">
+                Temperature
+                <input type="number" step="0.1" value={temperature} onChange={(e) => setTemperature(e.target.value)} placeholder="default" className="rounded-lg border border-line bg-surface px-2.5 py-1 text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-muted">
+                Thinking level
+                <input value={thinkingLevel} onChange={(e) => setThinkingLevel(e.target.value)} placeholder="e.g. medium / high" className="rounded-lg border border-line bg-surface px-2.5 py-1 text-ink" />
+              </label>
+              <label className="flex flex-col gap-1 text-muted sm:col-span-2">
+                Prompt override (Markdown)
+                <textarea rows={3} value={promptOverride} onChange={(e) => setPromptOverride(e.target.value)} placeholder="Optional full system prompt override for prompt A/B testing" className="rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-xs text-ink" />
+              </label>
+            </div>
+          </details>
         </>
       ) : (
         <>
@@ -195,7 +223,7 @@ export function RunsTab({ runs, datasets, models, reload, setError }: { runs: Ev
       </div>
 
       {launching && <LaunchForm datasets={datasets} models={models} onStarted={() => (setLaunching(false), reload())} onError={setError} />}
-      {report && <ComparisonView report={report} onClose={() => setReport(undefined)} onError={setError} />}
+      {report && <ComparisonView report={report} datasetId={runs.find((r) => r.id === report.candidateRunId)?.datasetId ?? ''} onClose={() => setReport(undefined)} onError={setError} />}
 
       {runs.filter((r) => r.status === 'completed').length > 1 && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalSessionRecord } from './api.ts';
 
 const fmtPct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
@@ -12,12 +13,25 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], string> = {
   regression: 'bg-danger-bg text-danger',
 };
 
-export function ComparisonView({ report, onClose, onError }: { report: ComparisonReport; onClose: () => void; onError: (m: string) => void }) {
+type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
+
+export function ComparisonView({ report, datasetId, onClose, onError }: { report: ComparisonReport; datasetId: string; onClose: () => void; onError: (m: string) => void }) {
   const [copied, setCopied] = useState(false);
   const [inspected, setInspected] = useState<EvalSessionRecord>();
+  const [diff, setDiff] = useState<DiffTarget>();
   const inspect = async (key: string) => {
     try {
+      setDiff(undefined);
       setInspected(await getEvalSession(key));
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+  const openDiff = async (caseId: string, title: string, baseKey: string, candKey: string) => {
+    try {
+      setInspected(undefined);
+      const [base, cand] = await Promise.all([getEvalSession(baseKey), getEvalSession(candKey)]);
+      setDiff({ caseId, title, base, cand });
     } catch (err) {
       onError((err as Error).message);
     }
@@ -88,12 +102,32 @@ export function ComparisonView({ report, onClose, onError }: { report: Compariso
                   <td className="py-2 flex gap-2">
                     {c.baselineSessionKey && <button type="button" onClick={() => inspect(c.baselineSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">base</button>}
                     {c.candidateSessionKey && <button type="button" onClick={() => inspect(c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">cand</button>}
+                    {c.baselineSessionKey && c.candidateSessionKey && (
+                      <button type="button" onClick={() => openDiff(c.caseId, c.title, c.baselineSessionKey!, c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-ink underline">A/B diff</button>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+
+      {diff && (
+        <AbDiffPanel
+          datasetId={datasetId}
+          caseId={diff.caseId}
+          caseTitle={diff.title}
+          baseRunId={report.baselineRunId}
+          candRunId={report.candidateRunId}
+          baseName={report.baseline.name}
+          candName={report.candidate.name}
+          baseSession={diff.base}
+          candSession={diff.cand}
+          onClose={() => setDiff(undefined)}
+          onVoted={() => {}}
+          onError={onError}
+        />
       )}
 
       {inspected && (

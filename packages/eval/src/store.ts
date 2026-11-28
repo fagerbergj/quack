@@ -3,6 +3,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { blobRefsInBody } from './blobs.ts';
 import { modelKey } from './rates.ts';
 import type {
+  AbPreference,
+  AbWinner,
   AgentCaseBody,
   AgentLabels,
   CaseProvenance,
@@ -128,6 +130,18 @@ CREATE TABLE IF NOT EXISTS comparisons (
   body_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ab_preferences (
+  id TEXT PRIMARY KEY,
+  dataset_id TEXT NOT NULL,
+  case_id TEXT NOT NULL,
+  left_run_id TEXT NOT NULL,
+  right_run_id TEXT NOT NULL,
+  winner TEXT NOT NULL,
+  note TEXT,
+  blind INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ab_prefs_dataset ON ab_preferences(dataset_id, created_at DESC);
 `;
 
 type DbRow = Record<string, unknown>;
@@ -472,6 +486,31 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   const listComparisons = (limit = 50): ComparisonReport[] =>
     (db.prepare('SELECT body_json FROM comparisons ORDER BY created_at DESC LIMIT ?').all(limit) as DbRow[]).map((r) => JSON.parse(str(r.body_json)) as ComparisonReport);
 
+  const toPreference = (r: DbRow): AbPreference => ({
+    id: str(r.id), datasetId: str(r.dataset_id), caseId: str(r.case_id),
+    leftRunId: str(r.left_run_id), rightRunId: str(r.right_run_id),
+    winner: str(r.winner) as AbWinner, note: optStr(r.note), blind: Boolean(r.blind), createdAt: str(r.created_at),
+  });
+
+  function savePreference(input: Omit<AbPreference, 'id' | 'createdAt'>): AbPreference {
+    const pref: AbPreference = { ...input, id: `pref_${randomUUID().slice(0, 12)}`, createdAt: now().toISOString() };
+    db.prepare('INSERT INTO ab_preferences (id, dataset_id, case_id, left_run_id, right_run_id, winner, note, blind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner, pref.note ?? null, pref.blind ? 1 : 0, pref.createdAt);
+    return pref;
+  }
+
+  function listPreferences(filter: { datasetId?: string; leftRunId?: string; rightRunId?: string } = {}): AbPreference[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (filter.datasetId) { clauses.push('dataset_id = ?'); params.push(filter.datasetId); }
+    if (filter.leftRunId && filter.rightRunId) {
+      clauses.push('((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))');
+      params.push(filter.leftRunId, filter.rightRunId, filter.rightRunId, filter.leftRunId);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    return (db.prepare(`SELECT * FROM ab_preferences ${where} ORDER BY created_at DESC`).all(...params) as DbRow[]).map(toPreference);
+  }
+
   /** Collects every SHA-256 blob hash referenced by any stored case (for safe garbage collection). */
   function referencedBlobs(): Set<string> {
     const refs = new Set<string>();
@@ -538,6 +577,6 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     listDatasets, getDataset, createDataset, addDraftCase, getCaseByHash, listDraftCases, patchDraftCase, listVersions, getVersionCases, pinVersion,
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
     createRun, getRun, listRuns, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
-    saveComparison, getComparison, listComparisons, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
+    saveComparison, getComparison, listComparisons, savePreference, listPreferences, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }

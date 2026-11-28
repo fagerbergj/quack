@@ -104,7 +104,43 @@ export type EvalSessionRecord = {
   artifacts: Record<string, Array<{ version: number; content: string; verdict?: { passed: boolean; score: number } | null }>>;
 };
 
+export type AbWinner = 'left' | 'right' | 'tie';
+export type AbPreference = { id: string; datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; blind: boolean; note?: string };
+
+export type DashboardArm = {
+  runId: string; name: string; modelLabel: string; isBaseline: boolean;
+  passRate: number; meanScore: number | null; passedTrials: number; totalTrials: number;
+  costPerTaskUsd: number; costPerPassedTaskUsd: number | null;
+  medianActiveMs: number; p90ActiveMs: number; activeMsPerPassedTask: number | null;
+  cacheHitRate: number | null; tokensPerActiveSec: number | null;
+  humanWins: number; humanLosses: number; humanTies: number;
+  paretoCost: boolean; paretoSpeed: boolean;
+};
+
+export type DashboardCaseRow = {
+  caseId: string; title: string;
+  cells: Record<string, { passed: boolean | null; activeMs: number; costUsd: number }>;
+};
+
+export type DashboardSummary = { arms: DashboardArm[]; cases: DashboardCaseRow[]; preferencesCount: number };
+
 export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));
+
+export const getDashboard = (opts?: { datasetId?: string; suiteId?: string; track?: EvalTrack }) => {
+  const qs = new URLSearchParams({ ...(opts?.datasetId && { datasetId: opts.datasetId }), ...(opts?.suiteId && { suiteId: opts.suiteId }), ...(opts?.track && { track: opts.track }) }).toString();
+  return apiFetch(`apps/eval/dashboard${qs ? `?${qs}` : ''}`).then((r) => json<DashboardSummary>(r));
+};
+
+export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?: EvalTrack; namePrefix?: string; repeat?: number; arms: Array<{ label: string; subject: Record<string, unknown> }> }) =>
+  post<{ runs: EvalRun[] }>('/matrix', body);
+
+export const listPreferences = (opts: { datasetId?: string; leftRunId?: string; rightRunId?: string }) => {
+  const qs = new URLSearchParams({ ...(opts.datasetId && { datasetId: opts.datasetId }), ...(opts.leftRunId && { leftRunId: opts.leftRunId }), ...(opts.rightRunId && { rightRunId: opts.rightRunId }) }).toString();
+  return apiFetch(`apps/eval/preferences${qs ? `?${qs}` : ''}`).then((r) => json<{ preferences: AbPreference[] }>(r)).then((d) => d.preferences);
+};
+
+export const savePreference = (body: { datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; note?: string; blind?: boolean }) =>
+  post<AbPreference>('/preferences', body);
 
 export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
 export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);

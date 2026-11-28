@@ -1,4 +1,5 @@
 import { summarizeRun } from './compare.ts';
+import { primaryModelKey } from './dashboard.ts';
 import type { EvalStore } from './store.ts';
 import type { EvalCase, EvalRun, EvalTrial, RunEvent } from './types.ts';
 
@@ -26,7 +27,7 @@ export type RunScheduler = ReturnType<typeof createScheduler>;
 export function createScheduler(opts: SchedulerOptions) {
   const now = opts.now ?? (() => new Date());
   const listeners = new Map<string, Set<(e: RunEvent) => void>>();
-  const active = new Set<string>();
+  const active = new Map<string, string>();
   let stopped = false;
   let drainPromise: Promise<void> | undefined;
 
@@ -91,13 +92,30 @@ export function createScheduler(opts: SchedulerOptions) {
     }
   }
 
+  function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
+    const candidates = opts.store.nextQueuedTrials(Math.max(free * 16, 64)).filter((t) => !active.has(t.id));
+    if (!candidates.length) return [];
+    const runModel = (runId: string) => {
+      const r = opts.store.getRun(runId);
+      return r ? primaryModelKey(r.subject) : 'unknown';
+    };
+    // Keep all concurrent slots on one model at a time so llama-swap never thrashes between models.
+    const targetModel = active.size > 0 ? active.values().next().value! : runModel(candidates[0]!.runId);
+    const out: Array<{ trial: EvalTrial; model: string }> = [];
+    for (const trial of candidates) {
+      if (out.length >= free) break;
+      const model = runModel(trial.runId);
+      if (model === targetModel) out.push({ trial, model });
+    }
+    return out;
+  }
+
   function pump(): Promise<void> {
     if (stopped) return Promise.resolve();
     const free = Math.max(0, opts.maxConcurrency - active.size);
     if (!free) return drainPromise ?? Promise.resolve();
-    const batch = opts.store.nextQueuedTrials(free).filter((t) => !active.has(t.id));
-    for (const trial of batch) {
-      active.add(trial.id);
+    for (const { trial, model } of pickAffinityBatch(free)) {
+      active.set(trial.id, model);
       const p = runOne(trial).finally(() => {
         active.delete(trial.id);
         if (!stopped) void pump();

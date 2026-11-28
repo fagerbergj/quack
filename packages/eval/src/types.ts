@@ -362,3 +362,84 @@ export type RunEvent = {
 };
 
 export type CheckOutcome = CheckResult;
+
+export type AbWinner = 'left' | 'right' | 'tie';
+
+export type AbPreference = {
+  id: string;
+  datasetId: string;
+  caseId: string;
+  leftRunId: string;
+  rightRunId: string;
+  winner: AbWinner;
+  note?: string;
+  blind: boolean;
+  createdAt: string;
+};
+
+export type DashboardArm = {
+  runId: string;
+  name: string;
+  track: EvalTrack;
+  datasetId: string;
+  datasetVersion: number;
+  suiteId?: string;
+  modelKey: string;
+  modelLabel: string;
+  hasPromptOverride: boolean;
+  isBaseline: boolean;
+  baselineTag?: string;
+  gitSha: string;
+  createdAt: string;
+  passRate: number;
+  meanScore: number | null;
+  passedTrials: number;
+  completedTrials: number;
+  failedTrials: number;
+  totalTrials: number;
+  f1: number | null;
+  escalationRate: number | null;
+  totalCostUsd: number;
+  costPerTaskUsd: number;
+  costPerPassedTaskUsd: number | null;
+  medianActiveMs: number;
+  p90ActiveMs: number;
+  meanActiveMs: number;
+  activeMsPerPassedTask: number | null;
+  medianJudgeMs: number;
+  meanTurns: number;
+  meanRevisions: number;
+  tokens: TokenUsage;
+  cacheHitRate: number | null;
+  reasoningShare: number | null;
+  tokensPerActiveSec: number | null;
+  humanWins: number;
+  humanLosses: number;
+  humanTies: number;
+  paretoCost: boolean;
+  paretoSpeed: boolean;
+};
+
+export type DashboardCaseCell = {
+  runId: string;
+  passed: boolean | null;
+  score: number | null;
+  activeMs: number;
+  costUsd: number;
+  sessionKey?: string;
+};
+
+export type DashboardCaseRow = {
+  caseId: string;
+  title: string;
+  cells: Record<string, DashboardCaseCell>;
+};
+
+export type DashboardSummary = {
+  datasetId?: string;
+  suiteId?: string;
+  track?: EvalTrack;
+  arms: DashboardArm[];
+  cases: DashboardCaseRow[];
+  preferencesCount: number;
+};

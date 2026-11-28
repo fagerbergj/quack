@@ -76,6 +76,30 @@ describe('Evals', () => {
     'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
     'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
     'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
+    'GET /apps/eval/dashboard': {
+      datasetId: 'ds1',
+      arms: [
+        {
+          runId: 'r1', name: 'base-v1', track: 'judge', datasetId: 'ds1', datasetVersion: 1,
+          modelKey: 'local/qwen', modelLabel: 'qwen', hasPromptOverride: false, isBaseline: true,
+          passRate: 1, meanScore: 0.95, passedTrials: 2, completedTrials: 2, failedTrials: 0, totalTrials: 2,
+          f1: 1, escalationRate: 0, totalCostUsd: 0.01, costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005,
+          medianActiveMs: 1200, p90ActiveMs: 1500, meanActiveMs: 1200, activeMsPerPassedTask: 1200,
+          meanTurns: 2, meanRevisions: 0, tokens: { input: 500, cacheRead: 500, cacheWrite: 0, output: 100, reasoning: 0 },
+          cacheHitRate: 0.5, reasoningShare: 0, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0,
+          paretoCost: true, paretoSpeed: true,
+        },
+      ],
+      cases: [{ caseId: 'c1', title: 'Case 1', cells: { r1: { runId: 'r1', passed: true, score: 0.95, activeMs: 1200, costUsd: 0.005 } } }],
+      preferencesCount: 1,
+    },
+    'POST /apps/eval/matrix': { runs: [RUNS[0]] },
+    'POST /apps/eval/preferences': { id: 'pref_1', datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: true, createdAt: '2026-11-28T02:00:00Z' },
+    'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': {
+      sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' },
+      usage: { input: 400, cacheRead: 100, output: 90 },
+      artifacts: { 'github.review': [{ version: 1, content: 'Base review body', verdict: { passed: true, score: 0.95 } }] },
+    },
     'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': {
       sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' },
       usage: { input: 500, cacheRead: 200, output: 120 },
@@ -101,8 +125,34 @@ describe('Evals', () => {
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
     expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: 'A/B diff' }));
+    expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
+    expect(screen.getByText('Output A')).toBeInTheDocument();
+    expect(screen.getByText('Output B')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'A is better' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', winner: 'left', blind: true }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Set baseline' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
+  });
+
+  test('renders efficiency dashboard with Pareto curves and launches a multi-model matrix from Suites', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboard' }));
+    expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByText(/Pareto \$/)).toBeInTheDocument();
+    expect(screen.getByText('1/0/0')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
+    expect(await screen.findByText('Model / Prompt A/B Matrix')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
+      suiteId: 's1',
+      arms: [{ label: 'qwen', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }],
+    }));
   });
 
   test('validates malformed model input in launcher and submits valid judge run', async () => {
