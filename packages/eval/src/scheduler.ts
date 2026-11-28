@@ -3,7 +3,7 @@ import { primaryModelKey } from './dashboard.ts';
 import type { EvalStore } from './store.ts';
 import type { EvalCase, EvalRun, EvalTrial, RunEvent } from './types.ts';
 
-export type TrialExecutor = (run: EvalRun, trial: EvalTrial, evalCase: EvalCase) => Promise<{
+export type TrialExecutor = (run: EvalRun, trial: EvalTrial, evalCase: EvalCase, signal?: AbortSignal) => Promise<{
   sessionKey?: string;
   delivered?: unknown[];
   verdict?: unknown;
@@ -27,7 +27,7 @@ export type RunScheduler = ReturnType<typeof createScheduler>;
 export function createScheduler(opts: SchedulerOptions) {
   const now = opts.now ?? (() => new Date());
   const listeners = new Map<string, Set<(e: RunEvent) => void>>();
-  const active = new Map<string, string>();
+  const active = new Map<string, { model: string; runId: string; ac: AbortController }>();
   let stopped = false;
   let drainPromise: Promise<void> | undefined;
 
@@ -57,7 +57,7 @@ export function createScheduler(opts: SchedulerOptions) {
     await Promise.resolve(opts.onRunComplete?.(finished, trials)).catch((err) => console.error(`eval: post-run hook failed for ${runId}:`, err));
   }
 
-  async function runOne(trial: EvalTrial) {
+  async function runOne(trial: EvalTrial, signal: AbortSignal) {
     const run = opts.store.getRun(trial.runId);
     if (!run || run.status === 'cancelled') return;
     const at = now().toISOString();
@@ -70,7 +70,7 @@ export function createScheduler(opts: SchedulerOptions) {
     const evalCase = opts.store.getCaseByHash(trial.caseHash);
     try {
       if (!evalCase) throw new Error(`missing case ${trial.caseHash}`);
-      const out = await opts.execute(run, trial, evalCase);
+      const out = await opts.execute(run, trial, evalCase, signal);
       const current = opts.store.getRun(run.id);
       if (current?.status === 'cancelled') return;
       const doneAt = now().toISOString();
@@ -100,7 +100,7 @@ export function createScheduler(opts: SchedulerOptions) {
       return r ? primaryModelKey(r.subject) : 'unknown';
     };
     // Keep all concurrent slots on one model at a time so llama-swap never thrashes between models.
-    const targetModel = active.size > 0 ? active.values().next().value! : runModel(candidates[0]!.runId);
+    const targetModel = active.size > 0 ? active.values().next().value!.model : runModel(candidates[0]!.runId);
     const out: Array<{ trial: EvalTrial; model: string }> = [];
     for (const trial of candidates) {
       if (out.length >= free) break;
@@ -115,8 +115,9 @@ export function createScheduler(opts: SchedulerOptions) {
     const free = Math.max(0, opts.maxConcurrency - active.size);
     if (!free) return drainPromise ?? Promise.resolve();
     for (const { trial, model } of pickAffinityBatch(free)) {
-      active.set(trial.id, model);
-      const p = runOne(trial).finally(() => {
+      const ac = new AbortController();
+      active.set(trial.id, { model, runId: trial.runId, ac });
+      const p = runOne(trial, ac.signal).finally(() => {
         active.delete(trial.id);
         if (!stopped) void pump();
       });
@@ -144,6 +145,7 @@ export function createScheduler(opts: SchedulerOptions) {
     },
     cancel(runId: string) {
       const r = opts.store.cancelRun(runId);
+      for (const entry of active.values()) if (entry.runId === runId) entry.ac.abort();
       if (r) emit({ type: 'run.cancelled', runId, status: 'cancelled', at: now().toISOString() });
       return r;
     },

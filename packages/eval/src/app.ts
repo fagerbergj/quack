@@ -192,19 +192,19 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }
     return formatDeploymentModels(ctx, store, resolvedProviders.providers);
   }
-  const gitSha = deps.gitSha ?? ctx.env.QUACK_GIT_SHA ?? 'dev';
+  const gitSha = deps.gitSha ?? ctx.env.QUACK_GIT_SHA ?? ctx.env.QUACK_COMMIT ?? 'dev';
   const agentsDir = deps.agentsDir ?? defaultAgentsDir();
   const lfConfig = settings.langfuseMirror ? langfuseFromEnv(ctx.env) : undefined;
 
   const effectiveRate = (provider: string, modelId: string) => store.getRate(provider, modelId) ?? deploymentRateOf(ctx, provider, modelId);
 
-  const execute: TrialExecutor = deps.executeTrial ?? (async (run, trial, evalCase) => {
+  const execute: TrialExecutor = deps.executeTrial ?? (async (run, trial, evalCase, signal) => {
     if (run.track === 'judge') {
       return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`);
     }
     return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
       adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), executeTrial: deps.executeAgentTrial,
-    }, { runId: run.id, repeatIndex: trial.repeatIndex });
+    }, { runId: run.id, repeatIndex: trial.repeatIndex }, signal);
   });
 
   const scheduler = createScheduler({
