@@ -1,0 +1,37 @@
+import type { ModelRate, TokenUsage } from './types.ts';
+
+export const emptyTokens = (): TokenUsage => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 });
+
+export const modelKey = (provider: string, modelId: string): string => `${provider}/${modelId}`;
+
+export function addTokens(a: TokenUsage, b: Partial<TokenUsage>): TokenUsage {
+  return {
+    input: a.input + (b.input ?? 0),
+    cacheRead: a.cacheRead + (b.cacheRead ?? 0),
+    cacheWrite: a.cacheWrite + (b.cacheWrite ?? 0),
+    output: a.output + (b.output ?? 0),
+    reasoning: a.reasoning + (b.reasoning ?? 0),
+  };
+}
+
+/** Dollar estimate from token counts and per-million rates; 0 when no rate is configured. */
+export function estimateCost(tokens: TokenUsage, rate?: ModelRate): number {
+  if (!rate) return 0;
+  const perM = (n: number, r: number) => (n * r) / 1_000_000;
+  const total =
+    perM(tokens.input, rate.inputPerMillion) +
+    perM(tokens.cacheRead, rate.cacheReadPerMillion) +
+    perM(tokens.cacheWrite, rate.cacheWritePerMillion) +
+    perM(tokens.output, rate.outputPerMillion) +
+    perM(tokens.reasoning, rate.reasoningPerMillion);
+  return Math.round(total * 1_000_000) / 1_000_000;
+}
+
+export function percentile(values: number[], p: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx]!;
+}
+
+export const median = (values: number[]): number => percentile(values, 50);

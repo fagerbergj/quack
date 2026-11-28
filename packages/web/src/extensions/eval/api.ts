@@ -1,0 +1,113 @@
+import { apiFetch, json } from '../../api.ts';
+
+export type EvalTrack = 'agent' | 'judge';
+
+export type Dataset = {
+  id: string; name: string; track: EvalTrack; description: string;
+  latestVersion: number; draftCount: number; createdAt: string; updatedAt: string;
+};
+
+export type DatasetVersion = { datasetId: string; version: number; note: string; caseHashes: string[]; createdAt: string };
+
+export type EvalCase = {
+  hash: string; id: string; datasetId: string; track: EvalTrack; title: string;
+  tags: string[]; body: Record<string, unknown>; labels: Record<string, unknown>; draft: boolean; createdAt: string;
+};
+
+export type RunSummary = {
+  totalTrials: number; completedTrials: number; failedTrials: number; passedTrials: number;
+  passRate: number; meanScore: number | null; medianActiveMs: number; p90ActiveMs: number;
+  medianJudgeMs: number; totalCostUsd: number; totalRequests: number;
+  f1?: number | null; escalationRate?: number | null; outages?: number;
+};
+
+export type EvalRun = {
+  id: string; track: EvalTrack; name: string; status: string; gitSha: string;
+  subject: Record<string, unknown>; datasetId: string; datasetVersion: number;
+  repeat: number; isBaseline: boolean; baselineTag?: string; summary?: RunSummary; createdAt: string;
+};
+
+export type ComparisonReport = {
+  id: string; track: EvalTrack; baselineRunId: string; candidateRunId: string;
+  verdict: 'pass' | 'regression' | 'mixed' | 'improved';
+  warnings: Array<{ code: string; message: string }>;
+  baseline: { id: string; name: string; gitSha: string; summary: RunSummary };
+  candidate: { id: string; name: string; gitSha: string; summary: RunSummary };
+  deltas: { passRate: number; meanScore: number | null; costUsd: number; medianActiveMs: number; p90ActiveMs: number; f1: number | null; escalationRate: number | null };
+  cases: Array<{
+    caseId: string; title: string; status: string;
+    baselinePassRate: number | null; candidatePassRate: number | null;
+    baselineSessionKey?: string; candidateSessionKey?: string;
+    baselineActiveMs: number; candidateActiveMs: number;
+  }>;
+  checks: Array<{ check: string; baselineMetRate: number | null; candidateMetRate: number | null; deltaMetRate: number | null; candidateEscalationRate: number | null }>;
+};
+
+export type ModelRate = {
+  provider: string; modelId: string;
+  inputPerMillion: number; cacheReadPerMillion: number; cacheWritePerMillion: number;
+  outputPerMillion: number; reasoningPerMillion: number; localEquivalent?: boolean;
+};
+
+export type DeploymentModelRow = { provider: string; modelId: string; contextWindow?: number; rate?: ModelRate };
+
+export type EvalSuite = {
+  id: string; name: string; track: EvalTrack; datasetId: string; datasetVersion: number | 'latest';
+  defaultRepeat: number; baselineRunId?: string | null; createdAt: string;
+};
+
+const post = <T>(path: string, body: unknown) =>
+  apiFetch(`apps/eval${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => json<T>(r));
+
+const patch = <T>(path: string, body: unknown) =>
+  apiFetch(`apps/eval${path}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => json<T>(r));
+
+const put = <T>(path: string, body: unknown) =>
+  apiFetch(`apps/eval${path}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => json<T>(r));
+
+export const listDatasets = (track?: EvalTrack) =>
+  apiFetch(`apps/eval/datasets${track ? `?track=${track}` : ''}`).then((r) => json<{ datasets: Dataset[] }>(r)).then((d) => d.datasets);
+
+export const createDataset = (body: { name: string; track: EvalTrack; description: string }) => post<Dataset>('/datasets', body);
+export const getDatasetVersions = (id: string) => apiFetch(`apps/eval/datasets/${encodeURIComponent(id)}/versions`).then((r) => json<{ versions: DatasetVersion[]; drafts: EvalCase[] }>(r));
+export const pinDatasetVersion = (id: string, note: string) => post<DatasetVersion>(`/datasets/${encodeURIComponent(id)}/versions`, { note });
+export const captureCase = (body: { datasetId: string; sessionKey: string; artifactKind?: string; title?: string }) => post<EvalCase>('/cases/capture', body);
+export const patchCase = (hash: string, body: { labels?: Record<string, unknown>; title?: string }) => patch<EvalCase>(`/cases/${encodeURIComponent(hash)}`, body);
+
+export const listRuns = (opts?: { track?: EvalTrack; baselineOnly?: boolean }) => {
+  const qs = new URLSearchParams({ ...(opts?.track && { track: opts.track }), ...(opts?.baselineOnly && { baselineOnly: 'true' }) }).toString();
+  return apiFetch(`apps/eval/runs${qs ? `?${qs}` : ''}`).then((r) => json<{ runs: EvalRun[] }>(r)).then((d) => d.runs);
+};
+
+export const splitModel = (s: string) => {
+  const i = s.indexOf('/');
+  const provider = i > 0 ? s.slice(0, i).trim() : '';
+  const modelId = i > 0 ? s.slice(i + 1).trim() : '';
+  return provider && modelId ? { provider, modelId } : undefined;
+};
+
+export const startEvalRun = (body: Record<string, unknown>) => post<EvalRun>('/runs', body);
+export const setRunBaseline = (runId: string, isBaseline: boolean) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/baseline`, { isBaseline });
+export const cancelEvalRun = (runId: string) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/cancel`, {});
+export const compareEvalRuns = (baselineRunId: string, candidateRunId: string) => post<ComparisonReport>('/comparisons', { baselineRunId, candidateRunId });
+export const fetchComparisonMarkdown = async (id: string): Promise<string> => {
+  const res = await apiFetch(`apps/eval/comparisons/${encodeURIComponent(id)}/markdown`);
+  if (!res.ok) await json(res);
+  return res.text();
+};
+
+export type EvalSessionRecord = {
+  sessionKey: string;
+  turns: number;
+  outcome: { status: string; reason?: string };
+  usage: { input: number; cacheRead: number; output: number };
+  artifacts: Record<string, Array<{ version: number; content: string; verdict?: { passed: boolean; score: number } | null }>>;
+};
+
+export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));
+
+export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
+export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);
+export const listSuites = () => apiFetch('apps/eval/suites').then((r) => json<{ suites: EvalSuite[] }>(r)).then((d) => d.suites);
+export const createSuite = (body: { name: string; track: EvalTrack; datasetId: string; defaultRepeat: number; environment?: { networkMode: string } }) => post<EvalSuite>('/suites', body);
+export const runSuite = (id: string, body: { name?: string; subject: Record<string, unknown>; repeat?: number }) => post<EvalRun>(`/suites/${encodeURIComponent(id)}/run`, body);

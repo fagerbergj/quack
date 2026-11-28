@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { createModels } from '@earendil-works/pi-ai';
+import { evalNowMs, inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { runEvalCli } from '../src/cli.ts';
+import { buildTrialEnv, bundleRepoRefs, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
+import type { EvalCase } from '../src/types.ts';
+
+test('buildTrialEnv passes toolchain and provider keys only, stripping host secrets', () => {
+  const deployment = { providers: { local: { baseUrl: 'http://127.0.0.1:11436/v1', models: { qwen: {} } } } } as never;
+  const hostEnv = {
+    PATH: '/usr/bin',
+    QUACK_LOCAL_API_KEY: 'local-key',
+    QUACK_ADMIN_TOKEN: 'secret-admin',
+    LANGFUSE_SECRET_KEY: 'secret-lf',
+    QUACK_PROXY_SECRET: 'secret-proxy',
+  };
+  const out = buildTrialEnv(deployment, { QUACK_SESSION_KEY: 'eval:r1:c1:0' }, hostEnv);
+  assert.equal(out.PATH, '/usr/bin');
+  assert.equal(out.QUACK_LOCAL_API_KEY, 'local-key');
+  assert.equal(out.QUACK_SESSION_KEY, 'eval:r1:c1:0');
+  assert.equal(out.QUACK_ADMIN_TOKEN, undefined);
+  assert.equal(out.LANGFUSE_SECRET_KEY, undefined);
+  assert.equal(out.QUACK_PROXY_SECRET, undefined);
+});
+
+test('evalNowMs parses frozen ISO timestamps, epoch ms, and falls back to wall clock', () => {
+  assert.equal(evalNowMs({ QUACK_EVAL_NOW: '2026-11-28T10:00:00.000Z' }), Date.parse('2026-11-28T10:00:00.000Z'));
+  assert.equal(evalNowMs({ QUACK_EVAL_NOW: '1700000000000' }), 1700000000000);
+  assert.ok(evalNowMs({}) > 0);
+  assert.ok(evalNowMs({ QUACK_EVAL_NOW: 'invalid' }) > 0);
+});
+
+test('HTTP VCR replays recorded responses offline, rejects misses with 599, and records in record mode', async () => {
+  const strict = await startVcrServer({
+    mode: 'strict-offline',
+    cassette: { version: 1, entries: [{ method: 'GET', url: 'https://example.com/doc?b=2&a=1', status: 200, contentType: 'text/plain', body: 'pinned page' }] },
+  });
+  try {
+    const hit = await fetch(`${strict.fetchProxyUrl}?url=${encodeURIComponent('https://example.com/doc?a=1&b=2')}`);
+    assert.equal(hit.status, 200);
+    assert.equal(await hit.text(), 'pinned page');
+
+    const miss = await fetch(`${strict.fetchProxyUrl}?url=${encodeURIComponent('https://example.com/unseen')}`);
+    assert.equal(miss.status, 599);
+    assert.equal(strict.misses().length, 1);
+  } finally {
+    await strict.close();
+  }
+
+  const recorder = await startVcrServer({
+    mode: 'record',
+    upstreamBase: { sleeper: 'https://api.sleeper.app' },
+    fetchImpl: async (url) => new Response(JSON.stringify({ week: 12, url: String(url) }), { status: 200, headers: { 'content-type': 'application/json' } }),
+  });
+  try {
+    const r = await fetch(`${recorder.url}/__svc/sleeper/v1/state/nfl`);
+    assert.equal(r.status, 200);
+    assert.equal(((await r.json()) as { week: number }).week, 12);
+    assert.equal(recorder.cassette().entries.length, 1);
+  } finally {
+    await recorder.close();
+  }
+});
+
+test('git bundle mirror clones offline and seedFiles writes workspace files while rejecting traversal', () => {
+  const work = mkdtempSync(join(tmpdir(), 'quack-git-src-'));
+  const sessionDir = mkdtempSync(join(tmpdir(), 'quack-ws-sess-'));
+  const cloneDir = mkdtempSync(join(tmpdir(), 'quack-git-clone-'));
+  const blobs = openBlobStore();
+  try {
+    const git = (args: string[]) => execFileSync('git', ['-C', work, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+    git(['init', '-q']);
+    writeFileSync(join(work, 'a.txt'), 'v1');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'base']);
+    const baseSha = git(['rev-parse', 'HEAD']);
+    writeFileSync(join(work, 'a.txt'), 'v2');
+    git(['add', '.']);
+    git(['commit', '-q', '-m', 'head']);
+    const headSha = git(['rev-parse', 'HEAD']);
+
+    const bundleBlob = bundleRepoRefs(work, baseSha, headSha, blobs);
+    assert.ok(bundleBlob);
+    const seedBlob = blobs.put(JSON.stringify({ 'notes/plan.md': 'hello' }));
+    const ws = prepareWorkspace({ owner: 'acme', repo: 'demo', baseSha, headSha, gitBundleBlob: bundleBlob, seedFilesBlob: seedBlob }, sessionDir, blobs);
+    try {
+      assert.ok(ws.gitBaseUrl);
+      execFileSync('git', ['clone', '-q', `${ws.gitBaseUrl}/acme/demo.git`, join(cloneDir, 'repo')]);
+      assert.equal(readFileSync(join(cloneDir, 'repo', 'a.txt'), 'utf8'), 'v2');
+      assert.equal(readFileSync(join(sessionDir, 'workspace', 'notes/plan.md'), 'utf8'), 'hello');
+    } finally {
+      ws.close();
+    }
+
+    const badSeed = blobs.put(JSON.stringify({ '../escape.txt': 'nope' }));
+    assert.throws(() => prepareWorkspace({ seedFilesBlob: badSeed }, sessionDir, blobs), /escapes workspace/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+    rmSync(sessionDir, { recursive: true, force: true });
+    rmSync(cloneDir, { recursive: true, force: true });
+  }
+});
+
+test('runAgentTrial injects frozen clock, VCR proxies, sleeper pinned facts, and preserves eval session dir', async () => {
+  const sessionsDir = mkdtempSync(join(tmpdir(), 'quack-agent-sess-'));
+  const blobs = openBlobStore();
+  const cassetteBlob = blobs.put(JSON.stringify({ version: 1, entries: [] }));
+  const factsBlob = blobs.put(JSON.stringify({ week: 12, team: 'T1' }));
+  let capturedEnv: Record<string, string> = {};
+  let capturedSessionDir = '';
+
+  const stubAdapter: EvalAdapter = {
+    kind: 'github.review',
+    services: {
+      'github.pr': async () => ({ env: { QUACK_SESSION_LISTENER_URL: 'http://127.0.0.1:1' }, captured: [], close: async () => {} }),
+    },
+  };
+  const evalCase: EvalCase = {
+    hash: 'h1', id: 'pr-1', datasetId: 'ds1', track: 'agent', title: 'PR 1', tags: [], labels: { quality: 'bad' },
+    provenance: { capturedAt: '2026-11-28T00:00:00Z' }, draft: false, createdAt: '2026-11-28T00:00:00Z',
+    body: {
+      agentKind: 'reviewer', inputs: ['Review PR'],
+      fixture: { frozenNow: '2026-11-28T09:00:00Z', docs: { 'github.pr': { pr: { number: 1 } } }, httpCassetteBlob: cassetteBlob, workflowFactsBlob: factsBlob },
+    },
+  };
+  try {
+    const out = await runAgentTrial(
+      evalCase,
+      { track: 'agent', agent: 'reviewer' },
+      { networkMode: 'strict-offline', sleeperMode: 'pinned-facts' },
+      { track: 'agent' },
+      {
+        adapters: [stubAdapter], blobs, deployment: { providers: {} } as never, models: createModels(),
+        rateOf: () => undefined, agentsDir: sessionsDir, sessionsDir,
+        executeTrial: async (ctx) => {
+          capturedEnv = ctx.env;
+          capturedSessionDir = ctx.sessionDir;
+          writeFileSync(join(ctx.sessionDir, 'trace.txt'), 'preserved');
+          return {
+            sessionKey: ctx.sessionKey, delivered: [], verdict: null,
+            assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, passed: true,
+            metrics: { wallMs: 50, queueWaitMs: 0, activeMs: 50, judgeMs: 0, turns: 1, revisions: 0, requestsByModel: {}, tokens: { input: 10, cacheRead: 0, cacheWrite: 0, output: 5, reasoning: 0 }, estimatedCostUsd: 0 },
+          };
+        },
+      },
+      { runId: 'run1', repeatIndex: 0 },
+    );
+    assert.equal(out.passed, true);
+    assert.equal(out.sessionKey, 'eval:run1:pr-1:0');
+    assert.equal(capturedEnv.QUACK_EVAL_NOW, '2026-11-28T09:00:00Z');
+    assert.equal(capturedEnv.QUACK_SESSION_LISTENER_URL, 'http://127.0.0.1:1');
+    assert.ok(capturedEnv.QUACK_EVAL_FETCH_PROXY.includes('/__fetch'));
+    assert.ok(capturedEnv.QUACK_EXA_URL.includes('/__svc/exa'));
+    assert.ok(capturedEnv.QUACK_SLEEPER_API_URL.includes('/__svc/sleeper'));
+    assert.ok(capturedEnv.QUACK_SLEEPER_FACTS_FILE);
+    assert.equal(existsSync(join(capturedSessionDir, 'trace.txt')), true);
+  } finally {
+    rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test('quack eval CLI manages datasets, rates, runs, baselines, and markdown comparisons against /apps/eval', async () => {
+  const ctx: AppContext = {
+    settings: {}, dbPath: ':memory:', distributorUrl: 'http://dist.local',
+    fetch: async () => new Response('{}'), peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: { local: { models: { qwen: {} } } } } as never, env: {}, subscribe: () => () => {},
+  };
+  const app = createEvalApp(ctx, {
+    executeTrial: async () => ({
+      passed: true,
+      metrics: { wallMs: 20, queueWaitMs: 0, activeMs: 20, judgeMs: 20, turns: 0, revisions: 0, requestsByModel: { qwen: 1 }, tokens: { input: 100, cacheRead: 0, cacheWrite: 0, output: 20, reasoning: 0 }, estimatedCostUsd: 0.0005 },
+    }),
+  });
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  const routedFetch: typeof fetch = (url, init) => baseFetch(String(url).replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
+  const runCmd = async (args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runEvalCli(['--url', 'http://eval.test', ...args], {}, { stdout: (s) => out.push(s), stderr: (s) => err.push(s) }, routedFetch);
+    return { code, stdout: out.join('\n'), stderr: err.join('\n') };
+  };
+  try {
+    assert.equal((await runCmd(['rate', 'local/qwen', '--in', '1', '--out', '2', '--local'])).code, 0);
+    assert.match((await runCmd(['rates'])).stdout, /local\s+qwen\s+1\s+2/);
+    const created = await runCmd(['dataset-create', 'cli-ds', '--track', 'judge', '--json']);
+    assert.equal(created.code, 0);
+    const ds = JSON.parse(created.stdout);
+    const b = app.blobs.put('{}');
+    app.store.addDraftCase({ id: 'c1', datasetId: ds.id, track: 'judge', title: 'C1', body: { artifactKind: 'k', versions: [{ version: 1, content: 'x', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
+    assert.equal((await runCmd(['pin', ds.id, '--note', 'v1'])).code, 0);
+
+    const r1 = JSON.parse((await runCmd(['judge-run', '--dataset', ds.id, '--kind', 'k', '--judge', 'local/qwen', '--name', 'base', '--json'])).stdout);
+    const r2 = JSON.parse((await runCmd(['judge-run', '--dataset', ds.id, '--kind', 'k', '--judge', 'local/qwen', '--name', 'cand', '--json'])).stdout);
+    await app.waitIdle();
+    assert.equal((await runCmd(['baseline', r1.id, '--tag', 'v1'])).code, 0);
+    const cmp = await runCmd(['compare', r1.id, r2.id, '--markdown']);
+    assert.equal(cmp.code, 0);
+    assert.match(cmp.stdout, /# Eval Comparison: cand vs base/);
+  } finally {
+    await app.stop();
+  }
+});

@@ -33,6 +33,7 @@
       ],
       "ignoreDependencies": [
         "@quack/contracts",
+        "@quack/eval",
         "@quack/github",
         "@quack/home",
         "@quack/judge",

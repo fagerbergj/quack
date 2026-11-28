@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { JsonValue } from '@earendil-works/chord';
 import type { Schema } from '@earendil-works/pi-schema';
 import type { Declaration, Judged, Rubric } from '@quack/judge';
@@ -5,7 +6,7 @@ import type { Step, StepContext } from '@quack/workflows';
 import { cardsKind } from './lineup/card.ts';
 import type { LineupInput } from './lineup/facts.ts';
 
-type JudgeDeps = { now?: () => number };
+type JudgeDeps = { now?: () => number; pinnedFactsFile?: string };
 
 /** How a card is judged from the facts it was built on: a declaration over the named inputs those facts give. */
 export type CardJudging<F> = { declaration: Declaration; inputs: (f: F) => unknown };
@@ -29,7 +30,13 @@ export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
   const judgeOf = cardJudge(job.rubric, job);
   const facts = (c: StepContext) => c.prior.facts as unknown as F;
   return [
-    { name: 'facts', kind: 'code', run: async (c) => (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue },
+    {
+      name: 'facts', kind: 'code',
+      run: async (c) => {
+        if (deps.pinnedFactsFile) return JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue;
+        return (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
+      },
+    },
     { name: 'card', kind: 'judged', artifact: cardsKind, schema: job.schema, prompt: (c) => job.prompt(facts(c)), card: (c, d) => job.card(facts(c), d as unknown as D), judge: (c) => judgeOf(facts(c)) },
   ];
 }

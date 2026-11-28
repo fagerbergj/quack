@@ -1,0 +1,195 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
+import { Evals } from './Evals.tsx';
+
+const RUNS = [
+  {
+    id: 'r1', track: 'judge', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111', subject: {},
+    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true, baselineTag: 'gold',
+    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.95, medianActiveMs: 120, p90ActiveMs: 150, medianJudgeMs: 120, totalCostUsd: 0.01, totalRequests: 2, f1: 1, escalationRate: 0 },
+    createdAt: '2026-11-28T00:00:00Z',
+  },
+  {
+    id: 'r2', track: 'judge', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222', subject: {},
+    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
+    summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 0.25, meanScore: 0.7, medianActiveMs: 140, p90ActiveMs: 180, medianJudgeMs: 140, totalCostUsd: 0.012, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
+    createdAt: '2026-11-28T01:00:00Z',
+  },
+];
+
+const DATASETS = [
+  { id: 'ds1', name: 'judge-core', track: 'judge', description: 'core', latestVersion: 1, draftCount: 1, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
+  { id: 'ds2', name: 'agent-unpinned', track: 'agent', description: 'unpinned', latestVersion: 0, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
+];
+
+const MODELS = [
+  {
+    provider: 'local', modelId: 'qwen', contextWindow: 262144,
+    rate: { provider: 'local', modelId: 'qwen', inputPerMillion: 1, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25, outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true },
+  },
+];
+
+const SUITES = [
+  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+];
+
+const VERSIONS = {
+  versions: [{ datasetId: 'ds1', version: 1, note: 'init', caseHashes: ['h1'], createdAt: '2026-11-28T00:00:00Z' }],
+  drafts: [{ hash: 'h2', id: 'c2', datasetId: 'ds1', track: 'judge', title: 'Draft case', tags: [], body: {}, labels: {}, draft: true, createdAt: '2026-11-28T00:00:00Z' }],
+};
+
+const REPORT = {
+  id: 'cmp1', track: 'judge', baselineRunId: 'r1', candidateRunId: 'r2', verdict: 'regression',
+  warnings: [{ code: 'git-sha-change', message: 'Code revision changed' }],
+  baseline: { id: 'r1', name: 'base-v1', gitSha: 'aaaa1111', summary: RUNS[0]!.summary },
+  candidate: { id: 'r2', name: 'cand-v2', gitSha: 'bbbb2222', summary: RUNS[1]!.summary },
+  deltas: { passRate: -0.75, meanScore: -0.25, costUsd: 0.002, medianActiveMs: 20, p90ActiveMs: 30, f1: -0.33, escalationRate: 0.25 },
+  cases: [{ caseId: 'c1', title: 'Case 1', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 }],
+  checks: [{ check: 'quality.valid', baselineMetRate: 1, candidateMetRate: 0.5, deltaMetRate: -0.5, candidateEscalationRate: 0.1 }],
+};
+
+const sentBody = (method: string, path: string) => {
+  const hit = fetchMock.mock.calls.find(([u, init]) => String(u) === path && (init?.method ?? 'GET') === method);
+  expect(hit, `expected ${method} ${path}`).toBeDefined();
+  return hit?.[1]?.body ? JSON.parse(String(hit[1].body)) : undefined;
+};
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('Evals', () => {
+  useHarness(() => ({
+    'GET /apps/eval/runs': { runs: RUNS },
+    'GET /apps/eval/suites': { suites: SUITES },
+    'GET /apps/eval/datasets': { datasets: DATASETS },
+    'GET /apps/eval/datasets/ds1/versions': VERSIONS,
+    'GET /apps/eval/models': { models: MODELS, rates: [] },
+    'POST /apps/eval/comparisons': REPORT,
+    'POST /apps/eval/runs': { ...RUNS[1], id: 'r3' },
+    'POST /apps/eval/runs/r2/baseline': { ...RUNS[1], isBaseline: true },
+    'POST /apps/eval/runs/r-live/cancel': { ...RUNS[1], id: 'r-live', status: 'cancelled' },
+    'POST /apps/eval/suites': { ...SUITES[0], id: 's2', name: 'new-suite' },
+    'POST /apps/eval/suites/s1/run': { ...RUNS[1], id: 'r4' },
+    'POST /apps/eval/cases/capture': VERSIONS.drafts[0],
+    'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
+    'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
+    'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
+    'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': {
+      sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' },
+      usage: { input: 500, cacheRead: 200, output: 120 },
+      artifacts: { 'github.review': [{ version: 1, content: 'LGTM review body', verdict: { passed: true, score: 0.9 } }] },
+    },
+  }));
+
+  test('renders runs with failed count, compares runs with F1/time, inspects trial session, and toggles baseline', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+    expect(screen.getByText('gold')).toBeInTheDocument();
+    expect(screen.getByText(/1\/4, 2 failed/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
+    expect(sentBody('POST', 'apps/eval/comparisons')).toEqual({ baselineRunId: 'r1', candidateRunId: 'r2' });
+    expect(screen.getByText('regression')).toBeInTheDocument();
+    expect(screen.getByText('F1')).toBeInTheDocument();
+    expect(screen.getByText('Escalation')).toBeInTheDocument();
+    expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'cand' }));
+    expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
+    expect(screen.getByText('LGTM review body')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Set baseline' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
+  });
+
+  test('validates malformed model input in launcher and submits valid judge run', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }));
+    fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'no-slash' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('provider/model');
+    expect(fetchMock.mock.calls.some(([u, init]) => u === 'apps/eval/runs' && init?.method === 'POST')).toBe(false);
+
+    fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'local/qwen' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
+      track: 'judge', datasetId: 'ds1', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null },
+    }));
+  });
+
+  test('streams live run updates, reopens after drop, and cancels active run', async () => {
+    routes['GET /apps/eval/runs'] = { runs: [{ ...RUNS[1], id: 'r-live', status: 'running', summary: undefined }] };
+    routes['GET /sessions'] = { sessions: [] };
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('cand-v2')).toBeInTheDocument();
+
+    const url = 'apps/eval/runs/r-live/watch';
+    expect(streamsOf(url)).toHaveLength(1);
+    const before = fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length;
+    streamsOf(url)[0]!.emit('update', { type: 'trial.completed' });
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length).toBeGreaterThan(before));
+
+    vi.useFakeTimers();
+    streamsOf(url)[0]!.fail();
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(streamsOf(url)).toHaveLength(2);
+    vi.useRealTimers();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r-live/cancel')).toEqual({}));
+  });
+
+  test('creates and runs suites, captures/labels/pins datasets, and preserves hidden rate fields on save', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-controls', 'eval-panel-suites');
+    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'eval-panel-suites');
+    fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'nightly-judge' } });
+    fireEvent.change(screen.getAllByRole('combobox')[0]!, { target: { value: 'judge' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'nightly-judge', track: 'judge', datasetId: 'ds1' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run suite' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites/s1/run')).toMatchObject({ subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Datasets' }));
+    expect(await screen.findByText('Draft case')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText(/Capture from session key/), { target: { value: 'research:abc' } });
+    fireEvent.change(screen.getByPlaceholderText(/Artifact kind/), { target: { value: 'research.report' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Capture' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/cases/capture')).toEqual({ datasetId: 'ds1', sessionKey: 'research:abc', artifactKind: 'research.report' }));
+    fireEvent.change(screen.getByLabelText('Label for Draft case'), { target: { value: 'pass' } });
+    await waitFor(() => expect(sentBody('PATCH', 'apps/eval/cases/h2')).toEqual({ labels: { expectedPassed: true } }));
+    fireEvent.change(screen.getByPlaceholderText('Version note'), { target: { value: 'v2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Pin v2' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/datasets/ds1/versions')).toEqual({ note: 'v2' }));
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Model rates' }));
+    expect(await screen.findByText('local/qwen')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '1.5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toEqual({
+      provider: 'local', modelId: 'qwen',
+      inputPerMillion: 1.5, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25,
+      outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true,
+    }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+  });
+
+  test('shows a calm message when the eval extension is not mounted', async () => {
+    const missing = new Fail(404, { detail: 'no such app' });
+    routes['GET /apps/eval/runs'] = missing;
+    routes['GET /apps/eval/suites'] = missing;
+    routes['GET /apps/eval/datasets'] = missing;
+    routes['GET /apps/eval/models'] = missing;
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Eval extension is not mounted.');
+  });
+});

@@ -16,6 +16,7 @@ export type LineupDeps = {
   client: SleeperClient;
   news?: FactsDeps['news'];
   now?: () => number;
+  pinnedFactsFile?: string;
   /** A decision model such as Clef, asked the judge's local questions first. */
   decisionModel?: DecisionModelRef;
 };

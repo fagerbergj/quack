@@ -1,0 +1,268 @@
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { MutableModels } from '@earendil-works/pi-ai';
+import type { Verdict } from '@quack/judge';
+import type { DeploymentFile, EvalAdapter, EvalService } from '@quack/sdk';
+import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
+import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
+import type { BlobStore } from './blobs.ts';
+import { drive, stopChild, type Answered } from './driver.ts';
+import { prepareWorkspace } from './git-mirror.ts';
+import { runJudgeTrial } from './judge-runner.ts';
+import { emptyTokens, estimateCost } from './rates.ts';
+import { asJudged, readSession, type SessionRecord } from './record.ts';
+import type {
+  AgentCaseBody,
+  AgentCriteria,
+  AgentLabels,
+  AgentSubject,
+  AgentTrialAssertions,
+  EnvironmentProfile,
+  EvalCase,
+  ModelRate,
+  TrialMetrics,
+} from './types.ts';
+import { startVcrServer, type VcrCassette, type VcrServer } from './vcr.ts';
+
+const DEFAULT_RUNTIME = fileURLToPath(new URL('../../runtime/src/main.ts', import.meta.url));
+const REPLAY_OUTAGE_HOURS = 5 / 60;
+const DEFAULT_TIMEOUT_MS = 30 * 60_000;
+
+export type AgentRunnerDeps = {
+  adapters: EvalAdapter[];
+  blobs: BlobStore;
+  deployment: DeploymentFile;
+  models: MutableModels;
+  rateOf: (provider: string, modelId: string) => ModelRate | undefined;
+  agentsDir: string;
+  sessionsDir?: string;
+  runtimePath?: string;
+  now?: () => number;
+  /** Test seam to replace spawning a real child process in unit tests. */
+  executeTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
+};
+
+export type PreparedAgentRun = {
+  evalCase: EvalCase;
+  subject: AgentSubject;
+  environment: EnvironmentProfile;
+  criteria: AgentCriteria;
+  sessionKey: string;
+  sessionDir: string;
+  env: Record<string, string>;
+};
+
+export type AgentTrialOutput = {
+  sessionKey: string;
+  delivered: unknown[];
+  verdict: Verdict | null;
+  assertions: AgentTrialAssertions;
+  passed: boolean;
+  metrics: TrialMetrics;
+  error?: string;
+};
+
+function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string): string {
+  const srcDir = join(agentsDir, subject.agent);
+  const srcJson = join(srcDir, 'agent.json');
+  if (!existsSync(srcJson)) throw new Error(`no agent bundle for "${subject.agent}" at ${srcJson}`);
+  const def = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, Record<string, unknown> | unknown>;
+  if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
+  if (subject.configPatch) Object.assign(def, subject.configPatch);
+  if (subject.inLoopJudge) {
+    const exts = (def.extensions ?? (def.extensions = {})) as Record<string, Record<string, unknown>>;
+    if (subject.inLoopJudge.enabled === false) delete exts.judge;
+    else exts.judge = { ...exts.judge, ...subject.inLoopJudge };
+  }
+  const exts = def.extensions as Record<string, Record<string, unknown>> | undefined;
+  if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
+    exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
+  }
+  const promptName = typeof def.prompt === 'string' ? def.prompt : 'prompt.md';
+  const promptContent = subject.promptOverride ?? (existsSync(join(srcDir, promptName)) ? readFileSync(join(srcDir, promptName), 'utf8') : '');
+  mkdirSync(outDir, { recursive: true });
+  writeFileSync(join(outDir, promptName), promptContent, 'utf8');
+  const agentPath = join(outDir, 'agent.json');
+  writeFileSync(agentPath, JSON.stringify(def, null, 2), 'utf8');
+  return agentPath;
+}
+
+const finalArtifacts = (record: SessionRecord): Record<string, string> =>
+  Object.fromEntries(Object.entries(record.artifacts).flatMap(([k, vs]) => (vs.length ? [[k, vs.at(-1)!.content]] : [])));
+
+const newestVerdict = (record: SessionRecord, kind?: string): Verdict | null =>
+  ((kind ? record.artifacts[kind] : Object.values(record.artifacts)[0])?.at(-1)?.verdict as Verdict | null | undefined) ?? null;
+
+const revisionsOf = (record: SessionRecord): number =>
+  Object.values(record.artifacts).reduce((s, vs) => s + Math.max(0, vs.length - 1), 0);
+
+function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolean {
+  if (!criteria.evaluatorModels) return false;
+  if (!verdict) return true;
+  if (criteria.rubricVersion !== undefined && !verdict.rubric.endsWith(`@${criteria.rubricVersion}`)) return true;
+  const targetModel = criteria.evaluatorModels.judgeModel.modelId;
+  const used = new Set(verdict.checks.flatMap((c) => Object.keys(c.resolvers)));
+  return used.size > 0 && !used.has(targetModel) && !used.has('code');
+}
+
+async function maybeRegrade(record: SessionRecord, kind: string | undefined, existing: Verdict | null, criteria: AgentCriteria, deps: AgentRunnerDeps, memo: string) {
+  if (!kind || !shouldRegrade(existing, criteria)) return { verdict: existing, regraded: false, judgeMs: 0 };
+  const adapter = deps.adapters.find((a) => a.kind === kind && a.judge);
+  const sealed = record.artifacts[kind]?.at(-1);
+  if (!adapter?.judge || !sealed) return { verdict: existing, regraded: false, judgeMs: 0 };
+  const inputs = await adapter.judge.inputs(asJudged(record, kind, sealed.version), sealed.content).catch(() => undefined);
+  if (!inputs) return { verdict: existing, regraded: false, judgeMs: 0 };
+  const synthetic: EvalCase = {
+    hash: '', id: memo, datasetId: '', track: 'judge', title: memo, tags: [], labels: {},
+    provenance: { capturedAt: '' }, draft: false, createdAt: '',
+    body: { artifactKind: kind, versions: [{ version: sealed.version, content: sealed.content, evidenceInputsBlob: deps.blobs.put(JSON.stringify(inputs)) }] },
+  };
+  const out = await runJudgeTrial(synthetic, { track: 'judge', artifactKind: kind, judgeModel: criteria.evaluatorModels!.judgeModel, decisionModel: criteria.evaluatorModels!.decisionModel ?? null }, { track: 'judge' }, deps, memo);
+  return { verdict: out.verdict, regraded: true, judgeMs: out.metrics.judgeMs };
+}
+
+function budgetsOk(b: AgentCriteria['budgets'], metrics: TrialMetrics): boolean {
+  if (!b) return true;
+  if (b.maxCostUsd !== undefined && metrics.estimatedCostUsd > b.maxCostUsd) return false;
+  if (b.maxActiveMs !== undefined && metrics.activeMs > b.maxActiveMs) return false;
+  return b.maxRevisions === undefined || metrics.revisions <= b.maxRevisions;
+}
+
+function evaluateAgentPass(verdict: Verdict | null, assertions: AgentTrialAssertions, criteria: AgentCriteria, metrics: TrialMetrics, error?: string): boolean {
+  if (error) return false;
+  if (criteria.requireDelivered && !assertions.delivered) return false;
+  if (criteria.requireZeroCodeGatesFailed && Object.entries(assertions.codeScores).some(([k, v]) => k.endsWith('.code_gates_failed') && v > 0)) return false;
+  if (verdict && !verdict.passed) return false;
+  if (assertions.caught === false || assertions.falseBlock === true) return false;
+  return budgetsOk(criteria.budgets, metrics);
+}
+
+/** Builds an allowlisted trial environment: toolchain basics + deployment provider keys only, never host secrets. */
+export function buildTrialEnv(deployment: DeploymentFile, trialEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const allowed = providerEnv(parseDeployment(deployment));
+  return { ...shellEnv(source, allowed), ...trialEnv };
+}
+
+async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, subject: AgentSubject, environment: EnvironmentProfile, scratchDir: string, sessionDir: string, deps: AgentRunnerDeps) {
+  const now = deps.now ?? Date.now;
+  const deployFile = join(scratchDir, 'deployment.json');
+  writeFileSync(deployFile, JSON.stringify(deps.deployment, null, 2), 'utf8');
+  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'));
+  const token = randomUUID();
+  const tokenFile = join(sessionDir, '.launch-token');
+  writeFileSync(tokenFile, token, { mode: 0o600 });
+  const fullEnv = buildTrialEnv(deps.deployment, { ...env, QUACK_CONFIG: deployFile, QUACK_AGENT: agentFile, QUACK_SESSION_TOKEN_FILE: tokenFile, PORT: '0' });
+  const started = now();
+  const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  let stderr = '';
+  child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
+  const answered: Answered[] = [];
+  let error: string | undefined;
+  try {
+    const port = await childPort(child, 'runtime', Math.max(1000, deadline - now()));
+    await drive({ url: `http://127.0.0.1:${port}`, token }, body.inputs, body.userScript ?? {}, answered, deadline, child);
+  } catch (err) {
+    const lines = stderr.trim().split('\n');
+    const cause = lines.find((l) => /^\w*Error\b/.test(l)) ?? lines.at(-1);
+    error = `${(err as Error).message}${cause ? `: ${cause}` : ''}`;
+  } finally {
+    await stopChild(child);
+  }
+  return { wallMs: Math.max(0, now() - started), error };
+}
+
+async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs: number, error: string | undefined, delivered: unknown[], labels: AgentLabels, subject: AgentSubject, criteria: AgentCriteria, deps: AgentRunnerDeps): Promise<AgentTrialOutput> {
+  const record = await readSession(sessionDir);
+  const runError = error ?? (record.outcome.status === 'unanswered' ? `unanswered: ${record.outcome.reason || 'unknown'}` : undefined);
+  const codeScores = await adapterScores(deps.adapters, record);
+  const kind = criteria.artifactKind ?? Object.keys(record.artifacts)[0];
+  const graded = await maybeRegrade(record, kind, newestVerdict(record, kind), criteria, deps, sessionKey);
+  const blocks = blocksOf(deps.adapters)(finalArtifacts(record));
+  const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
+  const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
+  const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, output: record.usage.output };
+  const rate = subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined;
+  const metrics: TrialMetrics = {
+    wallMs, queueWaitMs: 0, activeMs: Math.max(0, wallMs - graded.judgeMs), judgeMs: graded.judgeMs,
+    turns: record.turns, revisions: revisionsOf(record),
+    requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
+    tokens, estimatedCostUsd: estimateCost(tokens, rate),
+  };
+  const assertions: AgentTrialAssertions = { delivered: delivered.length > 0, blocks, caught, falseBlock, codeScores, finalScore: graded.verdict?.score ?? null, regraded: graded.regraded };
+  const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError);
+  return { sessionKey, delivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
+}
+
+async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps) {
+  const services = servicesOf(deps.adapters);
+  const doubles: EvalService[] = [];
+  for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
+    if (services[docKind]) doubles.push(await services[docKind]!(pin));
+  }
+  const cassetteRaw = body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
+  const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
+  const vcr: VcrServer | undefined = cassette || environment.networkMode !== 'live'
+    ? await startVcrServer({ mode: environment.networkMode, cassette, upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app' } })
+    : undefined;
+  let factsFile: string | undefined;
+  if (environment.sleeperMode === 'pinned-facts' && body.fixture.workflowFactsBlob) {
+    const raw = deps.blobs.getText(body.fixture.workflowFactsBlob);
+    if (raw) {
+      factsFile = join(scratchDir, 'sleeper-facts.json');
+      writeFileSync(factsFile, raw, 'utf8');
+    }
+  }
+  return { doubles, vcr, factsFile };
+}
+
+/** Runs one Agent Track trial inside a deterministic offline environment with preserved eval session storage. */
+export async function runAgentTrial(
+  evalCase: EvalCase,
+  subject: AgentSubject,
+  environment: EnvironmentProfile,
+  criteria: AgentCriteria,
+  deps: AgentRunnerDeps,
+  ids: { runId: string; repeatIndex: number },
+): Promise<AgentTrialOutput> {
+  const body = evalCase.body as AgentCaseBody;
+  const sessionKey = `eval:${ids.runId}:${evalCase.id}:${ids.repeatIndex}`;
+  const preserve = Boolean(deps.sessionsDir);
+  const sessionDir = preserve ? join(deps.sessionsDir!, sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_')) : mkdtempSync(join(tmpdir(), 'quack-eval-session-'));
+  mkdirSync(sessionDir, { recursive: true });
+  const scratchDir = mkdtempSync(join(tmpdir(), 'quack-eval-cfg-'));
+  let workspace: ReturnType<typeof prepareWorkspace> | undefined;
+  let doubles: EvalService[] = [];
+  let vcr: VcrServer | undefined;
+  try {
+    workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
+    const started = await startEnvDoubles(body, environment, scratchDir, deps);
+    doubles = started.doubles;
+    vcr = started.vcr;
+    const env: Record<string, string> = {
+      QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
+      QUACK_SESSION_DIR: sessionDir,
+      QUACK_SESSION_KEY: sessionKey,
+      ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
+      ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
+      ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
+      ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
+      ...Object.assign({}, ...doubles.map((d) => d.env)),
+    };
+    if (deps.executeTrial) return await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
+    const { wallMs, error } = await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps);
+    return await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+  } finally {
+    await Promise.all(doubles.map((d) => d.close()));
+    await vcr?.close();
+    workspace?.close();
+    rmSync(scratchDir, { recursive: true, force: true });
+    if (!preserve) rmSync(sessionDir, { recursive: true, force: true });
+  }
+}
+
+export const defaultAgentsDir = () => join(dirname(fileURLToPath(import.meta.url)), '../../../agents');

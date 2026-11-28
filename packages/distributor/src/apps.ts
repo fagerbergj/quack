@@ -75,7 +75,7 @@ export async function mountApps(deployment: DeploymentFile, manifests: Extension
     if (!manifest?.app) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
     const missing = (manifest.peers ?? []).filter((p) => !(p in (deployment.extensions ?? {})));
     if (missing.length) throw new Error(`extensions.${name}: needs ${missing.join(', ')} listed too, which it calls`);
-    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen) });
+    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), manifests });
     apps[name] = Object.assign(app, { pages: manifest.pages });
   }
   return apps;

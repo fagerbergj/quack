@@ -122,7 +122,7 @@ export async function stopChild(child: ChildProcess, graceMs = KILL_AFTER_MS, se
 
 /** Runs `tool` once in a scripted one-tool session at `dir`: the judge's calls need a tool's api, so a session hosts them. */
 export async function driveTool(models: MutableModels, dir: string, tool: ToolRegistration<any, any>, requestId: string): Promise<void> {
-  const faux = fauxProvider({ models: [{ id: 'driver' }] });
+  const faux = fauxProvider({ provider: `driver-${requestId}`, models: [{ id: 'driver' }] });
   faux.setResponses([fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
   models.setProvider(faux.provider);
   const m = faux.getModel();

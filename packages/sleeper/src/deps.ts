@@ -1,4 +1,4 @@
-import { appEndpoint } from '@quack/sdk';
+import { appEndpoint, evalNowMs } from '@quack/sdk';
 import { createSleeperClient } from './client.ts';
 import { exaNews } from './lineup/news.ts';
 import type { LineupDeps } from './lineup/workflow.ts';
@@ -19,11 +19,12 @@ export function appGet() {
 const clients = new Map<string, SleeperClient>();
 
 /** One client per session process, whose players dump is the app's day-long copy: Sleeper asks for that fetch at most daily. */
-export function sessionClient(): SleeperClient {
+export function sessionClient(env: Env = process.env): SleeperClient {
   const { url, token } = appEndpoint('sleeper');
-  const key = `${url}\n${token}`;
+  const baseUrl = env.QUACK_SLEEPER_API_URL || undefined;
+  const key = `${url}\n${token}\n${baseUrl ?? ''}`;
   const get = appGet();
-  if (!clients.has(key)) clients.set(key, createSleeperClient({ players: () => get('/players') }));
+  if (!clients.has(key)) clients.set(key, createSleeperClient({ ...(baseUrl && { baseUrl }), now: () => evalNowMs(env), players: () => get('/players') }));
   return clients.get(key)!;
 }
 
@@ -41,5 +42,5 @@ export function sessionNews(env: Env = process.env): NewsSearch | undefined {
 /** A job's wiring from the environment: the Sleeper API, with the players dump from the Sleeper app, and, when QUACK_EXA_API_KEY is set, news. */
 export function depsFromEnv(env: Env = process.env): LineupDeps {
   // Without the Exa key the news checks are simply not scored, and the verdict says so.
-  return { client: sessionClient(), news: sessionNews(env) };
+  return { client: sessionClient(env), news: sessionNews(env), now: () => evalNowMs(env), ...(env.QUACK_SLEEPER_FACTS_FILE && { pinnedFactsFile: env.QUACK_SLEEPER_FACTS_FILE }) };
 }
