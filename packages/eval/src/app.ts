@@ -418,7 +418,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     handle,
     start: () => scheduler.start(),
     async stop() {
-      for (const close of [...openStreams]) close();
+      for (const close of openStreams) close();
       await scheduler.stop();
       store.close();
     },
