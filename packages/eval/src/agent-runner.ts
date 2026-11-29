@@ -208,9 +208,9 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
   for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
     if (services[docKind]) doubles.push(await services[docKind]!(pin));
   }
-  const cassetteRaw = body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
+  const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
   const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
-  const vcr: VcrServer | undefined = cassette || environment.networkMode !== 'live'
+  const vcr: VcrServer | undefined = environment.networkMode !== 'live'
     ? await startVcrServer({ mode: environment.networkMode, cassette, upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app' } })
     : undefined;
   let factsFile: string | undefined;
@@ -248,15 +248,16 @@ export async function runAgentTrial(
     const started = await startEnvDoubles(body, environment, scratchDir, deps);
     doubles = started.doubles;
     vcr = started.vcr;
+    const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : process.env.QUACK_EXA_API_KEY;
     const env: Record<string, string> = {
       QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
       QUACK_SESSION_DIR: sessionDir,
       QUACK_SESSION_KEY: sessionKey,
       ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
       ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
-      ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
-      // Live mode intentionally forwards QUACK_EXA_API_KEY so researcher can query Exa; strict-offline uses the VCR stub.
-      ...(!vcr && environment.networkMode === 'live' && process.env.QUACK_EXA_API_KEY && { QUACK_EXA_API_KEY: process.env.QUACK_EXA_API_KEY }),
+      ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
+      // Live and record modes forward the real Exa key for upstream search; strict-offline uses the VCR stub.
+      ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }),
       ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
       ...Object.assign({}, ...doubles.map((d) => d.env)),
     };

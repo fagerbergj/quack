@@ -111,7 +111,12 @@ export async function startVcrServer(opts: {
       return;
     }
     try {
-      const up = await doFetch(target, { method, body: rawBody.length ? new Uint8Array(rawBody) : undefined });
+      const headers: Record<string, string> = {};
+      for (const name of ['content-type', 'accept', 'x-api-key', 'authorization']) {
+        const val = req.headers[name];
+        if (typeof val === 'string' && val) headers[name] = val;
+      }
+      const up = await doFetch(target, { method, headers, body: rawBody.length ? new Uint8Array(rawBody) : undefined });
       const buf = Buffer.from(await up.arrayBuffer());
       const contentType = up.headers.get('content-type') ?? 'application/octet-stream';
       const entry: VcrEntry = { method, url: target, ...(bHash && { bodyHash: bHash }), status: up.status, contentType, body: buf.toString('base64'), encoding: 'base64' };
