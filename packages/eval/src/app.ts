@@ -272,7 +272,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const datasetId = url.searchParams.get('datasetId') ?? undefined;
     const suiteId = url.searchParams.get('suiteId') ?? undefined;
     const track = (url.searchParams.get('track') as EvalTrack | null) ?? undefined;
-    const runs = store.listRuns({ datasetId, suiteId, track }).filter((r) => r.status === 'completed');
+    const runs = store.listRuns({ datasetId, suiteId, track }).filter((r) => r.status === 'completed' || r.status === 'failed');
     const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
     const caseTitles = new Map<string, string>();
     for (const r of runs) {
@@ -282,7 +282,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return buildDashboard(runs, trialsByRun, caseTitles, prefs, { datasetId, suiteId, track });
   }
 
-  function matrixBase(suite: ReturnType<EvalStore['getSuite']>, raw: JsonBody): JsonBody {
+  function suiteRunBase(suite: ReturnType<EvalStore['getSuite']>, raw: JsonBody): JsonBody {
     if (!suite) return raw;
     return {
       ...raw, suiteId: suite.id, track: suite.track, datasetId: suite.datasetId,
@@ -295,23 +295,28 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   function startMatrix(raw: JsonBody): EvalRun[] {
     if (!Array.isArray(raw.arms) || !raw.arms.length) throw new BadRequest('arms must be a non-empty array');
+    if (raw.arms.length > 24) throw new BadRequest('arms cannot exceed 24 per matrix');
     const suite = typeof raw.suiteId === 'string' && raw.suiteId ? needSuite(raw.suiteId) : undefined;
     const prefix = typeof raw.namePrefix === 'string' && raw.namePrefix.trim() ? raw.namePrefix.trim() : (suite?.name ?? 'matrix');
-    const base = matrixBase(suite, raw);
-    return (raw.arms as Array<Record<string, unknown>>).map((entry, idx) => {
-      const label = typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : `arm-${idx + 1}`;
-      return startRun({ ...base, name: `${prefix} · ${label}`, subject: entry.subject });
-    });
+    const base = suiteRunBase(suite, raw);
+    const { track } = resolveRunInputs(store, base);
+    const entries = (raw.arms as Array<Record<string, unknown>>).map((entry, idx) => ({
+      label: typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : `arm-${idx + 1}`,
+      subject: validateSubject(track, entry.subject),
+    }));
+    return entries.map((e) => startRun({ ...base, name: `${prefix} · ${e.label}`, subject: e.subject }));
   }
 
   function recordPreference(b: JsonBody) {
     const winner = b.winner;
     if (winner !== 'left' && winner !== 'right' && winner !== 'tie') throw new BadRequest('winner must be "left", "right", or "tie"');
+    const [leftRun, rightRun] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
+    if (leftRun.datasetId !== rightRun.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
     return store.savePreference({
-      datasetId: requireString(b.datasetId, 'datasetId'),
+      datasetId: leftRun.datasetId,
       caseId: requireString(b.caseId, 'caseId'),
-      leftRunId: requireString(b.leftRunId, 'leftRunId'),
-      rightRunId: requireString(b.rightRunId, 'rightRunId'),
+      leftRunId: leftRun.id,
+      rightRunId: rightRun.id,
       winner: winner as AbWinner,
       note: typeof b.note === 'string' && b.note.trim() ? b.note.trim() : undefined,
       blind: Boolean(b.blind),
@@ -453,7 +458,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method !== 'POST') return void methodNotAllowed(res, 'POST');
       const s = needSuite(match[1]);
       const b = await readJson(req);
-      send(res, 201, startRun({ ...b, suiteId: s.id, track: s.track, datasetId: s.datasetId, datasetVersion: b.datasetVersion ?? s.datasetVersion, environment: b.environment ?? s.environment, criteria: b.criteria ?? s.criteria, repeat: b.repeat ?? s.defaultRepeat, name: b.name ?? s.name }));
+      send(res, 201, startRun({ ...suiteRunBase(s, b), name: b.name ?? s.name }));
     }],
     [/^\/suites\/([^/]+)$/, ({ method, match, res }) => {
       if (method === 'GET') return void send(res, 200, needSuite(match[1]));

@@ -110,7 +110,7 @@ export type AbPreference = { id: string; datasetId: string; caseId: string; left
 export type DashboardArm = {
   runId: string; name: string; modelLabel: string; isBaseline: boolean;
   passRate: number; meanScore: number | null; passedTrials: number; totalTrials: number;
-  costPerTaskUsd: number; costPerPassedTaskUsd: number | null;
+  costPerTaskUsd: number | null; costPerPassedTaskUsd: number | null;
   medianActiveMs: number; p90ActiveMs: number; activeMsPerPassedTask: number | null;
   cacheHitRate: number | null; tokensPerActiveSec: number | null;
   humanWins: number; humanLosses: number; humanTies: number;
@@ -122,7 +122,7 @@ export type DashboardCaseRow = {
   cells: Record<string, { passed: boolean | null; activeMs: number; costUsd: number }>;
 };
 
-export type DashboardSummary = { arms: DashboardArm[]; cases: DashboardCaseRow[]; preferencesCount: number };
+export type DashboardSummary = { warnings?: string[]; arms: DashboardArm[]; cases: DashboardCaseRow[]; preferencesCount: number };
 
 export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));
 

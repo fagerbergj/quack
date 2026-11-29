@@ -400,7 +400,7 @@ export type DashboardArm = {
   f1: number | null;
   escalationRate: number | null;
   totalCostUsd: number;
-  costPerTaskUsd: number;
+  costPerTaskUsd: number | null;
   costPerPassedTaskUsd: number | null;
   medianActiveMs: number;
   p90ActiveMs: number;
@@ -411,7 +411,6 @@ export type DashboardArm = {
   meanRevisions: number;
   tokens: TokenUsage;
   cacheHitRate: number | null;
-  reasoningShare: number | null;
   tokensPerActiveSec: number | null;
   humanWins: number;
   humanLosses: number;
@@ -439,6 +438,7 @@ export type DashboardSummary = {
   datasetId?: string;
   suiteId?: string;
   track?: EvalTrack;
+  warnings: string[];
   arms: DashboardArm[];
   cases: DashboardCaseRow[];
   preferencesCount: number;

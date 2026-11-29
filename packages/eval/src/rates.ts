@@ -1,8 +1,14 @@
-import type { ModelRate, TokenUsage } from './types.ts';
+import type { EvalSubject, ModelRate, TokenUsage } from './types.ts';
 
 export const emptyTokens = (): TokenUsage => ({ input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 });
 
 export const modelKey = (provider: string, modelId: string): string => `${provider}/${modelId}`;
+
+/** Canonical model key for grouping trials in model-affinity scheduling. */
+export function primaryModelKey(subject: EvalSubject): string {
+  if (subject.track === 'judge') return modelKey(subject.judgeModel.provider, subject.judgeModel.modelId);
+  return subject.model ? modelKey(subject.model.provider, subject.model.modelId) : `agent:${subject.agent}`;
+}
 
 export function addTokens(a: TokenUsage, b: Partial<TokenUsage>): TokenUsage {
   return {

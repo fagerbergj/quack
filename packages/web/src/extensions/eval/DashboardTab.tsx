@@ -6,7 +6,19 @@ const fmtPct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(1
 const fmtUsd = (v: number | null) => (v == null ? '—' : `$${v.toFixed(4)}`);
 const fmtSec = (ms: number | null) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)}s`);
 
-type Point = { id: string; label: string; x: number; y: number; pareto: boolean; isBaseline: boolean };
+type Point = { id: string; label: string; x: number; y: number; pareto: boolean };
+
+/** Marks Pareto-optimal points directly on the plotted (minimize x, maximize y) coordinates. */
+function buildPoints(arms: DashboardArm[], getX: (a: DashboardArm) => number | null, getY: (a: DashboardArm) => number | null): Point[] {
+  const raw = arms.flatMap((a) => {
+    const [x, y] = [getX(a), getY(a)];
+    return x != null && y != null ? [{ id: a.runId, label: a.name, x, y, pareto: false }] : [];
+  });
+  return raw.map((p) => ({
+    ...p,
+    pareto: !raw.some((q) => q.id !== p.id && q.y >= p.y && q.x <= p.x && (q.y > p.y || q.x < p.x)),
+  }));
+}
 
 function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   title: string; xLabel: string; yLabel: string; points: Point[]; fmtX: (n: number) => string;
@@ -17,6 +29,7 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   const sy = (y: number) => H - PAD - Math.max(0, Math.min(1, y)) * (H - PAD * 1.6);
   const frontier = points.filter((p) => p.pareto).sort((a, b) => a.x - b.x);
   const poly = frontier.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
+  const inlineLabels = points.length <= 6;
 
   return (
     <figure className="m-0 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
@@ -41,7 +54,7 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
             <circle cx={sx(p.x)} cy={sy(p.y)} r={p.pareto ? 5.5 : 4} fill={p.pareto ? 'var(--color-accent-ink, currentColor)' : 'currentColor'} fillOpacity={p.pareto ? 0.9 : 0.45}>
               <title>{`${p.label}: ${(p.y * 100).toFixed(1)}% @ ${fmtX(p.x)}${p.pareto ? ' (Pareto)' : ''}`}</title>
             </circle>
-            <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 22)}</text>
+            {inlineLabels && <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 22)}</text>}
           </g>
         ))}
       </svg>
@@ -49,11 +62,7 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   );
 }
 
-const EMPTY: DashboardSummary = { arms: [], cases: [], preferencesCount: 0 };
-
-function yValue(arm: DashboardArm, metric: 'passRate' | 'meanScore'): number {
-  return metric === 'meanScore' ? (arm.meanScore ?? arm.passRate) : arm.passRate;
-}
+const EMPTY: DashboardSummary = { warnings: [], arms: [], cases: [], preferencesCount: 0 };
 
 export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setError: (m: string) => void }) {
   const pinned = datasets.filter((d) => d.latestVersion > 0);
@@ -66,13 +75,14 @@ export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setE
 
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
-  const costPoints: Point[] = data.arms
-    .filter((a) => !perPassed || a.costPerPassedTaskUsd != null)
-    .map((a) => ({ id: a.runId, label: a.name, x: perPassed ? (a.costPerPassedTaskUsd ?? 0) : a.costPerTaskUsd, y: yValue(a, yMetric), pareto: a.paretoCost, isBaseline: a.isBaseline }));
-
-  const speedPoints: Point[] = data.arms
-    .filter((a) => !perPassed || a.activeMsPerPassedTask != null)
-    .map((a) => ({ id: a.runId, label: a.name, x: (perPassed ? (a.activeMsPerPassedTask ?? 0) : a.medianActiveMs) / 1000, y: yValue(a, yMetric), pareto: a.paretoSpeed, isBaseline: a.isBaseline }));
+  const yOf = (a: DashboardArm) => (yMetric === 'meanScore' ? a.meanScore : a.passRate);
+  const costPoints = buildPoints(data.arms, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), yOf);
+  const speedPoints = buildPoints(data.arms, (a) => {
+    const ms = perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null);
+    return ms == null ? null : ms / 1000;
+  }, yOf);
+  const paretoCostIds = new Set(costPoints.filter((p) => p.pareto).map((p) => p.id));
+  const paretoSpeedIds = new Set(speedPoints.filter((p) => p.pareto).map((p) => p.id));
 
   return (
     <div>
@@ -97,8 +107,14 @@ export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setE
         </label>
       </div>
 
+      {data.warnings && data.warnings.length > 0 && (
+        <div role="note" className="mb-3 rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
+          {data.warnings.map((w) => <p key={w} className="m-0">{w}</p>)}
+        </div>
+      )}
+
       {data.arms.length === 0 ? (
-        <p className="text-sm text-muted">No completed runs for this dataset yet.</p>
+        <p className="text-sm text-muted">No finished runs for this dataset yet.</p>
       ) : (
         <>
           <div className="mb-5 grid gap-3 md:grid-cols-2">
@@ -129,8 +145,8 @@ export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setE
                       <div className="font-semibold text-ink">{a.name}</div>
                       <div className="text-[11px] text-muted">
                         {a.modelLabel}
-                        {a.paretoCost && ' · Pareto $'}
-                        {a.paretoSpeed && ' · Pareto speed'}
+                        {paretoCostIds.has(a.runId) && ' · Pareto $'}
+                        {paretoSpeedIds.has(a.runId) && ' · Pareto speed'}
                       </div>
                     </td>
                     <td className="py-2 pr-3">{fmtPct(a.passRate)} ({a.passedTrials}/{a.totalTrials})</td>

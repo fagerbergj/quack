@@ -1,5 +1,5 @@
 import { summarizeRun } from './compare.ts';
-import { primaryModelKey } from './dashboard.ts';
+import { primaryModelKey } from './rates.ts';
 import type { EvalStore } from './store.ts';
 import type { EvalCase, EvalRun, EvalTrial, RunEvent } from './types.ts';
 
@@ -95,11 +95,17 @@ export function createScheduler(opts: SchedulerOptions) {
   function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
     const candidates = opts.store.nextQueuedTrials(Math.max(free * 16, 64)).filter((t) => !active.has(t.id));
     if (!candidates.length) return [];
+    const seen = new Map<string, string>();
     const runModel = (runId: string) => {
-      const r = opts.store.getRun(runId);
-      return r ? primaryModelKey(r.subject) : 'unknown';
+      let m = seen.get(runId);
+      if (m === undefined) {
+        const r = opts.store.getRun(runId);
+        m = r ? primaryModelKey(r.subject) : 'unknown';
+        seen.set(runId, m);
+      }
+      return m;
     };
-    // Keep all concurrent slots on one model at a time so llama-swap never thrashes between models.
+    // Hold back a new model's head while the previous model's tail is still active so llama-swap never thrashes.
     const targetModel = active.size > 0 ? active.values().next().value!.model : runModel(candidates[0]!.runId);
     const out: Array<{ trial: EvalTrial; model: string }> = [];
     for (const trial of candidates) {

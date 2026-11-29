@@ -9,36 +9,37 @@ function firstArtifactText(s: EvalSessionRecord): string {
   return '(no sealed artifacts)';
 }
 
-// Deterministic per-case coin flip so Blind mode shuffles A/B stably without re-shuffling on render.
-const isSwapped = (caseId: string) => ([...caseId].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7) & 1) === 1;
-
 export function AbDiffPanel({
-  datasetId, caseId, caseTitle, baseRunId, candRunId, baseName, candName, baseSession, candSession, onClose, onVoted, onError,
+  datasetId, caseId, caseTitle, baseRunId, candRunId, baseName, candName, baseSession, candSession, onClose, onError,
 }: {
   datasetId: string; caseId: string; caseTitle: string;
   baseRunId: string; candRunId: string; baseName: string; candName: string;
   baseSession: EvalSessionRecord; candSession: EvalSessionRecord;
-  onClose: () => void; onVoted: () => void; onError: (m: string) => void;
+  onClose: () => void; onError: (m: string) => void;
 }) {
   const [blind, setBlind] = useState(true);
+  const [coin] = useState(() => Math.random() < 0.5);
   const [revealed, setRevealed] = useState(false);
   const [note, setNote] = useState('');
   const [voted, setVoted] = useState('');
+  const [saving, setSaving] = useState(false);
 
-  const swapped = blind && isSwapped(caseId);
+  const swapped = blind && coin;
   const left = swapped ? { runId: candRunId, name: candName, rec: candSession } : { runId: baseRunId, name: baseName, rec: baseSession };
   const right = swapped ? { runId: baseRunId, name: baseName, rec: baseSession } : { runId: candRunId, name: candName, rec: candSession };
-  const showNames = !blind || revealed;
+  const showIdentity = !blind || revealed;
 
   const vote = async (choice: 'A' | 'B' | 'tie') => {
     const winner: AbWinner = choice === 'tie' ? 'tie' : choice === 'A' ? 'left' : 'right';
+    setSaving(true);
     try {
       await savePreference({ datasetId, caseId, leftRunId: left.runId, rightRunId: right.runId, winner, note: note || undefined, blind });
       setVoted(choice === 'tie' ? 'Recorded tie' : `Recorded preference: ${choice === 'A' ? left.name : right.name}`);
       setRevealed(true);
-      onVoted();
     } catch (err) {
       onError((err as Error).message);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -59,8 +60,8 @@ export function AbDiffPanel({
         {([['Output A', left], ['Output B', right]] as const).map(([tag, side]) => (
           <div key={tag} className="rounded-lg border border-line bg-surface p-2.5">
             <div className="mb-1 flex items-center justify-between">
-              <span className="font-semibold text-ink">{showNames ? `${tag} (${side.name})` : tag}</span>
-              <span className="tabular-nums text-[11px] text-muted">{side.rec.turns}t · {side.rec.usage.output} out</span>
+              <span className="font-semibold text-ink">{showIdentity ? `${tag} (${side.name})` : tag}</span>
+              {showIdentity && <span className="tabular-nums text-[11px] text-muted">{side.rec.turns}t · {side.rec.usage.output} out</span>}
             </div>
             <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap text-[11px] text-ink">{firstArtifactText(side.rec)}</pre>
           </div>
@@ -69,9 +70,9 @@ export function AbDiffPanel({
 
       <div className="flex flex-wrap items-center gap-2">
         <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional preference note" className="min-w-44 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink" />
-        <button type="button" onClick={() => vote('A')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft">A is better</button>
-        <button type="button" onClick={() => vote('tie')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-muted hover:bg-soft hover:text-ink">Tie</button>
-        <button type="button" onClick={() => vote('B')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft">B is better</button>
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('A')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft disabled:opacity-50">A is better</button>
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('tie')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-muted hover:bg-soft hover:text-ink disabled:opacity-50">Tie</button>
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('B')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft disabled:opacity-50">B is better</button>
         {voted && <span role="status" className="text-accent-ink">{voted}</span>}
       </div>
     </div>

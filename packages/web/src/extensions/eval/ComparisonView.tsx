@@ -125,7 +125,6 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
           baseSession={diff.base}
           candSession={diff.cand}
           onClose={() => setDiff(undefined)}
-          onVoted={() => {}}
           onError={onError}
         />
       )}

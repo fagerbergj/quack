@@ -494,6 +494,9 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
 
   function savePreference(input: Omit<AbPreference, 'id' | 'createdAt'>): AbPreference {
     const pref: AbPreference = { ...input, id: `pref_${randomUUID().slice(0, 12)}`, createdAt: now().toISOString() };
+    // Upsert by (dataset, case, unordered run pair) so re-voting updates in place rather than double-counting.
+    db.prepare(`DELETE FROM ab_preferences WHERE dataset_id = ? AND case_id = ? AND ((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))`)
+      .run(pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.rightRunId, pref.leftRunId);
     db.prepare('INSERT INTO ab_preferences (id, dataset_id, case_id, left_run_id, right_run_id, winner, note, blind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner, pref.note ?? null, pref.blind ? 1 : 0, pref.createdAt);
     return pref;
@@ -506,6 +509,10 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     if (filter.leftRunId && filter.rightRunId) {
       clauses.push('((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))');
       params.push(filter.leftRunId, filter.rightRunId, filter.rightRunId, filter.leftRunId);
+    } else if (filter.leftRunId || filter.rightRunId) {
+      const id = (filter.leftRunId ?? filter.rightRunId)!;
+      clauses.push('(left_run_id = ? OR right_run_id = ?)');
+      params.push(id, id);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return (db.prepare(`SELECT * FROM ab_preferences ${where} ORDER BY created_at DESC`).all(...params) as DbRow[]).map(toPreference);

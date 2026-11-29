@@ -1,5 +1,5 @@
 import { summarizeRun } from './compare.ts';
-import { addTokens, emptyTokens, median } from './rates.ts';
+import { addTokens, emptyTokens, median, primaryModelKey } from './rates.ts';
 import type {
   AbPreference,
   AgentTrialAssertions,
@@ -14,12 +14,6 @@ import type {
 } from './types.ts';
 
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
-
-/** Canonical model key for grouping trials in model-affinity scheduling (minimizes llama-swap evictions). */
-export function primaryModelKey(subject: EvalSubject): string {
-  if (subject.track === 'judge') return `${subject.judgeModel.provider}/${subject.judgeModel.modelId}`;
-  return subject.model ? `${subject.model.provider}/${subject.model.modelId}` : `agent:${subject.agent}`;
-}
 
 /** Human-readable arm label describing model, decision model, and prompt override state. */
 export function subjectLabel(subject: EvalSubject): string {
@@ -53,28 +47,30 @@ function tokenAnatomy(tokens: TokenUsage, totalActiveMs: number) {
   const genTotal = tokens.output + tokens.reasoning;
   return {
     cacheHitRate: promptTotal > 0 ? round(tokens.cacheRead / promptTotal) : null,
-    reasoningShare: genTotal > 0 ? round(tokens.reasoning / genTotal) : null,
     tokensPerActiveSec: totalActiveMs > 0 && genTotal > 0 ? round(genTotal / (totalActiveMs / 1000), 1) : null,
   };
 }
 
-function isDominated(a: DashboardArm, others: DashboardArm[], metric: 'costPerTaskUsd' | 'medianActiveMs'): boolean {
-  return others.some((b) =>
-    b.runId !== a.runId
-    && b.passRate >= a.passRate
-    && b[metric] <= a[metric]
-    && (b.passRate > a.passRate || b[metric] < a[metric]),
-  );
+function isDominatedBy(a: DashboardArm, others: DashboardArm[], valueOf: (x: DashboardArm) => number | null): boolean {
+  const av = valueOf(a);
+  if (av === null) return true;
+  return others.some((b) => {
+    const bv = valueOf(b);
+    return b.runId !== a.runId && bv !== null && b.passRate >= a.passRate && bv <= av && (b.passRate > a.passRate || bv < av);
+  });
 }
 
 function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): DashboardArm {
   const sum = run.summary ?? summarizeRun(run, trials);
   const done = trials.filter((t) => t.status === 'completed');
   const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
+  const totalTokens = tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output + tokens.reasoning;
   const totalActiveMs = done.reduce((s, t) => s + t.metrics.activeMs, 0);
   const meanActiveMs = done.length ? Math.round(totalActiveMs / done.length) : 0;
-  const costPerTaskUsd = sum.totalTrials ? round(sum.totalCostUsd / sum.totalTrials, 6) : 0;
-  const costPerPassedTaskUsd = sum.passedTrials > 0 ? round(sum.totalCostUsd / sum.passedTrials, 6) : null;
+  // Unpriced models report $0 across non-zero tokens; treat as unknown so they do not dominate priced arms.
+  const priced = sum.totalCostUsd > 0 || totalTokens === 0;
+  const costPerTaskUsd = priced && sum.totalTrials ? round(sum.totalCostUsd / sum.totalTrials, 6) : null;
+  const costPerPassedTaskUsd = priced && sum.passedTrials > 0 ? round(sum.totalCostUsd / sum.passedTrials, 6) : null;
   const activeMsPerPassedTask = sum.passedTrials > 0 ? Math.round(totalActiveMs / sum.passedTrials) : null;
   const meanTurns = done.length ? round(done.reduce((s, t) => s + t.metrics.turns, 0) / done.length, 2) : 0;
   const meanRevisions = done.length ? round(done.reduce((s, t) => s + t.metrics.revisions, 0) / done.length, 2) : 0;
@@ -118,7 +114,16 @@ function buildCases(runs: EvalRun[], trialsByRun: Map<string, EvalTrial[]>, case
   return [...byCase.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([caseId, r]) => ({ caseId, ...r }));
 }
 
-/** Aggregates completed runs into multi-model efficiency curves, Pareto flags, token anatomy, and per-case results. */
+function dashboardWarnings(runs: EvalRun[]): string[] {
+  const warnings: string[] = [];
+  const dsIds = new Set(runs.map((r) => r.datasetId));
+  if (dsIds.size > 1) warnings.push(`Runs span ${dsIds.size} different datasets; select one dataset for apples-to-apples curves.`);
+  const versions = new Set(runs.map((r) => `${r.datasetId}@v${r.datasetVersion}`));
+  if (dsIds.size === 1 && versions.size > 1) warnings.push(`Runs span multiple dataset versions (${[...versions].map((v) => v.split('@')[1]).join(', ')}).`);
+  return warnings;
+}
+
+/** Aggregates finished runs into multi-model efficiency curves, Pareto flags, token anatomy, and per-case results. */
 export function buildDashboard(
   runs: EvalRun[],
   trialsByRun: Map<string, EvalTrial[]>,
@@ -128,8 +133,8 @@ export function buildDashboard(
 ): DashboardSummary {
   const arms = runs.map((r) => buildArm(r, trialsByRun.get(r.id) ?? [], preferences));
   for (const arm of arms) {
-    arm.paretoCost = !isDominated(arm, arms, 'costPerTaskUsd');
-    arm.paretoSpeed = !isDominated(arm, arms, 'medianActiveMs');
+    arm.paretoCost = !isDominatedBy(arm, arms, (x) => x.costPerTaskUsd);
+    arm.paretoSpeed = !isDominatedBy(arm, arms, (x) => (x.completedTrials > 0 ? x.medianActiveMs : null));
   }
-  return { ...meta, arms, cases: buildCases(runs, trialsByRun, caseTitles), preferencesCount: preferences.length };
+  return { ...meta, warnings: dashboardWarnings(runs), arms, cases: buildCases(runs, trialsByRun, caseTitles), preferencesCount: preferences.length };
 }
