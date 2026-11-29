@@ -52,15 +52,21 @@ test('HTTP VCR replays recorded responses offline, rejects misses with 599, and 
     await strict.close();
   }
 
+  let seenHeaders: Record<string, string> = {};
   const recorder = await startVcrServer({
     mode: 'record',
     upstreamBase: { sleeper: 'https://api.sleeper.app' },
-    fetchImpl: async (url) => new Response(JSON.stringify({ week: 12, url: String(url) }), { status: 200, headers: { 'content-type': 'application/json' } }),
+    fetchImpl: async (url, init) => {
+      seenHeaders = (init?.headers ?? {}) as Record<string, string>;
+      return new Response(JSON.stringify({ week: 12, url: String(url) }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
   });
   try {
-    const r = await fetch(`${recorder.url}/__svc/sleeper/v1/state/nfl`);
+    const r = await fetch(`${recorder.url}/__svc/sleeper/v1/state/nfl`, { headers: { 'x-api-key': 'k1', 'content-type': 'application/json' } });
     assert.equal(r.status, 200);
     assert.equal(((await r.json()) as { week: number }).week, 12);
+    assert.equal(seenHeaders['x-api-key'], 'k1');
+    assert.equal(seenHeaders['content-type'], 'application/json');
     assert.equal(recorder.cassette().entries.length, 1);
   } finally {
     await recorder.close();
@@ -161,6 +167,52 @@ test('runAgentTrial injects frozen clock, VCR proxies, sleeper pinned facts, and
     assert.equal(existsSync(join(capturedSessionDir, 'trace.txt')), true);
   } finally {
     rmSync(sessionsDir, { recursive: true, force: true });
+  }
+});
+
+test('runAgentTrial skips VCR in live mode even when a cassette is attached and forwards real QUACK_EXA_API_KEY in live and record modes', async () => {
+  const prevKey = process.env.QUACK_EXA_API_KEY;
+  process.env.QUACK_EXA_API_KEY = 'real-exa-key-for-test';
+  const blobs = openBlobStore();
+  const cassetteBlob = blobs.put(JSON.stringify({ version: 1, entries: [] }));
+  const evalCase: EvalCase = {
+    hash: 'h2', id: 'res-1', datasetId: 'ds2', track: 'agent', title: 'Research 1', tags: [], labels: {},
+    provenance: { capturedAt: '2026-11-29T00:00:00Z' }, draft: false, createdAt: '2026-11-29T00:00:00Z',
+    body: { agentKind: 'researcher', inputs: ['Research'], fixture: { docs: {}, httpCassetteBlob: cassetteBlob } },
+  };
+  const stubMetrics = { wallMs: 10, queueWaitMs: 0, activeMs: 10, judgeMs: 0, turns: 1, revisions: 0, requestsByModel: {}, tokens: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1, reasoning: 0 }, estimatedCostUsd: 0 };
+  const captureEnv = async (networkMode: 'live' | 'record' | 'strict-offline') => {
+    let env: Record<string, string> = {};
+    await runAgentTrial(
+      evalCase, { track: 'agent', agent: 'researcher' }, { networkMode }, { track: 'agent' },
+      {
+        adapters: [], blobs, deployment: { providers: {} } as never, models: createModels(),
+        rateOf: () => undefined, agentsDir: tmpdir(),
+        executeTrial: async (ctx) => {
+          env = ctx.env;
+          return { sessionKey: ctx.sessionKey, delivered: [], verdict: null, assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, passed: true, metrics: stubMetrics };
+        },
+      },
+      { runId: `run-${networkMode}`, repeatIndex: 0 },
+    );
+    return env;
+  };
+  try {
+    const liveEnv = await captureEnv('live');
+    assert.equal(liveEnv.QUACK_EXA_URL, undefined);
+    assert.equal(liveEnv.QUACK_EVAL_FETCH_PROXY, undefined);
+    assert.equal(liveEnv.QUACK_EXA_API_KEY, 'real-exa-key-for-test');
+
+    const recordEnv = await captureEnv('record');
+    assert.ok(recordEnv.QUACK_EXA_URL?.includes('/__svc/exa'));
+    assert.equal(recordEnv.QUACK_EXA_API_KEY, 'real-exa-key-for-test');
+
+    const offlineEnv = await captureEnv('strict-offline');
+    assert.ok(offlineEnv.QUACK_EXA_URL?.includes('/__svc/exa'));
+    assert.equal(offlineEnv.QUACK_EXA_API_KEY, 'eval-vcr');
+  } finally {
+    if (prevKey === undefined) delete process.env.QUACK_EXA_API_KEY;
+    else process.env.QUACK_EXA_API_KEY = prevKey;
   }
 });
 
