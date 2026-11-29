@@ -6,12 +6,15 @@ import { ComparisonView } from './ComparisonView.tsx';
 const pct = (v: number) => `${(v * 100).toFixed(0)}%`;
 const REOPEN_MS = 2_000;
 
-function buildSubject(track: EvalTrack, fields: { agent: string; model: string; artifactKind: string; judgeModel: string; decisionModel: string }) {
-  if (track === 'agent') {
-    const m = fields.model.trim() ? splitModel(fields.model) : undefined;
-    if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
-    return { subject: { track: 'agent', agent: fields.agent, ...(m && { model: m }) } };
-  }
+type LaunchFields = { agent: string; model: string; promptOverride: string; artifactKind: string; judgeModel: string; decisionModel: string };
+
+function buildAgentSubject(fields: LaunchFields) {
+  const m = fields.model.trim() ? splitModel(fields.model) : undefined;
+  if (fields.model.trim() && !m) return { error: 'Model override must be provider/model, e.g. local/qwen.' };
+  return { subject: { track: 'agent', agent: fields.agent, ...(m && { model: m }), ...(fields.promptOverride.trim() && { promptOverride: fields.promptOverride }) } };
+}
+
+function buildJudgeSubject(fields: LaunchFields) {
   const jm = splitModel(fields.judgeModel);
   if (!jm) return { error: 'Judge model must be provider/model, e.g. local/qwen.' };
   const dm = fields.decisionModel.trim() ? splitModel(fields.decisionModel) : null;
@@ -19,12 +22,15 @@ function buildSubject(track: EvalTrack, fields: { agent: string; model: string; 
   return { subject: { track: 'judge', artifactKind: fields.artifactKind, judgeModel: jm, decisionModel: dm } };
 }
 
+const buildSubject = (track: EvalTrack, fields: LaunchFields) => (track === 'agent' ? buildAgentSubject(fields) : buildJudgeSubject(fields));
+
 function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Dataset[]; models: DeploymentModelRow[]; onStarted: () => void; onError: (m: string) => void }) {
   const [track, setTrack] = useState<EvalTrack>('judge');
   const [datasetId, setDatasetId] = useState('');
   const [name, setName] = useState('');
   const [agent, setAgent] = useState('reviewer');
   const [model, setModel] = useState('');
+  const [promptOverride, setPromptOverride] = useState('');
   const [artifactKind, setArtifactKind] = useState('github.review');
   const [judgeModel, setJudgeModel] = useState('');
   const [decisionModel, setDecisionModel] = useState('');
@@ -37,7 +43,7 @@ function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Datase
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chosenId) return onError('Pin at least one dataset version before starting a run.');
-    const built = buildSubject(track, { agent, model, artifactKind, judgeModel, decisionModel });
+    const built = buildSubject(track, { agent, model, promptOverride, artifactKind, judgeModel, decisionModel });
     if ('error' in built) return onError(built.error!);
     setBusy(true);
     try {
@@ -85,6 +91,13 @@ function LaunchForm({ datasets, models, onStarted, onError }: { datasets: Datase
             Model override (provider/model)
             <input list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-sm text-ink" />
           </label>
+          <details className="sm:col-span-2 rounded-lg border border-line bg-canvas px-3 py-2 text-xs">
+            <summary className="cursor-pointer font-medium text-muted">Prompt override (A/B)</summary>
+            <label className="mt-2 flex flex-col gap-1 text-muted">
+              Prompt override (Markdown)
+              <textarea rows={3} value={promptOverride} onChange={(e) => setPromptOverride(e.target.value)} placeholder="Optional full system prompt override for prompt A/B testing" className="rounded-lg border border-line bg-surface px-2.5 py-1.5 font-mono text-xs text-ink" />
+            </label>
+          </details>
         </>
       ) : (
         <>
@@ -195,7 +208,7 @@ export function RunsTab({ runs, datasets, models, reload, setError }: { runs: Ev
       </div>
 
       {launching && <LaunchForm datasets={datasets} models={models} onStarted={() => (setLaunching(false), reload())} onError={setError} />}
-      {report && <ComparisonView report={report} onClose={() => setReport(undefined)} onError={setError} />}
+      {report && <ComparisonView report={report} datasetId={runs.find((r) => r.id === report.candidateRunId)?.datasetId ?? ''} onClose={() => setReport(undefined)} onError={setError} />}
 
       {runs.filter((r) => r.status === 'completed').length > 1 && (
         <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">

@@ -1,5 +1,75 @@
 import { useState, type FormEvent } from 'react';
-import { createSuite, runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalSuite, type EvalTrack } from './api.ts';
+import { createSuite, runSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalSuite, type EvalTrack } from './api.ts';
+
+function MatrixLauncher({ suites, models, agent, artifactKind, onLaunched, setError }: {
+  suites: EvalSuite[]; models: DeploymentModelRow[]; agent: string; artifactKind: string;
+  onLaunched: () => void; setError: (m: string) => void;
+}) {
+  const [suiteId, setSuiteId] = useState(suites[0]?.id ?? '');
+  const [picked, setPicked] = useState<string[]>(() => models.filter((m) => (m.contextWindow ?? 0) >= 262144).map((m) => `${m.provider}/${m.modelId}`));
+  const [promptB, setPromptB] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const suite = suites.find((s) => s.id === suiteId) ?? suites[0];
+  if (!suite) return null;
+
+  const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
+
+  const launch = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!picked.length) return setError('Select at least one model for the matrix run.');
+    setBusy(true);
+    try {
+      const arms = picked.flatMap((key): Array<{ label: string; subject: Record<string, unknown> }> => {
+        const m = splitModel(key)!;
+        if (suite.track === 'judge') {
+          return [{ label: m.modelId, subject: { track: 'judge', artifactKind, judgeModel: m, decisionModel: null } }];
+        }
+        const base = { label: m.modelId, subject: { track: 'agent', agent, model: m } };
+        return promptB.trim()
+          ? [base, { label: `${m.modelId} (prompt B)`, subject: { track: 'agent', agent, model: m, promptOverride: promptB } }]
+          : [base];
+      });
+      await startMatrix({ suiteId: suite.id, namePrefix: suite.name, arms });
+      onLaunched();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={launch} className="mb-4 rounded-[18px] border border-line bg-surface p-3.5 text-xs shadow-card">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-semibold text-ink">Model / Prompt A/B Matrix</span>
+        <select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite" className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-ink">
+          {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.track})</option>)}
+        </select>
+      </div>
+      <div className="mb-2 flex flex-wrap gap-3 text-muted">
+        {models.map((m) => {
+          const key = `${m.provider}/${m.modelId}`;
+          return (
+            <label key={key} className="flex items-center gap-1">
+              <input type="checkbox" checked={picked.includes(key)} onChange={() => toggle(key)} />
+              {key}{m.contextWindow ? ` (${Math.round(m.contextWindow / 1024)}k)` : ''}
+            </label>
+          );
+        })}
+      </div>
+      {suite.track === 'agent' && (
+        <textarea rows={2} value={promptB} onChange={(e) => setPromptB(e.target.value)} placeholder="Optional Prompt B override (queues default + Prompt B for every selected model)" className="mb-2 w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink" />
+      )}
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-muted">Scheduler drains one model before swapping to the next.</span>
+        <button type="submit" disabled={busy} className="cursor-pointer rounded-lg border-0 bg-ink px-3.5 py-1.5 text-xs font-semibold text-canvas disabled:opacity-50">
+          {busy ? 'Queueing…' : `Run matrix (${picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1)} arms)`}
+        </button>
+      </div>
+    </form>
+  );
+}
 
 export function SuitesTab({ suites, datasets, models, reload, setError, onLaunched }: {
   suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[];
@@ -80,6 +150,10 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
           <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className="w-32 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink" />
         </label>
       </div>
+
+      {suites.length > 0 && (
+        <MatrixLauncher suites={suites} models={models} agent={agent} artifactKind={artifactKind} onLaunched={onLaunched} setError={setError} />
+      )}
 
       {suites.length === 0 ? (
         <p className="text-sm text-muted">No suites yet.</p>

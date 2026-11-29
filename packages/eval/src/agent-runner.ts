@@ -147,7 +147,7 @@ export function buildTrialEnv(deployment: DeploymentFile, trialEnv: Record<strin
   return { ...shellEnv(source, allowed), ...trialEnv };
 }
 
-async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, subject: AgentSubject, environment: EnvironmentProfile, scratchDir: string, sessionDir: string, deps: AgentRunnerDeps) {
+async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, subject: AgentSubject, environment: EnvironmentProfile, scratchDir: string, sessionDir: string, deps: AgentRunnerDeps, signal?: AbortSignal) {
   const now = deps.now ?? Date.now;
   const deployFile = join(scratchDir, 'deployment.json');
   writeFileSync(deployFile, JSON.stringify(deps.deployment, null, 2), 'utf8');
@@ -159,6 +159,9 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const started = now();
   const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
+  const onAbort = () => void stopChild(child);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
   let stderr = '';
   child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const answered: Answered[] = [];
@@ -171,6 +174,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
     const cause = lines.find((l) => /^\w*Error\b/.test(l)) ?? lines.at(-1);
     error = `${(err as Error).message}${cause ? `: ${cause}` : ''}`;
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     await stopChild(child);
   }
   return { wallMs: Math.max(0, now() - started), error };
@@ -228,6 +232,7 @@ export async function runAgentTrial(
   criteria: AgentCriteria,
   deps: AgentRunnerDeps,
   ids: { runId: string; repeatIndex: number },
+  signal?: AbortSignal,
 ): Promise<AgentTrialOutput> {
   const body = evalCase.body as AgentCaseBody;
   const sessionKey = `eval:${ids.runId}:${evalCase.id}:${ids.repeatIndex}`;
@@ -250,11 +255,13 @@ export async function runAgentTrial(
       ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
       ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
       ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_EXA_API_KEY: 'eval-vcr', QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
+      // Live mode intentionally forwards QUACK_EXA_API_KEY so researcher can query Exa; strict-offline uses the VCR stub.
+      ...(!vcr && environment.networkMode === 'live' && process.env.QUACK_EXA_API_KEY && { QUACK_EXA_API_KEY: process.env.QUACK_EXA_API_KEY }),
       ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
       ...Object.assign({}, ...doubles.map((d) => d.env)),
     };
     if (deps.executeTrial) return await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
-    const { wallMs, error } = await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps);
+    const { wallMs, error } = await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
     return await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
   } finally {
     await Promise.all(doubles.map((d) => d.close()));

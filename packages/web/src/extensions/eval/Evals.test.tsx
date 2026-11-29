@@ -76,6 +76,36 @@ describe('Evals', () => {
     'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
     'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
     'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
+    'GET /apps/eval/dashboard': {
+      warnings: [],
+      arms: [
+        {
+          runId: 'r1', name: 'base-v1', modelLabel: 'qwen', isBaseline: true,
+          passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2,
+          costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005,
+          medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200,
+          cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0,
+          paretoCost: true, paretoSpeed: true,
+        },
+        {
+          runId: 'r2', name: 'cand-v2', modelLabel: 'qwen-27b', isBaseline: false,
+          passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2,
+          costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012,
+          medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800,
+          cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0,
+          paretoCost: false, paretoSpeed: false,
+        },
+      ],
+      cases: [{ caseId: 'c1', title: 'Case 1', cells: { r1: { passed: true, activeMs: 1200, costUsd: 0.005 } } }],
+      preferencesCount: 1,
+    },
+    'POST /apps/eval/matrix': { runs: [RUNS[0]] },
+    'POST /apps/eval/preferences': { id: 'pref_1', datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: true, createdAt: '2026-11-28T02:00:00Z' },
+    'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': {
+      sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' },
+      usage: { input: 400, cacheRead: 100, output: 90 },
+      artifacts: { 'github.review': [{ version: 1, content: 'Base review body', verdict: { passed: true, score: 0.95 } }] },
+    },
     'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': {
       sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' },
       usage: { input: 500, cacheRead: 200, output: 120 },
@@ -101,8 +131,42 @@ describe('Evals', () => {
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
     expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
+    const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1);
+    fireEvent.click(screen.getByRole('button', { name: 'A/B diff' }));
+    expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
+    expect(screen.getByText('Output A')).toBeInTheDocument();
+    expect(screen.getByText('Output B')).toBeInTheDocument();
+    expect(screen.queryByText(/out$/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'A is better' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r2', rightRunId: 'r1', winner: 'left', blind: true }));
+    expect(screen.getByRole('button', { name: 'A is better' })).toBeDisabled();
+    randSpy.mockRestore();
+
     fireEvent.click(screen.getByRole('button', { name: 'Set baseline' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
+  });
+
+  test('renders efficiency dashboard with dynamic Pareto frontiers and launches a multi-model matrix from Suites', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboard' }));
+    expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.getAllByText(/Pareto \$/)).toHaveLength(1);
+    expect(screen.getByText('1/0/0')).toBeInTheDocument();
+
+    // Switching Quality axis to Mean score makes cand-v2 (score 0.95) Pareto-optimal beside base-v1 (cost $0.005).
+    fireEvent.change(screen.getByLabelText('Quality axis'), { target: { value: 'meanScore' } });
+    expect(screen.getAllByText(/Pareto \$/)).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
+    expect(await screen.findByText('Model / Prompt A/B Matrix')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
+      suiteId: 's1',
+      arms: [{ label: 'qwen', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }],
+    }));
   });
 
   test('validates malformed model input in launcher and submits valid judge run', async () => {

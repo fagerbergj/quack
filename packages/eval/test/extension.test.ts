@@ -381,6 +381,7 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
       ['GET', '/runs'], ['POST', '/runs'], ['GET', '/runs/r1/watch'], ['POST', '/runs/r1/baseline'], ['POST', '/runs/r1/cancel'],
       ['GET', '/sessions/eval:r1:c1:0'],
       ['POST', '/comparisons'], ['GET', '/comparisons/c1/markdown'],
+      ['GET', '/dashboard'], ['POST', '/matrix'], ['GET', '/preferences'], ['POST', '/preferences'],
       ['GET', '/models'], ['PUT', '/rates/local/qwen'],
       ['GET', '/suites'], ['POST', '/suites'], ['POST', '/suites/s1/run'],
     ];
@@ -404,6 +405,103 @@ test('watch SSE sends proxy-safe headers and manifest page allowlist covers ever
     const c2 = app.store.addDraftCase({ id: 'c1', datasetId: ds2.id, track: 'judge', title: 'C1', body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
     assert.notEqual(c2.hash, app.store.getVersionCases(ds.id, 1)[0]!.hash);
     assert.equal(app.store.getVersionCases(ds.id, 1)[0]!.datasetId, ds.id);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('matrix launcher drains one model at a time, dashboard includes failed arms and Pareto frontiers, and A/B preferences upsert', async () => {
+  const inFlight = new Map<string, number>();
+  const startOrder: string[] = [];
+  let overlapDetected = false;
+  const app = createEvalApp(makeCtx({ settings: { maxConcurrency: 2 } }), {
+    adapters: [TEST_ADAPTER],
+    executeTrial: async (run) => {
+      const m = run.subject.track === 'judge' ? run.subject.judgeModel.modelId : (run.subject.model?.modelId ?? 'default');
+      for (const [k, v] of inFlight) if (k !== m && v > 0) overlapDetected = true;
+      inFlight.set(m, (inFlight.get(m) ?? 0) + 1);
+      startOrder.push(m);
+      try {
+        await Promise.resolve();
+        await Promise.resolve();
+      } finally {
+        inFlight.set(m, inFlight.get(m)! - 1);
+      }
+      if (m === 'model-fail') {
+        return {
+          passed: false, error: 'model unavailable',
+          metrics: { wallMs: 50, queueWaitMs: 0, activeMs: 50, judgeMs: 0, turns: 0, revisions: 0, requestsByModel: {}, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }, estimatedCostUsd: 0 },
+        };
+      }
+      const fast = m === 'model-a';
+      return {
+        passed: true,
+        metrics: {
+          wallMs: fast ? 200 : 800, queueWaitMs: 0, activeMs: fast ? 200 : 800, judgeMs: 50, turns: 2, revisions: 0,
+          requestsByModel: { [m]: 2 },
+          tokens: { input: 1000, cacheRead: 1000, cacheWrite: 0, output: 200, reasoning: 100 },
+          estimatedCostUsd: fast ? 0.002 : 0.01,
+        },
+      };
+    },
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'matrix-ds', track: 'judge' })).data;
+    const b = app.blobs.put('{}');
+    for (const id of ['c1', 'c2', 'c3']) {
+      app.store.addDraftCase({ id, datasetId: ds.id, track: 'judge', title: `Case ${id}`, body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: b }] }, provenance: { capturedAt: '2026-11-28T00:00:00Z' } });
+    }
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    const suite = (await req(app, 'POST', '/suites', { name: 'matrix-suite', track: 'judge', datasetId: ds.id })).data;
+
+    // Atomic validation: malformed second arm must reject without queueing arm 1.
+    const badMatrix = await req(app, 'POST', '/matrix', {
+      suiteId: suite.id,
+      arms: [
+        { label: 'ok', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'model-a' }, decisionModel: null } },
+        { label: 'bad', subject: { track: 'judge', artifactKind: 'test.artifact' } },
+      ],
+    });
+    assert.equal(badMatrix.status, 400);
+    assert.equal((await req(app, 'GET', '/runs')).data.runs.length, 0);
+
+    const matrix = await req(app, 'POST', '/matrix', {
+      suiteId: suite.id,
+      arms: [
+        { label: 'model-a', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'model-a' }, decisionModel: null } },
+        { label: 'model-b', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'model-b' }, decisionModel: null } },
+        { label: 'model-fail', subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'model-fail' }, decisionModel: null } },
+      ],
+    });
+    assert.equal(matrix.status, 201);
+    assert.equal(matrix.data.runs.length, 3);
+    await app.waitIdle();
+    assert.equal(overlapDetected, false, 'different models should never overlap concurrently');
+    assert.deepEqual(startOrder.slice(0, 6), ['model-a', 'model-a', 'model-a', 'model-b', 'model-b', 'model-b']);
+
+    const [rA, rB, rFail] = matrix.data.runs as EvalRun[];
+    assert.equal((await req(app, 'POST', '/preferences', { caseId: 'c1', leftRunId: rA!.id, rightRunId: rB!.id, winner: 'invalid' })).status, 400);
+    assert.equal((await req(app, 'POST', '/preferences', { caseId: 'c1', leftRunId: 'missing', rightRunId: rB!.id, winner: 'left' })).status, 404);
+    assert.equal((await req(app, 'POST', '/preferences', { caseId: 'c1', leftRunId: rA!.id, rightRunId: rB!.id, winner: 'right', blind: true })).status, 201);
+    // Re-voting the same case/pair updates in place rather than double-counting.
+    assert.equal((await req(app, 'POST', '/preferences', { caseId: 'c1', leftRunId: rA!.id, rightRunId: rB!.id, winner: 'left', blind: true })).status, 201);
+    assert.equal((await req(app, 'GET', `/preferences?leftRunId=${rA!.id}`)).data.preferences.length, 1);
+
+    const dash = await req(app, 'GET', `/dashboard?datasetId=${ds.id}`);
+    assert.equal(dash.status, 200);
+    assert.equal(dash.data.arms.length, 3);
+    const armA = dash.data.arms.find((a: { runId: string }) => a.runId === rA!.id);
+    const armB = dash.data.arms.find((a: { runId: string }) => a.runId === rB!.id);
+    const armFail = dash.data.arms.find((a: { runId: string }) => a.runId === rFail!.id);
+    assert.equal(armA.paretoCost, true);
+    assert.equal(armA.paretoSpeed, true);
+    assert.equal(armB.paretoCost, false);
+    assert.equal(armFail.passRate, 0);
+    assert.equal(armFail.failedTrials, 3);
+    assert.equal(armA.cacheHitRate, 0.5);
+    assert.equal(armA.humanWins, 1);
+    assert.equal(armB.humanLosses, 1);
+    assert.equal(dash.data.cases.length, 3);
   } finally {
     await app.stop();
   }
