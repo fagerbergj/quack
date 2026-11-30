@@ -28,7 +28,7 @@ export type JudgeTrialOutput = {
   metrics: TrialMetrics;
 };
 
-function wrapModelsForTelemetry(api: ToolExecutionApi) {
+function wrapModelsForTelemetry(api: ToolExecutionApi, signal?: AbortSignal) {
   const requests: Record<string, number> = {};
   const tokensByModel = new Map<string, TrialMetrics['tokens']>();
   let totalTokens = emptyTokens();
@@ -43,6 +43,7 @@ function wrapModelsForTelemetry(api: ToolExecutionApi) {
       if (typeof value !== 'function') return value;
       if (prop !== 'classify' && prop !== 'completeSimple') return value.bind(target);
       return async (model: { id: string }, ...rest: unknown[]) => {
+        if (signal?.aborted) throw new Error('trial cancelled');
         requests[model.id] = (requests[model.id] ?? 0) + 1;
         const result = (await value.apply(target, [model, ...rest])) as { usage?: Partial<TrialMetrics['tokens']> } | undefined;
         recordUsage(model.id, result?.usage);
@@ -170,7 +171,8 @@ function buildJudgeOutput(
 }
 
 /** Runs one Judge Track trial directly against @quack/judge without starting an agent session. */
-export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, criteria: JudgeCriteria, deps: JudgeRunnerDeps, memoPrefix: string): Promise<JudgeTrialOutput> {
+export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, criteria: JudgeCriteria, deps: JudgeRunnerDeps, memoPrefix: string, signal?: AbortSignal): Promise<JudgeTrialOutput> {
+  if (signal?.aborted) throw new Error('trial cancelled');
   const body = evalCase.body as JudgeCaseBody;
   const labels = evalCase.labels as JudgeLabels;
   const adapter = findAdapter(deps.adapters, subject);
@@ -192,9 +194,10 @@ export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, c
       description: 'judge trial',
       parameters: obj({}),
       async execute(_a, api, ctx) {
-        const inst = wrapModelsForTelemetry(api);
+        const inst = wrapModelsForTelemetry(api, signal);
         const decls = new Map<string, CheckDecl>(rubric.criteria.flatMap((c) => c.checks.map((k) => [`${c.id}.${k.id}`, declaration.checks[k.id]])));
         for (const v of body.versions) {
+          if (signal?.aborted) throw new Error('trial cancelled');
           const raw = deps.blobs.getText(v.evidenceInputsBlob);
           if (!raw) throw new Error(`missing evidence blob ${v.evidenceInputsBlob}`);
           const inputs = JSON.parse(raw) as Inputs;
@@ -217,6 +220,7 @@ export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, c
       },
     });
     await driveTool(deps.models, dir, tool, memoPrefix);
+    if (signal?.aborted) throw new Error('trial cancelled');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

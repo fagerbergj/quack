@@ -84,6 +84,7 @@ export function createScheduler(opts: SchedulerOptions) {
       const completed = all.filter((t) => t.status === 'completed' || t.status === 'failed').length;
       emit({ type: status === 'completed' ? 'trial.completed' : 'trial.failed', runId: run.id, trialId: trial.id, completed, total: all.length, status, at: doneAt });
     } catch (err) {
+      if (opts.store.getRun(run.id)?.status === 'cancelled') return;
       const doneAt = now().toISOString();
       opts.store.updateTrial(trial.id, { status: 'failed', passed: false, error: (err as Error).message, finishedAt: doneAt });
       emit({ type: 'trial.failed', runId: run.id, trialId: trial.id, status: 'failed', at: doneAt });

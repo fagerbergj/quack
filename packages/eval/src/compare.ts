@@ -58,7 +58,7 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
   const totalRequests = trials.reduce((s, t) => s + Object.values(t.metrics.requestsByModel).reduce((a, b) => a + b, 0), 0);
   const base: RunSummary = {
     totalTrials: trials.length, completedTrials: done.length, failedTrials: failed.length, passedTrials: passed.length,
-    passRate: done.length ? round(passed.length / done.length) : 0,
+    passRate: trials.length ? round(passed.length / trials.length) : 0,
     meanScore: avg(scores),
     medianActiveMs: Math.round(median(active)),
     p90ActiveMs: Math.round(percentile(active, 90)),
@@ -140,7 +140,8 @@ const RANK: Record<CaseComparison['status'], number> = { regressed: 0, flaky: 1,
 export function compareRuns(base: EvalRun, baseTrials: EvalTrial[], cand: EvalRun, candTrials: EvalTrial[], caseTitles: Map<string, EvalCase>, force = false, now: () => Date = () => new Date()): ComparisonReport {
   if (base.track !== cand.track) throw new Error(`cannot compare ${base.track} baseline with ${cand.track} candidate`);
   if (!force && base.datasetId !== cand.datasetId) throw new Error(`cannot compare different datasets (${base.datasetId} vs ${cand.datasetId})`);
-  const [bSum, cSum] = [base.summary ?? summarizeRun(base, baseTrials), cand.summary ?? summarizeRun(cand, candTrials)];
+  const normalize = (s: RunSummary): RunSummary => ({ ...s, passRate: s.totalTrials ? round(s.passedTrials / s.totalTrials) : 0 });
+  const [bSum, cSum] = [normalize(base.summary ?? summarizeRun(base, baseTrials)), normalize(cand.summary ?? summarizeRun(cand, candTrials))];
   const [bMap, cMap] = [groupByCase(baseTrials), groupByCase(candTrials)];
   const ids = [...new Set([...bMap.keys(), ...cMap.keys()])];
   const cases: CaseComparison[] = ids.map((caseId) => {
