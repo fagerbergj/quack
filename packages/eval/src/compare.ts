@@ -58,7 +58,7 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
   const totalRequests = trials.reduce((s, t) => s + Object.values(t.metrics.requestsByModel).reduce((a, b) => a + b, 0), 0);
   const base: RunSummary = {
     totalTrials: trials.length, completedTrials: done.length, failedTrials: failed.length, passedTrials: passed.length,
-    passRate: done.length ? round(passed.length / done.length) : 0,
+    passRate: trials.length ? round(passed.length / trials.length) : 0,
     meanScore: avg(scores),
     medianActiveMs: Math.round(median(active)),
     p90ActiveMs: Math.round(percentile(active, 90)),

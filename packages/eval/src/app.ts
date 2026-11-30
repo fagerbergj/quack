@@ -18,7 +18,7 @@ import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate } from './types.ts';
+import type { AbWinner, AgentCriteria, AgentSubject, EnvironmentProfile, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate } from './types.ts';
 
 class BadRequest extends Error {}
 class NotFound extends Error {}
@@ -107,6 +107,21 @@ function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: Pr
 
 const isModelRef = (v: unknown): boolean =>
   Boolean(v && typeof v === 'object' && typeof (v as Record<string, unknown>).provider === 'string' && (v as Record<string, unknown>).provider && typeof (v as Record<string, unknown>).modelId === 'string' && (v as Record<string, unknown>).modelId);
+
+const MAX_TIMEOUT_MS = 4 * 60 * 60_000;
+const NETWORK_MODES = new Set(['strict-offline', 'record', 'live']);
+
+function validateEnvironment(raw: unknown): EnvironmentProfile | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequest('environment must be an object');
+  const e = raw as Record<string, unknown>;
+  const mode = e.networkMode ?? 'strict-offline';
+  if (typeof mode !== 'string' || !NETWORK_MODES.has(mode)) throw new BadRequest('environment.networkMode must be "strict-offline", "record", or "live"');
+  if (e.timeoutMs !== undefined && (!Number.isInteger(e.timeoutMs) || (e.timeoutMs as number) < 1000 || (e.timeoutMs as number) > MAX_TIMEOUT_MS)) {
+    throw new BadRequest(`environment.timeoutMs must be an integer between 1000 and ${MAX_TIMEOUT_MS}`);
+  }
+  return { ...(e as EnvironmentProfile), networkMode: mode as EnvironmentProfile['networkMode'] };
+}
 
 function validateSubject(track: EvalTrack, raw: unknown): EvalSubject {
   if (!raw || typeof raw !== 'object') throw new BadRequest('subject must be an object');
@@ -200,7 +215,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   const execute: TrialExecutor = deps.executeTrial ?? (async (run, trial, evalCase, signal) => {
     if (run.track === 'judge') {
-      return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`);
+      return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`, signal);
     }
     return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
       adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), executeTrial: deps.executeAgentTrial,
@@ -225,7 +240,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const run = store.createRun({
       track, suiteId: typeof raw.suiteId === 'string' ? raw.suiteId : undefined, name: requireString(raw.name ?? `${ds.name}-v${version}`, 'name'),
       gitSha, subject, datasetId: ds.id, datasetVersion: version,
-      environment: track === 'agent' ? ((raw.environment as EvalRun['environment']) ?? { networkMode: 'strict-offline' }) : undefined,
+      environment: track === 'agent' ? (validateEnvironment(raw.environment) ?? { networkMode: 'strict-offline' }) : undefined,
       criteria: (raw.criteria ?? { track }) as EvalCriteria, repeat, seed: raw.seed === undefined ? randomInt(2 ** 31) : Number(raw.seed),
     }, cases);
     void scheduler.kick();
@@ -450,7 +465,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const track = requireTrack(b.track);
       send(res, 201, store.putSuite({
         name: requireString(b.name, 'name'), track, datasetId: requireString(b.datasetId, 'datasetId'),
-        datasetVersion: (b.datasetVersion as number | 'latest' | undefined) ?? 'latest', environment: b.environment as EvalRun['environment'],
+        datasetVersion: (b.datasetVersion as number | 'latest' | undefined) ?? 'latest', environment: track === 'agent' ? validateEnvironment(b.environment) : undefined,
         criteria: (b.criteria as EvalCriteria | undefined) ?? { track }, defaultRepeat: Number(b.defaultRepeat ?? 1), baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : null,
       }));
     }],

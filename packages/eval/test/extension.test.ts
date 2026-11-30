@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import type { Declaration, Rubric, Verdict } from '@quack/judge';
 import { inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
-import { createEvalApp, manifest, mirrorRunToLangfuse, openBlobStore, settingsProblems } from '../src/index.ts';
+import { createEvalApp, manifest, mirrorRunToLangfuse, openBlobStore, runJudgeTrial, settingsProblems } from '../src/index.ts';
 import type { EvalRun } from '../src/types.ts';
 
 const TEST_RUBRIC: Rubric = {
@@ -502,6 +502,116 @@ test('matrix launcher drains one model at a time, dashboard includes failed arms
     assert.equal(armA.humanWins, 1);
     assert.equal(armB.humanLosses, 1);
     assert.equal(dash.data.cases.length, 3);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('passRate uses totalTrials denominator, runJudgeTrial stops on AbortSignal, and suites validate/propagate timeoutMs', async () => {
+  const blobs = openBlobStore();
+  const evidence = blobs.put(JSON.stringify({ body: 'good' }));
+
+  // 1. runJudgeTrial stops between versions when AbortSignal aborts.
+  const ac = new AbortController();
+  const judgedVersions: number[] = [];
+  const multiVerCase = {
+    hash: 'h-multi', id: 'c-multi', datasetId: 'ds-m', track: 'judge' as const, title: 'Multi', tags: [], labels: {},
+    provenance: { capturedAt: '2026-11-30T00:00:00Z' }, draft: false, createdAt: '2026-11-30T00:00:00Z',
+    body: {
+      artifactKind: 'test.artifact',
+      versions: [1, 2, 3].map((version) => ({ version, content: 'good', evidenceInputsBlob: evidence })),
+    },
+  };
+  await assert.rejects(
+    () => runJudgeTrial(
+      multiVerCase,
+      { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'm1' }, decisionModel: null },
+      { track: 'judge' },
+      {
+        adapters: [TEST_ADAPTER], models: createModels(), blobs, rateOf: () => undefined,
+        rejudgeFn: async (_api, _opts, sealed) => {
+          judgedVersions.push(sealed.version);
+          ac.abort();
+          return { rubric: 'test.rubric@1', score: 1, passed: true, limitReached: false, gatesFailed: [], checks: [], undecided: [] } satisfies Verdict;
+        },
+      },
+      'memo-abort',
+      ac.signal,
+    ),
+    /cancelled/i,
+  );
+  assert.deepEqual(judgedVersions, [1]);
+
+  // 2. passRate = passedTrials / totalTrials (not completedTrials) + suite timeoutMs validation/propagation.
+  const app = createEvalApp(makeCtx({ settings: { maxConcurrency: 1 } }), {
+    adapters: [TEST_ADAPTER],
+    blobs,
+    executeTrial: async (_run, trial) => {
+      const baseMetrics = { wallMs: 50, queueWaitMs: 0, activeMs: 50, judgeMs: 0, turns: 1, revisions: 0, requestsByModel: { m1: 1 }, tokens: { input: 100, cacheRead: 0, cacheWrite: 0, output: 10, reasoning: 0 }, estimatedCostUsd: 0.01 };
+      if (trial.caseId === 'c2') return { passed: false, error: 'run timed out', metrics: baseMetrics };
+      return { passed: true, assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, metrics: baseMetrics };
+    },
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'agent-timeout-ds', track: 'agent' })).data;
+    for (const id of ['c1', 'c2']) {
+      await req(app, 'POST', `/datasets/${ds.id}/cases`, { id, title: id, body: { agentKind: 'reviewer', inputs: [id], fixture: { docs: {} } } });
+    }
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+
+    assert.equal((await req(app, 'POST', '/suites', { name: 'bad-to-0', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 0 } })).status, 400);
+    assert.equal((await req(app, 'POST', '/suites', { name: 'bad-to-huge', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 99_999_999 } })).status, 400);
+
+    const suiteRes = await req(app, 'POST', '/suites', { name: 'long-agent', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 3_600_000 } });
+    assert.equal(suiteRes.status, 201);
+    assert.equal(suiteRes.data.environment.timeoutMs, 3_600_000);
+
+    const runRes = await req(app, 'POST', `/suites/${suiteRes.data.id}/run`, { subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'm1' } } });
+    assert.equal(runRes.status, 201);
+    assert.equal(runRes.data.environment.timeoutMs, 3_600_000);
+    await app.waitIdle();
+
+    const finished = (await req(app, 'GET', `/runs/${runRes.data.id}`)).data;
+    assert.equal(finished.summary.passedTrials, 1);
+    assert.equal(finished.summary.failedTrials, 1);
+    assert.equal(finished.summary.totalTrials, 2);
+    assert.equal(finished.summary.passRate, 0.5);
+
+    const dash = (await req(app, 'GET', `/dashboard?datasetId=${ds.id}`)).data;
+    assert.equal(dash.arms[0].passRate, 0.5);
+
+    // 3. Cancelling a running run aborts its AbortSignal and keeps trials in 'cancelled' (not 'failed').
+    let started!: () => void;
+    const trialStarted = new Promise<void>((r) => { started = r; });
+    const cancelApp = createEvalApp(makeCtx({ settings: { maxConcurrency: 1 } }), {
+      adapters: [TEST_ADAPTER],
+      blobs,
+      executeTrial: (_run, _trial, _case, signal) => new Promise((_res, rej) => {
+        started();
+        signal?.addEventListener('abort', () => rej(new Error('trial cancelled')), { once: true });
+      }),
+    });
+    try {
+      const cds = (await req(cancelApp, 'POST', '/datasets', { name: 'cancel-ds', track: 'judge' })).data;
+      await req(cancelApp, 'POST', `/datasets/${cds.id}/cases`, { id: 'c1', title: 'c1', body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'x', evidenceInputsBlob: evidence }] } });
+      await req(cancelApp, 'POST', `/datasets/${cds.id}/versions`, { note: 'v1' });
+      const crunRes = await req(cancelApp, 'POST', '/runs', {
+        track: 'judge',
+        datasetId: cds.id,
+        subject: { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'm1' }, decisionModel: null },
+      });
+      assert.equal(crunRes.status, 201);
+      const crun = crunRes.data;
+      await trialStarted;
+      assert.equal((await req(cancelApp, 'POST', `/runs/${crun.id}/cancel`)).status, 200);
+      await cancelApp.waitIdle();
+      const after = (await req(cancelApp, 'GET', `/runs/${crun.id}`)).data;
+      const afterTrials = (await req(cancelApp, 'GET', `/runs/${crun.id}/trials`)).data.trials;
+      assert.equal(after.status, 'cancelled');
+      assert.equal(afterTrials[0].status, 'cancelled');
+    } finally {
+      await cancelApp.stop();
+    }
   } finally {
     await app.stop();
   }

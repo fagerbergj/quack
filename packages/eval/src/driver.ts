@@ -126,9 +126,22 @@ export async function driveTool(models: MutableModels, dir: string, tool: ToolRe
   faux.setResponses([fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
   models.setProvider(faux.provider);
   const m = faux.getModel();
-  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: tool.name, tools: [tool] })] } });
+  let toolErr: unknown;
+  const wrapped: ToolRegistration<any, any> = {
+    ...tool,
+    async execute(args, api, ctx) {
+      try {
+        return await tool.execute(args, api, ctx);
+      } catch (err) {
+        toolErr = err;
+        throw err;
+      }
+    },
+  };
+  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: tool.name, tools: [wrapped] })] } });
   try {
     const result = await session.submit(`Run ${tool.name}.`, requestId, true);
+    if (toolErr !== undefined) throw toolErr;
     if (result.status !== 'done') throw new Error(`${tool.name} run ${result.status}${'reason' in result ? `: ${result.reason}` : ''}`);
   } finally {
     await session.close();

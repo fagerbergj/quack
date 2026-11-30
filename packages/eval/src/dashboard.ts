@@ -62,6 +62,7 @@ function isDominatedBy(a: DashboardArm, others: DashboardArm[], valueOf: (x: Das
 
 function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): DashboardArm {
   const sum = run.summary ?? summarizeRun(run, trials);
+  const passRate = sum.totalTrials ? round(sum.passedTrials / sum.totalTrials) : 0;
   const done = trials.filter((t) => t.status === 'completed');
   const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
   const totalTokens = tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output + tokens.reasoning;
@@ -79,7 +80,7 @@ function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): Das
     suiteId: run.suiteId, modelKey: primaryModelKey(run.subject), modelLabel: subjectLabel(run.subject),
     hasPromptOverride: run.subject.track === 'agent' && Boolean(run.subject.promptOverride),
     isBaseline: run.isBaseline, baselineTag: run.baselineTag, gitSha: run.gitSha, createdAt: run.createdAt,
-    passRate: sum.passRate, meanScore: sum.meanScore, passedTrials: sum.passedTrials,
+    passRate, meanScore: sum.meanScore, passedTrials: sum.passedTrials,
     completedTrials: sum.completedTrials, failedTrials: sum.failedTrials, totalTrials: sum.totalTrials,
     f1: sum.f1 ?? null, escalationRate: sum.escalationRate ?? null,
     totalCostUsd: sum.totalCostUsd, costPerTaskUsd, costPerPassedTaskUsd,

@@ -53,6 +53,7 @@ export type DeploymentModelRow = { provider: string; modelId: string; contextWin
 
 export type EvalSuite = {
   id: string; name: string; track: EvalTrack; datasetId: string; datasetVersion: number | 'latest';
+  environment?: { networkMode: string; timeoutMs?: number };
   defaultRepeat: number; baselineRunId?: string | null; createdAt: string;
 };
 

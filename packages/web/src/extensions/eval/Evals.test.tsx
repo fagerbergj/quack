@@ -20,7 +20,7 @@ const RUNS = [
 
 const DATASETS = [
   { id: 'ds1', name: 'judge-core', track: 'judge', description: 'core', latestVersion: 1, draftCount: 1, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
-  { id: 'ds2', name: 'agent-unpinned', track: 'agent', description: 'unpinned', latestVersion: 0, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
+  { id: 'ds2', name: 'agent-pinned', track: 'agent', description: 'pinned', latestVersion: 1, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
 ];
 
 const MODELS = [
@@ -31,7 +31,7 @@ const MODELS = [
 ];
 
 const SUITES = [
-  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
 ];
 
 const VERSIONS = {
@@ -214,12 +214,13 @@ describe('Evals', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(screen.getByText(/timeout 60m/)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-controls', 'eval-panel-suites');
     expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'eval-panel-suites');
-    fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'nightly-judge' } });
-    fireEvent.change(screen.getAllByRole('combobox')[0]!, { target: { value: 'judge' } });
+    fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'long-agent' } });
+    fireEvent.change(screen.getByLabelText('Timeout (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'nightly-judge', track: 'judge', datasetId: 'ds1' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'long-agent', track: 'agent', datasetId: 'ds2', environment: { networkMode: 'strict-offline', timeoutMs: 3_600_000 } }));
     fireEvent.click(screen.getByRole('button', { name: 'Run suite' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/suites/s1/run')).toMatchObject({ subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }));
 
