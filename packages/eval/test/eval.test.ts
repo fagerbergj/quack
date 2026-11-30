@@ -74,6 +74,42 @@ test('a recorded session reads back without resuming it, and becomes a dataset i
   assert.equal(item.id, itemFrom(record, { agent: 'noter', served: new Set(['acme.world']) }).id, 'the id follows the inputs, so re-adding a session replaces its item');
 });
 
+test('readSession rolls up turns and token usage from subagent conversations while keeping inputs and outcome root-only', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-eval-sub-'));
+  dirs.push(dir);
+  const spawnSub = defineTool({
+    name: 'spawn_sub',
+    description: 'Create a child conversation with assistant usage',
+    parameters: obj({}, { open: true }),
+    replay: 'safe',
+    execute: async (_args, api, ctx) => {
+      await api.commit(async (tx) => {
+        const sub = await tx.createConversation({ ownership: { kind: 'task', taskId: api.taskId } });
+        await tx.appendEntry(sub.id, { kind: 'pi.user', model: [{ role: 'user', content: 'sub prompt', timestamp: 0 }] });
+        await tx.appendEntry(sub.id, { kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'sub done' }], usage: { input: 500, output: 200, cacheRead: 1000, cacheWrite: 0, totalTokens: 1700, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, api: 'openai-completions', provider: 'faux', model: 'w', stopReason: 'stop', timestamp: 0 }] });
+      }, ctx);
+      return { output: [{ type: 'text', text: 'sub ok' }] };
+    },
+  });
+  const faux = fauxProvider({ models: [{ id: 'w' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('spawn_sub', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Root answer.'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'sub', tools: [spawnSub] })] } });
+  await session.submit('Main task.', 'r-sub', true);
+  await session.close();
+
+  const record = await readSession(dir);
+  assert.deepEqual(record.inputs, ['Main task.']);
+  assert.deepEqual(record.outcome, { status: 'done', answer: 'Root answer.' });
+  assert.equal(record.turns, 3, '2 root turns + 1 subagent turn');
+  assert.ok(record.usage.input >= 500 && record.usage.output >= 200 && record.usage.cacheRead >= 1000, 'subagent usage rolled into session totals');
+});
+
 test('a judged version reads a clone\'s files as its commit held them at the seal, by the clone\'s reflog; untracked files read from disk', async () => {
   const dir = await recordedSession();
   const clone = join(dir, 'workspace', 'repo');

@@ -1,12 +1,12 @@
 import { randomInt } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
 import { adaptersOf } from './adapters.ts';
-import { defaultAgentsDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
+import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
@@ -218,7 +218,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`, signal);
     }
     return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
-      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), executeTrial: deps.executeAgentTrial,
+      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), hostEnv: ctx.env, executeTrial: deps.executeAgentTrial,
     }, { runId: run.id, repeatIndex: trial.repeatIndex }, signal);
   });
 
@@ -252,6 +252,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     let prunedSessions = 0;
     if (sessionsDir) {
       for (const key of store.prunableSessions(cutoff)) {
+        rmSync(evalSessionDir(sessionsDir, key), { recursive: true, force: true });
         rmSync(join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_')), { recursive: true, force: true });
         prunedSessions++;
       }
@@ -277,8 +278,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   async function readEvalSession(key: string) {
     if (!sessionsDir || !key.startsWith('eval:') || key.includes('..')) throw new NotFound(`no preserved eval session: ${key}`);
-    const dir = join(sessionsDir, key.replace(/[^A-Za-z0-9._-]+/g, '_'));
-    if (!existsSync(dir)) throw new NotFound(`no preserved eval session: ${key}`);
+    const dir = resolveEvalSessionDir(sessionsDir, key);
+    if (!dir) throw new NotFound(`no preserved eval session: ${key}`);
     const record = await readSession(dir);
     return { sessionKey: key, turns: record.turns, outcome: record.outcome, usage: record.usage, artifacts: record.artifacts };
   }

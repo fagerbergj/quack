@@ -75,11 +75,14 @@ async function answerAsks(runtime: Runtime, asks: Asks, signal: AbortSignal): Pr
 
 // Polls one invocation by its request id until the run settles: dedupe answers a repeat with the run's status, so no
 // request outlives fetch's header timeout. A runtime exit or the deadline ends the wait at once; `asks` answers between polls.
-export async function untilSettled(runtime: Runtime, invocation: Invocation, deadline: number, child?: ChildProcess, pollMs = POLL_MS, asks?: Asks): Promise<Settled | 'stopped'> {
+export async function untilSettled(runtime: Runtime, invocation: Invocation, deadline: number, child?: ChildProcess, pollMs = POLL_MS, asks?: Asks, signal?: AbortSignal): Promise<Settled | 'stopped'> {
   const stop = new AbortController();
   const exited = () => stop.abort(new Error(`runtime exited with ${child?.exitCode ?? child?.signalCode}`));
+  const onAbort = () => stop.abort(signal?.reason instanceof Error ? signal.reason : new Error('trial cancelled'));
   child?.once('exit', exited);
   if (child && (child.exitCode !== null || child.signalCode)) exited();
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => stop.abort(new Error('run timed out')), Math.max(0, deadline - Date.now()));
   try {
     for (;;) {
@@ -93,14 +96,15 @@ export async function untilSettled(runtime: Runtime, invocation: Invocation, dea
   } finally {
     clearTimeout(timer);
     child?.off('exit', exited);
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
 /** Submits each input once the run before it settles, as the recording's later inputs followed a finished run, answering asks by `policy` into `log`; true when an approval stopped it. */
-export async function drive(runtime: Runtime, inputs: string[], policy: Policy, log: Answered[], deadline: number, child?: ChildProcess, pollMs = POLL_MS): Promise<boolean> {
+export async function drive(runtime: Runtime, inputs: string[], policy: Policy, log: Answered[], deadline: number, child?: ChildProcess, pollMs = POLL_MS, signal?: AbortSignal): Promise<boolean> {
   const asks: Asks = { answers: [...(policy.answers ?? [])], verdicts: [...(policy.verdicts ?? [])], log };
   for (const [i, input] of inputs.entries()) {
-    if ((await untilSettled(runtime, { input, requestId: `eval-${i + 1}` }, deadline, child, pollMs, asks)) === 'stopped') return true;
+    if ((await untilSettled(runtime, { input, requestId: `eval-${i + 1}` }, deadline, child, pollMs, asks, signal)) === 'stopped') return true;
   }
   return false;
 }

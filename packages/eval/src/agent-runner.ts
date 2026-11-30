@@ -5,11 +5,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MutableModels } from '@earendil-works/pi-ai';
+import { sessionDirName } from '@quack/distributor/containers';
 import type { Verdict } from '@quack/judge';
 import type { DeploymentFile, EvalAdapter, EvalService } from '@quack/sdk';
 import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
 import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
 import type { BlobStore } from './blobs.ts';
+import { runContainerTrial, type ContainerSeams } from './container-runner.ts';
 import { drive, stopChild, type Answered } from './driver.ts';
 import { prepareWorkspace } from './git-mirror.ts';
 import { runJudgeTrial } from './judge-runner.ts';
@@ -42,9 +44,20 @@ export type AgentRunnerDeps = {
   sessionsDir?: string;
   runtimePath?: string;
   now?: () => number;
+  hostEnv?: NodeJS.ProcessEnv;
+  containerSeams?: ContainerSeams;
   /** Test seam to replace spawning a real child process in unit tests. */
   executeTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
 };
+
+export const evalSessionDir = (sessionsDir: string, sessionKey: string): string => join(sessionsDir, sessionDirName(sessionKey));
+
+export function resolveEvalSessionDir(sessionsDir: string, sessionKey: string): string | undefined {
+  const hashed = evalSessionDir(sessionsDir, sessionKey);
+  if (existsSync(hashed)) return hashed;
+  const legacy = join(sessionsDir, sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_'));
+  return existsSync(legacy) ? legacy : undefined;
+}
 
 export type PreparedAgentRun = {
   evalCase: EvalCase;
@@ -237,7 +250,8 @@ export async function runAgentTrial(
   const body = evalCase.body as AgentCaseBody;
   const sessionKey = `eval:${ids.runId}:${evalCase.id}:${ids.repeatIndex}`;
   const preserve = Boolean(deps.sessionsDir);
-  const sessionDir = preserve ? join(deps.sessionsDir!, sessionKey.replace(/[^A-Za-z0-9._-]+/g, '_')) : mkdtempSync(join(tmpdir(), 'quack-eval-session-'));
+  const hostEnv = deps.hostEnv ?? process.env;
+  const sessionDir = preserve ? evalSessionDir(deps.sessionsDir!, sessionKey) : mkdtempSync(join(tmpdir(), 'quack-eval-session-'));
   mkdirSync(sessionDir, { recursive: true });
   const scratchDir = mkdtempSync(join(tmpdir(), 'quack-eval-cfg-'));
   let workspace: ReturnType<typeof prepareWorkspace> | undefined;
@@ -248,7 +262,7 @@ export async function runAgentTrial(
     const started = await startEnvDoubles(body, environment, scratchDir, deps);
     doubles = started.doubles;
     vcr = started.vcr;
-    const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : process.env.QUACK_EXA_API_KEY;
+    const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : hostEnv.QUACK_EXA_API_KEY;
     const env: Record<string, string> = {
       QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
       QUACK_SESSION_DIR: sessionDir,
@@ -262,7 +276,14 @@ export async function runAgentTrial(
       ...Object.assign({}, ...doubles.map((d) => d.env)),
     };
     if (deps.executeTrial) return await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
-    const { wallMs, error } = await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
+    const now = deps.now ?? Date.now;
+    const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
+      ? await runContainerTrial({
+          sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
+          writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir),
+          deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
+        })
+      : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
     return await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
   } finally {
     await Promise.all(doubles.map((d) => d.close()));
