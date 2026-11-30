@@ -542,6 +542,18 @@ test('passRate uses totalTrials denominator, runJudgeTrial stops on AbortSignal,
   );
   assert.deepEqual(judgedVersions, [1]);
 
+  // 1b. driveTool rethrows non-abort tool errors rather than swallowing them as a 'done' turn.
+  await assert.rejects(
+    () => runJudgeTrial(
+      multiVerCase,
+      { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'm1' }, decisionModel: null },
+      { track: 'judge' },
+      { adapters: [TEST_ADAPTER], models: createModels(), blobs, rateOf: () => undefined, rejudgeFn: async () => { throw new Error('boom from judge'); } },
+      'memo-err',
+    ),
+    /boom from judge/,
+  );
+
   // 2. passRate = passedTrials / totalTrials (not completedTrials) + suite timeoutMs validation/propagation.
   const app = createEvalApp(makeCtx({ settings: { maxConcurrency: 1 } }), {
     adapters: [TEST_ADAPTER],

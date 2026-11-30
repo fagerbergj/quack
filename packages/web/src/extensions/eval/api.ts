@@ -141,5 +141,5 @@ export const savePreference = (body: { datasetId: string; caseId: string; leftRu
 export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
 export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);
 export const listSuites = () => apiFetch('apps/eval/suites').then((r) => json<{ suites: EvalSuite[] }>(r)).then((d) => d.suites);
-export const createSuite = (body: { name: string; track: EvalTrack; datasetId: string; defaultRepeat: number; environment?: { networkMode: string } }) => post<EvalSuite>('/suites', body);
+export const createSuite = (body: { name: string; track: EvalTrack; datasetId: string; defaultRepeat: number; environment?: { networkMode: string; timeoutMs?: number } }) => post<EvalSuite>('/suites', body);
 export const runSuite = (id: string, body: { name?: string; subject: Record<string, unknown>; repeat?: number }) => post<EvalRun>(`/suites/${encodeURIComponent(id)}/run`, body);

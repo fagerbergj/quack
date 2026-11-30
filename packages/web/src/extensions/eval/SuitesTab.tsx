@@ -174,7 +174,7 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
                 </div>
                 <div className="text-xs text-muted">
                   dataset {s.datasetId} · v{s.datasetVersion} · repeat {s.defaultRepeat}
-                  {s.environment?.timeoutMs ? ` · timeout ${Math.round(s.environment.timeoutMs / 60_000)}m` : ''}
+                  {s.track === 'agent' && s.environment?.timeoutMs ? ` · timeout ${Math.round(s.environment.timeoutMs / 60_000)}m` : ''}
                 </div>
               </div>
               <button type="button" disabled={busyId === s.id} onClick={() => launch(s)} className="cursor-pointer rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-soft disabled:opacity-50">
