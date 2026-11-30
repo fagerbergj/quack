@@ -1,6 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { BlobStore } from './blobs.ts';
 import type { WorkspaceFixture } from './types.ts';
@@ -11,14 +10,16 @@ export type PreparedWorkspace = {
   close: () => void;
 };
 
-/** Materializes a case's git bundle into a local bare mirror directory and writes any seeded workspace files. */
+/** Materializes a case's git bundle into a bare mirror inside `sessionDir` (mounted in containers) and writes seeded workspace files. */
 export function prepareWorkspace(fixture: WorkspaceFixture | undefined, sessionDir: string, blobs: BlobStore): PreparedWorkspace {
   if (!fixture) return { close: () => {} };
   let mirrorRoot: string | undefined;
   if (fixture.gitBundleBlob && fixture.owner && fixture.repo) {
     const bundle = blobs.get(fixture.gitBundleBlob);
     if (!bundle) throw new Error(`missing git bundle blob ${fixture.gitBundleBlob}`);
-    mirrorRoot = mkdtempSync(join(tmpdir(), 'quack-git-mirror-'));
+    mirrorRoot = join(sessionDir, '.git-mirror');
+    rmSync(mirrorRoot, { recursive: true, force: true });
+    mkdirSync(mirrorRoot, { recursive: true });
     const bundleFile = join(mirrorRoot, 'source.bundle');
     writeFileSync(bundleFile, bundle);
     const bareDir = join(mirrorRoot, fixture.owner, `${fixture.repo}.git`);

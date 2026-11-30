@@ -96,6 +96,8 @@ const refusedCreates: Array<[string, unknown, string?]> = [
   ['an extra bind', host({ Binds: ['/:/host'] })],
   ['a second mount', host({ Mounts: [...good().HostConfig.Mounts, { Type: 'bind', Source: '/', Target: '/host' }] })],
   ['another session\'s directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: sessionDirName('b') } }] })],
+  ['the eval-sessions parent directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: 'eval-sessions' } }] })],
+  ['another eval session\'s directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: `eval-sessions/${sessionDirName('b')}` } }] })],
   ['another volume', host({ Mounts: [{ ...good().HostConfig.Mounts[0], Source: 'quack-secrets' }] })],
   ['Privileged', host({ Privileged: true })],
   ['runc', host({ Runtime: 'runc' })],
@@ -173,6 +175,8 @@ test('with a host data directory, the one bind allowed is the session\'s own dir
   const bound = { ...policy, data: { hostDir: '/srv/quack' } };
   const create = (Binds: string[]) => admit(async () => ({ status: 404, body: undefined }), bound, 'POST', new URL(`http://gate/containers/create?name=${NAME}`), host({ Mounts: undefined, Binds }));
   assert.equal((await create([`/srv/quack/${DIR}:/session`])).path, `/containers/create?name=${NAME}`);
+  assert.equal((await create([`/srv/quack/eval-sessions/${DIR}:/session`])).path, `/containers/create?name=${NAME}`);
   await assert.rejects(create([`/srv/quack/${DIR}:/session`, '/var/run/docker.sock:/s']), /only mount allowed/);
   await assert.rejects(create(['/srv/quack:/session']), /only mount allowed/);
+  await assert.rejects(create(['/srv/quack/eval-sessions:/session']), /only mount allowed/);
 });

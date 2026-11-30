@@ -9,7 +9,7 @@ import type { ExecPolicy } from './exec.ts';
 import type { AgentSpec } from './runtime.ts';
 
 /** `images` declares image input; without it pi-ai replaces image blocks with a text placeholder before the request. A model with no `contextWindow` runs with UNKNOWN_CONTEXT_WINDOW. */
-export type ModelLimits = { contextWindow?: number; maxTokens?: number; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
+export type ModelLimits = { contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
 type Price = { input: number; output: number; cacheRead: number; cacheWrite: number };
 const PRICE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
 /** `systemone` providers are decision models such as Clef: an input cap and no generation. */
@@ -46,7 +46,7 @@ function providerProblems(id: string, p: unknown): string[] {
 
 function limitProblems(at: string, l: unknown): string[] {
   if (!isObject(l)) return [`${at} must be an object`];
-  const problems = ['contextWindow', 'maxTokens'].filter((k) => l[k] !== undefined && !positive(l[k])).map((k) => `${at}.${k} must be a positive integer`);
+  const problems = ['contextWindow', 'maxTokens', 'thinkingBudget'].filter((k) => l[k] !== undefined && !positive(l[k])).map((k) => `${at}.${k} must be a positive integer`);
   problems.push(...['reasoning', 'images'].filter((k) => l[k] !== undefined && typeof l[k] !== 'boolean').map((k) => `${at}.${k} must be a boolean`));
   return [...problems, ...priceProblems(`${at}.price`, l.price)];
 }
@@ -431,6 +431,8 @@ export function buildModels(deployment: DeploymentConfig): MutableModels {
     // Without a hand-written maxTokens the context window caps a completion; pi-ai clamps max_tokens to the window less the prompt (clampMaxTokensToContext).
     const list = entries.map(([m, l]) => ({
       id: m, name: m, api: 'openai-completions', provider: id, baseUrl: p.baseUrl, reasoning: l.reasoning ?? false, input: l.images ? ['text', 'image'] : ['text'], cost: priced(l), contextWindow: l.contextWindow ?? UNKNOWN_CONTEXT_WINDOW, maxTokens: l.maxTokens ?? l.contextWindow ?? UNKNOWN_MAX_TOKENS,
+      ...(l.reasoning && { compat: { thinkingTokenBudgetField: 'thinking_token_budget' } }),
+      ...(l.thinkingBudget !== undefined && { samplingParams: { thinking_token_budget: l.thinkingBudget } }),
     }));
     models.setProvider(retryEngineBusy(createProvider({ id, baseUrl: p.baseUrl, auth, models: list as never, api: openAICompletionsApi() })));
   }

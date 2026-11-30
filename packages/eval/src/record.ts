@@ -50,13 +50,16 @@ type Storage = Awaited<ReturnType<typeof openNodeSqliteStorage>>;
 type Submission = { status: string; answer?: unknown; reason?: string };
 
 async function readTranscript(storage: Storage, record: SessionRecord, last: Submission | undefined) {
-  for await (const e of pages((c) => storage.scanEntries({ conversationId: ROOT, order: 'ascending' }, 200, c as never, ctx))) {
-    const m = e.model?.[0] as { role?: string; content?: unknown; usage?: Usage } | undefined;
-    if (e.kind === 'pi.user') record.inputs.push(text(m?.content));
-    if (e.kind !== 'pi.assistant') continue;
-    if (last?.status === 'done' && e.id === last.answer) record.outcome = { status: 'done', answer: text(m?.content) };
-    record.turns++;
-    for (const k of ['input', 'output', 'cacheRead'] as const) record.usage[k] += m?.usage?.[k] ?? 0;
+  for await (const conv of pages((c) => storage.scanConversations({ order: 'ascending' }, 50, c as never, ctx))) {
+    const isRoot = conv.id === ROOT;
+    for await (const e of pages((c) => storage.scanEntries({ conversationId: conv.id, order: 'ascending' }, 200, c as never, ctx))) {
+      const m = e.model?.[0] as { role?: string; content?: unknown; usage?: Usage } | undefined;
+      if (isRoot && e.kind === 'pi.user') record.inputs.push(text(m?.content));
+      if (e.kind !== 'pi.assistant') continue;
+      if (isRoot && last?.status === 'done' && e.id === last.answer) record.outcome = { status: 'done', answer: text(m?.content) };
+      record.turns++;
+      for (const k of ['input', 'output', 'cacheRead'] as const) record.usage[k] += m?.usage?.[k] ?? 0;
+    }
   }
 }
 

@@ -255,6 +255,44 @@ test('model prices default to free, reach the built model, and must be non-negat
   for (const bad of [{ input: -1 }, { input: '1' }, { tokens: 1 }, 3]) assert.throws(() => models(bad), /price must map/);
 });
 
+test('thinkingBudget validates as a positive integer and forwards thinking_token_budget on every request', async () => {
+  for (const bad of [0, -100, 1.5, '8192']) {
+    assert.throws(() => parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 4096, thinkingBudget: bad as never } } } } }), /thinkingBudget must be a positive integer/);
+  }
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    process.env.QUACK_BUDGET_TEST_KEY = 'k';
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const models = buildModels(parseDeployment({
+      defaultModel: 'local/capped',
+      providers: {
+        local: {
+          baseUrl, apiKeyEnv: 'QUACK_BUDGET_TEST_KEY',
+          models: {
+            capped: { contextWindow: 65536, maxTokens: 16384, reasoning: true, thinkingBudget: 8192 },
+            plain: { contextWindow: 65536, maxTokens: 16384, reasoning: true },
+          },
+        },
+      },
+    }));
+    await models.completeSimple(models.getModel('local', 'capped')!, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] });
+    await models.completeSimple(models.getModel('local', 'plain')!, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] });
+    assert.equal(bodies[0]?.thinking_token_budget, 8192);
+    assert.equal(bodies[1]?.thinking_token_budget, undefined);
+  } finally {
+    server.close();
+  }
+});
+
 test('selecting an extension adds what it requires, transitively, and loads dependencies first', async () => {
   const ext = (name: string, extra: object = {}) => Object.assign((config: unknown) => [{ name: `${name}:${JSON.stringify(config)}` } as never], extra);
   const deps: Catalog = {
