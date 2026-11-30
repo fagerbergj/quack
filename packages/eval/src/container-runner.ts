@@ -162,23 +162,28 @@ async function startEvalBridge(o: BridgeContext) {
   });
   await new Promise<void>((r) => server.listen(0, o.bindHost, r));
   const bridgeUrl = `http://${o.bindHost}:${(server.address() as AddressInfo).port}`;
-  const proxied = proxyProviders(o.deployment as never, o.hostEnv, { broker, distributorUrl: bridgeUrl, token: brokerToken });
   const tempPaths = [join(o.sessionDir, 'deployment.json'), join(o.sessionDir, '.launch-token'), join(o.sessionDir, '.eval-agent')];
-  writeFileSync(join(o.sessionDir, 'deployment.json'), JSON.stringify(proxied.config), 'utf8');
-  const env = buildContainerEnv(o, bridgeUrl, prefix, broker, brokerToken, doubles, tempPaths, proxied.env);
   const close = async () => {
     broker.revoke(brokerToken);
     await new Promise<void>((r) => server.close(() => r()));
     for (const p of tempPaths) rmSync(p, { recursive: true, force: true });
   };
-  return { env, close };
+  try {
+    const proxied = proxyProviders(o.deployment as never, o.hostEnv, { broker, distributorUrl: bridgeUrl, token: brokerToken });
+    writeFileSync(join(o.sessionDir, 'deployment.json'), JSON.stringify(proxied.config), 'utf8');
+    const env = buildContainerEnv(o, bridgeUrl, prefix, broker, brokerToken, doubles, tempPaths, proxied.env);
+    return { env, close };
+  } catch (err) {
+    await close();
+    throw err;
+  }
 }
 
-async function waitRemoved(api: DockerCall, name: string, sleep: (ms: number) => Promise<void>) {
-  for (let pause = 100; ; pause = Math.min(pause * 2, 2_000)) {
+async function waitRemoved(api: DockerCall, name: string, sleep: (ms: number) => Promise<void>, stop: AbortSignal) {
+  for (let pause = 100; !stop.aborted; pause = Math.min(pause * 2, 2_000)) {
     const res = await api('POST', `/containers/${name}/wait?condition=removed`).catch(() => undefined);
     if (res && res.status < 500) return;
-    await sleep(pause);
+    if (!stop.aborted) await sleep(pause);
   }
 }
 
@@ -212,6 +217,7 @@ async function createAndStart(
   config: Extract<ReturnType<typeof parseHostConfig>, { driver: 'docker' }>,
   sleep: (ms: number) => Promise<void>,
   trialAbort: AbortController,
+  waitStop: AbortSignal,
 ): Promise<{ gone: Promise<void> }> {
   await api('DELETE', `/containers/${name}?force=1`);
   const created = await api('POST', `/containers/create?name=${name}`, {
@@ -230,8 +236,8 @@ async function createAndStart(
     },
   });
   if (created.status !== 201) throw new Error(`docker create ${name} answered ${created.status}: ${JSON.stringify(created.body)}`);
-  const gone = waitRemoved(api, name, sleep);
-  void gone.then(() => { if (!trialAbort.signal.aborted) trialAbort.abort(new Error(`eval container ${name} exited`)); });
+  const gone = waitRemoved(api, name, sleep, waitStop);
+  void gone.then(() => { if (!trialAbort.signal.aborted && !waitStop.aborted) trialAbort.abort(new Error(`eval container ${name} exited`)); });
   const startedRes = await api('POST', `/containers/${name}/start`);
   if (startedRes.status !== 204) throw new Error(`docker start ${name} answered ${startedRes.status}: ${JSON.stringify(startedRes.body)}`);
   return { gone };
@@ -256,6 +262,7 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
   });
   const serverToken = randomUUID();
   const trialAbort = new AbortController();
+  const waitStop = new AbortController();
   const onParentAbort = () => trialAbort.abort(new Error('trial cancelled'));
   if (o.signal?.aborted) onParentAbort();
   else o.signal?.addEventListener('abort', onParentAbort, { once: true });
@@ -264,7 +271,7 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
   let error: string | undefined;
   try {
     writeFileSync(join(o.sessionDir, '.launch-token'), serverToken, { mode: 0o600 });
-    ({ gone } = await createAndStart(api, name, o.sessionKey, dir, bridge.env, config, sleep, trialAbort));
+    ({ gone } = await createAndStart(api, name, o.sessionKey, dir, bridge.env, config, sleep, trialAbort, waitStop.signal));
     const url = (o.seams?.urlFor ?? ((n) => `http://${n}:${SESSION_PORT}`))(name);
     await waitReady(url, serverToken, name, o.deadline, o.now, gone, sleep, trialAbort.signal);
     await drive({ url, token: serverToken }, o.body.inputs, o.body.userScript ?? {}, [] as Answered[], o.deadline, undefined, undefined, trialAbort.signal);
@@ -274,6 +281,7 @@ export async function runContainerTrial(o: ContainerTrialOptions): Promise<{ wal
     o.signal?.removeEventListener('abort', onParentAbort);
     await api('POST', `/containers/${name}/stop?t=${STOP_GRACE_SECONDS}`).catch(() => undefined);
     if (gone) await raceBounded(gone, (STOP_GRACE_SECONDS + 2) * 1000);
+    waitStop.abort();
     await bridge.close();
   }
   return { wallMs: Math.max(0, o.now() - started), error };
