@@ -127,7 +127,7 @@ export async function driveTool(models: MutableModels, dir: string, tool: ToolRe
   models.setProvider(faux.provider);
   const m = faux.getModel();
   let toolErr: unknown;
-  const wrapped: ToolRegistration<any, any> = {
+  const wrapped: typeof tool = {
     ...tool,
     async execute(args, api, ctx) {
       try {
