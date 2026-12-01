@@ -1,6 +1,8 @@
 import type { Json, SleeperClient } from '../client.ts';
-import { contextLines, fetchRecent } from '../context.ts';
+import { contextLines, fetchWeekBundle } from '../context.ts';
 import { kickoffsByGame, UNAVAILABLE, voidGame } from '../games.ts';
+import type { MarketFetch, MarketMap } from '../ports.ts';
+import { pickMarket, weatherAlert } from '../signals.ts';
 import { newsFor, type Searchable } from './news.ts';
 import { bestLineup, fits, lineupSlots, numberSlots } from './slots.ts';
 
@@ -29,17 +31,23 @@ export type Facts = {
   baseline: Array<{ slot: string; id: string; name: string; pos: string; proj: number }>;
   oppProj: number | null;
   news: Record<string, NewsItem[]>;
-  /** Per player id, one line of recent form, usage and matchup (`contextLines`). */
+  /** Per player id, one line of recent form, usage, market rank and matchup (`contextLines`). */
   context: Record<string, string>;
+  /** Consensus ROS market values (FantasyCalc) for rostered players, when available. */
+  market?: MarketMap;
+  /** Outdoor weather alerts by player id (wind >=15mph, rain/snow, freezing); absent for domes/calm games. */
+  weather?: Record<string, string>;
+  /** Matchup posture from projected margin: favorite (>=10) leans floor, underdog (<=-10) leans ceiling. */
+  posture?: { label: 'favorite' | 'underdog' | 'even'; margin: number };
 };
 
 export type LineupInput = { league: string; week: number; owner: string };
-export type FactsDeps = { client: SleeperClient; news?: (p: Searchable, at: number) => Promise<NewsItem[]> };
+export type FactsDeps = { client: SleeperClient; news?: (p: Searchable, at: number) => Promise<NewsItem[]>; market?: MarketFetch };
 
 export { UNAVAILABLE } from '../games.ts';
 export const POSITIONS = ['QB', 'RB', 'WR', 'TE', 'K', 'DEF'];
 /** A bench player this close to a starter's projection makes the slot a close call. */
-export const CLOSE_GAP = 3;
+export const CLOSE_GAP = 4.5;
 
 export const ptsKey = (rec: unknown) => (rec === 1 ? 'pts_ppr' : rec === 0.5 ? 'pts_half_ppr' : 'pts_std');
 export const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -97,9 +105,8 @@ function slotState(slotNames: string[], mine: Json, players: Record<string, Play
 export async function buildFacts(deps: FactsDeps, snap: Json, input: LineupInput, at: number): Promise<Facts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
-  const { client } = deps;
-  const [matchups, dump, proj, schedule, scores, recent] = await Promise.all([
-    client.matchups(input.league, input.week), client.players(), client.projections(league.season, input.week), client.schedule(league.season), client.scores(league.season, input.week), fetchRecent(client, league.season, input.week),
+  const [matchups, scores, { dump, proj, schedule, recent, rawMarket }] = await Promise.all([
+    deps.client.matchups(input.league, input.week), deps.client.scores(league.season, input.week), fetchWeekBundle(deps, league, input.week),
   ]);
   const mine = matchups.find((m: Json) => m.roster_id === roster.roster_id);
   if (!mine) throw new Error(`sleeper: no week ${input.week} matchup for roster ${roster.roster_id}`);
@@ -117,6 +124,15 @@ export async function buildFacts(deps: FactsDeps, snap: Json, input: LineupInput
   const baseline = bestLineup(slotNames, eligible.map((p) => ({ id: p.id, pos: p.pos, pts: p.proj }))).flatMap((id, i) => (id ? [{ slot: slotNames[i], id, name: players[id].name, pos: players[id].pos, proj: players[id].proj }] : []));
   const opponentRoster = rosters.find((r: Json) => r.roster_id === theirs?.roster_id);
   const record = (r: Json) => `${r?.settings?.wins ?? 0}-${r?.settings?.losses ?? 0}`;
+  const oppProj = theirs ? round2((theirs.starters as string[]).reduce((n, id) => n + (proj[id]?.[key] ?? 0), 0)) : null;
+  const myProj = round2(baseline.reduce((n, b) => n + b.proj, 0));
+  const market = pickMarket(rawMarket, ids);
+  const weather = Object.fromEntries(ids.flatMap((id) => {
+    const wx = players[id].team ? weatherAlert(scores, players[id].team!) : undefined;
+    return wx ? [[id, wx]] : [];
+  }));
+  const margin = oppProj === null ? null : round2(myProj - oppProj);
+  const posture = margin === null ? undefined : { label: (margin >= 10 ? 'favorite' : margin <= -10 ? 'underdog' : 'even') as 'favorite' | 'underdog' | 'even', margin };
   const facts: Facts = {
     league: input.league,
     week: input.week,
@@ -129,24 +145,37 @@ export async function buildFacts(deps: FactsDeps, snap: Json, input: LineupInput
     players,
     candidates,
     baseline,
-    oppProj: theirs ? round2((theirs.starters as string[]).reduce((n, id) => n + (proj[id]?.[key] ?? 0), 0)) : null,
+    oppProj,
     news: {},
-    context: contextLines(ids, { dump, schedule, key, week: input.week, recent }),
+    context: contextLines(ids, { dump, schedule, key, week: input.week, recent, market }),
+    ...(Object.keys(market).length && { market }),
+    ...(Object.keys(weather).length && { weather }),
+    ...(posture && { posture }),
   };
   facts.news = await newsFor(deps.news, closeCalls(facts), at);
   return facts;
 }
 
-/** Players whose status or projection gap makes the call close: Questionable, or within CLOSE_GAP of the incumbent. */
+const snapSurged = (line: string | undefined) => {
+  const m = /snap (\d+)%->(\d+)%/.exec(line ?? '');
+  return m ? Number(m[2]) - Number(m[1]) >= 15 : false;
+};
+
+function isCloseCandidate(f: Facts, p: PlayerFact, inc: PlayerFact | undefined): boolean {
+  if (p.inj === 'Questionable' || !!f.weather?.[p.id]) return true;
+  if (!inc || p.id === inc.id) return false;
+  if (Math.abs(p.proj - inc.proj) < CLOSE_GAP || snapSurged(f.context?.[p.id])) return true;
+  const incMkt = f.market?.[inc.id]?.value;
+  return incMkt !== undefined && (f.market?.[p.id]?.value ?? 0) > incMkt;
+}
+
+/** Players whose status, projection gap, market disagreement, weather alert or snap surge makes the call close. */
 export function closeCalls(f: Facts): PlayerFact[] {
   const out = new Set<PlayerFact>();
   for (const s of f.open) {
     const inc = f.current[s] ? f.players[f.current[s]!] : undefined;
-    for (const id of f.candidates[s]) {
-      const p = f.players[id];
-      if (p.inj === 'Questionable' || (inc && id !== inc.id && Math.abs(p.proj - inc.proj) < CLOSE_GAP)) out.add(p);
-    }
-    if (inc?.inj === 'Questionable') out.add(inc);
+    for (const id of f.candidates[s]) if (isCloseCandidate(f, f.players[id], inc)) out.add(f.players[id]);
+    if (inc && (inc.inj === 'Questionable' || !!f.weather?.[inc.id])) out.add(inc);
   }
   return [...out];
 }

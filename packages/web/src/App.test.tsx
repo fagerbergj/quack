@@ -217,7 +217,7 @@ test('each kind of session shows its own title and how its last run ended', asyn
   expect((await row(/#8 Add retries/)).getByText('Reviewed')).toBeInTheDocument();
   expect((await row(/#9 Drop the flag/)).getByText('Not reviewed yet')).toBeInTheDocument();
   expect((await row(/What changed/)).getByText('Report ready')).toBeInTheDocument();
-  for (const job of ['lineup', 'waivers', 'trends', 'trade finder', 'recap', 'retro']) {
+  for (const job of ['lineup', 'waivers', 'scout', 'trade finder', 'recap', 'retro']) {
     expect((await row(new RegExp(`^Week 8 ${job}`))).getByText(`Week 8 ${job} ready`)).toBeInTheDocument();
   }
   expect((await row(/^League history/)).getByText('League history ready')).toBeInTheDocument();
@@ -1581,7 +1581,7 @@ test('the transcript line names each artifact in plain words and never shows the
   await waitFor(() => expect(ledgerOf(section).length).toBeGreaterThan(0));
   const lines = ledgerOf(section).map((li) => li.textContent ?? '');
   const has = (x: string) => expect(lines.some((l) => l.includes(x)), x).toBe(true);
-  for (const x of ['Week 8 lineup ready', 'Week 8 waivers ready', 'Week 8 trade finder ready', 'Week 8 trends ready', 'Week 7 recap ready', 'Week 8 preview ready', 'Week 6 retro ready', 'League history ready']) has(x);
+  for (const x of ['Week 8 lineup ready', 'Week 8 waivers ready', 'Week 8 trade finder ready', 'Week 8 scout ready', 'Week 7 recap ready', 'Week 8 preview ready', 'Week 6 retro ready', 'League history ready']) has(x);
   expect(lines.some((l) => l.replace('✓', '').startsWith('Ready'))).toBe(true);
    has("Week 9 lineup didn't pass its checks");
   has('Review ready'); has('Review posted'); has('Transcript ready'); has("Result didn't pass its checks"); has('Result ready');

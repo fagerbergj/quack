@@ -43,6 +43,7 @@ export function lineupRows(f: Facts, card: LineupCard) {
     return {
       id: r.slot, slot: r.slot, start: player(f.players[r.player.id]), action: r.action, why: r.why,
       incumbent: player(incumbent) ?? null, baseline: b ? { name: b.name, proj: b.proj } : null, designations: designations(r, f),
+      context: { start: f.context?.[r.player.id] ?? null, incumbent: incumbent ? (f.context?.[incumbent.id] ?? null) : null },
       // By membership, not slot: the baseline may seat the same player in RB2 that the card keeps in RB1.
       differs: changed(r, f) && !inBaseline.has(r.player.id),
       designated: !!r.player.inj || !!incumbent?.inj,
@@ -79,17 +80,16 @@ const rows = (flag: string, pick: string[]): Scope => ({ split: { name: 'jsonIte
 export const lineupDeclaration: Declaration = {
   scopes: {
     facts: { split: { name: 'whole', from: 'facts' }, piece: 'facts' },
-    differs: rows('differs', ['slot', 'start', 'action', 'why', 'incumbent', 'baseline']),
+    differs: rows('differs', ['slot', 'start', 'action', 'why', 'incumbent', 'baseline', 'context']),
     news: { split: { name: 'jsonItems', from: 'close', pick: ['slot', 'week', 'row', 'incumbent', 'baseline', 'news', 'designations'] }, piece: 'close' },
     designated: rows('designated', ['slot', 'start', 'action', 'why', 'incumbent', 'designations']),
   },
   checks: {
-    names_baseline_it_beats: { scope: 'differs', aggregate: SHARE, question: yes('This change starts a player the best-by-projection baseline does not. Does `why` name the baseline player and what changed the call?') },
+    names_baseline_it_beats: { scope: 'differs', aggregate: SHARE, question: yes('This swap overrides Sleeper\'s projection lineup. Does `why` name the player it beats and the non-projection evidence (usage trend, market rank, weather or news) that swung the call?') },
     // Weighing `why` against the reports is a claim against evidence, which the decision model passes unread, so the 27B decides it.
-    close_call_news: { scope: 'news', aggregate: SHARE, decisionModel: false, question: yes('This is a Questionable starter, or a bench player within the FLEX tie-break gap. Does `why` reflect the attached `news`, naming the right player for each report and the Sleeper `designations`?') },
+    close_call_news: { scope: 'news', aggregate: SHARE, decisionModel: false, question: yes('This is a Questionable starter or a close-call slot. Does `why` reflect the attached `news`, naming the right player for each report and the Sleeper `designations`?') },
     designation_weighted: { scope: 'designated', aggregate: SHARE, question: yes('Does the call treat an injury designation as a play rate, not as in or out?') },
-    // A change the baseline also makes follows the projection, which already prices the matchup, so only one against it can bench on matchup alone.
-    matchup_overrides_talent: { scope: 'differs', aggregate: SHARE, question: defect('Does this change bench a clearly better healthy player for matchup alone?') },
+    matchup_overrides_talent: { scope: 'differs', aggregate: SHARE, question: defect('Does this change bench a clearly stronger healthy player (by consensus market rank, role and usage in `context`) for matchup alone?') },
   },
 };
 
@@ -97,7 +97,7 @@ export const lineupDeclaration: Declaration = {
 // Lineup weights are unreplayed: replay them before any weight gates delivery.
 export const lineupRubric: Rubric = {
   name: 'sleeper.lineup',
-  version: 6,
+  version: 7,
   threshold: 0.8,
   criteria: [
     { id: 'legal_and_complete', checks: [

@@ -2,7 +2,8 @@ import { appEndpoint, evalNowMs } from '@quack/sdk';
 import { createSleeperClient } from './client.ts';
 import { exaNews } from './lineup/news.ts';
 import type { LineupDeps } from './lineup/workflow.ts';
-import type { NewsSearch, SleeperClient } from './ports.ts';
+import type { MarketFetch, NewsSearch, SleeperClient } from './ports.ts';
+import { fantasyCalcMarket } from './signals.ts';
 
 type Env = Record<string, string | undefined>;
 
@@ -39,8 +40,17 @@ export function sessionNews(env: Env = process.env): NewsSearch | undefined {
   return news.get(key);
 }
 
-/** A job's wiring from the environment: the Sleeper API, with the players dump from the Sleeper app, and, when QUACK_EXA_API_KEY is set, news. */
+const markets = new Map<string, MarketFetch>();
+
+/** One FantasyCalc consensus value adapter per base URL; fails open to `{}` when unreachable. */
+export function sessionMarket(env: Env = process.env): MarketFetch {
+  const url = env.QUACK_FANTASYCALC_URL || '';
+  if (!markets.has(url)) markets.set(url, fantasyCalcMarket({ ...(url && { url }), now: () => evalNowMs(env) }));
+  return markets.get(url)!;
+}
+
+/** A job's wiring from the environment: the Sleeper API, consensus market values, and, when QUACK_EXA_API_KEY is set, news. */
 export function depsFromEnv(env: Env = process.env): LineupDeps {
   // Without the Exa key the news checks are simply not scored, and the verdict says so.
-  return { client: sessionClient(env), news: sessionNews(env), now: () => evalNowMs(env), ...(env.QUACK_SLEEPER_FACTS_FILE && { pinnedFactsFile: env.QUACK_SLEEPER_FACTS_FILE }) };
+  return { client: sessionClient(env), market: sessionMarket(env), news: sessionNews(env), now: () => evalNowMs(env), ...(env.QUACK_SLEEPER_FACTS_FILE && { pinnedFactsFile: env.QUACK_SLEEPER_FACTS_FILE }) };
 }

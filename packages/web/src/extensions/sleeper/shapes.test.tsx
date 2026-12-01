@@ -42,13 +42,13 @@ test('waiver adds rank by count, largest bar first', () => {
 
 test('one waiver item without a count turns the group to chips, never a bar with a guessed number', () => {
   render(<SHAPES.trends c={card(trends8, (c) => void (waiverItems(c)[0].text = 'Rising fast in the league.'))} />);
-  expect(screen.getByText('Rising on waivers')).toBeInTheDocument();
+  expect(screen.getByText('Wire & breakouts')).toBeInTheDocument();
   expect(screen.queryByText(/· adds$/)).toBeNull();
 });
 
 test('a trend kind the labels do not know reads as a sentence, and a player with no position gets no empty tag', () => {
-  render(<SHAPES.trends c={card(trends8, (c) => ((c.items[0].kind = 'news'), (c.items[0].player.pos = null)))} />);
-  expect(screen.getByText('News')).toBeInTheDocument();
+  render(<SHAPES.trends c={card(trends8, (c) => ((c.items[0].kind = 'alert'), (c.items[0].player.pos = null)))} />);
+  expect(screen.getByText('Alert')).toBeInTheDocument();
   const chip = screen.getByText(c0Name()).closest('li')!;
   expect(chip.querySelector('.font-mono')).toBeNull();
 });

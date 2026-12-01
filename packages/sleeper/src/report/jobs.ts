@@ -17,7 +17,7 @@ export const RECAP_STALE_MS = 3 * 24 * 60 * 60_000;
 export const digestKey = (league: string, week: number) => `sleeper:${league}:${week}:digest`;
 export const retroKey = (league: string, week: number) => `sleeper:${league}:${week}:retro`;
 
-/** Preview before the first kickoff (due an hour ahead), recap and retro once the last game is final. */
+/** Preview before the first kickoff (due an hour ahead) and recap once the last game is final; retro is no longer scheduled. */
 export function reportRuns(kickoffs: number[], league: string, week: number) {
   if (!kickoffs.length) return [];
   const [first, last] = [Math.min(...kickoffs), Math.max(...kickoffs)];
@@ -26,7 +26,6 @@ export function reportRuns(kickoffs: number[], league: string, week: number) {
   return [
     { id: `${id('digest')}/preview`, agent: DIGEST_AGENT, sessionKey: digestKey(league, week), at: first - PREVIEW_LEAD_MS, deadline: first - MARGIN_MS },
     { id: `${id('digest')}/recap`, agent: DIGEST_AGENT, sessionKey: digestKey(league, week), ...recap },
-    { id: id('retro'), agent: RETRO_AGENT, sessionKey: retroKey(league, week), ...recap },
   ];
 }
 

@@ -74,7 +74,7 @@ test('the shipped sleeper-retro definition loads its prompt and binds the retro 
 
 test('the shipped sleeper-trends definition loads its prompt and binds the trends workflow', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-trends/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the trend scout/);
+  assert.match(agent.instructions!, /^You are the daily fantasy scout/);
   assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
 });
 

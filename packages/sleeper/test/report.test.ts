@@ -229,7 +229,7 @@ test('the retro workflow seals a card whose figures are the facts\' and the judg
   assert.deepEqual(bare.verdict.checks.filter((k) => k.id === 'signal_is_evidence').map((k) => [k.units, k.met]), [[0, null]]);
 });
 
-test('the report runs are a preview an hour before the first kickoff and a recap and retro once the last game is final', () => {
+test('the report runs are a preview an hour before the first kickoff and a recap once the last game is final; retro is not scheduled', () => {
   assert.deepEqual(reportRuns([], 'L1', 9), []);
   const first = Date.parse('2026-11-06T01:15:00Z');
   const last = Date.parse('2026-11-10T01:15:00Z');
@@ -237,12 +237,11 @@ test('the report runs are a preview an hour before the first kickoff and a recap
   assert.deepEqual(runs.map((r) => [r.id, r.agent, r.sessionKey, new Date(r.at).toISOString(), new Date(r.deadline).toISOString()]), [
     ['sleeper/digest/L1/9/preview', 'sleeper-digest', 'sleeper:L1:9:digest', '2026-11-05T19:15:00.000Z', '2026-11-06T00:15:00.000Z'],
     ['sleeper/digest/L1/9/recap', 'sleeper-digest', 'sleeper:L1:9:digest', '2026-11-10T06:15:00.000Z', '2026-11-13T06:15:00.000Z'],
-    ['sleeper/retro/L1/9', 'sleeper-retro', 'sleeper:L1:9:retro', '2026-11-10T06:15:00.000Z', '2026-11-13T06:15:00.000Z'],
   ]);
   assert.deepEqual([digestKey('L1', 9), retroKey('L1', 9)], ['sleeper:L1:9:digest', 'sleeper:L1:9:retro']);
 });
 
-test('the schedules service lists the three runs with their session keys and deadlines, once however often they register', async () => {
+test('the schedules service lists the two digest runs with their session keys and deadlines, once however often they register', async () => {
   const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
@@ -251,10 +250,10 @@ test('the schedules service lists the three runs with their session keys and dea
   try {
     await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     const ids = await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
-    assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap', 'sleeper/retro/L1/9']);
+    assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap']);
     const { schedules: listed } = await (await fetch(url)).json();
-    assert.equal(listed.length, 3);
-    assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/retro/L1/9'), { agent: 'sleeper-retro', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:retro', input: JSON.stringify(RECAP) });
+    assert.equal(listed.length, 2);
+    assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { agent: 'sleeper-digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
     const off = { ...week9, '/v1/state/nfl': { ...week9['/v1/state/nfl'], season_type: 'post' } };
     assert.deepEqual(await registerReportSchedules({ url }, clientOf(off), 'L1', 'mallard'), []);
   } finally {

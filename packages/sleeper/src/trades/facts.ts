@@ -1,7 +1,9 @@
 import type { Json, SleeperClient } from '../client.ts';
-import { contextLines, fetchRecent } from '../context.ts';
+import { contextLines, fetchWeekBundle } from '../context.ts';
 import { ownerTeam, POSITIONS, ptsKey, UNAVAILABLE, type LineupInput } from '../lineup/facts.ts';
 import { fits, lineupSlots } from '../lineup/slots.ts';
+import type { MarketFetch, MarketMap } from '../ports.ts';
+import { leagueActivity, pickMarket, scanRosterMovers, type TeamActivity } from '../signals.ts';
 import { byeWeeks, COVER, seasonStats, STREAMED, teamNeeds, valued, worth, type Bye, type Valued } from '../waivers/facts.ts';
 
 export type TPlayer = Valued & { role: 'starter' | 'bench' | 'ir' };
@@ -30,12 +32,20 @@ export type TradeFacts = {
   mine: Side;
   /** Every other team. */
   partners: Side[];
-  /** Per player the prompt shows (your roster and partner surplus), one line of recent form, usage and who is out; a trade outlasts this week's matchup. */
+  /** Per player the prompt shows (your roster and partner surplus), one line of recent form, usage, market rank and playoff schedule. */
   context: Record<string, string>;
+  /** League trade deadline week (0 or null when none). */
+  tradeDeadline?: number | null;
+  /** Consensus ROS market values (FantasyCalc) for shown players. */
+  market?: MarketMap;
+  /** Recent trade activity per roster from league transactions. */
+  activity?: Record<number, TeamActivity>;
+  /** Buy-low / sell-high usage divergence notes by player id. */
+  movers?: Record<string, string>;
 };
 
 export type FinderInput = LineupInput;
-export type TradeDeps = { client: SleeperClient };
+export type TradeDeps = { client: SleeperClient; market?: MarketFetch };
 
 // Kickers and defenses are streamed, not traded.
 export const TRADEABLE = POSITIONS.filter((p) => !STREAMED.has(p));
@@ -85,8 +95,11 @@ function sideOf(r: Json, c: Ctx): Side {
 export async function buildTradeFacts(deps: TradeDeps, snap: Json, input: FinderInput): Promise<TradeFacts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
-  const { client } = deps;
-  const [dump, proj, schedule, stats, recent] = await Promise.all([client.players(), client.projections(league.season, input.week), client.schedule(league.season), seasonStats(client, league.season), fetchRecent(client, league.season, input.week)]);
+  const [{ dump, proj, schedule, recent, rawMarket }, stats, activity] = await Promise.all([
+    fetchWeekBundle(deps, league, input.week),
+    seasonStats(deps.client, league.season),
+    leagueActivity(deps.client, input.league, input.week),
+  ]);
   const byes = byeWeeks(schedule);
   const key = ptsKey(league.scoring_settings?.rec);
   const slots = lineupSlots(league.roster_positions);
@@ -95,8 +108,23 @@ export async function buildTradeFacts(deps: TradeDeps, snap: Json, input: Finder
   const sides: Side[] = rosters.map((r: Json) => sideOf(r, ctx));
   const mine = sides.find((s) => s.rosterId === roster.roster_id)!;
   const partners = sides.filter((s) => s !== mine);
-  const context = contextLines([...Object.keys(mine.players), ...partners.flatMap((p) => p.surplus)], { dump, schedule, key, week: input.week, recent, brief: true });
-  return { league: input.league, week: input.week, team: user.metadata?.team_name ?? user.display_name, teams: rosters.length, playoffTeams, mine, partners, context };
+  const shownIds = [...Object.keys(mine.players), ...partners.flatMap((p) => p.surplus)];
+  const market = pickMarket(rawMarket, shownIds);
+  const playoffStart = Number(league.settings?.playoff_week_start ?? 15);
+  const context = contextLines(shownIds, { dump, schedule, key, week: input.week, recent, brief: true, market, playoffStart });
+  const movers = Object.fromEntries(
+    scanRosterMovers(shownIds, recent.weeks, dump, key)
+      .filter((m) => m.direction === 'buy_low' || m.direction === 'sell_high')
+      .map((m) => [m.playerId, m.summary]),
+  );
+  const tradeDeadline = Number(league.settings?.trade_deadline ?? 0) || null;
+  return {
+    league: input.league, week: input.week, team: user.metadata?.team_name ?? user.display_name, teams: rosters.length, playoffTeams, mine, partners, context,
+    ...(tradeDeadline !== null && { tradeDeadline }),
+    ...(Object.keys(market).length && { market }),
+    ...(Object.keys(activity).length && { activity }),
+    ...(Object.keys(movers).length && { movers }),
+  };
 }
 
 /** The players a finder deal can name: your active tradeable players and every partner's surplus. */

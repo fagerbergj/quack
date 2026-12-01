@@ -19,7 +19,14 @@ export type SleeperClient = {
   trending(type: 'add' | 'drop', hours: number, limit: number): Promise<Json>;
   stats(season: string, week: number): Promise<Json>;
   research(season: string, week: number): Promise<Json>;
+  transactions?(id: string, week: number): Promise<Json>;
 };
+
+export type MarketOpts = { isDynasty: boolean; numQbs: number; numTeams: number; ppr: number };
+/** Independent consensus ROS value (FantasyCalc), keyed by Sleeper player id. */
+export type MarketValue = { value: number; overallRank: number; positionRank: number; trend30Day: number };
+export type MarketMap = Record<string, MarketValue>;
+export type MarketFetch = (opts: MarketOpts) => Promise<MarketMap>;
 
 /** The slice of a player a news search needs. */
 export type Searchable = Pick<PlayerFact, 'name' | 'team' | 'pos'>;

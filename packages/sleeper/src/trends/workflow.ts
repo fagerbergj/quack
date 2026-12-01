@@ -1,5 +1,6 @@
 import { arr, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
 import { defineWorkflow } from '@quack/workflows';
+import { CONTEXT_LEGEND, contextTail } from '../context.ts';
 import { newsLink, subjectNews } from '../lineup/news.ts';
 import type { Json } from '../client.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
@@ -34,16 +35,23 @@ const decisionSchema = obj({
 export function factsPrompt(f: TrendsFacts): string {
   const base = (id: string) => `${f.players[id].name} (${f.players[id].pos ?? '-'}, ${f.players[id].team ?? '-'})`;
   const ids = Object.keys(f.players);
+  const mine = new Set(f.ownerRoster ?? []);
   // Two players can share name, position and team; an index keeps each lookup line unique.
   const who = (id: string) => (ids.filter((o) => base(o) === base(id)).length > 1 ? `${base(id)} #${ids.filter((o) => base(o) === base(id)).indexOf(id) + 1}` : base(id));
   const links = (id: string) => (f.news[id] ?? []).map((n) => `\n    - ${newsLink(n)}`).join('');
-  const changes = f.changes.map((c) => `- ${who(c.playerId)}: ${c.field} ${c.from ?? 'none'} -> ${c.to ?? 'none'}${links(c.playerId)}`);
-  const rising = f.trending.map((t) => `- ${who(t.playerId)}: ${t.adds} adds in 24 hours, held by no team here`);
+  const tail = (id: string) => contextTail(f.context, id);
+  const movers = (f.rosterMovers ?? []).map((m) => `- [YOUR ROSTER] ${who(m.playerId)}: ${m.summary}${tail(m.playerId)}${links(m.playerId)}`);
+  const breakouts = (f.breakouts ?? []).map((b) => `- ${who(b.playerId)}: ${b.reason}, ${b.pts} pts last wk${tail(b.playerId)}${links(b.playerId)}`);
+  const changes = f.changes.map((c) => `- ${mine.has(c.playerId) ? '[YOUR ROSTER] ' : ''}${who(c.playerId)}: ${c.field} ${c.from ?? 'none'} -> ${c.to ?? 'none'}${tail(c.playerId)}${links(c.playerId)}`);
+  const rising = f.trending.map((t) => `- ${who(t.playerId)}: ${t.adds} adds in 24h, unrostered${tail(t.playerId)}${links(t.playerId)}`);
   return [
+    ...(f.context && Object.keys(f.context).length ? [CONTEXT_LEGEND] : []),
+    ...(movers.length ? [`Your roster role & usage shifts:\n${movers.join('\n')}`] : []),
+    ...(breakouts.length ? [`Hidden unrostered usage breakouts (not just Sleeper trending):\n${breakouts.join('\n')}`] : []),
     f.since ? `Sleeper changes between ${when(Date.parse(`${f.since}T12:00:00Z`))} and ${when(Date.parse(`${f.date}T12:00:00Z`))}, week ${f.week}:\n${changes.join('\n') || 'none'}` : 'This is the first snapshot, so there is nothing to compare with.',
-    `Free agents rising on Sleeper:\n${rising.join('\n') || 'none'}`,
+    `Free agents rising on Sleeper (only report if usage or news explains why — never repeat a bare add count):\n${rising.join('\n') || 'none'}`,
     `Values for \`playerId\`:\n${ids.map((id) => `- ${who(id)}: ${id}`).join('\n') || 'none'}`,
-    'Write one item per change worth a reader\'s attention. Set `playerId` from the values above and name the player in `text`, never an id. A news link goes in `newsUrl` with `source` naming the outlet, and the reporter when known; use only the links above. When a dated report conflicts with Sleeper\'s designation, the item says so and which one you followed. `source_note` states each conflict and the rule followed, or "No source conflicts."',
+    'Write one item per actionable finding (prioritize [YOUR ROSTER] shifts, hidden breakouts, and explained news). Set `playerId` from the values above and name the player in `text`, never an id. A news link goes in `newsUrl` with `source` naming the outlet, and the reporter when known; use only the links above. When a dated report conflicts with Sleeper\'s designation, the item says so and which one you followed. `source_note` states each conflict and the rule followed, or "No source conflicts."',
   ].join('\n\n');
 }
 

@@ -110,5 +110,6 @@ export function createSleeperClient(config: ClientConfig = {}): SleeperClient {
     trending: (type, hours, limit) => get(`/v1/players/nfl/trending/${type}?lookback_hours=${hours}&limit=${limit}`, TTL.trending),
     stats: (season, week) => get(`/v1/stats/nfl/regular/${season}/${week}`, TTL.stats),
     research: (season, week) => get(`/players/nfl/research/regular/${season}/${week}`, TTL.research),
+    transactions: (id, week) => get(`/v1/league/${id}/transactions/${week}`, TTL.league),
   };
 }
