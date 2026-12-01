@@ -80,17 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.13"
-      # The reMarkable render tests draw a v6 page with rmc.
-      - run: pip install --no-deps -r packages/remarkable/requirements.txt
-      # The contracts tests diff OpenAPI versions with oasdiff; keep the pin in step with the Dockerfile.
-      - run: |
-          curl -fsSL -o oasdiff.tgz https://github.com/oasdiff/oasdiff/releases/download/v1.34.0/oasdiff_1.34.0_linux_amd64.tar.gz
-          echo "7c88e09fd500b231af2819eb21f6fdfc7bcdfe2741d2c1937c59e7b72c8a575a  oasdiff.tgz" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin" && tar -xzf oasdiff.tgz -C "$HOME/.local/bin" oasdiff
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-tools
       - run: npm run test:node
 
   # Branch protection requires this name; it passes only when every job above did.

@@ -1,0 +1,59 @@
+name: setup-tools
+description: Cached non-Node test tools (Python rmc site-packages and oasdiff), authenticated and pin-checked against Dockerfile.
+inputs:
+  github-token:
+    description: Token for authenticated GitHub release asset downloads on cache miss.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.13"
+
+    # The reMarkable render tests draw a v6 page with rmc; cache site-packages by requirements hash.
+    - id: rmc-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/rmc-site
+        key: rmc-${{ runner.os }}-py3.13-${{ hashFiles('packages/remarkable/requirements.txt') }}
+
+    - if: steps.rmc-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: pip install --no-deps --target "$HOME/.local/rmc-site" -r packages/remarkable/requirements.txt
+
+    - shell: bash
+      run: echo "PYTHONPATH=$HOME/.local/rmc-site${PYTHONPATH:+:$PYTHONPATH}" >> "$GITHUB_ENV"
+
+    # The contracts tests diff OpenAPI versions with oasdiff; cache binary tools by this action's hash.
+    - id: tools-cache
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/bin
+        key: ci-tools-${{ runner.os }}-${{ hashFiles('.github/actions/setup-tools/action.yml') }}
+
+    - shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        OASDIFF_VERSION: v1.34.0
+        OASDIFF_SHA256: 7c88e09fd500b231af2819eb21f6fdfc7bcdfe2741d2c1937c59e7b72c8a575a
+      run: |
+        grep -qF "github.com/oasdiff/oasdiff@${OASDIFF_VERSION}" Dockerfile || {
+          echo "oasdiff pin mismatch with Dockerfile (expected ${OASDIFF_VERSION})" >&2
+          exit 1
+        }
+        if [ ! -x "$HOME/.local/bin/oasdiff" ]; then
+          asset="oasdiff_${OASDIFF_VERSION#v}_linux_amd64.tar.gz"
+          for attempt in 1 2 3 4; do
+            if gh release download "$OASDIFF_VERSION" --repo oasdiff/oasdiff --pattern "$asset" --output oasdiff.tgz --clobber; then
+              break
+            fi
+            [ "$attempt" -eq 4 ] && exit 1
+            sleep $((attempt * 2))
+          done
+          echo "${OASDIFF_SHA256}  oasdiff.tgz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf oasdiff.tgz -C "$HOME/.local/bin" oasdiff
+          rm -f oasdiff.tgz
+        fi
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
