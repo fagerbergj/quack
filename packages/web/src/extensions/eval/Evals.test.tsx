@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
+import { fmtCost, fmtDuration, fmtPct, passRateOf } from './format.ts';
 
 const RUNS = [
   {
@@ -13,7 +14,8 @@ const RUNS = [
   {
     id: 'r2', track: 'judge', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222', subject: {},
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
-    summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 0.25, meanScore: 0.7, medianActiveMs: 140, p90ActiveMs: 180, medianJudgeMs: 140, totalCostUsd: 0.012, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
+    // Intentionally stale persisted passRate (1) to verify UI recomputes from passedTrials / totalTrials (1/4 = 25%).
+    summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 1, meanScore: 0.7, medianActiveMs: 735_952, p90ActiveMs: 900_000, medianJudgeMs: 140, totalCostUsd: 0.6539, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
     createdAt: '2026-11-28T01:00:00Z',
   },
 ];
@@ -58,6 +60,23 @@ const sentBody = (method: string, path: string) => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('eval formatting helpers', () => {
+  test('formats durations, costs, percentages, and recomputed pass rates cleanly', () => {
+    expect(fmtDuration(120)).toBe('120ms');
+    expect(fmtDuration(9_320)).toBe('9.3s');
+    expect(fmtDuration(735_952)).toBe('12m 16s');
+    expect(fmtDuration(3_600_000)).toBe('1h');
+    expect(fmtDuration(null)).toBe('—');
+    expect(fmtCost(0)).toBe('$0');
+    expect(fmtCost(0.0004)).toBe('<$0.001');
+    expect(fmtCost(0.005)).toBe('$0.005');
+    expect(fmtCost(0.6539)).toBe('$0.65');
+    expect(fmtPct(0.75)).toBe('75%');
+    expect(passRateOf({ passedTrials: 1, totalTrials: 10 })).toBe(0.1);
+    expect(passRateOf({ passedTrials: 0, totalTrials: 0 })).toBe(0);
+  });
 });
 
 describe('Evals', () => {
@@ -114,13 +133,14 @@ describe('Evals', () => {
     },
   }));
 
-  test('renders runs with failed count, compares runs with F1/time, inspects trial session, and toggles baseline', async () => {
+  test('renders calm run rows with recomputed passRate and human durations, compares, inspects, and toggles baseline via menu', async () => {
     render(<Evals rows={undefined} />);
     expect(await screen.findByText('base-v1')).toBeInTheDocument();
     expect(screen.getByText('gold')).toBeInTheDocument();
-    expect(screen.getByText(/1\/4, 2 failed/)).toBeInTheDocument();
+    expect(screen.getByText('25%')).toBeInTheDocument();
+    expect(screen.getByText(/1\/4 passed, 2 failed · 12m 16s · \$0\.65/)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
     expect(sentBody('POST', 'apps/eval/comparisons')).toEqual({ baselineRunId: 'r1', candidateRunId: 'r2' });
     expect(screen.getByText('regression')).toBeInTheDocument();
@@ -143,7 +163,8 @@ describe('Evals', () => {
     expect(screen.getByRole('button', { name: 'A is better' })).toBeDisabled();
     randSpy.mockRestore();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Set baseline' }));
+    fireEvent.click(screen.getByRole('button', { name: 'More for cand-v2' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Set baseline' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
   });
 
@@ -158,10 +179,12 @@ describe('Evals', () => {
     expect(screen.getByText('1/0/0')).toBeInTheDocument();
 
     // Switching Quality axis to Mean score makes cand-v2 (score 0.95) Pareto-optimal beside base-v1 (cost $0.005).
-    fireEvent.change(screen.getByLabelText('Quality axis'), { target: { value: 'meanScore' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'A/B matrix' }));
     expect(await screen.findByText('Model / Prompt A/B Matrix')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
@@ -215,9 +238,10 @@ describe('Evals', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText(/timeout 60m/)).toBeInTheDocument();
+    expect(screen.getByText(/agent-pinned v1 · 1h timeout/)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-controls', 'eval-panel-suites');
     expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'eval-panel-suites');
+    fireEvent.click(screen.getByRole('button', { name: 'New suite' }));
     fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'long-agent' } });
     fireEvent.change(screen.getByLabelText('Timeout (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
@@ -237,7 +261,7 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pin v2' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/datasets/ds1/versions')).toEqual({ note: 'v2' }));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Model rates' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Rates' }));
     expect(await screen.findByText('local/qwen')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '1.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

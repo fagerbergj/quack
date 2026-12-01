@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import { createSuite, runSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalSuite, type EvalTrack } from './api.ts';
+import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtDuration, LIST, LIST_ROW, plural, trackLabel } from './format.ts';
+import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
-function MatrixLauncher({ suites, models, agent, artifactKind, onLaunched, setError }: {
+function MatrixLauncher({ suites, models, agent, artifactKind, onLaunched, onCancel, setError }: {
   suites: EvalSuite[]; models: DeploymentModelRow[]; agent: string; artifactKind: string;
-  onLaunched: () => void; setError: (m: string) => void;
+  onLaunched: () => void; onCancel: () => void; setError: (m: string) => void;
 }) {
   const [suiteId, setSuiteId] = useState(suites[0]?.id ?? '');
   const [picked, setPicked] = useState<string[]>(() => models.filter((m) => (m.contextWindow ?? 0) >= 262144).map((m) => `${m.provider}/${m.modelId}`));
@@ -14,6 +16,7 @@ function MatrixLauncher({ suites, models, agent, artifactKind, onLaunched, setEr
   if (!suite) return null;
 
   const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
+  const armCount = picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1);
 
   const launch = async (e: FormEvent) => {
     e.preventDefault();
@@ -40,32 +43,93 @@ function MatrixLauncher({ suites, models, agent, artifactKind, onLaunched, setEr
   };
 
   return (
-    <form onSubmit={launch} className="mb-4 rounded-[18px] border border-line bg-surface p-3.5 text-xs shadow-card">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold text-ink">Model / Prompt A/B Matrix</span>
-        <select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite" className="rounded-lg border border-line bg-canvas px-2.5 py-1 text-xs text-ink">
-          {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({s.track})</option>)}
+    <form onSubmit={launch} className={`${CARD} flex flex-col gap-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[14.5px] font-semibold text-ink">Model / Prompt A/B Matrix</span>
+        <select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite" className={FIELD}>
+          {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({trackLabel(s.track)})</option>)}
         </select>
       </div>
-      <div className="mb-2 flex flex-wrap gap-3 text-muted">
+      <div className="flex flex-wrap gap-2">
         {models.map((m) => {
           const key = `${m.provider}/${m.modelId}`;
+          const active = picked.includes(key);
           return (
-            <label key={key} className="flex items-center gap-1">
-              <input type="checkbox" checked={picked.includes(key)} onChange={() => toggle(key)} />
-              {key}{m.contextWindow ? ` (${Math.round(m.contextWindow / 1024)}k)` : ''}
+            <label key={key} className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs transition ${active ? 'border-accent bg-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}>
+              <input type="checkbox" checked={active} onChange={() => toggle(key)} />
+              <span className="font-mono">{key}</span>
+              {m.contextWindow ? <span className="text-ink-2">({Math.round(m.contextWindow / 1024)}k)</span> : null}
             </label>
           );
         })}
       </div>
       {suite.track === 'agent' && (
-        <textarea rows={2} value={promptB} onChange={(e) => setPromptB(e.target.value)} placeholder="Optional Prompt B override (queues default + Prompt B for every selected model)" className="mb-2 w-full rounded-lg border border-line bg-canvas px-2.5 py-1.5 font-mono text-xs text-ink" />
+        <textarea rows={2} value={promptB} onChange={(e) => setPromptB(e.target.value)} placeholder="Optional Prompt B override (queues default + Prompt B per model)" className="w-full rounded-[10px] border border-line bg-soft px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent focus:bg-surface" />
       )}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] text-muted">Scheduler drains one model before swapping to the next.</span>
-        <button type="submit" disabled={busy} className="cursor-pointer rounded-lg border-0 bg-ink px-3.5 py-1.5 text-xs font-semibold text-canvas disabled:opacity-50">
-          {busy ? 'Queueing…' : `Run matrix (${picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1)} arms)`}
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs text-muted">Drains one model before swapping to the next.</span>
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Close</button>
+          <button type="submit" disabled={busy} className={BTN_PRIMARY}>
+            {busy ? 'Queueing…' : `Run matrix (${armCount})`}
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+}
+
+function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
+  datasets: Dataset[]; onCreated: () => void; onCancel: () => void; setError: (m: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [track, setTrack] = useState<EvalTrack>('agent');
+  const [datasetId, setDatasetId] = useState('');
+  const [repeat, setRepeat] = useState('1');
+  const [timeoutMin, setTimeoutMin] = useState('30');
+  const [busy, setBusy] = useState(false);
+
+  const { matching, chosenId: chosenDs } = pickPinnedDataset(datasets, track, datasetId);
+
+  const onCreate = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !chosenDs) return;
+    const mins = Number(timeoutMin);
+    const timeoutMs = Number.isFinite(mins) && mins > 0 ? Math.round(mins * 60_000) : undefined;
+    setBusy(true);
+    try {
+      await createSuite({ name: name.trim(), track, datasetId: chosenDs, defaultRepeat: Number(repeat) || 1, ...(track === 'agent' && { environment: { networkMode: 'strict-offline', ...(timeoutMs && { timeoutMs }) } }) });
+      setName('');
+      onCreated();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={onCreate} className={`${CARD} grid gap-3 sm:grid-cols-2`}>
+      <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
+        Suite name
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New suite name" required className={FIELD} />
+      </label>
+      <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenDs} onDataset={setDatasetId} matching={matching} />
+      <div className="grid grid-cols-2 gap-2.5">
+        <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
+          Repeats
+          <input type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" className={FIELD} />
+        </label>
+        {track === 'agent' && (
+          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
+            Timeout (min)
+            <input type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" className={FIELD} />
+          </label>
+        )}
+      </div>
+      <div className="flex justify-end gap-2 sm:col-span-2">
+        <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
+        <button type="submit" disabled={busy} className={BTN_PRIMARY}>{busy ? 'Creating…' : 'Create suite'}</button>
       </div>
     </form>
   );
@@ -75,34 +139,15 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
   suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[];
   reload: () => void; setError: (m: string) => void; onLaunched: () => void;
 }) {
-  const [name, setName] = useState('');
-  const [track, setTrack] = useState<EvalTrack>('agent');
-  const [datasetId, setDatasetId] = useState('');
-  const [repeat, setRepeat] = useState('1');
-  const [timeoutMin, setTimeoutMin] = useState('30');
+  const [panel, setPanel] = useState<'none' | 'create' | 'matrix'>('none');
   const [agent, setAgent] = useState('reviewer');
   const [artifactKind, setArtifactKind] = useState('research.report');
   const [selectedModel, setSelectedModel] = useState('');
   const [busyId, setBusyId] = useState('');
 
-  const matching = datasets.filter((d) => d.track === track && d.latestVersion > 0);
-  const chosenDs = datasetId && matching.some((d) => d.id === datasetId) ? datasetId : (matching[0]?.id ?? '');
+  const datasetNames = new Map(datasets.map((d) => [d.id, d.name]));
   const modelOptions = models.map((m) => `${m.provider}/${m.modelId}`);
   const activeModel = selectedModel || modelOptions[0] || '';
-
-  const onCreate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || !chosenDs) return;
-    const mins = Number(timeoutMin);
-    const timeoutMs = Number.isFinite(mins) && mins > 0 ? Math.round(mins * 60_000) : undefined;
-    try {
-      await createSuite({ name: name.trim(), track, datasetId: chosenDs, defaultRepeat: Number(repeat) || 1, ...(track === 'agent' && { environment: { networkMode: 'strict-offline', ...(timeoutMs && { timeoutMs }) } }) });
-      setName('');
-      reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
 
   const launch = async (s: EvalSuite) => {
     const model = splitModel(activeModel);
@@ -121,67 +166,80 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
     }
   };
 
-  return (
-    <div>
-      <form onSubmit={onCreate} className="mb-4 flex flex-wrap gap-2 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New suite name" className="min-w-40 flex-1 rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs text-ink" />
-        <select value={track} onChange={(e) => setTrack(e.target.value as EvalTrack)} className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink">
-          <option value="agent">Agent</option>
-          <option value="judge">Judge</option>
-        </select>
-        <select value={chosenDs} onChange={(e) => setDatasetId(e.target.value)} className="rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs text-ink">
-          {matching.length === 0 && <option value="">No pinned datasets</option>}
-          {matching.map((d) => <option key={d.id} value={d.id}>{d.name} (v{d.latestVersion})</option>)}
-        </select>
-        <input type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" className="w-16 rounded-lg border border-line bg-canvas px-2 py-1.5 text-xs text-ink" />
-        {track === 'agent' && (
-          <input type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" title="Per-trial timeout in minutes" className="w-20 rounded-lg border border-line bg-canvas px-2 py-1.5 text-xs text-ink" />
-        )}
-        <button type="submit" className="cursor-pointer rounded-lg border-0 bg-ink px-3.5 py-1.5 text-xs font-semibold text-canvas">Create suite</button>
-      </form>
+  const togglePanel = (next: 'create' | 'matrix') => setPanel((p) => (p === next ? 'none' : next));
 
-      <div className="mb-3 flex flex-wrap items-center gap-2 text-xs text-muted">
-        <label className="flex items-center gap-1.5">
-          Run with model
-          <select value={activeModel} onChange={(e) => setSelectedModel(e.target.value)} className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink">
-            {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}{m.contextWindow ? ` (${Math.round(m.contextWindow / 1024)}k)` : ''}</option>)}
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5">
-          Agent
-          <input value={agent} onChange={(e) => setAgent(e.target.value)} className="w-28 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink" />
-        </label>
-        <label className="flex items-center gap-1.5">
-          Judge kind
-          <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className="w-32 rounded-lg border border-line bg-surface px-2 py-1 text-xs text-ink" />
-        </label>
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="px-1 text-[13px] text-ink-2">{plural(suites.length, 'suite')}</span>
+        <div className="flex items-center gap-2">
+          {suites.length > 0 && (
+            <button type="button" onClick={() => togglePanel('matrix')} className={BTN_SECONDARY}>
+              A/B matrix
+            </button>
+          )}
+          <button type="button" onClick={() => togglePanel('create')} className={panel === 'create' ? BTN_SECONDARY : BTN_PRIMARY}>
+            {panel === 'create' ? 'Close' : 'New suite'}
+          </button>
+        </div>
       </div>
 
+      {panel === 'create' && (
+        <CreateSuiteForm datasets={datasets} onCreated={() => (setPanel('none'), reload())} onCancel={() => setPanel('none')} setError={setError} />
+      )}
+
+      {panel === 'matrix' && suites.length > 0 && (
+        <MatrixLauncher suites={suites} models={models} agent={agent} artifactKind={artifactKind} onLaunched={onLaunched} onCancel={() => setPanel('none')} setError={setError} />
+      )}
+
       {suites.length > 0 && (
-        <MatrixLauncher suites={suites} models={models} agent={agent} artifactKind={artifactKind} onLaunched={onLaunched} setError={setError} />
+        <div className="flex flex-wrap items-center gap-2 px-1 text-xs text-muted">
+          <label className="inline-flex items-center gap-2">
+            <span className="whitespace-nowrap">Run with</span>
+            <select value={activeModel} onChange={(e) => setSelectedModel(e.target.value)} className="h-8 max-w-64 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink outline-none focus:border-accent">
+              {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}{m.contextWindow ? ` (${Math.round(m.contextWindow / 1024)}k)` : ''}</option>)}
+            </select>
+          </label>
+          <details className="text-xs">
+            <summary className="cursor-pointer list-none rounded-lg px-2 py-1 text-ink-2 hover:bg-soft">Target options</summary>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <label className="flex items-center gap-1.5 text-ink-2">
+                Agent
+                <input value={agent} onChange={(e) => setAgent(e.target.value)} className="h-8 w-28 rounded-lg border border-line bg-surface px-2 text-xs text-ink" />
+              </label>
+              <label className="flex items-center gap-1.5 text-ink-2">
+                Judge kind
+                <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className="h-8 w-32 rounded-lg border border-line bg-surface px-2 text-xs text-ink" />
+              </label>
+            </div>
+          </details>
+        </div>
       )}
 
       {suites.length === 0 ? (
-        <p className="text-sm text-muted">No suites yet.</p>
+        <p className="m-0 px-1 text-sm text-muted">No suites yet.</p>
       ) : (
-        <ul className="m-0 list-none divide-y divide-line rounded-[18px] border border-line bg-surface p-0 shadow-card">
-          {suites.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[14px] font-semibold text-ink">{s.name}</span>
-                  <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] text-muted">{s.track}</span>
+        <ul className={LIST}>
+          {suites.map((s) => {
+            const dsName = datasetNames.get(s.datasetId) ?? s.datasetId;
+            const meta = [
+              trackLabel(s.track),
+              `${dsName} v${s.datasetVersion}`,
+              s.defaultRepeat > 1 ? `×${s.defaultRepeat}` : '',
+              s.track === 'agent' && s.environment?.timeoutMs ? `${fmtDuration(s.environment.timeoutMs)} timeout` : '',
+            ].filter(Boolean).join(' · ');
+            return (
+              <li key={s.id} className={`flex items-center justify-between gap-3 px-4 py-3 ${LIST_ROW}`}>
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
+                  <span title={meta} className="truncate text-[12.5px] text-muted tabular-nums">{meta}</span>
                 </div>
-                <div className="text-xs text-muted">
-                  dataset {s.datasetId} · v{s.datasetVersion} · repeat {s.defaultRepeat}
-                  {s.track === 'agent' && s.environment?.timeoutMs ? ` · timeout ${Math.round(s.environment.timeoutMs / 60_000)}m` : ''}
-                </div>
-              </div>
-              <button type="button" disabled={busyId === s.id} onClick={() => launch(s)} className="cursor-pointer rounded-lg border border-line bg-canvas px-3 py-1.5 text-xs font-semibold text-ink hover:bg-soft disabled:opacity-50">
-                {busyId === s.id ? 'Starting…' : 'Run suite'}
-              </button>
-            </li>
-          ))}
+                <button type="button" disabled={busyId === s.id} onClick={() => launch(s)} className={`${BTN_SECONDARY} flex-none`}>
+                  {busyId === s.id ? 'Starting…' : 'Run suite'}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
     </div>
