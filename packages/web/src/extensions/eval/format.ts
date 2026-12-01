@@ -1,4 +1,4 @@
-import type { EvalTrack } from './api.ts';
+import type { EvalRun, EvalSuite, EvalTrack } from './api.ts';
 
 export const CARD = 'rounded-[22px] border border-line bg-surface p-4 shadow-card';
 export const LIST = 'm-0 flex list-none flex-col divide-y divide-line rounded-[22px] border border-line bg-surface p-0 shadow-card';
@@ -14,6 +14,7 @@ export const SEG_BTN = (active: boolean) =>
 
 export const trackLabel = (t: EvalTrack) => (t === 'agent' ? 'Agent' : 'Judge');
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const runsForSuite = (runs: EvalRun[], suite: EvalSuite) => runs.filter((r) => r.suiteId === suite.id);
 
 /** Extracts a short model label from a run's subject payload (e.g. "hy4-flash" or "clef + hy4-flash"). */
 export function subjectModel(subject: Record<string, unknown> | undefined): string | undefined {

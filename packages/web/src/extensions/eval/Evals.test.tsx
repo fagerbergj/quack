@@ -6,14 +6,14 @@ import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } f
 
 const RUNS = [
   {
-    id: 'r1', track: 'judge', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111',
+    id: 'r1', track: 'judge', suiteId: 's1', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111',
     subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: { provider: 'clef', modelId: 'clef' } },
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true, baselineTag: 'gold',
     summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.95, medianActiveMs: 120, p90ActiveMs: 150, medianJudgeMs: 120, totalCostUsd: 0.01, totalRequests: 2, f1: 1, escalationRate: 0 },
     createdAt: '2026-11-28T00:00:00Z',
   },
   {
-    id: 'r2', track: 'judge', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222',
+    id: 'r2', track: 'judge', suiteId: 's1', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222',
     subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     // Intentionally stale persisted passRate (1) to verify UI recomputes from passedTrials / totalTrials (1/4 = 25%).
@@ -21,14 +21,21 @@ const RUNS = [
     createdAt: '2026-11-28T01:00:00Z',
   },
   {
-    id: 'r0', track: 'judge', name: 'base-v0', status: 'completed', gitSha: '00001111',
+    id: 'r0', track: 'judge', suiteId: 's1', name: 'base-v0', status: 'completed', gitSha: '00001111',
     subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.9, medianActiveMs: 110, p90ActiveMs: 130, medianJudgeMs: 110, totalCostUsd: 0.009, totalRequests: 2, f1: 1, escalationRate: 0 },
     createdAt: '2026-11-27T00:00:00Z',
   },
   {
-    id: 'r-cancelled', track: 'judge', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
+    id: 'r-other-suite', track: 'judge', suiteId: 's1b', name: 'other-suite-run', status: 'completed', gitSha: 'dddd4444',
+    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen-27b' } },
+    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true,
+    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 1, passRate: 0.5, meanScore: 0.6, medianActiveMs: 250, p90ActiveMs: 300, medianJudgeMs: 250, totalCostUsd: 0.02, totalRequests: 2, f1: 0.5, escalationRate: 0 },
+    createdAt: '2026-11-26T00:00:00Z',
+  },
+  {
+    id: 'r-cancelled', track: 'judge', suiteId: 's1', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     createdAt: '2026-11-28T02:00:00Z',
   },
@@ -49,6 +56,7 @@ const MODELS = [
 
 const SUITES = [
   { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, baselineRunId: 'r1', createdAt: '2026-11-28T00:00:00Z' },
+  { id: 's1b', name: 'judge-suite-alt', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
   { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
 ];
 
@@ -202,13 +210,16 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
   });
 
-  test('drills into a suite for runs, Pareto efficiency curves, single-suite run, and A/B matrix', async () => {
+  test('drills into a suite scoped by suiteId (isolating sibling suites on the same dataset), shows Pareto curves, runs suite, and launches A/B matrix', async () => {
     render(<Evals rows={undefined} />);
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(screen.getByText('qwen-27b · 250ms · $0.02')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /judge-suite/ }));
+    fireEvent.click(screen.getByText('judge-suite'));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.queryByText('other-suite-run')).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(1);
     expect(screen.getByText('1/0/0')).toBeInTheDocument();
 

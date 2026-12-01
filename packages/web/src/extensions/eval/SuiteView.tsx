@@ -4,7 +4,7 @@ import { useMenu } from '../../useMenu.ts';
 import { runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetDetail } from './DatasetsTab.tsx';
-import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtDuration, plural, SECTION_HEAD, trackLabel } from './format.ts';
+import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtDuration, plural, runsForSuite, SECTION_HEAD, trackLabel } from './format.ts';
 import { ActiveComparison, RunListCard, useRunActions } from './RunList.tsx';
 import { MatrixLauncher } from './SuitesTab.tsx';
 import { BackLink, ICON_BTN, MENU_ITEM } from './ui.tsx';
@@ -119,8 +119,8 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
   const [agent, setAgent] = useState(suite.name.replace(/-core$/, ''));
   const [artifactKind, setArtifactKind] = useState('research.report');
 
-  const actions = useRunActions(runs, reload, setError);
-  const own = runs.filter((r) => r.track === suite.track && r.datasetId === suite.datasetId);
+  const own = runsForSuite(runs, suite);
+  const actions = useRunActions(own, reload, setError);
   const togglePanel = (next: 'run' | 'matrix') => setPanel((p) => (p === next ? 'none' : next));
 
   return (
@@ -147,12 +147,12 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
         <MatrixLauncher suites={[suite]} defaultSuiteId={suite.id} models={models} agent={agent} artifactKind={artifactKind} onLaunched={() => (setPanel('none'), reload())} onCancel={() => setPanel('none')} setError={setError} />
       )}
       <ActiveComparison actions={actions} datasetId={suite.datasetId} onError={setError} />
-      <SuiteRunsSection own={own} allRuns={runs} actions={actions} />
+      <SuiteRunsSection own={own} allRuns={own} actions={actions} />
 
       {dataset && dataset.latestVersion > 0 && (
         <section aria-label="Efficiency">
           <h2 className={SECTION_HEAD}>Efficiency</h2>
-          <DashboardTab datasets={[dataset]} fixedDatasetId={dataset.id} setError={setError} />
+          <DashboardTab datasets={[dataset]} fixedDatasetId={dataset.id} fixedSuiteId={suite.id} setError={setError} />
         </section>
       )}
 

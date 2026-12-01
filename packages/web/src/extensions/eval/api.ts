@@ -22,7 +22,7 @@ export type RunSummary = {
 };
 
 export type EvalRun = {
-  id: string; track: EvalTrack; name: string; status: string; gitSha: string;
+  id: string; track: EvalTrack; suiteId?: string; name: string; status: string; gitSha: string;
   subject: Record<string, unknown>; datasetId: string; datasetVersion: number;
   repeat: number; isBaseline: boolean; baselineTag?: string; summary?: RunSummary; createdAt: string;
 };

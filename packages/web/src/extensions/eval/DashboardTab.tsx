@@ -162,14 +162,18 @@ function DashboardControls({ pinned, fixedDatasetId, chosen, onDataset, yMetric,
   );
 }
 
-export function DashboardTab({ datasets, fixedDatasetId, setError }: { datasets: Dataset[]; fixedDatasetId?: string; setError: (m: string) => void }) {
+export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError }: { datasets: Dataset[]; fixedDatasetId?: string; fixedSuiteId?: string; setError: (m: string) => void }) {
   const pinned = datasets.filter((d) => d.latestVersion > 0);
   const [datasetId, setDatasetId] = useState(fixedDatasetId ?? pinned[0]?.id ?? '');
   const [yMetric, setYMetric] = useState<'passRate' | 'meanScore'>('passRate');
   const [perPassed, setPerPassed] = useState(false);
 
   const chosen = fixedDatasetId ?? (datasetId && pinned.some((d) => d.id === datasetId) ? datasetId : (pinned[0]?.id ?? ''));
-  const { data, error: loadError } = useLoad(() => (chosen ? getDashboard({ datasetId: chosen }) : Promise.resolve(EMPTY)), [chosen], EMPTY);
+  const { data, error: loadError } = useLoad(
+    () => (chosen ? getDashboard({ datasetId: chosen, ...(fixedSuiteId && { suiteId: fixedSuiteId }) }) : Promise.resolve(EMPTY)),
+    [chosen, fixedSuiteId],
+    EMPTY,
+  );
 
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 

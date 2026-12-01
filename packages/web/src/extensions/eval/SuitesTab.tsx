@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, LIST, LIST_ROW, subjectModel, trackLabel } from './format.ts';
+import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, LIST, LIST_ROW, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
@@ -140,9 +140,9 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
 
 /** Picks the run that best represents a suite's current standing: pinned baseline, else marked baseline, else newest completed run. */
 function standingRun(suite: EvalSuite, runs: EvalRun[]): { run?: EvalRun; isBaseline: boolean } {
-  const byId = suite.baselineRunId ? runs.find((r) => r.id === suite.baselineRunId) : undefined;
+  const own = runsForSuite(runs, suite);
+  const byId = suite.baselineRunId ? own.find((r) => r.id === suite.baselineRunId) : undefined;
   if (byId) return { run: byId, isBaseline: true };
-  const own = runs.filter((r) => r.track === suite.track && r.datasetId === suite.datasetId);
   const marked = own.find((r) => r.isBaseline && r.status === 'completed');
   if (marked) return { run: marked, isBaseline: true };
   return { run: own.find((r) => r.status === 'completed'), isBaseline: false };

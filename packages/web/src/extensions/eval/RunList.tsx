@@ -56,9 +56,14 @@ export function useWatchActiveRun(runs: EvalRun[], reload: () => void) {
   }, [activeId, reload]);
 }
 
+function sameCompareScope(a: EvalRun, b: EvalRun): boolean {
+  if (a.suiteId) return b.suiteId === a.suiteId;
+  return !b.suiteId && b.track === a.track && b.datasetId === a.datasetId;
+}
+
 function baselineFor(runs: EvalRun[], r: EvalRun): EvalRun | undefined {
-  return runs.find((b) => b.isBaseline && b.id !== r.id && b.track === r.track && b.datasetId === r.datasetId)
-    ?? runs.find((b) => b.status === 'completed' && b.id !== r.id && b.track === r.track && b.datasetId === r.datasetId);
+  return runs.find((b) => b.isBaseline && b.id !== r.id && sameCompareScope(r, b))
+    ?? runs.find((b) => b.status === 'completed' && b.id !== r.id && sameCompareScope(r, b));
 }
 
 export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m: string) => void) {
@@ -92,7 +97,7 @@ export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m:
 
   const reportCand = report ? runs.find((r) => r.id === report.candidateRunId) : undefined;
   const reportBaselines = reportCand
-    ? runs.filter((b) => b.status === 'completed' && b.id !== reportCand.id && b.track === reportCand.track && b.datasetId === reportCand.datasetId)
+    ? runs.filter((b) => b.status === 'completed' && b.id !== reportCand.id && sameCompareScope(reportCand, b))
     : [];
 
   return { report, setReport, reportCand, reportBaselines, toggleBaseline, compare, cancel };
