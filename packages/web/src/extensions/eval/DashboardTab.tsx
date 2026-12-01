@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
+import { StatusMark } from '../../StatusIcon.tsx';
 import { useLoad } from '../../useLoad.ts';
-import { getDashboard, type DashboardArm, type DashboardSummary, type Dataset } from './api.ts';
-
-const fmtPct = (v: number | null) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
-const fmtUsd = (v: number | null) => (v == null ? '—' : `$${v.toFixed(4)}`);
-const fmtSec = (ms: number | null) => (ms == null ? '—' : `${(ms / 1000).toFixed(1)}s`);
+import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
+import { CARD, fmtCost, fmtDuration, fmtPct, trackLabel } from './format.ts';
+import { Segmented, ToggleChip } from './ui.tsx';
 
 type Point = { id: string; label: string; x: number; y: number; pareto: boolean };
 
@@ -23,7 +22,7 @@ function buildPoints(arms: DashboardArm[], getX: (a: DashboardArm) => number | n
 function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   title: string; xLabel: string; yLabel: string; points: Point[]; fmtX: (n: number) => string;
 }) {
-  const [W, H, PAD] = [360, 210, 38];
+  const [W, H, PAD] = [360, 210, 42];
   const maxX = Math.max(...points.map((p) => p.x), 0.0001) * 1.12;
   const sx = (x: number) => PAD + (x / maxX) * (W - PAD * 1.5);
   const sy = (y: number) => H - PAD - Math.max(0, Math.min(1, y)) * (H - PAD * 1.6);
@@ -32,8 +31,8 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   const inlineLabels = points.length <= 6;
 
   return (
-    <figure className="m-0 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-      <figcaption className="mb-2 flex items-center justify-between text-xs font-semibold text-ink">
+    <figure className={`m-0 ${CARD}`}>
+      <figcaption className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-ink">
         <span>{title}</span>
         <span className="font-normal text-muted">{yLabel} vs {xLabel}</span>
       </figcaption>
@@ -54,11 +53,92 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
             <circle cx={sx(p.x)} cy={sy(p.y)} r={p.pareto ? 5.5 : 4} fill={p.pareto ? 'var(--color-accent-ink, currentColor)' : 'currentColor'} fillOpacity={p.pareto ? 0.9 : 0.45}>
               <title>{`${p.label}: ${(p.y * 100).toFixed(1)}% @ ${fmtX(p.x)}${p.pareto ? ' (Pareto)' : ''}`}</title>
             </circle>
-            {inlineLabels && <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 22)}</text>}
+            {inlineLabels && <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 20)}</text>}
           </g>
         ))}
       </svg>
     </figure>
+  );
+}
+
+function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
+  arms: DashboardArm[]; perPassed: boolean; paretoCost: Set<string>; paretoSpeed: Set<string>;
+}) {
+  return (
+    <section aria-label="Efficiency summary" className={`${CARD} overflow-x-auto`}>
+      <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Model & Arm Efficiency</h2>
+      <table className="w-full border-collapse text-left text-xs">
+        <thead>
+          <tr className="border-b border-line text-muted">
+            <th className="py-2 pr-3 font-medium">Run / Model</th>
+            <th className="py-2 pr-3 font-medium">Pass</th>
+            <th className="py-2 pr-3 font-medium">Score</th>
+            <th className="py-2 pr-3 font-medium">{perPassed ? '$/Passed' : '$/Task'}</th>
+            <th className="py-2 pr-3 font-medium">p50 / p90</th>
+            <th className="py-2 pr-3 font-medium">Cache</th>
+            <th className="py-2 pr-3 font-medium">tok/s</th>
+            <th className="py-2 font-medium">W/T/L</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line tabular-nums">
+          {arms.map((a) => (
+            <tr key={a.runId}>
+              <td className="py-2.5 pr-3">
+                <div className="font-semibold text-ink">{a.name}</div>
+                <div className="text-[11px] text-muted">
+                  {a.modelLabel}
+                  {paretoCost.has(a.runId) && <span className="text-accent-ink"> · Pareto $</span>}
+                  {paretoSpeed.has(a.runId) && <span className="text-accent-ink"> · Pareto speed</span>}
+                </div>
+              </td>
+              <td className="py-2.5 pr-3 whitespace-nowrap">{fmtPct(a.passRate)} <span className="text-muted">({a.passedTrials}/{a.totalTrials})</span></td>
+              <td className="py-2.5 pr-3">{a.meanScore?.toFixed(2) ?? '—'}</td>
+              <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd)}</td>
+              <td className="py-2.5 pr-3 whitespace-nowrap">{fmtDuration(a.medianActiveMs)} / {fmtDuration(a.p90ActiveMs)}</td>
+              <td className="py-2.5 pr-3">{fmtPct(a.cacheHitRate)}</td>
+              <td className="py-2.5 pr-3">{a.tokensPerActiveSec ?? '—'}</td>
+              <td className="py-2.5">{a.humanWins + a.humanTies + a.humanLosses > 0 ? `${a.humanWins}/${a.humanTies}/${a.humanLosses}` : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function CaseMatrix({ arms, cases }: { arms: DashboardArm[]; cases: DashboardCaseRow[] }) {
+  return (
+    <section aria-label="Per-case matrix" className={`${CARD} overflow-x-auto`}>
+      <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Per-Case Task Matrix</h2>
+      <table className="w-full border-collapse text-left text-xs">
+        <thead>
+          <tr className="border-b border-line text-muted">
+            <th className="py-2 pr-3 font-medium">Case</th>
+            {arms.map((a) => <th key={a.runId} className="py-2 pr-3 font-medium whitespace-nowrap">{a.name}</th>)}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-line tabular-nums">
+          {cases.map((row) => (
+            <tr key={row.caseId}>
+              <td className="py-2.5 pr-3 font-medium text-ink">{row.title}</td>
+              {arms.map((a) => {
+                const cell = row.cells[a.runId];
+                return (
+                  <td key={a.runId} className="py-2.5 pr-3 text-muted whitespace-nowrap">
+                    {cell ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <StatusMark mark={cell.passed ? 'ok' : 'bad'} label={cell.passed ? 'Passed' : 'Failed'} />
+                        <span>{fmtDuration(cell.activeMs)} · {fmtCost(cell.costUsd)}</span>
+                      </span>
+                    ) : '—'}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
   );
 }
 
@@ -76,121 +156,39 @@ export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setE
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
   const yOf = (a: DashboardArm) => (yMetric === 'meanScore' ? a.meanScore : a.passRate);
+  const yLabel = yMetric === 'passRate' ? 'Pass rate' : 'Mean score';
   const costPoints = buildPoints(data.arms, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), yOf);
-  const speedPoints = buildPoints(data.arms, (a) => {
-    const ms = perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null);
-    return ms == null ? null : ms / 1000;
-  }, yOf);
-  const paretoCostIds = new Set(costPoints.filter((p) => p.pareto).map((p) => p.id));
-  const paretoSpeedIds = new Set(speedPoints.filter((p) => p.pareto).map((p) => p.id));
+  const speedPoints = buildPoints(data.arms, (a) => (perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null)), yOf);
+  const paretoCost = new Set(costPoints.filter((p) => p.pareto).map((p) => p.id));
+  const paretoSpeed = new Set(speedPoints.filter((p) => p.pareto).map((p) => p.id));
 
   return (
-    <div>
-      <div className="mb-4 flex flex-wrap items-center gap-3 text-xs text-muted">
-        <label className="flex items-center gap-1.5">
-          Dataset
-          <select value={chosen} onChange={(e) => setDatasetId(e.target.value)} className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink">
-            {pinned.length === 0 && <option value="">No pinned datasets</option>}
-            {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({d.track}, v{d.latestVersion})</option>)}
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5">
-          Quality axis
-          <select value={yMetric} onChange={(e) => setYMetric(e.target.value as 'passRate' | 'meanScore')} className="rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink">
-            <option value="passRate">Pass rate</option>
-            <option value="meanScore">Mean score</option>
-          </select>
-        </label>
-        <label className="flex items-center gap-1.5">
-          <input type="checkbox" checked={perPassed} onChange={(e) => setPerPassed(e.target.checked)} />
-          Per passed task (cost/time adjusted for failures)
-        </label>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label="Dataset" value={chosen} onChange={(e) => setDatasetId(e.target.value)} className="min-h-10 max-w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent sm:min-h-[34px]">
+          {pinned.length === 0 && <option value="">No pinned datasets</option>}
+          {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({trackLabel(d.track)} v{d.latestVersion})</option>)}
+        </select>
+        <Segmented label="Quality axis" value={yMetric} options={[['passRate', 'Pass rate'], ['meanScore', 'Mean score']]} onChange={setYMetric} />
+        <ToggleChip active={perPassed} onToggle={() => setPerPassed((v) => !v)}>Per passed task</ToggleChip>
       </div>
 
       {data.warnings && data.warnings.length > 0 && (
-        <div role="note" className="mb-3 rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
+        <div role="note" className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-xs text-warning">
           {data.warnings.map((w) => <p key={w} className="m-0">{w}</p>)}
         </div>
       )}
 
       {data.arms.length === 0 ? (
-        <p className="text-sm text-muted">No finished runs for this dataset yet.</p>
+        <p className="m-0 px-1 text-sm text-muted">No finished runs for this dataset yet.</p>
       ) : (
         <>
-          <div className="mb-5 grid gap-3 md:grid-cols-2">
-            <ScatterCurve title="Price / Task Curve" xLabel={perPassed ? '$/passed task' : '$/task'} yLabel={yMetric === 'passRate' ? 'Pass rate' : 'Mean score'} points={costPoints} fmtX={(n) => `$${n.toFixed(4)}`} />
-            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'active s/passed' : 'active p50 (s)'} yLabel={yMetric === 'passRate' ? 'Pass rate' : 'Mean score'} points={speedPoints} fmtX={(n) => `${n.toFixed(1)}s`} />
+          <div className="grid gap-4 md:grid-cols-2">
+            <ScatterCurve title="Price / Task Curve" xLabel={perPassed ? '$/passed' : '$/task'} yLabel={yLabel} points={costPoints} fmtX={fmtCost} />
+            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'time/passed' : 'p50 time'} yLabel={yLabel} points={speedPoints} fmtX={fmtDuration} />
           </div>
-
-          <section aria-label="Efficiency summary" className="mb-5 overflow-x-auto rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-            <h2 className="m-0 mb-2 text-[14px] font-semibold text-ink">Model & Arm Efficiency</h2>
-            <table className="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr className="border-b border-line text-muted">
-                  <th className="py-1.5 pr-3 font-medium">Run / Model</th>
-                  <th className="py-1.5 pr-3 font-medium">Pass</th>
-                  <th className="py-1.5 pr-3 font-medium">Score</th>
-                  <th className="py-1.5 pr-3 font-medium">$/Task</th>
-                  <th className="py-1.5 pr-3 font-medium">$/Passed</th>
-                  <th className="py-1.5 pr-3 font-medium">p50 / p90</th>
-                  <th className="py-1.5 pr-3 font-medium">Cache</th>
-                  <th className="py-1.5 pr-3 font-medium">tok/s</th>
-                  <th className="py-1.5 font-medium">Human W/T/L</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-line tabular-nums">
-                {data.arms.map((a) => (
-                  <tr key={a.runId}>
-                    <td className="py-2 pr-3">
-                      <div className="font-semibold text-ink">{a.name}</div>
-                      <div className="text-[11px] text-muted">
-                        {a.modelLabel}
-                        {paretoCostIds.has(a.runId) && ' · Pareto $'}
-                        {paretoSpeedIds.has(a.runId) && ' · Pareto speed'}
-                      </div>
-                    </td>
-                    <td className="py-2 pr-3">{fmtPct(a.passRate)} ({a.passedTrials}/{a.totalTrials})</td>
-                    <td className="py-2 pr-3">{a.meanScore?.toFixed(3) ?? '—'}</td>
-                    <td className="py-2 pr-3">{fmtUsd(a.costPerTaskUsd)}</td>
-                    <td className="py-2 pr-3">{fmtUsd(a.costPerPassedTaskUsd)}</td>
-                    <td className="py-2 pr-3">{fmtSec(a.medianActiveMs)} / {fmtSec(a.p90ActiveMs)}</td>
-                    <td className="py-2 pr-3">{fmtPct(a.cacheHitRate)}</td>
-                    <td className="py-2 pr-3">{a.tokensPerActiveSec ?? '—'}</td>
-                    <td className="py-2">{a.humanWins + a.humanTies + a.humanLosses > 0 ? `${a.humanWins}/${a.humanTies}/${a.humanLosses}` : '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
-
-          {data.cases.length > 0 && (
-            <section aria-label="Per-case matrix" className="overflow-x-auto rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
-              <h2 className="m-0 mb-2 text-[14px] font-semibold text-ink">Per-Case Task Matrix</h2>
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-line text-muted">
-                    <th className="py-1.5 pr-3 font-medium">Case</th>
-                    {data.arms.map((a) => <th key={a.runId} className="py-1.5 pr-3 font-medium">{a.name}</th>)}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-line tabular-nums">
-                  {data.cases.map((row) => (
-                    <tr key={row.caseId}>
-                      <td className="py-2 pr-3 font-medium text-ink">{row.title}</td>
-                      {data.arms.map((a) => {
-                        const cell = row.cells[a.runId];
-                        return (
-                          <td key={a.runId} className="py-2 pr-3 text-muted">
-                            {cell ? `${cell.passed ? 'pass' : 'fail'} · ${fmtSec(cell.activeMs)} · ${fmtUsd(cell.costUsd)}` : '—'}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          )}
+          <EfficiencyTable arms={data.arms} perPassed={perPassed} paretoCost={paretoCost} paretoSpeed={paretoSpeed} />
+          {data.cases.length > 0 && <CaseMatrix arms={data.arms} cases={data.cases} />}
         </>
       )}
     </div>

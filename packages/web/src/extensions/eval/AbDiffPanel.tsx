@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { savePreference, type AbWinner, type EvalSessionRecord } from './api.ts';
+import { BTN_GHOST, BTN_SECONDARY } from './format.ts';
 
 function firstArtifactText(s: EvalSessionRecord): string {
   for (const [kind, vs] of Object.entries(s.artifacts)) {
@@ -44,22 +45,22 @@ export function AbDiffPanel({
   };
 
   return (
-    <div role="region" aria-label="Side-by-side A/B diff" className="mb-4 rounded-xl border border-line bg-canvas p-3 text-xs">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+    <div role="region" aria-label="Side-by-side A/B diff" className="flex flex-col gap-3 rounded-xl border border-line bg-soft p-3.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <span className="font-semibold text-ink">A/B Diff: {caseTitle}</span>
-          <label className="flex items-center gap-1 text-muted">
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
             <input type="checkbox" checked={blind} onChange={(e) => (setBlind(e.target.checked), setRevealed(false))} />
             Blind mode
           </label>
         </div>
-        <button type="button" onClick={onClose} className="cursor-pointer border-0 bg-transparent text-muted hover:text-ink">Close</button>
+        <button type="button" onClick={onClose} className={BTN_GHOST}>Close</button>
       </div>
 
-      <div className="mb-3 grid gap-2 md:grid-cols-2">
+      <div className="grid gap-2.5 md:grid-cols-2">
         {([['Output A', left], ['Output B', right]] as const).map(([tag, side]) => (
-          <div key={tag} className="rounded-lg border border-line bg-surface p-2.5">
-            <div className="mb-1 flex items-center justify-between">
+          <div key={tag} className="rounded-xl border border-line bg-surface p-3">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="font-semibold text-ink">{showIdentity ? `${tag} (${side.name})` : tag}</span>
               {showIdentity && <span className="tabular-nums text-[11px] text-muted">{side.rec.turns}t · {side.rec.usage.output} out</span>}
             </div>
@@ -69,11 +70,11 @@ export function AbDiffPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional preference note" className="min-w-44 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-xs text-ink" />
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('A')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft disabled:opacity-50">A is better</button>
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('tie')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-muted hover:bg-soft hover:text-ink disabled:opacity-50">Tie</button>
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('B')} className="cursor-pointer rounded-lg border border-line bg-surface px-2.5 py-1 font-medium text-ink hover:bg-soft disabled:opacity-50">B is better</button>
-        {voted && <span role="status" className="text-accent-ink">{voted}</span>}
+        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional preference note" className="min-h-10 min-w-44 flex-1 rounded-[10px] border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none focus:border-accent sm:min-h-[34px]" />
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('A')} className={BTN_SECONDARY}>A is better</button>
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('tie')} className={BTN_SECONDARY}>Tie</button>
+        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('B')} className={BTN_SECONDARY}>B is better</button>
+        {voted && <span role="status" className="font-medium text-accent-ink">{voted}</span>}
       </div>
     </div>
   );

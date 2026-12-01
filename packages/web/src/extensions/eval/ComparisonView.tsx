@@ -1,14 +1,13 @@
 import { useState } from 'react';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalSessionRecord } from './api.ts';
+import { BTN_GHOST, BTN_SECONDARY, CARD, fmtCost, fmtDuration, fmtPct } from './format.ts';
 
-const fmtPct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
-const fmtUsd = (v: number) => `$${v.toFixed(4)}`;
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
 
 const VERDICT_TONE: Record<ComparisonReport['verdict'], string> = {
   pass: 'bg-soft text-ink',
-  improved: 'bg-soft text-accent-ink',
+  improved: 'bg-success-bg text-success',
   mixed: 'bg-warning-bg text-warning',
   regression: 'bg-danger-bg text-danger',
 };
@@ -46,65 +45,68 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
       onError((err as Error).message);
     }
   };
+
   return (
-    <section aria-label="Comparison report" className="mb-5 rounded-[18px] border border-line bg-surface p-4 shadow-card">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+    <section aria-label="Comparison report" className={`${CARD} flex flex-col gap-4`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name} vs {report.baseline.name}</h2>
-          <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold uppercase ${VERDICT_TONE[report.verdict]}`}>{report.verdict}</span>
+          <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase ${VERDICT_TONE[report.verdict]}`}>{report.verdict}</span>
         </div>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={copyMd} className="cursor-pointer rounded-lg border border-line bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-soft">{copied ? 'Copied Markdown' : 'Copy Markdown'}</button>
-          <button type="button" onClick={onClose} className="cursor-pointer rounded-lg border-0 bg-transparent px-2.5 py-1.5 text-xs text-muted hover:bg-soft hover:text-ink">Close</button>
+        <div className="flex items-center gap-1.5">
+          <button type="button" onClick={copyMd} className={BTN_SECONDARY}>{copied ? 'Copied Markdown' : 'Copy Markdown'}</button>
+          <button type="button" onClick={onClose} className={BTN_GHOST}>Close</button>
         </div>
       </div>
 
       {report.warnings.length > 0 && (
-        <div role="note" className="mb-3 rounded-xl bg-warning-bg px-3 py-2 text-xs text-warning">
+        <div role="note" className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-xs text-warning">
           {report.warnings.map((w) => <p key={w.code} className="m-0">{w.message}</p>)}
         </div>
       )}
 
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate)} cand={fmtPct(report.candidate.summary.passRate)} delta={fmtDelta(report.deltas.passRate, fmtPct)} />
-        <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(3) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(3) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(3))} />
-        <MetricCard label="Active p50" base={`${report.baseline.summary.medianActiveMs}ms`} cand={`${report.candidate.summary.medianActiveMs}ms`} delta={fmtDelta(report.deltas.medianActiveMs, (n) => `${n}ms`)} />
-        <MetricCard label="Total cost" base={fmtUsd(report.baseline.summary.totalCostUsd)} cand={fmtUsd(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtUsd)} />
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate, 1)} cand={fmtPct(report.candidate.summary.passRate, 1)} delta={fmtDelta(report.deltas.passRate, (n) => fmtPct(n, 1))} />
+        <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(2) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(2) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(2))} />
+        <MetricCard label="Active p50" base={fmtDuration(report.baseline.summary.medianActiveMs)} cand={fmtDuration(report.candidate.summary.medianActiveMs)} delta={fmtDelta(report.deltas.medianActiveMs, fmtDuration)} />
+        <MetricCard label="Total cost" base={fmtCost(report.baseline.summary.totalCostUsd)} cand={fmtCost(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtCost)} />
         {report.track === 'judge' && (
           <>
-            <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1)} cand={fmtPct(report.candidate.summary.f1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, fmtPct)} />
-            <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate)} cand={fmtPct(report.candidate.summary.escalationRate)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, fmtPct)} />
+            <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1, 1)} cand={fmtPct(report.candidate.summary.f1, 1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, (n) => fmtPct(n, 1))} />
+            <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate, 1)} cand={fmtPct(report.candidate.summary.escalationRate, 1)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, (n) => fmtPct(n, 1))} />
           </>
         )}
       </div>
 
       {report.cases.length > 0 && (
-        <div className="mb-4 overflow-x-auto">
+        <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line text-muted">
-                <th className="py-1.5 pr-3 font-medium">Case</th>
-                <th className="py-1.5 pr-3 font-medium">Status</th>
-                <th className="py-1.5 pr-3 font-medium">Base</th>
-                <th className="py-1.5 pr-3 font-medium">Cand</th>
-                <th className="py-1.5 pr-3 font-medium">Time</th>
-                <th className="py-1.5 font-medium">Sessions</th>
+                <th className="py-2 pr-3 font-medium">Case</th>
+                <th className="py-2 pr-3 font-medium">Status</th>
+                <th className="py-2 pr-3 font-medium">Base</th>
+                <th className="py-2 pr-3 font-medium">Cand</th>
+                <th className="py-2 pr-3 font-medium">Time</th>
+                <th className="py-2 font-medium">Sessions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {report.cases.map((c) => (
                 <tr key={c.caseId}>
-                  <td className="py-2 pr-3 font-medium text-ink">{c.title}</td>
-                  <td className="py-2 pr-3 text-muted">{c.status}</td>
-                  <td className="py-2 pr-3 tabular-nums">{fmtPct(c.baselinePassRate)}</td>
-                  <td className="py-2 pr-3 tabular-nums">{fmtPct(c.candidatePassRate)}</td>
-                  <td className="py-2 pr-3 tabular-nums text-muted">{c.baselineActiveMs}ms → {c.candidateActiveMs}ms</td>
-                  <td className="py-2 flex gap-2">
-                    {c.baselineSessionKey && <button type="button" onClick={() => inspect(c.baselineSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">base</button>}
-                    {c.candidateSessionKey && <button type="button" onClick={() => inspect(c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">cand</button>}
-                    {c.baselineSessionKey && c.candidateSessionKey && (
-                      <button type="button" onClick={() => openDiff(c.caseId, c.title, c.baselineSessionKey!, c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-ink underline">A/B diff</button>
-                    )}
+                  <td className="py-2.5 pr-3 font-medium text-ink">{c.title}</td>
+                  <td className="py-2.5 pr-3 text-muted">{c.status}</td>
+                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.baselinePassRate, 1)}</td>
+                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.candidatePassRate, 1)}</td>
+                  <td className="py-2.5 pr-3 tabular-nums text-muted whitespace-nowrap">{fmtDuration(c.baselineActiveMs)} → {fmtDuration(c.candidateActiveMs)}</td>
+                  <td className="py-2.5">
+                    <div className="flex items-center gap-2.5">
+                      {c.baselineSessionKey && <button type="button" onClick={() => inspect(c.baselineSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">base</button>}
+                      {c.candidateSessionKey && <button type="button" onClick={() => inspect(c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">cand</button>}
+                      {c.baselineSessionKey && c.candidateSessionKey && (
+                        <button type="button" onClick={() => openDiff(c.caseId, c.title, c.baselineSessionKey!, c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-ink underline">A/B diff</button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -130,12 +132,12 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
       )}
 
       {inspected && (
-        <div role="region" aria-label="Trial session" className="mb-4 rounded-xl border border-line bg-canvas p-3 text-xs">
+        <div role="region" aria-label="Trial session" className="rounded-xl border border-line bg-soft p-3.5 text-xs">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-mono font-semibold text-ink">{inspected.sessionKey}</span>
-            <button type="button" onClick={() => setInspected(undefined)} className="cursor-pointer border-0 bg-transparent text-muted hover:text-ink">Close</button>
+            <button type="button" onClick={() => setInspected(undefined)} className="cursor-pointer border-0 bg-transparent text-ink-2 hover:text-ink">Close</button>
           </div>
-          <p className="m-0 mb-2 text-muted">
+          <p className="m-0 mb-2 text-ink-2 tabular-nums">
             status {inspected.outcome.status} · {inspected.turns} turns · {inspected.usage.input} in / {inspected.usage.cacheRead} cached / {inspected.usage.output} out
           </p>
           {Object.entries(inspected.artifacts).map(([kind, vs]) => {
@@ -143,7 +145,7 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
             return last && (
               <details key={kind} open className="mt-1">
                 <summary className="cursor-pointer font-medium text-ink">{kind} v{last.version}{last.verdict ? ` (${last.verdict.passed ? 'passed' : 'failed'} · ${last.verdict.score.toFixed(2)})` : ''}</summary>
-                <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-2 text-[11px] text-ink">{last.content}</pre>
+                <pre className="mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-2.5 text-[11px] text-ink">{last.content}</pre>
               </details>
             );
           })}
@@ -155,19 +157,19 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line text-muted">
-                <th className="py-1.5 pr-3 font-medium">Check</th>
-                <th className="py-1.5 pr-3 font-medium">Base Met</th>
-                <th className="py-1.5 pr-3 font-medium">Cand Met</th>
-                <th className="py-1.5 font-medium">Cand Esc</th>
+                <th className="py-2 pr-3 font-medium">Check</th>
+                <th className="py-2 pr-3 font-medium">Base Met</th>
+                <th className="py-2 pr-3 font-medium">Cand Met</th>
+                <th className="py-2 font-medium">Cand Esc</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-line">
               {report.checks.map((k) => (
                 <tr key={k.check}>
-                  <td className="py-1.5 pr-3 font-mono text-[11.5px] text-ink">{k.check}</td>
-                  <td className="py-1.5 pr-3 tabular-nums">{fmtPct(k.baselineMetRate)}</td>
-                  <td className="py-1.5 pr-3 tabular-nums">{fmtPct(k.candidateMetRate)}</td>
-                  <td className="py-1.5 tabular-nums">{fmtPct(k.candidateEscalationRate)}</td>
+                  <td className="py-2 pr-3 font-mono text-[11.5px] text-ink">{k.check}</td>
+                  <td className="py-2 pr-3 tabular-nums">{fmtPct(k.baselineMetRate, 1)}</td>
+                  <td className="py-2 pr-3 tabular-nums">{fmtPct(k.candidateMetRate, 1)}</td>
+                  <td className="py-2 tabular-nums">{fmtPct(k.candidateEscalationRate, 1)}</td>
                 </tr>
               ))}
             </tbody>
@@ -180,10 +182,10 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
 
 function MetricCard({ label, base, cand, delta }: { label: string; base: string; cand: string; delta: string }) {
   return (
-    <div className="rounded-xl border border-line bg-canvas px-3 py-2">
-      <div className="text-[11px] font-medium text-muted uppercase">{label}</div>
-      <div className="mt-0.5 text-[14px] font-semibold tabular-nums text-ink">{cand}</div>
-      <div className="text-[11px] tabular-nums text-muted">{base} · {delta}</div>
+    <div className="rounded-xl border border-line bg-soft px-3 py-2.5">
+      <div className="text-[11px] font-medium text-ink-2 uppercase">{label}</div>
+      <div className="mt-0.5 text-[15px] font-semibold tabular-nums text-ink">{cand}</div>
+      <div className="text-[11px] tabular-nums text-ink-2">{base} · {delta}</div>
     </div>
   );
 }

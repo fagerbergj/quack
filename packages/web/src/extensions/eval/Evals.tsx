@@ -4,6 +4,7 @@ import { useLoad } from '../../useLoad.ts';
 import { listDatasets, listModelsAndRates, listRuns, listSuites, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetsTab } from './DatasetsTab.tsx';
+import { SEG_BTN, SEG_WRAP } from './format.ts';
 import { RatesTab } from './RatesTab.tsx';
 import { RunsTab } from './RunsTab.tsx';
 import { SuitesTab } from './SuitesTab.tsx';
@@ -11,6 +12,14 @@ import { SuitesTab } from './SuitesTab.tsx';
 type Tab = 'dashboard' | 'runs' | 'suites' | 'datasets' | 'rates';
 
 type Loaded = { runs: EvalRun[]; suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[] };
+
+const TABS: ReadonlyArray<readonly [Tab, string]> = [
+  ['runs', 'Runs'],
+  ['dashboard', 'Dashboard'],
+  ['suites', 'Suites'],
+  ['datasets', 'Datasets'],
+  ['rates', 'Rates'],
+];
 
 async function loadAll(): Promise<Loaded> {
   const [runs, suites, datasets, modelData] = await Promise.all([listRuns(), listSuites(), listDatasets(), listModelsAndRates()]);
@@ -24,11 +33,11 @@ export function Evals(_props: { rows: Row[] | undefined }) {
   const error = actionError || (loadError && (loadError === 'no such app' ? 'Eval extension is not mounted.' : `Eval is unavailable: ${loadError}`));
 
   return (
-    <div className="mx-auto max-w-4xl px-4 py-4 lg:py-8">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <h1 className="m-0 text-[19px] text-ink">Evals</h1>
-        <div role="tablist" aria-label="Eval views" className="flex gap-1 rounded-xl border border-line bg-surface p-1">
-          {([['runs', 'Runs'], ['dashboard', 'Dashboard'], ['suites', 'Suites'], ['datasets', 'Datasets'], ['rates', 'Model rates']] as const).map(([id, label]) => (
+    <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-4 pb-10 sm:px-6 lg:pt-8">
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <h1 className="m-0 hidden text-[22px] font-bold tracking-[-0.02em] text-ink lg:block">Evals</h1>
+        <div role="tablist" aria-label="Eval views" className={`${SEG_WRAP} self-start`}>
+          {TABS.map(([id, label]) => (
             <button
               key={id}
               id={`eval-tab-${id}`}
@@ -37,17 +46,17 @@ export function Evals(_props: { rows: Row[] | undefined }) {
               aria-selected={tab === id}
               aria-controls={`eval-panel-${id}`}
               tabIndex={tab === id ? 0 : -1}
-              onClick={() => setTab(id)}
-              className={`cursor-pointer rounded-lg border-0 px-3 py-1.5 text-xs font-semibold ${tab === id ? 'bg-soft text-ink' : 'bg-transparent text-muted hover:text-ink'}`}
+              onClick={() => (setActionError(''), setTab(id))}
+              className={SEG_BTN(tab === id)}
             >
               {label}
             </button>
           ))}
         </div>
-      </div>
+      </header>
 
-      {error && <p role="alert" className="text-sm text-danger">{error}</p>}
-      {!data && !error && <p className="text-sm text-muted">Loading evals…</p>}
+      {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-[13.5px] text-danger">{error}</p>}
+      {!data && !error && <p className="m-0 text-sm text-muted">Loading evals…</p>}
       {data && (
         <div role="tabpanel" id={`eval-panel-${tab}`} aria-labelledby={`eval-tab-${tab}`}>
           {tab === 'dashboard' && <DashboardTab datasets={data.datasets} setError={setActionError} />}
