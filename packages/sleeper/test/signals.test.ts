@@ -72,14 +72,17 @@ test('weatherAlert flags wind/rain/freezing outdoors and ignores domes or calm g
     { metadata: { home_team: 'BUF', away_team: 'MIA', stadium_details: { type: 'outdoor' }, forecast_wind_speed: 22, forecast_temp_high: 29, forecast_description: 'Heavy Snow' } },
     { metadata: { home_team: 'DET', away_team: 'GB', stadium_details: { type: 'dome' }, forecast_wind_speed: 25, forecast_temp_high: 15, forecast_description: 'Snow' } },
     { metadata: { home_team: 'LAR', away_team: 'SF', stadium_details: { type: 'outdoor' }, forecast_wind_speed: 8, forecast_temp_high: 72, forecast_description: 'Partly Cloudy' } },
+    { metadata: { home_team: 'ARI', away_team: 'PHI', moneyline: { ARI: 35.71, PHI: 68.25 } } },
     { metadata: { home_team: 'KC', away_team: 'LV', moneyline: { KC: -250, LV: 205 } } },
   ];
   assert.equal(weatherAlert(scores, 'BUF'), 'WX wind 22mph snow 29F');
   assert.equal(weatherAlert(scores, 'MIA'), 'WX wind 22mph snow 29F');
   assert.equal(weatherAlert(scores, 'DET'), undefined);
   assert.equal(weatherAlert(scores, 'LAR'), undefined);
-  assert.equal(winProbTag(scores, 'KC'), 'win 71%');
-  assert.equal(winProbTag(scores, 'LV'), 'win 33%');
+  assert.equal(winProbTag(scores, 'PHI'), 'win 68%', 'Sleeper percentage moneyline');
+  assert.equal(winProbTag(scores, 'ARI'), 'win 36%', 'Sleeper percentage moneyline');
+  assert.equal(winProbTag(scores, 'KC'), 'win 71%', 'American odds fallback');
+  assert.equal(winProbTag(scores, 'LV'), 'win 33%', 'American odds fallback');
   assert.equal(winProbTag(scores, 'BUF'), undefined);
 });
 

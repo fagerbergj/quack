@@ -248,6 +248,8 @@ test('the schedules service lists the two digest runs with their session keys an
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
   const week9 = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], week: 9 } };
   try {
+    // Seed a pre-existing retired retro schedule to confirm re-registration cleans it up.
+    await fetch(`${url}/sleeper/retro/L1/9`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent: 'sleeper-retro', times: ['2026-11-10T06:15:00.000Z'], sessionKey: 'sleeper:L1:9:retro', input: JSON.stringify(RECAP) }) });
     await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     const ids = await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap']);

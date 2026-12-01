@@ -3,7 +3,7 @@ import { startJob, type StartConfig } from '../jobs.ts';
 import { MARGIN_MS } from '../lineup/jobs.ts';
 import type { LineupInput } from '../lineup/facts.ts';
 import { kickoffTimes } from '../games.ts';
-import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
+import { registerSchedule, removeSchedule, type ScheduleConfig } from '../schedules.ts';
 
 export const DIGEST_AGENT = 'sleeper-digest';
 export const RETRO_AGENT = 'sleeper-retro';
@@ -29,10 +29,11 @@ export function reportRuns(kickoffs: number[], league: string, week: number) {
   ];
 }
 
-/** Registers this week's digest and retro runs with the schedules service; re-registering an id replaces it, so it is safe to repeat. */
+/** Registers this week's digest runs and removes any previously registered retro schedule for the week. */
 export async function registerReportSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string): Promise<string[]> {
   const state = await client.state();
   if (state.season_type !== 'regular') return [];
+  await removeSchedule(config, `sleeper/retro/${league}/${state.week}`);
   const input: LineupInput = { league, week: state.week, owner };
   const ids: string[] = [];
   for (const run of reportRuns(kickoffTimes(await client.scores(state.season, state.week)), league, state.week)) ids.push(await registerSchedule(config, { ...run, input }));

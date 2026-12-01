@@ -112,11 +112,11 @@ export function weatherAlert(scores: Json[], team: string): string | undefined {
   return parts.length ? `WX ${parts.join(' ')}` : undefined;
 }
 
-/** Implied win probability from Sleeper's moneyline metadata, e.g. "win 68%". */
+/** Implied win probability from Sleeper's moneyline metadata (0-100 percentage, or American odds outside that range), e.g. "win 68%". */
 export function winProbTag(scores: Json[], team: string): string | undefined {
   const ml = Number(scoreMeta(scores, team)?.moneyline?.[team]);
   if (!Number.isFinite(ml) || ml === 0) return undefined;
-  const pct = ml < 0 ? (-ml / (-ml + 100)) : (100 / (ml + 100));
+  const pct = ml > 0 && ml <= 100 ? ml / 100 : ml < 0 ? (-ml / (-ml + 100)) : (100 / (ml + 100));
   return `win ${Math.round(pct * 100)}%`;
 }
 
