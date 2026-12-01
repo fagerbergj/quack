@@ -174,7 +174,7 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
         <span className="px-1 text-[13px] text-ink-2">{plural(suites.length, 'suite')}</span>
         <div className="flex items-center gap-2">
           {suites.length > 0 && (
-            <button type="button" onClick={() => togglePanel('matrix')} className={BTN_SECONDARY}>
+            <button type="button" aria-pressed={panel === 'matrix'} onClick={() => togglePanel('matrix')} className={panel === 'matrix' ? 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-[10px] border border-accent bg-soft px-3 text-[13px] font-semibold text-accent-ink transition sm:min-h-[34px]' : BTN_SECONDARY}>
               A/B matrix
             </button>
           )}
@@ -222,11 +222,13 @@ export function SuitesTab({ suites, datasets, models, reload, setError, onLaunch
         <ul className={LIST}>
           {suites.map((s) => {
             const dsName = datasetNames.get(s.datasetId) ?? s.datasetId;
+            const version = s.datasetVersion === 'latest' ? 'latest' : `v${s.datasetVersion}`;
+            const dsLabel = dsName === s.name ? version : `${dsName} ${version}`;
             const meta = [
               trackLabel(s.track),
-              `${dsName} v${s.datasetVersion}`,
+              dsLabel,
               s.defaultRepeat > 1 ? `×${s.defaultRepeat}` : '',
-              s.track === 'agent' && s.environment?.timeoutMs ? `${fmtDuration(s.environment.timeoutMs)} timeout` : '',
+              s.track === 'agent' && s.environment?.timeoutMs ? `${fmtDuration(s.environment.timeoutMs)} limit` : '',
             ].filter(Boolean).join(' · ');
             return (
               <li key={s.id} className={`flex items-center justify-between gap-3 px-4 py-3 ${LIST_ROW}`}>

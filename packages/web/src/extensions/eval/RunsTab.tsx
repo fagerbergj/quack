@@ -5,12 +5,13 @@ import { StatusMark } from '../../StatusIcon.tsx';
 import { useMenu } from '../../useMenu.ts';
 import { cancelEvalRun, compareEvalRuns, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, fmtPct, LIST, LIST_ROW, passRateOf, plural, runDayLabel, SECTION_HEAD, trackLabel } from './format.ts';
+import { BTN_GHOST, BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, fmtPct, LIST, LIST_ROW, passRateOf, plural, runDayLabel, SECTION_HEAD, trackLabel } from './format.ts';
 import { pickPinnedDataset, Segmented, ToggleChip, TrackDatasetFields } from './ui.tsx';
 
 const REOPEN_MS = 2_000;
-const ICON_BTN = 'relative z-10 grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-link';
+const ICON_BTN = 'relative z-10 grid h-11 w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-link';
 const MENU_ITEM = 'flex min-h-11 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left text-[13.5px] hover:bg-soft focus-visible:bg-soft focus-visible:outline-none';
+const DOT = <span aria-hidden="true" className="text-line-strong">·</span>;
 
 type LaunchFields = { agent: string; model: string; promptOverride: string; artifactKind: string; judgeModel: string; decisionModel: string };
 
@@ -123,18 +124,18 @@ function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
 function RunStatus({ run }: { run: EvalRun }) {
   if (run.status === 'running') {
     return (
-      <span role="img" aria-label="Running" title="Running" className="grid h-4 w-4 flex-none place-items-center">
+      <span role="img" aria-label="Running" title="Running" className="mt-0.5 grid h-4 w-4 flex-none place-items-center">
         <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-info" />
       </span>
     );
   }
-  if (run.status === 'queued') return <StatusMark mark="draft" label="Queued" />;
-  if (run.status === 'cancelled') return <StatusMark mark="draft" label="Cancelled" />;
-  if (run.status === 'failed' || !run.summary) return <StatusMark mark="bad" label="Failed" />;
+  if (run.status === 'queued') return <span className="mt-0.5 flex-none"><StatusMark mark="draft" label="Queued" /></span>;
+  if (run.status === 'cancelled') return <span className="mt-0.5 flex-none"><StatusMark mark="draft" label="Cancelled" /></span>;
+  if (run.status === 'failed' || !run.summary) return <span className="mt-0.5 flex-none"><StatusMark mark="bad" label="Failed" /></span>;
   const rate = passRateOf(run.summary);
-  if (rate >= 1 && run.summary.failedTrials === 0) return <StatusMark mark="ok" label="All passed" />;
-  if (run.summary.passedTrials === 0) return <StatusMark mark="bad" label="All failed" />;
-  return <StatusMark mark="need" label="Partial pass" />;
+  if (rate >= 1 && run.summary.failedTrials === 0) return <span className="mt-0.5 flex-none"><StatusMark mark="ok" label="All passed" /></span>;
+  if (run.summary.passedTrials === 0) return <span className="mt-0.5 flex-none"><StatusMark mark="bad" label="All failed" /></span>;
+  return <span className="mt-0.5 flex-none"><StatusMark mark="need" label="Partial pass" /></span>;
 }
 
 function RunMenu({ run, base, onCompare, onToggleBaseline }: {
@@ -157,7 +158,7 @@ function RunMenu({ run, base, onCompare, onToggleBaseline }: {
             {run.isBaseline ? 'Unset baseline' : 'Set baseline'}
           </button>
           <div className="mt-1 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
-            v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
+            {trackLabel(run.track)} · v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
           </div>
         </div>
       )}
@@ -165,12 +166,21 @@ function RunMenu({ run, base, onCompare, onToggleBaseline }: {
   );
 }
 
-function runSubline(r: EvalRun): string {
-  const head = trackLabel(r.track);
-  if (!r.summary) return `${head} · ${r.status} · v${r.datasetVersion}`;
-  const s = r.summary;
-  const counts = `${s.passedTrials}/${s.totalTrials} passed${s.failedTrials ? `, ${s.failedTrials} failed` : ''}`;
-  return `${head} · ${counts} · ${fmtDuration(s.medianActiveMs)} · ${fmtCost(s.totalCostUsd)}`;
+function RunDetails({ run }: { run: EvalRun }) {
+  if (!run.summary) {
+    const label = run.status === 'running' ? 'Running' : run.status === 'queued' ? 'Queued' : run.status === 'cancelled' ? 'Cancelled' : 'Failed';
+    return <span className="text-[12.5px] text-muted">{label}</span>;
+  }
+  const s = run.summary;
+  return (
+    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-muted tabular-nums">
+      {run.isBaseline && <><span className="font-medium text-accent-ink">{run.baselineTag ?? 'Baseline'}</span>{DOT}</>}
+      <span>{fmtDuration(s.medianActiveMs)} median</span>
+      {DOT}
+      <span>{fmtCost(s.totalCostUsd)}</span>
+      {s.failedTrials > 0 && <>{DOT}<span className="text-warning">{plural(s.failedTrials, 'error')}</span></>}
+    </span>
+  );
 }
 
 function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
@@ -182,37 +192,33 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
   const canCompare = Boolean(base && run.status === 'completed');
 
   return (
-    <li className={`relative flex min-h-14 items-center gap-3 py-2.5 pr-1.5 pl-4 hover:bg-soft/70 ${LIST_ROW}`}>
+    <li className={`relative flex items-start gap-3 py-3 pr-1.5 pl-4 hover:bg-soft/70 ${LIST_ROW}`}>
       <RunStatus run={run} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {canCompare ? (
-            <button type="button" onClick={onCompare} title={run.name} className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[14.5px] font-semibold text-ink outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-link">
-              {run.name}
-            </button>
-          ) : (
-            <span title={run.name} className="min-w-0 truncate text-[14.5px] font-semibold text-ink">{run.name}</span>
-          )}
-          {run.isBaseline && (
-            <span className="flex-none rounded-md bg-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent-ink">
-              {run.baselineTag ?? 'Baseline'}
-            </span>
-          )}
-        </div>
-        <span title={runSubline(run)} className="truncate text-[12.5px] text-muted tabular-nums">
-          {runSubline(run)}
-        </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        {canCompare ? (
+          <button type="button" onClick={onCompare} title={run.name} className="line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] leading-snug font-semibold text-ink outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-link">
+            {run.name}
+          </button>
+        ) : (
+          <span title={run.name} className="line-clamp-2 text-[14.5px] leading-snug font-semibold text-ink [overflow-wrap:anywhere]">{run.name}</span>
+        )}
+        <RunDetails run={run} />
       </div>
-      {rate !== undefined && (
-        <span className={`flex-none text-[14px] font-semibold tabular-nums ${rateTone}`}>{fmtPct(rate)}</span>
-      )}
-      {active ? (
-        <button type="button" onClick={onCancel} className="relative z-10 mr-2 min-h-9 cursor-pointer rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-danger hover:bg-danger-bg">
-          Cancel
-        </button>
-      ) : (
-        run.status === 'completed' && <RunMenu run={run} base={base} onCompare={onCompare} onToggleBaseline={onToggleBaseline} />
-      )}
+      <div className="flex flex-none items-center gap-1">
+        {run.summary && rate !== undefined && (
+          <div className="flex flex-col items-end tabular-nums">
+            <span className={`text-[14.5px] leading-tight font-semibold ${rateTone}`}>{fmtPct(rate)}</span>
+            <span className="text-[11.5px] text-muted">{run.summary.passedTrials}/{run.summary.totalTrials}</span>
+          </div>
+        )}
+        {active ? (
+          <button type="button" onClick={onCancel} className="relative z-10 mr-2 min-h-9 cursor-pointer rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-danger hover:bg-danger-bg">
+            Cancel
+          </button>
+        ) : (
+          run.status === 'completed' && <RunMenu run={run} base={base} onCompare={onCompare} onToggleBaseline={onToggleBaseline} />
+        )}
+      </div>
     </li>
   );
 }
@@ -222,9 +228,9 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
 }) {
   const [filter, setFilter] = useState<'all' | EvalTrack>('all');
   const [baselinesOnly, setBaselinesOnly] = useState(false);
+  const [showCancelled, setShowCancelled] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [report, setReport] = useState<ComparisonReport>();
-  const [compareFrom, setCompareFrom] = useState<string>('');
   const [now] = useState(Date.now);
 
   const activeId = runs.find((r) => r.status === 'queued' || r.status === 'running')?.id;
@@ -252,14 +258,19 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
     };
   }, [activeId, reload]);
 
-  const visible = runs.filter((r) => (filter === 'all' || r.track === filter) && (!baselinesOnly || r.isBaseline));
-  const completed = runs.filter((r) => r.status === 'completed');
-  const baselineCount = runs.filter((r) => r.isBaseline).length;
+  const byTrack = runs.filter((r) => (filter === 'all' || r.track === filter) && (!baselinesOnly || r.isBaseline));
+  const cancelledCount = byTrack.filter((r) => r.status === 'cancelled').length;
+  const visible = showCancelled ? byTrack : byTrack.filter((r) => r.status !== 'cancelled');
   const days = Map.groupBy(visible, (r) => runDayLabel(r.createdAt, now));
 
   const baselineFor = (r: EvalRun) =>
-    (compareFrom && compareFrom !== r.id ? runs.find((b) => b.id === compareFrom && b.track === r.track && b.datasetId === r.datasetId) : undefined)
-    ?? runs.find((b) => b.isBaseline && b.id !== r.id && b.track === r.track && b.datasetId === r.datasetId);
+    runs.find((b) => b.isBaseline && b.id !== r.id && b.track === r.track && b.datasetId === r.datasetId)
+    ?? runs.find((b) => b.status === 'completed' && b.id !== r.id && b.track === r.track && b.datasetId === r.datasetId);
+
+  const reportCand = report ? runs.find((r) => r.id === report.candidateRunId) : undefined;
+  const reportBaselines = reportCand
+    ? runs.filter((b) => b.status === 'completed' && b.id !== reportCand.id && b.track === reportCand.track && b.datasetId === reportCand.datasetId)
+    : [];
 
   const toggleBaseline = async (r: EvalRun) => {
     try {
@@ -270,9 +281,9 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
     }
   };
 
-  const compare = async (base: EvalRun, cand: EvalRun) => {
+  const compare = async (baseId: string, candId: string) => {
     try {
-      setReport(await compareEvalRuns(base.id, cand.id));
+      setReport(await compareEvalRuns(baseId, candId));
     } catch (err) {
       setError((err as Error).message);
     }
@@ -300,24 +311,15 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
       </div>
 
       {launching && <LaunchForm datasets={datasets} models={models} onStarted={() => (setLaunching(false), reload())} onCancel={() => setLaunching(false)} onError={setError} />}
-      {report && <ComparisonView report={report} datasetId={runs.find((r) => r.id === report.candidateRunId)?.datasetId ?? ''} onClose={() => setReport(undefined)} onError={setError} />}
-
-      {visible.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[13px] text-ink-2">
-          <span>
-            {plural(visible.length, 'run')}
-            {baselineCount > 0 && !baselinesOnly ? ` · ${plural(baselineCount, 'baseline')}` : ''}
-          </span>
-          {completed.length > 1 && (
-            <label className="inline-flex items-center gap-2 text-xs text-muted">
-              <span className="whitespace-nowrap">Compare vs</span>
-              <select value={compareFrom} onChange={(e) => setCompareFrom(e.target.value)} className="h-8 max-w-48 rounded-lg border border-line bg-surface px-2 text-xs text-ink outline-none focus:border-accent">
-                <option value="">Marked baseline</option>
-                {completed.map((r) => <option key={r.id} value={r.id}>{r.name} ({r.id.slice(0, 8)})</option>)}
-              </select>
-            </label>
-          )}
-        </div>
+      {report && (
+        <ComparisonView
+          report={report}
+          datasetId={reportCand?.datasetId ?? ''}
+          baselines={reportBaselines}
+          onSwitchBaseline={(baseId) => compare(baseId, report.candidateRunId)}
+          onClose={() => setReport(undefined)}
+          onError={setError}
+        />
       )}
 
       {visible.length === 0 ? (
@@ -335,7 +337,7 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
                       key={r.id}
                       run={r}
                       base={base}
-                      onCompare={() => base && compare(base, r)}
+                      onCompare={() => base && compare(base.id, r.id)}
                       onToggleBaseline={() => toggleBaseline(r)}
                       onCancel={() => cancel(r)}
                     />
@@ -345,6 +347,12 @@ export function RunsTab({ runs, datasets, models, reload, setError }: {
             </section>
           ))}
         </div>
+      )}
+
+      {cancelledCount > 0 && (
+        <button type="button" onClick={() => setShowCancelled((v) => !v)} className={`${BTN_GHOST} self-center text-xs text-muted`}>
+          {showCancelled ? 'Hide cancelled runs' : `Show ${plural(cancelledCount, 'cancelled run')}`}
+        </button>
       )}
     </div>
   );

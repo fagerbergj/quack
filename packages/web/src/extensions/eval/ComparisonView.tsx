@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
-import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalSessionRecord } from './api.ts';
+import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { BTN_GHOST, BTN_SECONDARY, CARD, fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
@@ -14,7 +14,9 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], string> = {
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
 
-export function ComparisonView({ report, datasetId, onClose, onError }: { report: ComparisonReport; datasetId: string; onClose: () => void; onError: (m: string) => void }) {
+export function ComparisonView({ report, datasetId, baselines = [], onSwitchBaseline, onClose, onError }: {
+  report: ComparisonReport; datasetId: string; baselines?: EvalRun[]; onSwitchBaseline?: (baseId: string) => void; onClose: () => void; onError: (m: string) => void;
+}) {
   const [copied, setCopied] = useState(false);
   const [inspected, setInspected] = useState<EvalSessionRecord>();
   const [diff, setDiff] = useState<DiffTarget>();
@@ -50,7 +52,15 @@ export function ComparisonView({ report, datasetId, onClose, onError }: { report
     <section aria-label="Comparison report" className={`${CARD} flex flex-col gap-4`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name} vs {report.baseline.name}</h2>
+          <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name}</h2>
+          <span className="text-xs text-muted">vs</span>
+          {baselines.length > 1 && onSwitchBaseline ? (
+            <select aria-label="Compare against" value={report.baselineRunId} onChange={(e) => onSwitchBaseline(e.target.value)} className="h-8 max-w-56 rounded-lg border border-line bg-soft px-2 text-xs font-medium text-ink outline-none focus:border-accent focus:bg-surface">
+              {baselines.map((b) => <option key={b.id} value={b.id}>{b.name}{b.isBaseline ? ' (baseline)' : ''}</option>)}
+            </select>
+          ) : (
+            <span className="text-[14px] font-medium text-ink-2">{report.baseline.name}</span>
+          )}
           <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase ${VERDICT_TONE[report.verdict]}`}>{report.verdict}</span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -185,7 +195,7 @@ function MetricCard({ label, base, cand, delta }: { label: string; base: string;
     <div className="rounded-xl border border-line bg-soft px-3 py-2.5">
       <div className="text-[11px] font-medium text-ink-2 uppercase">{label}</div>
       <div className="mt-0.5 text-[15px] font-semibold tabular-nums text-ink">{cand}</div>
-      <div className="text-[11px] tabular-nums text-ink-2">{base} · {delta}</div>
+      <div className="text-[11px] tabular-nums text-ink-2">was {base} ({delta})</div>
     </div>
   );
 }

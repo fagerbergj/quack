@@ -176,7 +176,8 @@ export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[
           <ul className={LIST}>
             {datasets.map((d) => {
               const isSelected = selected?.id === d.id;
-              const sub = [trackLabel(d.track), d.description].filter(Boolean).join(' · ');
+              const version = d.latestVersion > 0 ? `v${d.latestVersion}` : 'No versions';
+              const right = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(' · ');
               return (
                 <li key={d.id} className={LIST_ROW}>
                   <button
@@ -187,10 +188,10 @@ export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
-                      <span title={sub} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{sub}</span>
+                      {d.description && <span title={d.description} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description}</span>}
                     </span>
                     <span className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>
-                      v{d.latestVersion}{d.draftCount > 0 ? ` · ${plural(d.draftCount, 'draft')}` : ''}
+                      {right}
                     </span>
                   </button>
                 </li>

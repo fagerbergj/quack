@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
-import { fmtCost, fmtDuration, fmtPct, passRateOf } from './format.ts';
+import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel } from './format.ts';
 
 const RUNS = [
   {
@@ -18,11 +18,17 @@ const RUNS = [
     summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 1, meanScore: 0.7, medianActiveMs: 735_952, p90ActiveMs: 900_000, medianJudgeMs: 140, totalCostUsd: 0.6539, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
     createdAt: '2026-11-28T01:00:00Z',
   },
+  {
+    id: 'r-cancelled', track: 'judge', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
+    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
+    createdAt: '2026-11-28T02:00:00Z',
+  },
 ];
 
 const DATASETS = [
   { id: 'ds1', name: 'judge-core', track: 'judge', description: 'core', latestVersion: 1, draftCount: 1, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
   { id: 'ds2', name: 'agent-pinned', track: 'agent', description: 'pinned', latestVersion: 1, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
+  { id: 'ds3', name: 'empty-draft', track: 'agent', description: '', latestVersion: 0, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
 ];
 
 const MODELS = [
@@ -33,7 +39,7 @@ const MODELS = [
 ];
 
 const SUITES = [
-  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
   { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
 ];
 
@@ -63,10 +69,12 @@ afterEach(() => {
 });
 
 describe('eval formatting helpers', () => {
-  test('formats durations, costs, percentages, and recomputed pass rates cleanly', () => {
+  test('formats durations, costs, percentages, day labels, and recomputed pass rates cleanly', () => {
     expect(fmtDuration(120)).toBe('120ms');
     expect(fmtDuration(9_320)).toBe('9.3s');
-    expect(fmtDuration(735_952)).toBe('12m 16s');
+    expect(fmtDuration(45_400)).toBe('45s');
+    expect(fmtDuration(226_115)).toBe('3m 46s');
+    expect(fmtDuration(735_952)).toBe('12m');
     expect(fmtDuration(3_600_000)).toBe('1h');
     expect(fmtDuration(null)).toBe('—');
     expect(fmtCost(0)).toBe('$0');
@@ -76,6 +84,10 @@ describe('eval formatting helpers', () => {
     expect(fmtPct(0.75)).toBe('75%');
     expect(passRateOf({ passedTrials: 1, totalTrials: 10 })).toBe(0.1);
     expect(passRateOf({ passedTrials: 0, totalTrials: 0 })).toBe(0);
+    const now = Date.UTC(2026, 10, 30, 18, 0, 0);
+    expect(runDayLabel(new Date(now).toISOString(), now)).toBe('Today');
+    expect(runDayLabel(new Date(now - 86_400_000).toISOString(), now)).toBe('Yesterday');
+    expect(runDayLabel('invalid', now)).toBe('Earlier');
   });
 });
 
@@ -133,12 +145,18 @@ describe('Evals', () => {
     },
   }));
 
-  test('renders calm run rows with recomputed passRate and human durations, compares, inspects, and toggles baseline via menu', async () => {
+  test('renders calm run rows with recomputed passRate and hidden cancelled toggle, compares, inspects, and toggles baseline via menu', async () => {
     render(<Evals rows={undefined} />);
     expect(await screen.findByText('base-v1')).toBeInTheDocument();
     expect(screen.getByText('gold')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
-    expect(screen.getByText(/1\/4 passed, 2 failed · 12m 16s · \$0\.65/)).toBeInTheDocument();
+    expect(screen.getByText('1/4')).toBeInTheDocument();
+    expect(screen.getByText('12m median')).toBeInTheDocument();
+    expect(screen.getByText('$0.65')).toBeInTheDocument();
+    expect(screen.getByText('2 errors')).toBeInTheDocument();
+    expect(screen.queryByText('aborted-draft')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
+    expect(screen.getByText('aborted-draft')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
@@ -238,7 +256,9 @@ describe('Evals', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText(/agent-pinned v1 · 1h timeout/)).toBeInTheDocument();
+    expect(screen.getByText(/judge-core latest/)).toBeInTheDocument();
+    expect(screen.queryByText(/vlatest/)).not.toBeInTheDocument();
+    expect(screen.getByText(/agent-pinned v1 · 1h limit/)).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-controls', 'eval-panel-suites');
     expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'eval-panel-suites');
     fireEvent.click(screen.getByRole('button', { name: 'New suite' }));
@@ -251,6 +271,7 @@ describe('Evals', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Datasets' }));
     expect(await screen.findByText('Draft case')).toBeInTheDocument();
+    expect(screen.getByText(/No versions/)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/Capture from session key/), { target: { value: 'research:abc' } });
     fireEvent.change(screen.getByPlaceholderText(/Artifact kind/), { target: { value: 'research.report' } });
     fireEvent.click(screen.getByRole('button', { name: 'Capture' }));

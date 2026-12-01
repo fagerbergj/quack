@@ -38,13 +38,19 @@ export function fmtDuration(ms: number | null | undefined): string {
   const sign = ms < 0 ? '-' : '';
   const abs = Math.abs(ms);
   if (abs < 1_000) return `${sign}${Math.round(abs)}ms`;
-  if (abs < 60_000) return `${sign}${(abs / 1_000).toFixed(1)}s`;
-  const totalSec = Math.round(abs / 1_000);
-  const h = Math.floor(totalSec / 3_600);
-  const m = Math.floor((totalSec % 3_600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return m > 0 ? `${sign}${h}h ${m}m` : `${sign}${h}h`;
-  return s > 0 ? `${sign}${m}m ${s}s` : `${sign}${m}m`;
+  if (abs < 10_000) return `${sign}${(abs / 1_000).toFixed(1)}s`;
+  if (abs < 60_000) return `${sign}${Math.round(abs / 1_000)}s`;
+  if (abs < 600_000) {
+    const totalSec = Math.round(abs / 1_000);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s > 0 ? `${sign}${m}m ${s}s` : `${sign}${m}m`;
+  }
+  const totalMin = Math.round(abs / 60_000);
+  if (totalMin < 60) return `${sign}${totalMin}m`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m > 0 ? `${sign}${h}h ${m}m` : `${sign}${h}h`;
 }
 
 export function fmtCost(usd: number | null | undefined): string {
