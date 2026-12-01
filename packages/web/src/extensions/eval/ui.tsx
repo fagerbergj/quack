@@ -1,6 +1,17 @@
 import type { Dataset, EvalTrack } from './api.ts';
 import { FIELD, SEG_BTN, SEG_WRAP } from './format.ts';
 
+export const ICON_BTN = 'relative z-10 grid h-11 w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-link';
+export const MENU_ITEM = 'flex min-h-11 w-full cursor-pointer items-center border-0 bg-transparent px-3 text-left text-[13.5px] hover:bg-soft focus-visible:bg-soft focus-visible:outline-none';
+
+export function BackLink({ label = 'Evals', onBack }: { label?: string; onBack: () => void }) {
+  return (
+    <button type="button" onClick={onBack} className="inline-flex min-h-11 cursor-pointer items-center self-start border-0 bg-transparent p-0 text-[14px] font-medium text-link hover:underline">
+      ‹ {label}
+    </button>
+  );
+}
+
 export function Segmented<T extends string>({ label, value, options, onChange }: {
   label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void;
 }) {

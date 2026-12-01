@@ -144,13 +144,31 @@ function CaseMatrix({ arms, cases }: { arms: DashboardArm[]; cases: DashboardCas
 
 const EMPTY: DashboardSummary = { warnings: [], arms: [], cases: [], preferencesCount: 0 };
 
-export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setError: (m: string) => void }) {
+function DashboardControls({ pinned, fixedDatasetId, chosen, onDataset, yMetric, onMetric, perPassed, onPerPassed }: {
+  pinned: Dataset[]; fixedDatasetId?: string; chosen: string; onDataset: (id: string) => void;
+  yMetric: 'passRate' | 'meanScore'; onMetric: (m: 'passRate' | 'meanScore') => void; perPassed: boolean; onPerPassed: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {!fixedDatasetId && (
+        <select aria-label="Dataset" value={chosen} onChange={(e) => onDataset(e.target.value)} className="min-h-10 max-w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent sm:min-h-[34px]">
+          {pinned.length === 0 && <option value="">No pinned datasets</option>}
+          {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({trackLabel(d.track)} v{d.latestVersion})</option>)}
+        </select>
+      )}
+      <Segmented label="Quality axis" value={yMetric} options={[['passRate', 'Pass rate'], ['meanScore', 'Mean score']]} onChange={onMetric} />
+      <ToggleChip active={perPassed} onToggle={onPerPassed}>Per passed task</ToggleChip>
+    </div>
+  );
+}
+
+export function DashboardTab({ datasets, fixedDatasetId, setError }: { datasets: Dataset[]; fixedDatasetId?: string; setError: (m: string) => void }) {
   const pinned = datasets.filter((d) => d.latestVersion > 0);
-  const [datasetId, setDatasetId] = useState(pinned[0]?.id ?? '');
+  const [datasetId, setDatasetId] = useState(fixedDatasetId ?? pinned[0]?.id ?? '');
   const [yMetric, setYMetric] = useState<'passRate' | 'meanScore'>('passRate');
   const [perPassed, setPerPassed] = useState(false);
 
-  const chosen = datasetId && pinned.some((d) => d.id === datasetId) ? datasetId : (pinned[0]?.id ?? '');
+  const chosen = fixedDatasetId ?? (datasetId && pinned.some((d) => d.id === datasetId) ? datasetId : (pinned[0]?.id ?? ''));
   const { data, error: loadError } = useLoad(() => (chosen ? getDashboard({ datasetId: chosen }) : Promise.resolve(EMPTY)), [chosen], EMPTY);
 
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
@@ -164,14 +182,7 @@ export function DashboardTab({ datasets, setError }: { datasets: Dataset[]; setE
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <select aria-label="Dataset" value={chosen} onChange={(e) => setDatasetId(e.target.value)} className="min-h-10 max-w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent sm:min-h-[34px]">
-          {pinned.length === 0 && <option value="">No pinned datasets</option>}
-          {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({trackLabel(d.track)} v{d.latestVersion})</option>)}
-        </select>
-        <Segmented label="Quality axis" value={yMetric} options={[['passRate', 'Pass rate'], ['meanScore', 'Mean score']]} onChange={setYMetric} />
-        <ToggleChip active={perPassed} onToggle={() => setPerPassed((v) => !v)}>Per passed task</ToggleChip>
-      </div>
+      <DashboardControls pinned={pinned} fixedDatasetId={fixedDatasetId} chosen={chosen} onDataset={setDatasetId} yMetric={yMetric} onMetric={setYMetric} perPassed={perPassed} onPerPassed={() => setPerPassed((v) => !v)} />
 
       {data.warnings && data.warnings.length > 0 && (
         <div role="note" className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-xs text-warning">

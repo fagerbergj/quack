@@ -15,6 +15,18 @@ export const SEG_BTN = (active: boolean) =>
 export const trackLabel = (t: EvalTrack) => (t === 'agent' ? 'Agent' : 'Judge');
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
+/** Extracts a short model label from a run's subject payload (e.g. "hy4-flash" or "clef + hy4-flash"). */
+export function subjectModel(subject: Record<string, unknown> | undefined): string | undefined {
+  if (!subject) return undefined;
+  const idOf = (v: unknown) => (v && typeof v === 'object' && typeof (v as { modelId?: unknown }).modelId === 'string' ? (v as { modelId: string }).modelId : undefined);
+  const model = idOf(subject.model);
+  if (model) return model;
+  const judge = idOf(subject.judgeModel);
+  const decision = idOf(subject.decisionModel);
+  if (decision && judge) return `${decision} + ${judge}`;
+  return judge;
+}
+
 const DAY_FMT = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const midnight = (t: number) => new Date(t).setHours(0, 0, 0, 0);
 

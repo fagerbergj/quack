@@ -2,17 +2,19 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
-import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel } from './format.ts';
+import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } from './format.ts';
 
 const RUNS = [
   {
-    id: 'r1', track: 'judge', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111', subject: {},
+    id: 'r1', track: 'judge', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111',
+    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: { provider: 'clef', modelId: 'clef' } },
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true, baselineTag: 'gold',
     summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.95, medianActiveMs: 120, p90ActiveMs: 150, medianJudgeMs: 120, totalCostUsd: 0.01, totalRequests: 2, f1: 1, escalationRate: 0 },
     createdAt: '2026-11-28T00:00:00Z',
   },
   {
-    id: 'r2', track: 'judge', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222', subject: {},
+    id: 'r2', track: 'judge', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222',
+    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     // Intentionally stale persisted passRate (1) to verify UI recomputes from passedTrials / totalTrials (1/4 = 25%).
     summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 1, meanScore: 0.7, medianActiveMs: 735_952, p90ActiveMs: 900_000, medianJudgeMs: 140, totalCostUsd: 0.6539, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
@@ -39,7 +41,7 @@ const MODELS = [
 ];
 
 const SUITES = [
-  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, baselineRunId: 'r1', createdAt: '2026-11-28T00:00:00Z' },
   { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
 ];
 
@@ -64,12 +66,17 @@ const sentBody = (method: string, path: string) => {
   return hit?.[1]?.body ? JSON.parse(String(hit[1].body)) : undefined;
 };
 
+function openMenuItem(menuLabel: string, itemLabel: string) {
+  fireEvent.click(screen.getByRole('button', { name: menuLabel }));
+  fireEvent.click(screen.getByRole('menuitem', { name: itemLabel }));
+}
+
 afterEach(() => {
   vi.useRealTimers();
 });
 
 describe('eval formatting helpers', () => {
-  test('formats durations, costs, percentages, day labels, and recomputed pass rates cleanly', () => {
+  test('formats durations, costs, percentages, subject models, day labels, and pass rates', () => {
     expect(fmtDuration(120)).toBe('120ms');
     expect(fmtDuration(9_320)).toBe('9.3s');
     expect(fmtDuration(45_400)).toBe('45s');
@@ -84,6 +91,8 @@ describe('eval formatting helpers', () => {
     expect(fmtPct(0.75)).toBe('75%');
     expect(passRateOf({ passedTrials: 1, totalTrials: 10 })).toBe(0.1);
     expect(passRateOf({ passedTrials: 0, totalTrials: 0 })).toBe(0);
+    expect(subjectModel({ model: { modelId: 'hy4-flash' } })).toBe('hy4-flash');
+    expect(subjectModel({ judgeModel: { modelId: 'hy4-flash' }, decisionModel: { modelId: 'clef' } })).toBe('clef + hy4-flash');
     const now = Date.UTC(2026, 10, 30, 18, 0, 0);
     expect(runDayLabel(new Date(now).toISOString(), now)).toBe('Today');
     expect(runDayLabel(new Date(now - 86_400_000).toISOString(), now)).toBe('Yesterday');
@@ -102,7 +111,7 @@ describe('Evals', () => {
     'POST /apps/eval/runs': { ...RUNS[1], id: 'r3' },
     'POST /apps/eval/runs/r2/baseline': { ...RUNS[1], isBaseline: true },
     'POST /apps/eval/runs/r-live/cancel': { ...RUNS[1], id: 'r-live', status: 'cancelled' },
-    'POST /apps/eval/suites': { ...SUITES[0], id: 's2', name: 'new-suite' },
+    'POST /apps/eval/suites': { ...SUITES[0], id: 's3', name: 'long-agent' },
     'POST /apps/eval/suites/s1/run': { ...RUNS[1], id: 'r4' },
     'POST /apps/eval/cases/capture': VERSIONS.drafts[0],
     'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
@@ -145,25 +154,22 @@ describe('Evals', () => {
     },
   }));
 
-  test('renders calm run rows with recomputed passRate and hidden cancelled toggle, compares, inspects, and toggles baseline via menu', async () => {
+  test('renders Suite-first hub with no top tab bar, compares recent runs, inspects sessions, and toggles baseline', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('base-v1')).toBeInTheDocument();
-    expect(screen.getByText('gold')).toBeInTheDocument();
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+    expect(screen.getByText('clef + qwen · 120ms · $0.01')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
     expect(screen.getByText('1/4')).toBeInTheDocument();
     expect(screen.getByText('12m median')).toBeInTheDocument();
-    expect(screen.getByText('$0.65')).toBeInTheDocument();
     expect(screen.getByText('2 errors')).toBeInTheDocument();
     expect(screen.queryByText('aborted-draft')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
-    expect(screen.getByText('aborted-draft')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
     expect(sentBody('POST', 'apps/eval/comparisons')).toEqual({ baselineRunId: 'r1', candidateRunId: 'r2' });
     expect(screen.getByText('regression')).toBeInTheDocument();
     expect(screen.getByText('F1')).toBeInTheDocument();
-    expect(screen.getByText('Escalation')).toBeInTheDocument();
     expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'cand' }));
@@ -174,35 +180,37 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'A/B diff' }));
     expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
     expect(screen.getByText('Output A')).toBeInTheDocument();
-    expect(screen.getByText('Output B')).toBeInTheDocument();
     expect(screen.queryByText(/out$/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'A is better' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r2', rightRunId: 'r1', winner: 'left', blind: true }));
     expect(screen.getByRole('button', { name: 'A is better' })).toBeDisabled();
     randSpy.mockRestore();
 
-    fireEvent.click(screen.getByRole('button', { name: 'More for cand-v2' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Set baseline' }));
+    openMenuItem('More for cand-v2', 'Set baseline');
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));
   });
 
-  test('renders efficiency dashboard with dynamic Pareto frontiers and launches a multi-model matrix from Suites', async () => {
+  test('drills into a suite for runs, Pareto efficiency curves, single-suite run, and A/B matrix', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Dashboard' }));
+    fireEvent.click(screen.getByRole('button', { name: /judge-suite/ }));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(1);
     expect(screen.getByText('1/0/0')).toBeInTheDocument();
 
-    // Switching Quality axis to Mean score makes cand-v2 (score 0.95) Pareto-optimal beside base-v1 (cost $0.005).
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(2);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'A/B matrix' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
+    expect(screen.getByText('aborted-draft')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run suite' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites/s1/run')).toMatchObject({ subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }));
+
+    openMenuItem('Suite actions', 'A/B matrix');
     expect(await screen.findByText('Model / Prompt A/B Matrix')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
@@ -211,11 +219,11 @@ describe('Evals', () => {
     }));
   });
 
-  test('validates malformed model input in launcher and submits valid judge run', async () => {
+  test('opens New run and New suite from header actions menu and validates malformed model input', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('base-v1')).toBeInTheDocument();
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'New run' }));
+    openMenuItem('Eval actions', 'New run');
     fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'no-slash' } });
     fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('provider/model');
@@ -226,9 +234,15 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
       track: 'judge', datasetId: 'ds1', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null },
     }));
+
+    openMenuItem('Eval actions', 'New suite');
+    fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'long-agent' } });
+    fireEvent.change(screen.getByLabelText('Timeout (min)'), { target: { value: '60' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'long-agent', track: 'agent', datasetId: 'ds2', environment: { networkMode: 'strict-offline', timeoutMs: 3_600_000 } }));
   });
 
-  test('streams live run updates, reopens after drop, and cancels active run', async () => {
+  test('streams live run updates, reopens after drop, and cancels active run from home', async () => {
     routes['GET /apps/eval/runs'] = { runs: [{ ...RUNS[1], id: 'r-live', status: 'running', summary: undefined }] };
     routes['GET /sessions'] = { sessions: [] };
     render(<Evals rows={undefined} />);
@@ -250,26 +264,19 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r-live/cancel')).toEqual({}));
   });
 
-  test('creates and runs suites, captures/labels/pins datasets, and preserves hidden rate fields on save', async () => {
+  test('navigates to All runs SearchFilter, Datasets, and Model rates views', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('base-v1')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText(/judge-core latest/)).toBeInTheDocument();
-    expect(screen.queryByText(/vlatest/)).not.toBeInTheDocument();
-    expect(screen.getByText(/agent-pinned v1 · 1h limit/)).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Suites' })).toHaveAttribute('aria-controls', 'eval-panel-suites');
-    expect(screen.getByRole('tabpanel')).toHaveAttribute('id', 'eval-panel-suites');
-    fireEvent.click(screen.getByRole('button', { name: 'New suite' }));
-    fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'long-agent' } });
-    fireEvent.change(screen.getByLabelText('Timeout (min)'), { target: { value: '60' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'long-agent', track: 'agent', datasetId: 'ds2', environment: { networkMode: 'strict-offline', timeoutMs: 3_600_000 } }));
-    fireEvent.click(screen.getAllByRole('button', { name: 'Run suite' })[0]!);
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites/s1/run')).toMatchObject({ subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Datasets' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All runs ›' }));
+    expect(await screen.findByPlaceholderText('Search runs')).toBeInTheDocument();
+    expect(screen.queryByText('aborted-draft')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'all' } });
+    expect(screen.getByText('aborted-draft')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '‹ Evals' }));
+
+    openMenuItem('Eval actions', 'Datasets');
     expect(await screen.findByText('Draft case')).toBeInTheDocument();
     expect(screen.getByText(/No versions/)).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/Capture from session key/), { target: { value: 'research:abc' } });
@@ -281,8 +288,9 @@ describe('Evals', () => {
     fireEvent.change(screen.getByPlaceholderText('Version note'), { target: { value: 'v2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Pin v2' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/datasets/ds1/versions')).toEqual({ note: 'v2' }));
+    fireEvent.click(screen.getByRole('button', { name: '‹ Evals' }));
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Rates' }));
+    openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByText('local/qwen')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '1.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
