@@ -86,19 +86,41 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
   );
 }
 
+function SuiteRunsSection({ own, allRuns, actions }: { own: EvalRun[]; allRuns: EvalRun[]; actions: ReturnType<typeof useRunActions> }) {
+  const [showCancelled, setShowCancelled] = useState(false);
+  const cancelledCount = own.filter((r) => r.status === 'cancelled').length;
+  const visible = showCancelled ? own : own.filter((r) => r.status !== 'cancelled');
+  return (
+    <section aria-label="Suite runs">
+      <h2 className={SECTION_HEAD}>Runs</h2>
+      {visible.length === 0 ? (
+        <p className="m-0 px-1 text-sm text-muted">
+          {cancelledCount > 0 ? 'All runs for this suite were cancelled.' : 'No runs for this suite yet.'}
+        </p>
+      ) : (
+        <RunListCard items={visible} allRuns={allRuns} actions={actions} />
+      )}
+      {cancelledCount > 0 && (
+        <div className="mt-2 flex justify-center">
+          <button type="button" onClick={() => setShowCancelled((v) => !v)} className={`${BTN_GHOST} text-xs text-muted`}>
+            {showCancelled ? 'Hide cancelled runs' : `Show ${plural(cancelledCount, 'cancelled run')}`}
+          </button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function SuiteView({ suite, dataset, runs, models, reload, setError, onBack, onOpenDataset }: {
   suite: EvalSuite; dataset?: Dataset; runs: EvalRun[]; models: DeploymentModelRow[];
   reload: () => void; setError: (m: string) => void; onBack: () => void; onOpenDataset?: (datasetId: string) => void;
 }) {
   const [panel, setPanel] = useState<'none' | 'run' | 'matrix'>('none');
-  const [showCancelled, setShowCancelled] = useState(false);
   const [agent, setAgent] = useState(suite.name.replace(/-core$/, ''));
   const [artifactKind, setArtifactKind] = useState('research.report');
 
   const actions = useRunActions(runs, reload, setError);
   const own = runs.filter((r) => r.track === suite.track && r.datasetId === suite.datasetId);
-  const cancelledCount = own.filter((r) => r.status === 'cancelled').length;
-  const visible = showCancelled ? own : own.filter((r) => r.status !== 'cancelled');
   const togglePanel = (next: 'run' | 'matrix') => setPanel((p) => (p === next ? 'none' : next));
 
   return (
@@ -125,22 +147,7 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
         <MatrixLauncher suites={[suite]} defaultSuiteId={suite.id} models={models} agent={agent} artifactKind={artifactKind} onLaunched={() => (setPanel('none'), reload())} onCancel={() => setPanel('none')} setError={setError} />
       )}
       <ActiveComparison actions={actions} datasetId={suite.datasetId} onError={setError} />
-
-      <section aria-label="Suite runs">
-        <h2 className={SECTION_HEAD}>Runs</h2>
-        {visible.length === 0 ? (
-          <p className="m-0 px-1 text-sm text-muted">No runs for this suite yet.</p>
-        ) : (
-          <RunListCard items={visible} allRuns={runs} actions={actions} />
-        )}
-        {cancelledCount > 0 && (
-          <div className="mt-2 flex justify-center">
-            <button type="button" onClick={() => setShowCancelled((v) => !v)} className={`${BTN_GHOST} text-xs text-muted`}>
-              {showCancelled ? 'Hide cancelled runs' : `Show ${plural(cancelledCount, 'cancelled run')}`}
-            </button>
-          </div>
-        )}
-      </section>
+      <SuiteRunsSection own={own} allRuns={runs} actions={actions} />
 
       {dataset && dataset.latestVersion > 0 && (
         <section aria-label="Efficiency">

@@ -21,6 +21,13 @@ const RUNS = [
     createdAt: '2026-11-28T01:00:00Z',
   },
   {
+    id: 'r0', track: 'judge', name: 'base-v0', status: 'completed', gitSha: '00001111',
+    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
+    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
+    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.9, medianActiveMs: 110, p90ActiveMs: 130, medianJudgeMs: 110, totalCostUsd: 0.009, totalRequests: 2, f1: 1, escalationRate: 0 },
+    createdAt: '2026-11-27T00:00:00Z',
+  },
+  {
     id: 'r-cancelled', track: 'judge', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     createdAt: '2026-11-28T02:00:00Z',
@@ -185,6 +192,11 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r2', rightRunId: 'r1', winner: 'left', blind: true }));
     expect(screen.getByRole('button', { name: 'A is better' })).toBeDisabled();
     randSpy.mockRestore();
+
+    // Switching baseline resets stale A/B diff and inspected session state via ComparisonView key={report.id}.
+    routes['POST /apps/eval/comparisons'] = { ...REPORT, id: 'cmp2', baselineRunId: 'r0', baseline: { id: 'r0', name: 'base-v0', gitSha: '00001111', summary: RUNS[2]!.summary } };
+    fireEvent.change(screen.getByLabelText('Compare against'), { target: { value: 'r0' } });
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Side-by-side A/B diff' })).not.toBeInTheDocument());
 
     openMenuItem('More for cand-v2', 'Set baseline');
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/baseline')).toEqual({ isBaseline: true }));

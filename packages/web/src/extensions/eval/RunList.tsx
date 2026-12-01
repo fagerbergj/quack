@@ -302,6 +302,7 @@ export function ActiveComparison({ actions, datasetId, onError }: { actions: Run
   if (!actions.report) return null;
   return (
     <ComparisonView
+      key={actions.report.id}
       report={actions.report}
       datasetId={datasetId ?? actions.reportCand?.datasetId ?? ''}
       baselines={actions.reportBaselines}
