@@ -2,10 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useLoad } from '../../useLoad.ts';
 import { captureCase, createDataset, getDatasetVersions, patchCase, pinDatasetVersion, type Dataset, type DatasetVersion, type EvalCase, type EvalTrack } from './api.ts';
 import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, LIST, LIST_ROW, plural, SECTION_HEAD, trackLabel } from './format.ts';
+import { BackLink } from './ui.tsx';
 
 const EMPTY_DETAIL: { versions: DatasetVersion[]; drafts: EvalCase[] } = { versions: [], drafts: [] };
 
-function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => void; setError: (m: string) => void }) {
+export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset; reload: () => void; setError: (m: string) => void; embedded?: boolean }) {
   const { data: detail, error: loadError, reload: reloadDetail } = useLoad(() => getDatasetVersions(ds.id), [ds.id], EMPTY_DETAIL);
   const [sessionKey, setSessionKey] = useState('');
   const [artifactKind, setArtifactKind] = useState('');
@@ -53,14 +54,16 @@ function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => vo
   };
 
   return (
-    <section aria-label={ds.name} className={`${CARD} flex flex-col gap-4`}>
+    <section aria-label={ds.name} className={embedded ? 'flex flex-col gap-4' : `${CARD} flex flex-col gap-4`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h3 className="m-0 text-[15px] font-semibold text-ink">{ds.name}</h3>
-          <p className="m-0 mt-0.5 text-xs text-muted tabular-nums">
-            {trackLabel(ds.track)} · v{ds.latestVersion} · {plural(drafts.length, 'draft')}
-          </p>
-        </div>
+        {!embedded && (
+          <div className="min-w-0">
+            <h3 className="m-0 text-[15px] font-semibold text-ink">{ds.name}</h3>
+            <p className="m-0 mt-0.5 text-xs text-muted tabular-nums">
+              {trackLabel(ds.track)} · {ds.latestVersion > 0 ? `v${ds.latestVersion}` : 'No versions'} · {plural(drafts.length, 'draft')}
+            </p>
+          </div>
+        )}
         <div className="flex flex-wrap items-center gap-2">
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Version note" className={FIELD} />
           <button type="button" onClick={onPin} className={BTN_PRIMARY}>Pin v{ds.latestVersion + 1}</button>
@@ -112,12 +115,14 @@ function DatasetDetail({ ds, reload, setError }: { ds: Dataset; reload: () => vo
   );
 }
 
-export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[]; reload: () => void; setError: (m: string) => void }) {
+export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBack }: {
+  datasets: Dataset[]; initialDatasetId?: string; reload: () => void; setError: (m: string) => void; onBack: () => void;
+}) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [track, setTrack] = useState<EvalTrack>('judge');
   const [description, setDescription] = useState('');
-  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedId, setSelectedId] = useState<string | undefined>(initialDatasetId);
 
   const selected = datasets.find((d) => d.id === selectedId) ?? datasets[0];
 
@@ -138,12 +143,13 @@ export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-2">
-        <span className="px-1 text-[13px] text-ink-2">{plural(datasets.length, 'dataset')}</span>
+      <BackLink onBack={onBack} />
+      <header className="flex items-center justify-between gap-2 px-1">
+        <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-ink">Datasets</h1>
         <button type="button" onClick={() => setCreating((v) => !v)} className={creating ? BTN_SECONDARY : BTN_PRIMARY}>
           {creating ? 'Close' : 'New dataset'}
         </button>
-      </div>
+      </header>
 
       {creating && (
         <form onSubmit={onCreate} className={`${CARD} grid gap-3 sm:grid-cols-2`}>
@@ -176,7 +182,8 @@ export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[
           <ul className={LIST}>
             {datasets.map((d) => {
               const isSelected = selected?.id === d.id;
-              const sub = [trackLabel(d.track), d.description].filter(Boolean).join(' · ');
+              const version = d.latestVersion > 0 ? `v${d.latestVersion}` : 'No versions';
+              const right = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(' · ');
               return (
                 <li key={d.id} className={LIST_ROW}>
                   <button
@@ -187,10 +194,10 @@ export function DatasetsTab({ datasets, reload, setError }: { datasets: Dataset[
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
-                      <span title={sub} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{sub}</span>
+                      {d.description && <span title={d.description} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description}</span>}
                     </span>
                     <span className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>
-                      v{d.latestVersion}{d.draftCount > 0 ? ` · ${plural(d.draftCount, 'draft')}` : ''}
+                      {right}
                     </span>
                   </button>
                 </li>

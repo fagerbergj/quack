@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { saveModelRate, type DeploymentModelRow } from './api.ts';
-import { BTN_SECONDARY, FIELD, LIST, LIST_ROW, plural } from './format.ts';
+import { BTN_SECONDARY, FIELD, LIST, LIST_ROW } from './format.ts';
+import { BackLink } from './ui.tsx';
 
 function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: () => void; setError: (m: string) => void }) {
   const [inRate, setInRate] = useState(String(row.rate?.inputPerMillion ?? 0));
@@ -57,14 +58,18 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
   );
 }
 
-export function RatesTab({ models, reload, setError }: { models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void }) {
-  if (!models.length) return <p className="m-0 px-1 text-sm text-muted">No deployment models configured.</p>;
+export function RatesTab({ models, reload, setError, onBack }: { models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void; onBack: () => void }) {
   return (
-    <div className="flex flex-col gap-3">
-      <span className="px-1 text-[13px] text-ink-2">{plural(models.length, 'model')}</span>
-      <ul className={LIST}>
-        {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
-      </ul>
+    <div className="flex flex-col gap-4">
+      <BackLink onBack={onBack} />
+      <h1 className="m-0 px-1 text-[20px] font-bold tracking-[-0.02em] text-ink">Model rates</h1>
+      {!models.length ? (
+        <p className="m-0 px-1 text-sm text-muted">No deployment models configured.</p>
+      ) : (
+        <ul className={LIST}>
+          {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
+        </ul>
+      )}
     </div>
   );
 }
