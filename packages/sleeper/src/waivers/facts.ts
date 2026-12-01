@@ -1,9 +1,11 @@
 import { NotFound, type Json, type SleeperClient } from '../client.ts';
-import { contextLines, faDepth, fetchRecent, starterBar } from '../context.ts';
+import { contextLines, faDepth, fetchWeekBundle, starterBar } from '../context.ts';
 import { CLOSE_GAP, ownerTeam, POSITIONS, ptsKey, round2, UNAVAILABLE, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { TRENDING_LIMIT } from '../trends/facts.ts';
 import { newsFor, type Searchable } from '../lineup/news.ts';
 import { fits, lineupSlots } from '../lineup/slots.ts';
+import type { MarketFetch, MarketMap } from '../ports.ts';
+import { leagueActivity, pickMarket, scanBreakouts, type BreakoutSignal, type TeamActivity } from '../signals.ts';
 
 export type WaiverType = 'rolling' | 'reverse_standings' | 'faab';
 export type WPlayer = { id: string; name: string; pos: string; team: string | null; inj: string | null; proj: number; bye: number | null };
@@ -40,13 +42,19 @@ export type WaiverFacts = {
   widely: string[];
   roster: Record<string, Mine>;
   news: Record<string, NewsItem[]>;
-  /** Per free agent and roster player shown, one line of recent form, usage and matchup (`contextLines`). */
+  /** Per free agent and roster player shown, one line of recent form, usage, market rank and matchup (`contextLines`). */
   context: Record<string, string>;
   /** Per position, free agents reaching your weakest starter's worth there, e.g. "K: 19 FA ≥ 7": how deep the pool is against your own starters. */
   depth: string[];
+  /** Unrostered usage breakouts (snap surge or volume while under-owned) injected into the waiver pool. */
+  breakouts?: BreakoutSignal[];
+  /** Recent waiver/FAAB claim habits per roster from league transactions. */
+  activity?: Record<number, TeamActivity>;
+  /** Consensus ROS market values (FantasyCalc) for bucketed free agents and your roster. */
+  market?: MarketMap;
 };
 
-export type WaiverDeps = { client: SleeperClient; news?: (p: Searchable, at: number) => Promise<NewsItem[]> };
+export type WaiverDeps = { client: SleeperClient; news?: (p: Searchable, at: number) => Promise<NewsItem[]>; market?: MarketFetch };
 
 const WAIVER_TYPES: WaiverType[] = ['rolling', 'reverse_standings', 'faab'];
 /** Skill positions want one bench cover beyond their starting slots. */
@@ -132,7 +140,7 @@ function teamRows(rosters: Json[], users: Json[], deps: { type: WaiverType; budg
   });
 }
 
-function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id: string) => Valued, trending: Map<string, number>, research: Json, cut: number) {
+function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id: string) => Valued, trending: Map<string, number>, research: Json, cut: number, extraIds: string[] = []) {
   const free: Record<string, FreeAgent> = {};
   for (const [id, p] of Object.entries<Json>(dump)) {
     if (taken.has(id) || p.active === false || !positions.includes(p.position)) continue;
@@ -141,9 +149,11 @@ function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id
   }
   const all = Object.values(free).sort((a, b) => b.proj - a.proj || a.id.localeCompare(b.id));
   const widely = all.filter((p) => (p.owned ?? 0) >= cut || (p.adds ?? 0) > 0).map((p) => p.id);
+  const extra = extraIds.filter((id) => free[id]);
   const buckets = Object.fromEntries(positions.map((pos) => {
     const top = all.filter((p) => p.pos === pos).slice(0, TOP_PER_POS).map((p) => p.id);
-    return [pos, [...new Set([...top, ...widely.filter((id) => free[id].pos === pos)])].sort((a, b) => free[b].proj - free[a].proj || a.localeCompare(b))];
+    const add = [...widely, ...extra].filter((id) => free[id].pos === pos);
+    return [pos, [...new Set([...top, ...add])].sort((a, b) => free[b].proj - free[a].proj || a.localeCompare(b))];
   }));
   return { free, buckets, widely };
 }
@@ -151,11 +161,12 @@ function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id
 export async function buildWaiverFacts(deps: WaiverDeps, snap: Json, input: LineupInput, at: number): Promise<WaiverFacts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
-  const { client } = deps;
-  // Never rejects, so it may run beside the fetches below.
-  const recent = fetchRecent(client, league.season, input.week);
-  const [dump, proj, schedule, adds, research, stats] = await Promise.all([
-    client.players(), client.projections(league.season, input.week), client.schedule(league.season), client.trending('add', 24, TRENDING_LIMIT), client.research(league.season, input.week), seasonStats(client, league.season),
+  const [{ dump, proj, schedule, recent, rawMarket }, adds, research, stats, activity] = await Promise.all([
+    fetchWeekBundle(deps, league, input.week),
+    deps.client.trending('add', 24, TRENDING_LIMIT),
+    deps.client.research(league.season, input.week),
+    seasonStats(deps.client, league.season),
+    leagueActivity(deps.client, input.league, input.week),
   ]);
   const type = WAIVER_TYPES[league.settings?.waiver_type ?? 0];
   if (!type) throw new Error(`sleeper: unknown waiver_type ${league.settings?.waiver_type}`);
@@ -170,7 +181,11 @@ export async function buildWaiverFacts(deps: WaiverDeps, snap: Json, input: Line
   const starters = new Set<string>(roster.starters ?? []);
   const ir = new Set<string>(roster.reserve ?? []);
   const mine = Object.fromEntries((roster.players as string[]).filter((id) => dump[id]).map((id) => [id, { ...wp(id), role: ir.has(id) ? 'ir' : starters.has(id) ? 'starter' : 'bench' } as Mine]));
-  const fa = freeAgents(dump, taken, positions, wp, new Map(adds.map((t: Json) => [t.player_id, t.count])), research, wideOwned(rosters.length));
+  const breakouts = scanBreakouts(recent.weeks, dump, taken, research, key, 4).filter((b) => positions.includes(dump[b.playerId]?.position));
+  const fa = freeAgents(dump, taken, positions, wp, new Map(adds.map((t: Json) => [t.player_id, t.count])), research, wideOwned(rosters.length), breakouts.map((b) => b.playerId));
+  const shownIds = [...Object.values(fa.buckets).flat(), ...Object.keys(mine)];
+  const market = pickMarket(rawMarket, shownIds);
+  const playoffStart = Number(league.settings?.playoff_week_start ?? 15);
   const facts: WaiverFacts = {
     league: input.league,
     week: input.week,
@@ -183,16 +198,20 @@ export async function buildWaiverFacts(deps: WaiverDeps, snap: Json, input: Line
     ...fa,
     roster: mine,
     news: {},
-    context: contextLines([...Object.values(fa.buckets).flat(), ...Object.keys(mine)], { dump, schedule, key, week: input.week, recent: await recent }),
+    context: contextLines(shownIds, { dump, schedule, key, week: input.week, recent, market, playoffStart }),
     depth: faDepth(Object.values(fa.free), starterBar(Object.values(mine).filter((p) => p.role === 'starter'), worth), worth),
+    ...(breakouts.length && { breakouts }),
+    ...(Object.keys(activity).length && { activity }),
+    ...(Object.keys(market).length && { market }),
   };
   facts.news = await newsFor(deps.news, closeCalls(facts), at);
   return facts;
 }
 
-/** Players whose claim or drop is close: the top free agent per position and any within CLOSE_GAP of it, every widely-owned one, and the weakest bench players. */
+/** Players whose claim or drop is close: the top free agent per position and any within CLOSE_GAP of it, every widely-owned or breakout one, and the weakest bench players. */
 export function closeCalls(f: WaiverFacts): WPlayer[] {
   const out = new Set<WPlayer>(f.widely.map((id) => f.free[id]));
+  for (const b of f.breakouts ?? []) if (f.free[b.playerId]) out.add(f.free[b.playerId]);
   for (const ids of Object.values(f.buckets)) {
     const top = f.free[ids[0]];
     if (top) ids.map((id) => f.free[id]).filter((p) => top.proj - p.proj < CLOSE_GAP).forEach((p) => out.add(p));

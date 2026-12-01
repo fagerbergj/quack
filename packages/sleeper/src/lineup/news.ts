@@ -124,7 +124,7 @@ async function searchOnce(config: ExaConfig, p: Searchable, at: number): Promise
     const res = await (config.fetch ?? fetch)(`${config.url ?? 'https://api.exa.ai'}/search`, {
       method: 'POST',
       headers: { 'x-api-key': config.apiKey, 'content-type': 'application/json' },
-      body: JSON.stringify({ query: `${p.name} ${p.team ?? ''} ${p.pos} injury status news`, numResults: PER_PLAYER, category: 'news', contents: { highlights: true }, includeDomains: NEWS_DOMAINS, startPublishedDate: new Date(since).toISOString() }),
+      body: JSON.stringify({ query: `${p.name} ${p.team ?? ''} practice report OR injury OR snap count OR workload OR starter`, numResults: PER_PLAYER, category: 'news', contents: { highlights: true }, includeDomains: NEWS_DOMAINS, startPublishedDate: new Date(since).toISOString() }),
       signal: AbortSignal.timeout(20_000),
     });
     if (!res.ok) return null;

@@ -21,14 +21,18 @@ export function finderRun(now: number, settings: Parameters<typeof nextProcessin
   return { at, deadline: at + WEEK_MS };
 }
 
-/** Registers the next trade-finder run; the id carries the run date, so a re-registration after the week turns replaces it with the new week. */
+const pastTradeDeadline = (settings: { trade_deadline?: number } | undefined, week: number) =>
+  Number(settings?.trade_deadline ?? 0) > 0 && week > Number(settings?.trade_deadline);
+
+/** Registers the next trade-finder run; skips automatically once the league's trade deadline has passed. */
 export async function registerFinderSchedules(config: ScheduleConfig, client: SleeperClient, league: string, owner: string, now: () => number = Date.now): Promise<string[]> {
-  const state = await client.state();
-  if (state.season_type !== 'regular') return [];
-  const run = finderRun(now(), (await client.league(league)).settings);
+  const { season_type, week } = await client.state();
+  if (season_type !== 'regular') return [];
+  const { settings } = await client.league(league);
+  const run = pastTradeDeadline(settings, week) ? null : finderRun(now(), settings);
   if (!run) return [];
-  const input: FinderInput = { league, week: state.week, owner };
-  return [await registerSchedule(config, { id: `sleeper/trade-finder/${league}/${etDate(run.at)}`, agent: FINDER_AGENT, ...run, sessionKey: finderKey(league, state.week), input })];
+  const id = `sleeper/trade-finder/${league}/${etDate(run.at)}`;
+  return [await registerSchedule(config, { id, agent: FINDER_AGENT, ...run, sessionKey: finderKey(league, week), input: { league, week, owner } satisfies FinderInput })];
 }
 
 /** On-demand start: each call is its own submission under the week's session key. */

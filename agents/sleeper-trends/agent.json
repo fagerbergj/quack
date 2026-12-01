@@ -1,6 +1,6 @@
 {
   "name": "sleeper-trends",
-  "version": 7,
+  "version": 8,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {

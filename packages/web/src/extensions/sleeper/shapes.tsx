@@ -11,7 +11,7 @@ export const pts = (n: number) => String(Math.round(n * 100) / 100);
 export const record = (s: Card) => `${s.wins}-${s.losses}${s.ties ? `-${s.ties}` : ''}`;
 // Trend text carries Sleeper player ids ("4881 Lamar Jackson: ..."), which mean nothing to a reader.
 export const unid = (t: string) => t.replace(/\b(?!(?:19|20)\d{2}(?!\d))\d{4,5}(?:\/\d{4,5})*:?\s+(?=[A-Z])/g, '').replace(/\b\d{4,5}(?:\/\d{4,5})+:?\s*/g, '');
-export const KINDS: Record<string, string> = { injury: 'Injuries', waiver: 'Rising on waivers', note: 'Notes' };
+export const KINDS: Record<string, string> = { injury: 'Injuries & practice', waiver: 'Wire & breakouts', news: 'Role shifts', note: 'Notes' };
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const same = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && a.trim() === b.trim();
 

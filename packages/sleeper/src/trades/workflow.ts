@@ -11,6 +11,7 @@ import { buildTradeFacts, dealable, type FinderInput, type Side, type TradeFacts
 import { tradeDeclaration, tradeInputs, tradeRubric } from './rubric.ts';
 import { cardJudge } from '../job.ts';
 import { contextTail, TRADE_LEGEND } from '../context.ts';
+import { activityNote } from '../signals.ts';
 import { line } from '../waivers/workflow.ts';
 
 export const FINDER_WORKFLOW = 'sleeper.trade-finder';
@@ -25,14 +26,15 @@ const finderSchema = obj({
 }, { open: true });
 
 const links = (news: News, id: string) => (news[id] ?? []).map((n) => ` ${newsLink(n)}`).join('');
-const roster = (f: TradeFacts, news: News) => Object.values(f.mine.players).sort((a, b) => a.role.localeCompare(b.role) || b.proj - a.proj).map((p) => `  - ${line(p)} [${p.role}]${links(news, p.id)}${contextTail(f.context, p.id)}`).join('\n');
-const standing = (s: Side, of: number) => `${s.team} (${s.record}, ${s.rank} of ${of}, ${s.stance}); needs ${JSON.stringify(s.needs)}; bye holes ${JSON.stringify(s.byes)}`;
-const header = (f: TradeFacts) => `Week ${f.week}, ${standing(f.mine, f.teams)}. The league has ${f.teams} teams and ${f.playoffTeams} playoff spots; public trade charts assume 12 teams.`;
+const mover = (f: TradeFacts, id: string) => (f.movers?.[id] ? ` [${f.movers[id]}]` : '');
+const roster = (f: TradeFacts, news: News) => Object.values(f.mine.players).sort((a, b) => a.role.localeCompare(b.role) || b.proj - a.proj).map((p) => `  - ${line(p)} [${p.role}]${mover(f, p.id)}${links(news, p.id)}${contextTail(f.context, p.id)}`).join('\n');
+const standing = (s: Side, of: number, extra?: string) => `${s.team} (${s.record}, ${s.rank} of ${of}, ${s.stance}${extra ? `, ${extra}` : ''}); needs ${JSON.stringify(s.needs)}; bye holes ${JSON.stringify(s.byes)}`;
+const header = (f: TradeFacts) => `Week ${f.week}, ${standing(f.mine, f.teams)}. The league has ${f.teams} teams and ${f.playoffTeams} playoff spots; market ranks are calibrated to this league.${f.tradeDeadline && f.week > f.tradeDeadline ? ` NOTE: Trade deadline was week ${f.tradeDeadline} and has passed.` : ''}`;
 
 const NEWS_RULE = 'Linked news is dated. A newer report from a credible source beats the Sleeper designation, which lags; when they conflict, say which you followed.';
 
 export function finderPrompt(f: TradeFacts, news: News): string {
-  const partners = f.partners.map((p) => `[${p.rosterId}] ${standing(p, f.teams)}\n  Surplus (the only players you may ask for):\n${p.surplus.map((id) => `    - ${line(p.players[id])}${links(news, id)}${contextTail(f.context, id)}`).join('\n') || '    none'}`);
+  const partners = f.partners.map((p) => `[${p.rosterId}] ${standing(p, f.teams, activityNote(f.activity?.[p.rosterId], 'trades'))}\n  Surplus (the only players you may ask for):\n${p.surplus.map((id) => `    - ${line(p.players[id])}${mover(f, id)}${links(news, id)}${contextTail(f.context, id)}`).join('\n') || '    none'}`);
   return [
     header(f),
     ...(f.context && Object.keys(f.context).length ? [TRADE_LEGEND] : []),
@@ -54,7 +56,7 @@ export function finderWorkflow(deps: TradeJobDeps) {
     kind: 'code',
     run: async (c) => {
       const i = JSON.parse(String(c.input)) as FinderInput;
-      return (await buildTradeFacts({ client: deps.client }, await liveLeague(deps.client, i.league), i)) as unknown as JsonValue;
+      return (await buildTradeFacts({ client: deps.client, market: deps.market }, await liveLeague(deps.client, i.league), i)) as unknown as JsonValue;
     },
   };
   const news: Step = { name: 'news', kind: 'code', run: async (c) => (await newsFor(subjectNews(deps.news, c.api, deps.decisionModel, c.signal), dealable(prior(c, 'facts')), at(deps, c))) as unknown as JsonValue };

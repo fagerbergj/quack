@@ -82,11 +82,11 @@ test('the first snapshot has nothing to diff, and a card says so', async () => {
   assert.equal(buildTrendsCard(f, { items: [], source_note: 'No source conflicts.' }).summary, 'First snapshot: nothing to compare with yet.');
 });
 
-test('news is searched for players whose fields moved, at most MAX_SEARCHED of them', async () => {
+test('news is searched for moved players and trending free agents, capped at MAX_SEARCHED', async () => {
   const searched: string[] = [];
   const f = await factsOf(async (p) => (searched.push(p.name), [item]));
-  assert.deepEqual(searched.sort(), ['Rob Rowe', 'Will Wing']);
-  assert.deepEqual(Object.keys(f.news).sort(), ['102', '104']);
+  assert.deepEqual(searched.sort(), ['Fred Fresh', 'Rob Rowe', 'Will Wing']);
+  assert.deepEqual(Object.keys(f.news).sort(), ['102', '104', '400']);
   assert.ok(MAX_SEARCHED >= 1);
   const many = { players: Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`p${i}`, { name: `P${i}`, injury: 'Out' }])) };
   const prev = { players: Object.fromEntries(Object.keys(many.players).map((id) => [id, { name: id, injury: null }])) };
@@ -198,16 +198,16 @@ test('the workflow seals a trends card; with no news source nothing is linked, s
   const { sealed, verdict, record } = await runTrends(bare);
   assert.deepEqual(await replayed(record, sealed), trendsInputsOf(await factsOf(), sealed.content), 'the recording rebuilds the inputs the judge read');
   assert.deepEqual((JSON.parse(sealed.content) as TrendsCard).items.map((i) => i.player?.name), ['Will Wing', 'Fred Fresh']);
-  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.trends@3', [], true]);
-  assert.deepEqual(verdict.checks.filter((k) => k.id !== 'no_bare_ids').map((k) => [k.id, k.units, k.met]), [['conflict_stated', 0, null], ['original_source_named', 0, null]]);
+  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.trends@4', [], true]);
+  assert.deepEqual(verdict.checks.filter((k) => k.id !== 'no_bare_ids' && k.id !== 'adds_context_not_echo').map((k) => [k.id, k.units, k.met]), [['conflict_stated', 0, null], ['original_source_named', 0, null]]);
 });
 
-test('with a news source the conflict and original-source checks are scored', async () => {
+test('with a news source the conflict, original-source and context checks are scored', async () => {
   const { sealed, verdict, judged, record } = await runTrends(decision, async () => [item]);
   assert.deepEqual(await replayed(record, sealed), trendsInputsOf(await factsOf(async () => [item]), sealed.content), 'the recording rebuilds the inputs the judge read');
   assert.equal((JSON.parse(sealed.content) as TrendsCard).items[0].link, item.url);
-  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.trends@3', [], true]);
-  assert.deepEqual(verdict.checks.map((k) => [k.id, k.units]), [['no_bare_ids', 1], ['conflict_stated', 1], ['original_source_named', 1]]);
+  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.trends@4', [], true]);
+  assert.deepEqual(verdict.checks.map((k) => [k.id, k.units]), [['no_bare_ids', 1], ['conflict_stated', 1], ['original_source_named', 1], ['adds_context_not_echo', 3]]);
   assert.ok(judged.some((q) => /disagree, does the item say so/.test(q)));
 });
 
@@ -263,6 +263,7 @@ test('the trends workflow reads the service through the endpoint primed when it 
   t.mock.method(globalThis, 'fetch', async (u: string, init?: RequestInit) => {
     const { host, pathname } = new URL(u);
     if (host === 'api.sleeper.app') return new Response(JSON.stringify(new URL(u).pathname.includes('trending') ? [] : lineup[pathname] ?? null));
+    if (host === 'api.fantasycalc.com') return new Response('[]');
     seen.push(`${init?.method ?? 'GET'} ${u} ${new Headers(init?.headers).get('authorization')}`);
     if (pathname.endsWith('/players')) return new Response(JSON.stringify(lineup['/v1/players/nfl']));
     if (init?.method === 'POST' || /\/snapshots\/\d/.test(pathname)) return new Response(JSON.stringify(snap));

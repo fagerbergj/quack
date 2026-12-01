@@ -1,13 +1,14 @@
 import { UNAVAILABLE, voidGame } from './games.ts';
-import type { Json, SleeperClient } from './ports.ts';
+import type { Json, MarketFetch, MarketMap, SleeperClient } from './ports.ts';
+import { fetchMarketFor, marketTag, playoffSchedule, scoreMeta, usageSummary, weatherAlert, winProbTag } from './signals.ts';
 
 /** Prior weeks behind a defense rank; recent form reads his team's last FORM_GAMES games of them. */
 const DVP_WEEKS = 6;
 const FORM_GAMES = 4;
 
-const FORM_LEGEND = "After |: Ln = his points in his NFL team's last n games (up to 4), newest first (- = did not play); snap share; targets or touches a game";
-export const CONTEXT_LEGEND = `${FORM_LEGEND}; vs OPP #n = OPP's PPR defense rank against his position over 6 weeks (1 allows fewest of 32); his NFL team's record, points a game and spread; who is out.`;
-export const TRADE_LEGEND = `${FORM_LEGEND}; who is out.`;
+const FORM_LEGEND = "After |: Ln = his points in his NFL team's last n games (up to 4), newest first (- = did not play); snap share (A%->B% when latest game moved >=10pp); targets/touches, RZ targets, air yds; mkt POS# = independent ROS consensus rank & 30d trend";
+export const CONTEXT_LEGEND = `${FORM_LEGEND}; vs OPP #n = OPP's 6-wk PPR defense rank (1 allows fewest of 32); PO easy/tough #n = playoff weeks avg defense rank; team record, ppg, spread, win%, outdoor WX alert; who is out.`;
+export const TRADE_LEGEND = `${FORM_LEGEND}; PO easy/tough #n = playoff weeks avg defense rank; who is out.`;
 
 /** A player's context as a row suffix; facts sealed before context existed carry none. */
 export const contextTail = (context: Record<string, string> | undefined, id: string) => (context?.[id] ? ` | ${context[id]}` : '');
@@ -19,6 +20,14 @@ export async function fetchRecent(client: SleeperClient, season: string, week: n
   const wanted = Array.from({ length: DVP_WEEKS }, (_, i) => week - 1 - i).filter((w) => w >= 1);
   const [scores, ...stats] = await Promise.all([client.scores(season, week).catch(() => []), ...wanted.map((w) => client.stats(season, w).catch(() => null))]);
   return { weeks: wanted.flatMap((w, i) => (stats[i] && typeof stats[i] === 'object' ? [{ week: w, stats: stats[i] }] : [])), scores: Array.isArray(scores) ? scores : [] };
+}
+
+/** Fetches the common weekly Sleeper + market bundle shared by lineup, waivers and trades. */
+export async function fetchWeekBundle(deps: { client: SleeperClient; market?: MarketFetch }, league: Json, week: number) {
+  const [dump, proj, schedule, recent, rawMarket] = await Promise.all([
+    deps.client.players(), deps.client.projections(league.season, week), deps.client.schedule(league.season), fetchRecent(deps.client, league.season, week), fetchMarketFor(deps.market, league),
+  ]);
+  return { dump, proj, schedule, recent, rawMarket };
 }
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
@@ -35,7 +44,7 @@ export function dvpRanks(weeks: Recent['weeks'], pos: string): Map<string, numbe
   return new Map(avg.map(([team], i) => [team, i + 1]));
 }
 
-type Ctx = { dump: Json; schedule: Json[]; key: string; week: number; recent: Recent; ranks: Map<string, Map<string, number>>; depth: Map<string, Json[]>; brief: boolean };
+type Ctx = { dump: Json; schedule: Json[]; key: string; week: number; recent: Recent; ranks: Map<string, Map<string, number>>; depth: Map<string, Json[]>; brief: boolean; market?: MarketMap; playoffStart?: number };
 type TeamGame = { stats: Json; opp: string };
 
 const opponent = (schedule: Json[], week: number, team: string): string | undefined => {
@@ -47,37 +56,38 @@ const opponent = (schedule: Json[], week: number, team: string): string | undefi
 const teamGames = (team: string, c: Ctx): TeamGame[] =>
   c.recent.weeks.flatMap(({ week, stats }) => { const opp = opponent(c.schedule, week, team); return opp ? [{ stats, opp }] : []; }).slice(0, FORM_GAMES);
 
-function usage(pos: string, rows: Json[]): string[] {
-  const out: string[] = [];
-  const team = sum(rows, (s) => s.tm_off_snp);
-  if (team > 0 && pos !== 'K') out.push(`snap ${Math.round((100 * sum(rows, (s) => s.off_snp)) / team)}%`);
-  if (pos === 'RB') out.push(`${r1(sum(rows, (s) => (s.rush_att ?? 0) + (s.rec ?? 0)) / rows.length)} tch/g`);
-  if (pos === 'WR' || pos === 'TE') out.push(`${r1(sum(rows, (s) => s.rec_tgt) / rows.length)} tgt/g`);
-  return out;
-}
-
 function form(id: string, pos: string, games: TeamGame[], key: string): string[] {
   const mine = games.map((g) => (g.stats[id]?.gp > 0 ? g.stats[id] : null));
   const played = mine.filter((s): s is Json => s !== null);
   if (!played.length) return ['no recent data'];
-  return [`L${games.length} ${mine.map((s) => (s ? Math.round(s[key] ?? 0) : '-')).join('/')}`, ...usage(pos, played)];
+  return [`L${games.length} ${mine.map((s) => (s ? Math.round(s[key] ?? 0) : '-')).join('/')}`, ...usageSummary(pos, played)];
+}
+
+function ranksFor(pos: string, c: Ctx): Map<string, number> {
+  if (!c.ranks.has(pos)) c.ranks.set(pos, dvpRanks(c.recent.weeks, pos));
+  return c.ranks.get(pos)!;
 }
 
 function matchup(pos: string, team: string, c: Ctx): string[] {
   const opp = opponent(c.schedule, c.week, team);
   if (!opp) return [];
-  if (!c.ranks.has(pos)) c.ranks.set(pos, dvpRanks(c.recent.weeks, pos));
-  const rank = c.ranks.get(pos)!.get(opp);
+  const rank = ranksFor(pos, c).get(opp);
   return [`vs ${opp}${rank ? ` #${rank}` : ''}`];
 }
 
-/** Record and spread from this week's scores; team points per game from each opponent's points allowed. */
+/** Record, scoring, spread, implied win% and outdoor weather alert from this week's scores. */
 function teamLine(team: string, games: TeamGame[], c: Ctx): string {
-  const g = c.recent.scores.find((s) => s.metadata?.home_team === team || s.metadata?.away_team === team)?.metadata;
+  const g = scoreMeta(c.recent.scores, team);
   const record: string | undefined = (g?.home_team === team ? g?.home_record : g?.away_record)?.replace(/-0$/, '');
   const spread = g?.spread?.[team];
   const pts = games.map((x) => x.stats[x.opp]?.pts_allow).filter(Number.isFinite);
-  return [record, pts.length ? `${Math.round(sum(pts, Number) / pts.length)}ppg` : undefined, Number.isFinite(spread) ? `${spread > 0 ? '+' : ''}${spread}` : undefined].filter(Boolean).join(' ');
+  return [
+    record,
+    pts.length ? `${Math.round(sum(pts, Number) / pts.length)}ppg` : undefined,
+    Number.isFinite(spread) ? `${spread > 0 ? '+' : ''}${spread}` : undefined,
+    winProbTag(c.recent.scores, team),
+    weatherAlert(c.recent.scores, team),
+  ].filter(Boolean).join(' ');
 }
 
 const status = (p: Json) => `${p.last_name} ${p.injury_status}`;
@@ -100,8 +110,10 @@ function lineOf(id: string, c: Ctx): string {
   if (!team) return 'no recent data';
   const games = teamGames(team, c);
   const qb = pos === 'QB' || pos === 'DEF' ? [] : qbLine(team, c);
+  const mkt = marketTag(pos, c.market?.[id]);
+  const po = c.playoffStart && pos ? playoffSchedule(team, pos, c.schedule, c.week, c.playoffStart, ranksFor(pos, c)) : undefined;
   const week = c.brief ? [] : [...matchup(pos, team, c), teamLine(team, games, c)];
-  return [...form(id, pos, games, c.key), ...week, ...qb, ...teammatesOut(id, pos, team, c)].filter(Boolean).join(', ');
+  return [...form(id, pos, games, c.key), mkt, po, ...week, ...qb, ...teammatesOut(id, pos, team, c)].filter(Boolean).join(', ');
 }
 
 /** Players with a depth-chart spot, by NFL team, depth order first. */
@@ -112,8 +124,8 @@ function depthByTeam(dump: Json): Map<string, Json[]> {
   return by;
 }
 
-/** One compact line per player: recent form, usage, opponent defense rank, team quality, spread and who around him is out. `brief` keeps only form, usage and who is out. */
-export function contextLines(ids: string[], d: { dump: Json; schedule: Json[]; key: string; week: number; recent: Recent; brief?: boolean }): Record<string, string> {
+/** One compact line per player: recent form, usage trajectory, market rank, matchup, weather and who around him is out. `brief` drops this week's matchup. */
+export function contextLines(ids: string[], d: { dump: Json; schedule: Json[]; key: string; week: number; recent: Recent; brief?: boolean; market?: MarketMap; playoffStart?: number }): Record<string, string> {
   const c: Ctx = { ...d, ranks: new Map(), depth: depthByTeam(d.dump), brief: d.brief ?? false };
   return Object.fromEntries([...new Set(ids)].map((id) => [id, lineOf(id, c)]));
 }

@@ -178,14 +178,16 @@ export const JOBS: Record<string, Job> = {
   lineup: { label: 'Lineup', what: 'Your starters and bench', run: 'Checking your lineup', tone: 'bg-link' },
   waivers: { label: 'Waivers', what: 'Claims for the week', run: 'Looking at waivers', tone: 'bg-warning', View: Waivers, Shape: SHAPES.waivers, meta: metas.waivers },
   'trade-finder': { label: 'Trade finder', what: 'Deals worth asking about', run: 'Looking for trades', tone: 'bg-success', View: Trades, Shape: SHAPES.trades, width: (c) => (c.suggestions?.length ? undefined : 'quiet') },
-  trends: { label: 'Trends', what: 'What is moving in the league', run: 'Reading trends', tone: 'bg-muted', View: Trends, Shape: SHAPES.trends, meta: metas.trends },
+  trends: { label: 'Scout', what: 'Role shifts, breakouts & early news', run: 'Scouting roster & wire', tone: 'bg-info', View: Trends, Shape: SHAPES.trends, meta: metas.trends },
   digest: { label: 'Recap', what: 'League recap', run: 'Writing the recap', tone: 'bg-muted', View: Recap, Shape: SHAPES.digest, meta: metas.digest, width: () => 'wide' },
   retro: { label: 'Retro', what: 'Your lineup calls, looked back on', run: 'Writing the retro', tone: 'bg-muted', View: Retro, Shape: SHAPES.retro },
   history: { label: 'League history', title: () => 'League history', what: 'Your seasons so far', run: 'Reading league history', tone: 'bg-info', View: History, Shape: SHAPES.history, meta: metas.history },
 };
 export const ORDER = Object.keys(JOBS);
+// Retro is retired from the current week and job menu, but stays readable in past weeks.
+export const RUNNABLE = ORDER.filter((j) => j !== 'retro');
 // The lineup heads the current week on its own.
-export const CURRENT = ORDER.filter((j) => j !== 'lineup');
+export const CURRENT = RUNNABLE.filter((j) => j !== 'lineup');
 
 const KEY = /^sleeper:([^:]+):(\d+):([a-z-]+)(?::|$)/;
 /** A Sleeper session key, sleeper:<league>:<week>:<job>[:...]; undefined for any other key or job. */

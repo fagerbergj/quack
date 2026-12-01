@@ -33,6 +33,7 @@ export const trendsInputs = (f: TrendsFacts) => async (_api: unknown, sealed: { 
 export const trendsDeclaration: Declaration = {
   scopes: {
     facts: { split: { name: 'whole', from: 'facts' }, piece: 'facts' },
+    all: { split: { name: 'jsonItems', from: 'items', pick: ['item'] }, piece: 'item' },
     sourced: { split: { name: 'jsonItems', from: 'items', pick: ['source', 'link'], where: [{ path: 'link', op: 'truthy' }] }, piece: 'item' },
     conflict: { split: { name: 'jsonItems', from: 'items', pick: ['item', 'since', 'news', 'designations'], where: [{ path: 'conflict', op: 'truthy' }] }, piece: 'item' },
   },
@@ -40,6 +41,7 @@ export const trendsDeclaration: Declaration = {
     // Weighing the item against the dated reports is a claim against evidence, which the decision model passes unread, so the 27B decides it.
     conflict_stated: { scope: 'conflict', aggregate: SHARE, decisionModel: false, question: yes('Sleeper holds a `designations` entry for this player and `news` has dated reports. If they agree, answer yes. If they disagree, does the item say so and which one it followed?') },
     original_source_named: { scope: 'sourced', aggregate: SHARE, question: yes('Does `source` name the original source: a reporter, outlet, team or league, not an aggregator?') },
+    adds_context_not_echo: { scope: 'all', aggregate: SHARE, question: yes('Does this item give actionable context (role/usage shift, practice/injury update, or why a player is rising) rather than merely repeating a bare Sleeper add count?') },
   },
 };
 
@@ -47,7 +49,7 @@ export const trendsDeclaration: Declaration = {
 // Trends weights are unreplayed: replay them before any weight gates delivery.
 export const trendsRubric: Rubric = {
   name: 'sleeper.trends',
-  version: 3,
+  version: 4,
   threshold: 0.8,
   criteria: [
     { id: 'faithful_to_tools', checks: [
@@ -56,6 +58,7 @@ export const trendsRubric: Rubric = {
     { id: 'items_are_sourced', checks: [
       { id: 'conflict_stated', label: "Hides a clash between news and injury tag", weight: 3 },
       { id: 'original_source_named', label: "Doesn't name the original source", weight: 2 },
+      { id: 'adds_context_not_echo', label: "Repeats a bare add count without why", weight: 2 },
     ] },
   ],
 };

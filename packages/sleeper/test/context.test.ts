@@ -67,7 +67,7 @@ test('an RB\'s catches count as touches in a game with no carries', () => {
   assert.equal(carryless.rush_att, undefined);
   const recent: Recent = { weeks: [{ week: 2, stats: { r1: carryless } }, { week: 1, stats: { r1: row({ rush_att: 10, rec: 1, off_snp: 30, tm_off_snp: 60 }) } }], scores: [] };
   const c = contextLines(['r1'], { dump: { r1: { last_name: 'Back', team: 'BBB', position: 'RB' } }, schedule, key: 'pts_ppr', week: 3, recent, brief: true });
-  assert.equal(c.r1, 'L2 4/0, snap 39%, 6.5 tch/g', '(2 + 11) touches over 2 games');
+  assert.equal(c.r1, 'L2 4/0, snap 50%->26%, 6.5 tch/g', '(2 + 11) touches over 2 games, showing snap drop');
 });
 
 test('a missing week, a failed endpoint or no recent stats degrades to "no recent data", never a failed job', async () => {
@@ -92,12 +92,12 @@ test('free agents per position are counted against your weakest starter there', 
   assert.deepEqual([...waivers.depth].sort(), ['DEF: 5 FA ≥ 7.7', 'K: 2 FA ≥ 9.1', 'QB: 0 FA ≥ 25.8', 'RB: 0 FA ≥ 20.7', 'TE: 0 FA ≥ 12.4', 'WR: 0 FA ≥ 16.2']);
 });
 
-test('week 12: Mayer reads Bowers out, Henry reads QB DeVito with Maye out', async () => {
+test('week 12: Mayer reads Bowers out and snap drop, Henry reads QB DeVito with Maye out', async () => {
   const { lineup, waivers } = await jobFacts();
-  // Mayer's last four: 1.4, 3.8, 4.7, 10.3 PPR; LV scored 24, 13, 17 and 38.
-  assert.equal(lineup.context[MAYER], 'L4 1/4/5/10, snap 76%, 4 tgt/g, vs CLE #20, 4-7 23ppg +4.5, Bowers Out');
-  // NE's week-11 bye leaves weeks 10 to 7; Henry is a free agent here.
-  assert.equal(waivers.context[HENRY], 'L4 4/7/6/14, snap 48%, 4 tgt/g, vs LAC #16, 5-5 21ppg +1.5, QB DeVito (Maye Out)');
+  // Mayer's last four: 1.4, 3.8, 4.7, 10.3 PPR; latest snaps fell from 80% prior avg to 67%.
+  assert.equal(lineup.context[MAYER], 'L4 1/4/5/10, snap 80%->67%, 4 tgt/g, vs CLE #20, 4-7 23ppg +4.5, Bowers Out');
+  // NE's week-11 bye leaves weeks 10 to 7; Henry is a free agent with rising snaps and an easy playoff schedule.
+  assert.equal(waivers.context[HENRY], 'L4 4/7/6/14, snap 45%->56%, 4 tgt/g, PO easy #25, vs LAC #16, 5-5 21ppg +1.5, QB DeVito (Maye Out)');
 });
 
 /** Week 12 with eight more free agents trending, so waivers lists the [MARKED] rows a live run adds. */
@@ -127,8 +127,8 @@ test('each job\'s task text carries the context lines within its size budget', a
   assert.ok(waiversPrompt(waivers).includes(waivers.context[MAYER]) && waiversPrompt(waivers).includes(waivers.depth[0]));
   for (const id of waivers.widely) assert.ok(waiversPrompt(waivers).includes(`[MARKED] | ${waivers.context[id]}`), 'a marked free agent carries its line');
   assert.ok(finderPrompt(trades, {}).includes(trades.context[MAYER]));
-  // Measured 211, 907 and 603 on this week. Trades counts the new season column too, so its "about 600" gets a 25-token margin.
-  assert.ok(sizes.lineup <= 250 && sizes.waivers <= 1000 && sizes.trades <= 625, JSON.stringify(sizes));
+  // Measured 280, 1011 and 705 on this week with snap trajectories and playoff schedule tags.
+  assert.ok(sizes.lineup <= 320 && sizes.waivers <= 1150 && sizes.trades <= 760, JSON.stringify(sizes));
 });
 
 test('a close call the baseline leaves out still gets its context line', async () => {

@@ -62,10 +62,11 @@ test('the current week is one scroll: the lineup, then each job\'s latest result
   expect(await screen.findByRole('heading', { name: 'Week 9' })).toBeInTheDocument();
   expect(await within(screen.getByRole('banner')).findByText('Substation Supremacy')).toBeInTheDocument();
   expect(await screen.findByText('Running now')).toBeInTheDocument();
-  for (const name of ['Week 8 waivers', 'Week 8 trade finder', 'Week 8 trends', 'Week 7 recap', 'Week 7 retro', 'League history']) {
+  for (const name of ['Week 8 waivers', 'Week 8 trade finder', 'Week 8 scout', 'Week 7 recap', 'League history']) {
     const article = within(await screen.findByRole('article', { name }));
     expect(article.getByRole('heading', { level: 2 })).toContainElement(article.getByRole('button', { expanded: false }));
   }
+  expect(screen.queryByRole('article', { name: 'Week 7 retro' })).toBeNull();
   expect(screen.queryByRole('button', { name: /^Open\b/ })).toBeNull();
   expect(screen.queryByText(/Open ›/)).toBeNull();
   expect(screen.getByRole('button', { name: 'Later week' })).toBeDisabled();
@@ -129,19 +130,11 @@ test('each job closes to its own shape', async () => {
   expect(w.getByText(/− Jordyn Tyson/)).toHaveTextContent('− Jordyn Tyson WR · IR');
   expect(w.getByText('Rostered in 42% of leagues')).toBeInTheDocument();
   expect(w.getByText('52 more players checked')).toBeInTheDocument();
-  const t = await card('Week 8 trends');
+  const t = await card('Week 8 scout');
   expect(t.getByText('Lamar Jackson').closest('li')).toHaveTextContent('↓Lamar JacksonQBOut');
   expect(t.getByText('James Cook III').closest('li')).toHaveTextContent('?James Cook IIIRBQuestionable');
-  expect(t.getByText('Rising on waivers · adds')).toBeInTheDocument();
+  expect(t.getByText('Wire & breakouts · adds')).toBeInTheDocument();
   expect(t.getByText('Devin Singletary').closest('li')).toHaveTextContent('Devin Singletary RB563k adds');
-  const r = await card('Week 7 retro');
-  expect(r.getByText('WON')).toBeInTheDocument();
-  expect(r.getByRole('img', { name: 'Scored 140.28 of a best possible 165.08; 24.8 left on the bench' })).toBeInTheDocument();
-  expect(r.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
-    '+23Tampa Bay Buccaneers over New England Patriotswaiver · not knowable',
-    '+17.7Jameson Williams over Justin Jeffersonlineup · not knowable',
-    '+14.8KC Concepcion Jr. over Justin Jeffersonwaiver · not knowable',
-  ]);
   const h = await card('League history');
   expect(h.getByText('5 seasons')).toBeInTheDocument();
   expect(h.getAllByRole('img', { name: /week by week/ })).toHaveLength(5);
@@ -182,12 +175,12 @@ test('waiver adds are read from the trend text only when it states them', () => 
   expect(addsOf('Tyler Allgeier is a likely play on 13287 Jeremiyah Love’s ankle')).toBeUndefined();
 });
 
-test('trends group by kind, name the player and carry no player id', async () => {
+test('scout groups by kind, names the player and carries no player id', async () => {
   page();
-  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 trends' }));
-  const t = await card('Week 8 trends');
-  expect(t.getByText('Injuries')).toBeInTheDocument();
-  expect(t.getByText('Rising on waivers')).toBeInTheDocument();
+  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 scout' }));
+  const t = await card('Week 8 scout');
+  expect(t.getByText('Injuries & practice')).toBeInTheDocument();
+  expect(t.getByText('Wire & breakouts')).toBeInTheDocument();
   expect(t.getByText('Devin Singletary · RB · NYG')).toBeInTheDocument();
   expect(t.getByText(/Devin Singletary leads free-agent adds/)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/6130|4881|7547/);
@@ -204,8 +197,10 @@ test('the recap opens to every game and the standings with the playoff line', as
   expect(r.getByText('Final scores from Sleeper, week 7.')).toBeInTheDocument();
 });
 
-test('the retro opens to figures, lineup and waiver misses and lessons', async () => {
+test('the retro still opens in a past week to figures, lineup and waiver misses and lessons', async () => {
   page();
+  await userEvent.click(await screen.findByRole('button', { name: 'Earlier week' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Earlier week' }));
   await userEvent.click(await screen.findByRole('button', { name: 'Week 7 retro' }));
   const r = await card('Week 7 retro');
   expect(r.getByText('scored · won')).toBeInTheDocument();
@@ -237,7 +232,7 @@ test('the week stepper goes back, and a past week shows only results that exist'
   await userEvent.click(screen.getByRole('button', { name: 'Earlier week' }));
   expect(screen.getByRole('button', { name: 'This week' })).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Run a job' })).toBeNull();
-  for (const name of ['Week 8 lineup', 'Week 8 waivers', 'Week 8 trade finder', 'Week 8 trends', 'League history']) expect(await screen.findByRole('article', { name })).toBeInTheDocument();
+  for (const name of ['Week 8 lineup', 'Week 8 waivers', 'Week 8 trade finder', 'Week 8 scout', 'League history']) expect(await screen.findByRole('article', { name })).toBeInTheDocument();
   expect(screen.queryByRole('article', { name: /Recap|Retro/ })).toBeNull();
   // Week 8 has no retro and its history row does not exist yet, so there is no result block.
   expect(screen.queryByRole('region', { name: 'Week 8 result' })).toBeNull();
@@ -276,15 +271,16 @@ test('This week returns to the current week', async () => {
   expect(screen.getByRole('button', { name: 'Run a job' })).toBeInTheDocument();
 });
 
-test('Run a job lists every job with its last result and starts one through the proxy route', async () => {
+test('Run a job lists every active job with its last result and starts one through the proxy route', async () => {
   page();
   await userEvent.click(await screen.findByRole('button', { name: 'Run a job' }));
   const sheet = within(await screen.findByRole('dialog', { name: 'Run a job' }));
-  // The running lineup is a link to its session, not a second run; every other row is one button.
-  expect(sheet.getAllByRole('button', { name: /^Run / })).toHaveLength(6);
+  // The running lineup is a link to its session, retro is retired; every other active row is one button.
+  expect(sheet.getAllByRole('button', { name: /^Run / })).toHaveLength(5);
+  expect(sheet.queryByRole('button', { name: 'Run Retro' })).toBeNull();
   expect(sheet.getByRole('link', { name: /^Lineup Running · open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'lineup'))}`);
   expect(sheet.getByRole('button', { name: 'Run Recap' })).toHaveAccessibleDescription(/Week 7 recap · Sun/);
-  expect(sheet.getAllByText(/next Tue 1:15 AM/)).toHaveLength(2);
+  expect(sheet.getAllByText(/next Tue 1:15 AM/)).toHaveLength(1);
   await userEvent.click(sheet.getByRole('button', { name: 'Run Waivers' }));
   expect(await sheet.findByRole('link', { name: /^Waivers Running · open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'waivers'))}`);
   expect(sheet.queryByRole('button', { name: 'Run Waivers' })).toBeNull();
@@ -298,13 +294,13 @@ test('a run shows Starting… and cannot start twice; a refused one shows the re
   await userEvent.click(await screen.findByRole('button', { name: 'Run a job' }));
   let refuse!: (r: Response) => void;
   vi.mocked(fetch).mockImplementationOnce(() => new Promise<Response>((ok) => (refuse = ok)));
-  await userEvent.click(screen.getByRole('button', { name: 'Run Trends' }));
-  const row = screen.getByRole('button', { name: 'Run Trends' });
+  await userEvent.click(screen.getByRole('button', { name: 'Run Scout' }));
+  const row = screen.getByRole('button', { name: 'Run Scout' });
   expect(row).toBeDisabled();
   expect(row).toHaveAccessibleDescription('Starting…');
   refuse(new Response(JSON.stringify({ error: 'on-demand jobs are not configured' }), { status: 501 }));
   expect(await screen.findByRole('status')).toHaveTextContent('Could not start: on-demand jobs are not configured');
-  expect(screen.getByRole('button', { name: 'Run Trends' })).toBeEnabled();
+  expect(screen.getByRole('button', { name: 'Run Scout' })).toBeEnabled();
   await userEvent.keyboard('{Escape}');
   expect(screen.queryByRole('dialog')).toBeNull();
 });
@@ -366,8 +362,8 @@ test('a past week rows say what each result is, not just the week again', async 
 
 test('results read from the Sessions API carry no verdict: no tick, no failed-checks line, no minor notes', async () => {
   page();
-  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 trends' }));
-  await card('Week 8 trends');
+  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 scout' }));
+  await card('Week 8 scout');
   expect(screen.queryAllByRole('img', { name: 'Double-checked' })).toEqual([]);
   expect(screen.queryByText("Didn't pass its checks")).toBeNull();
   expect(document.body).not.toHaveTextContent(/\d+ minor notes?/);
@@ -394,8 +390,8 @@ test('trend prose keeps years but loses player ids', async () => {
   t.items[0].text = '4881 Lamar Jackson is out; the 2026 draft class has no 5000 yard rushers and Brees is headed to the 2026 Pro Bowl.';
   SEALED['8:trends'] = { ...trends8, content: JSON.stringify(t) };
   page();
-  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 trends' }));
-  const card = await screen.findByRole('article', { name: 'Week 8 trends' });
+  await userEvent.click(await screen.findByRole('button', { name: 'Week 8 scout' }));
+  const card = await screen.findByRole('article', { name: 'Week 8 scout' });
   expect(card).toHaveTextContent('the 2026 draft class has no 5000 yard rushers and Brees is headed to the 2026 Pro Bowl');
   expect(card).not.toHaveTextContent('4881');
   SEALED['8:trends'] = trends8;

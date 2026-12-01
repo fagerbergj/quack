@@ -191,6 +191,8 @@ test('the schedules service lists the finder run once however often it registers
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
     const offseason = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], season_type: 'off' } };
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(offseason), 'L1', 'mallard', now), []);
+    const pastDeadline = { ...fixtures, '/v1/league/L1': { ...fixtures['/v1/league/L1'], settings: { ...fixtures['/v1/league/L1'].settings, trade_deadline: 8 } } };
+    assert.deepEqual(await registerFinderSchedules({ url }, clientOf(pastDeadline), 'L1', 'mallard', now), [], 'skips scheduling once the trade deadline has passed');
   } finally {
     schedulesServer.close();
     schedules.stop();
