@@ -140,9 +140,9 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
 
 /** Picks the run that best represents a suite's current standing: pinned baseline, else marked baseline, else newest completed run. */
 function standingRun(suite: EvalSuite, runs: EvalRun[]): { run?: EvalRun; isBaseline: boolean } {
-  const own = runsForSuite(runs, suite);
-  const byId = suite.baselineRunId ? own.find((r) => r.id === suite.baselineRunId) : undefined;
+  const byId = suite.baselineRunId ? runs.find((r) => r.id === suite.baselineRunId) : undefined;
   if (byId) return { run: byId, isBaseline: true };
+  const own = runsForSuite(runs, suite);
   const marked = own.find((r) => r.isBaseline && r.status === 'completed');
   if (marked) return { run: marked, isBaseline: true };
   return { run: own.find((r) => r.status === 'completed'), isBaseline: false };

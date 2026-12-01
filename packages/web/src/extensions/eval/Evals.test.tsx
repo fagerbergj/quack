@@ -35,6 +35,13 @@ const RUNS = [
     createdAt: '2026-11-26T00:00:00Z',
   },
   {
+    id: 'r-adhoc-base', track: 'agent', name: 'adhoc-agent-baseline', status: 'completed', gitSha: 'eeee5555',
+    subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'hy4-flash' } },
+    datasetId: 'ds2', datasetVersion: 1, repeat: 1, isBaseline: true,
+    summary: { totalTrials: 5, completedTrials: 5, failedTrials: 0, passedTrials: 4, passRate: 0.8, meanScore: 0.85, medianActiveMs: 30_000, p90ActiveMs: 40_000, medianJudgeMs: 2_000, totalCostUsd: 0.12, totalRequests: 5 },
+    createdAt: '2026-11-25T00:00:00Z',
+  },
+  {
     id: 'r-cancelled', track: 'judge', suiteId: 's1', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
     datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
     createdAt: '2026-11-28T02:00:00Z',
@@ -57,7 +64,7 @@ const MODELS = [
 const SUITES = [
   { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, baselineRunId: 'r1', createdAt: '2026-11-28T00:00:00Z' },
   { id: 's1b', name: 'judge-suite-alt', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
-  { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+  { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, baselineRunId: 'r-adhoc-base', createdAt: '2026-11-28T00:00:00Z' },
 ];
 
 const VERSIONS = {
@@ -214,6 +221,7 @@ describe('Evals', () => {
     render(<Evals rows={undefined} />);
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
     expect(screen.getByText('qwen-27b · 250ms · $0.02')).toBeInTheDocument();
+    expect(screen.getByText('hy4-flash · 30s · $0.12')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('judge-suite'));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
