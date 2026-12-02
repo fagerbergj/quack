@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AgentsRoute } from './Agents.tsx';
 import { ArtifactPage, parseArtifactRoute } from './ArtifactPage.tsx';
 import { ArtifactList } from './ArtifactList.tsx';
+import { Design } from './Design.tsx';
 import { More } from './More.tsx';
 import { Shell, type Route } from './Shell.tsx';
 import { Settings } from './Settings.tsx';
@@ -39,7 +40,7 @@ function useHash() {
 }
 
 const NAVS = EXTENSIONS.flatMap((e) => e.nav ?? []);
-const ROUTES = new Set<Route>(['more', 'artifacts', 'agents', 'settings', ...NAVS.map((n) => n.route)]);
+const ROUTES = new Set<Route>([...(import.meta.env.DEV ? ['design'] : []), 'more', 'artifacts', 'agents', 'settings', ...NAVS.map((n) => n.route)]);
 
 function navRoute(hash: string): Route {
   if (hash === '#/' || hash === '') return 'home';
@@ -73,6 +74,7 @@ export function App() {
         {full ? <ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} />
           : Page ? <Page rows={data.rows} />
           : nav === 'more' ? <More />
+          : nav === 'design' && import.meta.env.DEV ? <Design />
           : nav === 'settings' ? <Settings />
           : nav === 'agents' ? <AgentsRoute hash={hash} />
           : nav === 'artifacts' ? <ArtifactList rows={data.rows} now={data.now} />

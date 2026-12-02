@@ -1,17 +1,5 @@
 import type { EvalRun, EvalSuite, EvalTrack } from './api.ts';
 
-export const CARD = 'rounded-[22px] border border-line bg-surface p-4 shadow-card';
-export const LIST = 'm-0 flex list-none flex-col divide-y divide-line rounded-[22px] border border-line bg-surface p-0 shadow-card';
-export const LIST_ROW = 'first:rounded-t-[22px] last:rounded-b-[22px]';
-export const SECTION_HEAD = 'm-0 mb-1.5 px-1 font-sans text-xs font-semibold tracking-wider text-muted uppercase';
-export const FIELD = 'min-h-10 rounded-[10px] border border-line bg-soft px-3 py-1.5 text-[14px] text-ink outline-none focus:border-accent focus:bg-surface sm:min-h-[34px] sm:text-[13px]';
-export const BTN_PRIMARY = 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-ink px-3.5 text-[13px] font-semibold text-on-ink transition hover:bg-ink-2 disabled:cursor-default disabled:bg-line-strong disabled:text-muted sm:min-h-[34px]';
-export const BTN_SECONDARY = 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-[10px] border border-line bg-surface px-3 text-[13px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink disabled:cursor-default disabled:opacity-50 sm:min-h-[34px]';
-export const BTN_GHOST = 'inline-flex min-h-10 cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent px-2.5 text-[13px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink sm:min-h-[34px]';
-export const SEG_WRAP = 'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[11px] border border-line bg-soft p-[3px]';
-export const SEG_BTN = (active: boolean) =>
-  `flex-none cursor-pointer rounded-[8px] border-0 px-3 py-1.5 text-[13px] transition ${active ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink'}`;
-
 export const trackLabel = (t: EvalTrack) => (t === 'agent' ? 'Agent' : 'Judge');
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const runsForSuite = (runs: EvalRun[], suite: EvalSuite) => runs.filter((r) => r.suiteId === suite.id);

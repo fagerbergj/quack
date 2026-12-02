@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { StatusMark } from '../../StatusIcon.tsx';
+import { Card, EmptyState, Segmented, Select, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
-import { CARD, fmtCost, fmtDuration, fmtPct, trackLabel } from './format.ts';
-import { Segmented, ToggleChip } from './ui.tsx';
+import { fmtCost, fmtDuration, fmtPct, trackLabel } from './format.ts';
 
 type Point = { id: string; label: string; x: number; y: number; pareto: boolean };
 
@@ -31,7 +31,7 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   const inlineLabels = points.length <= 6;
 
   return (
-    <figure className={`m-0 ${CARD}`}>
+    <Card as="figure" className="m-0">
       <figcaption className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-ink">
         <span>{title}</span>
         <span className="font-normal text-muted">{yLabel} vs {xLabel}</span>
@@ -57,7 +57,7 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
           </g>
         ))}
       </svg>
-    </figure>
+    </Card>
   );
 }
 
@@ -65,7 +65,7 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
   arms: DashboardArm[]; perPassed: boolean; paretoCost: Set<string>; paretoSpeed: Set<string>;
 }) {
   return (
-    <section aria-label="Efficiency summary" className={`${CARD} overflow-x-auto`}>
+    <Card as="section" aria-label="Efficiency summary" className="overflow-x-auto">
       <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Model & Arm Efficiency</h2>
       <table className="w-full border-collapse text-left text-xs">
         <thead>
@@ -102,13 +102,13 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
           ))}
         </tbody>
       </table>
-    </section>
+    </Card>
   );
 }
 
 function CaseMatrix({ arms, cases }: { arms: DashboardArm[]; cases: DashboardCaseRow[] }) {
   return (
-    <section aria-label="Per-case matrix" className={`${CARD} overflow-x-auto`}>
+    <Card as="section" aria-label="Per-case matrix" className="overflow-x-auto">
       <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Per-Case Task Matrix</h2>
       <table className="w-full border-collapse text-left text-xs">
         <thead>
@@ -138,7 +138,7 @@ function CaseMatrix({ arms, cases }: { arms: DashboardArm[]; cases: DashboardCas
           ))}
         </tbody>
       </table>
-    </section>
+    </Card>
   );
 }
 
@@ -151,10 +151,10 @@ function DashboardControls({ pinned, fixedDatasetId, chosen, onDataset, yMetric,
   return (
     <div className="flex flex-wrap items-center gap-2">
       {!fixedDatasetId && (
-        <select aria-label="Dataset" value={chosen} onChange={(e) => onDataset(e.target.value)} className="min-h-10 max-w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink outline-none focus:border-accent sm:min-h-[34px]">
+        <Select aria-label="Dataset" value={chosen} onChange={(e) => onDataset(e.target.value)} className="max-w-full bg-surface">
           {pinned.length === 0 && <option value="">No pinned datasets</option>}
           {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({trackLabel(d.track)} v{d.latestVersion})</option>)}
-        </select>
+        </Select>
       )}
       <Segmented label="Quality axis" value={yMetric} options={[['passRate', 'Pass rate'], ['meanScore', 'Mean score']]} onChange={onMetric} />
       <ToggleChip active={perPassed} onToggle={onPerPassed}>Per passed task</ToggleChip>
@@ -195,7 +195,7 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
       )}
 
       {data.arms.length === 0 ? (
-        <p className="m-0 px-1 text-sm text-muted">No finished runs for this dataset yet.</p>
+        <EmptyState title="No finished runs for this dataset yet." />
       ) : (
         <>
           <div className="grid gap-4 md:grid-cols-2">

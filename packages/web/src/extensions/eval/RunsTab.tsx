@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { SearchFilter, type FilterField, type FilterValues } from '../../SearchFilter.tsx';
+import { Button, EmptyState, PageHeader, Section } from '../../ui/index.ts';
 import type { Dataset, DeploymentModelRow, EvalRun } from './api.ts';
-import { BTN_PRIMARY, BTN_SECONDARY, runDayLabel, SECTION_HEAD } from './format.ts';
+import { runDayLabel } from './format.ts';
 import { ActiveComparison, LaunchForm, RunListCard, useRunActions } from './RunList.tsx';
-import { BackLink } from './ui.tsx';
 
 const FIELDS: FilterField[] = [
   { id: 'track', label: 'Track', any: 'All tracks', options: [{ value: 'agent', label: 'Agent' }, { value: 'judge', label: 'Judge' }] },
@@ -32,14 +32,15 @@ export function RunsTab({ runs, datasets, models, reload, setError, onBack }: {
 
   return (
     <div className="flex flex-col gap-4">
-      <BackLink onBack={onBack} />
-
-      <header className="flex items-center justify-between gap-2 px-1">
-        <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-ink">Runs</h1>
-        <button type="button" onClick={() => setLaunching((v) => !v)} className={launching ? BTN_SECONDARY : BTN_PRIMARY}>
-          {launching ? 'Close' : 'New run'}
-        </button>
-      </header>
+      <PageHeader
+        title="Runs"
+        back={{ label: 'Evals', onClick: onBack }}
+        actions={
+          <Button variant={launching ? 'secondary' : 'primary'} onClick={() => setLaunching((v) => !v)}>
+            {launching ? 'Close' : 'New run'}
+          </Button>
+        }
+      />
 
       <SearchFilter label="Search runs" text={text} onText={setText} fields={FIELDS} values={filters} onValues={setFilters} />
 
@@ -47,14 +48,13 @@ export function RunsTab({ runs, datasets, models, reload, setError, onBack }: {
       <ActiveComparison actions={actions} onError={setError} />
 
       {visible.length === 0 ? (
-        <p className="m-0 px-1 text-sm text-muted">No matching eval runs.</p>
+        <EmptyState title="No matching eval runs." />
       ) : (
         <div className="flex flex-col gap-5">
           {[...days].map(([day, list]) => (
-            <section key={day} aria-label={day}>
-              <h2 className={SECTION_HEAD}>{day}</h2>
+            <Section key={day} title={day}>
               <RunListCard items={list} allRuns={runs} actions={actions} />
-            </section>
+            </Section>
           ))}
         </div>
       )}

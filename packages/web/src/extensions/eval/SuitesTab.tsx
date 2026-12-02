@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react';
+import { Button, Card, EmptyState, Field, ListCard, Select, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, LIST, LIST_ROW, runsForSuite, subjectModel, trackLabel } from './format.ts';
+import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
@@ -44,41 +45,49 @@ export function MatrixLauncher({ suites, defaultSuiteId, models, agent = 'review
   };
 
   return (
-    <form onSubmit={launch} className={`${CARD} flex flex-col gap-3`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[14.5px] font-semibold text-ink">Model / Prompt A/B Matrix</span>
-        {!defaultSuiteId && (
-          <select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite" className={FIELD}>
-            {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({trackLabel(s.track)})</option>)}
-          </select>
-        )}
-      </div>
-      <div className="flex flex-wrap gap-2">
-        {models.map((m) => {
-          const key = `${m.provider}/${m.modelId}`;
-          const active = picked.includes(key);
-          return (
-            <label key={key} className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs transition ${active ? 'border-accent bg-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}>
-              <input type="checkbox" checked={active} onChange={() => toggle(key)} />
-              <span className="font-mono">{key}</span>
-              {m.contextWindow ? <span className="text-ink-2">({Math.round(m.contextWindow / 1024)}k)</span> : null}
-            </label>
-          );
-        })}
-      </div>
-      {suite.track === 'agent' && (
-        <textarea rows={2} value={promptB} onChange={(e) => setPromptB(e.target.value)} placeholder="Optional Prompt B override (queues default + Prompt B per model)" className="w-full rounded-[10px] border border-line bg-soft px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent focus:bg-surface" />
-      )}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs text-muted">Drains one model before swapping to the next.</span>
-        <div className="flex items-center gap-2">
-          <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Close</button>
-          <button type="submit" disabled={busy} className={BTN_PRIMARY}>
-            {busy ? 'Queueing…' : `Run matrix (${armCount})`}
-          </button>
+    <Card>
+      <form onSubmit={launch} className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[14.5px] font-semibold text-ink">Model / Prompt A/B Matrix</span>
+          {!defaultSuiteId && (
+            <Select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite">
+              {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({trackLabel(s.track)})</option>)}
+            </Select>
+          )}
         </div>
-      </div>
-    </form>
+        <div className="flex flex-wrap gap-2">
+          {models.map((m) => {
+            const key = `${m.provider}/${m.modelId}`;
+            const active = picked.includes(key);
+            return (
+              <label key={key} className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs transition ${active ? 'border-accent bg-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}>
+                <input type="checkbox" checked={active} onChange={() => toggle(key)} />
+                <span className="font-mono">{key}</span>
+                {m.contextWindow ? <span className="text-ink-2">({Math.round(m.contextWindow / 1024)}k)</span> : null}
+              </label>
+            );
+          })}
+        </div>
+        {suite.track === 'agent' && (
+          <Textarea
+            rows={2}
+            value={promptB}
+            onChange={(e) => setPromptB(e.target.value)}
+            placeholder="Optional Prompt B override (queues default + Prompt B per model)"
+            className="w-full font-mono text-xs"
+          />
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs text-muted">Drains one model before swapping to the next.</span>
+          <div className="flex items-center gap-2">
+            <Button onClick={onCancel}>Close</Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              {busy ? 'Queueing…' : `Run matrix (${armCount})`}
+            </Button>
+          </div>
+        </div>
+      </form>
+    </Card>
   );
 }
 
@@ -112,29 +121,22 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
   };
 
   return (
-    <form onSubmit={onCreate} className={`${CARD} grid gap-3 sm:grid-cols-2`}>
-      <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-        Suite name
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New suite name" required className={FIELD} />
-      </label>
-      <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenDs} onDataset={setDatasetId} matching={matching} />
-      <div className="grid grid-cols-2 gap-2.5">
-        <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-          Repeats
-          <input type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" className={FIELD} />
-        </label>
-        {track === 'agent' && (
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Timeout (min)
-            <input type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" className={FIELD} />
-          </label>
-        )}
-      </div>
-      <div className="flex justify-end gap-2 sm:col-span-2">
-        <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
-        <button type="submit" disabled={busy} className={BTN_PRIMARY}>{busy ? 'Creating…' : 'Create suite'}</button>
-      </div>
-    </form>
+    <Card>
+      <form onSubmit={onCreate} className="grid gap-3 sm:grid-cols-2">
+        <Field label="Suite name" value={name} onChange={(e) => setName(e.target.value)} placeholder="New suite name" required />
+        <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenDs} onDataset={setDatasetId} matching={matching} />
+        <div className="grid grid-cols-2 gap-2.5">
+          <Field label="Repeats" type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" />
+          {track === 'agent' && (
+            <Field label="Timeout (min)" type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" />
+          )}
+        </div>
+        <div className="flex justify-end gap-2 sm:col-span-2">
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating…' : 'Create suite'}</Button>
+        </div>
+      </form>
+    </Card>
   );
 }
 
@@ -157,15 +159,15 @@ function suiteSubtitle(suite: EvalSuite, run: EvalRun | undefined, isBaseline: b
 }
 
 export function SuiteScorecard({ suites, runs, onOpen }: { suites: EvalSuite[]; runs: EvalRun[]; onOpen: (suiteId: string) => void }) {
-  if (suites.length === 0) return <p className="m-0 px-1 text-sm text-muted">No suites yet.</p>;
+  if (suites.length === 0) return <EmptyState title="No suites yet." />;
   return (
-    <ul className={LIST}>
+    <ListCard>
       {suites.map((s) => {
         const { run, isBaseline } = standingRun(s, runs);
         const sub = suiteSubtitle(s, run, isBaseline);
         return (
-          <li key={s.id} className={LIST_ROW}>
-            <button type="button" onClick={() => onOpen(s.id)} className={`flex min-h-14 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70 ${LIST_ROW}`}>
+          <li key={s.id}>
+            <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
               <RunStatus run={run} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span title={s.name} className="truncate text-[15px] font-semibold text-ink">{s.name}</span>
@@ -177,6 +179,6 @@ export function SuiteScorecard({ suites, runs, onOpen }: { suites: EvalSuite[]; 
           </li>
         );
       })}
-    </ul>
+    </ListCard>
   );
 }

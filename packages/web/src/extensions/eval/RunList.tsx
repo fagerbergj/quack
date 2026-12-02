@@ -1,12 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
-import { MoreIcon } from '../../MoreIcon.tsx';
 import { StatusMark } from '../../StatusIcon.tsx';
-import { useMenu } from '../../useMenu.ts';
+import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Textarea } from '../../ui/index.ts';
 import { cancelEvalRun, compareEvalRuns, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, fmtCost, fmtDuration, fmtPct, LIST, LIST_ROW, passRateOf, plural, trackLabel } from './format.ts';
-import { ICON_BTN, MENU_ITEM, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
+import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
+import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
 const REOPEN_MS = 2_000;
 const DOT = <span aria-hidden="true" className="text-line-strong">·</span>;
@@ -138,58 +137,44 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
   };
 
   return (
-    <form onSubmit={submit} className={`${CARD} grid gap-3 sm:grid-cols-2`}>
-      <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenId} onDataset={setDatasetId} matching={matching} />
-      <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-        Run name
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder={`${track}-candidate`} className={FIELD} />
-      </label>
-      <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-        Repeats
-        <input type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} className={FIELD} />
-      </label>
-      {track === 'agent' ? (
-        <>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Agent
-            <input value={agent} onChange={(e) => setAgent(e.target.value)} className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Model override (provider/model)
-            <input list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" className={FIELD} />
-          </label>
-          <details className="rounded-xl border border-line bg-soft px-3 py-2 text-xs sm:col-span-2">
-            <summary className="cursor-pointer font-medium text-ink-2">Prompt override (A/B)</summary>
-            <label className="mt-2 flex flex-col gap-1 text-ink-2">
-              Prompt override (Markdown)
-              <textarea rows={3} value={promptOverride} onChange={(e) => setPromptOverride(e.target.value)} placeholder="Optional full system prompt override" className="rounded-[10px] border border-line bg-surface px-2.5 py-2 font-mono text-xs text-ink outline-none focus:border-accent" />
-            </label>
-          </details>
-        </>
-      ) : (
-        <>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Artifact kind
-            <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Judge model (provider/model)
-            <input list="eval-model-list" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)} placeholder="local/qwen3.8-flash-next" required className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2 sm:col-span-2">
-            Decision model (optional provider/model)
-            <input list="eval-model-list" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" className={FIELD} />
-          </label>
-        </>
-      )}
-      <datalist id="eval-model-list">
-        {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`} />)}
-      </datalist>
-      <div className="flex justify-end gap-2 sm:col-span-2">
-        <button type="button" onClick={onCancel} className={BTN_SECONDARY}>Cancel</button>
-        <button type="submit" disabled={busy} className={BTN_PRIMARY}>{busy ? 'Starting…' : 'Start run'}</button>
-      </div>
-    </form>
+    <Card>
+      <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
+        <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenId} onDataset={setDatasetId} matching={matching} />
+        <Field label="Run name" value={name} onChange={(e) => setName(e.target.value)} placeholder={`${track}-candidate`} />
+        <Field label="Repeats" type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} />
+        {track === 'agent' ? (
+          <>
+            <Field label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)} />
+            <Field label="Model override (provider/model)" list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" />
+            <details className="rounded-xl border border-line bg-soft px-3 py-2 text-xs sm:col-span-2">
+              <summary className="cursor-pointer font-medium text-ink-2">Prompt override (A/B)</summary>
+              <Textarea
+                label="Prompt override (Markdown)"
+                wrapperClassName="mt-2"
+                rows={3}
+                value={promptOverride}
+                onChange={(e) => setPromptOverride(e.target.value)}
+                placeholder="Optional full system prompt override"
+                className="bg-surface font-mono text-xs"
+              />
+            </details>
+          </>
+        ) : (
+          <>
+            <Field label="Artifact kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} />
+            <Field label="Judge model (provider/model)" list="eval-model-list" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)} placeholder="local/qwen3.8-flash-next" required />
+            <Field label="Decision model (optional provider/model)" wrapperClassName="sm:col-span-2" list="eval-model-list" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
+          </>
+        )}
+        <datalist id="eval-model-list">
+          {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`} />)}
+        </datalist>
+        <div className="flex justify-end gap-2 sm:col-span-2">
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Starting…' : 'Start run'}</Button>
+        </div>
+      </form>
+    </Card>
   );
 }
 
@@ -226,28 +211,14 @@ export function ScoreColumn({ run }: { run?: EvalRun }) {
 function RunMenu({ run, base, onCompare, onToggleBaseline }: {
   run: EvalRun; base?: EvalRun; onCompare: () => void; onToggleBaseline: () => void;
 }) {
-  const menu = useMenu();
   return (
-    <div ref={menu.root} onKeyDown={menu.keys} className="relative flex-none">
-      <button ref={menu.button} type="button" aria-label={`More for ${run.name}`} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle} className={ICON_BTN}>
-        <MoreIcon />
-      </button>
-      {menu.open && (
-        <div role="menu" aria-label={`More for ${run.name}`} className="absolute right-0 z-20 mt-1 min-w-48 rounded-xl border border-line-strong bg-surface py-1 shadow-float">
-          {base && (
-            <button type="button" role="menuitem" onClick={() => (menu.close(false), onCompare())} className={`${MENU_ITEM} text-ink`}>
-              Compare with baseline
-            </button>
-          )}
-          <button type="button" role="menuitem" onClick={() => (menu.close(false), onToggleBaseline())} className={`${MENU_ITEM} text-ink`}>
-            {run.isBaseline ? 'Unset baseline' : 'Set baseline'}
-          </button>
-          <div className="mt-1 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
-            {trackLabel(run.track)} · v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
-          </div>
-        </div>
-      )}
-    </div>
+    <ActionMenu label={`More for ${run.name}`} widthClass="min-w-48">
+      {base && <MenuItem onSelect={onCompare}>Compare with baseline</MenuItem>}
+      <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>
+      <div className="mt-1 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
+        {trackLabel(run.track)} · v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
+      </div>
+    </ActionMenu>
   );
 }
 
@@ -275,7 +246,7 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
   const canCompare = Boolean(base && run.status === 'completed');
 
   return (
-    <li className={`relative flex items-start gap-3 py-3 pr-1.5 pl-4 hover:bg-soft/70 ${LIST_ROW}`}>
+    <li className="relative flex items-start gap-3 py-3 pr-1.5 pl-4 hover:bg-soft/70">
       <RunStatus run={run} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {canCompare ? (
@@ -290,9 +261,7 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
       <div className="flex flex-none items-center gap-1">
         <ScoreColumn run={run} />
         {active ? (
-          <button type="button" onClick={onCancel} className="relative z-10 mr-2 min-h-9 cursor-pointer rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-danger hover:bg-danger-bg">
-            Cancel
-          </button>
+          <Button variant="danger" size="sm" onClick={onCancel} className="relative z-10 mr-2">Cancel</Button>
         ) : (
           run.status === 'completed' && <RunMenu run={run} base={base} onCompare={onCompare} onToggleBaseline={onToggleBaseline} />
         )}
@@ -320,7 +289,7 @@ export function ActiveComparison({ actions, datasetId, onError }: { actions: Run
 
 export function RunListCard({ items, allRuns, actions }: { items: EvalRun[]; allRuns: EvalRun[]; actions: RunActions }) {
   return (
-    <ul className={LIST}>
+    <ListCard>
       {items.map((r) => {
         const base = baselineFor(allRuns, r);
         return (
@@ -334,6 +303,6 @@ export function RunListCard({ items, allRuns, actions }: { items: EvalRun[]; all
           />
         );
       })}
-    </ul>
+    </ListCard>
   );
 }

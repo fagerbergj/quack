@@ -23,7 +23,7 @@ export const GROUPS: { title: string; items: Item[] }[] = [
     { route: 'settings', label: 'Settings', href: '#/settings' },
   ] },
 ];
-const TITLES = Object.fromEntries([{ route: 'more', label: 'More' }, ...MAIN, ...GROUPS.flatMap((g) => g.items)].map((n) => [n.route, n.label])) as Record<Route, string>;
+const TITLES = Object.fromEntries([{ route: 'more', label: 'More' }, { route: 'design', label: 'Design' }, ...MAIN, ...GROUPS.flatMap((g) => g.items)].map((n) => [n.route, n.label])) as Record<Route, string>;
 const NAV_ICONS = Object.fromEntries(EXTENSIONS.flatMap((e) => e.nav ?? []).map((n) => [n.route, n.icon]));
 export const MORE = GROUPS.flatMap((g) => g.items);
 
