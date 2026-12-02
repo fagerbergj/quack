@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb } from '../../Markdown.tsx';
-import { weekday } from './parts.tsx';
+import { snapTone, weekday } from './parts.tsx';
 
 type Card = Record<string, any>;
 /** A job's closed card: its own shape, drawn from the card fields alone. `team` is the user's team, when the page knows it. */
@@ -47,7 +47,7 @@ function Claim({ x }: { x: Card }) {
       {(x.market_rank || x.snap_trend || x.playoff_sched) && (
         <span className="col-start-2 col-end-4 flex flex-wrap gap-1.5 text-[11px]">
           {x.market_rank && <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono font-medium text-ink-2">{`ROS ${x.market_rank}`}</span>}
-          {x.snap_trend && <span className="rounded-md bg-success-bg px-1.5 py-0.5 font-medium text-success">{`Snaps ${x.snap_trend}`}</span>}
+          {x.snap_trend && <span className={`rounded-md px-1.5 py-0.5 font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</span>}
           {x.playoff_sched && <span className="rounded-md bg-surface px-1.5 py-0.5 font-medium text-ink-2">{x.playoff_sched}</span>}
         </span>
       )}

@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
-import { NewsList } from './parts.tsx';
+import { NewsList, snapTone } from './parts.tsx';
 import { KINDS, SHAPES, metas, pts, record, unid, type Shape } from './shapes.tsx';
 import type { Result } from './week.ts';
 
@@ -39,7 +39,7 @@ function Waivers({ c }: { c: Card }) {
             {(x.market_rank || x.snap_trend || x.playoff_sched) && (
               <div className="flex flex-wrap gap-1.5 pl-7">
                 {x.market_rank && <Chip>{`ROS ${x.market_rank}`}</Chip>}
-                {x.snap_trend && <Chip tone="rounded-md bg-success-bg px-1.5 py-0.5 text-[11px] font-medium text-success">{`Snaps ${x.snap_trend}`}</Chip>}
+                {x.snap_trend && <Chip tone={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</Chip>}
                 {x.playoff_sched && <Chip>{x.playoff_sched}</Chip>}
               </div>
             )}

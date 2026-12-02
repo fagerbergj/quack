@@ -1,7 +1,7 @@
 import { factsOf, type CodeResult, type Declaration, type Evidence, type Inputs, type Rubric } from '@quack/judge';
 import { checkNoBareIds, defect, parseCard, share, SHARE, yes } from '../rubric-kit.ts';
 import type { Candidate, WaiversCard } from './card.ts';
-import { overReplacement, STREAMED, type Mine, type WaiverFacts } from './facts.ts';
+import { overReplacement, STREAMED, type FreeAgent, type Mine, type WaiverFacts } from './facts.ts';
 import { UNAVAILABLE } from '../games.ts';
 
 const parse = (artifact: string) => parseCard<WaiversCard>(artifact);
@@ -21,11 +21,17 @@ function cheapest(f: WaiverFacts, drop: Mine): boolean {
   return Object.values(f.roster).every((p) => p.role !== 'bench' || STREAMED.has(p.pos) || onlyCover(f, p) || (overReplacement(f, p) ?? Infinity) >= dv);
 }
 
+const playingThisWeek = (week: number, bye: number | null | undefined, inj: string | null | undefined) =>
+  bye !== week && !UNAVAILABLE.has(inj ?? '');
+
 /** Whether `drop` is the only healthy, playing K or DEF starter on the roster this week. */
 function onlyActiveStreamed(f: WaiverFacts, drop: Mine): boolean {
-  if (!STREAMED.has(drop.pos) || drop.role !== 'starter' || drop.bye === f.week || UNAVAILABLE.has(drop.inj ?? '')) return false;
-  return Object.values(f.roster).filter((p) => p.pos === drop.pos && p.role !== 'ir' && p.bye !== f.week && !UNAVAILABLE.has(p.inj ?? '')).length === 1;
+  if (!STREAMED.has(drop.pos) || drop.role !== 'starter' || !playingThisWeek(f.week, drop.bye, drop.inj)) return false;
+  return Object.values(f.roster).filter((p) => p.pos === drop.pos && p.role !== 'ir' && playingThisWeek(f.week, p.bye, p.inj)).length === 1;
 }
+
+const replacesStreamed = (f: WaiverFacts, r: Candidate, drop: Mine, add: FreeAgent) =>
+  add.pos === drop.pos && r.bye !== f.week && playingThisWeek(f.week, add.bye, add.inj);
 
 /** What is wrong with one claim's drop, in position terms, or null when the ladder allows it. */
 function ladderFlaw(f: WaiverFacts, r: Candidate): string | null {
@@ -33,7 +39,7 @@ function ladderFlaw(f: WaiverFacts, r: Candidate): string | null {
   const add = f.free[r.player.id];
   if (drop.role === 'ir') return `${drop.pos} ${drop.name} is on IR, which takes no bench spot, so dropping him makes no room`;
   if (STREAMED.has(drop.pos)) {
-    if (add.pos !== drop.pos && onlyActiveStreamed(f, drop)) {
+    if (!replacesStreamed(f, r, drop, add) && onlyActiveStreamed(f, drop)) {
       return `${drop.pos} ${drop.name} is your only active ${drop.pos} this week, so dropping it for ${add.pos} ${add.name} leaves an empty ${drop.pos} slot`;
     }
     return null;

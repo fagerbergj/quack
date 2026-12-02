@@ -234,7 +234,7 @@ test('drop_ladder fails dropping a kicker held in an IR slot too', async () => {
   assert.deepEqual(await ladder(kicker, [['Tyler Bass', 'Jordyn Tyson']]), { met: 0, detail: `${OUT}K Jordyn Tyson is on IR, which takes no bench spot, so dropping him makes no room` });
 });
 
-test('drop_ladder fails dropping the only active starting DEF for a skill player, while allowing bench, bye-week or DEF-for-DEF drops', async () => {
+test('drop_ladder fails dropping the only active starting DEF for a skill player or unavailable DEF, while allowing bench, bye-week or active DEF-for-DEF drops', async () => {
   const { f } = await card();
   const withoutDef = Object.fromEntries(Object.entries(f.roster).filter(([, p]) => p.pos !== 'DEF'));
   const withDef: WaiverFacts = {
@@ -243,11 +243,23 @@ test('drop_ladder fails dropping the only active starting DEF for a skill player
       ...withoutDef,
       NYG: { id: 'NYG', name: 'New York Giants', pos: 'DEF', team: 'NYG', inj: null, proj: 7, bye: 14, role: 'starter' },
     },
+    free: {
+      ...f.free,
+      BUF: { id: 'BUF', name: 'Buffalo Bills', pos: 'DEF', team: 'BUF', inj: null, proj: 9, bye: 12, owned: 60, adds: 100 },
+      DAL: { id: 'DAL', name: 'Dallas Cowboys', pos: 'DEF', team: 'DAL', inj: null, proj: 0, bye: f.week, owned: 50, adds: 50 },
+      MIN: { id: 'MIN', name: 'Minnesota Vikings', pos: 'DEF', team: 'MIN', inj: 'Out', proj: 0, bye: 12, owned: 40, adds: 20 },
+    },
   };
   const teForDef = buildWaiversCard(withDef, { claims: [{ add: '304', drop: 'NYG', why: 'Tim Tight fills TE.' }], passed: [], summary: 'Claim Tim Tight.' });
   const bad = await gate('drop_ladder', withDef, teForDef);
   assert.equal(bad.met, 0);
   assert.match(bad.detail!, /only active DEF this week.*leaves an empty DEF slot/);
+  const activeDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'BUF', drop: 'NYG', why: 'Upgrade DEF matchup.' }], passed: [], summary: 'Stream Buffalo Bills.' });
+  assert.equal((await gate('drop_ladder', withDef, activeDefSwap)).met, 1, 'an active DEF replacement is allowed');
+  const byeDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'DAL', drop: 'NYG', why: 'Stash Dallas Cowboys.' }], passed: [], summary: 'Stash Dallas.' });
+  assert.equal((await gate('drop_ladder', withDef, byeDefSwap)).met, 0, 'a bye-week DEF replacement still vacates the DEF slot');
+  const outDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'MIN', drop: 'NYG', why: 'Stash Minnesota.' }], passed: [], summary: 'Stash Minnesota.' });
+  assert.equal((await gate('drop_ladder', withDef, outDefSwap)).met, 0, 'an unavailable DEF replacement still vacates the DEF slot');
   const onBye = { ...withDef, roster: { ...withDef.roster, NYG: { ...withDef.roster.NYG, bye: withDef.week } } };
   assert.equal((await gate('drop_ladder', onBye, teForDef)).met, 1, 'a DEF on bye this week can be dropped');
   const benched = { ...withDef, roster: { ...withDef.roster, NYG: { ...withDef.roster.NYG, role: 'bench' as const } } };
@@ -258,8 +270,18 @@ test('no_bare_ids fails a waivers summary or reason that leaks a numeric player 
   const { f, card: c } = await card();
   assert.equal((await gate('no_bare_ids', f, c)).met, 1);
   const leaked = await gate('no_bare_ids', f, { ...c, summary: 'Claims: 300, then 302.' });
-  assert.ok(leaked.met < 1);
+  assert.equal(leaked.met < 1, true);
   assert.match(leaked.detail!, /raw player id/);
+  const withFourDigit: WaiverFacts = {
+    ...f,
+    free: {
+      ...f.free,
+      '7553': { ...f.free['300']!, id: '7553', name: 'Sample Add' },
+      '11603': { ...f.free['302']!, id: '11603', name: 'Sample Two' },
+    },
+  };
+  assert.equal((await gate('no_bare_ids', withFourDigit, { ...c, summary: 'Claims: 7553,11603' })).met < 1, true, 'comma-adjacent raw ids fail');
+  assert.equal((await gate('no_bare_ids', withFourDigit, { ...c, summary: 'Over 12,300 adds this week (300,000 total, 3.300 avg).' })).met, 1, 'thousands separators and decimals pass');
 });
 
 test('waivers card attaches optional market_rank, snap_trend, playoff_sched and breakout signals', async () => {

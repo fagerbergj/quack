@@ -4,7 +4,7 @@ import { sentence } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
 import { CURRENT, Full, JOBS, ORDER, RUNNABLE, titleOf, whatIs } from './cards.tsx';
 import { runJob, sleeperLeague, upcoming, type Live, type Run } from './api.ts';
-import { NewsList, TitleTick, Verdict, slot, weekday, when, type News } from './parts.tsx';
+import { NewsList, TitleTick, Verdict, slot, snapTone, weekday, when, type News } from './parts.tsx';
 import { sessionsOf, useResults, wanted, weekResult, type Result, type Sess } from './week.ts';
 import { Dialog } from '../../Dialog.tsx';
 import { MoreIcon } from '../../MoreIcon.tsx';
@@ -21,14 +21,13 @@ export type Card = { kind: 'lineup'; league: string; week: number; team: string;
 const NO_CHANGES = 'No changes: your lineup stands';
 const unchanged = (card: Card) => card.starters.every((s) => s.action === 'keep');
 const isAlert = (s: Starter) => s.action === 'start' || !!s.player.inj || !!s.weather || (s.news?.length ?? 0) > 0;
-const snapRising = (t: string) => { const [a, b] = t.split('→').map((x) => parseInt(x, 10)); return Number.isFinite(a) && Number.isFinite(b) && b > a; };
 
 function SignalPills({ s }: { s: RowSignals }) {
   if (!s.market_rank && !s.snap_trend && !s.weather) return null;
   return (
     <div className="flex flex-wrap gap-1.5">
       {s.market_rank && <span className="rounded-md bg-soft px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2">{`ROS ${s.market_rank}`}</span>}
-      {s.snap_trend && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapRising(s.snap_trend) ? 'bg-success-bg text-success' : 'bg-warning-bg text-warning'}`}>{`Snaps ${s.snap_trend}`}</span>}
+      {s.snap_trend && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(s.snap_trend)}`}>{`Snaps ${s.snap_trend}`}</span>}
       {s.weather && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning">{sentence(s.weather)}</span>}
     </div>
   );
