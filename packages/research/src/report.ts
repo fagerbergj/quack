@@ -5,7 +5,7 @@ import type { ArtifactKind, RecordedSession } from '@quack/sdk';
 import { citedIds, fenced, findingItems, sectionBody, splitReport, type Section } from '@quack/sdk/report';
 import { linksRetrieved, type FetchLog } from './links.ts';
 import { CITATION_MARK } from './markdown.ts';
-import { citedRepoRefs, liveRepoSources, recordedRepoSources, type RepoSource } from './repos.ts';
+import { citedRepoRefs, liveVerifiedRepos, recordedVerifiedRepos, type VerifiedRepo } from './repos.ts';
 import { styleChecks, styleDecls, styleScopes } from './style.ts';
 import { SourcesDoc, type Found, type SourceRecord } from './tools.ts';
 
@@ -44,20 +44,21 @@ export function summarizeReport(text: string): string {
 
 export const reportKind: ArtifactKind = { kind: 'research.report', path: 'artifacts/report.md', tool: 'submit_report', validate: validateReport, summarize: summarizeReport };
 
-/** The judge's named texts: the report whole, the fetch/clone log it may link to, and bounded text of any verified cloned repo files. */
-export function inputsOf(report: string, sources: SourceRecord[], found: Found[], repos: RepoSource[] = []): Inputs {
+/** The judge's named texts: the report whole, and the fetch/clone log it may link to. */
+export function inputsOf(report: string, sources: SourceRecord[], found: Found[], repos: VerifiedRepo[] = [], noWorkspace = false): Inputs {
   const log: FetchLog = {
     fetched: sources.map((s) => ({ id: s.id, url: s.url, ...(s.asked && { asked: s.asked }) })),
     found: found.map((f) => f.url),
-    ...(repos.length && { repos: repos.map((r) => ({ id: r.id, path: r.path })) }),
+    ...(repos.length && { repos }),
+    ...(noWorkspace && { noWorkspace: true }),
   };
-  return { report, log: JSON.stringify(log), ...(repos.length && { repoSources: JSON.stringify(repos) }) };
+  return { report, log: JSON.stringify(log) };
 }
 
 export function reportInputs() {
   return async (api: ToolExecutionApi, sealed: { content: string }, ctx: Context): Promise<Inputs> => {
     const doc = await api.snapshot(SourcesDoc, api.conversationId, ctx);
-    const repos = await liveRepoSources(api, sealed.content, ctx);
+    const repos = await liveVerifiedRepos(api, sealed.content, ctx);
     return inputsOf(sealed.content, doc?.sources ?? [], doc?.found ?? [], repos);
   };
 }
@@ -67,8 +68,8 @@ export async function recordedReportInputs(session: RecordedSession, content: st
   const sealed = session.artifacts[reportKind.kind]?.findLast((v) => v.content === content);
   if (!sealed) throw new Error('the report is not a version this session sealed, so what it had fetched by then is unknown');
   const doc = (session.docs['research.sources'] ?? {}) as unknown as { sources?: SourceRecord[]; found?: Found[] };
-  const repos = await recordedRepoSources(session, content, sealed.sealedAt);
-  return inputsOf(content, (doc.sources ?? []).filter((s) => s.fetchedAt <= sealed.sealedAt), (doc.found ?? []).filter((f) => f.at <= sealed.sealedAt), repos);
+  const { repos, noWorkspace } = await recordedVerifiedRepos(session, content, sealed.sealedAt);
+  return inputsOf(content, (doc.sources ?? []).filter((s) => s.fetchedAt <= sealed.sealedAt), (doc.found ?? []).filter((f) => f.at <= sealed.sealedAt), repos, noWorkspace);
 }
 
 /** The report's parsed form, as the research report artifact contract states it: its sections by name, the ids it cites and its findings. */

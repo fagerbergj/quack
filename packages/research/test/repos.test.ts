@@ -10,22 +10,19 @@ import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { asJudged, captureCase, openBlobStore, readSession, type JudgeCaseBody } from '@quack/eval';
-import { buildEvidence, manifest as judgeManifest, type Inputs } from '@quack/judge';
+import { buildEvidence, codeResults, manifest as judgeManifest, type Inputs } from '@quack/judge';
 import { Artifacts } from '@quack/sdk';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
-import { inputsOf, manifest, recordedReportInputs, reportDeclaration, reportInputs, researchSessionExtensions, validateReport } from '../src/index.ts';
+import { inputsOf, manifest, recordedReportInputs, reportDeclaration, reportInputs, researchRubric, researchSessionExtensions, validateReport } from '../src/index.ts';
 import { linksRetrieved, type FetchLog } from '../src/links.ts';
 import { summarizeReport } from '../src/report.ts';
 import {
   citedRepoRefs,
-  liveRepoSources,
-  MAX_REPO_FILE_CHARS,
-  MAX_TOTAL_REPO_CHARS,
+  liveVerifiedRepos,
   parseGitHubBlobUrl,
   parseRepoId,
   parseRepoLink,
-  recordedRepoSources,
-  type RepoSource,
+  recordedVerifiedRepos,
 } from '../src/repos.ts';
 
 const dirs: string[] = [];
@@ -39,7 +36,10 @@ async function tempDir(prefix: string): Promise<string> {
   return dir;
 }
 
-function git(cwd: string, args: string[], dateSec = 1_700_000_000) {
+const COMMIT_1_SEC = 1_700_000_000;
+const SESSION_START_SEC = 1_700_000_100;
+
+function git(cwd: string, args: string[], dateSec = COMMIT_1_SEC) {
   const iso = `${dateSec} +0000`;
   return execFileSync('git', ['-C', cwd, ...args], {
     encoding: 'utf8',
@@ -55,7 +55,7 @@ function git(cwd: string, args: string[], dateSec = 1_700_000_000) {
   });
 }
 
-async function makeOriginRepo(files: Record<string, string>, dateSec = 1_700_000_000): Promise<string> {
+async function makeOriginRepo(files: Record<string, string>, dateSec = COMMIT_1_SEC): Promise<string> {
   const dir = await tempDir('quack-origin-');
   git(dir, ['init', '-b', 'main', '-q'], dateSec);
   for (const [rel, content] of Object.entries(files)) {
@@ -216,7 +216,55 @@ test('links_retrieved accepts verified cloned repo citations in all forms and re
   assert.match(res.detail!, /https:\/\/github\.com\/acme\/widgets\/issues\/42 was neither fetched nor in a search result/);
 });
 
-test('liveRepoSources enforces symlink containment, rejects directories and binary files, and bounds file and total evidence text', async () => {
+test('recordedReportInputs handles a missing workspace reader without throwing and fails the link gate cleanly', async () => {
+  const md = [
+    '## Summary',
+    'Widgets validate names [repo:acme/widgets/src/index.ts], per [README](repos/acme/widgets/README.md) and https://github.com/acme/widgets/blob/main/src/helper.ts.',
+    '',
+    '## Assumptions',
+    'Exported session without workspace.',
+    '',
+    '## Findings',
+    '- Validates names [repo:acme/widgets/src/index.ts].',
+  ].join('\n');
+  const session = {
+    docs: {},
+    artifacts: { 'research.report': [{ kind: 'research.report', version: 1, hash: 'h', content: md, sealedAt: 1000, verdict: null }] },
+  };
+  const inputs = await recordedReportInputs(session, md);
+  assert.deepEqual(Object.keys(inputs), ['report', 'log']);
+  assert.deepEqual(JSON.parse(inputs.log), { fetched: [], found: [], noWorkspace: true });
+
+  const { evidence } = buildEvidence(reportDeclaration, inputs);
+  const [gate] = codeResults(researchRubric, md, evidence);
+  assert.equal(gate.met, 0);
+  assert.match(gate.notes[0], /recording has no workspace reader to verify cited repo file: repos\/acme\/widgets\/src\/index\.ts/);
+  assert.match(gate.notes[0], /recording has no workspace reader to verify cited repo file: repos\/acme\/widgets\/README\.md/);
+  assert.match(gate.notes[0], /recording has no workspace reader to verify cited repo file: repos\/acme\/widgets\/src\/helper\.ts/);
+
+  // Exported session file capture (no local workspace) also succeeds instead of crashing.
+  const dir = await tempDir('quack-export-');
+  const exportFile = join(dir, 'export.json');
+  await writeFile(exportFile, JSON.stringify({
+    session: { key: 'research:exported', agent: 'researcher', title: 'Repo export' },
+    transcript: [],
+    artifacts: [{ kind: 'research.report', version: 1, hash: 'h', content: md, sealedAt: 1000, verdict: null }],
+    docs: {},
+  }), 'utf8');
+  const blobs = openBlobStore(join(dir, 'blobs'));
+  const captured = await captureCase(
+    { datasetId: 'ds-export', track: 'judge', exportFile, artifactKind: 'research.report' },
+    { distributorUrl: 'http://unused', fetch, adapters: manifest.evalAdapters!, blobs, now: () => new Date(COMMIT_1_SEC * 1000) },
+  );
+  const body = captured.body as JudgeCaseBody;
+  assert.equal(body.versions.length, 1);
+  assert.deepEqual(JSON.parse(blobs.get(body.versions[0].evidenceInputsBlob)!.toString('utf8')), inputs);
+
+  // Web-only report with no workspace reader does not set noWorkspace.
+  assert.deepEqual(await recordedVerifiedRepos({ docs: {}, artifacts: {} }, 'Only web [s1].'), { repos: [] });
+});
+
+test('liveVerifiedRepos enforces symlink containment, rejects directories and binary files, and accepts empty and large text files', async () => {
   const workspace = await tempDir('quack-ws-');
   const outside = await tempDir('quack-outside-');
   await writeFile(join(outside, 'secret.txt'), 'TOP SECRET', 'utf8');
@@ -229,7 +277,7 @@ test('liveRepoSources enforces symlink containment, rejects directories and bina
   await writeFile(join(repoDir, 'README.md'), 'Hello widgets\n', 'utf8');
   await writeFile(join(repoDir, 'empty.txt'), '', 'utf8');
   await writeFile(join(repoDir, 'binary.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
-  await writeFile(join(repoDir, 'huge.txt'), 'a'.repeat(MAX_REPO_FILE_CHARS + 500), 'utf8');
+  await writeFile(join(repoDir, 'large.txt'), 'a'.repeat(100_000), 'utf8');
   await symlink(join(outside, 'secret.txt'), join(repoDir, 'escape-out.txt'));
   await symlink(join(workspace, 'ws-secret.txt'), join(repoDir, 'escape-ws.txt'));
   await symlink(join(repoDir, '.git/config'), join(repoDir, 'escape-git.txt'));
@@ -243,7 +291,7 @@ test('liveRepoSources enforces symlink containment, rejects directories and bina
     '[repo:acme/widgets/README.md]',
     '[repo:acme/widgets/empty.txt]',
     '[repo:acme/widgets/alias.md]',
-    '[repo:acme/widgets/huge.txt]',
+    '[repo:acme/widgets/large.txt]',
     '[repo:acme/widgets/src]',
     '[repo:acme/widgets/binary.bin]',
     '[repo:acme/widgets/escape-out.txt]',
@@ -252,40 +300,13 @@ test('liveRepoSources enforces symlink containment, rejects directories and bina
     '[repo:acme/linked-repo/secret.txt]',
   ].join('\n');
 
-  const got = await liveRepoSources(api, md, BACKGROUND_CONTEXT);
-  assert.deepEqual(got.map((r) => r.path), [
-    'repos/acme/widgets/README.md',
-    'repos/acme/widgets/empty.txt',
-    'repos/acme/widgets/alias.md',
-    'repos/acme/widgets/huge.txt',
+  const got = await liveVerifiedRepos(api, md, BACKGROUND_CONTEXT);
+  assert.deepEqual(got, [
+    { id: 'repo:acme/widgets/README.md', path: 'repos/acme/widgets/README.md' },
+    { id: 'repo:acme/widgets/empty.txt', path: 'repos/acme/widgets/empty.txt' },
+    { id: 'repo:acme/widgets/alias.md', path: 'repos/acme/widgets/alias.md' },
+    { id: 'repo:acme/widgets/large.txt', path: 'repos/acme/widgets/large.txt' },
   ]);
-  assert.equal(got[0].text, 'Hello widgets\n');
-  assert.equal(got[0].truncated, undefined);
-  assert.equal(got[1].text, '');
-  assert.equal(got[1].truncated, undefined);
-  assert.equal(got[2].text, 'Hello widgets\n');
-  assert.equal(got[3].text.length, MAX_REPO_FILE_CHARS);
-  assert.equal(got[3].truncated, true);
-  assert.ok(!JSON.stringify(got).includes('SECRET'));
-
-  // Total evidence budget caps combined text across many large files while still verifying every file.
-  const count = Math.ceil(MAX_TOTAL_REPO_CHARS / MAX_REPO_FILE_CHARS) + 2;
-  const files: Record<string, string> = {};
-  const refs: string[] = [];
-  for (let i = 0; i < count; i++) {
-    const p = `repos/acme/widgets/big-${i}.txt`;
-    files[p] = 'z'.repeat(MAX_REPO_FILE_CHARS);
-    refs.push(`[repo:acme/widgets/big-${i}.txt]`);
-  }
-  const capped = await recordedRepoSources({ docs: {}, artifacts: {}, readFile: async (p) => files[p] }, refs.join(' '));
-  assert.equal(capped.length, count);
-  assert.equal(capped.reduce((sum, r) => sum + r.text.length, 0), MAX_TOTAL_REPO_CHARS);
-  assert.equal(capped.at(-1)!.text, '');
-  assert.equal(capped.at(-1)!.truncated, true);
-
-  // Missing workspace reader throws when the report cites repo files, and succeeds when it does not.
-  await assert.rejects(recordedRepoSources({ docs: {}, artifacts: {} }, '[repo:acme/widgets/README.md]'), /no workspace reader/);
-  assert.deepEqual(await recordedRepoSources({ docs: {}, artifacts: {} }, 'Only web [s1].'), []);
 });
 
 const call = (name: string, args: Record<string, unknown>) => fauxAssistantMessage(fauxToolCall(name, args as never), { stopReason: 'toolUse' });
@@ -297,6 +318,7 @@ function judgeFaux() {
 }
 
 async function runSession(steps: FauxResponseStep[], inputs?: ReturnType<typeof reportInputs>) {
+  let clockSec = SESSION_START_SEC;
   const faux = fauxProvider({ models: [{ id: 'worker' }] });
   faux.setResponses(steps);
   const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
@@ -305,7 +327,12 @@ async function runSession(steps: FauxResponseStep[], inputs?: ReturnType<typeof 
   const m = faux.getModel();
   const dir = await tempDir('quack-repo-session-');
   const judge = await judgeManifest.session!({ judgeModel: { provider: 'judge', modelId: 'j' } }, {}, []);
-  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...researchSessionExtensions({}, { inputs })] } });
+  const session = await openSession({
+    dir,
+    models,
+    now: () => new Date((clockSec += 10) * 1000),
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...researchSessionExtensions({}, { inputs })] },
+  });
   const done = await session.submit('How does acme/widgets validate inputs?', 'r-repo-1', true);
   return { done, session, dir };
 }
@@ -315,7 +342,7 @@ test('a researcher shallow-clones a repo via bash, fails on a fabricated path, p
     'README.md': '# Widgets\nStrict validation is enabled by default.\n',
     'src/index.ts': 'export function makeWidget(name: string) {\n  if (!name) throw new Error("empty");\n  return { name };\n}\n',
     'src/helper.ts': 'export const DEFAULT_STRICT = true;\n',
-  });
+  }, COMMIT_1_SEC);
   const live: Inputs[] = [];
   const builder = reportInputs();
   const tapped: typeof builder = async (...a) => { const got = await builder(...a); live.push(got); return got; };
@@ -345,7 +372,7 @@ test('a researcher shallow-clones a repo via bash, fails on a fabricated path, p
   ].join('\n');
 
   const { done, session, dir } = await runSession([
-    call('bash', { command: `git clone --depth 1 "${origin}" repos/acme/widgets` }),
+    call('bash', { command: `GIT_COMMITTER_DATE="${COMMIT_1_SEC} +0000" git clone --depth 1 "file://${origin}" repos/acme/widgets` }),
     call('write', { path: 'artifacts/report.md', content: badReport }),
     call('submit_report', {}),
     call('write', { path: 'artifacts/report.md', content: goodReport }),
@@ -358,18 +385,16 @@ test('a researcher shallow-clones a repo via bash, fails on a fabricated path, p
   assert.deepEqual(kinds.versions.map((v) => (v.verdict as { passed: boolean }).passed), [false, true]);
   await session.close();
 
-  // Verify live judge evidence carries verified repo refs and bounded text for v2, and none for v1.
+  // Live judge inputs carry only report and log, with verified repo paths on v2 and none on v1.
   assert.equal(live.length, 2);
-  assert.equal(live[0].repoSources, undefined);
+  assert.deepEqual(Object.keys(live[0]), ['report', 'log']);
+  assert.deepEqual(Object.keys(live[1]), ['report', 'log']);
+  assert.equal(JSON.parse(live[0].log).repos, undefined);
   assert.deepEqual(JSON.parse(live[1].log).repos, [
     { id: 'repo:acme/widgets/src/index.ts', path: 'repos/acme/widgets/src/index.ts' },
     { id: 'repo:acme/widgets/README.md', path: 'repos/acme/widgets/README.md' },
     { id: 'repo:acme/widgets/src/helper.ts', path: 'repos/acme/widgets/src/helper.ts' },
   ]);
-  const liveSources = JSON.parse(live[1].repoSources) as RepoSource[];
-  assert.match(liveSources[0].text, /export function makeWidget/);
-  assert.match(liveSources[1].text, /Strict validation is enabled/);
-  assert.match(liveSources[2].text, /DEFAULT_STRICT = true/);
 
   // Offline replay via readSession + asJudged + evalAdapter rebuilds byte-identical inputs.
   const record = await readSession(dir);
@@ -381,23 +406,23 @@ test('a researcher shallow-clones a repo via bash, fails on a fabricated path, p
   // Also works when recordedReportInputs is called directly on the readSession record.
   assert.deepEqual(await recordedReportInputs(record, versions[1].content), live[1]);
 
-  // Eval capture (judge track) captures both versions cleanly with repoSources preserved in the evidence blob.
+  // Eval capture (judge track) captures both versions cleanly from sessionDir.
+  const laterSec = Math.floor(versions[1].sealedAt / 1000) + 60;
   const blobDir = await tempDir('quack-blobs-');
   const blobs = openBlobStore(blobDir);
   const captured = await captureCase(
     { datasetId: 'ds-repo', track: 'judge', sessionDir: dir, artifactKind: 'research.report' },
-    { distributorUrl: 'http://unused', fetch, adapters: manifest.evalAdapters!, blobs },
+    { distributorUrl: 'http://unused', fetch, adapters: manifest.evalAdapters!, blobs, now: () => new Date(laterSec * 1000) },
   );
   const body = captured.body as JudgeCaseBody;
   assert.equal(body.versions.length, 2);
   const capturedInputs = JSON.parse(blobs.get(body.versions[1].evidenceInputsBlob)!.toString('utf8')) as Inputs;
   assert.deepEqual(capturedInputs, live[1]);
 
-  // Even if the cloned repo advances to a newer commit after sealing, asJudged reads the commit from sealedAt.
+  // Even if a later commit (at laterSec > sealedAt) deletes src/helper.ts on disk, asJudged reads the commit from sealedAt.
   const cloneDir = join(dir, 'workspace/repos/acme/widgets');
-  await writeFile(join(cloneDir, 'src/helper.ts'), 'export const DEFAULT_STRICT = false;\n', 'utf8');
-  git(cloneDir, ['add', 'src/helper.ts'], 2_500_000_000);
-  git(cloneDir, ['commit', '-qm', 'later'], 2_500_000_000);
-  const afterAdvance = await adapter.inputs!(asJudged(await readSession(dir), 'research.report', versions[1].version), versions[1].content);
-  assert.deepEqual(afterAdvance, live[1]);
+  git(cloneDir, ['rm', '-q', 'src/helper.ts'], laterSec);
+  git(cloneDir, ['commit', '-qm', 'remove helper'], laterSec);
+  const afterDelete = await adapter.inputs!(asJudged(await readSession(dir), 'research.report', versions[1].version), versions[1].content);
+  assert.deepEqual(afterDelete, live[1]);
 });

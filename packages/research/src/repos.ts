@@ -8,14 +8,10 @@ import { nodes, parse } from './markdown.ts';
 /** A citation's resolved target inside a cloned repository under workspace `repos/<owner>/<repo>/...`. */
 export type RepoRef = { id: string; path: string; owner: string; repo: string; filePath: string };
 
-/** Verified cloned-repo file text carried into judge evidence, bounded per file and in total. */
-export type RepoSource = { id: string; path: string; text: string; truncated?: boolean };
+/** A cloned-repo file verified to exist as a readable text file under workspace `repos/<owner>/<repo>/...`. */
+export type VerifiedRepo = { id: string; path: string };
 
-export const MAX_REPO_FILE_CHARS = 16_000;
-export const MAX_TOTAL_REPO_CHARS = 128_000;
-// Worst-case UTF-8 expansion is 3 bytes per UTF-16 unit, so 4*chars+4 guarantees a full decoded prefix.
-const MAX_REPO_FILE_BYTES = MAX_REPO_FILE_CHARS * 4 + 4;
-
+const BINARY_SNIFF_BYTES = 8_192;
 const OWNER_OR_REPO = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 const LINE_SUFFIX = /(?:#L\d+(?:-L?\d+)?|:\d+(?:-\d+)?)$/;
 const UNSAFE_RAW_PATH = /(?:^|\/)\.\.?(?:\/|$)|[\\\0]|%(?:2e|2f|5c|00)/i;
@@ -76,7 +72,6 @@ export function parseGitHubBlobUrl(rawUrl: string): RepoRef | undefined {
   return makeRepoRef(owner, repo, rest, true);
 }
 
-/** Every unique syntactically valid cloned-repo file referenced in a parsed report tree, in report order (code excluded). */
 function repoRefsInTree(tree: Root): RepoRef[] {
   const seen = new Map<string, RepoRef>();
   const add = (ref: RepoRef | undefined) => { if (ref && !seen.has(ref.path)) seen.set(ref.path, ref); };
@@ -95,13 +90,6 @@ const inside = (root: string, target: string) => {
   return rel !== '' && !rel.startsWith('..') && !isAbsolute(rel);
 };
 
-function boundText(raw: string, remaining: number): { text: string; truncated: boolean } | undefined {
-  // Reject binary files containing NUL bytes in the inspected prefix.
-  if (raw.slice(0, MAX_REPO_FILE_CHARS).includes('\0')) return undefined;
-  const cap = Math.min(MAX_REPO_FILE_CHARS, Math.max(0, remaining));
-  return { text: raw.slice(0, cap), truncated: raw.length > cap };
-}
-
 async function isContainedInRepo(api: ToolExecutionApi, ref: RepoRef, ctx: Context): Promise<boolean> {
   const canonical = api.env?.canonicalPath;
   if (typeof canonical !== 'function') return true;
@@ -115,58 +103,58 @@ async function isContainedInRepo(api: ToolExecutionApi, ref: RepoRef, ctx: Conte
   return !relative(repoRoot.value, target.value).split(sep).some((s) => s.toLowerCase() === '.git');
 }
 
-async function readBinaryPrefix(api: ToolExecutionApi, path: string, ctx: Context): Promise<string | undefined> {
+async function isTextPrefix(api: ToolExecutionApi, path: string, ctx: Context): Promise<boolean> {
   const opened = await api.env!.openBinaryReader!(path, undefined, ctx);
-  if (!opened.ok) return undefined;
+  if (!opened.ok) return false;
   try {
     const info = await opened.value.info(ctx);
-    if (!info.ok || info.value.kind !== 'file') return undefined;
-    const chunks: Uint8Array[] = [];
+    if (!info.ok || info.value.kind !== 'file') return false;
     let offset = 0;
-    while (offset < MAX_REPO_FILE_BYTES) {
-      const chunk = await opened.value.read(offset, MAX_REPO_FILE_BYTES - offset, ctx);
-      if (!chunk.ok) return undefined;
+    while (offset < BINARY_SNIFF_BYTES) {
+      const chunk = await opened.value.read(offset, BINARY_SNIFF_BYTES - offset, ctx);
+      if (!chunk.ok) return false;
       if (!chunk.value.length) break;
-      chunks.push(chunk.value);
+      if (chunk.value.includes(0)) return false;
       offset += chunk.value.length;
     }
-    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(chunks));
+    return true;
   } finally {
     await opened.value.close(ctx);
   }
 }
 
-async function collectRepoSources(refs: RepoRef[], readRaw: (ref: RepoRef) => Promise<string | undefined>): Promise<RepoSource[]> {
-  const out: RepoSource[] = [];
-  let remaining = MAX_TOTAL_REPO_CHARS;
+async function isReadableTextLive(api: ToolExecutionApi, ref: RepoRef, ctx: Context): Promise<boolean> {
+  if (!(await isContainedInRepo(api, ref, ctx))) return false;
+  if (typeof api.env!.openBinaryReader === 'function') return isTextPrefix(api, ref.path, ctx);
+  const read = await api.env!.readTextFile(ref.path, ctx);
+  return read.ok && !read.value.slice(0, BINARY_SNIFF_BYTES).includes('\0');
+}
+
+/** Verifies each cloned-repo file referenced by a live report exists as a readable text file strictly inside its repo. */
+export async function liveVerifiedRepos(api: ToolExecutionApi, report: string, ctx: Context): Promise<VerifiedRepo[]> {
+  const refs = citedRepoRefs(report);
+  if (!refs.length || !api.env) return [];
+  const out: VerifiedRepo[] = [];
   for (const ref of refs) {
-    const raw = await readRaw(ref);
-    if (raw === undefined) continue;
-    const bounded = boundText(raw, remaining);
-    if (!bounded) continue;
-    remaining -= bounded.text.length;
-    out.push({ id: ref.id, path: ref.path, text: bounded.text, ...(bounded.truncated && { truncated: true }) });
+    if (await isReadableTextLive(api, ref, ctx)) out.push({ id: ref.id, path: ref.path });
   }
   return out;
 }
 
-/** Verifies and reads bounded text for each cloned-repo file referenced by a live report, enforcing workspace and repo containment. */
-export async function liveRepoSources(api: ToolExecutionApi, report: string, ctx: Context): Promise<RepoSource[]> {
+/** Rebuilds the verified cloned-repo list from a recorded session at `sealedAt`; flags `noWorkspace` when the recording has no reader. */
+export async function recordedVerifiedRepos(
+  session: RecordedSession,
+  report: string,
+  sealedAt?: number,
+): Promise<{ repos: VerifiedRepo[]; noWorkspace?: true }> {
   const refs = citedRepoRefs(report);
-  if (!refs.length || !api.env) return [];
-  return collectRepoSources(refs, async (ref) => {
-    if (!(await isContainedInRepo(api, ref, ctx))) return undefined;
-    if (typeof api.env!.openBinaryReader === 'function') return readBinaryPrefix(api, ref.path, ctx);
-    const read = await api.env!.readTextFile(ref.path, ctx);
-    return read.ok ? read.value : undefined;
-  });
-}
-
-/** Rebuilds the same verified cloned-repo evidence from a recorded session's workspace reader at `sealedAt`. */
-export async function recordedRepoSources(session: RecordedSession, report: string, sealedAt?: number): Promise<RepoSource[]> {
-  const refs = citedRepoRefs(report);
-  if (!refs.length) return [];
-  if (!session.readFile) throw new Error('the recording has no workspace reader to verify cited repo files');
+  if (!refs.length) return { repos: [] };
+  if (!session.readFile) return { repos: [], noWorkspace: true };
   const read = session.readFile as (path: string, at?: number) => Promise<string | undefined>;
-  return collectRepoSources(refs, (ref) => read(ref.path, sealedAt));
+  const repos: VerifiedRepo[] = [];
+  for (const ref of refs) {
+    const raw = await read(ref.path, sealedAt);
+    if (raw !== undefined && !raw.slice(0, BINARY_SNIFF_BYTES).includes('\0')) repos.push({ id: ref.id, path: ref.path });
+  }
+  return { repos };
 }

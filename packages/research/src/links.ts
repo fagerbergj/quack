@@ -8,6 +8,7 @@ export type FetchLog = {
   fetched: Array<{ id: string; url: string; asked?: string }>;
   found: string[];
   repos?: Array<{ id: string; path: string }>;
+  noWorkspace?: true;
 };
 
 // Query keys that track a visit or a session and never pick the page.
@@ -77,25 +78,33 @@ function retrieved(log: FetchLog): Map<string, string> {
   return known;
 }
 
-function webLinkProblem(u: string, known: Map<string, string>, verifiedRepos: Set<string>): { text: string; repo?: true } | undefined {
+const unverifiedRepo = (label: string, path: string, noWorkspace: boolean, missing: string) =>
+  noWorkspace ? `${label} could not be verified: recording has no workspace reader to verify cited repo file: ${path}` : missing;
+
+function webLinkProblem(u: string, known: Map<string, string>, verifiedRepos: Set<string>, noWorkspace: boolean): { text: string; repo?: true } | undefined {
   const key = pageKey(u) ?? u;
   if (known.has(key)) return undefined;
   const gh = parseGitHubBlobUrl(u);
-  if (gh) return verifiedRepos.has(gh.path) ? undefined : { text: `${u} was neither fetched, found, nor present in cloned repo at ${gh.path}`, repo: true };
+  if (gh) {
+    if (verifiedRepos.has(gh.path)) return undefined;
+    return { text: unverifiedRepo(u, gh.path, noWorkspace, `${u} was neither fetched, found, nor present in cloned repo at ${gh.path}`), repo: true };
+  }
   const near = nearest(key, known);
   return { text: `${u} was neither fetched nor in a search result${near ? ` (the nearest page this session retrieved is ${near})` : ''}` };
 }
 
-function repoMarkProblem(raw: string, verifiedRepos: Set<string>): string | undefined {
+function repoMarkProblem(raw: string, verifiedRepos: Set<string>, noWorkspace: boolean): string | undefined {
   const ref = parseRepoId(raw);
   if (!ref) return `[repo:${raw}] is not a valid cloned repo path (expected [repo:<owner>/<repo>/<path>])`;
-  return verifiedRepos.has(ref.path) ? undefined : `[repo:${raw}] does not exist in the workspace at ${ref.path}`;
+  if (verifiedRepos.has(ref.path)) return undefined;
+  return unverifiedRepo(`[repo:${raw}]`, ref.path, noWorkspace, `[repo:${raw}] does not exist in the workspace at ${ref.path}`);
 }
 
-function repoLinkProblem(u: string, verifiedRepos: Set<string>): string | undefined {
+function repoLinkProblem(u: string, verifiedRepos: Set<string>, noWorkspace: boolean): string | undefined {
   const ref = parseRepoLink(u);
   if (!ref) return `${u} is not a valid cloned repo link (expected repos/<owner>/<repo>/<path>)`;
-  return verifiedRepos.has(ref.path) ? undefined : `${u} does not exist in the workspace at ${ref.path}`;
+  if (verifiedRepos.has(ref.path)) return undefined;
+  return unverifiedRepo(u, ref.path, noWorkspace, `${u} does not exist in the workspace at ${ref.path}`);
 }
 
 /** Every link names a page this session fetched, found or cloned under repos/, every [sN] a fetch it made, and every repo citation a verified workspace file. */
@@ -103,12 +112,13 @@ export function linksRetrieved(report: string, log: FetchLog): CodeResult {
   const known = retrieved(log);
   const returned = new Set(log.fetched.map((f) => f.id));
   const verifiedRepos = new Set((log.repos ?? []).map((r) => r.path));
+  const noWorkspace = !!log.noWorkspace;
   const { links, ids, repoMarks, repoLinks, fileLinks } = refsOf(parse(report));
-  const linkProblems = links.flatMap((u) => { const p = webLinkProblem(u, known, verifiedRepos); return p ? [p] : []; });
+  const linkProblems = links.flatMap((u) => { const p = webLinkProblem(u, known, verifiedRepos, noWorkspace); return p ? [p] : []; });
   const idProblems = ids.filter((id) => !returned.has(id)).map((id) => `[${id}] is no source id a web_fetch returned`);
   const repoProblems = [
-    ...repoMarks.flatMap((raw) => { const p = repoMarkProblem(raw, verifiedRepos); return p ? [p] : []; }),
-    ...repoLinks.flatMap((u) => { const p = repoLinkProblem(u, verifiedRepos); return p ? [p] : []; }),
+    ...repoMarks.flatMap((raw) => { const p = repoMarkProblem(raw, verifiedRepos, noWorkspace); return p ? [p] : []; }),
+    ...repoLinks.flatMap((u) => { const p = repoLinkProblem(u, verifiedRepos, noWorkspace); return p ? [p] : []; }),
     ...fileLinks.map((u) => `${u} is a local file URL; cite cloned repo files as [repo:<owner>/<repo>/<path>] or repos/<owner>/<repo>/<path>`),
   ];
   const notes = [...linkProblems.map((p) => p.text), ...idProblems, ...repoProblems];
