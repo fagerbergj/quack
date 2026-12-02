@@ -84,10 +84,11 @@ function filterDeclaration(decl: Declaration, rubric: Rubric, units?: string[]):
   return { scopes: filteredScopes, checks: filteredChecks };
 }
 
-function findAdapter(adapters: EvalAdapter[], subject: JudgeSubject): EvalAdapter {
+function findAdapter(adapters: EvalAdapter[], subject: JudgeSubject, body?: JudgeCaseBody): EvalAdapter {
   const matching = adapters.filter((a) => a.kind === subject.artifactKind && a.judge);
-  const found = subject.rubricName ? matching.find((a) => (a.judge!.rubric as Rubric).name === subject.rubricName) : matching[0];
-  if (!found) throw new Error(`no judge evalAdapter for kind "${subject.artifactKind}"${subject.rubricName ? ` rubric "${subject.rubricName}"` : ''}`);
+  const rubricName = subject.rubricName ?? body?.rubricName;
+  const found = rubricName ? matching.find((a) => (a.judge!.rubric as Rubric).name === rubricName) : matching[0];
+  if (!found) throw new Error(`no judge evalAdapter for kind "${subject.artifactKind}"${rubricName ? ` rubric "${rubricName}"` : ''}`);
   return found;
 }
 
@@ -175,7 +176,7 @@ export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, c
   if (signal?.aborted) throw new Error('trial cancelled');
   const body = evalCase.body as JudgeCaseBody;
   const labels = evalCase.labels as JudgeLabels;
-  const adapter = findAdapter(deps.adapters, subject);
+  const adapter = findAdapter(deps.adapters, subject, body);
   const rubric = filterRubric(adapter.judge!.rubric as Rubric, subject.checks ?? body.checks);
   const declaration = filterDeclaration(adapter.judge!.declaration as Declaration, rubric, body.units);
   const now = deps.now ?? Date.now;

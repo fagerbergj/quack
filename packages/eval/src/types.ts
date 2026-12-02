@@ -96,6 +96,7 @@ export type JudgeVersionInput = {
 
 export type JudgeCaseBody = {
   artifactKind: string;
+  rubricName?: string;
   versions: JudgeVersionInput[];
   checks?: string[];
   units?: string[];

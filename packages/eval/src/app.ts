@@ -1,8 +1,9 @@
 import { randomInt } from 'node:crypto';
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
+import { sessionDirName } from '@quack/distributor/containers';
 import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
 import { adaptersOf } from './adapters.ts';
@@ -183,12 +184,22 @@ function resolveRunInputs(store: EvalStore, raw: JsonBody) {
   return { track, ds, version, cases };
 }
 
+function localSessionLookup(dbPath: string): ((sessionKey: string) => string | undefined) | undefined {
+  if (dbPath === ':memory:') return undefined;
+  const dataDir = dirname(dbPath);
+  return (sessionKey: string) => {
+    const dir = join(dataDir, sessionDirName(sessionKey));
+    return existsSync(join(dir, 'session.sqlite')) ? dir : undefined;
+  };
+}
+
 /** First-class Quack Eval extension app mounted at `/apps/eval`. */
 export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp {
   const settings = checkedSettings<EvalSettings>('eval', ctx.settings, settingsProblems) ?? {};
   const now = deps.now ?? (() => new Date());
   const store = openEvalStore(ctx.dbPath, now);
   const blobs = deps.blobs ?? openBlobStore(blobDirFor(ctx.dbPath));
+  const localSessionDir = localSessionLookup(ctx.dbPath);
   const sessionsDir = settings.sessionsDir ?? (ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-sessions'));
   const adapters = deps.adapters ?? adaptersOf([...(ctx.manifests ?? [])]);
   let cachedModels = deps.models;
@@ -430,7 +441,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }
       const sourceUrl = b.sourceUrl ? resolveAllowedUrl(b.sourceUrl, settings.upstreamUrl, settings.allowHostPaths, 'sourceUrl') : undefined;
       const ds = needDataset(requireString(b.datasetId, 'datasetId'));
-      const draft = await captureCase({ ...b, sourceUrl, datasetId: ds.id, track: ds.track }, { distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, adapters, blobs, now });
+      const draft = await captureCase({ ...b, sourceUrl, datasetId: ds.id, track: ds.track }, { distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, adapters, blobs, now, localSessionDir });
       send(res, 201, store.addDraftCase(draft));
     }],
     [/^\/cases\/([^/]+)$/, async ({ method, match, req, res }) => {

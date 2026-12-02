@@ -28,7 +28,7 @@ export type SessionRecord = {
   readFile?: (path: string, at?: number) => Promise<string | undefined>;
 };
 
-type Run = { startedAt?: number; results?: JsonObject };
+type Run = { startedAt?: number; input?: string; results?: JsonObject; status?: string; error?: string };
 
 const ROOT = 1 as unknown as ConversationId;
 
@@ -78,8 +78,13 @@ async function readRuns(storage: Storage, record: SessionRecord) {
   const doc = record.docs['quack.workflow'] as { task?: string | null; kept?: JsonObject | null } | undefined;
   for await (const t of pages((c) => storage.scanTasks({ conversationId: ROOT }, 50, c as never, ctx))) {
     if (!isWorkflowRun(t.kind)) continue;
-    const results = runResults(doc?.task === String(t.id) ? doc : {}, t.state as never) as JsonObject | undefined;
-    record.runs.push({ startedAt: t.startedAt, results });
+    const state = t.state as { outcome?: { status?: string; error?: { message?: string } } };
+    const results = runResults(doc?.task === String(t.id) ? doc : {}, state as never) as JsonObject | undefined;
+    const raw = (t.input as { input?: unknown } | undefined)?.input;
+    const input = raw === undefined ? undefined : typeof raw === 'string' ? raw : JSON.stringify(raw);
+    const status = state.outcome?.status;
+    const error = state.outcome?.error?.message;
+    record.runs.push({ startedAt: t.startedAt, ...(input !== undefined && { input }), results, ...(status && { status }), ...(error && { error }) });
   }
 }
 
@@ -153,6 +158,9 @@ export async function readSession(dir: string): Promise<SessionRecord> {
     if (last?.status === 'unanswered') record.outcome = { status: 'unanswered', reason: last.reason ?? '' };
     await readDocs(storage, record);
     await readRuns(storage, record);
+    const lastRun = record.runs.at(-1);
+    if (!last && lastRun?.status === 'completed') record.outcome = { status: 'done', answer: '' };
+    else if (!last && lastRun?.status) record.outcome = { status: 'unanswered', reason: lastRun.error ?? lastRun.status };
     record.readFile = workspaceReader(dir);
     return record;
   } finally {
