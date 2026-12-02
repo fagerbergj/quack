@@ -397,6 +397,28 @@ test('trend prose keeps years but loses player ids', async () => {
   SEALED['8:trends'] = trends8;
 });
 
+test('a lineup card with signals shows posture, ROS rank, snap trend, weather and splits active calls above steady starters', async () => {
+  const c = JSON.parse(lineup8.content);
+  c.posture = { label: 'underdog', margin: -12.4 };
+  c.starters[0].market_rank = 'QB4';
+  c.starters[0].weather = 'wind 20mph rain';
+  c.starters[0].snap_trend = '60%→88%';
+  SEALED['8:lineup'] = { ...lineup8, content: JSON.stringify(c) };
+  try {
+    live = 8;
+    page(ALL.filter((r) => !r.key.endsWith(':9:lineup')));
+    const lineup = await card('Week 8 lineup');
+    expect(lineup.getByText('Underdog −12.4 · ceiling')).toBeInTheDocument();
+    expect(lineup.getByText('ROS QB4')).toBeInTheDocument();
+    expect(lineup.getByText('Snaps 60%→88%')).toBeInTheDocument();
+    expect(lineup.getByText('Wind 20mph rain')).toBeInTheDocument();
+    expect(lineup.getByText('Calls & alerts')).toBeInTheDocument();
+    expect(lineup.getByText('Steady starters')).toBeInTheDocument();
+  } finally {
+    SEALED['8:lineup'] = lineup8;
+  }
+});
+
 test('a run past the end of the week track is labelled Next, so it is not read as today', async () => {
   live = 8;
   // Now is Sun 10:00 AM ET; the track runs to next Sun midnight, so Sun 9:00 AM next week falls past it.

@@ -70,6 +70,14 @@ test('standings with no team inside the playoff line draw no line', () => {
   expect(screen.queryByRole('separator', { name: 'Playoff line' })).toBeNull();
 });
 
+test('a waiver claim renders breakout, ROS rank, snap trend and playoff schedule badges when present', () => {
+  render(<SHAPES.waivers c={card(waivers8, (c) => Object.assign(c.candidates[0], { breakout: true, market_rank: 'TE13', snap_trend: '67%→84%', playoff_sched: 'Playoffs easy #25' }))} />);
+  expect(screen.getByText('Breakout')).toBeInTheDocument();
+  expect(screen.getByText('ROS TE13')).toBeInTheDocument();
+  expect(screen.getByText('Snaps 67%→84%')).toBeInTheDocument();
+  expect(screen.getByText('Playoffs easy #25')).toBeInTheDocument();
+});
+
 test('a week with no result is marked in the season strip label, so the count matches the cells', () => {
   render(<SHAPES.history c={card(history8, (c) => void (c.seasons[0].weeks[1].result = null))} />);
   expect(screen.getByRole('img', { name: /week by week: L – L W/ })).toBeInTheDocument();

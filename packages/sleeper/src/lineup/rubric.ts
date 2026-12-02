@@ -1,5 +1,5 @@
 import { factsOf, type CodeResult, type Declaration, type Evidence, type Inputs, type Rubric, type Scope } from '@quack/judge';
-import { defect, parseCard, share, SHARE, yes } from '../rubric-kit.ts';
+import { checkNoBareIds, defect, parseCard, share, SHARE, yes } from '../rubric-kit.ts';
 import type { Facts, PlayerFact } from './facts.ts';
 import type { LineupCard, Row } from './card.ts';
 
@@ -19,6 +19,9 @@ function noLockedSwap(artifact: string, ev: Evidence): CodeResult {
   const bad = rows.filter((r) => f.players[r.player.id]?.game?.locked);
   return share(rows.length - bad.length, rows.length, `${bad.map((r) => r.slot).join(', ')} swap a player whose game has locked`);
 }
+
+const noBareIds = (artifact: string, ev: Evidence): CodeResult =>
+  checkNoBareIds(parse(artifact).starters.filter((r) => !r.locked).map((r) => r.why), Object.keys(factsOf<Facts>(ev).players));
 
 /** Sleeper's designation by player name, so a check never pins one player's injury on another. */
 const designations = (r: Row, f: Facts) => Object.fromEntries([r.player, ...(f.current[r.slot] ? [f.players[f.current[r.slot]!]] : [])].map((p) => [p.name, p.inj ?? 'none']));
@@ -97,12 +100,13 @@ export const lineupDeclaration: Declaration = {
 // Lineup weights are unreplayed: replay them before any weight gates delivery.
 export const lineupRubric: Rubric = {
   name: 'sleeper.lineup',
-  version: 7,
+  version: 8,
   threshold: 0.8,
   criteria: [
     { id: 'legal_and_complete', checks: [
       { id: 'every_slot_decided', label: "A lineup slot is left unset", weight: 'gate', code: everySlotDecided },
       { id: 'no_locked_swap', label: "Swaps a player who is already locked", weight: 'gate', code: noLockedSwap },
+      { id: 'no_bare_ids', label: "Player id written in the reason text", weight: 'gate', code: noBareIds },
     ] },
     { id: 'calls_are_reasoned', checks: [
       { id: 'names_baseline_it_beats', label: "Doesn't say who the swap beats", weight: 3 },

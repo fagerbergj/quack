@@ -59,7 +59,7 @@ const gate = async (id: string, f: WaiverFacts, c: unknown) => {
   const content = JSON.stringify(c);
   return check.code!(content, (await buildEvidence(waiversDeclaration, waiversInputsOf(f, content))).evidence);
 };
-const GATES = ['drop_ladder', 'widely_owned_accounted'];
+const GATES = ['drop_ladder', 'widely_owned_accounted', 'no_bare_ids'];
 
 test('facts hold the waiver context, the competition table, bucketed free agents and the roster roles from the recorded week', async () => {
   const f = await factsOf();
@@ -234,6 +234,68 @@ test('drop_ladder fails dropping a kicker held in an IR slot too', async () => {
   assert.deepEqual(await ladder(kicker, [['Tyler Bass', 'Jordyn Tyson']]), { met: 0, detail: `${OUT}K Jordyn Tyson is on IR, which takes no bench spot, so dropping him makes no room` });
 });
 
+test('drop_ladder fails dropping the only active starting DEF for a skill player or unavailable DEF, while allowing bench, bye-week or active DEF-for-DEF drops', async () => {
+  const { f } = await card();
+  const withoutDef = Object.fromEntries(Object.entries(f.roster).filter(([, p]) => p.pos !== 'DEF'));
+  const withDef: WaiverFacts = {
+    ...f,
+    roster: {
+      ...withoutDef,
+      NYG: { id: 'NYG', name: 'New York Giants', pos: 'DEF', team: 'NYG', inj: null, proj: 7, bye: 14, role: 'starter' },
+    },
+    free: {
+      ...f.free,
+      BUF: { id: 'BUF', name: 'Buffalo Bills', pos: 'DEF', team: 'BUF', inj: null, proj: 9, bye: 12, owned: 60, adds: 100 },
+      DAL: { id: 'DAL', name: 'Dallas Cowboys', pos: 'DEF', team: 'DAL', inj: null, proj: 0, bye: f.week, owned: 50, adds: 50 },
+      MIN: { id: 'MIN', name: 'Minnesota Vikings', pos: 'DEF', team: 'MIN', inj: 'Out', proj: 0, bye: 12, owned: 40, adds: 20 },
+    },
+  };
+  const teForDef = buildWaiversCard(withDef, { claims: [{ add: '304', drop: 'NYG', why: 'Tim Tight fills TE.' }], passed: [], summary: 'Claim Tim Tight.' });
+  const bad = await gate('drop_ladder', withDef, teForDef);
+  assert.equal(bad.met, 0);
+  assert.match(bad.detail!, /only active DEF this week.*leaves an empty DEF slot/);
+  const activeDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'BUF', drop: 'NYG', why: 'Upgrade DEF matchup.' }], passed: [], summary: 'Stream Buffalo Bills.' });
+  assert.equal((await gate('drop_ladder', withDef, activeDefSwap)).met, 1, 'an active DEF replacement is allowed');
+  const byeDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'DAL', drop: 'NYG', why: 'Stash Dallas Cowboys.' }], passed: [], summary: 'Stash Dallas.' });
+  assert.equal((await gate('drop_ladder', withDef, byeDefSwap)).met, 0, 'a bye-week DEF replacement still vacates the DEF slot');
+  const outDefSwap = buildWaiversCard(withDef, { claims: [{ add: 'MIN', drop: 'NYG', why: 'Stash Minnesota.' }], passed: [], summary: 'Stash Minnesota.' });
+  assert.equal((await gate('drop_ladder', withDef, outDefSwap)).met, 0, 'an unavailable DEF replacement still vacates the DEF slot');
+  const onBye = { ...withDef, roster: { ...withDef.roster, NYG: { ...withDef.roster.NYG, bye: withDef.week } } };
+  assert.equal((await gate('drop_ladder', onBye, teForDef)).met, 1, 'a DEF on bye this week can be dropped');
+  const benched = { ...withDef, roster: { ...withDef.roster, NYG: { ...withDef.roster.NYG, role: 'bench' as const } } };
+  assert.equal((await gate('drop_ladder', benched, teForDef)).met, 1, 'a bench DEF can be dropped');
+});
+
+test('no_bare_ids fails a waivers summary or reason that leaks a numeric player id', async () => {
+  const { f, card: c } = await card();
+  assert.equal((await gate('no_bare_ids', f, c)).met, 1);
+  const leaked = await gate('no_bare_ids', f, { ...c, summary: 'Claims: 300, then 302.' });
+  assert.equal(leaked.met < 1, true);
+  assert.match(leaked.detail!, /raw player id/);
+  const withFourDigit: WaiverFacts = {
+    ...f,
+    free: {
+      ...f.free,
+      '7553': { ...f.free['300']!, id: '7553', name: 'Sample Add' },
+      '11603': { ...f.free['302']!, id: '11603', name: 'Sample Two' },
+    },
+  };
+  assert.equal((await gate('no_bare_ids', withFourDigit, { ...c, summary: 'Claims: 7553,11603' })).met < 1, true, 'comma-adjacent raw ids fail');
+  assert.equal((await gate('no_bare_ids', withFourDigit, { ...c, summary: 'Over 12,300 adds this week (300,000 total, 3.300 avg).' })).met, 1, 'thousands separators and decimals pass');
+});
+
+test('waivers card attaches optional market_rank, snap_trend, playoff_sched and breakout signals', async () => {
+  const f = await factsOf();
+  const rich: WaiverFacts = {
+    ...f,
+    market: { '300': { value: 4200, overallRank: 35, positionRank: 14, trend30Day: 200 } },
+    context: { ...f.context, '300': 'L4 12/8/4/3, snap 48%->82%, 14 tch/g, PO easy #25' },
+    breakouts: [{ playerId: '300', snapPct: 82, priorSnapPct: 48, targets: 3, touches: 14, rzTargets: 1, pts: 12, owned: 18, reason: 'snap 48%->82%' }],
+  };
+  const c = buildWaiversCard(rich, rollingDecision);
+  assert.deepEqual([c.candidates[0].market_rank, c.candidates[0].snap_trend, c.candidates[0].playoff_sched, c.candidates[0].breakout], ['RB14', '48%→82%', 'Playoffs easy #25', true]);
+});
+
 test('a K or DEF bye is a hole only this week; a skill-position bye counts inside the lead time', () => {
   const p = (id: string, pos: string) => ({ id, name: id, pos, team: 'DAL', inj: null, proj: 5, bye: 14 });
   const players = [p('k', 'K'), p('w', 'WR')];
@@ -336,7 +398,7 @@ test('the workflow seals a rolling-league card and the judge passes it, with no 
   assert.deepEqual(await replayed(record, sealed), waiversInputsOf(await factsOf(), sealed.content), 'the recording rebuilds the inputs the judge read');
   const c = JSON.parse(sealed.content) as WaiversCard;
   assert.deepEqual([c.kind, c.waiver_type, c.candidates.map((r) => r.player.name)], ['waivers', 'rolling', ['Felix Free', 'Wally Wire']]);
-  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@10', [], true]);
+  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@11', [], true]);
   assert.deepEqual(verdict.checks.filter((k) => k.id === 'close_call_news').map((k) => [k.units, k.met]), [[0, null]]);
   assert.ok(judged.some((q) => /role and usage/.test(q)) && !judged.some((q) => /close top claim or drop/.test(q)));
 });
@@ -345,7 +407,7 @@ test('the workflow seals a FAAB card with its bids, and with a news source the c
   const { sealed, verdict, judged, record } = await runWaivers(faab, decision, async () => [item]);
   assert.deepEqual(await replayed(record, sealed), waiversInputsOf(await factsOf(faab, async () => [item]), sealed.content), 'the recording rebuilds the inputs the judge read');
   assert.deepEqual((JSON.parse(sealed.content) as WaiversCard).candidates.map((r) => r.size.kind), ['faab', 'faab']);
-  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@10', [], true]);
+  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.waivers@11', [], true]);
   assert.ok(verdict.checks.some((k) => k.id === 'close_call_news'));
   assert.ok(judged.some((q) => /close top claim or drop/.test(q)));
 });

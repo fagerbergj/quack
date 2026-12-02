@@ -64,7 +64,7 @@ const gate = async (id: string, f: Facts, card: unknown) => {
   const content = JSON.stringify(card);
   return check.code!(content, (await buildEvidence(lineupDeclaration, lineupInputsOf(f, content))).evidence);
 };
-const GATES = ['every_slot_decided', 'no_locked_swap'];
+const GATES = ['every_slot_decided', 'no_locked_swap', 'no_bare_ids'];
 
 test('slots are numbered and the flex is solved with the strict slots filled first', () => {
   assert.deepEqual(numberSlots(['QB', 'RB', 'RB', 'FLEX']), ['QB', 'RB1', 'RB2', 'FLEX']);
@@ -154,6 +154,30 @@ test('no_locked_swap fails a card that starts a player whose game has locked', a
   assert.match(r.detail!, /RB2/);
 });
 
+test('no_bare_ids fails a lineup why with a numeric player id and ignores team codes like SEA', async () => {
+  const { f, card } = await goodCard();
+  assert.equal((await gate('no_bare_ids', f, card)).met, 1);
+  const bad = { ...card, starters: card.starters.map((r) => (r.slot === 'RB2' ? { ...r, why: 'Start 103 over 102.' } : r)) };
+  assert.ok((await gate('no_bare_ids', f, bad)).met < 1);
+  const withTeam = { ...card, starters: card.starters.map((r) => (r.slot === 'DEF' ? { ...r, why: 'Start SEA at home.' } : r)) };
+  assert.equal((await gate('no_bare_ids', f, withTeam)).met, 1);
+});
+
+test('lineup card attaches optional posture, market_rank, weather and snap_trend signals', async () => {
+  const f = await facts();
+  const rich: Facts = {
+    ...f,
+    posture: { label: 'underdog', margin: -12.5 },
+    market: { '103': { value: 5100, overallRank: 28, positionRank: 12, trend30Day: 150 } },
+    weather: { '103': 'WX wind 20mph rain' },
+    context: { ...f.context, '103': 'L4 14/9/5/4, snap 45%->78%, 15 tch/g' },
+  };
+  const card = buildCard(rich, decision);
+  assert.deepEqual(card.posture, { label: 'underdog', margin: -12.5 });
+  const rb2 = card.starters.find((r) => r.slot === 'RB2')!;
+  assert.deepEqual([rb2.market_rank, rb2.weather, rb2.snap_trend], ['RB12', 'wind 20mph rain', '45%→78%']);
+});
+
 // One run per world, in one session; the model decides when asked for the lineup and answers the judge's questions otherwise.
 async function runLineup(news?: LineupDeps['news'], worlds = [fixtures]) {
   const judged: string[] = [];
@@ -198,7 +222,7 @@ test('the workflow seals a lineup card from the recorded week and the judge pass
   assert.equal(card.starters.length, 9);
   assert.equal(card.starters.find((r) => r.slot === 'RB2')!.player.name, 'Dan Dash');
   assert.equal(card.starters.find((r) => r.slot === 'K')!.locked, true);
-  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.lineup@7', [], true]);
+  assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.lineup@8', [], true]);
   assert.deepEqual(verdict.checks.filter((c) => c.id === 'close_call_news').map((c) => [c.units, c.met]), [[0, null]]);
   assert.ok(!judged.some((q) => /Questionable starter/.test(q)));
 });
@@ -460,7 +484,7 @@ test('a failing search leaves a close call with no news rather than failing the 
 test('with Exa news wired the card is judged on close_call_news', async () => {
   const exa = await fakeExa();
   const { verdict, judged } = await runLineup(exaNews({ apiKey: 'k', url: exa.url }));
-  assert.equal(verdict.rubric, 'sleeper.lineup@7');
+  assert.equal(verdict.rubric, 'sleeper.lineup@8');
   assert.ok(verdict.checks.some((c) => c.id === 'close_call_news'));
   assert.ok(judged.some((q) => /Questionable starter/.test(q)));
 });
