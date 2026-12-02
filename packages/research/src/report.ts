@@ -4,6 +4,8 @@ import { factsOf, type Declaration, type Inputs, type Rubric } from '@quack/judg
 import type { ArtifactKind, RecordedSession } from '@quack/sdk';
 import { citedIds, fenced, findingItems, sectionBody, splitReport, type Section } from '@quack/sdk/report';
 import { linksRetrieved, type FetchLog } from './links.ts';
+import { CITATION_MARK } from './markdown.ts';
+import { citedRepoRefs, liveVerifiedRepos, recordedVerifiedRepos, type VerifiedRepo } from './repos.ts';
 import { styleChecks, styleDecls, styleScopes } from './style.ts';
 import { SourcesDoc, type Found, type SourceRecord } from './tools.ts';
 
@@ -26,11 +28,13 @@ function sectionProblem(text: string, sections: Section[], s: string): string[] 
 export function validateReport(text: string): string[] {
   const { sections } = splitReport(text);
   const problems = SECTIONS.flatMap((s) => sectionProblem(text, sections, s));
-  if (!citedIds(text).length) problems.push('no source is cited; cite fetched sources as [s1], [s2]');
+  if (!citedIds(text).length && !citedRepoRefs(text).length) {
+    problems.push('no source is cited; cite fetched sources as [s1], [s2] or cloned repo files as [repo:owner/repo/path]');
+  }
   return problems;
 }
 
-const unmark = (s: string) => s.replace(/\s*\[s\d+\]/g, '').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
+const unmark = (s: string) => s.replace(CITATION_MARK, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
 
 /** The first line of "## Summary", else the first heading; source marks and markdown are stripped. */
 export function summarizeReport(text: string): string {
@@ -40,16 +44,22 @@ export function summarizeReport(text: string): string {
 
 export const reportKind: ArtifactKind = { kind: 'research.report', path: 'artifacts/report.md', tool: 'submit_report', validate: validateReport, summarize: summarizeReport };
 
-/** The judge's named texts: the report whole, and the fetch log and search hits it may link to. */
-export function inputsOf(report: string, sources: SourceRecord[], found: Found[]): Inputs {
-  const log: FetchLog = { fetched: sources.map((s) => ({ id: s.id, url: s.url, ...(s.asked && { asked: s.asked }) })), found: found.map((f) => f.url) };
+/** The judge's named texts: the report whole, and the fetch/clone log it may link to. */
+export function inputsOf(report: string, sources: SourceRecord[], found: Found[], repos: VerifiedRepo[] = [], noWorkspace = false): Inputs {
+  const log: FetchLog = {
+    fetched: sources.map((s) => ({ id: s.id, url: s.url, ...(s.asked && { asked: s.asked }) })),
+    found: found.map((f) => f.url),
+    ...(repos.length && { repos }),
+    ...(noWorkspace && { noWorkspace: true }),
+  };
   return { report, log: JSON.stringify(log) };
 }
 
 export function reportInputs() {
   return async (api: ToolExecutionApi, sealed: { content: string }, ctx: Context): Promise<Inputs> => {
     const doc = await api.snapshot(SourcesDoc, api.conversationId, ctx);
-    return inputsOf(sealed.content, doc?.sources ?? [], doc?.found ?? []);
+    const repos = await liveVerifiedRepos(api, sealed.content, ctx);
+    return inputsOf(sealed.content, doc?.sources ?? [], doc?.found ?? [], repos);
   };
 }
 
@@ -58,7 +68,8 @@ export async function recordedReportInputs(session: RecordedSession, content: st
   const sealed = session.artifacts[reportKind.kind]?.findLast((v) => v.content === content);
   if (!sealed) throw new Error('the report is not a version this session sealed, so what it had fetched by then is unknown');
   const doc = (session.docs['research.sources'] ?? {}) as unknown as { sources?: SourceRecord[]; found?: Found[] };
-  return inputsOf(content, (doc.sources ?? []).filter((s) => s.fetchedAt <= sealed.sealedAt), (doc.found ?? []).filter((f) => f.at <= sealed.sealedAt));
+  const { repos, noWorkspace } = await recordedVerifiedRepos(session, content, sealed.sealedAt);
+  return inputsOf(content, (doc.sources ?? []).filter((s) => s.fetchedAt <= sealed.sealedAt), (doc.found ?? []).filter((f) => f.at <= sealed.sealedAt), repos, noWorkspace);
 }
 
 /** The report's parsed form, as the research report artifact contract states it: its sections by name, the ids it cites and its findings. */
@@ -76,7 +87,7 @@ export const reportDeclaration: Declaration = {
 // Style is feedback: the 8 held-out prod reports score 0.75 to 1 under Clef, and a report full of style problems scores well under 0.6.
 export const researchRubric: Rubric = {
   name: 'research.report',
-  version: 15,
+  version: 16,
   threshold: 0.6,
   criteria: [
     { id: 'links', checks: [{ id: 'links_retrieved', label: 'Links a page it never fetched or found', weight: 'gate', code: (report, ev) => linksRetrieved(report, factsOf<FetchLog>(ev)) }] },
