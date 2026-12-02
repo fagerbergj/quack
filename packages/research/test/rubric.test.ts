@@ -97,7 +97,7 @@ test('the inputs carry the fetch log and the search hits, and the gate reads the
 });
 
 test('the rubric is the link gate and five lintdec style checks, warnings weighing twice an info', () => {
-  assert.deepEqual([researchRubric.name, researchRubric.version, researchRubric.threshold], ['research.report', 15, 0.6]);
+  assert.deepEqual([researchRubric.name, researchRubric.version, researchRubric.threshold], ['research.report', 16, 0.6]);
   assert.deepEqual(researchRubric.criteria.flatMap((c) => c.checks.map((k) => [`${c.id}.${k.id}`, k.code ? 'code' : 'model', k.weight])), [
     ['links.links_retrieved', 'code', 'gate'],
     ['style.no_purpose', 'model', 2],

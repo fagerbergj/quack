@@ -56,7 +56,7 @@ test('findings come from the one "## Findings" section, not one that only starts
 
 test('a mark in a code fence or in inline code cites nothing', () => {
   assert.deepEqual(citedIds('```\n[s5]\n```\n`[s7]` and ``x [s8]``\n~~~\n[s9]\n~~~\n[s1]'), ['s1']);
-  assert.deepEqual(validateReport('## Summary\nDucks fly `[s1]`.\n## Assumptions\nNone.\n## Findings\n```\n- Ducks are birds. [s1]\n```\n'), ['no source is cited; cite fetched sources as [s1], [s2]']);
+  assert.deepEqual(validateReport('## Summary\nDucks fly `[s1]`.\n## Assumptions\nNone.\n## Findings\n```\n- Ducks are birds. [s1]\n```\n'), ['no source is cited; cite fetched sources as [s1], [s2] or cloned repo files as [repo:owner/repo/path]']);
   const example = findingItems(read('reports/tautological-tests.md')).find((f) => f.text.includes('# [s20]'))!;
   assert.deepEqual(citedIds(example.text), ['s16'], 'the marks in its indented code block are the code\'s, not the finding\'s');
 });

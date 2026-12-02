@@ -2,9 +2,9 @@
 // lintdec's units, found here on the Markdown tree, and its rule and exception wording, asked of Clef as one question per unit.
 import type { List, Paragraph } from 'mdast';
 import { CONFIDENT_ONLY, registerSplitter, type Chunk, type CheckDecl, type Inputs, type Question, type Scope, type SplitDecl } from '@quack/judge';
-import { nodes, parse, plain, source } from './markdown.ts';
+import { CITATION_MARK, nodes, parse, plain, source } from './markdown.ts';
 
-const tidy = (s: string) => s.replace(/\s*\[s\d+\]/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[ \t]+/g, ' ').trim();
+const tidy = (s: string) => s.replace(CITATION_MARK, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[ \t]+/g, ' ').trim();
 const blocks = (report: string) => parse(report).children;
 const report = (inputs: Inputs, o: SplitDecl) => inputs[[o.from].flat()[0]];
 
@@ -74,8 +74,8 @@ function opens(item: string): string {
 }
 // An item's opening words show its grammar and kind, which is what the question weighs; the rest of a long bullet only blurs it.
 const ITEM_WORDS = 12;
-// An item as opens() judged it: a link keeps its [text] brackets, only its URL and the [sN] marks go, so Clef sees the difference that put the list here.
-const opener = (item: string) => item.replace(/\s*\[s\d+\]/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '[$1]').replace(/[ \t]+/g, ' ').trim();
+// An item as opens() judged it: a link keeps its [text] brackets, only its URL and citation marks go, so Clef sees the difference that put the list here.
+const opener = (item: string) => item.replace(CITATION_MARK, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '[$1]').replace(/[ \t]+/g, ' ').trim();
 
 /** Each top-level list whose items open in more than one way, as each item's opening words. */
 function mixedLists(inputs: Inputs, o: SplitDecl): Chunk[] {
