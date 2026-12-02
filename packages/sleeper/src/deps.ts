@@ -7,10 +7,20 @@ import { fantasyCalcMarket } from './signals.ts';
 
 type Env = Record<string, string | undefined>;
 
-/** A GET on the Sleeper app through the session's primed endpoint, read when called. */
+/** Captures the primed Sleeper app endpoint when present, deferring the error until a call needs it so offline pinned-facts evals can load. */
+export function tryAppEndpoint() {
+  try {
+    return appEndpoint('sleeper');
+  } catch {
+    return undefined;
+  }
+}
+
+/** A GET on the Sleeper app through the session's primed endpoint, captured when built or resolved lazily when called. */
 export function appGet() {
-  const { url, token } = appEndpoint('sleeper');
+  const primed = tryAppEndpoint();
   return async (path: string) => {
+    const { url, token } = primed ?? appEndpoint('sleeper');
     const res = await fetch(`${url}${path}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) throw new Error(`sleeper service: ${path} returned ${res.status}`);
     return res.json();
@@ -21,9 +31,9 @@ const clients = new Map<string, SleeperClient>();
 
 /** One client per session process, whose players dump is the app's day-long copy: Sleeper asks for that fetch at most daily. */
 export function sessionClient(env: Env = process.env): SleeperClient {
-  const { url, token } = appEndpoint('sleeper');
+  const primed = tryAppEndpoint();
   const baseUrl = env.QUACK_SLEEPER_API_URL || undefined;
-  const key = `${url}\n${token}\n${baseUrl ?? ''}`;
+  const key = `${primed ? `${primed.url}\n${primed.token}` : ''}\n${baseUrl ?? ''}`;
   const get = appGet();
   if (!clients.has(key)) clients.set(key, createSleeperClient({ ...(baseUrl && { baseUrl }), now: () => evalNowMs(env), players: () => get('/players') }));
   return clients.get(key)!;

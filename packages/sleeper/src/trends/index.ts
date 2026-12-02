@@ -1,5 +1,5 @@
 import { appEndpoint } from '@quack/sdk';
-import { appGet, depsFromEnv } from '../deps.ts';
+import { appGet, depsFromEnv, tryAppEndpoint } from '../deps.ts';
 import { trendsWorkflow, TRENDS_WORKFLOW, type TrendsDeps } from './workflow.ts';
 
 export { buildTrendsCard, type TrendsCard } from './card.ts';
@@ -21,13 +21,14 @@ export async function snapshotHistory(get: (path: string) => Promise<any>, path:
 
 /** The trends workflow wired to the Sleeper API and the service half named in the environment, judged with the agent's decision model. */
 export function trendsFromEnv(env: Record<string, string | undefined> = process.env, config?: { decisionModel?: TrendsDeps['decisionModel'] }) {
-  const { url, token } = appEndpoint('sleeper');
+  const primed = tryAppEndpoint();
   const get = appGet();
   const path = (league: string) => `/leagues/${encodeURIComponent(league)}/snapshots`;
   const deps: TrendsDeps = {
     ...depsFromEnv(env),
     decisionModel: config?.decisionModel,
     snapshot: async (league) => {
+      const { url, token } = primed ?? appEndpoint('sleeper');
       const res = await fetch(`${url}${path(league)}`, { method: 'POST', headers: { authorization: `Bearer ${token}` } });
       if (!res.ok) throw new Error(`sleeper service: snapshot for ${league} returned ${res.status}`);
       return res.json();

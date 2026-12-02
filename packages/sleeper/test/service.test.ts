@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { createSchedulesService } from '@quack/schedules';
 import { primeSessionEndpoint, serveApp } from '@quack/sdk';
-import { NotFound, createSleeperClient, createSleeperService, leagueDate, sessionClient } from '../src/index.ts';
+import { NotFound, createSleeperClient, createSleeperService, leagueDate, sessionClient, trendsFromEnv } from '../src/index.ts';
 import { ATTEMPTS, CONCURRENCY, TIMEOUT_MS } from '../src/client.ts';
 
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures/league.json', import.meta.url), 'utf8')) as Record<string, unknown>;
@@ -190,6 +190,14 @@ test('the app serves its players dump from its day-long copy, and a session clie
   await client.players();
   assert.deepEqual(seen, ['http://index/apps/sleeper/players Bearer tok']);
   assert.equal(sessionClient(), client, 'one client, and one cache, per session process');
+});
+
+test('sessionClient and trendsFromEnv load without a primed session endpoint for offline pinned-facts evals', async () => {
+  primeSessionEndpoint(undefined);
+  const client = sessionClient({ QUACK_SLEEPER_FACTS_FILE: '/tmp/facts.json' });
+  const wf = trendsFromEnv({ QUACK_SLEEPER_FACTS_FILE: '/tmp/facts.json' });
+  assert.equal(wf.name, 'sleeper.trends');
+  await assert.rejects(() => client.players(), /endpoint|listener/i);
 });
 
 test('upcoming runs follow the schedules pages to the last', async () => {
