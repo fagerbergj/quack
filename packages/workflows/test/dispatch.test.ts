@@ -179,3 +179,43 @@ test('chat tools work when a session restarts mid-chat-turn and resumes without 
   assert.equal((await outcomeOf(resumed.harness, secondTask)).status, 'completed');
   await resumed.close();
 });
+
+test('non-waiting dedupe polls return placed while running and done/unanswered once terminal', async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const gated = defineWorkflow({
+    name: 'gated',
+    steps: [{
+      name: 'only', kind: 'code',
+      run: async (c) => {
+        if (c.input === 'wait') await gate;
+        if (c.input === 'bad') throw new Error('boom');
+        return c.input;
+      },
+    }],
+  });
+  const s = await open(await tmp(), workflowSessionExtensions({ workflow: 'gated' }, { gated }));
+  const http = await serve(s);
+  try {
+    const placed = await http.post({ input: 'wait', requestId: 'poll-1' });
+    assert.equal(placed.status, 'placed');
+    const stillRunning = await http.post({ input: 'wait', requestId: 'poll-1' });
+    assert.equal(stillRunning.status, 'placed');
+    assert.equal(stillRunning.submissionId, placed.submissionId);
+
+    release();
+    await outcomeOf(s.harness, String(placed.submissionId));
+    const settled = await http.post({ input: 'wait', requestId: 'poll-1' });
+    assert.equal(settled.status, 'done');
+    assert.equal(settled.answer, '{"only":"wait"}');
+
+    const failStart = await http.post({ input: 'bad', requestId: 'poll-2' });
+    await outcomeOf(s.harness, String(failStart.submissionId));
+    const failed = await http.post({ input: 'bad', requestId: 'poll-2' });
+    assert.equal(failed.status, 'unanswered');
+    assert.equal(failed.detail, 'boom');
+  } finally {
+    await http.stop();
+    await s.close();
+  }
+});

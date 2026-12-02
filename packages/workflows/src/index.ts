@@ -214,16 +214,22 @@ function chatExtension(workflow: Workflow, chat: Chat): Extension {
   });
 }
 
+const asDispatchOutcome = (id: string, outcome: Awaited<ReturnType<typeof outcomeOf>>) =>
+  outcome.status === 'completed'
+    ? { submissionId: id, status: 'done' as const, answer: JSON.stringify(outcome.result) }
+    : { submissionId: id, status: 'unanswered' as const, reason: outcome.status, detail: outcome.status === 'failed' ? outcome.error.message : undefined };
+
 /** The bound workflow runs in place of the agent loop: the submission's text is its input, and its results are the answer. A message with no requestId is a person's, not a start, and goes to the chat loop when the workflow has one. */
 export function workflowSessionExtensions(config: unknown, from: Record<string, Workflow>): Extension[] {
   const workflow = boundWorkflow(config, from);
   const dispatch: Dispatch = async (session, input, requestId, wait) => {
     if (workflow.chat && requestId === undefined) return undefined;
     const id = await startWorkflow(session.harness, session.root, workflow, input, requestId ?? null);
-    if (!wait) return { submissionId: id, status: 'placed' };
-    const outcome = await outcomeOf(session.harness, id);
-    if (outcome.status === 'completed') return { submissionId: id, status: 'done', answer: JSON.stringify(outcome.result) };
-    return { submissionId: id, status: 'unanswered', reason: outcome.status, detail: outcome.status === 'failed' ? outcome.error.message : undefined };
+    if (!wait) {
+      const task = await session.harness.getTask(Number(id) as never, BACKGROUND_CONTEXT);
+      return task?.state.status === 'terminal' ? asDispatchOutcome(id, task.state.outcome) : { submissionId: id, status: 'placed' };
+    }
+    return asDispatchOutcome(id, await outcomeOf(session.harness, id));
   };
   const resume: Resume = async ({ harness, root }) => {
     const id = await resumeWorkflow(harness, root, workflow);
