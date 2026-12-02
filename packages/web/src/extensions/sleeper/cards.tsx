@@ -29,10 +29,20 @@ function Waivers({ c }: { c: Card }) {
           <Row key={x.rank}>
             <div className="flex min-w-0 items-baseline gap-2">
               <span className="w-5 flex-none text-[12px] text-muted">{x.rank}</span>
-              <span className="min-w-0 flex-1 break-words text-[14px] font-medium">{`+ ${x.player.name}`}</span>
+              <span className="min-w-0 flex-1 break-words text-[14px] font-medium">
+                {`+ ${x.player.name}`}
+                {x.breakout && <> <Chip tone="rounded-md bg-success-bg px-1.5 py-0.5 text-[10.5px] font-semibold text-success">Breakout</Chip></>}
+              </span>
               <span className="flex-none text-[14px] font-semibold tabular-nums">{x.proj.toFixed(1)}</span>
             </div>
             <p className="m-0 pl-7 text-[12px] text-muted">{`${x.player.pos} · ${x.player.team} · ${x.owned_pct}% owned · bye ${x.bye}`}</p>
+            {(x.market_rank || x.snap_trend || x.playoff_sched) && (
+              <div className="flex flex-wrap gap-1.5 pl-7">
+                {x.market_rank && <Chip>{`ROS ${x.market_rank}`}</Chip>}
+                {x.snap_trend && <Chip tone="rounded-md bg-success-bg px-1.5 py-0.5 text-[11px] font-medium text-success">{`Snaps ${x.snap_trend}`}</Chip>}
+                {x.playoff_sched && <Chip>{x.playoff_sched}</Chip>}
+              </div>
+            )}
             {x.drop && <p className="m-0 pl-7 text-[13px] text-ink-2">{`− ${x.drop.player.name}`}{x.drop.role === 'starter' && <> <Chip>Starter</Chip></>}{x.drop.player.inj && <> <Chip>{x.drop.player.inj}</Chip></>}</p>}
             <div className="pl-7"><Blurb text={x.why} /><NewsList items={x.news ?? []} /></div>
           </Row>

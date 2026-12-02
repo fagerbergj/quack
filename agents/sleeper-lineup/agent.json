@@ -1,6 +1,6 @@
 {
   "name": "sleeper-lineup",
-  "version": 11,
+  "version": 12,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {

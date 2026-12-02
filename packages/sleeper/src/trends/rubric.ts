@@ -1,17 +1,13 @@
 import { factsOf, type CodeResult, type Declaration, type Evidence, type Inputs, type Rubric } from '@quack/judge';
-import { parseCard, share, SHARE, yes } from '../rubric-kit.ts';
+import { checkNoBareIds, parseCard, SHARE, yes } from '../rubric-kit.ts';
 import type { TrendsCard } from './card.ts';
 import type { TrendsFacts } from './facts.ts';
 
 const parse = (artifact: string) => parseCard<TrendsCard>(artifact);
 
-// Ids key the card and the UI shows names; the digit and comma guards keep an add count from reading as an id.
-function noBareIds(artifact: string, ev: Evidence): CodeResult {
-  const ids = Object.keys(factsOf<TrendsFacts>(ev).players);
-  const { items } = parse(artifact);
-  const bad = items.filter((i) => ids.some((id) => new RegExp(`(?<![\\d,.])${id}(?![\\d,])`).test(i.text)));
-  return share(items.length - bad.length, items.length, `${bad.map((i) => i.text.slice(0, 30)).join('; ')} carry a raw player id in their text`);
-}
+// Ids key the card and the UI shows names; numeric guard keeps add counts and team codes from false-positiving.
+const noBareIds = (artifact: string, ev: Evidence): CodeResult =>
+  checkNoBareIds(parse(artifact).items.map((i) => i.text), Object.keys(factsOf<TrendsFacts>(ev).players));
 
 /** Each item as one record: what the source and conflict checks read (the item, Sleeper's designation by name, the player's dated news). */
 function items(f: TrendsFacts, card: TrendsCard) {

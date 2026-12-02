@@ -1,7 +1,8 @@
 import { factsOf, type CodeResult, type Declaration, type Evidence, type Inputs, type Rubric } from '@quack/judge';
-import { defect, parseCard, share, SHARE, yes } from '../rubric-kit.ts';
+import { checkNoBareIds, defect, parseCard, share, SHARE, yes } from '../rubric-kit.ts';
 import type { Candidate, WaiversCard } from './card.ts';
 import { overReplacement, STREAMED, type Mine, type WaiverFacts } from './facts.ts';
+import { UNAVAILABLE } from '../games.ts';
 
 const parse = (artifact: string) => parseCard<WaiversCard>(artifact);
 
@@ -20,13 +21,25 @@ function cheapest(f: WaiverFacts, drop: Mine): boolean {
   return Object.values(f.roster).every((p) => p.role !== 'bench' || STREAMED.has(p.pos) || onlyCover(f, p) || (overReplacement(f, p) ?? Infinity) >= dv);
 }
 
+/** Whether `drop` is the only healthy, playing K or DEF starter on the roster this week. */
+function onlyActiveStreamed(f: WaiverFacts, drop: Mine): boolean {
+  if (!STREAMED.has(drop.pos) || drop.role !== 'starter' || drop.bye === f.week || UNAVAILABLE.has(drop.inj ?? '')) return false;
+  return Object.values(f.roster).filter((p) => p.pos === drop.pos && p.role !== 'ir' && p.bye !== f.week && !UNAVAILABLE.has(p.inj ?? '')).length === 1;
+}
+
 /** What is wrong with one claim's drop, in position terms, or null when the ladder allows it. */
 function ladderFlaw(f: WaiverFacts, r: Candidate): string | null {
   const drop = f.roster[r.drop.player.id];
   const add = f.free[r.player.id];
   if (drop.role === 'ir') return `${drop.pos} ${drop.name} is on IR, which takes no bench spot, so dropping him makes no room`;
+  if (STREAMED.has(drop.pos)) {
+    if (add.pos !== drop.pos && onlyActiveStreamed(f, drop)) {
+      return `${drop.pos} ${drop.name} is your only active ${drop.pos} this week, so dropping it for ${add.pos} ${add.name} leaves an empty ${drop.pos} slot`;
+    }
+    return null;
+  }
   const dv = overReplacement(f, drop);
-  if (STREAMED.has(drop.pos) || dv === null) return null;
+  if (dv === null) return null;
   const what = `${drop.pos} ${drop.name} (${above(dv, drop.pos)})`;
   if (STREAMED.has(add.pos)) {
     if (!slotOpen(f, add.pos)) return `${add.pos} ${add.name} fills no empty ${add.pos} slot this week, so it cannot cost ${what}`;
@@ -36,6 +49,13 @@ function ladderFlaw(f: WaiverFacts, r: Candidate): string | null {
   const av = overReplacement(f, add);
   if (av === null || dv <= av || cheapest(f, drop)) return null;
   return `${what} is worth more over replacement than ${add.pos} ${add.name} (${above(av, add.pos)})`;
+}
+
+function noBareIds(artifact: string, ev: Evidence): CodeResult {
+  const f = factsOf<WaiverFacts>(ev);
+  const c = parse(artifact);
+  const texts = [c.summary, ...c.candidates.map((r) => r.why), ...c.also_checked.map((a) => a.why)];
+  return checkNoBareIds(texts, [...Object.keys(f.free), ...Object.keys(f.roster)]);
 }
 
 // An IR player is never a drop, whatever his position or figure. A K or DEF may cost a skill player only into this week's empty slot and only the cheapest one; a skill swap compares value over replacement. No figure, no comparison.
@@ -114,12 +134,13 @@ export const waiversDeclaration: Declaration = {
 // Waivers weights are unreplayed: replay them before any weight gates delivery.
 export const waiversRubric: Rubric = {
   name: 'sleeper.waivers',
-  version: 10,
+  version: 11,
   threshold: 0.8,
   criteria: [
     { id: 'faithful_to_tools', checks: [
       { id: 'drop_ladder', label: "Drops a player the claim does not justify", weight: 'gate', code: dropLadder },
       { id: 'widely_owned_accounted', label: "Ignores that the add is widely owned", weight: 'gate', code: widelyOwnedAccounted },
+      { id: 'no_bare_ids', label: "Player id written in the summary or reason", weight: 'gate', code: noBareIds },
     ] },
     { id: 'claims_are_reasoned', checks: [
       { id: 'ranked_on_usage', label: "Ranks a claim without role, usage or matchup", weight: 3 },

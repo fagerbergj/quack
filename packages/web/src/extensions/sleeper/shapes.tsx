@@ -37,9 +37,20 @@ function Claim({ x }: { x: Card }) {
   return (
     <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3">
       <span className="row-span-2 grid h-7 w-7 place-items-center rounded-full bg-warning-bg font-display font-bold text-warning"><span className="sr-only">Rank </span>{x.rank}</span>
-      <span className="min-w-0 break-words text-[15px] font-semibold">{`+ ${x.player.name}`}<Pos>{x.player.pos}</Pos></span>
+      <span className="min-w-0 break-words text-[15px] font-semibold">
+        {`+ ${x.player.name}`}
+        <Pos>{x.player.pos}</Pos>
+        {x.breakout && <span className="ml-1.5 rounded-[5px] bg-success-bg px-1.5 py-px align-[1px] text-[10.5px] font-semibold text-success">Breakout</span>}
+      </span>
       <span className={`row-span-2 text-right text-[18px] ${big}`}>{Number(x.proj).toFixed(1)}<small className="block text-[10.5px] font-medium text-muted">proj</small></span>
       <span className="min-w-0 break-words text-[13px] text-danger">{drop && <>{`− ${drop.player.name} `}<span className="text-muted">{[drop.player.pos, drop.role === 'ir' ? 'IR' : drop.role && sentence(drop.role)].filter(Boolean).join(' · ')}</span></>}</span>
+      {(x.market_rank || x.snap_trend || x.playoff_sched) && (
+        <span className="col-start-2 col-end-4 flex flex-wrap gap-1.5 text-[11px]">
+          {x.market_rank && <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono font-medium text-ink-2">{`ROS ${x.market_rank}`}</span>}
+          {x.snap_trend && <span className="rounded-md bg-success-bg px-1.5 py-0.5 font-medium text-success">{`Snaps ${x.snap_trend}`}</span>}
+          {x.playoff_sched && <span className="rounded-md bg-surface px-1.5 py-0.5 font-medium text-ink-2">{x.playoff_sched}</span>}
+        </span>
+      )}
       {x.owned_pct != null && <span className="col-start-2 col-end-4 flex items-center gap-2 text-[11.5px] text-muted">{`Rostered in ${Math.round(x.owned_pct)}% of leagues`}<Bar pct={x.owned_pct} tone="bg-muted" /></span>}
     </div>
   );

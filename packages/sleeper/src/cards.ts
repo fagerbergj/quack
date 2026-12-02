@@ -35,14 +35,16 @@ const missed = { knowable: B, signal, before: S, why: S };
 const KINDS: Record<string, Spec> = {
   lineup: O({
     league: S, week: I, team: S, opponent: nul(S), my_proj: N, opp_proj: nul(N), summary: S,
-    starters: A(O({ slot: S, player: playerRef, proj: N, action: E(['start', 'keep']), locked: B, replaces: nul(playerRef), game, why: S, news })),
-    bench: A(O({ player: playerRef, proj: N, game })),
+    'posture?': O({ label: E(['favorite', 'underdog', 'even']), margin: N }),
+    starters: A(O({ slot: S, player: playerRef, proj: N, action: E(['start', 'keep']), locked: B, replaces: nul(playerRef), game, why: S, news, 'market_rank?': S, 'weather?': S, 'snap_trend?': S })),
+    bench: A(O({ player: playerRef, proj: N, game, 'market_rank?': S, 'weather?': S, 'snap_trend?': S })),
   }),
   waivers: O({
     league: S, week: I, team: S, waiver_type: E(['rolling', 'reverse_standings', 'faab']), my_priority: nul(I), faab_left: nul(N), teams: I, summary: S,
     candidates: A(O({
       rank: I, player: playerRef, proj: N, owned_pct: nul(N), 'adds_24h?': N, bye: nul(I), drop: O({ player: playerRef, role: E(['starter', 'bench', 'ir']) }),
       size: { t: 'by', of: { faab: O({ bid: I, left: N, pct: I }), priority: O({ position: nul(I), of: I }) } }, why: S, news,
+      'market_rank?': S, 'snap_trend?': S, 'playoff_sched?': S, 'breakout?': B,
     })),
     also_checked: A(O({ player: playerRef, why: S })),
   }),

@@ -91,6 +91,22 @@ export function marketTag(pos: string, m: MarketValue | undefined): string | und
   return `mkt ${pos}${m.positionRank}${trend}`;
 }
 
+/** Human-friendly consensus ROS rank for cards (e.g. "RB8"), or undefined when unranked. */
+export const marketRankLabel = (pos: string, m: MarketValue | undefined): string | undefined =>
+  m?.positionRank ? `${pos}${m.positionRank}` : undefined;
+
+/** Extracts a human-readable snap trajectory (e.g. "48%→82%") from a context line, if present. */
+export const extractSnapTrend = (line: string | undefined): string | undefined => {
+  const m = /snap (\d+%)->(\d+%)/.exec(line ?? '');
+  return m ? `${m[1]}→${m[2]}` : undefined;
+};
+
+/** Extracts a human-readable playoff schedule label (e.g. "Playoffs easy #25") from a context line, if present. */
+export const extractPlayoffTag = (line: string | undefined): string | undefined => {
+  const m = /PO (easy|tough) (#\d+)/.exec(line ?? '');
+  return m ? `Playoffs ${m[1]} ${m[2]}` : undefined;
+};
+
 /** Finds a team's game metadata in Sleeper's scores payload. */
 export const scoreMeta = (scores: Json[], team: string): Json | undefined =>
   scores.find((s) => s.metadata?.home_team === team || s.metadata?.away_team === team)?.metadata;

@@ -1,6 +1,7 @@
 import type { ArtifactKind } from '@quack/sdk';
 import type { Facts, Game, NewsItem, PlayerFact } from './facts.ts';
 import { cardProblems } from '../cards.ts';
+import { extractSnapTrend, marketRankLabel } from '../signals.ts';
 import { fits } from './slots.ts';
 
 /** The page reads every Sleeper job's result from this kind; `kind` inside the file says which card it is. */
@@ -21,10 +22,11 @@ export const cardsKind: ArtifactKind = {
 };
 
 export type PlayerRef = { id: string; name: string; pos: string; team: string | null; inj: string | null };
+export type RowSignals = { market_rank?: string; weather?: string; snap_trend?: string };
 export type Row = { slot: string; player: PlayerRef; proj: number; action: 'start' | 'keep'; locked: boolean; replaces: PlayerRef | null; game: Game | null; why: string;
   /** Attached by code from the facts, for the starter and the player replaced, so a link is never the model's to copy. */
   news: Array<NewsItem & { player: string }>;
-};
+} & RowSignals;
 export type LineupCard = {
   kind: 'lineup';
   league: string;
@@ -33,9 +35,10 @@ export type LineupCard = {
   opponent: string | null;
   my_proj: number;
   opp_proj: number | null;
+  posture?: { label: 'favorite' | 'underdog' | 'even'; margin: number };
   summary: string;
   starters: Row[];
-  bench: Array<{ player: PlayerRef; proj: number; game: Game | null }>;
+  bench: Array<{ player: PlayerRef; proj: number; game: Game | null } & RowSignals>;
 };
 
 /** What the model decides for the open slots (no predictions in it); the summary is code's. */
@@ -63,13 +66,20 @@ function summaryOf(starters: Row[]): string {
   return changes.length ? `${changes.join('; ')}.` : 'No changes: the lineup stands.';
 }
 
+function signalsOf(f: Facts, p: PlayerFact): RowSignals {
+  const market_rank = marketRankLabel(p.pos, f.market?.[p.id]);
+  const weather = f.weather?.[p.id]?.replace(/^WX /, '');
+  const snap_trend = extractSnapTrend(f.context?.[p.id]);
+  return { ...(market_rank && { market_rank }), ...(weather && { weather }), ...(snap_trend && { snap_trend }) };
+}
+
 /** Locked slots keep their player by construction; open slots take the model's pick, whose figures come from the facts, never the model. */
 export function buildCard(f: Facts, d: Decision): LineupCard {
   const row = (slot: string, p: PlayerFact, why: string): Row => {
     const inc = f.current[slot] ? f.players[f.current[slot]!] : null;
     const change = inc?.id !== p.id;
     const news = [p, ...(change && inc ? [inc] : [])].flatMap((x) => (f.news[x.id] ?? []).map((n) => ({ ...n, player: x.name })));
-    return { slot, player: ref(p), proj: p.proj, action: change ? 'start' : 'keep', locked: !f.open.includes(slot), replaces: change && inc ? ref(inc) : null, game: p.game, why, news };
+    return { slot, player: ref(p), proj: p.proj, action: change ? 'start' : 'keep', locked: !f.open.includes(slot), replaces: change && inc ? ref(inc) : null, game: p.game, why, news, ...signalsOf(f, p) };
   };
   const picks: Record<string, SlotPick> = Object.fromEntries(d.slots.map((s) => [s.slot, s]));
   settle(f, picks);
@@ -82,6 +92,6 @@ export function buildCard(f: Facts, d: Decision): LineupCard {
   });
   const started = new Set(starters.map((r) => r.player.id));
   if (started.size < starters.length) throw new Error(`the model started one player in two slots: ${starters.map((r) => `${r.slot}=${r.player.name}`).join(', ')}`);
-  const bench = Object.values(f.players).filter((p) => !started.has(p.id)).sort((a, b) => b.proj - a.proj).map((p) => ({ player: ref(p), proj: p.proj, game: p.game }));
-  return { kind: 'lineup', league: f.league, week: f.week, team: f.team, opponent: f.opponent, my_proj: sum(starters), opp_proj: f.oppProj, summary: summaryOf(starters), starters, bench };
+  const bench = Object.values(f.players).filter((p) => !started.has(p.id)).sort((a, b) => b.proj - a.proj).map((p) => ({ player: ref(p), proj: p.proj, game: p.game, ...signalsOf(f, p) }));
+  return { kind: 'lineup', league: f.league, week: f.week, team: f.team, opponent: f.opponent, my_proj: sum(starters), opp_proj: f.oppProj, ...(f.posture && { posture: f.posture }), summary: summaryOf(starters), starters, bench };
 }

@@ -13,11 +13,33 @@ import { Duck } from '../../Pond.tsx';
 // The slice of @quack/sleeper's lineup card the page reads; the card file is the contract.
 type Player = { id: string; name: string; pos: string; team: string | null; inj: string | null };
 type Game = { opponent: string; home: boolean; kickoff: string | null; locked: boolean; status: string | null };
-type Starter = { slot: string; player: Player; proj: number; action: 'start' | 'keep'; locked: boolean; replaces: Player | null; game: Game | null; why: string; news?: News };
-export type Card = { kind: 'lineup'; league: string; week: number; team: string; opponent: string | null; my_proj: number; opp_proj: number | null; summary: string; starters: Starter[]; bench: Array<{ player: Player; proj: number }> };
+type RowSignals = { market_rank?: string; weather?: string; snap_trend?: string };
+type Starter = { slot: string; player: Player; proj: number; action: 'start' | 'keep'; locked: boolean; replaces: Player | null; game: Game | null; why: string; news?: News } & RowSignals;
+type Posture = { label: 'favorite' | 'underdog' | 'even'; margin: number };
+export type Card = { kind: 'lineup'; league: string; week: number; team: string; opponent: string | null; my_proj: number; opp_proj: number | null; posture?: Posture; summary: string; starters: Starter[]; bench: Array<{ player: Player; proj: number } & RowSignals> };
 
 const NO_CHANGES = 'No changes: your lineup stands';
 const unchanged = (card: Card) => card.starters.every((s) => s.action === 'keep');
+const isAlert = (s: Starter) => s.action === 'start' || !!s.player.inj || !!s.weather || (s.news?.length ?? 0) > 0;
+const snapRising = (t: string) => { const [a, b] = t.split('→').map((x) => parseInt(x, 10)); return Number.isFinite(a) && Number.isFinite(b) && b > a; };
+
+function SignalPills({ s }: { s: RowSignals }) {
+  if (!s.market_rank && !s.snap_trend && !s.weather) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {s.market_rank && <span className="rounded-md bg-soft px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2">{`ROS ${s.market_rank}`}</span>}
+      {s.snap_trend && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapRising(s.snap_trend) ? 'bg-success-bg text-success' : 'bg-warning-bg text-warning'}`}>{`Snaps ${s.snap_trend}`}</span>}
+      {s.weather && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning">{sentence(s.weather)}</span>}
+    </div>
+  );
+}
+
+function PostureBadge({ p }: { p?: Posture }) {
+  if (!p) return null;
+  const tone = p.label === 'favorite' ? 'bg-success-bg text-success' : p.label === 'underdog' ? 'bg-warning-bg text-warning' : 'bg-soft text-muted';
+  const text = p.label === 'favorite' ? `Favorite +${p.margin.toFixed(1)} · floor` : p.label === 'underdog' ? `Underdog −${Math.abs(p.margin).toFixed(1)} · ceiling` : 'Even matchup';
+  return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{text}</span>;
+}
 
 // Locks at the earliest kickoff among slots still open; undefined when every game has started.
 const lockTime = (card: Card | undefined) => {
@@ -46,6 +68,7 @@ function StarterRow({ s }: { s: Starter }) {
           {g && ` · ${g.home ? 'vs' : '@'} ${g.opponent}${g.kickoff ? ` · ${when(g.kickoff)}` : ''}`}
           {s.replaces && ` · replaces ${s.replaces.name}`}
         </p>
+        <SignalPills s={s} />
         <p className="m-0 break-words text-[13px] text-ink-2">{s.why}</p>
         <NewsList items={s.news ?? []} />
       </div>
@@ -53,7 +76,12 @@ function StarterRow({ s }: { s: Starter }) {
   );
 }
 
+const groupHead = 'm-0 bg-soft/60 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted';
+
 export function LineupCard({ card, artifact, sessionKey }: { card: Card; artifact: SealedArtifact; sessionKey: string }) {
+  const calls = card.starters.filter(isAlert);
+  const steady = card.starters.filter((s) => !isAlert(s));
+  const split = calls.length > 0 && steady.length > 0;
   return (
     <article aria-label={`Week ${card.week} lineup`} className="overflow-hidden rounded-[22px] border border-line bg-surface shadow-card">
       <div className="flex flex-col gap-2 border-b border-line px-4 py-3">
@@ -64,19 +92,36 @@ export function LineupCard({ card, artifact, sessionKey }: { card: Card; artifac
         </div>
         <Verdict artifact={artifact} />
       </div>
-      <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 border-b border-line px-4 py-4">
-        <div className="min-w-0"><p className="m-0 truncate text-[13px] text-muted">{card.team}</p><p className="m-0 text-[24px] font-semibold tabular-nums tracking-[-0.02em]">{card.my_proj.toFixed(1)}</p></div>
-        <span className="text-[12px] text-muted">vs</span>
-        <div className="min-w-0 text-right"><p className="m-0 truncate text-[13px] text-muted">{card.opponent ?? 'No opponent'}</p><p className="m-0 text-[24px] font-semibold tabular-nums tracking-[-0.02em]">{card.opp_proj?.toFixed(1) ?? '–'}</p></div>
+      <div className="flex flex-col gap-2 border-b border-line px-4 py-4">
+        <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-3">
+          <div className="min-w-0"><p className="m-0 truncate text-[13px] text-muted">{card.team}</p><p className="m-0 text-[24px] font-semibold tabular-nums tracking-[-0.02em]">{card.my_proj.toFixed(1)}</p></div>
+          <span className="text-[12px] text-muted">vs</span>
+          <div className="min-w-0 text-right"><p className="m-0 truncate text-[13px] text-muted">{card.opponent ?? 'No opponent'}</p><p className="m-0 text-[24px] font-semibold tabular-nums tracking-[-0.02em]">{card.opp_proj?.toFixed(1) ?? '–'}</p></div>
+        </div>
+        {card.posture && <div className="flex justify-center"><PostureBadge p={card.posture} /></div>}
       </div>
       {unchanged(card)
         ? <p className="m-0 border-b border-line bg-soft px-4 py-2.5 text-[13px] text-ink-2">{NO_CHANGES}</p>
         : <p className="m-0 border-b border-line bg-warm px-4 py-2.5 text-[13px] text-ink-2 break-words">{card.summary}</p>}
-      <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{card.starters.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+      {split ? (
+        <>
+          <p className={groupHead}>Calls &amp; alerts</p>
+          <ul className="m-0 flex list-none flex-col divide-y divide-line border-b border-line p-0">{calls.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+          <p className={groupHead}>Steady starters</p>
+          <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{steady.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+        </>
+      ) : (
+        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{card.starters.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+      )}
       <details className="border-t border-line px-4 py-3 text-[13px]">
         <summary className="flex min-h-11 cursor-pointer items-center text-ink-2 lg:min-h-6">{`Bench · ${card.bench.length}`}</summary>
-        <ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
-          {card.bench.map((b) => <li key={b.player.id} className="flex gap-2"><span className="min-w-0 flex-1 break-words">{`${b.player.name} · ${b.player.pos}`}</span><span className="tabular-nums text-ink-2">{b.proj.toFixed(1)}</span></li>)}
+        <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
+          {card.bench.map((b) => (
+            <li key={b.player.id} className="flex flex-col gap-1">
+              <div className="flex gap-2"><span className="min-w-0 flex-1 break-words">{`${b.player.name} · ${b.player.pos}`}</span><span className="tabular-nums text-ink-2">{b.proj.toFixed(1)}</span></div>
+              <SignalPills s={b} />
+            </li>
+          ))}
         </ul>
       </details>
     </article>

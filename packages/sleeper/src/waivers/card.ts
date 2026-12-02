@@ -1,5 +1,6 @@
 import type { NewsItem } from '../lineup/facts.ts';
 import type { PlayerRef } from '../lineup/card.ts';
+import { extractPlayoffTag, extractSnapTrend, marketRankLabel } from '../signals.ts';
 import type { FreeAgent, Mine, WaiverFacts, WaiverType, WPlayer } from './facts.ts';
 
 /** Sized in the league's own currency: a share of remaining FAAB, or the queue position that is spent. */
@@ -16,6 +17,10 @@ export type Candidate = {
   why: string;
   /** Attached by code from the facts, for the add and the drop, so a link is never the model's to copy. */
   news: Array<NewsItem & { player: string }>;
+  market_rank?: string;
+  snap_trend?: string;
+  playoff_sched?: string;
+  breakout?: boolean;
 };
 export type WaiversCard = {
   kind: 'waivers';
@@ -51,13 +56,21 @@ export function buildWaiversCard(f: WaiverFacts, d: WaiverDecision): WaiversCard
   const adds = d.claims.map((c) => c.add);
   const dup = adds.filter((id, i) => adds.indexOf(id) !== i);
   if (dup.length) throw new Error(`the model claimed ${dup.join(', ')} more than once`);
+  const breakoutIds = new Set((f.breakouts ?? []).map((b) => b.playerId));
   const candidates = d.claims.map((c, i): Candidate => {
     const add: FreeAgent | undefined = f.free[c.add];
     const drop: Mine | undefined = f.roster[c.drop];
     if (!add) throw new Error(`the model claimed ${c.add}, who is not a free agent`);
     if (!drop) throw new Error(`the model dropped ${c.drop}, who is not on the roster`);
     const news = [add, drop].flatMap((p) => (f.news[p.id] ?? []).map((n) => ({ ...n, player: p.name })));
-    return { rank: i + 1, player: ref(add), proj: add.proj, owned_pct: add.owned, ...(add.adds === null ? {} : { adds_24h: add.adds }), bye: add.bye, drop: { player: ref(drop), role: drop.role }, size: sizeOf(f, c.bid, c.add), why: c.why, news };
+    const market_rank = marketRankLabel(add.pos, f.market?.[add.id]);
+    const snap_trend = extractSnapTrend(f.context?.[add.id]);
+    const playoff_sched = extractPlayoffTag(f.context?.[add.id]);
+    return {
+      rank: i + 1, player: ref(add), proj: add.proj, owned_pct: add.owned, ...(add.adds === null ? {} : { adds_24h: add.adds }),
+      bye: add.bye, drop: { player: ref(drop), role: drop.role }, size: sizeOf(f, c.bid, c.add), why: c.why, news,
+      ...(market_rank && { market_rank }), ...(snap_trend && { snap_trend }), ...(playoff_sched && { playoff_sched }), ...(breakoutIds.has(add.id) && { breakout: true }),
+    };
   });
   const seen = new Set(adds);
   const also_checked = d.passed.filter((p) => f.free[p.playerId] && !seen.has(p.playerId)).map((p) => ({ player: ref(f.free[p.playerId]), why: p.why }));
