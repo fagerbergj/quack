@@ -3,10 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createModels } from '@earendil-works/pi-ai';
+import { createModels, fauxProvider } from '@earendil-works/pi-ai';
+import { sessionDirName } from '@quack/distributor/containers';
 import type { Declaration, Rubric, Verdict } from '@quack/judge';
-import { inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
-import { createEvalApp, manifest, mirrorRunToLangfuse, openBlobStore, runJudgeTrial, settingsProblems } from '../src/index.ts';
+import { artifactsExtension, inProcessFetch, seal, type AppContext, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
+import { openSession } from '@quack/session';
+import { defineWorkflow, runWorkflow, workflowExtension } from '@quack/workflows';
+import { createEvalApp, manifest, mirrorRunToLangfuse, openBlobStore, readSession, runJudgeTrial, settingsProblems } from '../src/index.ts';
 import type { EvalRun } from '../src/types.ts';
 
 const TEST_RUBRIC: Rubric = {
@@ -626,5 +629,131 @@ test('passRate uses totalTrials denominator, runJudgeTrial stops on AbortSignal,
     }
   } finally {
     await app.stop();
+  }
+});
+
+test('local workflow session capture hydrates facts, workflow input, and multi-rubric adapter selection', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'quack-eval-wf-'));
+  const sessionKey = 'sleeper:L1:13:beta';
+  const sessionDir = join(dataDir, sessionDirName(sessionKey));
+  const cardKind: ArtifactKind = { kind: 'multi.card', path: 'artifacts/card.json' };
+  const cardContent = JSON.stringify({ kind: 'beta', text: 'good' });
+  const wf = defineWorkflow({
+    name: 'beta-wf',
+    steps: [
+      { name: 'facts', kind: 'code', run: async () => ({ league: 'L1', week: 13 }) },
+      {
+        name: 'seal', kind: 'code',
+        run: async (c) => {
+          writeFileSync(join(sessionDir, 'workspace', 'artifacts', 'card.json'), cardContent);
+          await seal(c.api, cardKind, c.ctx);
+          return 'ok';
+        },
+      },
+    ],
+  });
+  const failWf = defineWorkflow({
+    name: 'fail-wf',
+    steps: [{ name: 'boom', kind: 'code', run: async () => { throw new Error('step exploded'); } }],
+  });
+  const alphaRubric: Rubric = {
+    name: 'multi.alpha', version: 1, threshold: 0.8,
+    criteria: [{ id: 'q', checks: [{ id: 'ok', label: 'alpha', weight: 1, code: () => ({ met: 0 }) }] }],
+  };
+  const betaRubric: Rubric = {
+    name: 'multi.beta', version: 1, threshold: 0.8,
+    criteria: [{ id: 'q', checks: [{ id: 'ok', label: 'beta', weight: 1, code: (a) => ({ met: a.includes('good') ? 1 : 0 }) }] }],
+  };
+  const multiAdapters: EvalAdapter[] = [
+    {
+      kind: 'multi.card',
+      judge: {
+        rubric: alphaRubric, declaration: TEST_DECL,
+        inputs: async (_s, c) => {
+          if (JSON.parse(c).kind !== 'alpha') throw new Error('not an alpha card');
+          return { card: c };
+        },
+      },
+    },
+    {
+      kind: 'multi.card',
+      judge: {
+        rubric: betaRubric, declaration: TEST_DECL,
+        inputs: async (s, c) => {
+          if (JSON.parse(c).kind !== 'beta') throw new Error('not a beta card');
+          if (!s.results?.facts) throw new Error('missing workflow facts');
+          return { facts: JSON.stringify(s.results.facts) };
+        },
+      },
+    },
+  ];
+
+  const faux = fauxProvider({ models: [{ id: 'm1' }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+
+  try {
+    mkdirSync(join(sessionDir, 'workspace', 'artifacts'), { recursive: true });
+    writeFileSync(join(sessionDir, 'agent'), 'sleeper-beta\n');
+    const sess = await openSession({ dir: sessionDir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [artifactsExtension([cardKind]), workflowExtension([wf])] } });
+    await runWorkflow(sess.harness, sess.root, wf, JSON.stringify({ league: 'L1', week: 13 }), 'req-1');
+    await sess.close();
+
+    // Failed workflow records unanswered outcome with the step error.
+    const failDir = join(dataDir, 'failed-wf');
+    mkdirSync(failDir, { recursive: true });
+    const failSess = await openSession({ dir: failDir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([failWf])] } });
+    await runWorkflow(failSess.harness, failSess.root, failWf, '{"week":13}', 'req-fail');
+    await failSess.close();
+    const failRec = await readSession(failDir);
+    assert.equal(failRec.outcome.status, 'unanswered');
+    assert.match(failRec.outcome.reason, /step exploded/);
+
+    const localRec = await readSession(sessionDir);
+    assert.equal(localRec.outcome.status, 'done');
+    const exported = {
+      session: { key: sessionKey, agent: 'sleeper-beta', title: 'Week 13 beta' },
+      transcript: [],
+      artifacts: localRec.artifacts['multi.card'],
+    };
+
+    const app = createEvalApp(makeCtx({
+      dbPath: join(dataDir, 'eval.db'),
+      settings: { maxConcurrency: 1, defaultRetainDays: 7 },
+      fetch: async () => new Response(JSON.stringify(exported), { status: 200, headers: { 'content-type': 'application/json' } }),
+    }), { adapters: multiAdapters, models });
+    try {
+      const jds = (await req(app, 'POST', '/datasets', { name: 'multi-judge', track: 'judge' })).data;
+      const jCap = await req(app, 'POST', '/cases/capture', { datasetId: jds.id, sessionKey });
+      assert.equal(jCap.status, 201);
+      assert.equal(jCap.data.body.rubricName, 'multi.beta');
+      await req(app, 'POST', `/datasets/${jds.id}/versions`, { note: 'v1' });
+
+      // Running without subject.rubricName resolves multi.beta from body.rubricName (not matching[0] multi.alpha).
+      const runRes = await req(app, 'POST', '/runs', {
+        track: 'judge', datasetId: jds.id,
+        subject: { track: 'judge', artifactKind: 'multi.card', judgeModel: { provider: m.provider, modelId: m.id }, decisionModel: null },
+      });
+      assert.equal(runRes.status, 201);
+      await app.waitIdle();
+      const trials = (await req(app, 'GET', `/runs/${runRes.data.id}/trials`)).data.trials;
+      assert.equal(trials[0].status, 'completed');
+      assert.equal(trials[0].passed, true);
+      assert.equal(trials[0].verdict.rubric, 'multi.beta@1');
+
+      // Agent track capture hydrates workflow input and workflowFactsBlob without allowHostPaths.
+      const ads = (await req(app, 'POST', '/datasets', { name: 'multi-agent', track: 'agent' })).data;
+      const aCap = await req(app, 'POST', '/cases/capture', { datasetId: ads.id, sessionKey });
+      assert.equal(aCap.status, 201);
+      assert.equal(aCap.data.body.agentKind, 'sleeper-beta');
+      assert.deepEqual(aCap.data.body.inputs, [JSON.stringify({ league: 'L1', week: 13 })]);
+      assert.ok(aCap.data.body.fixture.workflowFactsBlob);
+      assert.deepEqual(JSON.parse(app.blobs.getText(aCap.data.body.fixture.workflowFactsBlob)!), { league: 'L1', week: 13 });
+    } finally {
+      await app.stop();
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
   }
 });

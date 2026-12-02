@@ -200,6 +200,7 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
   const matching = adapters.filter((a) => a.kind === kind && a.judge);
   if (!matching.length) throw new Error(`no judge evalAdapter for artifact kind "${kind}"`);
   const versions: JudgeVersionInput[] = [];
+  let rubricName: string | undefined;
   for (const sealed of all) {
     const view: RecordedSession = asJudged(record, kind, sealed.version);
     let inputs: Record<string, string> | undefined;
@@ -207,6 +208,7 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
     for (const a of matching) {
       try {
         inputs = await a.judge!.inputs(view, sealed.content);
+        rubricName ??= (a.judge!.rubric as { name?: string }).name;
         break;
       } catch (err) {
         lastErr = (err as Error).message;
@@ -215,7 +217,7 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
     if (!inputs) throw new Error(`could not rebuild judge inputs for ${kind} v${sealed.version}: ${lastErr}`);
     versions.push({ version: sealed.version, content: sealed.content, evidenceInputsBlob: blobs.put(JSON.stringify(inputs)) });
   }
-  return { artifactKind: kind, versions };
+  return { artifactKind: kind, ...(rubricName && { rubricName }), versions };
 }
 
 function resolveBaseSha(repoDir: string, headSha: string, baseRef: string): string | undefined {
@@ -239,10 +241,12 @@ async function buildAgentBody(record: SessionRecord, agentKind: string, vcrEntri
     workspace = { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
   }
   const httpCassetteBlob = await buildCassette(record, vcrEntries, blobs);
-  const facts = record.runs.at(-1)?.results?.facts;
+  const lastRun = record.runs.at(-1);
+  const facts = lastRun?.results?.facts;
   const workflowFactsBlob = facts ? blobs.put(JSON.stringify(facts)) : undefined;
+  const inputs = record.inputs.length ? record.inputs : lastRun?.input !== undefined ? [lastRun.input] : [];
   const fixture: AgentFixture = { docs, ...(workspace && { workspace }), ...(httpCassetteBlob && { httpCassetteBlob }), ...(workflowFactsBlob && { workflowFactsBlob }) };
-  return { agentKind, inputs: record.inputs, userScript: asksFromDocs(record.docs), fixture };
+  return { agentKind, inputs, userScript: asksFromDocs(record.docs), fixture };
 }
 
 export type CaptureDeps = {
@@ -251,11 +255,29 @@ export type CaptureDeps = {
   adapters: EvalAdapter[];
   blobs: BlobStore;
   now?: () => Date;
+  /** Safe local lookup for a distributor session directory, used to hydrate workflow runs and workspace files omitted by HTTP export. */
+  localSessionDir?: (sessionKey: string) => string | undefined;
 };
+
+const readOptionalText = (file: string): string | undefined =>
+  existsSync(file) ? readFileSync(file, 'utf8').trim() || undefined : undefined;
+
+async function mergeLocalSession(record: SessionRecord, dir: string): Promise<void> {
+  const local = await readSession(dir);
+  record.docs = { ...local.docs, ...record.docs };
+  if (local.runs.length) record.runs = local.runs;
+  if (local.readFile) {
+    const memRead = record.readFile;
+    record.readFile = async (p, at) => (await local.readFile!(p, at)) ?? (await memRead?.(p, at));
+  }
+}
 
 async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ record: SessionRecord; vcrEntries: VcrEntry[]; agentKind: string; title: string }> {
   if (req.sessionDir) {
-    return { record: await readSession(req.sessionDir), vcrEntries: [], agentKind: 'unknown', title: req.sessionDir };
+    const record = await readSession(req.sessionDir);
+    const agentKind = readOptionalText(join(req.sessionDir, 'agent')) ?? 'unknown';
+    const title = readOptionalText(join(req.sessionDir, 'title')) ?? readOptionalText(join(req.sessionDir, 'session-key')) ?? req.sessionDir;
+    return { record, vcrEntries: [], agentKind, title };
   }
   let exp: ExportedSession;
   if (req.exportFile) {
@@ -270,6 +292,8 @@ async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ rec
     throw new Error('capture requires sessionKey, exportFile, or sessionDir');
   }
   const { record, vcrEntries } = recordFromExport(exp);
+  const localDir = req.sessionKey && !req.sourceUrl ? deps.localSessionDir?.(req.sessionKey) : undefined;
+  if (localDir) await mergeLocalSession(record, localDir);
   return { record, vcrEntries, agentKind: exp.session.agent, title: exp.session.title || exp.session.key };
 }
 

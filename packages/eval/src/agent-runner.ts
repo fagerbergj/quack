@@ -122,17 +122,25 @@ function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolea
   return used.size > 0 && !used.has(targetModel) && !used.has('code');
 }
 
+async function resolveJudgeInputs(adapters: EvalAdapter[], record: SessionRecord, kind: string, sealed: { version: number; content: string }) {
+  const view = asJudged(record, kind, sealed.version);
+  for (const adapter of adapters) {
+    if (adapter.kind !== kind || !adapter.judge) continue;
+    const inputs = await adapter.judge.inputs(view, sealed.content).catch(() => undefined);
+    if (inputs) return { inputs, rubricName: (adapter.judge.rubric as { name?: string }).name };
+  }
+  return undefined;
+}
+
 async function maybeRegrade(record: SessionRecord, kind: string | undefined, existing: Verdict | null, criteria: AgentCriteria, deps: AgentRunnerDeps, memo: string) {
   if (!kind || !shouldRegrade(existing, criteria)) return { verdict: existing, regraded: false, judgeMs: 0 };
-  const adapter = deps.adapters.find((a) => a.kind === kind && a.judge);
   const sealed = record.artifacts[kind]?.at(-1);
-  if (!adapter?.judge || !sealed) return { verdict: existing, regraded: false, judgeMs: 0 };
-  const inputs = await adapter.judge.inputs(asJudged(record, kind, sealed.version), sealed.content).catch(() => undefined);
-  if (!inputs) return { verdict: existing, regraded: false, judgeMs: 0 };
+  const resolved = sealed ? await resolveJudgeInputs(deps.adapters, record, kind, sealed) : undefined;
+  if (!sealed || !resolved) return { verdict: existing, regraded: false, judgeMs: 0 };
   const synthetic: EvalCase = {
     hash: '', id: memo, datasetId: '', track: 'judge', title: memo, tags: [], labels: {},
     provenance: { capturedAt: '' }, draft: false, createdAt: '',
-    body: { artifactKind: kind, versions: [{ version: sealed.version, content: sealed.content, evidenceInputsBlob: deps.blobs.put(JSON.stringify(inputs)) }] },
+    body: { artifactKind: kind, ...(resolved.rubricName && { rubricName: resolved.rubricName }), versions: [{ version: sealed.version, content: sealed.content, evidenceInputsBlob: deps.blobs.put(JSON.stringify(resolved.inputs)) }] },
   };
   const out = await runJudgeTrial(synthetic, { track: 'judge', artifactKind: kind, judgeModel: criteria.evaluatorModels!.judgeModel, decisionModel: criteria.evaluatorModels!.decisionModel ?? null }, { track: 'judge' }, deps, memo);
   return { verdict: out.verdict, regraded: true, judgeMs: out.metrics.judgeMs };
