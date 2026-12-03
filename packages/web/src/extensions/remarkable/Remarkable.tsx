@@ -40,7 +40,7 @@ function Folder({ entry, open }: { entry: Entry; open: () => void }) {
       <span aria-hidden="true" className="relative block h-32">
         <span className="absolute inset-[10px_6px_0_14px] rotate-[4deg] rounded-[6px_10px_10px_10px] bg-line-strong" />
         <span className="absolute inset-[6px_10px_2px_8px] -rotate-3 rounded-[6px_10px_10px_10px] bg-line" />
-        <span className="absolute top-[-2px] left-2.5 h-3.5 w-11 rounded-t-md bg-[#3d8fb5]" />
+        <span className="absolute top-[-2px] left-2.5 h-3.5 w-11 rounded-t-md bg-link/75" />
         <span className="font-display absolute inset-[10px_8px_6px_10px] grid place-items-center rounded-[4px_10px_10px_10px] bg-link text-[26px] font-semibold text-on-ink">{n}</span>
       </span>
       <span className="text-[14.5px] font-semibold break-words">{entry.name}</span>

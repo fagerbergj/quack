@@ -1,15 +1,16 @@
 import { useState } from 'react';
+import { Badge, Button, Card, Select, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalRun, type EvalSessionRecord } from './api.ts';
-import { BTN_GHOST, BTN_SECONDARY, CARD, fmtCost, fmtDuration, fmtPct } from './format.ts';
+import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
 
-const VERDICT_TONE: Record<ComparisonReport['verdict'], string> = {
-  pass: 'bg-soft text-ink',
-  improved: 'bg-success-bg text-success',
-  mixed: 'bg-warning-bg text-warning',
-  regression: 'bg-danger-bg text-danger',
+const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
+  pass: 'neutral',
+  improved: 'success',
+  mixed: 'warning',
+  regression: 'danger',
 };
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
@@ -49,23 +50,23 @@ export function ComparisonView({ report, datasetId, baselines = [], onSwitchBase
   };
 
   return (
-    <section aria-label="Comparison report" className={`${CARD} flex flex-col gap-4`}>
+    <Card as="section" aria-label="Comparison report" className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name}</h2>
           <span className="text-xs text-muted">vs</span>
           {baselines.length > 1 && onSwitchBaseline ? (
-            <select aria-label="Compare against" value={report.baselineRunId} onChange={(e) => onSwitchBaseline(e.target.value)} className="h-8 max-w-56 rounded-lg border border-line bg-soft px-2 text-xs font-medium text-ink outline-none focus:border-accent focus:bg-surface">
+            <Select compact aria-label="Compare against" value={report.baselineRunId} onChange={(e) => onSwitchBaseline(e.target.value)} className="max-w-56 font-medium">
               {baselines.map((b) => <option key={b.id} value={b.id}>{b.name}{b.isBaseline ? ' (baseline)' : ''}</option>)}
-            </select>
+            </Select>
           ) : (
             <span className="text-[14px] font-medium text-ink-2">{report.baseline.name}</span>
           )}
-          <span className={`rounded-md px-2 py-0.5 text-[11px] font-semibold uppercase ${VERDICT_TONE[report.verdict]}`}>{report.verdict}</span>
+          <Badge shape="tag" tone={VERDICT_TONE[report.verdict]}>{report.verdict}</Badge>
         </div>
         <div className="flex items-center gap-1.5">
-          <button type="button" onClick={copyMd} className={BTN_SECONDARY}>{copied ? 'Copied Markdown' : 'Copy Markdown'}</button>
-          <button type="button" onClick={onClose} className={BTN_GHOST}>Close</button>
+          <Button onClick={copyMd}>{copied ? 'Copied Markdown' : 'Copy Markdown'}</Button>
+          <Button variant="ghost" onClick={onClose}>Close</Button>
         </div>
       </div>
 
@@ -145,7 +146,7 @@ export function ComparisonView({ report, datasetId, baselines = [], onSwitchBase
         <div role="region" aria-label="Trial session" className="rounded-xl border border-line bg-soft p-3.5 text-xs">
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="font-mono font-semibold text-ink">{inspected.sessionKey}</span>
-            <button type="button" onClick={() => setInspected(undefined)} className="cursor-pointer border-0 bg-transparent text-ink-2 hover:text-ink">Close</button>
+            <Button variant="ghost" size="sm" onClick={() => setInspected(undefined)}>Close</Button>
           </div>
           <p className="m-0 mb-2 text-ink-2 tabular-nums">
             status {inspected.outcome.status} · {inspected.turns} turns · {inspected.usage.input} in / {inspected.usage.cacheRead} cached / {inspected.usage.output} out
@@ -186,7 +187,7 @@ export function ComparisonView({ report, datasetId, baselines = [], onSwitchBase
           </table>
         </div>
       )}
-    </section>
+    </Card>
   );
 }
 

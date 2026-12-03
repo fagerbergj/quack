@@ -1,7 +1,6 @@
 import { useState } from 'react';
+import { Button, EmptyState, Field, ListCard, PageHeader } from '../../ui/index.ts';
 import { saveModelRate, type DeploymentModelRow } from './api.ts';
-import { BTN_SECONDARY, FIELD, LIST, LIST_ROW } from './format.ts';
-import { BackLink } from './ui.tsx';
 
 function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: () => void; setError: (m: string) => void }) {
   const [inRate, setInRate] = useState(String(row.rate?.inputPerMillion ?? 0));
@@ -28,7 +27,7 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
   };
 
   return (
-    <li className={`flex flex-col gap-3 px-4 py-3.5 ${LIST_ROW}`}>
+    <li className="flex flex-col gap-3 px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="font-mono text-[13.5px] font-semibold text-ink">{row.provider}/{row.modelId}</span>
         <div className="flex items-center gap-3">
@@ -36,23 +35,14 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
             <input type="checkbox" checked={localEq} onChange={(e) => (setLocalEq(e.target.checked), setSaved(false))} />
             Local equiv.
           </label>
-          <button type="button" onClick={save} className={BTN_SECONDARY}>Save</button>
+          <Button onClick={save}>Save</Button>
           {saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
         </div>
       </div>
       <div className="grid grid-cols-3 gap-2.5">
-        <label className="flex flex-col gap-1 text-xs text-muted">
-          In $/1M
-          <input type="number" step="0.01" value={inRate} onChange={(e) => (setInRate(e.target.value), setSaved(false))} className={`${FIELD} tabular-nums`} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted">
-          Cache $/1M
-          <input type="number" step="0.01" value={cacheRate} onChange={(e) => (setCacheRate(e.target.value), setSaved(false))} className={`${FIELD} tabular-nums`} />
-        </label>
-        <label className="flex flex-col gap-1 text-xs text-muted">
-          Out $/1M
-          <input type="number" step="0.01" value={outRate} onChange={(e) => (setOutRate(e.target.value), setSaved(false))} className={`${FIELD} tabular-nums`} />
-        </label>
+        <Field label="In $/1M" type="number" step="0.01" value={inRate} onChange={(e) => (setInRate(e.target.value), setSaved(false))} className="tabular-nums" />
+        <Field label="Cache $/1M" type="number" step="0.01" value={cacheRate} onChange={(e) => (setCacheRate(e.target.value), setSaved(false))} className="tabular-nums" />
+        <Field label="Out $/1M" type="number" step="0.01" value={outRate} onChange={(e) => (setOutRate(e.target.value), setSaved(false))} className="tabular-nums" />
       </div>
     </li>
   );
@@ -61,14 +51,13 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
 export function RatesTab({ models, reload, setError, onBack }: { models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void; onBack: () => void }) {
   return (
     <div className="flex flex-col gap-4">
-      <BackLink onBack={onBack} />
-      <h1 className="m-0 px-1 text-[20px] font-bold tracking-[-0.02em] text-ink">Model rates</h1>
+      <PageHeader title="Model rates" back={{ label: 'Evals', onClick: onBack }} />
       {!models.length ? (
-        <p className="m-0 px-1 text-sm text-muted">No deployment models configured.</p>
+        <EmptyState title="No deployment models configured." />
       ) : (
-        <ul className={LIST}>
+        <ListCard>
           {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
-        </ul>
+        </ListCard>
       )}
     </div>
   );

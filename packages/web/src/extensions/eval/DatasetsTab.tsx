@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Card, EmptyState, Field, ListCard, PageHeader, Section, Select } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { captureCase, createDataset, getDatasetVersions, patchCase, pinDatasetVersion, type Dataset, type DatasetVersion, type EvalCase, type EvalTrack } from './api.ts';
-import { BTN_PRIMARY, BTN_SECONDARY, CARD, FIELD, LIST, LIST_ROW, plural, SECTION_HEAD, trackLabel } from './format.ts';
-import { BackLink } from './ui.tsx';
+import { plural, trackLabel } from './format.ts';
 
 const EMPTY_DETAIL: { versions: DatasetVersion[]; drafts: EvalCase[] } = { versions: [], drafts: [] };
 
@@ -53,8 +53,8 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
     }
   };
 
-  return (
-    <section aria-label={ds.name} className={embedded ? 'flex flex-col gap-4' : `${CARD} flex flex-col gap-4`}>
+  const body = (
+    <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         {!embedded && (
           <div className="min-w-0">
@@ -65,42 +65,40 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Version note" className={FIELD} />
-          <button type="button" onClick={onPin} className={BTN_PRIMARY}>Pin v{ds.latestVersion + 1}</button>
+          <Field value={note} onChange={(e) => setNote(e.target.value)} placeholder="Version note" />
+          <Button variant="primary" onClick={onPin}>Pin v{ds.latestVersion + 1}</Button>
         </div>
       </div>
 
       <form onSubmit={onCapture} className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
-        <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" className={FIELD} />
-        <input value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Artifact kind (optional)" className={`${FIELD} sm:w-44`} />
-        <button type="submit" className={BTN_SECONDARY}>Capture</button>
+        <Field value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" />
+        <Field value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Artifact kind (optional)" className="sm:w-44" />
+        <Button type="submit">Capture</Button>
       </form>
 
       {drafts.length > 0 && (
-        <div>
-          <p className={SECTION_HEAD}>Draft cases</p>
+        <Section title="Draft cases">
           <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line p-0">
             {drafts.map((c) => (
               <li key={c.hash} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
                 <span title={c.title} className="min-w-0 flex-1 truncate font-medium text-ink">{c.title}</span>
-                <select
+                <Select
+                  compact
                   aria-label={`Label for ${c.title}`}
                   value={ds.track === 'agent' ? String(c.labels.quality ?? '') : c.labels.expectedPassed === undefined ? '' : c.labels.expectedPassed ? 'pass' : 'fail'}
                   onChange={(e) => setQuality(c, e.target.value)}
-                  className="h-8 rounded-lg border border-line bg-soft px-2 text-xs text-ink outline-none focus:border-accent focus:bg-surface"
                 >
                   <option value="">Unlabeled</option>
                   {ds.track === 'agent' ? <><option value="good">good</option><option value="bad">bad</option></> : <><option value="pass">expect pass</option><option value="fail">expect fail</option></>}
-                </select>
+                </Select>
               </li>
             ))}
           </ul>
-        </div>
+        </Section>
       )}
 
       {versions.length > 0 && (
-        <div>
-          <p className={SECTION_HEAD}>Pinned versions</p>
+        <Section title="Pinned versions">
           <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line p-0">
             {versions.map((v) => (
               <li key={v.version} className="flex items-center justify-between gap-2 px-3 py-2 text-xs tabular-nums">
@@ -109,10 +107,13 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
               </li>
             ))}
           </ul>
-        </div>
+        </Section>
       )}
-    </section>
+    </>
   );
+
+  if (embedded) return <section aria-label={ds.name} className="flex flex-col gap-4">{body}</section>;
+  return <Card as="section" aria-label={ds.name} className="flex flex-col gap-4">{body}</Card>;
 }
 
 export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBack }: {
@@ -143,54 +144,49 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
 
   return (
     <div className="flex flex-col gap-4">
-      <BackLink onBack={onBack} />
-      <header className="flex items-center justify-between gap-2 px-1">
-        <h1 className="m-0 text-[20px] font-bold tracking-[-0.02em] text-ink">Datasets</h1>
-        <button type="button" onClick={() => setCreating((v) => !v)} className={creating ? BTN_SECONDARY : BTN_PRIMARY}>
-          {creating ? 'Close' : 'New dataset'}
-        </button>
-      </header>
+      <PageHeader
+        title="Datasets"
+        back={{ label: 'Evals', onClick: onBack }}
+        actions={
+          <Button variant={creating ? 'secondary' : 'primary'} onClick={() => setCreating((v) => !v)}>
+            {creating ? 'Close' : 'New dataset'}
+          </Button>
+        }
+      />
 
       {creating && (
-        <form onSubmit={onCreate} className={`${CARD} grid gap-3 sm:grid-cols-2`}>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Dataset name
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New dataset name" required className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2">
-            Track
-            <select value={track} onChange={(e) => setTrack(e.target.value as EvalTrack)} className={FIELD}>
+        <Card>
+          <form onSubmit={onCreate} className="grid gap-3 sm:grid-cols-2">
+            <Field label="Dataset name" value={name} onChange={(e) => setName(e.target.value)} placeholder="New dataset name" required />
+            <Select label="Track" value={track} onChange={(e) => setTrack(e.target.value as EvalTrack)}>
               <option value="judge">Judge</option>
               <option value="agent">Agent</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-2 sm:col-span-2">
-            Description
-            <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description" className={FIELD} />
-          </label>
-          <div className="flex justify-end gap-2 sm:col-span-2">
-            <button type="button" onClick={() => setCreating(false)} className={BTN_SECONDARY}>Cancel</button>
-            <button type="submit" className={BTN_PRIMARY}>Create dataset</button>
-          </div>
-        </form>
+            </Select>
+            <Field label="Description" wrapperClassName="sm:col-span-2" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description" />
+            <div className="flex justify-end gap-2 sm:col-span-2">
+              <Button onClick={() => setCreating(false)}>Cancel</Button>
+              <Button type="submit" variant="primary">Create dataset</Button>
+            </div>
+          </form>
+        </Card>
       )}
 
       {datasets.length === 0 ? (
-        <p className="m-0 px-1 text-sm text-muted">No datasets yet.</p>
+        <EmptyState title="No datasets yet." />
       ) : (
         <>
-          <ul className={LIST}>
+          <ListCard>
             {datasets.map((d) => {
               const isSelected = selected?.id === d.id;
               const version = d.latestVersion > 0 ? `v${d.latestVersion}` : 'No versions';
               const right = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(' · ');
               return (
-                <li key={d.id} className={LIST_ROW}>
+                <li key={d.id}>
                   <button
                     type="button"
                     aria-current={isSelected ? 'true' : undefined}
                     onClick={() => setSelectedId(d.id)}
-                    className={`flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${LIST_ROW} ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}
+                    className={`flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
@@ -203,7 +199,7 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
                 </li>
               );
             })}
-          </ul>
+          </ListCard>
           {selected && <DatasetDetail ds={selected} reload={reload} setError={setError} />}
         </>
       )}

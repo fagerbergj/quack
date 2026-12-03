@@ -1,0 +1,41 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+
+/** Calm empty-state message; upgrades to a bordered card when detail copy or an action is provided. */
+export function EmptyState({ title, detail, action, className = '' }: {
+  title: string; detail?: string; action?: ReactNode; className?: string;
+}) {
+  if (!detail && !action) return <p className={`m-0 px-1 text-sm text-muted ${className}`.trim()}>{title}</p>;
+  return (
+    <div className={`flex flex-col items-start gap-2 rounded-xl border border-line bg-surface px-4 py-5 shadow-card ${className}`.trim()}>
+      <p className="m-0 text-[14.5px] font-semibold text-ink">{title}</p>
+      {detail && <p className="m-0 text-[13px] text-muted">{detail}</p>}
+      {action && <div className="mt-1">{action}</div>}
+    </div>
+  );
+}
+
+const FIXED_POS = 'fixed bottom-[calc(64px+var(--safe-b))] left-1/2 z-40 max-w-[calc(100vw-2rem)] -translate-x-1/2 lg:bottom-8 lg:left-[calc(50%+9rem)]';
+
+/** Status toast with an Undo action; focuses Undo on mount by default so deleted-row focus is never lost. */
+export function UndoBanner({ message, actionLabel = 'Undo', onUndo, autoFocus = true, inline = false, className = '' }: {
+  message: string; actionLabel?: string; onUndo: () => void; autoFocus?: boolean; inline?: boolean; className?: string;
+}) {
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (autoFocus) button.current?.focus();
+  }, [autoFocus]);
+  const pos = inline ? 'w-fit max-w-full' : FIXED_POS;
+  return (
+    <div role="status" className={`${pos} flex items-center gap-3 rounded-xl border border-line-strong bg-surface py-1 pr-1 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
+      <span className="truncate">{message}</span>
+      <button
+        ref={button}
+        type="button"
+        onClick={onUndo}
+        className="focus-ring min-h-11 flex-none cursor-pointer rounded-lg border-0 bg-transparent px-3 font-semibold text-accent-ink hover:bg-soft"
+      >
+        {actionLabel}
+      </button>
+    </div>
+  );
+}

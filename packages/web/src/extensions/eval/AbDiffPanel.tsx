@@ -1,6 +1,6 @@
 import { useState } from 'react';
+import { Button, Field } from '../../ui/index.ts';
 import { savePreference, type AbWinner, type EvalSessionRecord } from './api.ts';
-import { BTN_GHOST, BTN_SECONDARY } from './format.ts';
 
 function firstArtifactText(s: EvalSessionRecord): string {
   for (const [kind, vs] of Object.entries(s.artifacts)) {
@@ -54,7 +54,7 @@ export function AbDiffPanel({
             Blind mode
           </label>
         </div>
-        <button type="button" onClick={onClose} className={BTN_GHOST}>Close</button>
+        <Button variant="ghost" onClick={onClose}>Close</Button>
       </div>
 
       <div className="grid gap-2.5 md:grid-cols-2">
@@ -70,10 +70,10 @@ export function AbDiffPanel({
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
-        <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional preference note" className="min-h-10 min-w-44 flex-1 rounded-[10px] border border-line bg-surface px-3 py-1.5 text-xs text-ink outline-none focus:border-accent sm:min-h-[34px]" />
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('A')} className={BTN_SECONDARY}>A is better</button>
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('tie')} className={BTN_SECONDARY}>Tie</button>
-        <button type="button" disabled={saving || Boolean(voted)} onClick={() => vote('B')} className={BTN_SECONDARY}>B is better</button>
+        <Field value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional preference note" className="min-w-44 flex-1 bg-surface text-xs" />
+        <Button disabled={saving || Boolean(voted)} onClick={() => vote('A')}>A is better</Button>
+        <Button disabled={saving || Boolean(voted)} onClick={() => vote('tie')}>Tie</Button>
+        <Button disabled={saving || Boolean(voted)} onClick={() => vote('B')}>B is better</Button>
         {voted && <span role="status" className="font-medium text-accent-ink">{voted}</span>}
       </div>
     </div>
