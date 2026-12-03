@@ -2,7 +2,7 @@ import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { stepLabel } from '../../step.ts';
-import type { ArchivedSession, BackfillStatus, MemoryStats, SearchHit, SessionChunksResponse } from './api.ts';
+import type { ArchiveChunk, ArchivedSession, BackfillStatus, MemoryStats, SearchHit, SessionChunksResponse } from './api.ts';
 import { Memory } from './Memory.tsx';
 
 type FetchCall = { method: string; url: string; body?: unknown };
@@ -65,34 +65,42 @@ const makeHit = (id: string, over: Partial<SearchHit> = {}): SearchHit => ({
   ...over,
 });
 
-const makeChunks = (sessionKey: string, over: Partial<SessionChunksResponse> = {}): SessionChunksResponse => ({
-  sessionKey,
-  totalChunks: 6,
-  startIdx: 2,
-  endIdx: 5,
-  chunks: [
-    {
-      chunkIdx: 2,
-      sourceKind: 'artifact',
-      artifactKind: 'research.report',
-      title: 'Auth architecture notes',
-      heading: 'Background',
-      date: '2026-11-18',
-      text: 'Earlier context chunk before the match.',
-      urls: [],
-    },
-    {
-      chunkIdx: 3,
-      sourceKind: 'artifact',
-      artifactKind: 'research.report',
-      title: 'Auth architecture notes',
-      heading: 'Token refresh flow',
-      date: '2026-11-18',
-      text: 'Full verbatim chunk text explaining token rotation.',
-      urls: ['https://docs.example.com/auth/tokens'],
-    },
-  ],
-  ...over,
+const makeChunkSeries = (count: number, overrides: Record<number, Partial<ArchiveChunk>> = {}): ArchiveChunk[] =>
+  Array.from({ length: count }, (_, chunkIdx) => ({
+    chunkIdx,
+    sourceKind: 'artifact',
+    artifactKind: 'research.report',
+    title: 'Auth architecture notes',
+    heading: `Section ${chunkIdx}`,
+    date: '2026-11-18',
+    text: `Verbatim body for chunk ${chunkIdx}.`,
+    urls: [],
+    ...overrides[chunkIdx],
+  }));
+
+// Mirrors the backend clamp (at most 5 chunks per read: end <= start + 4).
+function serveClampedChunks(sessionKey: string, all: ArchiveChunk[], params: URLSearchParams): SessionChunksResponse {
+  const totalChunks = all.length;
+  const rawStart = Math.max(0, Number(params.get('start') ?? 0));
+  const rawEnd = Number(params.get('end') ?? rawStart + 4);
+  const startIdx = Math.min(rawStart, Math.max(0, totalChunks - 1));
+  const clampedEnd = totalChunks === 0 ? -1 : Math.min(totalChunks - 1, Math.max(startIdx, rawEnd), startIdx + 4);
+  return {
+    sessionKey,
+    totalChunks,
+    startIdx,
+    endIdx: clampedEnd,
+    chunks: totalChunks === 0 ? [] : all.slice(startIdx, clampedEnd + 1),
+  };
+}
+
+const DEFAULT_CHUNKS = makeChunkSeries(6, {
+  2: { heading: 'Background', text: 'Earlier context chunk before the match.' },
+  3: {
+    heading: 'Token refresh flow',
+    text: 'Full verbatim chunk text explaining token rotation.',
+    urls: ['https://docs.example.com/auth/tokens'],
+  },
 });
 
 function createMockServer(opts: {
@@ -136,7 +144,7 @@ function createMockServer(opts: {
       const chunksMatch = /^\/apps\/memory\/sessions\/([^/]+)\/chunks$/.exec(u.pathname);
       if (method === 'GET' && chunksMatch) {
         const key = decodeURIComponent(chunksMatch[1]!);
-        return jsonRes(opts.chunks ? opts.chunks(key, u.searchParams) : makeChunks(key));
+        return jsonRes(opts.chunks ? opts.chunks(key, u.searchParams) : serveClampedChunks(key, DEFAULT_CHUNKS, u.searchParams));
       }
       const restoreMatch = /^\/apps\/memory\/sessions\/([^/]+)\/restore$/.exec(u.pathname);
       if (method === 'POST' && restoreMatch) {
@@ -176,7 +184,7 @@ describe('Memory page', () => {
           artifactKinds: ['remarkable.transcript'],
         }),
       ],
-      chunks: (key) => makeChunks(key, { startIdx: 0, endIdx: 1, totalChunks: 5 }),
+      chunks: (key, params) => serveClampedChunks(key, DEFAULT_CHUNKS, params),
     });
 
     render(<Memory rows={undefined} />);
@@ -192,7 +200,58 @@ describe('Memory page', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
 
     expect(await screen.findByText('Full verbatim chunk text explaining token rotation.')).toBeInTheDocument();
-    expect(api.calls.some((c) => c.method === 'GET' && c.url.includes('apps/memory/sessions/remarkable%3Astandup/chunks?start=0&end=4'))).toBe(true);
+    expect(api.calls.some((c) => c.method === 'GET' && c.url === 'apps/memory/sessions/remarkable%3Astandup/chunks?start=0&end=4')).toBe(true);
+  });
+
+  test('paginates More chunks and Earlier chunks by shifting the 5-chunk window under server clamping', async () => {
+    const user = userEvent.setup();
+    const twelveChunks = makeChunkSeries(12);
+    const api = createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [makeSession('research:long', { title: 'Long report', chunks: 12 })],
+      chunks: (key, params) => serveClampedChunks(key, twelveChunks, params),
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Long report' });
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Long report' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
+
+    expect(await screen.findByText('Showing chunks 0–4 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 0.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 4.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Earlier chunks' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'More chunks' }));
+    expect(await screen.findByText('Showing chunks 5–9 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 5.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 9.')).toBeInTheDocument();
+    expect(screen.queryByText('Verbatim body for chunk 0.')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'More chunks' }));
+    expect(await screen.findByText('Showing chunks 10–11 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 10.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 11.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More chunks' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Earlier chunks' }));
+    expect(await screen.findByText('Showing chunks 5–9 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 5.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Earlier chunks' }));
+    expect(await screen.findByText('Showing chunks 0–4 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 0.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Earlier chunks' })).toBeNull();
+
+    const chunkUrls = api.calls.filter((c) => c.url.includes('/chunks')).map((c) => c.url);
+    expect(chunkUrls).toEqual([
+      'apps/memory/sessions/research%3Along/chunks?start=0&end=4',
+      'apps/memory/sessions/research%3Along/chunks?start=5&end=9',
+      'apps/memory/sessions/research%3Along/chunks?start=10&end=14',
+      'apps/memory/sessions/research%3Along/chunks?start=5&end=9',
+      'apps/memory/sessions/research%3Along/chunks?start=0&end=4',
+    ]);
   });
 
   test('renders empty archive state, triggers backfill, and polls until completion', async () => {

@@ -3,7 +3,7 @@ import { Badge, Button } from '../../ui/index.ts';
 import { getSessionChunks, type ArchiveChunk, type SessionChunksResponse } from './api.ts';
 import { formatUrlLabel, kindTone, safeExternalUrl } from './format.ts';
 
-const PAGE_STEP = 5;
+const PAGE_SIZE = 5;
 
 export function SourceUrls({ urls, maxVisible = 3 }: { urls: string[]; maxVisible?: number }) {
   const [expanded, setExpanded] = useState(false);
@@ -70,7 +70,10 @@ export function ChunkViewer({
   focusChunkIdx?: number;
   onClose: () => void;
 }) {
-  const [range, setRange] = useState({ start: initialStart, end: initialEnd });
+  const [range, setRange] = useState(() => {
+    const start = Math.max(0, initialStart);
+    return { start, end: Math.min(Math.max(start, initialEnd), start + PAGE_SIZE - 1) };
+  });
   const [state, setState] = useState<{ key: string; data?: SessionChunksResponse; error: string }>({
     key: '',
     error: '',
@@ -94,6 +97,18 @@ export function ChunkViewer({
   const canLoadEarlier = data !== undefined && data.startIdx > 0;
   const canLoadMore = data !== undefined && data.endIdx + 1 < data.totalChunks;
 
+  const showEarlier = () =>
+    setRange((r) => {
+      const nextEnd = Math.max(0, (data?.startIdx ?? r.start) - 1);
+      return { start: Math.max(0, nextEnd - (PAGE_SIZE - 1)), end: nextEnd };
+    });
+
+  const showMore = () =>
+    setRange((r) => {
+      const nextStart = (data?.endIdx ?? r.end) + 1;
+      return { start: nextStart, end: nextStart + PAGE_SIZE - 1 };
+    });
+
   return (
     <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-line bg-soft p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -104,22 +119,12 @@ export function ChunkViewer({
         </span>
         <div className="flex items-center gap-1.5">
           {canLoadEarlier && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={loading}
-              onClick={() => setRange((r) => ({ start: Math.max(0, r.start - PAGE_STEP), end: r.end }))}
-            >
+            <Button size="sm" variant="secondary" disabled={loading} onClick={showEarlier}>
               Earlier chunks
             </Button>
           )}
           {canLoadMore && (
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={loading}
-              onClick={() => setRange((r) => ({ start: r.start, end: r.end + PAGE_STEP }))}
-            >
+            <Button size="sm" variant="secondary" disabled={loading} onClick={showMore}>
               More chunks
             </Button>
           )}
