@@ -1,0 +1,179 @@
+import type { ChunkFilter, MemoryDb, SourceKind, StoredChunk } from './db.ts';
+import { cosineSimilarity, fromEmbeddingBlob, type Embedder } from './embed.ts';
+
+export type SearchMode = 'rrf' | 'fts' | 'vector';
+
+export type SearchParams = {
+  query: string;
+  mode?: SearchMode;
+  sourceKind?: SourceKind;
+  artifactKind?: string;
+  limit?: number;
+  maxPerSession?: number;
+};
+
+export type SearchHit = {
+  id: string;
+  sessionKey: string;
+  chunkIdx: number;
+  sourceKind: SourceKind;
+  artifactKind: string | null;
+  title: string;
+  heading: string;
+  date: string;
+  snippet: string;
+  urlsCount: number;
+  urls: string[];
+  score: number;
+};
+
+export type ChunkWindow = {
+  sessionKey: string;
+  totalChunks: number;
+  startIdx: number;
+  endIdx: number;
+  chunks: Array<{
+    chunkIdx: number;
+    sourceKind: SourceKind;
+    artifactKind: string | null;
+    title: string;
+    heading: string;
+    date: string;
+    text: string;
+    urls: string[];
+  }>;
+};
+
+const RRF_K = 60;
+const POOL_SIZE = 40;
+const DEFAULT_LIMIT = 6;
+const MAX_LIMIT = 25;
+const DEFAULT_MAX_PER_SESSION = 2;
+const MAX_WINDOW_CHUNKS = 5;
+const SNIPPET_CHARS = 240;
+
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'what', 'which', 'when', 'where',
+  'how', 'why', 'who', 'are', 'was', 'were', 'did', 'does', 'can', 'could', 'should', 'would',
+  'about', 'into', 'our', 'your', 'you', 'they', 'their', 'them', 'there', 'here', 'been', 'will',
+  'not', 'but', 'all', 'any', 'some', 'more', 'most', 'very', 'just', 'like', 'also', 'than',
+]);
+
+/** Splits punctuation and hyphens into safe quoted FTS5 OR terms with common stopwords removed. */
+export function buildFtsQuery(raw: string): string {
+  const words = raw.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  const filtered = words.filter((t) => t.length >= 2 && !STOPWORDS.has(t));
+  const unique = [...new Set(filtered)].slice(0, 14);
+  return unique.length ? unique.map((t) => `"${t}"`).join(' OR ') : '';
+}
+
+const makeSnippet = (text: string): string => {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > SNIPPET_CHARS ? `${flat.slice(0, SNIPPET_CHARS - 1).trimEnd()}…` : flat;
+};
+
+const toHit = (chunk: StoredChunk, score: number): SearchHit => ({
+  id: chunk.id,
+  sessionKey: chunk.sessionKey,
+  chunkIdx: chunk.chunkIdx,
+  sourceKind: chunk.sourceKind,
+  artifactKind: chunk.artifactKind,
+  title: chunk.title,
+  heading: chunk.heading,
+  date: chunk.date,
+  snippet: makeSnippet(chunk.text),
+  urlsCount: chunk.urls.length,
+  urls: chunk.urls,
+  score,
+});
+
+function pickDiverse(
+  ranked: ReadonlyArray<{ chunk: StoredChunk; score: number }>,
+  limit: number,
+  maxPerSession: number,
+): SearchHit[] {
+  const out: SearchHit[] = [];
+  const perSession = new Map<string, number>();
+  for (const item of ranked) {
+    const count = perSession.get(item.chunk.sessionKey) ?? 0;
+    if (count >= maxPerSession) continue;
+    perSession.set(item.chunk.sessionKey, count + 1);
+    out.push(toHit(item.chunk, item.score));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function rankVector(db: MemoryDb, qVec: Float32Array, filter: ChunkFilter, pool: number): Array<{ chunk: StoredChunk; score: number }> {
+  const candidates = db.listChunks(filter);
+  return candidates
+    .map((chunk) => ({ chunk, score: cosineSimilarity(qVec, fromEmbeddingBlob(chunk.embedding)) }))
+    .sort((a, b) => b.score - a.score)
+    .slice(0, pool);
+}
+
+function fuseRrf(
+  fts: ReadonlyArray<{ chunk: StoredChunk }>,
+  vec: ReadonlyArray<{ chunk: StoredChunk }>,
+): Array<{ chunk: StoredChunk; score: number }> {
+  const scores = new Map<string, { chunk: StoredChunk; score: number }>();
+  const add = (chunk: StoredChunk, rank: number) => {
+    const cur = scores.get(chunk.id);
+    const delta = 1 / (RRF_K + rank + 1);
+    scores.set(chunk.id, { chunk, score: (cur?.score ?? 0) + delta });
+  };
+  fts.forEach((item, i) => add(item.chunk, i));
+  vec.forEach((item, i) => add(item.chunk, i));
+  return [...scores.values()].sort((a, b) => b.score - a.score);
+}
+
+/** Searches archived chunks via Hybrid RRF (default), FTS5, or vector cosine similarity with per-session diversity capping. */
+export async function searchArchive(db: MemoryDb, embedder: Embedder, params: SearchParams): Promise<SearchHit[]> {
+  const mode: SearchMode = params.mode ?? 'rrf';
+  const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT)));
+  const maxPerSession = Math.max(1, Math.floor(params.maxPerSession ?? DEFAULT_MAX_PER_SESSION));
+  const filter: ChunkFilter = { sourceKind: params.sourceKind, artifactKind: params.artifactKind };
+
+  if (mode === 'fts') {
+    const fq = buildFtsQuery(params.query);
+    if (!fq) return [];
+    const fts = db.searchFts(fq, filter, POOL_SIZE).map((r) => ({ chunk: r.chunk, score: r.bm25 }));
+    return pickDiverse(fts, limit, maxPerSession);
+  }
+
+  const [qVec] = await embedder([params.query]);
+  if (!qVec) return [];
+  const vec = rankVector(db, qVec, filter, POOL_SIZE);
+  if (mode === 'vector') return pickDiverse(vec, limit, maxPerSession);
+
+  const fq = buildFtsQuery(params.query);
+  const fts = fq ? db.searchFts(fq, filter, POOL_SIZE) : [];
+  return pickDiverse(fuseRrf(fts, vec), limit, maxPerSession);
+}
+
+/** Reads a verbatim L2 window of chunks (capped at 5 chunks per call) with hydrated URLs. */
+export function readChunkWindow(db: MemoryDb, sessionKey: string, startIdx = 0, endIdx?: number): ChunkWindow | undefined {
+  const start = Math.max(0, Math.floor(startIdx));
+  const probe = db.readChunks(sessionKey, 0, -1);
+  if (probe.total === 0) return undefined;
+  const clampedStart = Math.min(start, probe.total - 1);
+  const requestedEnd = endIdx === undefined ? clampedStart + 2 : Math.floor(endIdx);
+  const end = Math.min(probe.total - 1, Math.max(clampedStart, requestedEnd), clampedStart + MAX_WINDOW_CHUNKS - 1);
+  const { total, chunks } = db.readChunks(sessionKey, clampedStart, end);
+  return {
+    sessionKey,
+    totalChunks: total,
+    startIdx: clampedStart,
+    endIdx: end,
+    chunks: chunks.map((c) => ({
+      chunkIdx: c.chunkIdx,
+      sourceKind: c.sourceKind,
+      artifactKind: c.artifactKind,
+      title: c.title,
+      heading: c.heading,
+      date: c.date,
+      text: c.text,
+      urls: c.urls,
+    })),
+  };
+}

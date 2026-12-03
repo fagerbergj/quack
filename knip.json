@@ -37,6 +37,7 @@
         "@quack/github",
         "@quack/home",
         "@quack/judge",
+        "@quack/memory",
         "@quack/remarkable",
         "@quack/research",
         "@quack/schedules",
