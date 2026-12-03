@@ -1,6 +1,6 @@
 {
   "name": "researcher",
-  "version": 12,
+  "version": 13,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
@@ -13,6 +13,7 @@
       }
     },
     "coding": {},
+    "memory": {},
     "research": {},
     "subagent": {}
   }

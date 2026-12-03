@@ -1,0 +1,183 @@
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { inProcessFetch, type LoopEvent } from '@quack/sdk';
+import { createMemoryApp } from '../src/app.ts';
+import type { ArchiveStats } from '../src/db.ts';
+import type { ExportedSession } from '../src/extract.ts';
+import type { BackfillStatus } from '../src/indexer.ts';
+import type { ChunkWindow, SearchHit } from '../src/search.ts';
+import { resolveSettings, settingsProblems } from '../src/settings.ts';
+
+function makeDeterministicEmbedder() {
+  let calls = 0;
+  const embedder = async (texts: readonly string[]): Promise<Float32Array[]> => {
+    calls++;
+    return texts.map((t) => {
+      const lower = t.toLowerCase();
+      return Float32Array.from([
+        lower.includes('lint') || lower.includes('clippy') ? 1 : 0.1,
+        lower.includes('rack') || lower.includes('omada') ? 1 : 0.1,
+        lower.includes('hubbard') || lower.includes('waiver') ? 1 : 0.1,
+      ]);
+    });
+  };
+  return { embedder, calls: () => calls };
+}
+
+describe('settings validation', () => {
+  test('accepts valid settings and rejects invalid keys or values', () => {
+    assert.deepEqual(settingsProblems(undefined), []);
+    assert.deepEqual(settingsProblems({ embedProvider: 'local', embedModel: 'qwen3-embed', agents: ['quack'], maxConcurrency: 2 }), []);
+    assert.ok(settingsProblems('bad').length > 0);
+    assert.ok(settingsProblems({ extra: true }).some((p) => p.includes('extra')));
+    assert.ok(settingsProblems({ embedProvider: '' }).length > 0);
+    assert.ok(settingsProblems({ agents: [123] }).length > 0);
+    assert.ok(settingsProblems({ maxConcurrency: 5 }).length > 0);
+    assert.equal(resolveSettings(undefined).embedModel, 'qwen3-embed');
+  });
+});
+
+describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
+  test('indexes via run.ended, deduplicates, backfills across pages idempotently, and handles exclude/restore', async () => {
+    let clock = 1_700_000_000_000;
+    const exportsByKey: Record<string, ExportedSession> = {
+      'research:lint': {
+        session: { key: 'research:lint', agent: 'researcher', title: 'Rust & Go Linting', lastActivity: '2026-11-22T10:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', model: [{ role: 'toolResult', toolName: 'web_fetch', content: [{ type: 'text', text: '[s1] https://rust-lang.github.io/rust-clippy/\n\nClippy docs' }] }] },
+        ],
+        artifacts: [
+          { kind: 'research.report', version: 1, sealedAt: Date.parse('2026-11-22T10:00:00Z'), verdict: { passed: true }, content: '## Findings\nUse clippy for Rust linting and golangci-lint for Go [s1].' },
+        ],
+      },
+      'home:main': {
+        session: { key: 'home:main', agent: 'quack', title: 'Home Chat', lastActivity: '2026-11-23T10:00:00Z' },
+        transcript: [
+          { kind: 'pi.user', model: [{ role: 'user', content: 'Remember my Omada rack switch uses a 10G SFP+ DAC uplink cable.' }] },
+        ],
+      },
+    };
+
+    const exportFetches: string[] = [];
+    const distributorFetch: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/sessions') {
+        const token = url.searchParams.get('pageToken');
+        if (!token) {
+          return new Response(JSON.stringify({
+            sessions: [
+              { key: 'research:lint', agent: 'researcher', state: 'stopped' },
+              { key: 'pr:999', agent: 'reviewer', state: 'stopped' },
+              { key: 'home:running', agent: 'quack', state: 'running' },
+              { key: 'dogfood:test', agent: 'quack', state: 'stopped' },
+              { key: 'canary:daily', agent: 'quack', state: 'stopped' },
+            ],
+            nextPageToken: 'page2',
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          sessions: [{ key: 'home:main', agent: 'quack', state: 'stopped' }],
+        }), { status: 200 });
+      }
+      const m = /^\/sessions\/([^/]+)\/export$/.exec(url.pathname);
+      if (m) {
+        const key = decodeURIComponent(m[1]!);
+        exportFetches.push(key);
+        const found = exportsByKey[key];
+        return found ? new Response(JSON.stringify(found), { status: 200 }) : new Response('{}', { status: 404 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    let listener: ((session: string, event: LoopEvent) => void) | undefined;
+    const emb = makeDeterministicEmbedder();
+    const app = createMemoryApp(
+      {
+        settings: { embedProvider: 'local', embedModel: 'qwen3-embed', maxConcurrency: 2 },
+        dbPath: ':memory:',
+        distributorUrl: 'http://distributor.local',
+        fetch: distributorFetch,
+        deployment: {},
+        env: {},
+        subscribe: (on) => {
+          listener = on;
+          return () => { listener = undefined; };
+        },
+      },
+      { embedder: emb.embedder, now: () => (clock += 1000) },
+    );
+
+    const api = inProcessFetch((req, res) => app.handle(req, res));
+
+    try {
+      // Burst run.ended events for the same session deduplicate cleanly.
+      const runEndedEvent: LoopEvent = { seq: 1, id: 'e1', at: clock, type: 'run.ended', data: { run: 1, outcome: 'succeeded', failedSteps: [] } };
+      listener!('research:lint', runEndedEvent);
+      listener!('research:lint', runEndedEvent);
+      await app.indexer.drain();
+
+      assert.equal(exportFetches.filter((k) => k === 'research:lint').length, 1);
+
+      // Backfill paginates all sessions, skips already-indexed unchanged + ineligible/running/dogfood.
+      const bfRes = await api('http://memory.local/backfill', { method: 'POST' });
+      assert.equal(bfRes.status, 202);
+      await app.indexer.drain();
+
+      const stats = (await (await api('http://memory.local/stats')).json()) as ArchiveStats & { backfill: BackfillStatus };
+      assert.equal(stats.totalSessions, 2);
+      assert.equal(stats.totalChunks, 2);
+      assert.equal(stats.artifactsByKind['research.report'], 1);
+      assert.equal(stats.backfill.running, false);
+      assert.equal(stats.backfill.scanned, 6);
+      assert.equal(stats.backfill.indexed, 1);
+      assert.equal(stats.backfill.skipped, 5);
+      assert.equal(stats.backfill.errors, 0);
+      // Ineligible sessions never fetched /export.
+      assert.ok(!exportFetches.includes('pr:999'));
+      assert.ok(!exportFetches.includes('home:running'));
+      assert.ok(!exportFetches.includes('dogfood:test'));
+      assert.ok(!exportFetches.includes('canary:daily'));
+
+      // Second backfill is completely idempotent (0 new embeds).
+      const embedCallsBefore = emb.calls();
+      const bf2 = await app.indexer.runBackfill();
+      assert.equal(bf2.indexed, 0);
+      assert.equal(bf2.skipped, 6);
+      assert.equal(emb.calls(), embedCallsBefore);
+
+      // POST /search + GET /sessions + GET /sessions/:key/chunks work over HTTP.
+      const searchRes = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'clippy rust', mode: 'rrf', sourceKind: 'artifact', artifactKind: 'research.report' }),
+      });
+      assert.equal(searchRes.status, 200);
+      const searchData = (await searchRes.json()) as { hits: SearchHit[] };
+      assert.equal(searchData.hits.length, 1);
+      assert.equal(searchData.hits[0]!.sessionKey, 'research:lint');
+      assert.equal(searchData.hits[0]!.urlsCount, 1);
+
+      const chunksRes = await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/chunks?start=0&end=2`);
+      assert.equal(chunksRes.status, 200);
+      const chunksData = (await chunksRes.json()) as ChunkWindow;
+      assert.deepEqual(chunksData.chunks[0]!.urls, ['https://rust-lang.github.io/rust-clippy/']);
+
+      // DELETE excludes and purges chunks; POST /restore un-excludes and re-indexes.
+      const delRes = await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}`, { method: 'DELETE' });
+      assert.equal(delRes.status, 200);
+      assert.equal((await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/chunks`)).status, 404);
+
+      const restoreRes = await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/restore`, { method: 'POST' });
+      assert.equal(restoreRes.status, 200);
+      await app.indexer.drain();
+      assert.equal((await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/chunks`)).status, 200);
+
+      // Validation & method checks.
+      assert.equal((await api('http://memory.local/stats', { method: 'POST' })).status, 405);
+      assert.equal((await api('http://memory.local/search', { method: 'POST', body: JSON.stringify({ query: '' }) })).status, 400);
+      assert.equal((await api('http://memory.local/nope')).status, 404);
+    } finally {
+      await app.stop();
+    }
+  });
+});
