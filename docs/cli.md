@@ -1,6 +1,11 @@
 # The quack CLI
 
-`packages/cli`: operations and scripting against a distributor, no chat TUI. `quack --help` lists every command; `--json` prints the API's JSON unchanged. The server is `--url`, else `--server NAME`, else `$QUACK_URL`, else the current saved server (see [Servers](#servers)), else `http://localhost:8080`. A saved server sends its saved token; otherwise `$QUACK_ADMIN_TOKEN` is sent when set. An API error prints its problem `detail`. Exit codes: 0 ok, 1 error or failed run, 2 not found.
+`packages/cli` provides operations and scripting against a distributor (no chat TUI). Run `quack --help` for the full command list.
+
+- **Output**: Pass `--json` to print the API's JSON unchanged. API errors print their problem `detail`.
+- **Server resolution**: `--url`, then `--server NAME`, then `$QUACK_URL`, then the current saved server (see [Servers](#servers)), and finally `http://localhost:8080`.
+- **Auth**: A saved server sends its saved token; otherwise `$QUACK_ADMIN_TOKEN` is sent when set.
+- **Exit codes**: `0` ok, `1` error or failed run, `2` not found.
 
 | Command | Does |
 | --- | --- |
@@ -38,7 +43,9 @@ $ quack server
 prod  http://100.64.0.6:18081  reachable, version eca6df0c2618 built 2026-11-09T22:15:04Z
 ```
 
-`--token T` saves an admin token with the server, sent in place of `$QUACK_ADMIN_TOKEN`; `list` says only whether one is saved. `server remove NAME` forgets one, and removing the current server leaves none current. The servers live in `$XDG_CONFIG_HOME/quack/config.json` (`~/.config/quack/config.json` by default), written whole with mode 0600. A config the CLI cannot read is never overwritten: commands warn and fall back to `http://localhost:8080`, and `server add`, `use` and `remove` refuse until it is fixed or deleted.
+- **Tokens and removal**: `--token T` saves an admin token with the server (used instead of `$QUACK_ADMIN_TOKEN`); `list` reports only whether a token is saved. `server remove NAME` deletes an entry, leaving none current if it was active.
+- **Config storage**: Saved servers live in `$XDG_CONFIG_HOME/quack/config.json` (`~/.config/quack/config.json` by default), written atomically with mode `0600`.
+- **Unreadable config**: Never overwritten—commands warn and fall back to `http://localhost:8080`, while `server add`, `use`, and `remove` refuse until the file is fixed or deleted.
 
 ## Queries and pages
 
@@ -67,11 +74,16 @@ A list prints one page, of at most `--page-size` rows (the server's default 100,
 
 ## New sessions
 
-`new` mints the key `<agent>:<uuid>`, or `ui:<uuid>` without `--agent`. Pages find their sessions by key prefix, so `quack new --agent contracts 'A REST contract for ...'` makes a `contracts:` session that Contract Studio lists. `--key K` starts the session at that key instead, `quack new --key contracts:sessions-v11 --agent contracts '...'`, and refuses a key that exists: send to that one with `send`.
+- **Default key**: `new` mints `<agent>:<uuid>`, or `ui:<uuid>` when `--agent` is omitted.
+- **Prefix routing**: Pages find sessions by key prefix, so `quack new --agent contracts 'A REST contract for ...'` creates a `contracts:` session listed in Contract Studio.
+- **Explicit key**: `--key K` starts at a chosen key (for example, `quack new --key contracts:sessions-v11 --agent contracts '...'`) and refuses if that key already exists (use `send` instead).
 
 ## Verdicts
 
-`show --verdict` adds the judge's verdict on each kind's newest version, when it has one: passed or failed (or failed and released at the revision limit, after `maxRevisions` revisions whose model checks ran, or at the gate limit, after 5 versions in a row that failed a code gate and so ran no model check), the score, the rubric and its version, the failed gates, and each failed check with its first note cut to one line. Verdicts are not on the REST artifact rows, so `--verdict` reads them from the session's socket, which starts a stopped session's process as opening it in the web UI does. `--json` adds them as `verdicts`.
+`show --verdict` attaches the judge's verdict for each kind's newest version (and adds a `verdicts` field under `--json`).
+
+- **Reported fields**: Outcome (`passed`, `failed`, or failed and released at `maxRevisions` model-checked revisions or after 5 consecutive code-gate failures), score, rubric and version, failed gates, and each failed check with its first note trimmed to one line.
+- **Session process note**: Because verdicts are absent from REST artifact rows, `--verdict` reads them from the session socket, starting a stopped session process just as opening it in the web UI does.
 
 ```
 $ quack show --verdict 'github:fagerbergj/quack#2238'
