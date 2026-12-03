@@ -3,13 +3,14 @@ import { describe, test } from 'node:test';
 import { extractSession, sessionExclusionReason, type ExportedSession } from '../src/extract.ts';
 
 describe('extractSession hygiene & deterministic filtering', () => {
-  test('excludes ineligible agents, running sessions, and dogfood/smoke keys', () => {
+  test('excludes ineligible agents, running sessions, and dogfood/smoke/canary keys', () => {
     assert.equal(sessionExclusionReason({ key: 'pr:123', agent: 'reviewer', state: 'stopped' }), 'ineligible_agent');
     assert.equal(sessionExclusionReason({ key: 'contracts:1', agent: 'contracts', state: 'stopped' }), 'ineligible_agent');
     assert.equal(sessionExclusionReason({ key: 'x:1', agent: '', state: 'stopped' }), 'ineligible_agent');
     assert.equal(sessionExclusionReason({ key: 'home:main', agent: 'quack', state: 'running' }), 'running');
     assert.equal(sessionExclusionReason({ key: 'dogfood:42', agent: 'quack', state: 'stopped' }), 'excluded_key');
     assert.equal(sessionExclusionReason({ key: 'smoke-check', agent: 'researcher', state: 'stopped' }), 'excluded_key');
+    assert.equal(sessionExclusionReason({ key: 'canary:probe-1', agent: 'quack', state: 'stopped' }), 'excluded_key');
     assert.equal(sessionExclusionReason({ key: 'home:dogfood-1', agent: 'quack', state: 'stopped' }), 'excluded_key');
     assert.equal(sessionExclusionReason({ key: 'ui:trace-check-9', agent: 'quack', state: 'stopped' }), 'excluded_key');
     assert.equal(sessionExclusionReason({ key: 'home:main', agent: 'quack', state: 'stopped' }), undefined);
@@ -63,7 +64,7 @@ describe('extractSession hygiene & deterministic filtering', () => {
 });
 
 describe('extractSession artifact extraction', () => {
-  test('research.report indexes latest passed version only, chunks by headings <=1500 chars, hydrates [sN] URLs, and keeps inline URLs and [repo:...]', () => {
+  test('research.report indexes latest passed version only, chunks by headings <=1500 chars, hydrates [sN] URLs, drops unfetched inline URLs, and keeps [repo:...]', () => {
     const longPara = 'Deterministic static analysis signal details for code quality metrics. '.repeat(35);
     const exported: ExportedSession = {
       session: { key: 'research:slop', agent: 'researcher', title: 'Code Slop Signals', lastActivity: '2026-11-24T01:00:00Z' },
@@ -75,6 +76,10 @@ describe('extractSession artifact extraction', () => {
         {
           kind: 'pi.tool-result',
           model: [{ role: 'toolResult', toolName: 'web_fetch', content: [{ type: 'text', text: '[s2] https://example.org/duplication\n\nBody text...' }] }],
+        },
+        {
+          kind: 'pi.tool-result',
+          model: [{ role: 'toolResult', toolName: 'web_fetch', content: [{ type: 'text', text: '[s3] https://docs.example.org/tangles\n\nBody text...' }] }],
         },
       ],
       artifacts: [
@@ -95,7 +100,7 @@ describe('extractSession artifact extraction', () => {
             'Measure complexity, duplication, and dead exports deterministically [s1] and inspect [repo:fagerbergj/quack#tools/sloplint.ts].',
             '',
             '## Findings',
-            `Clone detection catches copy-paste drift [s2] alongside https://docs.example.org/tangles.\n\n${longPara}`,
+            `Clone detection catches copy-paste drift [s2] alongside https://docs.example.org/tangles and unchecked https://unfetched.example/hallucinated.\n\n${longPara}`,
           ].join('\n'),
         },
         {
@@ -124,6 +129,7 @@ describe('extractSession artifact extraction', () => {
     const findings = res.chunks.find((c) => c.heading === 'Findings' && c.urls.length > 0);
     assert.ok(findings);
     assert.deepEqual(findings.urls, ['https://example.org/duplication', 'https://docs.example.org/tangles']);
+    assert.ok(!res.chunks.some((c) => c.urls.includes('https://unfetched.example/hallucinated')));
   });
 
   test('remarkable.transcript indexes latest version and sleeper.cards indexes latest passed version compactly', () => {

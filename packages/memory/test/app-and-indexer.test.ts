@@ -70,6 +70,7 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
               { key: 'pr:999', agent: 'reviewer', state: 'stopped' },
               { key: 'home:running', agent: 'quack', state: 'running' },
               { key: 'dogfood:test', agent: 'quack', state: 'stopped' },
+              { key: 'canary:daily', agent: 'quack', state: 'stopped' },
             ],
             nextPageToken: 'page2',
           }), { status: 200 });
@@ -127,20 +128,21 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       assert.equal(stats.totalChunks, 2);
       assert.equal(stats.artifactsByKind['research.report'], 1);
       assert.equal(stats.backfill.running, false);
-      assert.equal(stats.backfill.scanned, 5);
+      assert.equal(stats.backfill.scanned, 6);
       assert.equal(stats.backfill.indexed, 1);
-      assert.equal(stats.backfill.skipped, 4);
+      assert.equal(stats.backfill.skipped, 5);
       assert.equal(stats.backfill.errors, 0);
       // Ineligible sessions never fetched /export.
       assert.ok(!exportFetches.includes('pr:999'));
       assert.ok(!exportFetches.includes('home:running'));
       assert.ok(!exportFetches.includes('dogfood:test'));
+      assert.ok(!exportFetches.includes('canary:daily'));
 
       // Second backfill is completely idempotent (0 new embeds).
       const embedCallsBefore = emb.calls();
       const bf2 = await app.indexer.runBackfill();
       assert.equal(bf2.indexed, 0);
-      assert.equal(bf2.skipped, 5);
+      assert.equal(bf2.skipped, 6);
       assert.equal(emb.calls(), embedCallsBefore);
 
       // POST /search + GET /sessions + GET /sessions/:key/chunks work over HTTP.

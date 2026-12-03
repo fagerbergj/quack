@@ -98,11 +98,11 @@ describe('memory session tools & per-turn search budget', () => {
       assert.match(textOf(capped), /Not on record/);
       assert.equal(searchRequests, MAX_SEARCH_CALLS_PER_TURN);
 
-      // read_archive still works after search cap is reached and returns verified URLs.
+      // read_archive still works after search cap is reached and returns archived source URLs.
       const readRes = await byName.read_archive!.execute({ session_key: 'research:mem', start_idx: 0 } as never, api, {} as never);
       const readText = textOf(readRes);
       assert.match(readText, /Plain hybrid RAG scored 96\.8%/);
-      assert.match(readText, /Verified URLs: https:\/\/bench\.example\/memory-2026/);
+      assert.match(readText, /Archive URLs: https:\/\/bench\.example\/memory-2026/);
 
       // Advancing to a new turn resets the per-turn search budget.
       turn = 'turn-2';

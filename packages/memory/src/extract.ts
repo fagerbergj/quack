@@ -45,7 +45,7 @@ export type ExtractionResult =
   | { eligible: false; reason: string }
   | { eligible: true; sessionKey: string; agent: string; title: string; updatedAt: number; contentHash: string; chunks: ExtractedChunk[] };
 
-const EXCLUDED_KEY_RE = /^(?:dogfood|smoke|home:dogfood|ui:trace-check)/i;
+const EXCLUDED_KEY_RE = /^(?:dogfood|smoke|canary|home:dogfood|ui:trace-check)/i;
 const TRIVIAL_PING_RE = /^(?:reply with (?:just|exactly):|say ready\.?$|this is a scratch session|in one sentence and without searching, what is 2\+2)/i;
 const SYSTEM_NOTICE_RE = /^(?:A session you started ended:|\[system\])/i;
 const SLEEPER_CRON_RE = /^Run\s+(?:lineup|waivers|trends|digest|retro|trade-finder|history)\b/i;
@@ -105,7 +105,7 @@ function extractWebFetchUrls(transcript: readonly ExportedTranscriptEntry[]): Ma
   return map;
 }
 
-function collectChunkUrls(text: string, sourceUrls?: ReadonlyMap<string, string>): string[] {
+function collectChunkUrls(text: string, sourceUrls?: ReadonlyMap<string, string>, groundedOnly = false): string[] {
   const urls: string[] = [];
   const seen = new Set<string>();
   const add = (u: string | undefined) => {
@@ -113,10 +113,14 @@ function collectChunkUrls(text: string, sourceUrls?: ReadonlyMap<string, string>
     seen.add(u);
     urls.push(u);
   };
+  const fetched = groundedOnly && sourceUrls ? new Set(sourceUrls.values()) : undefined;
   if (sourceUrls?.size) {
     for (const m of text.matchAll(SOURCE_REF_RE)) add(sourceUrls.get(m[1]!));
   }
-  for (const m of text.matchAll(INLINE_URL_RE)) add(m[0]!.replace(/[),.;>]+$/, ''));
+  for (const m of text.matchAll(INLINE_URL_RE)) {
+    const u = m[0]!.replace(/[),.;>]+$/, '');
+    if (!groundedOnly || fetched?.has(u)) add(u);
+  }
   return urls;
 }
 
@@ -259,7 +263,7 @@ function extractArtifacts(
   if (report) {
     const date = isoDate(report.sealedAt) || fallbackDate;
     for (const s of chunkMarkdownSections(report.content, title)) {
-      out.push({ sourceKind: 'artifact', artifactKind: 'research.report', title, heading: s.heading, date, text: s.text, urls: collectChunkUrls(s.text, sourceUrls) });
+      out.push({ sourceKind: 'artifact', artifactKind: 'research.report', title, heading: s.heading, date, text: s.text, urls: collectChunkUrls(s.text, sourceUrls, true) });
     }
   }
   const transcript = latestArtifact(artifacts, 'remarkable.transcript', false);

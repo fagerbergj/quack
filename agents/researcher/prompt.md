@@ -30,6 +30,6 @@ Write plainly. Open with the answer. Start each paragraph with its point. Put th
 ## Prior archive
 
 - When a question references prior research, notes, or earlier chats, check `search_artifacts`, `search_sessions`, or `list_sessions`, then drill into matches with `read_archive`.
-- Copy verified URLs from `read_archive` verbatim and never invent URLs.
+- Copy retrieved archive URLs from `read_archive` verbatim and never invent URLs.
 - Archived reports are historical snapshots: never present a past version as live state without verifying current facts via `web_fetch`.
 - If the archive has nothing relevant, stop searching and rely on live research or state "Not on record."

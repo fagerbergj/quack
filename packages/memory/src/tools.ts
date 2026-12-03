@@ -54,7 +54,7 @@ function formatSearchHits(hits: readonly SearchHit[], includeKind: boolean): str
 function formatWindow(w: ChunkWindow): string {
   const header = `Archive ${w.sessionKey} (chunks ${w.startIdx}..${w.endIdx} of 0..${w.totalChunks - 1}):`;
   const body = w.chunks.map((c) => {
-    const urls = c.urls.length ? `\nVerified URLs: ${c.urls.join(' | ')}` : '';
+    const urls = c.urls.length ? `\nArchive URLs: ${c.urls.join(' | ')}` : '';
     return `--- [chunk ${c.chunkIdx}] heading="${c.heading}" date=${c.date} ---\n${c.text}${urls}`;
   });
   return [header, ...body].join('\n\n');
@@ -149,7 +149,7 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'search_artifacts',
-      description: 'Hybrid semantic + full-text search across sealed artifacts (research.report, remarkable.transcript, sleeper.cards). Returns compact pointers, seal dates, and URL counts; call read_archive for verbatim text and verified URLs.',
+      description: 'Hybrid semantic + full-text search across sealed artifacts (research.report, remarkable.transcript, sleeper.cards). Returns compact pointers, seal dates, and URL counts; call read_archive for verbatim text and archived source URLs.',
       parameters: obj({
         query: str({ minLength: 1, description: 'Search query' }),
         artifact_kind: opt(str({ description: 'Optional artifact kind filter, e.g. research.report, remarkable.transcript, sleeper.cards' })),
@@ -160,7 +160,7 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'read_archive',
-      description: 'Read full verbatim chunks [start_idx..end_idx] (up to 5 chunks) and all verified source URLs from an archived session_key.',
+      description: 'Read full verbatim chunks [start_idx..end_idx] (up to 5 chunks) and archived source URLs from an archived session_key.',
       parameters: obj({
         session_key: str({ minLength: 1, description: 'Session key returned by list_sessions, search_sessions, or search_artifacts' }),
         start_idx: int({ minimum: 0, description: 'Starting chunk index (0-based)' }),
