@@ -1,0 +1,468 @@
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { stepLabel } from '../../step.ts';
+import type { ArchiveChunk, ArchivedSession, BackfillStatus, MemoryStats, SearchHit, SessionChunksResponse } from './api.ts';
+import { Memory } from './Memory.tsx';
+
+type FetchCall = { method: string; url: string; body?: unknown };
+
+const idleBackfill = (over: Partial<BackfillStatus> = {}): BackfillStatus => ({
+  running: false,
+  scanned: 0,
+  indexed: 0,
+  skipped: 0,
+  errors: 0,
+  startedAt: null,
+  finishedAt: null,
+  lastError: null,
+  ...over,
+});
+
+const makeStats = (over: Partial<MemoryStats> = {}): MemoryStats => ({
+  totalChunks: 795,
+  totalSessions: 22,
+  sessionChunks: 420,
+  artifactChunks: 375,
+  artifactsByKind: { 'research.report': 18, 'remarkable.transcript': 4 },
+  excludedSessions: 0,
+  dbBytes: Math.round(11.5 * 1024 * 1024),
+  backfill: idleBackfill(),
+  ...over,
+});
+
+const makeSession = (key: string, over: Partial<ArchivedSession> = {}): ArchivedSession => ({
+  sessionKey: key,
+  agent: 'researcher',
+  title: `Session ${key}`,
+  updatedAt: 1_760_000_000_000,
+  date: '2026-11-18',
+  chunks: 12,
+  sourceKinds: ['session', 'artifact'],
+  artifactKinds: ['research.report'],
+  excluded: false,
+  ...over,
+});
+
+const makeHit = (id: string, over: Partial<SearchHit> = {}): SearchHit => ({
+  id,
+  sessionKey: 'research:auth-1',
+  chunkIdx: 3,
+  sourceKind: 'artifact',
+  artifactKind: 'research.report',
+  title: 'Auth architecture notes',
+  heading: 'Token refresh flow',
+  date: '2026-11-18',
+  snippet: 'Refresh tokens rotate on every silent renewal with a 30s grace window.',
+  urlsCount: 4,
+  urls: [
+    'https://docs.example.com/auth/tokens',
+    'https://rfc.example.org/oauth2',
+    'https://sec.example.dev/rotation',
+    'https://blog.example.net/grace-window',
+  ],
+  score: 0.92,
+  ...over,
+});
+
+const makeChunkSeries = (count: number, overrides: Record<number, Partial<ArchiveChunk>> = {}): ArchiveChunk[] =>
+  Array.from({ length: count }, (_, chunkIdx) => ({
+    chunkIdx,
+    sourceKind: 'artifact',
+    artifactKind: 'research.report',
+    title: 'Auth architecture notes',
+    heading: `Section ${chunkIdx}`,
+    date: '2026-11-18',
+    text: `Verbatim body for chunk ${chunkIdx}.`,
+    urls: [],
+    ...overrides[chunkIdx],
+  }));
+
+// Mirrors the backend clamp (at most 5 chunks per read: end <= start + 4).
+function serveClampedChunks(sessionKey: string, all: ArchiveChunk[], params: URLSearchParams): SessionChunksResponse {
+  const totalChunks = all.length;
+  const rawStart = Math.max(0, Number(params.get('start') ?? 0));
+  const rawEnd = Number(params.get('end') ?? rawStart + 4);
+  const startIdx = Math.min(rawStart, Math.max(0, totalChunks - 1));
+  const clampedEnd = totalChunks === 0 ? -1 : Math.min(totalChunks - 1, Math.max(startIdx, rawEnd), startIdx + 4);
+  return {
+    sessionKey,
+    totalChunks,
+    startIdx,
+    endIdx: clampedEnd,
+    chunks: totalChunks === 0 ? [] : all.slice(startIdx, clampedEnd + 1),
+  };
+}
+
+const DEFAULT_CHUNKS = makeChunkSeries(6, {
+  2: { heading: 'Background', text: 'Earlier context chunk before the match.' },
+  3: {
+    heading: 'Token refresh flow',
+    text: 'Full verbatim chunk text explaining token rotation.',
+    urls: ['https://docs.example.com/auth/tokens'],
+  },
+});
+
+function createMockServer(opts: {
+  stats?: () => MemoryStats;
+  sessions?: (params: URLSearchParams) => ArchivedSession[];
+  search?: (body: Record<string, unknown>) => SearchHit[];
+  chunks?: (key: string, params: URLSearchParams) => SessionChunksResponse;
+  onBackfill?: () => BackfillStatus;
+  onExclude?: (key: string) => void;
+  onRestore?: (key: string) => void;
+} = {}) {
+  const calls: FetchCall[] = [];
+  const jsonRes = (data: unknown, status = 200) =>
+    new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string | URL, init?: RequestInit) => {
+      const rawUrl = String(input);
+      const method = init?.method ?? 'GET';
+      const parsedBody = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ method, url: rawUrl, body: parsedBody });
+      const u = new URL(rawUrl, 'http://localhost/');
+
+      if (method === 'GET' && u.pathname === '/apps/memory/stats') {
+        return jsonRes(opts.stats ? opts.stats() : makeStats());
+      }
+      if (method === 'GET' && u.pathname === '/apps/memory/sessions') {
+        const list = opts.sessions ? opts.sessions(u.searchParams) : [];
+        return jsonRes({ sessions: list });
+      }
+      if (method === 'POST' && u.pathname === '/apps/memory/search') {
+        const body = (parsedBody ?? {}) as Record<string, unknown>;
+        const hits = opts.search ? opts.search(body) : [];
+        return jsonRes({ query: String(body.query ?? ''), mode: body.mode ?? 'rrf', hits });
+      }
+      if (method === 'POST' && u.pathname === '/apps/memory/backfill') {
+        const status = opts.onBackfill ? opts.onBackfill() : idleBackfill({ running: true, scanned: 5, indexed: 3, skipped: 2 });
+        return jsonRes(status, 202);
+      }
+      const chunksMatch = /^\/apps\/memory\/sessions\/([^/]+)\/chunks$/.exec(u.pathname);
+      if (method === 'GET' && chunksMatch) {
+        const key = decodeURIComponent(chunksMatch[1]!);
+        return jsonRes(opts.chunks ? opts.chunks(key, u.searchParams) : serveClampedChunks(key, DEFAULT_CHUNKS, u.searchParams));
+      }
+      const restoreMatch = /^\/apps\/memory\/sessions\/([^/]+)\/restore$/.exec(u.pathname);
+      if (method === 'POST' && restoreMatch) {
+        const key = decodeURIComponent(restoreMatch[1]!);
+        opts.onRestore?.(key);
+        return jsonRes({ ok: true, sessionKey: key, excluded: false });
+      }
+      const excludeMatch = /^\/apps\/memory\/sessions\/([^/]+)$/.exec(u.pathname);
+      if (method === 'DELETE' && excludeMatch) {
+        const key = decodeURIComponent(excludeMatch[1]!);
+        opts.onExclude?.(key);
+        return jsonRes({ ok: true, sessionKey: key, excluded: true });
+      }
+      return jsonRes({ error: `Unhandled ${method} ${u.pathname}` }, 404);
+    }),
+  );
+  return { calls };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('Memory page', () => {
+  test('renders stats summary, archived sessions list, and inline chunk inspection', async () => {
+    const user = userEvent.setup();
+    const api = createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [
+        makeSession('research:auth-1', { title: 'Auth architecture', chunks: 14, artifactKinds: ['research.report'] }),
+        makeSession('remarkable:standup', {
+          title: 'Standup notes',
+          agent: 'remarkable',
+          chunks: 5,
+          sourceKinds: ['artifact'],
+          artifactKinds: ['remarkable.transcript'],
+        }),
+      ],
+      chunks: (key, params) => serveClampedChunks(key, DEFAULT_CHUNKS, params),
+    });
+
+    render(<Memory rows={undefined} />);
+
+    expect(await screen.findByText('795 chunks · 18 reports · 4 notes · 11.5 MB')).toBeInTheDocument();
+    const authLink = screen.getByRole('link', { name: 'Auth architecture' });
+    expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
+    expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
+    expect(screen.getByText('research.report')).toBeInTheDocument();
+    expect(screen.getByText('remarkable.transcript')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Standup notes' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
+
+    expect(await screen.findByText('Full verbatim chunk text explaining token rotation.')).toBeInTheDocument();
+    expect(api.calls.some((c) => c.method === 'GET' && c.url === 'apps/memory/sessions/remarkable%3Astandup/chunks?start=0&end=4')).toBe(true);
+  });
+
+  test('paginates More chunks and Earlier chunks by shifting the 5-chunk window under server clamping', async () => {
+    const user = userEvent.setup();
+    const twelveChunks = makeChunkSeries(12);
+    const api = createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [makeSession('research:long', { title: 'Long report', chunks: 12 })],
+      chunks: (key, params) => serveClampedChunks(key, twelveChunks, params),
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Long report' });
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Long report' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
+
+    expect(await screen.findByText('Showing chunks 0–4 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 0.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 4.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Earlier chunks' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'More chunks' }));
+    expect(await screen.findByText('Showing chunks 5–9 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 5.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 9.')).toBeInTheDocument();
+    expect(screen.queryByText('Verbatim body for chunk 0.')).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'More chunks' }));
+    expect(await screen.findByText('Showing chunks 10–11 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 10.')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 11.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'More chunks' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Earlier chunks' }));
+    expect(await screen.findByText('Showing chunks 5–9 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 5.')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Earlier chunks' }));
+    expect(await screen.findByText('Showing chunks 0–4 of 12')).toBeInTheDocument();
+    expect(screen.getByText('Verbatim body for chunk 0.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Earlier chunks' })).toBeNull();
+
+    const chunkUrls = api.calls.filter((c) => c.url.includes('/chunks')).map((c) => c.url);
+    expect(chunkUrls).toEqual([
+      'apps/memory/sessions/research%3Along/chunks?start=0&end=4',
+      'apps/memory/sessions/research%3Along/chunks?start=5&end=9',
+      'apps/memory/sessions/research%3Along/chunks?start=10&end=14',
+      'apps/memory/sessions/research%3Along/chunks?start=5&end=9',
+      'apps/memory/sessions/research%3Along/chunks?start=0&end=4',
+    ]);
+  });
+
+  test('renders empty archive state, triggers backfill, and polls until completion', async () => {
+    const user = userEvent.setup();
+    let currentStats = makeStats({
+      totalChunks: 0,
+      totalSessions: 0,
+      sessionChunks: 0,
+      artifactChunks: 0,
+      artifactsByKind: {},
+      dbBytes: 0,
+      backfill: idleBackfill(),
+    });
+    let currentSessions: ArchivedSession[] = [];
+    let pollCount = 0;
+
+    const api = createMockServer({
+      stats: () => {
+        if (currentStats.backfill.running) {
+          pollCount += 1;
+          if (pollCount >= 1) {
+            currentStats = makeStats({
+              totalChunks: 12,
+              totalSessions: 1,
+              artifactsByKind: { 'research.report': 1 },
+              dbBytes: 2048,
+              backfill: idleBackfill({ running: false, scanned: 10, indexed: 1, skipped: 9 }),
+            });
+            currentSessions = [makeSession('research:new', { title: 'Backfilled report' })];
+          }
+        }
+        return currentStats;
+      },
+      sessions: () => currentSessions,
+      onBackfill: () => {
+        const running = idleBackfill({ running: true, scanned: 4, indexed: 2, skipped: 2 });
+        currentStats = { ...currentStats, backfill: running };
+        return running;
+      },
+    });
+
+    render(<Memory rows={undefined} />);
+
+    expect(await screen.findByText('Archive is empty')).toBeInTheDocument();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+
+    await user.click(screen.getByRole('button', { name: 'Backfill archive' }));
+
+    expect(api.calls.some((c) => c.method === 'POST' && c.url === 'apps/memory/backfill')).toBe(true);
+    expect(await screen.findByRole('status')).toHaveTextContent('Backfilling archive: scanned 4, indexed 2, skipped 2…');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_500);
+    });
+
+    expect(await screen.findByRole('link', { name: 'Backfilled report' })).toBeInTheDocument();
+    expect(screen.queryByText(/Backfilling archive:/)).toBeNull();
+  });
+
+  test('handles 404 gracefully when the memory extension is not mounted', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: 'no such app' }), { status: 404 })),
+    );
+
+    render(<Memory rows={undefined} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Memory archive is not connected.');
+    expect(screen.queryByPlaceholderText(/Search past sessions/i)).toBeNull();
+  });
+
+  test('searches across modes and scopes, renders hydrated URLs, and expands Read context', async () => {
+    const user = userEvent.setup();
+    const hit = makeHit('hit-1');
+    const api = createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [makeSession('research:auth-1', { title: 'Auth architecture' })],
+      search: (body) => (body.query === 'missing' ? [] : [hit]),
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Auth architecture' });
+
+    const input = screen.getByPlaceholderText('Search past sessions, reports, and notes...');
+    await user.type(input, 'token rotation');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+
+    expect(await screen.findByText('Token refresh flow')).toBeInTheDocument();
+    expect(screen.getByText('Refresh tokens rotate on every silent renewal with a 30s grace window.')).toBeInTheDocument();
+
+    const firstUrl = screen.getByRole('link', { name: 'docs.example.com/auth/tokens' });
+    expect(firstUrl).toHaveAttribute('href', 'https://docs.example.com/auth/tokens');
+    expect(firstUrl).toHaveAttribute('target', '_blank');
+    expect(firstUrl).toHaveAttribute('rel', 'noreferrer');
+    expect(screen.getByRole('button', { name: '+1 more' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '+1 more' }));
+    expect(screen.getByRole('link', { name: 'blog.example.net/grace-window' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Read context' }));
+    expect(await screen.findByText('Full verbatim chunk text explaining token rotation.')).toBeInTheDocument();
+    expect(api.calls.some((c) => c.method === 'GET' && c.url === 'apps/memory/sessions/research%3Aauth-1/chunks?start=2&end=5')).toBe(true);
+
+    // Switching mode and scope re-runs search with the updated parameters.
+    const modeGroup = screen.getByRole('group', { name: 'Search mode' });
+    const scopeGroup = screen.getByRole('group', { name: 'Archive scope' });
+    await user.click(within(modeGroup).getByRole('button', { name: 'Keyword' }));
+    await user.click(within(scopeGroup).getByRole('button', { name: 'Artifacts' }));
+    await user.click(within(modeGroup).getByRole('button', { name: 'Semantic' }));
+
+    const searchBodies = api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').map((c) => c.body);
+    expect(searchBodies).toEqual([
+      { query: 'token rotation', mode: 'rrf' },
+      { query: 'token rotation', mode: 'fts' },
+      { query: 'token rotation', mode: 'fts', sourceKind: 'artifact' },
+      { query: 'token rotation', mode: 'vector', sourceKind: 'artifact' },
+    ]);
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.getByRole('region', { name: 'Archived sessions' })).toBeInTheDocument();
+  });
+
+  test('excludes a session via ActionMenu and restores it via UndoBanner', async () => {
+    const user = userEvent.setup();
+    let sessions = [
+      makeSession('research:keep', { title: 'Keep me' }),
+      makeSession('research:drop', { title: 'Drop me' }),
+    ];
+
+    const api = createMockServer({
+      stats: () => makeStats({ excludedSessions: sessions.filter((s) => s.excluded).length }),
+      sessions: (params) => {
+        const includeExcluded = params.get('includeExcluded') === 'true';
+        return includeExcluded ? sessions : sessions.filter((s) => !s.excluded);
+      },
+      onExclude: (key) => {
+        sessions = sessions.map((s) => (s.sessionKey === key ? { ...s, excluded: true } : s));
+      },
+      onRestore: (key) => {
+        sessions = sessions.map((s) => (s.sessionKey === key ? { ...s, excluded: false } : s));
+      },
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Drop me' });
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Drop me' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Exclude from archive' }));
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Excluded Drop me');
+    expect(api.calls.some((c) => c.method === 'DELETE' && c.url === 'apps/memory/sessions/research%3Adrop')).toBe(true);
+    expect(screen.queryByRole('link', { name: 'Drop me' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+
+    expect(api.calls.some((c) => c.method === 'POST' && c.url === 'apps/memory/sessions/research%3Adrop/restore')).toBe(true);
+    expect(await screen.findByRole('link', { name: 'Drop me' })).toBeInTheDocument();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  test('toggles excluded sessions from header menu and allows restoring an excluded row', async () => {
+    const user = userEvent.setup();
+    let sessions = [
+      makeSession('research:active', { title: 'Active note', excluded: false }),
+      makeSession('research:hidden', { title: 'Hidden note', excluded: true }),
+    ];
+
+    createMockServer({
+      stats: () => makeStats({ excludedSessions: sessions.filter((s) => s.excluded).length }),
+      sessions: (params) => {
+        const includeExcluded = params.get('includeExcluded') === 'true';
+        return includeExcluded ? sessions : sessions.filter((s) => !s.excluded);
+      },
+      onRestore: (key) => {
+        sessions = sessions.map((s) => (s.sessionKey === key ? { ...s, excluded: false } : s));
+      },
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Active note' });
+    expect(screen.queryByRole('link', { name: 'Hidden note' })).toBeNull();
+
+    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+
+    expect(await screen.findByRole('link', { name: 'Hidden note' })).toBeInTheDocument();
+    expect(screen.getByText('Excluded')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Hidden note' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Restore to archive' }));
+
+    await vi.waitFor(() => expect(screen.queryByText('Excluded')).toBeNull());
+  });
+});
+
+describe('memory extension transcript step labels', () => {
+  const tool = (name: string, args: unknown = {}) => ({ tool: { name, args } });
+
+  test('returns friendly labels for all four memory tools with and without args', () => {
+    expect(stepLabel(tool('list_sessions'))).toBe('Listing archived sessions');
+    expect(stepLabel(tool('search_sessions', { query: 'deploy pipeline' }))).toBe(
+      'Searching past sessions for "deploy pipeline"',
+    );
+    expect(stepLabel(tool('search_sessions', {}))).toBe('Searching past sessions');
+    expect(stepLabel(tool('search_artifacts', { query: 'auth report' }))).toBe(
+      'Searching past artifacts for "auth report"',
+    );
+    expect(stepLabel(tool('search_artifacts', {}))).toBe('Searching past artifacts');
+    expect(stepLabel(tool('read_archive', { session_key: 'research:auth-1' }))).toBe(
+      'Reading archived chunks from research:auth-1',
+    );
+    expect(stepLabel(tool('read_archive', {}))).toBe('Reading archived chunks');
+  });
+});
