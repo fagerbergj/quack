@@ -113,8 +113,12 @@ export type DashboardArm = {
   passRate: number; meanScore: number | null; passedTrials: number; totalTrials: number;
   costPerTaskUsd: number | null; costPerPassedTaskUsd: number | null;
   medianActiveMs: number; p90ActiveMs: number; activeMsPerPassedTask: number | null;
+  totalWallMs?: number; medianWallMs?: number; p90WallMs?: number;
+  meanTurns?: number; timeoutTrials?: number;
+  tokens?: { input: number; cacheRead: number; cacheWrite: number; output: number; reasoning: number };
+  totalTokens?: number;
   cacheHitRate: number | null; tokensPerActiveSec: number | null;
-  humanWins: number; humanLosses: number; humanTies: number;
+  humanWins: number; humanLosses: number; humanTies: number; abWinRate?: number | null;
   paretoCost: boolean; paretoSpeed: boolean;
 };
 

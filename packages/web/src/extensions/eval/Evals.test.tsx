@@ -147,7 +147,9 @@ describe('Evals', () => {
           passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2,
           costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005,
           medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200,
-          cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0,
+          totalWallMs: 2600, medianWallMs: 1300, p90WallMs: 1600, meanTurns: 4,
+          tokens: { input: 1000, output: 500, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, totalTokens: 2500,
+          cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0, abWinRate: 1,
           paretoCost: true, paretoSpeed: true,
         },
         {
@@ -155,7 +157,9 @@ describe('Evals', () => {
           passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2,
           costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012,
           medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800,
-          cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0,
+          totalWallMs: 3200, medianWallMs: 1600, p90WallMs: 2000, meanTurns: 6,
+          tokens: { input: 200, output: 300, cacheRead: 1800, cacheWrite: 0, reasoning: 0 }, totalTokens: 2300,
+          cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0, abWinRate: 0,
           paretoCost: false, paretoSpeed: false,
         },
       ],
@@ -229,7 +233,10 @@ describe('Evals', () => {
     expect(screen.queryByText('other-suite-run')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(1);
-    expect(screen.getByText('1/0/0')).toBeInTheDocument();
+    expect(screen.getByText('100% (1/0/0)')).toBeInTheDocument();
+    expect(screen.getByText('2.5k')).toBeInTheDocument();
+    expect(screen.getByText('1.0k in · 500 out · 1.0k cr')).toBeInTheDocument();
+    expect(screen.getByText('2.6s / 1.3s')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
     expect(screen.getAllByText(/Pareto \$/)).toHaveLength(2);

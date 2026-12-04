@@ -757,3 +757,77 @@ test('local workflow session capture hydrates facts, workflow input, and multi-r
     rmSync(dataDir, { recursive: true, force: true });
   }
 });
+
+test('dashboard, comparisons, markdown, and CLI report token breakdown, wall time, timeouts, and A/B win rate', async () => {
+  const { compareRuns, renderComparisonMarkdown } = await import('../src/compare.ts');
+  const { buildDashboard } = await import('../src/dashboard.ts');
+  const { runEvalCli } = await import('../src/cli.ts');
+  const baseRun = {
+    id: 'run_base', track: 'agent' as const, name: 'hy4-flash', status: 'completed' as const, gitSha: 'aaaaaaaa1111',
+    subject: { track: 'agent' as const, agent: 'reviewer', model: { provider: 'local', modelId: 'hy4-flash' } },
+    datasetId: 'ds_1', datasetVersion: 1, criteria: { track: 'agent' as const }, repeat: 1, seed: 1, isBaseline: true, createdAt: '2026-12-04T00:00:00Z',
+  };
+  const candRun = { ...baseRun, id: 'run_cand', name: 'qwen4-35b', isBaseline: false, subject: { track: 'agent' as const, agent: 'reviewer', model: { provider: 'local', modelId: 'qwen4-35b' } } };
+  const mkTrial = (runId: string, caseId: string, wallMs: number, tok: { input: number; output: number; cacheRead: number }, passed: boolean, error?: string) => ({
+    id: `tr_${runId}_${caseId}`, runId, caseId, caseHash: `h_${caseId}`, repeatIndex: 0,
+    status: error ? ('failed' as const) : ('completed' as const), delivered: [], passed, error,
+    metrics: { wallMs, queueWaitMs: 0, activeMs: wallMs - 100, judgeMs: 100, turns: 5, revisions: 0, requestsByModel: { m: 5 }, tokens: { ...tok, cacheWrite: 0, reasoning: 0 }, estimatedCostUsd: 0.01 },
+    createdAt: '2026-12-04T00:00:00Z',
+  });
+  const baseTrials = [
+    mkTrial('run_base', 'c1', 10_000, { input: 1000, output: 400, cacheRead: 9000 }, true),
+    mkTrial('run_base', 'c2', 30_000, { input: 2000, output: 600, cacheRead: 8000 }, false, 'run timed out'),
+  ];
+  const candTrials = [
+    mkTrial('run_cand', 'c1', 6_000, { input: 800, output: 300, cacheRead: 9200 }, true),
+    mkTrial('run_cand', 'c2', 8_000, { input: 1200, output: 500, cacheRead: 8800 }, true),
+  ];
+  const prefs = [
+    { id: 'p1', datasetId: 'ds_1', caseId: 'c1', leftRunId: 'run_base', rightRunId: 'run_cand', winner: 'right' as const, blind: true, createdAt: '2026-12-04T00:00:00Z' },
+    { id: 'p2', datasetId: 'ds_1', caseId: 'c2', leftRunId: 'run_cand', rightRunId: 'run_base', winner: 'tie' as const, blind: true, createdAt: '2026-12-04T00:00:00Z' },
+  ];
+  const cmp = compareRuns(baseRun, baseTrials, candRun, candTrials, new Map(), false, () => new Date('2026-12-04T01:00:00Z'), prefs);
+  assert.deepEqual(cmp.ab, { wins: 1, ties: 1, losses: 0, total: 2, winRate: 0.75 });
+  assert.equal(cmp.baseline.summary.totalWallMs, 40_000);
+  assert.equal(cmp.candidate.summary.totalWallMs, 14_000);
+  assert.equal(cmp.baseline.summary.timeoutTrials, 1);
+  assert.equal(cmp.baseline.summary.tokensPerActiveSec, 25.1);
+  assert.equal(cmp.candidate.summary.totalTokens, 20_800);
+  assert.equal(cmp.deltas.totalWallMs, -26_000);
+  const md = renderComparisonMarkdown(cmp);
+  assert.match(md, /A\/B win rate \(W\/T\/L\) \| — \| 75\.0% \(1\/1\/0\)/);
+  assert.match(md, /Total tokens \| 21\.0k \| 20\.8k \| -200/);
+  assert.match(md, /Input \/ Output \/ Cache read \| 3\.0k \/ 1\.0k \/ 17\.0k \| 2\.0k \/ 800 \/ 18\.0k/);
+  assert.match(md, /Wall time \(total \/ p50\) \| 40000ms \/ 10000ms \| 14000ms \/ 6000ms \| -26000ms/);
+
+  const dash = buildDashboard([baseRun, candRun], new Map([['run_base', baseTrials], ['run_cand', candTrials]]), new Map(), prefs);
+  const candArm = dash.arms.find((a) => a.runId === 'run_cand')!;
+  const baseArm = dash.arms.find((a) => a.runId === 'run_base')!;
+  assert.equal(candArm.totalTokens, 20_800);
+  assert.equal(candArm.totalWallMs, 14_000);
+  assert.equal(candArm.abWinRate, 0.75);
+  assert.equal(baseArm.timeoutTrials, 1);
+  assert.equal(baseArm.tokensPerActiveSec, 25.1);
+
+  const lines: string[] = [];
+  const rc = await runEvalCli(
+    ['--url', 'http://eval.test', 'dashboard', '--dataset', 'ds_1'],
+    {},
+    { stdout: (s) => lines.push(s), stderr: (s) => lines.push(s) },
+    (async () => new Response(JSON.stringify(dash), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+  );
+  assert.equal(rc, 0);
+  assert.match(lines.join('\n'), /A\/B \(W\/T\/L\)/);
+  assert.match(lines.join('\n'), /75\.0% \(1\/1\/0\)/);
+  assert.match(lines.join('\n'), /20\.8k \(2\.0k\/800\/18\.0k\)/);
+
+  const cmpLines: string[] = [];
+  const rc2 = await runEvalCli(
+    ['--url', 'http://eval.test', 'compare', 'run_base', 'run_cand'],
+    {},
+    { stdout: (s) => cmpLines.push(s), stderr: (s) => cmpLines.push(s) },
+    (async () => new Response(JSON.stringify(cmp), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+  );
+  assert.equal(rc2, 0);
+  assert.match(cmpLines.join('\n'), /ab=75\.0%\(1\/1\/0\)\s+wallΔ=-26\.0s\s+tokΔ=-200/);
+});

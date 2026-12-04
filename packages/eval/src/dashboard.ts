@@ -1,5 +1,5 @@
 import { summarizeRun } from './compare.ts';
-import { addTokens, emptyTokens, median, primaryModelKey } from './rates.ts';
+import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
   AbPreference,
   AgentTrialAssertions,
@@ -39,7 +39,7 @@ function humanTallies(runId: string, prefs: AbPreference[]) {
     else if ((p.leftRunId === runId && p.winner === 'left') || (p.rightRunId === runId && p.winner === 'right')) wins++;
     else losses++;
   }
-  return { humanWins: wins, humanLosses: losses, humanTies: ties };
+  return { humanWins: wins, humanLosses: losses, humanTies: ties, abWinRate: abWinRateOf(wins, ties, losses) };
 }
 
 function tokenAnatomy(tokens: TokenUsage, totalActiveMs: number) {
@@ -65,8 +65,12 @@ function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): Das
   const passRate = sum.totalTrials ? round(sum.passedTrials / sum.totalTrials) : 0;
   const done = trials.filter((t) => t.status === 'completed');
   const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
-  const totalTokens = tokens.input + tokens.cacheRead + tokens.cacheWrite + tokens.output + tokens.reasoning;
+  const totalTokens = totalTokensOf(tokens);
+  const walls = trials.map((t) => t.metrics.wallMs);
+  const totalWallMs = walls.reduce((s, n) => s + n, 0);
+  const timeoutTrials = trials.filter((t) => t.status === 'failed' && isTimeoutError(t.error)).length;
   const totalActiveMs = done.reduce((s, t) => s + t.metrics.activeMs, 0);
+  const allActiveMs = trials.reduce((s, t) => s + t.metrics.activeMs, 0);
   const meanActiveMs = done.length ? Math.round(totalActiveMs / done.length) : 0;
   // Unpriced models report $0 across non-zero tokens; treat as unknown so they do not dominate priced arms.
   const priced = sum.totalCostUsd > 0 || totalTokens === 0;
@@ -85,8 +89,9 @@ function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): Das
     f1: sum.f1 ?? null, escalationRate: sum.escalationRate ?? null,
     totalCostUsd: sum.totalCostUsd, costPerTaskUsd, costPerPassedTaskUsd,
     medianActiveMs: sum.medianActiveMs, p90ActiveMs: sum.p90ActiveMs, meanActiveMs, activeMsPerPassedTask,
-    medianJudgeMs: sum.medianJudgeMs, meanTurns, meanRevisions,
-    tokens, ...tokenAnatomy(tokens, totalActiveMs), ...humanTallies(run.id, prefs),
+    totalWallMs, medianWallMs: Math.round(median(walls)), p90WallMs: Math.round(percentile(walls, 90)),
+    medianJudgeMs: sum.medianJudgeMs, meanTurns, meanRevisions, timeoutTrials,
+    tokens, totalTokens, ...tokenAnatomy(tokens, allActiveMs), ...humanTallies(run.id, prefs),
     paretoCost: false, paretoSpeed: false,
   };
 }

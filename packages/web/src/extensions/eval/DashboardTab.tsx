@@ -3,7 +3,7 @@ import { StatusMark } from '../../StatusIcon.tsx';
 import { Card, EmptyState, Segmented, Select, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
-import { fmtCost, fmtDuration, fmtPct, trackLabel } from './format.ts';
+import { fmtCost, fmtDuration, fmtPct, fmtTokens, trackLabel } from './format.ts';
 
 type Point = { id: string; label: string; x: number; y: number; pareto: boolean };
 
@@ -61,6 +61,30 @@ function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
   );
 }
 
+function formatAbCell(a: DashboardArm): string {
+  const total = a.humanWins + a.humanTies + a.humanLosses;
+  if (total === 0) return '—';
+  const rate = a.abWinRate ?? (a.humanWins + 0.5 * a.humanTies) / total;
+  return `${fmtPct(rate)} (${a.humanWins}/${a.humanTies}/${a.humanLosses})`;
+}
+
+function TokenCell({ arm }: { arm: DashboardArm }) {
+  const t = arm.tokens;
+  const total = arm.totalTokens ?? (t ? t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning : null);
+  if (total == null) return <>—</>;
+  const parts = t ? [
+    `${fmtTokens(t.input)} in`, `${fmtTokens(t.output)} out`, `${fmtTokens(t.cacheRead)} cr`,
+    ...(t.reasoning > 0 ? [`${fmtTokens(t.reasoning)} r`] : []),
+    ...(t.cacheWrite > 0 ? [`${fmtTokens(t.cacheWrite)} cw`] : []),
+  ] : [];
+  return (
+    <div>
+      <div>{fmtTokens(total)}</div>
+      {parts.length > 0 && <div className="text-[11px] text-muted">{parts.join(' · ')}</div>}
+    </div>
+  );
+}
+
 function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
   arms: DashboardArm[]; perPassed: boolean; paretoCost: Set<string>; paretoSpeed: Set<string>;
 }) {
@@ -74,10 +98,11 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
             <th className="py-2 pr-3 font-medium">Pass</th>
             <th className="py-2 pr-3 font-medium">Score</th>
             <th className="py-2 pr-3 font-medium">{perPassed ? '$/Passed' : '$/Task'}</th>
-            <th className="py-2 pr-3 font-medium">p50 / p90</th>
+            <th className="py-2 pr-3 font-medium">Wall (tot / p50)</th>
+            <th className="py-2 pr-3 font-medium">Tokens (in / out / cr)</th>
             <th className="py-2 pr-3 font-medium">Cache</th>
             <th className="py-2 pr-3 font-medium">tok/s</th>
-            <th className="py-2 font-medium">W/T/L</th>
+            <th className="py-2 font-medium">A/B (W/T/L)</th>
           </tr>
         </thead>
         <tbody className="divide-y divide-line tabular-nums">
@@ -94,10 +119,14 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtPct(a.passRate)} <span className="text-muted">({a.passedTrials}/{a.totalTrials})</span></td>
               <td className="py-2.5 pr-3">{a.meanScore?.toFixed(2) ?? '—'}</td>
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd)}</td>
-              <td className="py-2.5 pr-3 whitespace-nowrap">{fmtDuration(a.medianActiveMs)} / {fmtDuration(a.p90ActiveMs)}</td>
+              <td className="py-2.5 pr-3 whitespace-nowrap">
+                <div>{fmtDuration(a.totalWallMs ?? a.medianActiveMs)} / {fmtDuration(a.medianWallMs ?? a.medianActiveMs)}</div>
+                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns}t` : ''}</div>
+              </td>
+              <td className="py-2.5 pr-3 whitespace-nowrap"><TokenCell arm={a} /></td>
               <td className="py-2.5 pr-3">{fmtPct(a.cacheHitRate)}</td>
               <td className="py-2.5 pr-3">{a.tokensPerActiveSec ?? '—'}</td>
-              <td className="py-2.5">{a.humanWins + a.humanTies + a.humanLosses > 0 ? `${a.humanWins}/${a.humanTies}/${a.humanLosses}` : '—'}</td>
+              <td className="py-2.5 whitespace-nowrap">{formatAbCell(a)}</td>
             </tr>
           ))}
         </tbody>

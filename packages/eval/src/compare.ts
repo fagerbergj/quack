@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { median, percentile } from './rates.ts';
+import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, totalTokensOf } from './rates.ts';
 import type {
+  AbPreference,
+  AbTally,
   AgentTrialAssertions,
   CaseComparison,
   CheckComparison,
@@ -11,6 +13,7 @@ import type {
   EvalTrial,
   JudgeTrialAssertions,
   RunSummary,
+  TokenUsage,
 } from './types.ts';
 
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
@@ -46,14 +49,30 @@ function agentLabelTotals(trials: EvalTrial[]) {
   return { caught, badCases, falseBlocks, goodCases };
 }
 
-/** Computes aggregate pass rate, score, cost, latency, and track-specific metrics across a run's trials. */
+function tokenRates(tokens: TokenUsage, totalActiveMs: number) {
+  const promptTotal = tokens.input + tokens.cacheRead;
+  const genTotal = tokens.output + tokens.reasoning;
+  return {
+    totalTokens: totalTokensOf(tokens),
+    cacheHitRate: promptTotal > 0 ? round(tokens.cacheRead / promptTotal) : null,
+    tokensPerActiveSec: totalActiveMs > 0 && genTotal > 0 ? round(genTotal / (totalActiveMs / 1000), 1) : null,
+  };
+}
+
+/** Computes aggregate pass rate, score, tokens, wall time, cost, and track-specific metrics across a run's trials. */
 export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
   const done = trials.filter((t) => t.status === 'completed');
   const failed = trials.filter((t) => t.status === 'failed');
   const passed = done.filter((t) => t.passed === true);
   const scores = done.map(trialScore).filter((s): s is number => s !== null);
   const active = done.map((t) => t.metrics.activeMs);
+  const walls = trials.map((t) => t.metrics.wallMs);
   const judgeMs = done.map((t) => t.metrics.judgeMs);
+  const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
+  const allActiveMs = trials.reduce((s, t) => s + t.metrics.activeMs, 0);
+  const totalWallMs = walls.reduce((s, n) => s + n, 0);
+  const meanTurns = done.length ? round(done.reduce((s, t) => s + t.metrics.turns, 0) / done.length, 2) : 0;
+  const timeoutTrials = failed.filter((t) => isTimeoutError(t.error)).length;
   const totalCostUsd = round(trials.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6);
   const totalRequests = trials.reduce((s, t) => s + Object.values(t.metrics.requestsByModel).reduce((a, b) => a + b, 0), 0);
   const base: RunSummary = {
@@ -63,8 +82,9 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
     medianActiveMs: Math.round(median(active)),
     p90ActiveMs: Math.round(percentile(active, 90)),
     medianJudgeMs: Math.round(median(judgeMs)),
-    totalCostUsd,
-    totalRequests,
+    totalWallMs, medianWallMs: Math.round(median(walls)), p90WallMs: Math.round(percentile(walls, 90)),
+    tokens, ...tokenRates(tokens, allActiveMs), meanTurns, timeoutTrials,
+    totalCostUsd, totalRequests,
   };
   return run.track === 'judge' ? { ...base, ...judgeTotals(done) } : { ...base, ...agentLabelTotals(done) };
 }
@@ -136,49 +156,100 @@ function compareChecks(base: EvalRun, baseTrials: EvalTrial[], cand: EvalRun, ca
 
 const RANK: Record<CaseComparison['status'], number> = { regressed: 0, flaky: 1, improved: 2, 'only-candidate': 3, 'only-baseline': 4, unchanged: 5 };
 
+function headToHeadAb(baseRunId: string, candRunId: string, prefs: AbPreference[]): AbTally {
+  let [wins, ties, losses] = [0, 0, 0];
+  for (const p of prefs) {
+    const direct = p.leftRunId === baseRunId && p.rightRunId === candRunId;
+    const swapped = p.leftRunId === candRunId && p.rightRunId === baseRunId;
+    if (!direct && !swapped) continue;
+    if (p.winner === 'tie') ties++;
+    else if ((direct && p.winner === 'right') || (swapped && p.winner === 'left')) wins++;
+    else losses++;
+  }
+  const total = wins + ties + losses;
+  return { wins, ties, losses, total, winRate: abWinRateOf(wins, ties, losses) };
+}
+
+function enrichSummary(run: EvalRun, trials: EvalTrial[]): RunSummary {
+  const computed = summarizeRun(run, trials);
+  const stored = run.summary;
+  if (!stored) return computed;
+  return { ...computed, ...stored, passRate: stored.totalTrials ? round(stored.passedTrials / stored.totalTrials) : 0 };
+}
+
+function caseTokens(trials: EvalTrial[]): number {
+  return trials.reduce((s, t) => s + totalTokensOf(t.metrics.tokens), 0);
+}
+
+function buildDeltas(bSum: RunSummary, cSum: RunSummary): ComparisonReport['deltas'] {
+  const diff = (a: number | null | undefined, b: number | null | undefined) => (a != null && b != null ? round(b - a) : null);
+  const [bTok, cTok] = [bSum.tokens ?? emptyTokens(), cSum.tokens ?? emptyTokens()];
+  return {
+    passRate: round(cSum.passRate - bSum.passRate),
+    meanScore: diff(bSum.meanScore, cSum.meanScore),
+    costUsd: round(cSum.totalCostUsd - bSum.totalCostUsd, 6),
+    medianActiveMs: cSum.medianActiveMs - bSum.medianActiveMs,
+    p90ActiveMs: cSum.p90ActiveMs - bSum.p90ActiveMs,
+    totalWallMs: (cSum.totalWallMs ?? 0) - (bSum.totalWallMs ?? 0),
+    medianWallMs: (cSum.medianWallMs ?? 0) - (bSum.medianWallMs ?? 0),
+    totalTokens: (cSum.totalTokens ?? totalTokensOf(cTok)) - (bSum.totalTokens ?? totalTokensOf(bTok)),
+    inputTokens: cTok.input - bTok.input,
+    outputTokens: cTok.output - bTok.output,
+    cacheReadTokens: cTok.cacheRead - bTok.cacheRead,
+    cacheHitRate: diff(bSum.cacheHitRate, cSum.cacheHitRate),
+    f1: diff(bSum.f1, cSum.f1),
+    escalationRate: diff(bSum.escalationRate, cSum.escalationRate),
+  };
+}
+
+function compareCase(caseId: string, bt: EvalTrial[], ct: EvalTrial[], caseTitles: Map<string, EvalCase>): CaseComparison {
+  const [bp, cp] = [passRateOf(bt), passRateOf(ct)];
+  const [bs, cs] = [avg(bt.map(trialScore).filter((x): x is number => x !== null)), avg(ct.map(trialScore).filter((x): x is number => x !== null))];
+  const hash = ct[0]?.caseHash ?? bt[0]?.caseHash ?? '';
+  return {
+    caseId, title: caseTitles.get(hash)?.title ?? caseId, caseHash: hash,
+    baselinePassRate: bp, candidatePassRate: cp, baselineScore: bs, candidateScore: cs,
+    status: caseStatus(bp, cp, bs, cs),
+    baselineSessionKey: bt[0]?.sessionKey, candidateSessionKey: ct[0]?.sessionKey,
+    baselineCostUsd: round(bt.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6),
+    candidateCostUsd: round(ct.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6),
+    baselineActiveMs: Math.round(median(bt.map((t) => t.metrics.activeMs))),
+    candidateActiveMs: Math.round(median(ct.map((t) => t.metrics.activeMs))),
+    baselineWallMs: Math.round(median(bt.map((t) => t.metrics.wallMs))),
+    candidateWallMs: Math.round(median(ct.map((t) => t.metrics.wallMs))),
+    baselineTokens: caseTokens(bt),
+    candidateTokens: caseTokens(ct),
+  };
+}
+
 /** Compares a candidate run against a stored baseline run, producing a structured ComparisonReport. */
-export function compareRuns(base: EvalRun, baseTrials: EvalTrial[], cand: EvalRun, candTrials: EvalTrial[], caseTitles: Map<string, EvalCase>, force = false, now: () => Date = () => new Date()): ComparisonReport {
+export function compareRuns(
+  base: EvalRun,
+  baseTrials: EvalTrial[],
+  cand: EvalRun,
+  candTrials: EvalTrial[],
+  caseTitles: Map<string, EvalCase>,
+  force = false,
+  now: () => Date = () => new Date(),
+  preferences: AbPreference[] = [],
+): ComparisonReport {
   if (base.track !== cand.track) throw new Error(`cannot compare ${base.track} baseline with ${cand.track} candidate`);
   if (!force && base.datasetId !== cand.datasetId) throw new Error(`cannot compare different datasets (${base.datasetId} vs ${cand.datasetId})`);
-  const normalize = (s: RunSummary): RunSummary => ({ ...s, passRate: s.totalTrials ? round(s.passedTrials / s.totalTrials) : 0 });
-  const [bSum, cSum] = [normalize(base.summary ?? summarizeRun(base, baseTrials)), normalize(cand.summary ?? summarizeRun(cand, candTrials))];
+  const [bSum, cSum] = [enrichSummary(base, baseTrials), enrichSummary(cand, candTrials)];
   const [bMap, cMap] = [groupByCase(baseTrials), groupByCase(candTrials)];
   const ids = [...new Set([...bMap.keys(), ...cMap.keys()])];
-  const cases: CaseComparison[] = ids.map((caseId) => {
-    const [bt, ct] = [bMap.get(caseId) ?? [], cMap.get(caseId) ?? []];
-    const [bp, cp] = [passRateOf(bt), passRateOf(ct)];
-    const [bs, cs] = [avg(bt.map(trialScore).filter((x): x is number => x !== null)), avg(ct.map(trialScore).filter((x): x is number => x !== null))];
-    const hash = ct[0]?.caseHash ?? bt[0]?.caseHash ?? '';
-    return {
-      caseId, title: caseTitles.get(hash)?.title ?? caseId, caseHash: hash,
-      baselinePassRate: bp, candidatePassRate: cp, baselineScore: bs, candidateScore: cs,
-      status: caseStatus(bp, cp, bs, cs),
-      baselineSessionKey: bt[0]?.sessionKey, candidateSessionKey: ct[0]?.sessionKey,
-      baselineCostUsd: round(bt.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6),
-      candidateCostUsd: round(ct.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6),
-      baselineActiveMs: Math.round(median(bt.map((t) => t.metrics.activeMs))),
-      candidateActiveMs: Math.round(median(ct.map((t) => t.metrics.activeMs))),
-    };
-  }).sort((a, b) => RANK[a.status] - RANK[b.status] || a.caseId.localeCompare(b.caseId));
-
+  const cases = ids.map((id) => compareCase(id, bMap.get(id) ?? [], cMap.get(id) ?? [], caseTitles))
+    .sort((a, b) => RANK[a.status] - RANK[b.status] || a.caseId.localeCompare(b.caseId));
   const regressed = cases.some((c) => c.status === 'regressed');
   const improved = cases.some((c) => c.status === 'improved');
   const verdict = regressed && improved ? 'mixed' : regressed ? 'regression' : improved ? 'improved' : 'pass';
-  const diff = (a: number | null | undefined, b: number | null | undefined) => (a != null && b != null ? round(b - a) : null);
   return {
     id: `cmp_${randomUUID().slice(0, 12)}`, track: cand.track, baselineRunId: base.id, candidateRunId: cand.id, verdict,
     warnings: warningsFor(base, cand),
     baseline: { id: base.id, name: base.name, gitSha: base.gitSha, subject: base.subject, summary: bSum },
     candidate: { id: cand.id, name: cand.name, gitSha: cand.gitSha, subject: cand.subject, summary: cSum },
-    deltas: {
-      passRate: round(cSum.passRate - bSum.passRate),
-      meanScore: diff(bSum.meanScore, cSum.meanScore),
-      costUsd: round(cSum.totalCostUsd - bSum.totalCostUsd, 6),
-      medianActiveMs: cSum.medianActiveMs - bSum.medianActiveMs,
-      p90ActiveMs: cSum.p90ActiveMs - bSum.p90ActiveMs,
-      f1: diff(bSum.f1, cSum.f1),
-      escalationRate: diff(bSum.escalationRate, cSum.escalationRate),
-    },
+    ab: headToHeadAb(base.id, cand.id, preferences),
+    deltas: buildDeltas(bSum, cSum),
     cases,
     checks: compareChecks(base, baseTrials, cand, candTrials),
     createdAt: now().toISOString(),
@@ -188,48 +259,82 @@ export function compareRuns(base: EvalRun, baseTrials: EvalTrial[], cand: EvalRu
 const pct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
 const usd = (v: number) => `$${v.toFixed(4)}`;
 const signed = (v: number, fmt: (n: number) => string) => `${v > 0 ? '+' : ''}${fmt(v)}`;
+const optSigned = (v: number | null | undefined, fmt: (n: number) => string) => (v == null ? '—' : signed(v, fmt));
+const fmtTok = (n: number) => {
+  const a = Math.abs(n);
+  if (a >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (a >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+};
+
+function tokenRows(b: RunSummary, c: RunSummary, d: ComparisonReport['deltas']): string[] {
+  if (!b.tokens && !c.tokens) return [];
+  const [bi, ci] = [b.tokens ?? emptyTokens(), c.tokens ?? emptyTokens()];
+  const [bTot, cTot] = [b.totalTokens ?? totalTokensOf(bi), c.totalTokens ?? totalTokensOf(ci)];
+  return [
+    `| Total tokens | ${fmtTok(bTot)} | ${fmtTok(cTot)} | ${signed(d.totalTokens ?? cTot - bTot, fmtTok)} |`,
+    `| Input / Output / Cache read | ${fmtTok(bi.input)} / ${fmtTok(bi.output)} / ${fmtTok(bi.cacheRead)} | ${fmtTok(ci.input)} / ${fmtTok(ci.output)} / ${fmtTok(ci.cacheRead)} | ${signed(ci.input - bi.input, fmtTok)} / ${signed(ci.output - bi.output, fmtTok)} / ${signed(ci.cacheRead - bi.cacheRead, fmtTok)} |`,
+    `| Cache hit rate | ${pct(b.cacheHitRate)} | ${pct(c.cacheHitRate)} | ${optSigned(d.cacheHitRate, pct)} |`,
+    `| Output tok/s (active) | ${b.tokensPerActiveSec ?? '—'} | ${c.tokensPerActiveSec ?? '—'} | — |`,
+  ];
+}
+
+const optMs = (v: number | undefined) => (v == null ? '—' : `${v}ms`);
+
+function wallRow(b: RunSummary, c: RunSummary, d: ComparisonReport['deltas']): string {
+  const bStr = `${optMs(b.totalWallMs)} / ${optMs(b.medianWallMs)}`;
+  const cStr = `${optMs(c.totalWallMs)} / ${optMs(c.medianWallMs)}`;
+  return `| Wall time (total / p50) | ${bStr} | ${cStr} | ${optSigned(d.totalWallMs, (n) => `${n}ms`)} |`;
+}
+
+function judgeRows(r: ComparisonReport): string[] {
+  if (r.track !== 'judge') return [];
+  return [
+    `| F1 | ${pct(r.baseline.summary.f1)} | ${pct(r.candidate.summary.f1)} | ${optSigned(r.deltas.f1, pct)} |`,
+    `| Escalation rate | ${pct(r.baseline.summary.escalationRate)} | ${pct(r.candidate.summary.escalationRate)} | ${optSigned(r.deltas.escalationRate, pct)} |`,
+  ];
+}
+
+function notableRows(cases: CaseComparison[]): string[] {
+  const notable = cases.filter((c) => c.status !== 'unchanged');
+  if (!notable.length) return [];
+  return [
+    '', '## Case Flips & Changes', '| Case | Status | Base Pass / Score | Cand Pass / Score | Δ Active | Δ Tokens |', '| --- | --- | ---: | ---: | ---: | ---: |',
+    ...notable.map((c) => {
+      const bStr = `${pct(c.baselinePassRate)} (${c.baselineScore?.toFixed(3) ?? '—'})`;
+      const cStr = `${pct(c.candidatePassRate)} (${c.candidateScore?.toFixed(3) ?? '—'})`;
+      const dTok = c.baselineTokens != null && c.candidateTokens != null ? signed(c.candidateTokens - c.baselineTokens, fmtTok) : '—';
+      return `| ${c.title} (\`${c.caseId}\`) | ${c.status} | ${bStr} | ${cStr} | ${signed(c.candidateActiveMs - c.baselineActiveMs, (n) => `${n}ms`)} | ${dTok} |`;
+    }),
+  ];
+}
+
+function checkRows(checks: CheckComparison[]): string[] {
+  if (!checks.length) return [];
+  return [
+    '', '## Check Breakdown', '| Check | Baseline Met | Candidate Met | Δ Met | Candidate Esc |', '| --- | ---: | ---: | ---: | ---: |',
+    ...checks.map((c) => `| \`${c.check}\` | ${pct(c.baselineMetRate)} | ${pct(c.candidateMetRate)} | ${optSigned(c.deltaMetRate, pct)} | ${pct(c.candidateEscalationRate)} |`),
+  ];
+}
 
 /** Renders a PR-ready Markdown report from a ComparisonReport. */
 export function renderComparisonMarkdown(r: ComparisonReport): string {
-  const lines: string[] = [
-    `# Eval Comparison: ${r.candidate.name} vs ${r.baseline.name}`,
-    '',
+  const [bSum, cSum] = [r.baseline.summary, r.candidate.summary];
+  const abRows = r.ab?.total ? [`| A/B win rate (W/T/L) | — | ${pct(r.ab.winRate)} (${r.ab.wins}/${r.ab.ties}/${r.ab.losses}) | — |`] : [];
+  const warnRows = r.warnings.length ? ['', '## Compatibility Warnings', ...r.warnings.map((w) => `- **${w.code}**: ${w.message}`)] : [];
+  return [
+    `# Eval Comparison: ${r.candidate.name} vs ${r.baseline.name}`, '',
     `- **Track**: \`${r.track}\` | **Verdict**: \`${r.verdict.toUpperCase()}\` | **ID**: \`${r.id}\``,
     `- **Baseline**: \`${r.baseline.id}\` (${r.baseline.gitSha.slice(0, 8)})`,
     `- **Candidate**: \`${r.candidate.id}\` (${r.candidate.gitSha.slice(0, 8)})`,
-  ];
-  if (r.warnings.length) {
-    lines.push('', '## Compatibility Warnings', ...r.warnings.map((w) => `- **${w.code}**: ${w.message}`));
-  }
-  lines.push(
-    '', '## Headline Metrics',
-    '| Metric | Baseline | Candidate | Delta |',
-    '| --- | ---: | ---: | ---: |',
-    `| Pass rate | ${pct(r.baseline.summary.passRate)} | ${pct(r.candidate.summary.passRate)} | ${signed(r.deltas.passRate, pct)} |`,
-    `| Mean score | ${r.baseline.summary.meanScore?.toFixed(3) ?? '—'} | ${r.candidate.summary.meanScore?.toFixed(3) ?? '—'} | ${r.deltas.meanScore === null ? '—' : signed(r.deltas.meanScore, (n) => n.toFixed(3))} |`,
-    `| Active latency (p50 / p90) | ${r.baseline.summary.medianActiveMs}ms / ${r.baseline.summary.p90ActiveMs}ms | ${r.candidate.summary.medianActiveMs}ms / ${r.candidate.summary.p90ActiveMs}ms | ${signed(r.deltas.medianActiveMs, (n) => `${n}ms`)} |`,
-    `| Total cost | ${usd(r.baseline.summary.totalCostUsd)} | ${usd(r.candidate.summary.totalCostUsd)} | ${signed(r.deltas.costUsd, usd)} |`,
-  );
-  if (r.track === 'judge') {
-    lines.push(
-      `| F1 | ${pct(r.baseline.summary.f1)} | ${pct(r.candidate.summary.f1)} | ${r.deltas.f1 === null ? '—' : signed(r.deltas.f1, pct)} |`,
-      `| Escalation rate | ${pct(r.baseline.summary.escalationRate)} | ${pct(r.candidate.summary.escalationRate)} | ${r.deltas.escalationRate === null ? '—' : signed(r.deltas.escalationRate, pct)} |`,
-    );
-  }
-  const notable = r.cases.filter((c) => c.status !== 'unchanged');
-  if (notable.length) {
-    lines.push('', '## Case Flips & Changes', '| Case | Status | Base Pass / Score | Cand Pass / Score | Δ Active |', '| --- | --- | ---: | ---: | ---: |');
-    for (const c of notable) {
-      const bStr = `${pct(c.baselinePassRate)} (${c.baselineScore?.toFixed(3) ?? '—'})`;
-      const cStr = `${pct(c.candidatePassRate)} (${c.candidateScore?.toFixed(3) ?? '—'})`;
-      lines.push(`| ${c.title} (\`${c.caseId}\`) | ${c.status} | ${bStr} | ${cStr} | ${signed(c.candidateActiveMs - c.baselineActiveMs, (n) => `${n}ms`)} |`);
-    }
-  }
-  if (r.checks.length) {
-    lines.push('', '## Check Breakdown', '| Check | Baseline Met | Candidate Met | Δ Met | Candidate Esc |', '| --- | ---: | ---: | ---: | ---: |');
-    for (const c of r.checks) {
-      lines.push(`| \`${c.check}\` | ${pct(c.baselineMetRate)} | ${pct(c.candidateMetRate)} | ${c.deltaMetRate === null ? '—' : signed(c.deltaMetRate, pct)} | ${pct(c.candidateEscalationRate)} |`);
-    }
-  }
-  return lines.join('\n');
+    ...warnRows, '', '## Headline Metrics', '| Metric | Baseline | Candidate | Delta |', '| --- | ---: | ---: | ---: |',
+    `| Pass rate | ${pct(bSum.passRate)} | ${pct(cSum.passRate)} | ${signed(r.deltas.passRate, pct)} |`,
+    `| Mean score | ${bSum.meanScore?.toFixed(3) ?? '—'} | ${cSum.meanScore?.toFixed(3) ?? '—'} | ${optSigned(r.deltas.meanScore, (n) => n.toFixed(3))} |`,
+    ...abRows, wallRow(bSum, cSum, r.deltas),
+    `| Active latency (p50 / p90) | ${bSum.medianActiveMs}ms / ${bSum.p90ActiveMs}ms | ${cSum.medianActiveMs}ms / ${cSum.p90ActiveMs}ms | ${signed(r.deltas.medianActiveMs, (n) => `${n}ms`)} |`,
+    ...tokenRows(bSum, cSum, r.deltas),
+    `| Mean turns / Timeouts | ${bSum.meanTurns ?? '—'} / ${bSum.timeoutTrials ?? 0} | ${cSum.meanTurns ?? '—'} / ${cSum.timeoutTrials ?? 0} | — |`,
+    `| Total cost | ${usd(bSum.totalCostUsd)} | ${usd(cSum.totalCostUsd)} | ${signed(r.deltas.costUsd, usd)} |`,
+    ...judgeRows(r), ...notableRows(r.cases), ...checkRows(r.checks),
+  ].join('\n');
 }
