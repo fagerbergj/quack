@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord';
-import { artifactKind, Artifacts, gate, latestSealed, sealedVersion, unsubmitted, type Approval, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { artifactKind, Artifacts, gate, hasPendingWork, latestSealed, rootOnlyExtension, sealedVersion, unsubmitted, type Approval, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { checkDeclaration, type Declaration, type Inputs } from './declaration.ts';
 import { check, checkApproval, hasApprovalChecks, report, type JudgeOptions, type Verdict } from './index.ts';
 import type { DecisionModelRef, ModelRef } from './resolve.ts';
@@ -61,8 +61,8 @@ const yieldHook = () => {
   let unsubmittedRetries = 0;
   return hook(GenerationTask, {
     async onYield(_answer, hookApi, ctx) {
-      // Only the root conversation delivers artifacts; owned child conversations such as subagents yield freely.
-      if (hookApi.conversationId !== ROOT_CONVERSATION_ID) return undefined;
+      // Only the root conversation delivers artifacts, and yield checks wait until background subagents finish.
+      if (hookApi.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(hookApi, ctx)) return undefined;
       // refuse and basis read committed state only, which the hook's api also serves.
       const api = hookApi as unknown as ToolExecutionApi;
       const current = String((await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs[0] ?? '');
@@ -119,7 +119,7 @@ export function judgeSession(config: JudgeConfig): Extension[] {
     gate('approval.approving', (event, p) => approvalVerdict(p.api!, p.ctx!, config, event.data.approval), { timeoutMs: JUDGE_TIMEOUT_MS }),
   ];
   unregister = () => offs.forEach((off) => off());
-  return [defineExtension({ name: 'judge', hooks: [yieldHook()] })];
+  return [rootOnlyExtension(defineExtension({ name: 'judge', hooks: [yieldHook()] }))];
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

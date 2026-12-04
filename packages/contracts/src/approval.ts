@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { obj } from '@earendil-works/pi-schema';
-import { defineTool, GenerationTask, hook, LiveDoc, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { Approvals, Artifacts, gated, latestSealed, sealedVersions, withdrawApprovals, type Approval, type ArtifactsView, type SealedArtifact } from '@quack/sdk';
+import { defineTool, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { Approvals, Artifacts, gated, hasPendingWork, latestSealed, sealedVersions, withdrawApprovals, type Approval, type ArtifactsView, type SealedArtifact } from '@quack/sdk';
 import { kinds } from './kinds.ts';
 import { lastReviewBlock, reasonSummary } from './reason.ts';
 import { CONTRACT_KIND, CONTRACT_PATH, parseSpec, type ContractSpec } from './spec.ts';
@@ -171,6 +171,7 @@ export function awaitingApproval() {
   const asked = new Map<ConversationId, string>();
   return hook(GenerationTask, {
     async onYield(_answer, api, ctx) {
+      if (api.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(api, ctx)) return undefined;
       const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
       const newest = latestSealed(doc, CONTRACT_KIND);
       if (!newest || !passed(newest) || isDiscarded(doc, newest.version)) return undefined;

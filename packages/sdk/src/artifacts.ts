@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import type { JsonObject } from '@earendil-works/pi-durable';
 import type { Context } from '@earendil-works/chord/context';
 import { obj } from '@earendil-works/pi-schema';
-import { defineDoc, defineExtension, defineTool, LiveDoc, wrapTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineDoc, defineExtension, defineTool, LiveDoc, ROOT_CONVERSATION_ID, wrapTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable';
 import { createBashTool, createEditTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { assertSealFits } from './channel.ts';
 import { runSealGates, SealRefused } from './gates.ts';
+import { rootOnlyExtension } from './root-only.ts';
 
 /** An extension-declared artifact: a finished product at a workspace path, validated by its schema. */
 export type ArtifactKind = {
@@ -107,6 +108,7 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
 // An unchanged file keeps its version but reruns the gates, so a failed delivery is retried; a deny or continue rejects with SealRefused,
 // as does a change after a final version. Throws with every schema problem when the file does not validate.
 export async function seal(api: ToolExecutionApi, kind: ArtifactKind, ctx: Context): Promise<{ artifact: SealedArtifact; notes: string[] }> {
+  if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error(`Only the root conversation may seal ${kind.kind}.`);
   const content = await readWorkspace(api, kind.path, ctx);
   const problems = kind.validate?.(content) ?? [];
   if (problems.length) throw new Error(`${kind.path} does not match ${kind.kind}:\n- ${problems.join('\n- ')}`);
@@ -171,6 +173,7 @@ function validateAfter(tool: ToolRegistration, kinds: ArtifactKind[]): ToolRegis
     ...tool,
     async execute(args, api, ctx) {
       const result = await tool.execute(args, api, ctx);
+      if (api.conversationId !== ROOT_CONVERSATION_ID) return result;
       const kind = kinds.find((k) => k.path === (args as { path?: string }).path);
       if (!kind || result.isError) return result;
       const content = await readWorkspace(api, kind.path, ctx);
@@ -229,7 +232,7 @@ function trackBashWrites(tool: ToolRegistration, kinds: ArtifactKind[]): ToolReg
     ...tool,
     async execute(args, api, ctx) {
       const result = await tool.execute(args, api, ctx);
-      if (result.isError || !api.env) return result;
+      if (api.conversationId !== ROOT_CONVERSATION_ID || result.isError || !api.env) return result;
       const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
       const input = (await newestInput(api, ctx)) ?? '';
       const changed: Array<{ kind: string; hash: string }> = [];
@@ -257,7 +260,7 @@ function trackBashWrites(tool: ToolRegistration, kinds: ArtifactKind[]): ToolReg
 // Writes to a declared artifact path report every schema problem at once, without blocking the write; a kind naming a tool gets its seal tool.
 export function artifactsExtension(kinds: ArtifactKind[]) {
   for (const k of kinds) declared.set(k.kind, k);
-  return defineExtension({
+  return rootOnlyExtension(defineExtension({
     name: 'quack.artifacts',
     tools: kinds.filter((k): k is ArtifactKind & { tool: string } => !!k.tool).map(sealTool),
     wraps: [
@@ -265,5 +268,5 @@ export function artifactsExtension(kinds: ArtifactKind[]) {
       wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, kinds)),
       wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, kinds)),
     ],
-  });
+  }));
 }
