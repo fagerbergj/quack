@@ -19,6 +19,16 @@ after(() => rm(root, { recursive: true, force: true }));
 
 type Seen = { running: number; peak: number; tools: string[][]; hold?: Promise<void> };
 
+// Collects delivered subagent results and any refused subagent tool errors from the parent transcript.
+function delivered(messages: Array<{ role: string; content: unknown; isError?: boolean }>) {
+  const results = messages
+    .filter((m) => m.role === 'user')
+    .map((m) => contentText(m.content as never))
+    .flatMap((t) => (/^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t)?.[1] ? [/^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t)![1]!] : []));
+  const errors = messages.filter((m) => m.role === 'toolResult' && m.isError).map((m) => contentText(m.content as never));
+  return [...results, ...errors];
+}
+
 // One scripted model for parent and children: a user message "parent" starts N subagent calls; "child-i" answers after
 // `barrier` children are generating at once (never, when the calls are serialized, so a serial run hangs and fails the test).
 function scripted(calls: Array<{ task: string }>, barrier: number) {
@@ -28,11 +38,18 @@ function scripted(calls: Array<{ task: string }>, barrier: number) {
   let started!: () => void;
   const startedP = new Promise<void>((r) => (started = r));
   const gate = new Promise<void>((r) => (open = r));
-  const step = async (c: { messages: Array<{ role: string; content: unknown }> }, o?: { signal?: AbortSignal }) => {
-    const last = c.messages.at(-1)!;
-    if (last.role === 'toolResult') return fauxAssistantMessage(c.messages.filter((m) => m.role === 'toolResult').map((m) => contentText(m.content as never)).join(' | '));
-    const text = contentText(last.content as never);
-    if (text === 'parent') return fauxAssistantMessage(calls.map((x) => fauxToolCall('subagent', x)), { stopReason: 'toolUse' });
+  const step = async (c: { messages: Array<{ role: string; content: unknown; isError?: boolean }> }, o?: { signal?: AbortSignal }) => {
+    const firstUser = c.messages.find((m) => m.role === 'user');
+    const isParent = firstUser ? contentText(firstUser.content as never) === 'parent' : false;
+    if (isParent) {
+      const last = c.messages.at(-1)!;
+      if (last.role === 'user' && contentText(last.content as never) === 'parent') {
+        return fauxAssistantMessage(calls.map((x) => fauxToolCall('subagent', x)), { stopReason: 'toolUse' });
+      }
+      const answers = delivered(c.messages);
+      return fauxAssistantMessage(answers.length ? answers.join(' | ') : 'waiting');
+    }
+    const text = contentText(c.messages.at(-1)!.content as never);
     const system = c.messages[0] as unknown as { content: string; toolsAdded?: Array<{ name: string }> };
     seen.tools.push((system.toolsAdded ?? []).map((t) => t.name));
     seen.running += 1;
