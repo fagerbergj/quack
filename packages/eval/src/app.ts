@@ -521,7 +521,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const b = await readJson(req);
       const [base, cand] = [needRun(requireString(b.baselineRunId, 'baselineRunId')), needRun(requireString(b.candidateRunId, 'candidateRunId'))];
       const caseMap = new Map([...store.getVersionCases(base.datasetId, base.datasetVersion), ...store.getVersionCases(cand.datasetId, cand.datasetVersion)].map((c) => [c.hash, c]));
-      send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now)));
+      const prefs = store.listPreferences({ datasetId: base.datasetId });
+      send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now, prefs)));
     }],
     [/^\/comparisons\/([^/]+)\/markdown$/, ({ method, match, res }) => {
       if (method !== 'GET') return void methodNotAllowed(res, 'GET');

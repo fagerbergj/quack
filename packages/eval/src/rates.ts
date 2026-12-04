@@ -20,6 +20,16 @@ export function addTokens(a: TokenUsage, b: Partial<TokenUsage>): TokenUsage {
   };
 }
 
+export const totalTokensOf = (t: TokenUsage): number => t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning;
+
+export const isTimeoutError = (error?: string): boolean => Boolean(error && /timed?\s*out/i.test(error));
+
+/** Arena-style A/B win rate counting ties as 0.5; null when no preferences exist. */
+export function abWinRateOf(wins: number, ties: number, losses: number): number | null {
+  const total = wins + ties + losses;
+  return total > 0 ? Math.round(((wins + 0.5 * ties) / total) * 10_000) / 10_000 : null;
+}
+
 /** Dollar estimate from token counts and per-million rates; 0 when no rate is configured. */
 export function estimateCost(tokens: TokenUsage, rate?: ModelRate): number {
   if (!rate) return 0;

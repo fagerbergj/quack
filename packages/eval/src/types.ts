@@ -267,6 +267,15 @@ export type RunSummary = {
   medianActiveMs: number;
   p90ActiveMs: number;
   medianJudgeMs: number;
+  totalWallMs?: number;
+  medianWallMs?: number;
+  p90WallMs?: number;
+  tokens?: TokenUsage;
+  totalTokens?: number;
+  cacheHitRate?: number | null;
+  tokensPerActiveSec?: number | null;
+  meanTurns?: number;
+  timeoutTrials?: number;
   totalCostUsd: number;
   totalRequests: number;
   caught?: number;
@@ -303,6 +312,8 @@ export type EvalRun = {
 
 export type CompatibilityWarning = { code: string; message: string };
 
+export type AbTally = { wins: number; ties: number; losses: number; total: number; winRate: number | null };
+
 export type CaseComparison = {
   caseId: string;
   title: string;
@@ -318,6 +329,10 @@ export type CaseComparison = {
   candidateCostUsd: number;
   baselineActiveMs: number;
   candidateActiveMs: number;
+  baselineWallMs?: number;
+  candidateWallMs?: number;
+  baselineTokens?: number;
+  candidateTokens?: number;
 };
 
 export type CheckComparison = {
@@ -338,12 +353,20 @@ export type ComparisonReport = {
   warnings: CompatibilityWarning[];
   baseline: { id: string; name: string; gitSha: string; subject: EvalSubject; summary: RunSummary };
   candidate: { id: string; name: string; gitSha: string; subject: EvalSubject; summary: RunSummary };
+  ab?: AbTally;
   deltas: {
     passRate: number;
     meanScore: number | null;
     costUsd: number;
     medianActiveMs: number;
     p90ActiveMs: number;
+    totalWallMs?: number;
+    medianWallMs?: number;
+    totalTokens?: number;
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    cacheHitRate?: number | null;
     f1: number | null;
     escalationRate: number | null;
   };
@@ -407,15 +430,21 @@ export type DashboardArm = {
   p90ActiveMs: number;
   meanActiveMs: number;
   activeMsPerPassedTask: number | null;
+  totalWallMs: number;
+  medianWallMs: number;
+  p90WallMs: number;
   medianJudgeMs: number;
   meanTurns: number;
   meanRevisions: number;
+  timeoutTrials: number;
   tokens: TokenUsage;
+  totalTokens: number;
   cacheHitRate: number | null;
   tokensPerActiveSec: number | null;
   humanWins: number;
   humanLosses: number;
   humanTies: number;
+  abWinRate: number | null;
   paretoCost: boolean;
   paretoSpeed: boolean;
 };

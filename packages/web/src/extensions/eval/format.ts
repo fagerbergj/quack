@@ -63,3 +63,11 @@ export function fmtCost(usd: number | null | undefined): string {
   if (abs < 0.01) return `${sign}$${abs.toFixed(3)}`;
   return `${sign}$${abs.toFixed(2)}`;
 }
+
+export function fmtTokens(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(Math.round(n));
+}

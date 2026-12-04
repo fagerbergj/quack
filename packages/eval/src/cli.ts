@@ -21,6 +21,7 @@ const USAGE = [
   '  judge-run --dataset <id|name> [--version N] --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--reuse] [--decision-only] [--repeat N]',
   '  baseline <runId> [--tag NAME] [--off]',
   '  compare <baselineRunId> <candidateRunId> [--markdown] [--force]',
+  '  dashboard [--dataset ID] [--suite ID] [--track agent|judge]',
   '  sync --from <url> --dataset <name> [--version N] [--baseline <runId>]',
   '  rates',
   '  rate <provider/model> --in N --out N [--cache-read N] [--local]',
@@ -57,7 +58,7 @@ function fmtTable(rows: Array<Array<string | number | undefined>>, head: string[
 const strOpt = { type: 'string' } as const;
 const boolOpt = { type: 'boolean' } as const;
 const OPTS = {
-  url: strOpt, track: strOpt, description: strOpt, dataset: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
+  url: strOpt, track: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
   agent: strOpt, model: strOpt, name: strOpt, repeat: strOpt, network: strOpt, judge: strOpt, 'decision-model': strOpt,
   tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
   json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
@@ -67,6 +68,18 @@ type Flags = ReturnType<typeof parseArgs<{ options: typeof OPTS }>>['values'];
 type Api = <T = Record<string, unknown>>(method: string, path: string, body?: unknown, rawText?: boolean) => Promise<T>;
 type CmdResult = { data: unknown; text: string; raw?: boolean };
 type Handler = (api: Api, pos: string[], v: Flags) => Promise<CmdResult>;
+
+const fmtTok = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(2)}M` : n >= 1_000 ? `${(n / 1_000).toFixed(1)}k` : String(Math.round(n)));
+const fmtSec = (ms: number) => (ms >= 60_000 ? `${(ms / 60_000).toFixed(1)}m` : `${(ms / 1_000).toFixed(1)}s`);
+const fmtPct = (v: number | null | undefined) => (v == null ? '—' : `${(v * 100).toFixed(1)}%`);
+
+type CliTokens = { input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number };
+type CliTrial = {
+  caseId: string; repeatIndex: number; status: string; passed: boolean | null;
+  metrics: { wallMs: number; activeMs: number; judgeMs: number; turns: number; estimatedCostUsd: number; tokens?: CliTokens };
+  error?: string;
+};
+const trialTokTotal = (t?: CliTokens) => (t ? t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning : 0);
 
 const HANDLERS: Record<string, Handler> = {
   datasets: async (api, _pos, v) => {
@@ -86,10 +99,16 @@ const HANDLERS: Record<string, Handler> = {
   },
   show: async (api, pos) => {
     const run = await api<Record<string, unknown>>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}`);
-    const { trials } = await api<{ trials: Array<{ caseId: string; repeatIndex: number; status: string; passed: boolean | null; metrics: { activeMs: number; judgeMs: number; estimatedCostUsd: number; escalated?: number; clefSettled?: number }; error?: string }> }>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}/trials`);
+    const { trials } = await api<{ trials: CliTrial[] }>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}/trials`);
+    const tot = trials.reduce((s, t) => ({
+      wall: s.wall + t.metrics.wallMs, in: s.in + (t.metrics.tokens?.input ?? 0),
+      out: s.out + (t.metrics.tokens?.output ?? 0), cache: s.cache + (t.metrics.tokens?.cacheRead ?? 0),
+      all: s.all + trialTokTotal(t.metrics.tokens), cost: s.cost + t.metrics.estimatedCostUsd,
+    }), { wall: 0, in: 0, out: 0, cache: 0, all: 0, cost: 0 });
     const lines = [
       `${run.id}  ${run.name}  track=${run.track}  status=${run.status}`,
-      fmtTable(trials.map((t) => [t.caseId, t.repeatIndex, t.status, t.passed === null ? '—' : t.passed ? 'pass' : 'fail', `${t.metrics.activeMs}ms`, `$${t.metrics.estimatedCostUsd.toFixed(4)}`, t.error ?? '']), ['CASE', 'REP', 'STATUS', 'RESULT', 'ACTIVE', 'COST', 'ERROR']),
+      `totals: wall=${fmtSec(tot.wall)}  tokens=${fmtTok(tot.all)} (in=${fmtTok(tot.in)} out=${fmtTok(tot.out)} cache=${fmtTok(tot.cache)})  cost=$${tot.cost.toFixed(4)}`,
+      fmtTable(trials.map((t) => [t.caseId, t.repeatIndex, t.status, t.passed === null ? '—' : t.passed ? 'pass' : 'fail', fmtSec(t.metrics.wallMs), fmtTok(trialTokTotal(t.metrics.tokens)), `$${t.metrics.estimatedCostUsd.toFixed(4)}`, t.error ?? '']), ['CASE', 'REP', 'STATUS', 'RESULT', 'WALL', 'TOKENS', 'COST', 'ERROR']),
     ];
     return { data: { run, trials }, text: lines.join('\n') };
   },
@@ -138,9 +157,39 @@ const HANDLERS: Record<string, Handler> = {
     return { data, text: `${data.id}: baseline=${data.isBaseline}${data.baselineTag ? ` (${data.baselineTag})` : ''}` };
   },
   compare: async (api, pos, v) => {
-    const cmp = await api<{ id: string; verdict: string; deltas: { passRate: number; costUsd: number } }>('POST', '/comparisons', { baselineRunId: pos[0], candidateRunId: pos[1], force: Boolean(v.force) });
+    const cmp = await api<{
+      id: string; verdict: string;
+      ab?: { wins: number; ties: number; losses: number; total: number; winRate: number | null };
+      deltas: { passRate: number; costUsd: number; totalWallMs?: number; totalTokens?: number };
+    }>('POST', '/comparisons', { baselineRunId: pos[0], candidateRunId: pos[1], force: Boolean(v.force) });
     if (v.markdown) return { data: cmp, text: await api<string>('GET', `/comparisons/${encodeURIComponent(cmp.id)}/markdown`, undefined, true), raw: true };
-    return { data: cmp, text: `${cmp.id}  verdict=${cmp.verdict}  passΔ=${(cmp.deltas.passRate * 100).toFixed(1)}%  costΔ=$${cmp.deltas.costUsd.toFixed(4)}` };
+    const abPart = cmp.ab?.total ? `  ab=${fmtPct(cmp.ab.winRate)}(${cmp.ab.wins}/${cmp.ab.ties}/${cmp.ab.losses})` : '';
+    const wallPart = cmp.deltas.totalWallMs != null ? `  wallΔ=${cmp.deltas.totalWallMs >= 0 ? '+' : ''}${fmtSec(Math.abs(cmp.deltas.totalWallMs))}` : '';
+    const tokPart = cmp.deltas.totalTokens != null ? `  tokΔ=${cmp.deltas.totalTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cmp.deltas.totalTokens))}` : '';
+    return { data: cmp, text: `${cmp.id}  verdict=${cmp.verdict}  passΔ=${(cmp.deltas.passRate * 100).toFixed(1)}%${abPart}${wallPart}${tokPart}  costΔ=$${cmp.deltas.costUsd.toFixed(4)}` };
+  },
+  dashboard: async (api, _pos, v) => {
+    const qs = new URLSearchParams({ ...(v.dataset && { datasetId: v.dataset }), ...(v.suite && { suiteId: v.suite }), ...(v.track && { track: v.track }) }).toString();
+    const data = await api<{
+      arms: Array<{
+        runId: string; name: string; modelLabel: string; passRate: number; passedTrials: number; totalTrials: number;
+        abWinRate?: number | null; humanWins: number; humanTies: number; humanLosses: number;
+        totalTokens?: number; tokens: CliTokens; cacheHitRate: number | null; tokensPerActiveSec: number | null;
+        totalWallMs?: number; medianWallMs?: number; medianActiveMs: number; meanTurns: number; totalCostUsd: number;
+      }>;
+    }>('GET', `/dashboard${qs ? `?${qs}` : ''}`);
+    const rows = data.arms.map((a) => {
+      const abTot = a.humanWins + a.humanTies + a.humanLosses;
+      const ab = abTot > 0 ? `${fmtPct(a.abWinRate)} (${a.humanWins}/${a.humanTies}/${a.humanLosses})` : '—';
+      const tokTot = a.totalTokens ?? trialTokTotal(a.tokens);
+      return [
+        a.name, `${fmtPct(a.passRate)} (${a.passedTrials}/${a.totalTrials})`, ab,
+        `${fmtTok(tokTot)} (${fmtTok(a.tokens.input)}/${fmtTok(a.tokens.output)}/${fmtTok(a.tokens.cacheRead)})`,
+        fmtPct(a.cacheHitRate), `${fmtSec(a.totalWallMs ?? a.medianActiveMs)} / ${fmtSec(a.medianWallMs ?? a.medianActiveMs)}`,
+        a.tokensPerActiveSec ?? '—', a.meanTurns, `$${a.totalCostUsd.toFixed(3)}`,
+      ];
+    });
+    return { data, text: fmtTable(rows, ['RUN', 'PASS', 'A/B (W/T/L)', 'TOKENS (IN/OUT/CACHE)', 'CACHE%', 'WALL (TOT/P50)', 'TOK/S', 'TURNS', 'COST']) };
   },
   sync: async (api, _pos, v) => {
     const data = await api<{ datasetId: string; version: number; casesImported: number; blobsFetched: number }>('POST', '/sync', { upstreamUrl: v.from, dataset: v.dataset, version: v.version ? Number(v.version) : undefined, baselineRunId: v.baseline });
