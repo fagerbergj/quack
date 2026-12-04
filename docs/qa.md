@@ -14,7 +14,12 @@ node tools/qa/run.ts --out /tmp/qa-out
 
 No CI job runs the rig; run it when a UI or page-route change needs a look in a real browser. A step asserting text or a count the code produces fails when that changes; change the assertion in the same pull request.
 
-`run.ts` builds `packages/web` once, then for each scenario starts its own stack, runs it, and tears the stack down. Flags: `--scenario home-sessions,schedules` to pick scenarios, `--web <dist dir>` to reuse a build (or one from another branch's checkout), `--model local|none|fake` to override the scenario's model (scenarios that script the fake model, and `headers`, which seeds sessions through it, need their own model), `--out <dir>`. The exit code is non-zero if any step failed.
+`run.ts` builds `packages/web` once, then for each scenario starts an isolated stack, runs it, and tears it down. It exits non-zero if any step fails.
+
+- `--scenario home-sessions,schedules`: Run only the named scenarios.
+- `--web <dist dir>`: Reuse an existing build (or one from another branch checkout).
+- `--model local|none|fake`: Override the scenario's model (scenarios that script the fake model, plus `headers`, require their own model).
+- `--out <dir>`: Write screenshots and output to `<dir>`.
 
 ## The stack
 
@@ -77,4 +82,9 @@ const scenario: Scenario = {
 export default scenario;
 ```
 
-Routes are hash routes (`#/sessions`, `#/s/<key>`). On a phone width the page title moves into the header, so assert on page content inside `main`, not on an `h1`. A session view scrolls inside its pane, not the window; find the transcript as `getByRole('log', { name: 'Transcript' })`. A question card is `region "Question"` inside `main`; the sidebar Needs-you list repeats its text, so scope to `main`.
+Selector and layout notes for writing scenarios:
+
+- **Routing**: Pages use hash routes (`#/sessions`, `#/s/<key>`).
+- **Phone header**: At phone widths the page title moves into the header, so assert on content inside `main` rather than an `h1`.
+- **Transcript scrolling**: Session views scroll inside their pane rather than the window; locate the transcript with `getByRole('log', { name: 'Transcript' })`.
+- **Question cards**: Query `region "Question"` scoped to `main`, since the sidebar Needs-you list repeats its text.
