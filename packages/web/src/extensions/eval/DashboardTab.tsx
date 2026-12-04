@@ -72,10 +72,15 @@ function TokenCell({ arm }: { arm: DashboardArm }) {
   const t = arm.tokens;
   const total = arm.totalTokens ?? (t ? t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning : null);
   if (total == null) return <>—</>;
+  const parts = t ? [
+    `${fmtTokens(t.input)} in`, `${fmtTokens(t.output)} out`, `${fmtTokens(t.cacheRead)} cr`,
+    ...(t.reasoning > 0 ? [`${fmtTokens(t.reasoning)} r`] : []),
+    ...(t.cacheWrite > 0 ? [`${fmtTokens(t.cacheWrite)} cw`] : []),
+  ] : [];
   return (
     <div>
       <div>{fmtTokens(total)}</div>
-      {t && <div className="text-[11px] text-muted">{fmtTokens(t.input)} in · {fmtTokens(t.output)} out · {fmtTokens(t.cacheRead)} cr</div>}
+      {parts.length > 0 && <div className="text-[11px] text-muted">{parts.join(' · ')}</div>}
     </div>
   );
 }
@@ -116,7 +121,7 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd)}</td>
               <td className="py-2.5 pr-3 whitespace-nowrap">
                 <div>{fmtDuration(a.totalWallMs ?? a.medianActiveMs)} / {fmtDuration(a.medianWallMs ?? a.medianActiveMs)}</div>
-                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns}t` : ''}</div>
+                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns}t` : ''}</div>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap"><TokenCell arm={a} /></td>
               <td className="py-2.5 pr-3">{fmtPct(a.cacheHitRate)}</td>

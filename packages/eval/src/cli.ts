@@ -81,6 +81,13 @@ type CliTrial = {
 };
 const trialTokTotal = (t?: CliTokens) => (t ? t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning : 0);
 
+const fmtTokParts = (t: CliTokens) => {
+  const parts = [`${fmtTok(t.input)}/${fmtTok(t.output)}/${fmtTok(t.cacheRead)}`];
+  if (t.reasoning > 0) parts.push(`+${fmtTok(t.reasoning)}r`);
+  if (t.cacheWrite > 0) parts.push(`+${fmtTok(t.cacheWrite)}cw`);
+  return parts.join('');
+};
+
 const HANDLERS: Record<string, Handler> = {
   datasets: async (api, _pos, v) => {
     const data = await api<{ datasets: Array<{ id: string; name: string; track: string; latestVersion: number; draftCount: number }> }>('GET', `/datasets${v.track ? `?track=${encodeURIComponent(v.track)}` : ''}`);
@@ -164,7 +171,7 @@ const HANDLERS: Record<string, Handler> = {
     }>('POST', '/comparisons', { baselineRunId: pos[0], candidateRunId: pos[1], force: Boolean(v.force) });
     if (v.markdown) return { data: cmp, text: await api<string>('GET', `/comparisons/${encodeURIComponent(cmp.id)}/markdown`, undefined, true), raw: true };
     const abPart = cmp.ab?.total ? `  ab=${fmtPct(cmp.ab.winRate)}(${cmp.ab.wins}/${cmp.ab.ties}/${cmp.ab.losses})` : '';
-    const wallPart = cmp.deltas.totalWallMs != null ? `  wallΔ=${cmp.deltas.totalWallMs >= 0 ? '+' : ''}${fmtSec(Math.abs(cmp.deltas.totalWallMs))}` : '';
+    const wallPart = cmp.deltas.totalWallMs != null ? `  wallΔ=${cmp.deltas.totalWallMs >= 0 ? '+' : '-'}${fmtSec(Math.abs(cmp.deltas.totalWallMs))}` : '';
     const tokPart = cmp.deltas.totalTokens != null ? `  tokΔ=${cmp.deltas.totalTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cmp.deltas.totalTokens))}` : '';
     return { data: cmp, text: `${cmp.id}  verdict=${cmp.verdict}  passΔ=${(cmp.deltas.passRate * 100).toFixed(1)}%${abPart}${wallPart}${tokPart}  costΔ=$${cmp.deltas.costUsd.toFixed(4)}` };
   },
@@ -184,7 +191,7 @@ const HANDLERS: Record<string, Handler> = {
       const tokTot = a.totalTokens ?? trialTokTotal(a.tokens);
       return [
         a.name, `${fmtPct(a.passRate)} (${a.passedTrials}/${a.totalTrials})`, ab,
-        `${fmtTok(tokTot)} (${fmtTok(a.tokens.input)}/${fmtTok(a.tokens.output)}/${fmtTok(a.tokens.cacheRead)})`,
+        `${fmtTok(tokTot)} (${fmtTokParts(a.tokens)})`,
         fmtPct(a.cacheHitRate), `${fmtSec(a.totalWallMs ?? a.medianActiveMs)} / ${fmtSec(a.medianWallMs ?? a.medianActiveMs)}`,
         a.tokensPerActiveSec ?? '—', a.meanTurns, `$${a.totalCostUsd.toFixed(3)}`,
       ];

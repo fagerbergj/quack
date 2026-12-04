@@ -820,4 +820,14 @@ test('dashboard, comparisons, markdown, and CLI report token breakdown, wall tim
   assert.match(lines.join('\n'), /A\/B \(W\/T\/L\)/);
   assert.match(lines.join('\n'), /75\.0% \(1\/1\/0\)/);
   assert.match(lines.join('\n'), /20\.8k \(2\.0k\/800\/18\.0k\)/);
+
+  const cmpLines: string[] = [];
+  const rc2 = await runEvalCli(
+    ['--url', 'http://eval.test', 'compare', 'run_base', 'run_cand'],
+    {},
+    { stdout: (s) => cmpLines.push(s), stderr: (s) => cmpLines.push(s) },
+    (async () => new Response(JSON.stringify(cmp), { status: 200, headers: { 'content-type': 'application/json' } })) as typeof fetch,
+  );
+  assert.equal(rc2, 0);
+  assert.match(cmpLines.join('\n'), /ab=75\.0%\(1\/1\/0\)\s+wallΔ=-26\.0s\s+tokΔ=-200/);
 });
