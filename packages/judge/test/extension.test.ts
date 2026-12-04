@@ -8,7 +8,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
-import { Approvals, Artifacts, artifactsExtension, gated, resolveApproval, type Approval, type ArtifactKind } from '@quack/sdk';
+import { Approvals, Artifacts, artifactsExtension, gated, onWaiting, resolveApproval, type Approval, type ArtifactKind } from '@quack/sdk';
 import { openSession, readExport } from '@quack/session';
 import { subagentExtension } from '@quack/subagent';
 import { judged, manifest, type JudgeConfig, type Judged } from '../src/index.ts';
@@ -231,6 +231,7 @@ test('a subagent child conversation can yield without sealing while the root con
   const rootSteps = [
     fauxAssistantMessage(fauxToolCall('subagent', { task: 'gather facts' }), { stopReason: 'toolUse' }),
     done,
+    done,
     write('ok'),
     submit,
     done,
@@ -259,6 +260,43 @@ test('a subagent child conversation can yield without sealing while the root con
   assert.ok(seen.some((m) => m.includes('Write artifacts/note.md and call submit_note before you finish.')), 'root conversation is still gated');
   assert.equal(result.status === 'done' && result.answer, 'Done.');
   assert.deepEqual(versions.map(passed), [true]);
+});
+
+test('judge yieldHook defers while a background subagent is still running, even when judge is registered before subagent', async () => {
+  let releaseChild!: () => void;
+  const childHold = new Promise<void>((r) => (releaseChild = r));
+  const off = onWaiting((w) => { if (w >= 1) { off(); releaseChild(); } });
+  const seenPrompts: string[] = [];
+  let rootTurn = 0;
+
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  faux.setResponses(Array.from({ length: 12 }, () => async (c: { messages: Array<{ role: string; content: unknown }> }) => {
+    const all = JSON.stringify(c.messages);
+    if (all.includes('background check') && !all.includes('Review and submit.')) {
+      await childHold;
+      return fauxAssistantMessage('child verified');
+    }
+    rootTurn += 1;
+    seenPrompts.push(JSON.stringify(c.messages.at(-1)));
+    if (rootTurn === 1) return fauxAssistantMessage(fauxToolCall('subagent', { task: 'background check' }), { stopReason: 'toolUse' });
+    if (rootTurn === 2) return fauxAssistantMessage('waiting on child');
+    if (rootTurn === 3) {
+      assert.ok(all.includes('child verified'), 'root received child result before judge yieldHook intervened');
+      return write('ok');
+    }
+    if (rootTurn === 4) return submit;
+    return done;
+  }));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const judge = await manifest.session!({ maxRevisions: 1 }, {}, []);
+  judged(note.kind, how());
+  const session = await openSession({ dir: join(dir, 'judge-defers-subagent'), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, artifactsExtension([note]), subagentExtension()] } });
+  const result = await session.submit('Review and submit.', 'judge-defers-1', true);
+  await session.close();
+  assert.equal(result.status === 'done' && result.answer, 'Done.');
+  assert.ok(!seenPrompts.some((p) => p.includes('Write artifacts/note.md and call submit_note')), 'judge did not demand sealing before the subagent finished');
 });
 
 test('a later run may not finish on a passed version written against an earlier basis', async () => {

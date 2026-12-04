@@ -1,5 +1,6 @@
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { defineTool } from '@earendil-works/pi-durable';
+import { rootOnlyTool } from '@quack/sdk';
 import { discardDraftTool, proposeContractTool } from './approval.ts';
 import { askQuestionTool } from './ask.ts';
 import { kinds } from './kinds.ts';
@@ -30,4 +31,4 @@ const guideTool = defineTool({
   },
 });
 
-export const contractTools = [askQuestionTool, discardDraftTool, extractTool, guideTool, proposeContractTool, replyCommentTool];
+export const contractTools = [rootOnlyTool(askQuestionTool), rootOnlyTool(discardDraftTool), extractTool, guideTool, rootOnlyTool(proposeContractTool), rootOnlyTool(replyCommentTool)];

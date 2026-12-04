@@ -1,5 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import type { Context } from '@earendil-works/chord/context';
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai';
+import type { ConversationId, DocumentReader } from '@earendil-works/pi-durable';
 
 // One process owns one session, so these are module state. They are how session-half extensions
 // see each other: a gate that waits on a person tells a resource gate (capacity) the run is not generating.
@@ -117,4 +119,17 @@ export async function observeGeneration(request: GenerationRequest, complete: (r
     }
   }
   return message;
+}
+
+/** Stateless check for background work (e.g. running subagents) that must finish before yield gates judge a run. */
+export type PendingWorkCheck = (api: DocumentReader & { readonly conversationId: ConversationId }, ctx: Context) => Promise<boolean>;
+const pendingWorkChecks = new Map<string, PendingWorkCheck>();
+/** Registers a named pending-work check, replacing any earlier check with the same name. */
+export function registerPendingWork(name: string, check: PendingWorkCheck): void {
+  pendingWorkChecks.set(name, check);
+}
+/** True when any registered background-work source still has unfinished work or undelivered results for this conversation. */
+export async function hasPendingWork(api: DocumentReader & { readonly conversationId: ConversationId }, ctx: Context): Promise<boolean> {
+  for (const check of pendingWorkChecks.values()) if (await check(api, ctx)) return true;
+  return false;
 }
