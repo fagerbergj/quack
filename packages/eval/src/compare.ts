@@ -69,7 +69,7 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
   const walls = trials.map((t) => t.metrics.wallMs);
   const judgeMs = done.map((t) => t.metrics.judgeMs);
   const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
-  const totalActiveMs = active.reduce((s, n) => s + n, 0);
+  const allActiveMs = trials.reduce((s, t) => s + t.metrics.activeMs, 0);
   const totalWallMs = walls.reduce((s, n) => s + n, 0);
   const meanTurns = done.length ? round(done.reduce((s, t) => s + t.metrics.turns, 0) / done.length, 2) : 0;
   const timeoutTrials = failed.filter((t) => isTimeoutError(t.error)).length;
@@ -83,7 +83,7 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
     p90ActiveMs: Math.round(percentile(active, 90)),
     medianJudgeMs: Math.round(median(judgeMs)),
     totalWallMs, medianWallMs: Math.round(median(walls)), p90WallMs: Math.round(percentile(walls, 90)),
-    tokens, ...tokenRates(tokens, totalActiveMs), meanTurns, timeoutTrials,
+    tokens, ...tokenRates(tokens, allActiveMs), meanTurns, timeoutTrials,
     totalCostUsd, totalRequests,
   };
   return run.track === 'judge' ? { ...base, ...judgeTotals(done) } : { ...base, ...agentLabelTotals(done) };
@@ -279,9 +279,11 @@ function tokenRows(b: RunSummary, c: RunSummary, d: ComparisonReport['deltas']):
   ];
 }
 
+const optMs = (v: number | undefined) => (v == null ? '—' : `${v}ms`);
+
 function wallRow(b: RunSummary, c: RunSummary, d: ComparisonReport['deltas']): string {
-  const bStr = `${b.totalWallMs ?? '—'}ms / ${b.medianWallMs ?? '—'}ms`;
-  const cStr = `${c.totalWallMs ?? '—'}ms / ${c.medianWallMs ?? '—'}ms`;
+  const bStr = `${optMs(b.totalWallMs)} / ${optMs(b.medianWallMs)}`;
+  const cStr = `${optMs(c.totalWallMs)} / ${optMs(c.medianWallMs)}`;
   return `| Wall time (total / p50) | ${bStr} | ${cStr} | ${optSigned(d.totalWallMs, (n) => `${n}ms`)} |`;
 }
 

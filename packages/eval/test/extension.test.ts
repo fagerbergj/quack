@@ -791,6 +791,7 @@ test('dashboard, comparisons, markdown, and CLI report token breakdown, wall tim
   assert.equal(cmp.baseline.summary.totalWallMs, 40_000);
   assert.equal(cmp.candidate.summary.totalWallMs, 14_000);
   assert.equal(cmp.baseline.summary.timeoutTrials, 1);
+  assert.equal(cmp.baseline.summary.tokensPerActiveSec, 25.1);
   assert.equal(cmp.candidate.summary.totalTokens, 20_800);
   assert.equal(cmp.deltas.totalWallMs, -26_000);
   const md = renderComparisonMarkdown(cmp);
@@ -801,10 +802,12 @@ test('dashboard, comparisons, markdown, and CLI report token breakdown, wall tim
 
   const dash = buildDashboard([baseRun, candRun], new Map([['run_base', baseTrials], ['run_cand', candTrials]]), new Map(), prefs);
   const candArm = dash.arms.find((a) => a.runId === 'run_cand')!;
+  const baseArm = dash.arms.find((a) => a.runId === 'run_base')!;
   assert.equal(candArm.totalTokens, 20_800);
   assert.equal(candArm.totalWallMs, 14_000);
   assert.equal(candArm.abWinRate, 0.75);
-  assert.equal(dash.arms.find((a) => a.runId === 'run_base')!.timeoutTrials, 1);
+  assert.equal(baseArm.timeoutTrials, 1);
+  assert.equal(baseArm.tokensPerActiveSec, 25.1);
 
   const lines: string[] = [];
   const rc = await runEvalCli(
