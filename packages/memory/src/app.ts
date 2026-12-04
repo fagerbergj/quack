@@ -9,6 +9,13 @@ import { resolveSettings, settingsProblems, type MemorySettings } from './settin
 const http = serviceHttp();
 const MODES = new Set<SearchMode>(['rrf', 'fts', 'vector']);
 const SOURCE_KINDS = new Set<SourceKind>(['session', 'artifact']);
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const isIsoDate = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !ISO_DATE_RE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(v);
+};
 
 export type MemoryApp = App & { indexer: MemoryIndexer; stop(): Promise<void> };
 
@@ -16,6 +23,16 @@ export type MemoryAppOverrides = {
   embedder?: Embedder;
   embedFetch?: typeof fetch;
   now?: () => number;
+};
+
+type ParsedSearchBody = {
+  query: string;
+  mode: SearchMode;
+  sourceKind?: SourceKind;
+  artifactKind?: string;
+  after?: string;
+  before?: string;
+  limit?: number;
 };
 
 function parseIntParam(raw: string | null, fallback: number): number | undefined {
@@ -29,15 +46,23 @@ function parseSourceKind(raw: string | null): SourceKind | undefined | null {
   return SOURCE_KINDS.has(raw as SourceKind) ? (raw as SourceKind) : null;
 }
 
-function parseSearchBody(raw: unknown): { ok: true; value: { query: string; mode: SearchMode; sourceKind?: SourceKind; artifactKind?: string; limit?: number } } | { ok: false; detail: string } {
+function optionalSearchFilterProblem(b: Record<string, unknown>): string | undefined {
+  if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return 'sourceKind must be session or artifact';
+  if (b.artifactKind !== undefined && typeof b.artifactKind !== 'string') return 'artifactKind must be a string';
+  if (b.after !== undefined && !isIsoDate(b.after)) return 'after must be a YYYY-MM-DD date';
+  if (b.before !== undefined && !isIsoDate(b.before)) return 'before must be a YYYY-MM-DD date';
+  if (b.limit !== undefined && (!Number.isInteger(b.limit) || (b.limit as number) < 1)) return 'limit must be a positive integer';
+  return undefined;
+}
+
+function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | { ok: false; detail: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, detail: 'body must be a JSON object' };
   const b = raw as Record<string, unknown>;
   if (typeof b.query !== 'string' || !b.query.trim()) return { ok: false, detail: 'query must be a non-empty string' };
   const mode = (b.mode ?? 'rrf') as SearchMode;
   if (!MODES.has(mode)) return { ok: false, detail: 'mode must be one of rrf, fts, vector' };
-  if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return { ok: false, detail: 'sourceKind must be session or artifact' };
-  if (b.artifactKind !== undefined && typeof b.artifactKind !== 'string') return { ok: false, detail: 'artifactKind must be a string' };
-  if (b.limit !== undefined && (!Number.isInteger(b.limit) || (b.limit as number) < 1)) return { ok: false, detail: 'limit must be a positive integer' };
+  const filterErr = optionalSearchFilterProblem(b);
+  if (filterErr) return { ok: false, detail: filterErr };
   return {
     ok: true,
     value: {
@@ -45,6 +70,8 @@ function parseSearchBody(raw: unknown): { ok: true; value: { query: string; mode
       mode,
       sourceKind: b.sourceKind as SourceKind | undefined,
       artifactKind: b.artifactKind as string | undefined,
+      after: b.after as string | undefined,
+      before: b.before as string | undefined,
       limit: b.limit as number | undefined,
     },
   };

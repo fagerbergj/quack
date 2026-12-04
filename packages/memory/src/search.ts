@@ -1,5 +1,5 @@
 import type { ChunkFilter, MemoryDb, SourceKind, StoredChunk } from './db.ts';
-import { cosineSimilarity, fromEmbeddingBlob, type Embedder } from './embed.ts';
+import { cosineSimilarity, type Embedder } from './embed.ts';
 
 export type SearchMode = 'rrf' | 'fts' | 'vector';
 
@@ -8,6 +8,8 @@ export type SearchParams = {
   mode?: SearchMode;
   sourceKind?: SourceKind;
   artifactKind?: string;
+  after?: string;
+  before?: string;
   limit?: number;
   maxPerSession?: number;
 };
@@ -40,6 +42,7 @@ export type ChunkWindow = {
     heading: string;
     date: string;
     text: string;
+    context: string;
     urls: string[];
   }>;
 };
@@ -51,6 +54,9 @@ const MAX_LIMIT = 25;
 const DEFAULT_MAX_PER_SESSION = 2;
 const MAX_WINDOW_CHUNKS = 5;
 const SNIPPET_CHARS = 240;
+const MS_PER_DAY = 86_400_000;
+const MAX_RECENCY_BONUS = 0.0015;
+const RECENCY_HALF_LIFE_DAYS = 90;
 
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'have', 'what', 'which', 'when', 'where',
@@ -104,12 +110,29 @@ function pickDiverse(
   return out;
 }
 
+function parseDateMs(date: string): number | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
+  const ms = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(ms) ? ms : undefined;
+}
+
+function recencyBonus(date: string, newestMs: number): number {
+  if (newestMs === -Infinity) return 0;
+  const ms = parseDateMs(date);
+  if (ms === undefined) return 0;
+  const ageDays = Math.max(0, (newestMs - ms) / MS_PER_DAY);
+  return MAX_RECENCY_BONUS / (1 + ageDays / RECENCY_HALF_LIFE_DAYS);
+}
+
 function rankVector(db: MemoryDb, qVec: Float32Array, filter: ChunkFilter, pool: number): Array<{ chunk: StoredChunk; score: number }> {
-  const candidates = db.listChunks(filter);
-  return candidates
-    .map((chunk) => ({ chunk, score: cosineSimilarity(qVec, fromEmbeddingBlob(chunk.embedding)) }))
+  const scored = db
+    .listEmbeddings(filter)
+    .map((entry) => ({ id: entry.id, score: cosineSimilarity(qVec, entry.vec) }))
     .sort((a, b) => b.score - a.score)
     .slice(0, pool);
+  if (!scored.length) return [];
+  const scoreById = new Map(scored.map((s) => [s.id, s.score]));
+  return db.getChunksByIds(scored.map((s) => s.id)).map((chunk) => ({ chunk, score: scoreById.get(chunk.id)! }));
 }
 
 function fuseRrf(
@@ -124,7 +147,15 @@ function fuseRrf(
   };
   fts.forEach((item, i) => add(item.chunk, i));
   vec.forEach((item, i) => add(item.chunk, i));
-  return [...scores.values()].sort((a, b) => b.score - a.score);
+
+  let newestMs = -Infinity;
+  for (const item of scores.values()) {
+    const ms = parseDateMs(item.chunk.date);
+    if (ms !== undefined && ms > newestMs) newestMs = ms;
+  }
+  return [...scores.values()]
+    .map((item) => ({ chunk: item.chunk, score: item.score + recencyBonus(item.chunk.date, newestMs) }))
+    .sort((a, b) => b.score - a.score);
 }
 
 /** Searches archived chunks via Hybrid RRF (default), FTS5, or vector cosine similarity with per-session diversity capping. */
@@ -132,7 +163,12 @@ export async function searchArchive(db: MemoryDb, embedder: Embedder, params: Se
   const mode: SearchMode = params.mode ?? 'rrf';
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT)));
   const maxPerSession = Math.max(1, Math.floor(params.maxPerSession ?? DEFAULT_MAX_PER_SESSION));
-  const filter: ChunkFilter = { sourceKind: params.sourceKind, artifactKind: params.artifactKind };
+  const filter: ChunkFilter = {
+    sourceKind: params.sourceKind,
+    artifactKind: params.artifactKind,
+    after: params.after,
+    before: params.before,
+  };
 
   if (mode === 'fts') {
     const fq = buildFtsQuery(params.query);
@@ -173,6 +209,7 @@ export function readChunkWindow(db: MemoryDb, sessionKey: string, startIdx = 0, 
       heading: c.heading,
       date: c.date,
       text: c.text,
+      context: c.context,
       urls: c.urls,
     })),
   };

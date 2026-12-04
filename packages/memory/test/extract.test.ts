@@ -46,6 +46,7 @@ describe('extractSession hygiene & deterministic filtering', () => {
     assert.equal(res.chunks[0]!.sourceKind, 'session');
     assert.equal(res.chunks[0]!.artifactKind, null);
     assert.match(res.chunks[0]!.text, /24U rack cable drop lengths/);
+    assert.equal(res.chunks[0]!.context, 'Assistant replies should not be indexed as owner turns.');
     assert.deepEqual(res.chunks[0]!.urls, ['https://example.com/rack-guide']);
 
     const sleeperExport: ExportedSession = {
@@ -60,6 +61,55 @@ describe('extractSession hygiene & deterministic filtering', () => {
     assert.equal(sRes.eligible, true);
     assert.equal(sRes.chunks.length, 1);
     assert.match(sRes.chunks[0]!.text, /Chuba Hubbard or Bucky Irving/);
+  });
+
+  test('preserves per-turn timestamps and captures bounded paired assistant context', () => {
+    const longReply = 'Detailed assistant troubleshooting guidance for the network switch. '.repeat(35);
+    const exported: ExportedSession = {
+      session: { key: 'home:main', agent: 'quack', title: 'Home', lastActivity: '2026-11-30T10:00:00Z' },
+      transcript: [
+        {
+          kind: 'pi.user',
+          model: [{ role: 'user', content: 'In September we chose the SG3218XP-M2 switch for the closet rack.', timestamp: Date.parse('2026-09-14T08:30:00Z') }],
+        },
+        {
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'tc1' }] }],
+        },
+        {
+          kind: 'pi.tool-result',
+          model: [{ role: 'toolResult', toolName: 'list_sessions', content: 'ok' }],
+        },
+        {
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', content: [{ type: 'text', text: longReply }] }],
+        },
+        {
+          kind: 'pi.user',
+          ts: Date.parse('2026-10-03T18:00:00Z'),
+          model: [{ role: 'user', content: 'In October we switched the router plan to OPNsense on an N100 box.' }],
+        },
+        {
+          kind: 'pi.assistant',
+          model: [{ role: 'assistant', content: 'Noted: OPNsense on the N100 box with dual 2.5G NICs.' }],
+        },
+        {
+          kind: 'pi.user',
+          model: [{ role: 'user', content: 'Follow-up turn without a turn timestamp falls back to session date.' }],
+        },
+      ],
+    };
+
+    const res = extractSession(exported);
+    assert.equal(res.eligible, true);
+    assert.equal(res.chunks.length, 3);
+    assert.equal(res.chunks[0]!.date, '2026-09-14');
+    assert.ok(res.chunks[0]!.context.length > 0 && res.chunks[0]!.context.length <= 1500);
+    assert.match(res.chunks[0]!.context, /Detailed assistant troubleshooting guidance/);
+    assert.equal(res.chunks[1]!.date, '2026-10-03');
+    assert.equal(res.chunks[1]!.context, 'Noted: OPNsense on the N100 box with dual 2.5G NICs.');
+    assert.equal(res.chunks[2]!.date, '2026-11-30');
+    assert.equal(res.chunks[2]!.context, '');
   });
 });
 

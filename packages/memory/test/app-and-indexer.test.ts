@@ -10,8 +10,10 @@ import { resolveSettings, settingsProblems } from '../src/settings.ts';
 
 function makeDeterministicEmbedder() {
   let calls = 0;
+  const seenInputs: string[] = [];
   const embedder = async (texts: readonly string[]): Promise<Float32Array[]> => {
     calls++;
+    seenInputs.push(...texts);
     return texts.map((t) => {
       const lower = t.toLowerCase();
       return Float32Array.from([
@@ -21,7 +23,7 @@ function makeDeterministicEmbedder() {
       ]);
     });
   };
-  return { embedder, calls: () => calls };
+  return { embedder, calls: () => calls, seenInputs };
 }
 
 describe('settings validation', () => {
@@ -54,6 +56,7 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
         session: { key: 'home:main', agent: 'quack', title: 'Home Chat', lastActivity: '2026-11-23T10:00:00Z' },
         transcript: [
           { kind: 'pi.user', model: [{ role: 'user', content: 'Remember my Omada rack switch uses a 10G SFP+ DAC uplink cable.' }] },
+          { kind: 'pi.assistant', model: [{ role: 'assistant', content: 'Assistant-only prose that must never be embedded.' }] },
         ],
       },
     };
@@ -132,6 +135,7 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       assert.equal(stats.backfill.indexed, 1);
       assert.equal(stats.backfill.skipped, 5);
       assert.equal(stats.backfill.errors, 0);
+      assert.ok(emb.seenInputs.every((t) => !t.includes('Assistant-only prose')), 'assistant context must stay out of embeddings');
       // Ineligible sessions never fetched /export.
       assert.ok(!exportFetches.includes('pr:999'));
       assert.ok(!exportFetches.includes('home:running'));
@@ -175,6 +179,15 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       // Validation & method checks.
       assert.equal((await api('http://memory.local/stats', { method: 'POST' })).status, 405);
       assert.equal((await api('http://memory.local/search', { method: 'POST', body: JSON.stringify({ query: '' }) })).status, 400);
+      assert.equal((await api('http://memory.local/search', { method: 'POST', body: JSON.stringify({ query: 'clippy', after: '2026-13-40' }) })).status, 400);
+      assert.equal((await api('http://memory.local/search', { method: 'POST', body: JSON.stringify({ query: 'clippy', before: 'not-a-date' }) })).status, 400);
+      const boundedRes = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'clippy', sourceKind: 'artifact', after: '2026-11-23' }),
+      });
+      assert.equal(boundedRes.status, 200);
+      assert.equal(((await boundedRes.json()) as { hits: SearchHit[] }).hits.length, 0);
       assert.equal((await api('http://memory.local/nope')).status, 404);
     } finally {
       await app.stop();

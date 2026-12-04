@@ -66,6 +66,7 @@ export type ArchiveChunk = {
   heading: string;
   date: string;
   text: string;
+  context?: string;
   urls: string[];
 };
 
