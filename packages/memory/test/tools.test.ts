@@ -4,7 +4,7 @@ import { inProcessFetch } from '@quack/sdk';
 import { createMemoryApp } from '../src/app.ts';
 import type { ExportedSession } from '../src/extract.ts';
 import { manifest } from '../src/manifest.ts';
-import { MAX_SEARCH_CALLS_PER_TURN, memorySessionExtensions, memoryTools } from '../src/tools.ts';
+import { MAX_READ_CALLS_PER_TURN, MAX_SEARCH_CALLS_PER_TURN, memorySessionExtensions, memoryTools } from '../src/tools.ts';
 
 const textOf = (res: { output?: Array<{ type: string; text?: string }> }) => res.output?.[0]?.text ?? '';
 
@@ -30,7 +30,14 @@ describe('memory session tools & per-turn search budget', () => {
       'home:main': {
         session: { key: 'home:main', agent: 'quack', title: 'Home', lastActivity: '2026-11-29T00:00:00Z' },
         transcript: [
-          { kind: 'pi.user', model: [{ role: 'user', content: 'For our doc feedback CLI, use Jev and Clef decision models with abstract and terminology sections.' }] },
+          {
+            kind: 'pi.user',
+            model: [{ role: 'user', content: 'For our doc feedback CLI, use Jev and Clef decision models with abstract and terminology sections.', timestamp: Date.parse('2026-10-15T12:00:00Z') }],
+          },
+          {
+            kind: 'pi.assistant',
+            model: [{ role: 'assistant', content: 'Saved: Jev/Clef decision pipeline with unsearchable-assistant-marker-77.' }],
+          },
         ],
       },
     };
@@ -56,9 +63,12 @@ describe('memory session tools & per-turn search budget', () => {
     );
 
     let searchRequests = 0;
+    let readRequests = 0;
     const rawFetch = inProcessFetch((req, res) => app.handle(req, res));
     const countingFetch: typeof fetch = async (input, init) => {
-      if (new URL(String(input)).pathname === '/search') searchRequests++;
+      const path = new URL(String(input)).pathname;
+      if (path === '/search') searchRequests++;
+      if (path.endsWith('/chunks')) readRequests++;
       return rawFetch(input, init);
     };
 
@@ -78,14 +88,15 @@ describe('memory session tools & per-turn search budget', () => {
       assert.match(listText, /research:mem/);
       assert.match(listText, /home:main/);
 
-      // 5 combined searches across search_artifacts + search_sessions succeed.
-      const artRes = await byName.search_artifacts!.execute({ query: 'hybrid RAG 96.8', artifact_kind: 'research.report' } as never, api, {} as never);
+      // 5 combined searches across search_artifacts + search_sessions succeed, including after/before bounds.
+      const artRes = await byName.search_artifacts!.execute({ query: 'hybrid RAG 96.8', artifact_kind: 'research.report', after: '2026-11-01' } as never, api, {} as never);
       const artText = textOf(artRes);
       assert.match(artText, /session=research:mem/);
       assert.match(artText, /urls=1/);
 
-      const sessRes = await byName.search_sessions!.execute({ query: 'Clef terminology' } as never, api, {} as never);
+      const sessRes = await byName.search_sessions!.execute({ query: 'Clef terminology', after: '2026-10-01', before: '2026-10-31' } as never, api, {} as never);
       assert.match(textOf(sessRes), /session=home:main/);
+      assert.match(textOf(sessRes), /date=2026-10-15/);
 
       for (let i = 0; i < MAX_SEARCH_CALLS_PER_TURN - 2; i++) {
         await byName.search_sessions!.execute({ query: `extra query ${i}` } as never, api, {} as never);
@@ -98,17 +109,38 @@ describe('memory session tools & per-turn search budget', () => {
       assert.match(textOf(capped), /Not on record/);
       assert.equal(searchRequests, MAX_SEARCH_CALLS_PER_TURN);
 
-      // read_archive still works after search cap is reached and returns archived source URLs.
+      // read_archive still works after search cap is reached, returning URLs and paired assistant replies.
       const readRes = await byName.read_archive!.execute({ session_key: 'research:mem', start_idx: 0 } as never, api, {} as never);
       const readText = textOf(readRes);
       assert.match(readText, /Plain hybrid RAG scored 96\.8%/);
       assert.match(readText, /Archive URLs: https:\/\/bench\.example\/memory-2026/);
+      assert.doesNotMatch(readText, /Assistant reply:/);
 
-      // Advancing to a new turn resets the per-turn search budget.
+      const chatRead = await byName.read_archive!.execute({ session_key: 'home:main', start_idx: 0 } as never, api, {} as never);
+      const chatReadText = textOf(chatRead);
+      assert.match(chatReadText, /Jev and Clef decision models/);
+      assert.match(chatReadText, /Assistant reply: Saved: Jev\/Clef decision pipeline with unsearchable-assistant-marker-77\./);
+
+      // Remaining read_archive calls up to MAX_READ_CALLS_PER_TURN succeed; the next is capped locally.
+      for (let i = 0; i < MAX_READ_CALLS_PER_TURN - 2; i++) {
+        await byName.read_archive!.execute({ session_key: 'home:main', start_idx: 0 } as never, api, {} as never);
+      }
+      assert.equal(readRequests, MAX_READ_CALLS_PER_TURN);
+
+      const readCapped = await byName.read_archive!.execute({ session_key: 'home:main', start_idx: 0 } as never, api, {} as never);
+      assert.match(textOf(readCapped), /Read limit reached/);
+      assert.match(textOf(readCapped), /Synthesize your answer/);
+      assert.equal(readRequests, MAX_READ_CALLS_PER_TURN);
+
+      // Advancing to a new turn resets both per-turn search and read budgets.
       turn = 'turn-2';
       const nextTurn = await byName.search_sessions!.execute({ query: 'Clef' } as never, api, {} as never);
       assert.match(textOf(nextTurn), /session=home:main/);
       assert.equal(searchRequests, MAX_SEARCH_CALLS_PER_TURN + 1);
+
+      const nextRead = await byName.read_archive!.execute({ session_key: 'home:main', start_idx: 0 } as never, api, {} as never);
+      assert.match(textOf(nextRead), /Assistant reply:/);
+      assert.equal(readRequests, MAX_READ_CALLS_PER_TURN + 1);
     } finally {
       await app.stop();
     }

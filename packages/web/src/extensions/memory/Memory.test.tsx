@@ -203,6 +203,41 @@ describe('Memory page', () => {
     expect(api.calls.some((c) => c.method === 'GET' && c.url === 'apps/memory/sessions/remarkable%3Astandup/chunks?start=0&end=4')).toBe(true);
   });
 
+  test('renders optional assistant reply context in ChunkViewer when present and omits it when empty', async () => {
+    const user = userEvent.setup();
+    const chatChunks = makeChunkSeries(2, {
+      0: {
+        sourceKind: 'session',
+        artifactKind: null,
+        heading: 'Owner turn 1',
+        text: 'What switch did we pick for the 24U rack?',
+        context: 'We selected the Omada SG3218XP-M2 with 10G SFP+ uplinks.',
+      },
+      1: {
+        sourceKind: 'session',
+        artifactKind: null,
+        heading: 'Owner turn 2',
+        text: 'Sounds good, ordering it today.',
+        context: '',
+      },
+    });
+    createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [makeSession('home:main', { title: 'Home Chat', agent: 'quack', chunks: 2, sourceKinds: ['session'], artifactKinds: [] })],
+      chunks: (key, params) => serveClampedChunks(key, chatChunks, params),
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Home Chat' });
+
+    await user.click(screen.getByRole('button', { name: 'Actions for Home Chat' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
+
+    expect(await screen.findByText('What switch did we pick for the 24U rack?')).toBeInTheDocument();
+    expect(screen.getByText('We selected the Omada SG3218XP-M2 with 10G SFP+ uplinks.')).toBeInTheDocument();
+    expect(screen.getAllByText('Assistant reply')).toHaveLength(1);
+  });
+
   test('paginates More chunks and Earlier chunks by shifting the 5-chunk window under server clamping', async () => {
     const user = userEvent.setup();
     const twelveChunks = makeChunkSeries(12);

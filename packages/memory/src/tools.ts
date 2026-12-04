@@ -5,9 +5,13 @@ import type { SessionListItem } from './db.ts';
 import type { ChunkWindow, SearchHit } from './search.ts';
 
 export const MAX_SEARCH_CALLS_PER_TURN = 5;
+export const MAX_READ_CALLS_PER_TURN = 6;
 
 const SOURCE_KINDS = ['session', 'artifact'] as const;
-const CAP_MESSAGE = `Search limit reached (${MAX_SEARCH_CALLS_PER_TURN} search calls this turn). Read the chunks you already found with read_archive, or answer "Not on record." if nothing matched.`;
+const searchCapMessage = (limit: number) =>
+  `Search limit reached (${limit} search calls this turn). Read the chunks you already found with read_archive, or answer "Not on record." if nothing matched.`;
+const readCapMessage = (limit: number) =>
+  `Read limit reached (${limit} read_archive calls this turn). Synthesize your answer from what you have already read, or answer "Not on record." if the evidence is missing.`;
 
 const okText = (text: string) => ({ output: [{ type: 'text' as const, text }] });
 const errText = (text: string) => ({ output: [{ type: 'text' as const, text }], isError: true });
@@ -16,6 +20,7 @@ export type MemoryToolsOptions = {
   endpoint?: { url: string; token: string };
   fetch?: typeof fetch;
   maxSearchesPerTurn?: number;
+  maxReadsPerTurn?: number;
 };
 
 /** Captures the primed memory app endpoint when present, deferring errors until a tool runs so offline evals can load. */
@@ -27,7 +32,7 @@ export function tryAppEndpoint(): { url: string; token: string } | undefined {
   }
 }
 
-type TurnBudget = { run: unknown; searches: number };
+type TurnBudget = { run: unknown; searches: number; reads: number };
 
 function formatSessions(sessions: readonly SessionListItem[]): string {
   if (!sessions.length) return 'No archived sessions matched.';
@@ -54,8 +59,9 @@ function formatSearchHits(hits: readonly SearchHit[], includeKind: boolean): str
 function formatWindow(w: ChunkWindow): string {
   const header = `Archive ${w.sessionKey} (chunks ${w.startIdx}..${w.endIdx} of 0..${w.totalChunks - 1}):`;
   const body = w.chunks.map((c) => {
+    const reply = c.context ? `\nAssistant reply: ${c.context}` : '';
     const urls = c.urls.length ? `\nArchive URLs: ${c.urls.join(' | ')}` : '';
-    return `--- [chunk ${c.chunkIdx}] heading="${c.heading}" date=${c.date} ---\n${c.text}${urls}`;
+    return `--- [chunk ${c.chunkIdx}] heading="${c.heading}" date=${c.date} ---\n${c.text}${reply}${urls}`;
   });
   return [header, ...body].join('\n\n');
 }
@@ -65,11 +71,12 @@ type ToolApi = {
   snapshot: (doc: typeof LiveDoc, id: ConversationId, ctx: never) => Promise<{ run?: { inputs?: unknown[] } } | undefined>;
 };
 
-/** Builds the 4 read-only closed-loop archive tools with a hard per-turn cap on search calls. */
+/** Builds the 4 read-only closed-loop archive tools with hard per-turn caps on search and read calls. */
 export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
   const primed = opts.endpoint ?? tryAppEndpoint();
   const doFetch = opts.fetch ?? fetch;
   const maxSearches = opts.maxSearchesPerTurn ?? MAX_SEARCH_CALLS_PER_TURN;
+  const maxReads = opts.maxReadsPerTurn ?? MAX_READ_CALLS_PER_TURN;
   const budgets = new Map<ConversationId, TurnBudget>();
 
   async function request<T>(path: string, init?: RequestInit): Promise<{ ok: true; data: T } | { ok: false; message: string }> {
@@ -88,29 +95,32 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     return { ok: true, data: data as T };
   }
 
-  async function consumeSearchBudget(api: ToolApi, ctx: unknown): Promise<boolean> {
+  async function consumeBudget(kind: 'searches' | 'reads', api: ToolApi, ctx: unknown): Promise<boolean> {
     const live = await api.snapshot(LiveDoc, api.conversationId, ctx as never).catch(() => undefined);
     const run = live?.run?.inputs?.[0] ?? '__default__';
     const prior = budgets.get(api.conversationId);
-    const state: TurnBudget = prior && prior.run === run ? prior : { run, searches: 0 };
-    if (state.searches >= maxSearches) return false;
-    state.searches++;
+    const state: TurnBudget = prior && prior.run === run ? prior : { run, searches: 0, reads: 0 };
+    const limit = kind === 'searches' ? maxSearches : maxReads;
+    if (state[kind] >= limit) return false;
+    state[kind]++;
     budgets.set(api.conversationId, state);
     return true;
   }
 
   async function runSearch(
     sourceKind: 'session' | 'artifact',
-    args: { query: string; limit?: number; artifact_kind?: string },
+    args: { query: string; limit?: number; artifact_kind?: string; after?: string; before?: string },
     api: ToolApi,
     ctx: unknown,
   ) {
-    if (!(await consumeSearchBudget(api, ctx))) return okText(CAP_MESSAGE);
+    if (!(await consumeBudget('searches', api, ctx))) return okText(searchCapMessage(maxSearches));
     const body = {
       query: args.query,
       mode: 'rrf',
       sourceKind,
       ...(args.artifact_kind ? { artifactKind: args.artifact_kind } : {}),
+      ...(args.after ? { after: args.after } : {}),
+      ...(args.before ? { before: args.before } : {}),
       limit: args.limit ?? 6,
     };
     const res = await request<{ hits: SearchHit[] }>('/search', { method: 'POST', body: JSON.stringify(body) });
@@ -139,9 +149,11 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'search_sessions',
-      description: 'Hybrid semantic + full-text search across archived personal chat sessions (home chats and interactive Sleeper follow-ups). Returns compact pointers; follow up with read_archive for full verbatim text.',
+      description: 'Hybrid semantic + full-text search across archived personal chat sessions (home chats and interactive Sleeper follow-ups). Supports optional after/before (YYYY-MM-DD) date filters. Returns compact pointers with per-turn dates (prefer newer dates when hits conflict); follow up with read_archive for full verbatim text and paired assistant replies.',
       parameters: obj({
         query: str({ minLength: 1, description: 'Search query' }),
+        after: opt(str({ description: 'Optional inclusive start date filter (YYYY-MM-DD)' })),
+        before: opt(str({ description: 'Optional inclusive end date filter (YYYY-MM-DD)' })),
         limit: opt(int({ minimum: 1, maximum: 10, description: 'Max hits to return (default 6)' })),
       }, { open: true }),
       replay: 'safe',
@@ -149,10 +161,12 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'search_artifacts',
-      description: 'Hybrid semantic + full-text search across sealed artifacts (research.report, remarkable.transcript, sleeper.cards). Returns compact pointers, seal dates, and URL counts; call read_archive for verbatim text and archived source URLs.',
+      description: 'Hybrid semantic + full-text search across sealed artifacts (research.report, remarkable.transcript, sleeper.cards). Supports optional artifact_kind and after/before (YYYY-MM-DD) date filters. Returns compact pointers, seal dates (prefer newer dates when hits conflict), and URL counts; call read_archive for verbatim text and archived source URLs.',
       parameters: obj({
         query: str({ minLength: 1, description: 'Search query' }),
         artifact_kind: opt(str({ description: 'Optional artifact kind filter, e.g. research.report, remarkable.transcript, sleeper.cards' })),
+        after: opt(str({ description: 'Optional inclusive start date filter (YYYY-MM-DD)' })),
+        before: opt(str({ description: 'Optional inclusive end date filter (YYYY-MM-DD)' })),
         limit: opt(int({ minimum: 1, maximum: 10, description: 'Max hits to return (default 6)' })),
       }, { open: true }),
       replay: 'safe',
@@ -160,14 +174,15 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'read_archive',
-      description: 'Read full verbatim chunks [start_idx..end_idx] (up to 5 chunks) and archived source URLs from an archived session_key.',
+      description: 'Read full verbatim chunks [start_idx..end_idx] (up to 5 chunks), paired assistant replies for session turns, and archived source URLs from an archived session_key.',
       parameters: obj({
         session_key: str({ minLength: 1, description: 'Session key returned by list_sessions, search_sessions, or search_artifacts' }),
         start_idx: int({ minimum: 0, description: 'Starting chunk index (0-based)' }),
         end_idx: opt(int({ minimum: 0, description: 'Optional inclusive ending chunk index (capped at start_idx + 4)' })),
       }, { open: true }),
       replay: 'safe',
-      async execute(args) {
+      async execute(args, api, ctx) {
+        if (!(await consumeBudget('reads', api, ctx))) return okText(readCapMessage(maxReads));
         const qs = new URLSearchParams({ start: String(args.start_idx) });
         if (args.end_idx !== undefined) qs.set('end', String(args.end_idx));
         const res = await request<ChunkWindow>(`/sessions/${encodeURIComponent(args.session_key)}/chunks?${qs}`);

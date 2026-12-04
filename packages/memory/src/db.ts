@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { fromEmbeddingBlob } from './embed.ts';
 
 export type SourceKind = 'session' | 'artifact';
 
@@ -23,11 +24,21 @@ export type ChunkInput = {
   heading: string;
   date: string;
   text: string;
+  context?: string;
   urls: string[];
   embedding: Uint8Array;
 };
 
-export type StoredChunk = Omit<ChunkInput, 'embedding'> & { embedding: Uint8Array };
+export type StoredChunk = Omit<ChunkInput, 'embedding' | 'context'> & { context: string; embedding: Uint8Array };
+
+export type EmbeddingEntry = {
+  id: string;
+  sessionKey: string;
+  sourceKind: SourceKind;
+  artifactKind: string | null;
+  date: string;
+  vec: Float32Array;
+};
 
 export type SessionListItem = {
   sessionKey: string;
@@ -51,7 +62,7 @@ export type ArchiveStats = {
   dbBytes: number;
 };
 
-export type ChunkFilter = { sourceKind?: SourceKind; artifactKind?: string };
+export type ChunkFilter = { sourceKind?: SourceKind; artifactKind?: string; after?: string; before?: string };
 
 type RawChunkRow = {
   id: string;
@@ -63,7 +74,17 @@ type RawChunkRow = {
   heading: string;
   date: string;
   text: string;
+  context: string;
   urls: string;
+  embedding: Uint8Array;
+};
+
+type RawEmbeddingRow = {
+  id: string;
+  session_key: string;
+  source_kind: SourceKind;
+  artifact_kind: string | null;
+  date: string;
   embedding: Uint8Array;
 };
 
@@ -97,6 +118,7 @@ const SCHEMA = `
     heading TEXT NOT NULL,
     date TEXT NOT NULL,
     text TEXT NOT NULL,
+    context TEXT NOT NULL DEFAULT '',
     urls TEXT NOT NULL,
     embedding BLOB NOT NULL
   );
@@ -121,8 +143,27 @@ const toChunk = (r: RawChunkRow): StoredChunk => ({
   heading: r.heading,
   date: r.date,
   text: r.text,
+  context: r.context ?? '',
   urls: JSON.parse(r.urls) as string[],
   embedding: r.embedding,
+});
+
+const toEmbeddingEntry = (r: RawEmbeddingRow): EmbeddingEntry => ({
+  id: r.id,
+  sessionKey: r.session_key,
+  sourceKind: r.source_kind,
+  artifactKind: r.artifact_kind,
+  date: r.date,
+  vec: fromEmbeddingBlob(r.embedding),
+});
+
+const inputToEmbeddingEntry = (c: ChunkInput): EmbeddingEntry => ({
+  id: c.id,
+  sessionKey: c.sessionKey,
+  sourceKind: c.sourceKind,
+  artifactKind: c.artifactKind,
+  date: c.date,
+  vec: fromEmbeddingBlob(c.embedding),
 });
 
 const toSession = (r: RawSessionRow): IndexedSessionRow => ({
@@ -148,7 +189,30 @@ function filterWhere(filter: ChunkFilter, prefix = ''): { sql: string; params: s
     clauses.push(`${prefix}artifact_kind = ?`);
     params.push(filter.artifactKind);
   }
+  if (filter.after) {
+    clauses.push(`${prefix}date >= ?`);
+    params.push(filter.after);
+  }
+  if (filter.before) {
+    clauses.push(`${prefix}date != '' AND ${prefix}date <= ?`);
+    params.push(filter.before);
+  }
   return { sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '', params };
+}
+
+function matchesFilter(entry: EmbeddingEntry, filter: ChunkFilter): boolean {
+  if (filter.sourceKind && entry.sourceKind !== filter.sourceKind) return false;
+  if (filter.artifactKind && entry.artifactKind !== filter.artifactKind) return false;
+  if (filter.after && (!entry.date || entry.date < filter.after)) return false;
+  if (filter.before && (!entry.date || entry.date > filter.before)) return false;
+  return true;
+}
+
+function ensureChunksContextColumn(db: DatabaseSync): void {
+  const cols = db.prepare('PRAGMA table_info(chunks)').all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === 'context')) {
+    db.exec("ALTER TABLE chunks ADD COLUMN context TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 function dbFileBytes(dbPath: string): number {
@@ -180,6 +244,34 @@ function toSessionListItem(
   return { sessionKey: r.session_key, agent: r.agent, title: r.title, updatedAt: r.updated_at, date, chunks: r.chunk_count, sourceKinds, artifactKinds, excluded };
 }
 
+function loadEmbeddingMap(db: DatabaseSync): Map<string, EmbeddingEntry[]> {
+  const rows = db
+    .prepare('SELECT id, session_key, source_kind, artifact_kind, date, embedding FROM chunks')
+    .all() as RawEmbeddingRow[];
+  const bySession = new Map<string, EmbeddingEntry[]>();
+  for (const r of rows) {
+    const list = bySession.get(r.session_key) ?? [];
+    list.push(toEmbeddingEntry(r));
+    bySession.set(r.session_key, list);
+  }
+  return bySession;
+}
+
+function fetchChunksByIds(db: DatabaseSync, ids: readonly string[]): StoredChunk[] {
+  if (!ids.length) return [];
+  const byId = new Map<string, StoredChunk>();
+  for (let i = 0; i < ids.length; i += 500) {
+    const slice = ids.slice(i, i + 500);
+    const placeholders = slice.map(() => '?').join(', ');
+    const rows = db.prepare(`SELECT * FROM chunks WHERE id IN (${placeholders})`).all(...slice) as RawChunkRow[];
+    for (const r of rows) byId.set(r.id, toChunk(r));
+  }
+  return ids.flatMap((id) => {
+    const found = byId.get(id);
+    return found ? [found] : [];
+  });
+}
+
 export type MemoryDb = ReturnType<typeof openMemoryDb>;
 
 /** Opens the deterministic search index on disk or `:memory:` and ensures its schema exists. */
@@ -187,6 +279,8 @@ export function openMemoryDb(dbPath = ':memory:') {
   const db = new DatabaseSync(dbPath);
   if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
   db.exec(SCHEMA);
+  ensureChunksContextColumn(db);
+  let embeddingCache: Map<string, EmbeddingEntry[]> | null = null;
 
   const tx = <T>(fn: () => T): T => {
     db.exec('BEGIN');
@@ -226,18 +320,22 @@ export function openMemoryDb(dbPath = ':memory:') {
         indexed_at = excluded.indexed_at
     `);
     const insChunk = db.prepare(`
-      INSERT INTO chunks (id, session_key, chunk_idx, source_kind, artifact_kind, title, heading, date, text, urls, embedding)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO chunks (id, session_key, chunk_idx, source_kind, artifact_kind, title, heading, date, text, context, urls, embedding)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insFts = db.prepare('INSERT INTO chunks_fts (id, title, heading, text) VALUES (?, ?, ?, ?)');
     tx(() => {
       purgeChunks(session.sessionKey);
       upsertSession.run(session.sessionKey, session.agent, session.title, session.updatedAt, session.contentHash, session.indexedAt);
       for (const c of chunks) {
-        insChunk.run(c.id, c.sessionKey, c.chunkIdx, c.sourceKind, c.artifactKind, c.title, c.heading, c.date, c.text, JSON.stringify(c.urls), c.embedding);
+        insChunk.run(c.id, c.sessionKey, c.chunkIdx, c.sourceKind, c.artifactKind, c.title, c.heading, c.date, c.text, c.context ?? '', JSON.stringify(c.urls), c.embedding);
         insFts.run(c.id, c.title, c.heading, c.text);
       }
     });
+    if (embeddingCache) {
+      if (chunks.length) embeddingCache.set(session.sessionKey, chunks.map(inputToEmbeddingEntry));
+      else embeddingCache.delete(session.sessionKey);
+    }
   };
 
   const excludeSession = (sessionKey: string, excluded: boolean, nowMs: number): void => {
@@ -253,6 +351,7 @@ export function openMemoryDb(dbPath = ':memory:') {
         db.prepare(`UPDATE indexed_sessions SET excluded = 0, content_hash = '', indexed_at = ? WHERE session_key = ?`).run(nowMs, sessionKey);
       }
     });
+    if (excluded && embeddingCache) embeddingCache.delete(sessionKey);
   };
 
   const listSessions = (opts: { filter?: string; sourceKind?: SourceKind; limit?: number; includeExcluded?: boolean } = {}): SessionListItem[] => {
@@ -299,11 +398,18 @@ export function openMemoryDb(dbPath = ':memory:') {
     return rows.map((r) => ({ chunk: toChunk(r), bm25: -r.score }));
   };
 
-  const listChunks = (filter: ChunkFilter = {}): StoredChunk[] => {
-    const { sql, params } = filterWhere(filter);
-    const rows = db.prepare(`SELECT * FROM chunks WHERE 1 = 1${sql}`).all(...params) as RawChunkRow[];
-    return rows.map(toChunk);
+  const listEmbeddings = (filter: ChunkFilter = {}): EmbeddingEntry[] => {
+    embeddingCache ??= loadEmbeddingMap(db);
+    const out: EmbeddingEntry[] = [];
+    for (const entries of embeddingCache.values()) {
+      for (const entry of entries) {
+        if (matchesFilter(entry, filter)) out.push(entry);
+      }
+    }
+    return out;
   };
+
+  const getChunksByIds = (ids: readonly string[]): StoredChunk[] => fetchChunksByIds(db, ids);
 
   const stats = (): ArchiveStats => {
     const counts = db.prepare(`
@@ -338,8 +444,12 @@ export function openMemoryDb(dbPath = ':memory:') {
     listSessions,
     readChunks,
     searchFts,
-    listChunks,
+    listEmbeddings,
+    getChunksByIds,
     stats,
-    close: () => db.close(),
+    close: () => {
+      embeddingCache = null;
+      db.close();
+    },
   };
 }

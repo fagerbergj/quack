@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, test } from 'node:test';
 import { openMemoryDb, type ChunkInput } from '../src/db.ts';
 import { cosineSimilarity, createEmbedder, fromEmbeddingBlob, resolveEmbedEndpoint, toEmbeddingBlob, type Embedder } from '../src/embed.ts';
@@ -149,6 +150,220 @@ describe('MemoryDb & Hybrid RRF search', () => {
     } finally {
       db.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('migrates a legacy SQLite DB missing the chunks.context column idempotently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-mem-legacy-'));
+    const dbPath = join(dir, 'memory.sqlite');
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec(`
+        CREATE TABLE indexed_sessions (
+          session_key TEXT PRIMARY KEY, agent TEXT NOT NULL, title TEXT NOT NULL,
+          updated_at INTEGER NOT NULL, content_hash TEXT NOT NULL,
+          excluded INTEGER NOT NULL DEFAULT 0, indexed_at INTEGER NOT NULL
+        );
+        CREATE TABLE chunks (
+          id TEXT PRIMARY KEY, session_key TEXT NOT NULL, chunk_idx INTEGER NOT NULL,
+          source_kind TEXT NOT NULL, artifact_kind TEXT, title TEXT NOT NULL,
+          heading TEXT NOT NULL, date TEXT NOT NULL, text TEXT NOT NULL,
+          urls TEXT NOT NULL, embedding BLOB NOT NULL
+        );
+        CREATE VIRTUAL TABLE chunks_fts USING fts5(id UNINDEXED, title, heading, text, tokenize = 'unicode61 tokenchars ''''');
+      `);
+      legacy.prepare('INSERT INTO indexed_sessions VALUES (?, ?, ?, ?, ?, 0, ?)').run('home:legacy', 'quack', 'Legacy', 1000, 'oldhash', 1000);
+      legacy
+        .prepare('INSERT INTO chunks VALUES (?, ?, 0, ?, NULL, ?, ?, ?, ?, ?, ?)')
+        .run('home:legacy#c0', 'home:legacy', 'session', 'Legacy', 'Owner turn 1', '2026-08-01', 'Legacy user turn before context column.', '[]', vec(1, 0, 0));
+      legacy.prepare('INSERT INTO chunks_fts VALUES (?, ?, ?, ?)').run('home:legacy#c0', 'Legacy', 'Owner turn 1', 'Legacy user turn before context column.');
+    } finally {
+      legacy.close();
+    }
+
+    const db1 = openMemoryDb(dbPath);
+    try {
+      const win = readChunkWindow(db1, 'home:legacy', 0, 0);
+      assert.ok(win);
+      assert.equal(win.chunks[0]!.text, 'Legacy user turn before context column.');
+      assert.equal(win.chunks[0]!.context, '');
+      db1.replaceSessionChunks(
+        { sessionKey: 'home:migrated', agent: 'quack', title: 'New', updatedAt: 2000, contentHash: 'h2', indexedAt: 2000 },
+        [makeChunk({ id: 'home:migrated#c0', sessionKey: 'home:migrated', chunkIdx: 0, sourceKind: 'session', artifactKind: null, text: 'User turn', context: 'Assistant reply' })],
+      );
+    } finally {
+      db1.close();
+    }
+
+    // Re-opening is idempotent and retains migrated rows and context values.
+    const db2 = openMemoryDb(dbPath);
+    try {
+      const win = readChunkWindow(db2, 'home:migrated', 0, 0);
+      assert.equal(win?.chunks[0]!.context, 'Assistant reply');
+    } finally {
+      db2.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('keeps assistant context out of FTS5 search while returning it verbatim in readChunkWindow', async () => {
+    const db = openMemoryDb(':memory:');
+    try {
+      db.replaceSessionChunks(
+        { sessionKey: 'home:chat', agent: 'quack', title: 'Home', updatedAt: 2000, contentHash: 'hc', indexedAt: 2000 },
+        [
+          makeChunk({
+            id: 'home:chat#c0',
+            sessionKey: 'home:chat',
+            chunkIdx: 0,
+            sourceKind: 'session',
+            artifactKind: null,
+            heading: 'Owner turn 1',
+            text: 'We booked the flights to Reykjavik for November.',
+            context: 'Assistant mentioned unique-token-xylophone-991 and packing tips.',
+            embedding: vec(1, 0, 0),
+          }),
+        ],
+      );
+
+      const embedder: Embedder = async () => [Float32Array.from([0, 1, 0])];
+      const ftsContextHit = await searchArchive(db, embedder, { query: 'xylophone-991', mode: 'fts' });
+      assert.equal(ftsContextHit.length, 0, 'assistant context must not be indexed in FTS5');
+
+      const ftsUserHit = await searchArchive(db, embedder, { query: 'Reykjavik', mode: 'fts' });
+      assert.equal(ftsUserHit.length, 1);
+
+      const win = readChunkWindow(db, 'home:chat', 0, 0);
+      assert.equal(win?.chunks[0]!.context, 'Assistant mentioned unique-token-xylophone-991 and packing tips.');
+    } finally {
+      db.close();
+    }
+  });
+
+  test('caches Float32Array embeddings in memory and synchronizes on replace and exclude', async () => {
+    const db = openMemoryDb(':memory:');
+    try {
+      db.replaceSessionChunks(
+        { sessionKey: 's:a', agent: 'quack', title: 'A', updatedAt: 1000, contentHash: 'ha', indexedAt: 1000 },
+        [makeChunk({ id: 's:a#c0', sessionKey: 's:a', chunkIdx: 0, text: 'Alpha topic', embedding: vec(1, 0, 0) })],
+      );
+      db.replaceSessionChunks(
+        { sessionKey: 's:b', agent: 'quack', title: 'B', updatedAt: 1000, contentHash: 'hb', indexedAt: 1000 },
+        [makeChunk({ id: 's:b#c0', sessionKey: 's:b', chunkIdx: 0, text: 'Beta topic', embedding: vec(0, 1, 0) })],
+      );
+
+      const first = db.listEmbeddings();
+      const second = db.listEmbeddings();
+      assert.equal(first.length, 2);
+      assert.equal(first[0]!.vec, second[0]!.vec, 'repeated queries reuse cached Float32Array instances');
+
+      // Replacing session chunks updates the in-memory embedding cache immediately.
+      db.replaceSessionChunks(
+        { sessionKey: 's:a', agent: 'quack', title: 'A2', updatedAt: 2000, contentHash: 'ha2', indexedAt: 2000 },
+        [makeChunk({ id: 's:a#c0', sessionKey: 's:a', chunkIdx: 0, text: 'Updated alpha', embedding: vec(0, 0, 1) })],
+      );
+      const embedder: Embedder = async () => [Float32Array.from([0, 0, 1])];
+      const vecHits = await searchArchive(db, embedder, { query: 'updated', mode: 'vector', limit: 2 });
+      assert.equal(vecHits[0]!.id, 's:a#c0');
+      assert.equal(db.getChunksByIds(['s:b#c0', 's:a#c0']).map((c) => c.id).join(','), 's:b#c0,s:a#c0');
+
+      // Excluding a session evicts its vectors from the cache immediately.
+      db.excludeSession('s:a', true, 3000);
+      assert.deepEqual(db.listEmbeddings().map((e) => e.id), ['s:b#c0']);
+      const afterExclude = await searchArchive(db, embedder, { query: 'updated', mode: 'vector', limit: 5 });
+      assert.ok(afterExclude.every((h) => h.sessionKey !== 's:a'));
+    } finally {
+      db.close();
+    }
+  });
+
+  test('applies after/before date filters across FTS and vector search and breaks equal-relevance ties toward newer dates', async () => {
+    const db = openMemoryDb(':memory:');
+    try {
+      db.replaceSessionChunks(
+        { sessionKey: 'home:old', agent: 'quack', title: 'Office', updatedAt: 1000, contentHash: 'h1', indexedAt: 1000 },
+        [
+          makeChunk({
+            id: 'home:old#c0',
+            sessionKey: 'home:old',
+            chunkIdx: 0,
+            sourceKind: 'session',
+            artifactKind: null,
+            date: '2026-06-10',
+            text: 'My standing desk preference is walnut laminate.',
+            embedding: vec(1, 0, 0),
+          }),
+        ],
+      );
+      db.replaceSessionChunks(
+        { sessionKey: 'home:new', agent: 'quack', title: 'Office', updatedAt: 2000, contentHash: 'h2', indexedAt: 2000 },
+        [
+          makeChunk({
+            id: 'home:new#c0',
+            sessionKey: 'home:new',
+            chunkIdx: 0,
+            sourceKind: 'session',
+            artifactKind: null,
+            date: '2026-11-15',
+            text: 'My standing desk preference is bamboo butcher block.',
+            embedding: vec(1, 0, 0),
+          }),
+        ],
+      );
+      db.replaceSessionChunks(
+        { sessionKey: 'home:undated', agent: 'quack', title: 'Misc', updatedAt: 0, contentHash: 'h3', indexedAt: 500 },
+        [
+          makeChunk({
+            id: 'home:undated#c0',
+            sessionKey: 'home:undated',
+            chunkIdx: 0,
+            sourceKind: 'session',
+            artifactKind: null,
+            date: '',
+            text: 'My standing desk preference is undecided.',
+            embedding: vec(0.9, 0.1, 0),
+          }),
+        ],
+      );
+
+      const embedder: Embedder = async () => [Float32Array.from([1, 0, 0])];
+
+      // With comparable relevance, the newer dated chunk wins via subtle RRF recency tie-break.
+      const rrf = await searchArchive(db, embedder, { query: 'standing desk preference', mode: 'rrf', limit: 3 });
+      assert.equal(rrf[0]!.sessionKey, 'home:new');
+      assert.equal(rrf[1]!.sessionKey, 'home:old');
+
+      // Date bounds filter both FTS and vector queries and exclude undated chunks.
+      const onlyOldFts = await searchArchive(db, embedder, { query: 'standing desk', mode: 'fts', before: '2026-08-01' });
+      assert.deepEqual(onlyOldFts.map((h) => h.sessionKey), ['home:old']);
+
+      const onlyNewVec = await searchArchive(db, embedder, { query: 'standing desk', mode: 'vector', after: '2026-10-01' });
+      assert.deepEqual(onlyNewVec.map((h) => h.sessionKey), ['home:new']);
+
+      const emptyWindow = await searchArchive(db, embedder, { query: 'standing desk', mode: 'rrf', after: '2026-07-01', before: '2026-10-01' });
+      assert.equal(emptyWindow.length, 0);
+
+      // Strong relevance still dominates over recency.
+      db.replaceSessionChunks(
+        { sessionKey: 'home:exact', agent: 'quack', title: 'Exact Match', updatedAt: 500, contentHash: 'h4', indexedAt: 500 },
+        [
+          makeChunk({
+            id: 'home:exact#c0',
+            sessionKey: 'home:exact',
+            chunkIdx: 0,
+            sourceKind: 'session',
+            artifactKind: null,
+            date: '2025-01-01',
+            text: 'Quarterly obsidian vault backup script uses restic.',
+            embedding: vec(0, 1, 0),
+          }),
+        ],
+      );
+      const exactEmbedder: Embedder = async () => [Float32Array.from([0, 1, 0])];
+      const exactHits = await searchArchive(db, exactEmbedder, { query: 'obsidian vault restic', mode: 'rrf', limit: 3 });
+      assert.equal(exactHits[0]!.sessionKey, 'home:exact');
+    } finally {
+      db.close();
     }
   });
 });

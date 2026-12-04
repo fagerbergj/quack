@@ -48,6 +48,12 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
         {chunk.date && <span className="ml-auto tabular-nums">{chunk.date}</span>}
       </div>
       <p className="m-0 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink">{chunk.text}</p>
+      {chunk.context && (
+        <div className="mt-2 rounded-lg border border-line bg-soft px-2.5 py-2">
+          <div className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Assistant reply</div>
+          <p className="m-0 text-xs leading-relaxed break-words whitespace-pre-wrap text-ink-2">{chunk.context}</p>
+        </div>
+      )}
       {chunk.urls.length > 0 && (
         <div className="mt-2">
           <SourceUrls urls={chunk.urls} maxVisible={3} />

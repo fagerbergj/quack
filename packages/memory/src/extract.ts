@@ -12,7 +12,10 @@ export type ExportedArtifact = {
 
 export type ExportedTranscriptEntry = {
   kind: string;
-  model?: Array<{ role?: string; toolName?: string; content?: unknown }>;
+  ts?: number | string;
+  at?: number | string;
+  timestamp?: number | string;
+  model?: Array<{ role?: string; toolName?: string; content?: unknown; timestamp?: number | string }>;
 };
 
 export type ExportedSession = {
@@ -38,6 +41,7 @@ export type ExtractedChunk = {
   heading: string;
   date: string;
   text: string;
+  context: string;
   urls: string[];
 };
 
@@ -53,7 +57,9 @@ const WEB_FETCH_SOURCE_RE = /^\[(s\d+)\]\s+(https?:\/\/\S+)/gm;
 const INLINE_URL_RE = /https?:\/\/[^\s)\]>"]+/g;
 const SOURCE_REF_RE = /\[(s\d+)\]/g;
 
+const EXTRACT_SCHEMA_VERSION = 'extract_v2';
 const MAX_CHUNK_CHARS = 1500;
+const MAX_CONTEXT_CHARS = 1500;
 const MAX_TURN_CHARS = 4000;
 const MIN_TURN_CHARS = 25;
 const MIN_SECTION_CHARS = 20;
@@ -86,6 +92,30 @@ function isoDate(msOrIso: number | string | undefined): string {
   if (typeof msOrIso === 'number' && Number.isFinite(msOrIso) && msOrIso > 0) return new Date(msOrIso).toISOString().slice(0, 10);
   if (typeof msOrIso === 'string' && !Number.isNaN(Date.parse(msOrIso))) return new Date(msOrIso).toISOString().slice(0, 10);
   return '';
+}
+
+function entryDate(entry: ExportedTranscriptEntry, fallbackDate: string): string {
+  return (
+    isoDate(entry.ts) ||
+    isoDate(entry.at) ||
+    isoDate(entry.timestamp) ||
+    isoDate(entry.model?.[0]?.timestamp) ||
+    fallbackDate
+  );
+}
+
+function followingAssistantContext(transcript: readonly ExportedTranscriptEntry[], userIdx: number): string {
+  const replies: string[] = [];
+  for (let j = userIdx + 1; j < transcript.length; j++) {
+    const next = transcript[j]!;
+    if (next.kind === 'pi.user') break;
+    if (next.kind !== 'pi.assistant') continue;
+    const text = (next.model ?? []).map((m) => extractText(m.content).trim()).filter(Boolean).join('\n').trim();
+    if (text) replies.push(text);
+  }
+  if (!replies.length) return '';
+  const combined = replies.join('\n\n');
+  return combined.length <= MAX_CONTEXT_CHARS ? combined : clip(replies[replies.length - 1]!, MAX_CONTEXT_CHARS);
 }
 
 function extractWebFetchUrls(transcript: readonly ExportedTranscriptEntry[]): Map<string, string> {
@@ -263,14 +293,14 @@ function extractArtifacts(
   if (report) {
     const date = isoDate(report.sealedAt) || fallbackDate;
     for (const s of chunkMarkdownSections(report.content, title)) {
-      out.push({ sourceKind: 'artifact', artifactKind: 'research.report', title, heading: s.heading, date, text: s.text, urls: collectChunkUrls(s.text, sourceUrls, true) });
+      out.push({ sourceKind: 'artifact', artifactKind: 'research.report', title, heading: s.heading, date, text: s.text, context: '', urls: collectChunkUrls(s.text, sourceUrls, true) });
     }
   }
   const transcript = latestArtifact(artifacts, 'remarkable.transcript', false);
   if (transcript) {
     const date = isoDate(transcript.sealedAt) || fallbackDate;
     for (const s of chunkMarkdownSections(transcript.content, title)) {
-      out.push({ sourceKind: 'artifact', artifactKind: 'remarkable.transcript', title, heading: s.heading, date, text: s.text, urls: collectChunkUrls(s.text) });
+      out.push({ sourceKind: 'artifact', artifactKind: 'remarkable.transcript', title, heading: s.heading, date, text: s.text, context: '', urls: collectChunkUrls(s.text) });
     }
   }
   const cards = latestArtifact(artifacts, 'sleeper.cards', true);
@@ -278,7 +308,7 @@ function extractArtifacts(
     const date = isoDate(cards.sealedAt) || fallbackDate;
     const summary = summarizeSleeperCard(cards.content, title);
     if (summary.text.length >= MIN_SECTION_CHARS) {
-      out.push({ sourceKind: 'artifact', artifactKind: 'sleeper.cards', title, heading: summary.heading, date, text: summary.text, urls: summary.urls });
+      out.push({ sourceKind: 'artifact', artifactKind: 'sleeper.cards', title, heading: summary.heading, date, text: summary.text, context: '', urls: summary.urls });
     }
   }
   return out;
@@ -288,19 +318,32 @@ function extractOwnerTurns(
   transcript: readonly ExportedTranscriptEntry[],
   agent: string,
   title: string,
-  date: string,
+  fallbackDate: string,
 ): DraftChunk[] {
   if (agent !== 'quack' && !agent.startsWith('sleeper-')) return [];
   const out: DraftChunk[] = [];
   let turnNum = 0;
-  for (const entry of transcript) {
+  for (let i = 0; i < transcript.length; i++) {
+    const entry = transcript[i]!;
     if (entry.kind !== 'pi.user') continue;
     const text = extractText(entry.model?.[0]?.content).trim();
     if (!isEligibleOwnerTurn(text, agent)) continue;
     turnNum++;
-    for (const part of splitLongText(text, MAX_CHUNK_CHARS)) {
-      out.push({ sourceKind: 'session', artifactKind: null, title, heading: `Owner turn ${turnNum}`, date, text: part, urls: collectChunkUrls(part) });
-    }
+    const date = entryDate(entry, fallbackDate);
+    const context = followingAssistantContext(transcript, i);
+    const parts = splitLongText(text, MAX_CHUNK_CHARS);
+    parts.forEach((part, idx) => {
+      out.push({
+        sourceKind: 'session',
+        artifactKind: null,
+        title,
+        heading: `Owner turn ${turnNum}`,
+        date,
+        text: part,
+        context: idx === parts.length - 1 ? context : '',
+        urls: collectChunkUrls(part),
+      });
+    });
   }
   return out;
 }
@@ -336,7 +379,14 @@ export function extractSession(
   }));
 
   const contentHash = createHash('sha256')
-    .update(JSON.stringify({ agent, title, chunks: chunks.map((c) => [c.sourceKind, c.artifactKind, c.heading, c.date, c.text, c.urls]) }))
+    .update(
+      JSON.stringify({
+        version: EXTRACT_SCHEMA_VERSION,
+        agent,
+        title,
+        chunks: chunks.map((c) => [c.sourceKind, c.artifactKind, c.heading, c.date, c.text, c.context, c.urls]),
+      }),
+    )
     .digest('hex');
 
   return { eligible: true, sessionKey, agent, title, updatedAt, contentHash, chunks };
