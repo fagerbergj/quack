@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import { evalNowMs, inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { mergeAgentBundle } from '../src/agent-runner.ts';
 import { runEvalCli } from '../src/cli.ts';
 import { buildTrialEnv, bundleRepoRefs, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
 import type { EvalCase } from '../src/types.ts';
@@ -255,5 +256,23 @@ test('quack eval CLI manages datasets, rates, runs, baselines, and markdown comp
     assert.match(cmp.stdout, /# Eval Comparison: cand vs base/);
   } finally {
     await app.stop();
+  }
+});
+
+test('mergeAgentBundle forwards subject.model.params.thinkingLevel into reasoningEffort', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-merge-effort-'));
+  try {
+    mkdirSync(join(dir, 'agents', 'reviewer'), { recursive: true });
+    writeFileSync(join(dir, 'agents', 'reviewer', 'agent.json'), JSON.stringify({ name: 'reviewer', version: 1, prompt: 'prompt.md', extensions: {} }));
+    writeFileSync(join(dir, 'agents', 'reviewer', 'prompt.md'), 'Review.');
+    const out = mergeAgentBundle(join(dir, 'agents'), {
+      track: 'agent', agent: 'reviewer',
+      model: { provider: 'local', modelId: 'qwen4-35b', params: { thinkingLevel: 'xhigh' } },
+    }, join(dir, 'out'));
+    const merged = JSON.parse(readFileSync(out, 'utf8')) as Record<string, unknown>;
+    assert.equal(merged.model, 'local/qwen4-35b');
+    assert.equal(merged.reasoningEffort, 'xhigh');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
