@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { contentText, type ImageContent, type MutableModels } from '@earendil-works/pi-ai';
+import { contentText, type ImageContent, type MutableModels, type ThinkingLevel } from '@earendil-works/pi-ai';
 import { AssistantEntry, createRegistry, defineExtension, GenerationTask, Harness, hook, InboxDoc, LiveDoc, section, type Conversation, type ConversationRetryPolicy, type Extension, type Report, type SetTimer, type UserInput } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +20,7 @@ const ctx = BACKGROUND_CONTEXT;
 
 export type AgentSpec = {
   model: { provider: string; modelId: string };
+  reasoningEffort?: ThinkingLevel;
   extensions?: Extension[];
   instructions?: string;
   /** From the agent's bundle: shortens the deployment's command timeout, never lengthens it. */
@@ -56,6 +57,17 @@ export function reportLine({ error, ...info }: Report): string | null {
 export async function queuedOf(harness: Harness, root: Conversation) {
   const inbox = await harness.snapshot(InboxDoc, root.id, ctx);
   return (inbox?.items ?? []).flatMap((i) => (i.mode === 'followUp' ? [{ id: String(i.id), text: contentText(i.content as Parameters<typeof contentText>[0]), content: i.content as UserInput }] : []));
+}
+
+async function syncRootAgent(harness: Harness, spec: AgentSpec): Promise<Conversation> {
+  const thinkingLevel = spec.reasoningEffort ?? 'off';
+  const agent = { model: spec.model, instructions: spec.instructions, ...(spec.reasoningEffort && { thinkingLevel: spec.reasoningEffort }) };
+  const root = await harness.root(ctx, { agent });
+  // A session reopened under a newer definition takes its model, reasoningEffort and instructions; its history stays.
+  const current = await root.agent(ctx);
+  const stale = current.instructions !== agent.instructions || current.model?.provider !== agent.model.provider || current.model?.modelId !== agent.model.modelId || current.thinkingLevel !== thinkingLevel;
+  if (stale) await root.configure({ model: agent.model, instructions: agent.instructions ?? null, thinkingLevel: spec.reasoningEffort ?? null }, ctx);
+  return root;
 }
 
 export async function openSession(opts: { dir: string; models: MutableModels; agent: AgentSpec; exec?: ExecPolicy; timeZone?: string; now?: () => Date; setTimer?: SetTimer; retry?: Partial<ConversationRetryPolicy>; /** How long a run waits out a failing model endpoint; absent keeps MODEL_RETRY's few minutes, as a session with no deployment behind it should. */ outageHours?: number; /** Test seam: model responses one run may take (default TURN_CEILING). */ turnCeiling?: number; log?: (line: string) => void; /** The session's key, for log lines. */ key?: string }) {
@@ -110,15 +122,10 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     settings: { retry, afterFailedRun: 'continue', steeringMode: 'all', followUpMode: 'all' },
   }, ctx);
   open = harness;
-  const agent = { model: opts.agent.model, instructions: opts.agent.instructions };
-  const root = await harness.root(ctx, { agent });
+  const root = await syncRootAgent(harness, opts.agent);
   turnsOf = root;
-  // A session reopened under a newer definition takes its model and instructions; its history stays.
-  const current = await root.agent(ctx);
-  const stale = current.instructions !== agent.instructions || current.model?.provider !== agent.model.provider || current.model?.modelId !== agent.model.modelId;
-  if (stale) await root.configure({ model: agent.model, instructions: agent.instructions ?? null }, ctx);
   harness.resume();
-  await watchModelFaults(harness, root, log, { provider: agent.model.provider, retry, now: () => +(opts.now?.() ?? Date.now()) });
+  await watchModelFaults(harness, root, log, { provider: opts.agent.model.provider, retry, now: () => +(opts.now?.() ?? Date.now()) });
   // A process that stopped mid-abort left the queue with nothing to run it. A close ends the wait; a storage error reaches onReport.
   void root.waitForIdle(ctx).then(() => startQueued(root, false)).catch(() => undefined);
 

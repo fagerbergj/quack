@@ -79,12 +79,13 @@ export type AgentTrialOutput = {
   error?: string;
 };
 
-function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string): string {
+export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string): string {
   const srcDir = join(agentsDir, subject.agent);
   const srcJson = join(srcDir, 'agent.json');
   if (!existsSync(srcJson)) throw new Error(`no agent bundle for "${subject.agent}" at ${srcJson}`);
   const def = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, Record<string, unknown> | unknown>;
   if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
+  if (subject.model?.params?.thinkingLevel) def.reasoningEffort = subject.model.params.thinkingLevel;
   if (subject.configPatch) Object.assign(def, subject.configPatch);
   if (subject.inLoopJudge) {
     const exts = (def.extensions ?? (def.extensions = {})) as Record<string, Record<string, unknown>>;

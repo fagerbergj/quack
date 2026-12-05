@@ -293,6 +293,76 @@ test('thinkingBudget validates as a positive integer and forwards thinking_token
   }
 });
 
+test('reasoningEffort validates on models and agents, resolves agent over model, and forwards reasoning_effort over the wire', async () => {
+  for (const bad of ['off', 'ultra', '', 1, true]) {
+    assert.throws(() => parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, reasoning: true, reasoningEffort: bad as never } } } } }), /reasoningEffort must be one of/);
+    assert.throws(() => parseDefinition({ name: 'r', version: 1, model: 'local/qwen3.8-27b', reasoningEffort: bad as never, extensions: {} }, parseDeployment(deployment), catalog), /reasoningEffort must be one of/);
+    assert.match(bundleProblems({ name: 'r', version: 1, reasoningEffort: bad, extensions: {} }).join(), /reasoningEffort must be one of/);
+  }
+  assert.deepEqual(bundleProblems({ name: 'r', version: 1, reasoningEffort: 'xhigh', extensions: {} }), []);
+
+  const bodies: Array<Record<string, unknown>> = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
+      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const dir = await mkdtemp(join(tmpdir(), 'quack-effort-'));
+  try {
+    process.env.QUACK_EFFORT_TEST_KEY = 'k';
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+    const dep = parseDeployment({
+      defaultModel: 'local/qwen4',
+      providers: {
+        local: {
+          baseUrl, apiKeyEnv: 'QUACK_EFFORT_TEST_KEY',
+          models: {
+            qwen4: { contextWindow: 65536, maxTokens: 16384, reasoning: true },
+            withDefault: { contextWindow: 65536, maxTokens: 16384, reasoning: true, reasoningEffort: 'low' },
+            capped: { contextWindow: 65536, maxTokens: 16384, reasoning: true, thinkingBudget: 8192 },
+            plain: { contextWindow: 65536, maxTokens: 16384, reasoning: false },
+          },
+        },
+      },
+    });
+    assert.equal((await agentSpec(parseDefinition({ name: 'a', version: 1, model: 'local/withDefault', extensions: {} }, dep, {}), {})).reasoningEffort, 'low');
+    assert.equal((await agentSpec(parseDefinition({ name: 'a', version: 1, model: 'local/withDefault', reasoningEffort: 'xhigh', extensions: {} }, dep, {}), {})).reasoningEffort, 'xhigh');
+    assert.equal((await agentSpec(parseDefinition({ name: 'a', version: 1, model: 'local/qwen4', extensions: {} }, dep, {}), {})).reasoningEffort, undefined);
+
+    const models = buildModels(dep);
+    const runOnce = async (name: string, agent: Parameters<typeof openSession>[0]['agent']) => {
+      const s = await openSession({ dir: join(dir, name), models, agent });
+      try { await s.submit('hi', 'r-1', true); } finally { await s.close(); }
+    };
+    await runOnce('xhigh', { model: { provider: 'local', modelId: 'qwen4' }, reasoningEffort: 'xhigh' });
+    await runOnce('capped', { model: { provider: 'local', modelId: 'capped' }, reasoningEffort: 'xhigh' });
+    await runOnce('plain', { model: { provider: 'local', modelId: 'plain' }, reasoningEffort: 'xhigh' });
+    await runOnce('unset', { model: { provider: 'local', modelId: 'qwen4' } });
+    assert.equal(bodies[0]?.reasoning_effort, 'xhigh');
+    assert.equal(bodies[0]?.thinking_token_budget, undefined, 'xhigh without thinkingBudget must not inject a default token cap');
+    assert.equal(bodies[1]?.reasoning_effort, 'xhigh');
+    assert.equal(bodies[1]?.thinking_token_budget, 8192);
+    assert.equal(bodies[2]?.reasoning_effort, undefined, 'non-reasoning models ignore reasoningEffort');
+    assert.equal(bodies[3]?.reasoning_effort, undefined, 'unset reasoningEffort defers to server default');
+
+    // Reopening a session updates or clears thinkingLevel when the definition changes.
+    const reopenedDir = join(dir, 'xhigh');
+    const s2 = await openSession({ dir: reopenedDir, models, agent: { model: { provider: 'local', modelId: 'qwen4' }, reasoningEffort: 'low' } });
+    assert.equal((await s2.root.agent(BACKGROUND_CONTEXT)).thinkingLevel, 'low');
+    await s2.close();
+    const s3 = await openSession({ dir: reopenedDir, models, agent: { model: { provider: 'local', modelId: 'qwen4' } } });
+    assert.equal((await s3.root.agent(BACKGROUND_CONTEXT)).thinkingLevel, 'off');
+    await s3.close();
+  } finally {
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('selecting an extension adds what it requires, transitively, and loads dependencies first', async () => {
   const ext = (name: string, extra: object = {}) => Object.assign((config: unknown) => [{ name: `${name}:${JSON.stringify(config)}` } as never], extra);
   const deps: Catalog = {

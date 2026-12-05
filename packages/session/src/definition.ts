@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createModels, createProvider, envApiKeyAuth, type MutableModels } from '@earendil-works/pi-ai';
+import { createModels, createProvider, envApiKeyAuth, type MutableModels, type ThinkingLevel } from '@earendil-works/pi-ai';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import type { Extension } from '@earendil-works/pi-durable';
@@ -8,8 +8,14 @@ import { retryEngineBusy, type ExtensionEntry, type StoreEntry } from '@quack/sd
 import type { ExecPolicy } from './exec.ts';
 import type { AgentSpec } from './runtime.ts';
 
+/** Client-side reasoning effort forwarded to OpenAI-compatible reasoning models via `reasoning_effort`. */
+export type ReasoningEffort = ThinkingLevel;
+const REASONING_EFFORTS: readonly ReasoningEffort[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const validEffort = (v: unknown): v is ReasoningEffort => typeof v === 'string' && (REASONING_EFFORTS as readonly string[]).includes(v);
+const EFFORT_MESSAGE = `reasoningEffort must be one of ${REASONING_EFFORTS.join(', ')}`;
+
 /** `images` declares image input; without it pi-ai replaces image blocks with a text placeholder before the request. A model with no `contextWindow` runs with UNKNOWN_CONTEXT_WINDOW. */
-export type ModelLimits = { contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
+export type ModelLimits = { contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; /** Default client-side `reasoning_effort` for this model; an agent's own `reasoningEffort` overrides it. */ reasoningEffort?: ReasoningEffort; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
 type Price = { input: number; output: number; cacheRead: number; cacheWrite: number };
 const PRICE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
 /** `systemone` providers are decision models such as Clef: an input cap and no generation. */
@@ -19,7 +25,7 @@ type ProviderConfig = { baseUrl: string; api?: 'openai-completions' | 'systemone
 export type DeploymentConfig = { providers: Record<string, ProviderConfig>; /** The provider/model of agents that name none, below the Settings default; absent, the first available model. */ defaultModel?: string; timeZone?: string; /** Named stores consumers reference by name. */ stores?: Record<string, StoreEntry>; /** The core session catalog's store, a stores name; absent is a sqlite file in the data dir. */ catalog?: { store?: string }; /** Extensions mounted in-process under /apps/<name>; the shape of each one's `settings` is the extension's own. */ extensions?: Record<string, ExtensionEntry>; /** How agent shells are confined; see ExecPolicy. */ exec?: ExecPolicy; /** How long a run waits out a failing model endpoint before it ends in error; default 6. */ modelOutageHours?: number };
 
 /** Per agent: its model as provider/model (parseDefinition resolves it with resolveModel), a prompt file beside it, and the extensions it selects by name with their config. */
-export type AgentDefinition = { name: string; version: number; model: string; prompt?: string; extensions: Record<string, unknown>; /** The longest one shell command may run for this agent. */ exec?: { timeoutSeconds?: number }; /** How long an idle session keeps its log and workspace; absent keeps it forever. A retention sweep enforces it. */ retention?: { idleDays: number } };
+export type AgentDefinition = { name: string; version: number; model: string; reasoningEffort?: ReasoningEffort; prompt?: string; extensions: Record<string, unknown>; /** The longest one shell command may run for this agent. */ exec?: { timeoutSeconds?: number }; /** How long an idle session keeps its log and workspace; absent keeps it forever. A retention sweep enforces it. */ retention?: { idleDays: number } };
 
 /** An entry turns an agent's config into installed extensions; `env` names what it reads from the session process, which only agents selecting it receive. */
 export type CatalogEntry = ((config: unknown) => Extension[] | Promise<Extension[]>) & { env?: readonly string[] | ((config: unknown) => readonly string[]); validate?: (config: unknown, deployment: DeploymentConfig) => string[]; requires?: readonly string[]; optional?: readonly string[]; configSource?: 'pinned' | 'current' };
@@ -48,6 +54,7 @@ function limitProblems(at: string, l: unknown): string[] {
   if (!isObject(l)) return [`${at} must be an object`];
   const problems = ['contextWindow', 'maxTokens', 'thinkingBudget'].filter((k) => l[k] !== undefined && !positive(l[k])).map((k) => `${at}.${k} must be a positive integer`);
   problems.push(...['reasoning', 'images'].filter((k) => l[k] !== undefined && typeof l[k] !== 'boolean').map((k) => `${at}.${k} must be a boolean`));
+  if (l.reasoningEffort !== undefined && !validEffort(l.reasoningEffort)) problems.push(`${at}.${EFFORT_MESSAGE}`);
   return [...problems, ...priceProblems(`${at}.price`, l.price)];
 }
 
@@ -366,6 +373,7 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   if (!positive(raw.version)) problems.push('version must be a positive integer');
   const model = resolveModel(raw.model, deployment, choice);
   problems.push(...modelProblems(model, deployment));
+  if (raw.reasoningEffort !== undefined && !validEffort(raw.reasoningEffort)) problems.push(EFFORT_MESSAGE);
   // Pinned snapshots are immutable history and may still carry the removed key, so it is ignored, not rejected.
   if ('maxTurns' in raw) console.error(`agent ${String(raw.name)}: maxTurns was removed and is ignored`);
   if (raw.exec !== undefined) problems.push(...execProblems('exec', raw.exec, false));
@@ -373,15 +381,18 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   if (raw.prompt !== undefined && (typeof raw.prompt !== 'string' || !raw.prompt)) problems.push('prompt must be a file name');
   problems.push(...extensionProblems(raw.extensions, deployment, catalog));
   if (problems.length) throw new Error(`invalid agent definition:\n- ${problems.join('\n- ')}`);
-  return { ...raw, model } as AgentDefinition;
+  const [providerId, modelId] = splitRef(model as string);
+  const reasoningEffort = (raw.reasoningEffort as ReasoningEffort | undefined) ?? deployment.providers[providerId]?.models?.[modelId]?.reasoningEffort;
+  return { ...raw, model, ...(reasoningEffort && { reasoningEffort }) } as AgentDefinition;
 }
 
-const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'model', 'prompt', 'extensions', 'exec', 'retention'];
+const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention'];
 const NAME = /^[\w-][\w.-]*$/;
 const BUNDLE_FIELDS: Array<[string, (v: unknown) => boolean, string]> = [
   ['status', (v) => v === 'draft' || v === 'promoted', 'status must be draft or promoted'],
   ['description', (v) => typeof v === 'string', 'description must be a string'],
   ['model', (v) => typeof v === 'string' && /^[^/]+\/.+$/.test(v), 'model must be "provider/model"'],
+  ['reasoningEffort', validEffort, EFFORT_MESSAGE],
   ['prompt', (v) => typeof v === 'string' && /^[^/\\]+$/.test(v), 'prompt must be a bare file name'],
 ];
 
@@ -428,10 +439,10 @@ export function buildModels(deployment: DeploymentConfig): MutableModels {
       models.setProvider(createProvider({ id, baseUrl: p.baseUrl, auth, models: list as never, classifiers: { 'typesafe-system-one': typesafeSystemOneApi() } }));
       continue;
     }
-    // Without a hand-written maxTokens the context window caps a completion; pi-ai clamps max_tokens to the window less the prompt (clampMaxTokensToContext).
+    // pi-ai clamps xhigh/max down to high unless thinkingLevelMap declares them; leave thinkingTokenBudgetField unset so effort never injects a default budget cap.
     const list = entries.map(([m, l]) => ({
       id: m, name: m, api: 'openai-completions', provider: id, baseUrl: p.baseUrl, reasoning: l.reasoning ?? false, input: l.images ? ['text', 'image'] : ['text'], cost: priced(l), contextWindow: l.contextWindow ?? UNKNOWN_CONTEXT_WINDOW, maxTokens: l.maxTokens ?? l.contextWindow ?? UNKNOWN_MAX_TOKENS,
-      ...(l.reasoning && { compat: { thinkingTokenBudgetField: 'thinking_token_budget' } }),
+      ...(l.reasoning && { thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } }),
       ...(l.thinkingBudget !== undefined && { samplingParams: { thinking_token_budget: l.thinkingBudget } }),
     }));
     models.setProvider(retryEngineBusy(createProvider({ id, baseUrl: p.baseUrl, auth, models: list as never, api: openAICompletionsApi() })));
@@ -452,6 +463,7 @@ export async function agentSpec(def: AgentDefinition, catalog: Catalog, always: 
   for (const name of resolveExtensions(Object.keys(def.extensions), catalog).order) extensions.push(...(await catalog[name](def.extensions[name])));
   return {
     model: { provider: def.model.slice(0, slash), modelId: def.model.slice(slash + 1) },
+    ...(def.reasoningEffort && { reasoningEffort: def.reasoningEffort }),
     ...(def.exec?.timeoutSeconds && { commandTimeoutSeconds: def.exec.timeoutSeconds }),
     extensions: [...extensions, ...always.flatMap((make) => make())],
   };
