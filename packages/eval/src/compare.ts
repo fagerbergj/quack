@@ -258,7 +258,7 @@ export function compareRuns(
     candidate: { id: cand.id, name: cand.name, gitSha: cand.gitSha, subject: cand.subject, summary: cSum },
     ab: headToHeadAb(base.id, cand.id, preferences),
     abBySource: summarizeAbBySource(base.id, cand.id, preferences),
-    passRateStats: computePassRateStats(bSum.passedTrials, bSum.totalTrials, cSum.passedTrials, cSum.totalTrials, cases),
+    passRateStats: computePassRateStats(cases),
     deltas: buildDeltas(bSum, cSum),
     cases,
     checks: compareChecks(base, baseTrials, cand, candTrials),

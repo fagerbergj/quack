@@ -149,3 +149,41 @@ test('scheduler drains all queued runs of the currently hot model across interle
     store.close();
   }
 });
+
+test('scheduler drains queued runs older than the newest-100 runs window without starving', async () => {
+  const store = openEvalStore(':memory:');
+  try {
+    const ds = store.createDataset({ name: 'deep-ds', track: 'agent', description: '' });
+    const c1 = store.addDraftCase({ id: 'c1', datasetId: ds.id, track: 'agent', title: 'C1', body: { agentKind: 'reviewer', inputs: ['a'], fixture: { docs: {} } }, provenance: { capturedAt: '2026-12-01T00:00:00Z' } });
+    store.pinVersion(ds.id, 'v1');
+    const oldRun = store.createRun({
+      track: 'agent', name: 'old-queued', gitSha: 'a',
+      subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'model-old' } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+    }, [c1]);
+    // Insert 105 newer completed runs so oldRun falls outside listRuns()'s default 100-row limit.
+    for (let i = 0; i < 105; i++) {
+      const r = store.createRun({
+        track: 'agent', name: `done-${i}`, gitSha: 'a',
+        subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'model-new' } },
+        datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+      }, [c1]);
+      for (const t of store.listTrials(r.id)) store.updateTrial(t.id, { status: 'completed', passed: true });
+      store.updateRun(r.id, { status: 'completed' });
+    }
+    const ran: string[] = [];
+    const scheduler = createScheduler({
+      store, maxConcurrency: 1,
+      execute: async (run) => {
+        ran.push(run.id);
+        return { passed: true, metrics: { wallMs: 5, queueWaitMs: 0, activeMs: 5, judgeMs: 0, turns: 1, revisions: 0, tokens: emptyTokens(), estimatedCostUsd: 0, requestsByModel: {} } };
+      },
+    });
+    scheduler.start();
+    await scheduler.waitIdle();
+    await scheduler.stop();
+    assert.deepEqual(ran, [oldRun.id]);
+  } finally {
+    store.close();
+  }
+});

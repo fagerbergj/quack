@@ -102,26 +102,25 @@ export function mcnemarPValue(regressed: number, improved: number): number {
   return round(Math.min(1, 2 * tail), 6);
 }
 
-/** Builds Wilson 95% CIs and paired McNemar significance stats for a baseline-vs-candidate comparison. */
+/** Builds paired per-case Wilson 95% CIs (majority-pass >= 0.5) and exact two-sided McNemar significance stats. */
 export function computePassRateStats(
-  basePassed: number,
-  baseTotal: number,
-  candPassed: number,
-  candTotal: number,
   paired: Array<{ baselinePassRate: number | null; candidatePassRate: number | null }>,
 ): PassRateStats {
-  let [regressed, improved] = [0, 0];
+  let [nPaired, bPassed, cPassed, regressed, improved] = [0, 0, 0, 0, 0];
   for (const c of paired) {
     if (c.baselinePassRate === null || c.candidatePassRate === null) continue;
+    nPaired++;
     const bPass = c.baselinePassRate >= 0.5;
     const cPass = c.candidatePassRate >= 0.5;
+    if (bPass) bPassed++;
+    if (cPass) cPassed++;
     if (bPass && !cPass) regressed++;
     else if (!bPass && cPass) improved++;
   }
   const mcnemarP = regressed + improved > 0 ? mcnemarPValue(regressed, improved) : null;
   return {
-    baselineCi: wilsonInterval(basePassed, baseTotal),
-    candidateCi: wilsonInterval(candPassed, candTotal),
+    baselineCi: wilsonInterval(bPassed, nPaired),
+    candidateCi: wilsonInterval(cPassed, nPaired),
     mcnemarP,
     discordant: { regressed, improved },
     significant: mcnemarP !== null && mcnemarP < 0.05,

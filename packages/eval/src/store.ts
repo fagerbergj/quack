@@ -467,6 +467,12 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return Number(trials);
   }
 
+  function listRunsByStatus(statuses: RunStatus[]): EvalRun[] {
+    if (!statuses.length) return [];
+    const rows = db.prepare(`SELECT * FROM runs WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY created_at ASC`).all(...statuses) as DbRow[];
+    return rows.map(toRun);
+  }
+
   function nextQueuedTrials(limit: number, runIds?: string[]): EvalTrial[] {
     if (runIds) {
       if (!runIds.length) return [];
@@ -607,7 +613,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     listRates, getRate, putRate,
     listDatasets, getDataset, createDataset, addDraftCase, getCaseByHash, listDraftCases, patchDraftCase, listVersions, getVersionCases, pinVersion,
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
-    createRun, getRun, listRuns, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
+    createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
     saveComparison, getComparison, listComparisons, savePreference, listPreferences, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }

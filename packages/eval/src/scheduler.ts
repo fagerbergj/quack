@@ -95,7 +95,7 @@ export function createScheduler(opts: SchedulerOptions) {
   }
 
   function queuedRunsByModel(): Map<string, string[]> {
-    const runs = opts.store.listRuns().filter((r) => r.status === 'queued' || r.status === 'running');
+    const runs = opts.store.listRunsByStatus(['queued', 'running']);
     const byModel = new Map<string, string[]>();
     for (const r of runs) {
       const m = primaryModelKey(r.subject);
@@ -105,10 +105,7 @@ export function createScheduler(opts: SchedulerOptions) {
   }
 
   function pickForModel(model: string, runIds: string[], free: number): Array<{ trial: EvalTrial; model: string }> {
-    return opts.store.nextQueuedTrials(free + active.size, runIds)
-      .filter((t) => !active.has(t.id))
-      .slice(0, free)
-      .map((trial) => ({ trial, model }));
+    return opts.store.nextQueuedTrials(free, runIds).map((trial) => ({ trial, model }));
   }
 
   function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
@@ -127,7 +124,7 @@ export function createScheduler(opts: SchedulerOptions) {
     if (!first) return [];
     const run = opts.store.getRun(first.runId);
     const model = run ? primaryModelKey(run.subject) : 'unknown';
-    return pickForModel(model, byModel.get(model) ?? [first.runId], free);
+    return pickForModel(model, byModel.get(model)!, free);
   }
 
   function pump(): Promise<void> {
