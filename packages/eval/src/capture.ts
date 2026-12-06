@@ -279,7 +279,8 @@ function buildWorkspaceFixture(docs: Record<string, JsonObject>, blobs: BlobStor
   const repoDir = gitRepoDir ?? (localDir ? discoverSessionGitRepo(localDir, pr.owner, pr.repo, pr.headSha) : undefined);
   const baseSha = pr.baseSha ?? (repoDir ? resolveBaseSha(repoDir, pr.headSha, pr.baseRef ?? 'main') : undefined);
   if (baseSha && !pr.baseSha) pr.baseSha = baseSha;
-  const bundle = repoDir ? bundleRepoRefs(repoDir, baseSha, pr.headSha, blobs) : undefined;
+  // Require baseSha before bundling so capture never writes a head-only offline mirror that cannot diff.
+  const bundle = repoDir && baseSha ? bundleRepoRefs(repoDir, baseSha, pr.headSha, blobs) : undefined;
   return { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
 }
 

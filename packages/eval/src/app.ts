@@ -431,6 +431,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
         gitRepoDir: typeof b.gitRepoDir === 'string' && b.gitRepoDir ? b.gitRepoDir : undefined,
         repoDirs,
         pinNote: typeof b.pinNote === 'string' ? b.pinNote : undefined,
+        // Scoped to the distributor's managed sessions dir (matching /cases/capture).
         localSessionDir,
       }));
     }],
