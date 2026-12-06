@@ -12,6 +12,7 @@ const USAGE = [
   '  dataset-create <name> --track agent|judge [--description TEXT]',
   '  capture <session-key> --dataset <id|name> [--from URL] [--export-file FILE] [--git-repo DIR] [--kind K] [--version N] [--title T]',
   '  pin <dataset> [--note TEXT]',
+  '  hydrate-bundles <dataset> [--git-repo DIR] [--repo-dirs owner/repo=DIR,...] [--version N] [--note TEXT]',
   '  suites',
   '  suite-create <name> --track agent|judge --dataset <id|name> [--repeat N] [--network strict-offline|record|live]',
   '  suite-run <suite> --agent <name> [--model p/m] [--name N] | --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>]',
@@ -21,6 +22,7 @@ const USAGE = [
   '  judge-run --dataset <id|name> [--version N] --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--reuse] [--decision-only] [--repeat N]',
   '  baseline <runId> [--tag NAME] [--off]',
   '  compare <baselineRunId> <candidateRunId> [--markdown] [--force]',
+  '  ab <leftRunId> <rightRunId> --judge <provider/model>',
   '  dashboard [--dataset ID] [--suite ID] [--track agent|judge]',
   '  leaderboard [--track agent|judge] [--mode latest|best]',
   '  sync --from <url> --dataset <name> [--version N] [--baseline <runId>]',
@@ -61,7 +63,7 @@ const boolOpt = { type: 'boolean' } as const;
 const OPTS = {
   url: strOpt, track: strOpt, mode: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
   agent: strOpt, model: strOpt, name: strOpt, repeat: strOpt, network: strOpt, judge: strOpt, 'decision-model': strOpt,
-  tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
+  tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, 'repo-dirs': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
   json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
 } as const;
 
@@ -124,6 +126,25 @@ const HANDLERS: Record<string, Handler> = {
     const data = await api<{ version: number; caseHashes: string[] }>('POST', `/datasets/${encodeURIComponent(pos[0] ?? '')}/versions`, { note: v.note ?? '' });
     return { data, text: `pinned v${data.version} (${data.caseHashes.length} cases)` };
   },
+  'hydrate-bundles': async (api, pos, v) => {
+    let repoDirs: Record<string, string> | undefined;
+    if (v['repo-dirs']) {
+      repoDirs = {};
+      for (const raw of v['repo-dirs'].split(',')) {
+        const i = raw.indexOf('=');
+        const [k, val] = i > 0 ? [raw.slice(0, i).trim(), raw.slice(i + 1).trim()] : ['', ''];
+        if (!k || !val) throw new Error(`--repo-dirs entry must be owner/repo=DIR, got "${raw}"`);
+        repoDirs[k] = val;
+      }
+    }
+    const data = await api<{ hydrated: number; skipped: number; failed: Array<{ caseId: string; reason: string }>; pinnedVersion?: number }>(
+      'POST',
+      `/datasets/${encodeURIComponent(pos[0] ?? '')}/hydrate-bundles`,
+      { ...(v.version && { version: Number(v.version) }), ...(v['git-repo'] && { gitRepoDir: v['git-repo'] }), ...(repoDirs && { repoDirs }), ...(v.note !== undefined && { pinNote: v.note }) },
+    );
+    const pin = data.pinnedVersion !== undefined ? `  pinned=v${data.pinnedVersion}` : '';
+    return { data, text: `hydrated=${data.hydrated}  skipped=${data.skipped}  failed=${data.failed.length}${pin}` };
+  },
   suites: async (api) => {
     const data = await api<{ suites: Array<{ id: string; name: string; track: string; datasetId: string; datasetVersion: number | 'latest'; defaultRepeat: number; baselineRunId?: string | null }> }>('GET', '/suites');
     return { data, text: fmtTable(data.suites.map((s) => [s.id, s.name, s.track, s.datasetId, `v${s.datasetVersion}`, s.defaultRepeat, s.baselineRunId ?? '—']), ['ID', 'NAME', 'TRACK', 'DATASET', 'VER', 'REP', 'BASELINE']) };
@@ -175,6 +196,20 @@ const HANDLERS: Record<string, Handler> = {
     const wallPart = cmp.deltas.totalWallMs != null ? `  wallΔ=${cmp.deltas.totalWallMs >= 0 ? '+' : '-'}${fmtSec(Math.abs(cmp.deltas.totalWallMs))}` : '';
     const tokPart = cmp.deltas.totalTokens != null ? `  tokΔ=${cmp.deltas.totalTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cmp.deltas.totalTokens))}` : '';
     return { data: cmp, text: `${cmp.id}  verdict=${cmp.verdict}  passΔ=${(cmp.deltas.passRate * 100).toFixed(1)}%${abPart}${wallPart}${tokPart}  costΔ=$${cmp.deltas.costUsd.toFixed(4)}` };
+  },
+  ab: async (api, pos, v) => {
+    if (!v.judge) throw new Error('--judge provider/model is required');
+    const data = await api<{
+      judgeModel: string; evaluated: number; skipped: number; errors: number;
+      winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
+      agreement?: { overlap: number; exactRate: number | null; directionalRate: number | null };
+    }>('POST', '/ab', { leftRunId: pos[0], rightRunId: pos[1], judgeModel: parseModel(v.judge) });
+    const ag = data.agreement ? `  human-agree=${fmtPct(data.agreement.exactRate)} (n=${data.agreement.overlap})` : '';
+    const extra = [data.skipped ? `skipped=${data.skipped}` : '', data.errors ? `errors=${data.errors}` : ''].filter(Boolean).join('  ');
+    return {
+      data,
+      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}${extra ? `  ${extra}` : ''}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
+    };
   },
   dashboard: async (api, _pos, v) => {
     const qs = new URLSearchParams({ ...(v.dataset && { datasetId: v.dataset }), ...(v.suite && { suiteId: v.suite }), ...(v.track && { track: v.track }) }).toString();

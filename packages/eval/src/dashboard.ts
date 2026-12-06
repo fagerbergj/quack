@@ -1,3 +1,4 @@
+import { dedupeAbPreferences } from './ab-judge.ts';
 import { summarizeRun } from './compare.ts';
 import { summarizeFailures } from './stats.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, primaryModelKey, totalTokensOf } from './rates.ts';
@@ -36,7 +37,8 @@ function trialScore(t: EvalTrial): number | null {
 
 function humanTallies(runId: string, prefs: AbPreference[]) {
   let [wins, losses, ties] = [0, 0, 0];
-  for (const p of prefs) {
+  const humanOnly = prefs.filter((p) => (p.source ?? 'human') === 'human');
+  for (const p of dedupeAbPreferences(humanOnly)) {
     if (p.leftRunId !== runId && p.rightRunId !== runId) continue;
     if (p.winner === 'tie') ties++;
     else if ((p.leftRunId === runId && p.winner === 'left') || (p.rightRunId === runId && p.winner === 'right')) wins++;
@@ -146,10 +148,11 @@ export function buildDashboard(
   preferences: AbPreference[],
   meta: { datasetId?: string; suiteId?: string; track?: EvalRun['track'] } = {},
 ): DashboardSummary {
-  const arms = runs.map((r) => buildArm(r, trialsByRun.get(r.id) ?? [], preferences));
+  const humanPrefs = preferences.filter((p) => (p.source ?? 'human') === 'human');
+  const arms = runs.map((r) => buildArm(r, trialsByRun.get(r.id) ?? [], humanPrefs));
   for (const arm of arms) {
     arm.paretoCost = !isDominatedBy(arm, arms, (x) => x.costPerTaskUsd);
     arm.paretoSpeed = !isDominatedBy(arm, arms, (x) => (x.completedTrials > 0 ? x.medianActiveMs : null));
   }
-  return { ...meta, warnings: dashboardWarnings(runs), arms, cases: buildCases(runs, trialsByRun, caseTitles), preferencesCount: preferences.length };
+  return { ...meta, warnings: dashboardWarnings(runs), arms, cases: buildCases(runs, trialsByRun, caseTitles), preferencesCount: humanPrefs.length };
 }

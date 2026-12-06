@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dedupeAbPreferences, summarizeAbBySource } from './ab-judge.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, totalTokensOf } from './rates.ts';
 import { classifyTrialFailure, computePassRateStats, repeatReliability, summarizeFailures } from './stats.ts';
 import type {
@@ -163,7 +164,7 @@ const RANK: Record<CaseComparison['status'], number> = { regressed: 0, flaky: 1,
 
 function headToHeadAb(baseRunId: string, candRunId: string, prefs: AbPreference[]): AbTally {
   let [wins, ties, losses] = [0, 0, 0];
-  for (const p of prefs) {
+  for (const p of dedupeAbPreferences(prefs)) {
     const direct = p.leftRunId === baseRunId && p.rightRunId === candRunId;
     const swapped = p.leftRunId === candRunId && p.rightRunId === baseRunId;
     if (!direct && !swapped) continue;
@@ -256,6 +257,7 @@ export function compareRuns(
     baseline: { id: base.id, name: base.name, gitSha: base.gitSha, subject: base.subject, summary: bSum },
     candidate: { id: cand.id, name: cand.name, gitSha: cand.gitSha, subject: cand.subject, summary: cSum },
     ab: headToHeadAb(base.id, cand.id, preferences),
+    abBySource: summarizeAbBySource(base.id, cand.id, preferences),
     passRateStats: computePassRateStats(bSum.passedTrials, bSum.totalTrials, cSum.passedTrials, cSum.totalTrials, cases),
     deltas: buildDeltas(bSum, cSum),
     cases,
@@ -346,10 +348,22 @@ function statsRows(r: ComparisonReport): string[] {
   return rows;
 }
 
+function abMarkdownRows(r: ComparisonReport): string[] {
+  const s = r.abBySource;
+  if (s && (s.human.total > 0 || s.llm.total > 0)) {
+    const rows: string[] = [];
+    if (s.human.total > 0) rows.push(`| Human A/B win rate (W/T/L) | — | ${pct(s.human.winRate)} (${s.human.wins}/${s.human.ties}/${s.human.losses}) | — |`);
+    if (s.llm.total > 0) rows.push(`| LLM blind A/B win rate (W/T/L) | — | ${pct(s.llm.winRate)} (${s.llm.wins}/${s.llm.ties}/${s.llm.losses}) | — |`);
+    if (s.agreement) rows.push(`| Human↔LLM A/B agreement | — | ${pct(s.agreement.exactRate)} (n=${s.agreement.overlap}) | — |`);
+    return rows;
+  }
+  return r.ab?.total ? [`| A/B win rate (W/T/L) | — | ${pct(r.ab.winRate)} (${r.ab.wins}/${r.ab.ties}/${r.ab.losses}) | — |`] : [];
+}
+
 /** Renders a PR-ready Markdown report from a ComparisonReport. */
 export function renderComparisonMarkdown(r: ComparisonReport): string {
   const [bSum, cSum] = [r.baseline.summary, r.candidate.summary];
-  const abRows = r.ab?.total ? [`| A/B win rate (W/T/L) | — | ${pct(r.ab.winRate)} (${r.ab.wins}/${r.ab.ties}/${r.ab.losses}) | — |`] : [];
+  const abRows = abMarkdownRows(r);
   const warnRows = r.warnings.length ? ['', '## Compatibility Warnings', ...r.warnings.map((w) => `- **${w.code}**: ${w.message}`)] : [];
   return [
     `# Eval Comparison: ${r.candidate.name} vs ${r.baseline.name}`, '',

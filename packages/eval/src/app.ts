@@ -6,10 +6,11 @@ import type { MutableModels } from '@earendil-works/pi-ai';
 import { sessionDirName } from '@quack/distributor/containers';
 import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
+import { runBlindAbJudge, summarizeAbBySource } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
-import { captureCase } from './capture.ts';
+import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard } from './dashboard.ts';
 import { buildLeaderboard } from './leaderboard.ts';
@@ -20,7 +21,7 @@ import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EnvironmentProfile, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate } from './types.ts';
+import type { AbWinner, AgentCriteria, AgentSubject, EnvironmentProfile, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate, ModelRef } from './types.ts';
 
 class BadRequest extends Error {}
 class NotFound extends Error {}
@@ -63,6 +64,7 @@ export type EvalAppDeps = {
   executeAgentTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
   blobs?: BlobStore;
   upstreamFetch?: typeof fetch;
+  readAbOutput?: (sessionKey: string) => Promise<string | undefined>;
 };
 
 export type EvalApp = App & {
@@ -429,6 +431,25 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const b = await readJson(req);
       send(res, 201, store.pinVersion(ds.id, typeof b.note === 'string' ? b.note : '', Array.isArray(b.caseHashes) ? b.caseHashes : undefined));
     }],
+    [/^\/datasets\/([^/]+)\/hydrate-bundles$/, async ({ method, match, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const ds = needDataset(match[1]);
+      const b = await readJson(req);
+      if (!settings.allowHostPaths && (b.gitRepoDir || b.repoDirs)) {
+        throw new BadRequest('gitRepoDir and repoDirs require eval.settings.allowHostPaths');
+      }
+      const version = b.version === undefined ? undefined : Number(b.version);
+      if (version !== undefined && (!Number.isInteger(version) || version < 1)) throw new BadRequest('version must be a positive integer');
+      const repoDirs = b.repoDirs && typeof b.repoDirs === 'object' && !Array.isArray(b.repoDirs) ? (b.repoDirs as Record<string, string>) : undefined;
+      send(res, 200, hydrateDatasetBundles(store, blobs, ds.id, {
+        version,
+        gitRepoDir: typeof b.gitRepoDir === 'string' && b.gitRepoDir ? b.gitRepoDir : undefined,
+        repoDirs,
+        pinNote: typeof b.pinNote === 'string' ? b.pinNote : undefined,
+        // Scoped to the distributor's managed sessions dir (matching /cases/capture).
+        localSessionDir,
+      }));
+    }],
     [/^\/datasets\/([^/]+)\/cases$/, async ({ method, match, url, req, res }) => {
       const ds = needDataset(match[1]);
       if (method === 'GET') {
@@ -558,6 +579,36 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }
       if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
       send(res, 201, recordPreference(await readJson(req)));
+    }],
+    [/^\/ab$/, async ({ method, url, req, res }) => {
+      if (method === 'GET') {
+        const leftRunId = requireString(url.searchParams.get('leftRunId'), 'leftRunId');
+        const rightRunId = requireString(url.searchParams.get('rightRunId'), 'rightRunId');
+        const [left, right] = [needRun(leftRunId), needRun(rightRunId)];
+        if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
+        const prefs = store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id });
+        return void send(res, 200, summarizeAbBySource(left.id, right.id, prefs));
+      }
+      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      const b = await readJson(req);
+      const [left, right] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
+      if (left.id === right.id) throw new BadRequest('leftRunId and rightRunId must be different runs');
+      if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
+      if (!isModelRef(b.judgeModel)) throw new BadRequest('judgeModel must have provider and modelId');
+      const maxCases = b.maxCases === undefined ? 100 : Number(b.maxCases);
+      if (!Number.isInteger(maxCases) || maxCases < 1 || maxCases > 200) throw new BadRequest('maxCases must be an integer between 1 and 200');
+      const caseIds = Array.isArray(b.caseIds) ? b.caseIds.filter((c): c is string => typeof c === 'string') : undefined;
+      const ac = new AbortController();
+      const onClose = () => ac.abort();
+      req.once('close', onClose);
+      try {
+        send(res, 201, await runBlindAbJudge(
+          { leftRunId: left.id, rightRunId: right.id, judgeModel: b.judgeModel as ModelRef, caseIds, maxCases },
+          { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, signal: ac.signal },
+        ));
+      } finally {
+        req.off('close', onClose);
+      }
     }],
     [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
     [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {

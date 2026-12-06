@@ -7,9 +7,9 @@ import { obj } from '@earendil-works/pi-schema';
 import { Failures } from '@quack/sdk';
 import { latestRun, type Chat } from './chat.ts';
 import { WorkflowDoc, type StepRecord } from './doc.ts';
-import { execute, view, Wait, type Step, type StepContext } from './steps.ts';
+import { addStepUsage, execute, view, Wait, type Step, type StepContext } from './steps.ts';
 
-export { WorkflowDoc, type StepRecord } from './doc.ts';
+export { WorkflowDoc, type StepRecord, type StepUsage } from './doc.ts';
 export { latestRun, type Chat } from './chat.ts';
 export { Wait, type Step, type StepContext } from './steps.ts';
 
@@ -47,6 +47,8 @@ async function runStep(steps: Step[], i: number, running: RunningTask<Input, Che
     const s = await record(tx, rt.conversationId, step.name);
     if (patch.progress) s.progress = patch.progress;
     s.cost += patch.cost ?? 0;
+    if (patch.turns) s.turns = (s.turns ?? 0) + patch.turns;
+    if (patch.usage) s.usage = addStepUsage(s.usage, patch.usage);
     return undefined;
   }, ctx);
   const c: StepContext = { input: running.input.input, prior: running.state.checkpoint.results, api: view(rt, { env: await rt.env(ctx), commit: toolCommit(rt) }) as never, ctx, signal: rt.signal, report };
@@ -70,7 +72,13 @@ async function runStep(steps: Step[], i: number, running: RunningTask<Input, Che
   const results = { ...running.state.checkpoint.results, [step.name]: out.result };
   await rt.commit(async (tx) => {
     const s = await record(tx, rt.conversationId, step.name);
-    Object.assign(s, { status: 'done', cost: out.cost || s.cost, durationMs: rt.now() - (s.startedAt ?? rt.now()) });
+    Object.assign(s, {
+      status: 'done',
+      cost: out.cost || s.cost,
+      durationMs: rt.now() - (s.startedAt ?? rt.now()),
+      ...(out.turns !== undefined && { turns: out.turns }),
+      ...(out.usage && { usage: out.usage }),
+    });
     const next = steps[i + 1];
     return next ? { status: 'running', checkpoint: { phase: next.name, results } } : { status: 'terminal', outcome: { status: 'completed', result: results } };
   }, ctx);

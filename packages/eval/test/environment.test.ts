@@ -8,7 +8,7 @@ import { createModels } from '@earendil-works/pi-ai';
 import { evalNowMs, inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { mergeAgentBundle } from '../src/agent-runner.ts';
 import { runEvalCli } from '../src/cli.ts';
-import { buildTrialEnv, bundleRepoRefs, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
+import { buildTrialEnv, bundleRepoRefs, captureCase, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
 import type { EvalCase } from '../src/types.ts';
 
 test('buildTrialEnv passes toolchain and provider keys only, stripping host secrets', () => {
@@ -272,6 +272,140 @@ test('mergeAgentBundle forwards subject.model.params.thinkingLevel into reasonin
     const merged = JSON.parse(readFileSync(out, 'utf8')) as Record<string, unknown>;
     assert.equal(merged.model, 'local/qwen4-35b');
     assert.equal(merged.reasoningEffort, 'xhigh');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeTestGitRepo(root: string): { baseSha: string; headSha: string } {
+  mkdirSync(root, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env }).trim();
+  git(['init', '-q', '-b', 'main']);
+  writeFileSync(join(root, 'code.ts'), 'export const v = 1;\n');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'base']);
+  const baseSha = git(['rev-parse', 'HEAD']);
+  git(['checkout', '-q', '-b', 'pr-branch']);
+  writeFileSync(join(root, 'code.ts'), 'export const v = 2;\n');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'head']);
+  const headSha = git(['rev-parse', 'HEAD']);
+  return { baseSha, headSha };
+}
+
+test('captureCase auto-discovers local session workspace git repo when gitRepoDir is omitted', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-capture-auto-'));
+  const blobs = openBlobStore();
+  try {
+    const repoDir = join(dir, 'workspace', 'demo');
+    const { baseSha, headSha } = makeTestGitRepo(repoDir);
+    const exp = {
+      session: { key: 'github:acme/demo#42', agent: 'reviewer', title: 'PR #42' },
+      transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Review PR #42' }] }],
+      artifacts: [],
+      docs: { 'github.pr': { pr: { owner: 'acme', repo: 'demo', number: 42, baseRef: 'main', headSha } } },
+    };
+    const draft = await captureCase(
+      { datasetId: 'ds-pr', track: 'agent', sessionKey: 'github:acme/demo#42' },
+      {
+        distributorUrl: 'http://dist.local',
+        fetch: async () => new Response(JSON.stringify(exp), { status: 200, headers: { 'content-type': 'application/json' } }),
+        adapters: [],
+        blobs,
+        localSessionDir: () => dir,
+      },
+    );
+    const ws = (draft.body as { fixture: { workspace?: { baseSha?: string; headSha?: string; gitBundleBlob?: string } } }).fixture.workspace;
+    assert.ok(ws?.gitBundleBlob, 'auto-bundled git repo from local session workspace');
+    assert.equal(ws?.headSha, headSha);
+    assert.equal(ws?.baseSha, baseSha);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('POST /datasets/:id/hydrate-bundles backfills missing git bundles and pins a hydrated version', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-hydrate-'));
+  try {
+    const repoDir = join(dir, 'demo-repo');
+    const { baseSha, headSha } = makeTestGitRepo(repoDir);
+    const ctx: AppContext = {
+      settings: { maxConcurrency: 1, defaultRetainDays: 7, allowHostPaths: true },
+      dbPath: ':memory:', distributorUrl: 'http://dist.local',
+      fetch: async () => new Response('{}', { status: 200 }),
+      peerFetch: () => async () => new Response('{}', { status: 404 }),
+      deployment: { providers: {} } as never, env: {}, subscribe: () => () => {},
+    };
+    const app = createEvalApp(ctx, { adapters: [], models: createModels() });
+    const f = inProcessFetch((r, s) => app.handle(r, s));
+    try {
+      const ds = app.store.createDataset({ name: 'reviewer-core', track: 'agent', description: '' });
+      app.store.addDraftCase({
+        id: 'pr-42', datasetId: ds.id, track: 'agent', title: 'PR #42',
+        body: {
+          agentKind: 'reviewer', inputs: ['Review'],
+          fixture: { docs: { 'github.pr': { pr: { owner: 'acme', repo: 'demo', baseRef: 'main', headSha } } }, workspace: { owner: 'acme', repo: 'demo', headSha } },
+        },
+        provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+      });
+      app.store.pinVersion(ds.id, 'v1 unbundled');
+
+      const res = await f(`http://eval/datasets/${ds.id}/hydrate-bundles`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ version: 1, gitRepoDir: repoDir, pinNote: 'v2 offline bundles' }),
+      });
+      assert.equal(res.status, 200);
+      const out = (await res.json()) as { hydrated: number; skipped: number; failed: unknown[]; pinnedVersion?: number };
+      assert.equal(out.hydrated, 1);
+      assert.equal(out.skipped, 0);
+      assert.deepEqual(out.failed, []);
+      assert.equal(out.pinnedVersion, 2);
+
+      const v2Cases = app.store.getVersionCases(ds.id, 2);
+      assert.equal(v2Cases.length, 1);
+      const ws = (v2Cases[0]!.body as { fixture: { workspace?: { baseSha?: string; gitBundleBlob?: string } } }).fixture.workspace;
+      assert.ok(ws?.gitBundleBlob, 'hydrated case has gitBundleBlob');
+      assert.equal(ws?.baseSha, baseSha);
+      assert.ok(app.blobs.has(ws!.gitBundleBlob!), 'bundle stored in blob store');
+
+      // Hydrating drafts replaces the original draft in place instead of leaving duplicate drafts.
+      const draftDs = app.store.createDataset({ name: 'draft-only', track: 'agent', description: '' });
+      app.store.addDraftCase({
+        id: 'pr-draft', datasetId: draftDs.id, track: 'agent', title: 'Draft PR',
+        body: { agentKind: 'reviewer', inputs: ['Review'], fixture: { docs: {}, workspace: { owner: 'acme', repo: 'demo', headSha } } },
+        provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+      });
+      const draftRes = await f(`http://eval/datasets/${draftDs.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gitRepoDir: repoDir }),
+      });
+      assert.equal(draftRes.status, 200);
+      const remainingDrafts = app.store.listDraftCases(draftDs.id);
+      assert.equal(remainingDrafts.length, 1, 'superseded draft deleted rather than duplicated');
+      assert.ok((remainingDrafts[0]!.body as { fixture: { workspace?: { gitBundleBlob?: string } } }).fixture.workspace?.gitBundleBlob);
+
+      // Invalid version rejected with 400.
+      const badVer = await f(`http://eval/datasets/${ds.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 0 }),
+      });
+      assert.equal(badVer.status, 400);
+    } finally {
+      await app.stop();
+    }
+
+    // Rejects explicit host paths when allowHostPaths is false.
+    const lockedApp = createEvalApp({ ...ctx, settings: { maxConcurrency: 1, defaultRetainDays: 7, allowHostPaths: false } }, { adapters: [], models: createModels() });
+    const lockedFetch = inProcessFetch((r, s) => lockedApp.handle(r, s));
+    try {
+      const ds = lockedApp.store.createDataset({ name: 'locked-ds', track: 'agent', description: '' });
+      const denied = await lockedFetch(`http://eval/datasets/${ds.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gitRepoDir: repoDir }),
+      });
+      assert.equal(denied.status, 400);
+    } finally {
+      await lockedApp.stop();
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

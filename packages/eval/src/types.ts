@@ -376,6 +376,7 @@ export type ComparisonReport = {
   baseline: { id: string; name: string; gitSha: string; subject: EvalSubject; summary: RunSummary };
   candidate: { id: string; name: string; gitSha: string; subject: EvalSubject; summary: RunSummary };
   ab?: AbTally;
+  abBySource?: AbSourceBreakdown;
   passRateStats?: PassRateStats;
   deltas: {
     passRate: number;
@@ -411,6 +412,9 @@ export type RunEvent = {
 export type CheckOutcome = CheckResult;
 
 export type AbWinner = 'left' | 'right' | 'tie';
+export type AbSource = 'human' | 'llm';
+export type AbPositionOutcome = 'left' | 'right' | 'tie' | 'lean_left' | 'lean_right' | 'position_split';
+export type AbSlotChoice = 'A' | 'B' | 'TIE';
 
 export type AbPreference = {
   id: string;
@@ -421,7 +425,62 @@ export type AbPreference = {
   winner: AbWinner;
   note?: string;
   blind: boolean;
+  source?: AbSource;
+  judgeModel?: string;
+  positionOutcome?: AbPositionOutcome;
   createdAt: string;
+};
+
+export type AbAgreement = {
+  overlap: number;
+  exactMatches: number;
+  exactRate: number | null;
+  directionalOverlap: number;
+  directionalMatches: number;
+  directionalRate: number | null;
+};
+
+export type AbJudgeTally = AbTally & {
+  judgeModel: string;
+  positionSplits: number;
+};
+
+export type AbSourceBreakdown = {
+  human: AbTally;
+  llm: AbTally;
+  agreement?: AbAgreement;
+  judges: AbJudgeTally[];
+};
+
+export type AbJudgeCaseResult = {
+  caseId: string;
+  title: string;
+  status: 'evaluated' | 'skipped' | 'error';
+  outcome?: AbPositionOutcome;
+  winner?: AbWinner;
+  pass1?: AbSlotChoice;
+  pass2?: AbSlotChoice;
+  reason1?: string;
+  reason2?: string;
+  preferenceId?: string;
+  reason?: string;
+};
+
+export type AbJudgeRunReport = {
+  datasetId: string;
+  leftRunId: string;
+  rightRunId: string;
+  judgeModel: string;
+  evaluated: number;
+  skipped: number;
+  errors: number;
+  winsLeft: number;
+  winsRight: number;
+  ties: number;
+  positionSplits: number;
+  winRateRight: number | null;
+  agreement?: AbAgreement;
+  cases: AbJudgeCaseResult[];
 };
 
 export type DashboardArm = {

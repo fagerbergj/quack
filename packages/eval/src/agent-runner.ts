@@ -212,7 +212,7 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
   const blocks = blocksOf(deps.adapters)(finalArtifacts(record));
   const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
   const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
-  const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, output: record.usage.output };
+  const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, cacheWrite: record.usage.cacheWrite ?? 0, output: record.usage.output };
   const rate = subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined;
   const metrics: TrialMetrics = {
     wallMs, queueWaitMs: 0, activeMs: Math.max(0, wallMs - graded.judgeMs), judgeMs: graded.judgeMs,
