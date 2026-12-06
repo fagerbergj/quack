@@ -1,18 +1,22 @@
 import { useState } from 'react';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, MenuDivider, MenuItem, PageHeader, Section } from '../../ui/index.ts';
+import { ActionMenu, MenuDivider, MenuItem, PageHeader, Section, Segmented } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { listDatasets, listModelsAndRates, listRuns, listSuites, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
+import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetsTab } from './DatasetsTab.tsx';
 import { plural } from './format.ts';
+import { LeaderboardTab } from './LeaderboardTab.tsx';
 import { RatesTab } from './RatesTab.tsx';
 import { ActiveComparison, LaunchForm, RunListCard, useRunActions, useWatchActiveRun } from './RunList.tsx';
 import { RunsTab } from './RunsTab.tsx';
 import { CreateSuiteForm, MatrixLauncher, SuiteScorecard } from './SuitesTab.tsx';
 import { SuiteView } from './SuiteView.tsx';
 
+type TopTab = 'overview' | 'leaderboard' | 'dashboards';
+
 type View =
-  | { kind: 'home' }
+  | { kind: 'home'; tab?: TopTab }
   | { kind: 'suite'; suiteId: string }
   | { kind: 'runs' }
   | { kind: 'datasets'; datasetId?: string }
@@ -42,8 +46,8 @@ function HomeMenu({ hasSuites, onAction }: { hasSuites: boolean; onAction: (acti
   );
 }
 
-function EvalHome({ data, reload, setError, onNavigate }: {
-  data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
+function EvalHome({ tab, data, reload, setError, onNavigate }: {
+  tab: TopTab; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
 }) {
   const [sheet, setSheet] = useState<Sheet>('none');
   const actions = useRunActions(data.runs, reload, setError);
@@ -69,6 +73,15 @@ function EvalHome({ data, reload, setError, onNavigate }: {
         actions={<HomeMenu hasSuites={data.suites.length > 0} onAction={onMenuAction} />}
       />
 
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          label="Eval view"
+          value={tab}
+          options={[['overview', 'Overview'], ['leaderboard', 'Leaderboard'], ['dashboards', 'Dashboards']]}
+          onChange={(next) => onNavigate({ kind: 'home', tab: next })}
+        />
+      </div>
+
       {sheet === 'new-run' && (
         <LaunchForm datasets={data.datasets} models={data.models} onStarted={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} onError={setError} />
       )}
@@ -80,27 +93,39 @@ function EvalHome({ data, reload, setError, onNavigate }: {
       )}
       <ActiveComparison actions={actions} onError={setError} />
 
-      {liveRuns.length > 0 && (
-        <Section title="Running">
-          <RunListCard items={liveRuns} allRuns={data.runs} actions={actions} />
-        </Section>
+      {tab === 'leaderboard' && (
+        <LeaderboardTab setError={setError} onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />
       )}
 
-      <Section title="Suites">
-        <SuiteScorecard suites={data.suites} runs={data.runs} onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />
-      </Section>
+      {tab === 'dashboards' && (
+        <DashboardTab datasets={data.datasets} setError={setError} />
+      )}
 
-      {recentRuns.length > 0 && (
-        <Section
-          title="Recent runs"
-          action={
-            <button type="button" onClick={() => onNavigate({ kind: 'runs' })} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline">
-              All runs ›
-            </button>
-          }
-        >
-          <RunListCard items={recentRuns} allRuns={data.runs} actions={actions} />
-        </Section>
+      {tab === 'overview' && (
+        <>
+          {liveRuns.length > 0 && (
+            <Section title="Running">
+              <RunListCard items={liveRuns} allRuns={data.runs} actions={actions} />
+            </Section>
+          )}
+
+          <Section title="Suites">
+            <SuiteScorecard suites={data.suites} runs={data.runs} onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />
+          </Section>
+
+          {recentRuns.length > 0 && (
+            <Section
+              title="Recent runs"
+              action={
+                <button type="button" onClick={() => onNavigate({ kind: 'runs' })} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline">
+                  All runs ›
+                </button>
+              }
+            >
+              <RunListCard items={recentRuns} allRuns={data.runs} actions={actions} />
+            </Section>
+          )}
+        </>
       )}
     </div>
   );
@@ -130,7 +155,7 @@ function EvalPage({ view, data, reload, setError, onNavigate }: {
   if (view.kind === 'runs') return <RunsTab runs={data.runs} datasets={data.datasets} models={data.models} reload={reload} setError={setError} onBack={home} />;
   if (view.kind === 'datasets') return <DatasetsTab datasets={data.datasets} initialDatasetId={view.datasetId} reload={reload} setError={setError} onBack={home} />;
   if (view.kind === 'rates') return <RatesTab models={data.models} reload={reload} setError={setError} onBack={home} />;
-  return <EvalHome data={data} reload={reload} setError={setError} onNavigate={onNavigate} />;
+  return <EvalHome tab={view.kind === 'home' ? (view.tab ?? 'overview') : 'overview'} data={data} reload={reload} setError={setError} onNavigate={onNavigate} />;
 }
 
 export function Evals(_props: { rows: Row[] | undefined }) {

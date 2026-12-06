@@ -27,6 +27,7 @@ const EVAL_PAGES: PageRoute[] = [
   { method: 'POST', path: '/comparisons' },
   { method: 'GET', path: /^\/comparisons\/.+$/ },
   { method: 'GET', path: '/dashboard' },
+  { method: 'GET', path: '/leaderboard' },
   { method: 'POST', path: '/matrix' },
   { method: 'GET', path: '/preferences' },
   { method: 'POST', path: '/preferences' },

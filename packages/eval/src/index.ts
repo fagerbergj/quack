@@ -5,6 +5,7 @@ export { openBlobStore, blobDirFor, sha256, isBlobHash, type BlobStore } from '.
 export { addTokens, emptyTokens, estimateCost, median, modelKey, percentile, primaryModelKey } from './rates.ts';
 export { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.ts';
 export { buildDashboard, subjectLabel } from './dashboard.ts';
+export { buildLeaderboard } from './leaderboard.ts';
 export { runJudgeTrial, type JudgeRunnerDeps, type JudgeTrialOutput } from './judge-runner.ts';
 export { buildTrialEnv, runAgentTrial, defaultAgentsDir, type AgentRunnerDeps, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 export { captureCase, bundleRepoRefs, type CaptureDeps, type CaptureRequest } from './capture.ts';

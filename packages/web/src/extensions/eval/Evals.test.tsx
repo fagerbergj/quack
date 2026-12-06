@@ -139,6 +139,28 @@ describe('Evals', () => {
     'POST /apps/eval/datasets/ds1/versions': { datasetId: 'ds1', version: 2, note: 'v2', caseHashes: ['h1', 'h2'], createdAt: '2026-11-28T02:00:00Z' },
     'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
     'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
+    'GET /apps/eval/leaderboard': {
+      track: 'agent',
+      mode: 'latest',
+      suites: [{ suiteId: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', baselineRunId: 'r-adhoc-base' }],
+      models: [
+        {
+          rank: 1, modelKey: 'local/qwen4-35b', modelLabel: 'local/qwen4-35b', suitesCovered: 1, totalSuites: 1,
+          passedTrials: 44, totalTrials: 49, passRate: 0.898, macroPassRate: 0.898, meanScore: 0.94,
+          medianActiveMs: 185_000, totalCostUsd: 0.98, costPerTaskUsd: 0.02, tokensPerActiveSec: 171.6,
+          cacheHitRate: 0.964, timeoutTrials: 0, humanWins: 32, humanTies: 0, humanLosses: 8, abWinRate: 0.8,
+          paretoCost: true, paretoSpeed: true,
+          suites: {
+            s2: {
+              runId: 'r-q4', runName: 'agent-suite · qwen4', passRate: 0.898, meanScore: 0.94,
+              passedTrials: 44, totalTrials: 49, medianActiveMs: 185_000, costPerTaskUsd: 0.02,
+              tokensPerActiveSec: 171.6, cacheHitRate: 0.964, timeoutTrials: 0, createdAt: '2026-12-06T00:00:00Z',
+            },
+          },
+        },
+      ],
+      preferencesCount: 40,
+    },
     'GET /apps/eval/dashboard': {
       warnings: [],
       arms: [
@@ -338,6 +360,35 @@ describe('Evals', () => {
       outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true,
     }));
     expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+  });
+
+  test('switches to top-level Leaderboard and Dashboards tabs, toggles mode/track, and drills into suite from matrix', async () => {
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leaderboard' }));
+    expect(await screen.findByText('Model Rankings')).toBeInTheDocument();
+    expect(screen.getAllByText('local/qwen4-35b').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Leader')).toBeInTheDocument();
+    expect(screen.getByText('80% (32/0/8)')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Model Speed Frontier' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Model Cost Frontier' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Best run' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/leaderboard?track=agent&mode=best')).toBe(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Judge' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/leaderboard?track=judge&mode=best')).toBe(true));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dashboards' }));
+    expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Dataset')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Leaderboard' }));
+    expect(await screen.findByText('Cross-Suite Matrix')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'agent-suite' }));
+    expect(await screen.findByRole('heading', { name: 'agent-suite' })).toBeInTheDocument();
   });
 
   test('shows a calm message when the eval extension is not mounted', async () => {

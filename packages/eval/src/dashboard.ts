@@ -15,14 +15,16 @@ import type {
 
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 
-/** Human-readable arm label describing model, decision model, and prompt override state. */
+/** Human-readable arm label describing model, decision model, reasoning effort, and prompt override state. */
 export function subjectLabel(subject: EvalSubject): string {
   if (subject.track === 'judge') {
     const jm = subject.judgeModel.modelId;
     return subject.decisionModel ? `${subject.decisionModel.modelId} + ${jm}` : jm;
   }
   const base = subject.model ? `${subject.model.provider}/${subject.model.modelId}` : `${subject.agent} (default)`;
-  return subject.promptOverride ? `${base} [prompt]` : base;
+  const effort = subject.model?.params?.thinkingLevel ? ` [${subject.model.params.thinkingLevel}]` : '';
+  const prompt = subject.promptOverride ? ' [prompt]' : '';
+  return `${base}${effort}${prompt}`;
 }
 
 function trialScore(t: EvalTrial): number | null {

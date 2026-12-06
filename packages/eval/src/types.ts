@@ -473,3 +473,62 @@ export type DashboardSummary = {
   cases: DashboardCaseRow[];
   preferencesCount: number;
 };
+
+export type LeaderboardMode = 'latest' | 'best';
+
+export type LeaderboardSuiteCol = {
+  suiteId: string;
+  name: string;
+  track: EvalTrack;
+  datasetId: string;
+  baselineRunId?: string | null;
+};
+
+export type LeaderboardSuiteCell = {
+  runId: string;
+  runName: string;
+  passRate: number;
+  meanScore: number | null;
+  passedTrials: number;
+  totalTrials: number;
+  medianActiveMs: number;
+  costPerTaskUsd: number | null;
+  tokensPerActiveSec: number | null;
+  cacheHitRate: number | null;
+  timeoutTrials: number;
+  createdAt: string;
+};
+
+export type LeaderboardModelRow = {
+  rank: number;
+  modelKey: string;
+  modelLabel: string;
+  suitesCovered: number;
+  totalSuites: number;
+  passedTrials: number;
+  totalTrials: number;
+  passRate: number;
+  macroPassRate: number;
+  meanScore: number | null;
+  medianActiveMs: number;
+  totalCostUsd: number;
+  costPerTaskUsd: number | null;
+  tokensPerActiveSec: number | null;
+  cacheHitRate: number | null;
+  timeoutTrials: number;
+  humanWins: number;
+  humanTies: number;
+  humanLosses: number;
+  abWinRate: number | null;
+  paretoCost: boolean;
+  paretoSpeed: boolean;
+  suites: Record<string, LeaderboardSuiteCell>;
+};
+
+export type LeaderboardSummary = {
+  track: EvalTrack;
+  mode: LeaderboardMode;
+  suites: LeaderboardSuiteCol[];
+  models: LeaderboardModelRow[];
+  preferencesCount: number;
+};
