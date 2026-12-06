@@ -11,6 +11,7 @@ import { obj } from '@earendil-works/pi-schema';
 import { defineDoc, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { artifactsExtension, attachVerdict, MODEL_RETRY, seal, type ArtifactKind } from '@quack/sdk';
+import { defineWorkflow, runWorkflow, workflowExtension } from '@quack/workflows';
 import { openSession, outageRetry } from '@quack/session';
 import type { EvalAdapter } from '@quack/sdk';
 import { asJudged, itemFrom, langfuse, publish, readSession, replay, replayJudge, scoresOf, summarize, type ReplayResult, type SessionRecord } from '../src/index.ts';
@@ -108,6 +109,34 @@ test('readSession rolls up turns and token usage from subagent conversations whi
   assert.deepEqual(record.outcome, { status: 'done', answer: 'Root answer.' });
   assert.equal(record.turns, 3, '2 root turns + 1 subagent turn');
   assert.ok(record.usage.input >= 500 && record.usage.output >= 200 && record.usage.cacheRead >= 1000, 'subagent usage rolled into session totals');
+});
+
+test('readSession rolls up turns and token usage from workflow steps when no pi.assistant entries exist', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-eval-wf-'));
+  dirs.push(dir);
+  const flow = defineWorkflow({
+    name: 'sleeper-like',
+    steps: [
+      { name: 'decide', kind: 'model', schema: obj({ pick: { type: 'string' } as never }, { open: true }), prompt: () => 'pick' },
+      { name: 'extra', kind: 'code', run: async (c) => { await c.report({ turns: 1, usage: { input: 500, output: 100, cacheRead: 2400, cacheWrite: 60 } }); return 'ok'; } },
+    ],
+  });
+  const faux = fauxProvider({ models: [{ id: 'w' }] });
+  faux.setResponses([fauxAssistantMessage('{"pick":"alpha"}')]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([flow])] } });
+  const outcome = await runWorkflow(session.harness, session.root, flow, 'run lineup');
+  assert.equal(outcome.status, 'completed');
+  await session.close();
+
+  const record = await readSession(dir);
+  assert.equal(record.turns, 2, 'model step turn + reported code step turn counted');
+  assert.ok(record.usage.input > 500, 'includes both model step and reported input tokens');
+  assert.ok(record.usage.output > 100, 'includes both model step and reported output tokens');
+  assert.equal(record.usage.cacheRead, 2400);
+  assert.equal(record.usage.cacheWrite, 60);
 });
 
 test('a judged version reads a clone\'s files as its commit held them at the seal, by the clone\'s reflog; untracked files read from disk', async () => {

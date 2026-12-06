@@ -7,7 +7,7 @@ export { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.t
 export { buildDashboard, subjectLabel } from './dashboard.ts';
 export { runJudgeTrial, type JudgeRunnerDeps, type JudgeTrialOutput } from './judge-runner.ts';
 export { buildTrialEnv, runAgentTrial, defaultAgentsDir, type AgentRunnerDeps, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
-export { captureCase, bundleRepoRefs, type CaptureDeps, type CaptureRequest } from './capture.ts';
+export { captureCase, bundleRepoRefs, hydrateDatasetBundles, type CaptureDeps, type CaptureRequest, type HydrateBundlesOptions, type HydrateBundlesResult } from './capture.ts';
 export { startVcrServer, type VcrCassette, type VcrEntry, type VcrMode, type VcrServer } from './vcr.ts';
 export { prepareWorkspace, type PreparedWorkspace } from './git-mirror.ts';
 export { mirrorRunToLangfuse } from './langfuse-mirror.ts';

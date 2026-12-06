@@ -9,7 +9,7 @@ import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite
 import type { SealedArtifact } from '@quack/sdk';
 import { isWorkflowRun, runResults } from '@quack/workflows';
 
-type Usage = { input: number; output: number; cacheRead: number };
+type Usage = { input: number; output: number; cacheRead: number; cacheWrite?: number };
 const run = promisify(execFile);
 
 /** What one recorded session did, read from its log without resuming it. */
@@ -59,7 +59,18 @@ async function readTranscript(storage: Storage, record: SessionRecord, last: Sub
       if (isRoot && last?.status === 'done' && e.id === last.answer) record.outcome = { status: 'done', answer: text(m?.content) };
       record.turns++;
       for (const k of ['input', 'output', 'cacheRead'] as const) record.usage[k] += m?.usage?.[k] ?? 0;
+      if (m?.usage?.cacheWrite) record.usage.cacheWrite = (record.usage.cacheWrite ?? 0) + m.usage.cacheWrite;
     }
+  }
+}
+
+function rollupWorkflowTelemetry(record: SessionRecord) {
+  const wf = record.docs['quack.workflow'] as { steps?: Array<{ turns?: number; usage?: Partial<Usage> }> } | undefined;
+  for (const step of wf?.steps ?? []) {
+    record.turns += step.turns ?? 0;
+    if (!step.usage) continue;
+    for (const k of ['input', 'output', 'cacheRead'] as const) record.usage[k] += step.usage[k] ?? 0;
+    if (step.usage.cacheWrite) record.usage.cacheWrite = (record.usage.cacheWrite ?? 0) + step.usage.cacheWrite;
   }
 }
 
@@ -157,6 +168,7 @@ export async function readSession(dir: string): Promise<SessionRecord> {
     await readTranscript(storage, record, last);
     if (last?.status === 'unanswered') record.outcome = { status: 'unanswered', reason: last.reason ?? '' };
     await readDocs(storage, record);
+    rollupWorkflowTelemetry(record);
     await readRuns(storage, record);
     const lastRun = record.runs.at(-1);
     if (!last && lastRun?.status === 'completed') record.outcome = { status: 'done', answer: '' };

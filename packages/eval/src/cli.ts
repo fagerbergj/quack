@@ -12,6 +12,7 @@ const USAGE = [
   '  dataset-create <name> --track agent|judge [--description TEXT]',
   '  capture <session-key> --dataset <id|name> [--from URL] [--export-file FILE] [--git-repo DIR] [--kind K] [--version N] [--title T]',
   '  pin <dataset> [--note TEXT]',
+  '  hydrate-bundles <dataset> [--git-repo DIR] [--version N] [--note TEXT]',
   '  suites',
   '  suite-create <name> --track agent|judge --dataset <id|name> [--repeat N] [--network strict-offline|record|live]',
   '  suite-run <suite> --agent <name> [--model p/m] [--name N] | --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>]',
@@ -122,6 +123,15 @@ const HANDLERS: Record<string, Handler> = {
   pin: async (api, pos, v) => {
     const data = await api<{ version: number; caseHashes: string[] }>('POST', `/datasets/${encodeURIComponent(pos[0] ?? '')}/versions`, { note: v.note ?? '' });
     return { data, text: `pinned v${data.version} (${data.caseHashes.length} cases)` };
+  },
+  'hydrate-bundles': async (api, pos, v) => {
+    const data = await api<{ hydrated: number; skipped: number; failed: Array<{ caseId: string; reason: string }>; pinnedVersion?: number }>(
+      'POST',
+      `/datasets/${encodeURIComponent(pos[0] ?? '')}/hydrate-bundles`,
+      { ...(v.version && { version: Number(v.version) }), ...(v['git-repo'] && { gitRepoDir: v['git-repo'] }), ...(v.note !== undefined && { pinNote: v.note }) },
+    );
+    const pin = data.pinnedVersion !== undefined ? `  pinned=v${data.pinnedVersion}` : '';
+    return { data, text: `hydrated=${data.hydrated}  skipped=${data.skipped}  failed=${data.failed.length}${pin}` };
   },
   suites: async (api) => {
     const data = await api<{ suites: Array<{ id: string; name: string; track: string; datasetId: string; datasetVersion: number | 'latest'; defaultRepeat: number; baselineRunId?: string | null }> }>('GET', '/suites');

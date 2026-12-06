@@ -5,7 +5,7 @@ import type { JsonValue } from '@earendil-works/chord';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { feedback, judged, type Judged, type Verdict } from '@quack/judge';
 import { Artifacts, decide, latestSealed, observeGeneration, person as sdkPerson, seal, SealRefused, sealedVersion, type ArtifactKind, type DecisionPoint, type Resolver } from '@quack/sdk';
-import { WorkflowDoc } from './doc.ts';
+import { WorkflowDoc, type StepUsage } from './doc.ts';
 
 /** What a step sees: the workflow input, the results of earlier steps by name, and the task's api for artifacts and other durable calls. */
 export type StepContext = {
@@ -14,8 +14,8 @@ export type StepContext = {
   api: ToolExecutionApi;
   ctx: Context;
   signal: AbortSignal;
-  /** Commits progress to the step's record now; `cost` adds to what the step has spent so far. */
-  report(patch: { progress?: { done: number; total: number }; cost?: number }): Promise<void>;
+  /** Commits progress to the step's record now; `cost`, `turns`, and `usage` add to what the step has spent so far. */
+  report(patch: { progress?: { done: number; total: number }; cost?: number; turns?: number; usage?: Partial<StepUsage> }): Promise<void>;
 };
 
 /** Returned by a code step to sleep durably until `until` (ms, the task clock) and run the same step again; nothing is held meanwhile. */
@@ -46,7 +46,15 @@ export function view<A extends object>(api: A, over: Record<string, unknown>): A
   });
 }
 
-export type StepOutcome = { result: JsonValue; cost: number };
+export type StepOutcome = { result: JsonValue; cost: number; turns?: number; usage?: StepUsage };
+
+const zeroUsage = (): StepUsage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+export const addStepUsage = (a: StepUsage | undefined, b?: Partial<StepUsage>): StepUsage => ({
+  input: (a?.input ?? 0) + (b?.input ?? 0),
+  output: (a?.output ?? 0) + (b?.output ?? 0),
+  cacheRead: (a?.cacheRead ?? 0) + (b?.cacheRead ?? 0),
+  cacheWrite: (a?.cacheWrite ?? 0) + (b?.cacheWrite ?? 0),
+});
 
 function parseObject(text: string): unknown {
   const start = text.indexOf('{');
@@ -71,18 +79,28 @@ async function converse<B = undefined>(step: Ask, c: StepContext, messages: Mess
   const model = ref && c.api.models.getModel(ref.provider, ref.modelId);
   if (!model) throw new Error(`step ${step.name}: model is not available`);
   let cost = 0;
+  let turns = 0;
+  let usage = zeroUsage();
   for (let repairs = 0; ; repairs++) {
     const reply = await observeGeneration({ provider: model.provider, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
     // A refused or failed call comes back as an empty reply with the host's error; without this it reads as "no JSON object".
-    if (reply.stopReason === 'error') throw new Error(`step ${step.name}: model call failed: ${reply.errorMessage ?? 'no error given'}`);
+    if (reply.stopReason === 'error') {
+      if (turns > 0) await c.report({ cost, turns, usage });
+      throw new Error(`step ${step.name}: model call failed: ${reply.errorMessage ?? 'no error given'}`);
+    }
+    turns++;
     cost += reply.usage?.cost?.total ?? 0;
+    usage = addStepUsage(usage, reply.usage);
     try {
       const args = validateToolArguments({ name: step.name, description: step.name, parameters: step.schema }, { type: 'toolCall', id: step.name, name: step.name, arguments: parseObject(contentText(reply.content)) as never });
-      return { result: args as JsonValue, built: (await check?.(args as JsonValue)) as B, reply, cost };
+      return { result: args as JsonValue, built: (await check?.(args as JsonValue)) as B, reply, cost, turns, usage };
     } catch (err) {
       if (c.signal.aborted) throw err;
       const error = err instanceof Error ? err.message : String(err);
-      if (repairs >= REPAIR_TURNS) throw new Error(`step ${step.name}: ${error}`);
+      if (repairs >= REPAIR_TURNS) {
+        await c.report({ cost, turns, usage });
+        throw new Error(`step ${step.name}: ${error}`);
+      }
       messages.push(reply, { role: 'user', content: `That answer was rejected:\n${error}\nAnswer again with one corrected JSON object and nothing else.`, timestamp: c.api.now() });
     }
   }
@@ -93,14 +111,14 @@ const askOf = (step: Ask & { prompt(c: StepContext): string }, c: StepContext): 
 ];
 
 async function modelStep(step: Extract<Step, { kind: 'model' }>, c: StepContext): Promise<StepOutcome> {
-  const { result, cost } = await converse(step, c, askOf(step, c));
-  return { result, cost };
+  const { result, cost, turns, usage } = await converse(step, c, askOf(step, c));
+  return { result, cost, turns, usage };
 }
 
 /** `failed`: the judge sent the version back with this feedback. */
-type Revision = { version: number; reply: JsonValue; cost: number; failed?: string };
+type Revision = { version: number; reply: JsonValue; cost: number; turns?: number; usage?: StepUsage; failed?: string };
 
-type Answer = { built: JsonValue; reply: JsonValue; cost: number };
+type Answer = { built: JsonValue; reply: JsonValue; cost: number; turns?: number; usage?: StepUsage };
 
 // The answer is memoized before its seal and the finished round after, so a crash while judging reseals the same answer, as the same version.
 // An undecided judge or a deny fails the step without finishing the round, so a retry judges that version again.
@@ -109,8 +127,8 @@ async function revise(step: Extract<Step, { kind: 'judged' }>, c: StepContext, m
   const done = await c.api.memo<Revision>(key, c.ctx);
   if (done) return done;
   const asked = async (): Promise<Answer> => {
-    const { built, reply, cost } = await converse(step, c, messages, (d) => step.card(c, d));
-    return JSON.parse(JSON.stringify({ built, reply, cost }));
+    const { built, reply, cost, turns, usage } = await converse(step, c, messages, (d) => step.card(c, d));
+    return JSON.parse(JSON.stringify({ built, reply, cost, turns, usage }));
   };
   const answer = (await c.api.memo<Answer>(`${key}:answer`, c.ctx)) ?? (await c.api.memo<Answer>(`${key}:answer`, await asked(), c.ctx));
   await c.api.env!.writeFile(step.artifact.path, JSON.stringify(answer.built, null, 1), c.ctx);
@@ -121,20 +139,24 @@ async function revise(step: Extract<Step, { kind: 'judged' }>, c: StepContext, m
   });
   const sealed = latestSealed(await c.api.snapshot(Artifacts, c.api.conversationId, c.ctx), step.artifact.kind)!;
   if (refused && (refused.verdict.kind === 'deny' || !sealed.verdict)) throw new Error(refused.message);
-  return c.api.memo<Revision>(key, { version: sealed.version, reply: answer.reply, cost: answer.cost, ...(refused && { failed: refused.message }) }, c.ctx);
+  return c.api.memo<Revision>(key, { version: sealed.version, reply: answer.reply, cost: answer.cost, turns: answer.turns, usage: answer.usage, ...(refused && { failed: refused.message }) }, c.ctx);
 }
 
 // A failed version's notes go back like a rejected answer would: the model's own reply, then what was wrong with it.
 async function judgedStep(step: Extract<Step, { kind: 'judged' }>, c: StepContext): Promise<StepOutcome> {
   const messages = askOf(step, c);
   let cost = 0;
+  let turns = 0;
+  let usage = zeroUsage();
   let last = 0;
   for (let revisions = 0; ; revisions++) {
     const r = await revise(step, c, messages, revisions);
     cost += r.cost;
+    turns += r.turns ?? 0;
+    usage = addStepUsage(usage, r.usage);
     const verdict = (await sealedVersion(c.api, step.artifact.kind, r.version, c.ctx))!.verdict as Verdict | null;
     // An unchanged answer reseals the same version, whose verdict cannot change: the step ends with it.
-    if (!r.failed || r.version === last) return { result: { version: r.version, revisions, passed: verdict?.passed ?? null, score: verdict?.score ?? null, gatesFailed: verdict?.gatesFailed ?? [] }, cost };
+    if (!r.failed || r.version === last) return { result: { version: r.version, revisions, passed: verdict?.passed ?? null, score: verdict?.score ?? null, gatesFailed: verdict?.gatesFailed ?? [] }, cost, turns, usage };
     last = r.version;
     const lines = feedback(verdict!.checks).map((l) => `- ${l}`).join('\n');
     messages.push(r.reply as unknown as Message, { role: 'user', content: `The ${step.artifact.kind} built from that answer failed its checks:\n${lines}\nAnswer again with one JSON object that fixes each point and nothing else.`, timestamp: c.api.now() });

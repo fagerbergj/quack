@@ -446,3 +446,30 @@ test('a note rides with a listed choice and is trimmed', async () => {
   await running;
   await s.close();
 });
+
+test('model and judged workflow steps record LLM turns and token usage on StepRecord', async () => {
+  const flow = defineWorkflow({
+    name: 'telemetry',
+    steps: [
+      { name: 'draft', kind: 'model', schema: obj({ summary: str() }, { open: true }), prompt: () => 'summarize' },
+      { name: 'card', kind: 'judged', artifact: card, schema: obj({ text: str() }, { open: true }), prompt: () => 'write card', card: (_c, d) => d as object, judge: () => codeOnly() },
+    ],
+  });
+  const s = await openWith(
+    await tmp(),
+    flow,
+    { maxRevisions: 1 },
+    'not-json',
+    '{"summary": "ok"}',
+    '{"text": "nope"}',
+    '{"text": "ok"}',
+  );
+  const outcome = await runWorkflow(s.harness, s.root, flow, null);
+  assert.equal(outcome.status, 'completed');
+  const steps = (await doc(s)).steps;
+  assert.equal(steps[0]!.turns, 2);
+  assert.ok((steps[0]!.usage?.input ?? 0) > 0 && (steps[0]!.usage?.output ?? 0) > 0, 'model step records token usage');
+  assert.equal(steps[1]!.turns, 2);
+  assert.ok((steps[1]!.usage?.input ?? 0) > 0 && (steps[1]!.usage?.output ?? 0) > 0, 'judged step sums token usage across revisions');
+  await s.close();
+});
