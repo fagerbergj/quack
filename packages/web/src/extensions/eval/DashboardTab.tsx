@@ -4,62 +4,7 @@ import { Card, EmptyState, Segmented, Select, ToggleChip } from '../../ui/index.
 import { useLoad } from '../../useLoad.ts';
 import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct, fmtTokens, trackLabel } from './format.ts';
-
-type Point = { id: string; label: string; x: number; y: number; pareto: boolean };
-
-/** Marks Pareto-optimal points directly on the plotted (minimize x, maximize y) coordinates. */
-function buildPoints(arms: DashboardArm[], getX: (a: DashboardArm) => number | null, getY: (a: DashboardArm) => number | null): Point[] {
-  const raw = arms.flatMap((a) => {
-    const [x, y] = [getX(a), getY(a)];
-    return x != null && y != null ? [{ id: a.runId, label: a.name, x, y, pareto: false }] : [];
-  });
-  return raw.map((p) => ({
-    ...p,
-    pareto: !raw.some((q) => q.id !== p.id && q.y >= p.y && q.x <= p.x && (q.y > p.y || q.x < p.x)),
-  }));
-}
-
-function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
-  title: string; xLabel: string; yLabel: string; points: Point[]; fmtX: (n: number) => string;
-}) {
-  const [W, H, PAD] = [360, 210, 42];
-  const maxX = Math.max(...points.map((p) => p.x), 0.0001) * 1.12;
-  const sx = (x: number) => PAD + (x / maxX) * (W - PAD * 1.5);
-  const sy = (y: number) => H - PAD - Math.max(0, Math.min(1, y)) * (H - PAD * 1.6);
-  const frontier = points.filter((p) => p.pareto).sort((a, b) => a.x - b.x);
-  const poly = frontier.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(' ');
-  const inlineLabels = points.length <= 6;
-
-  return (
-    <Card as="figure" className="m-0">
-      <figcaption className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-ink">
-        <span>{title}</span>
-        <span className="font-normal text-muted">{yLabel} vs {xLabel}</span>
-      </figcaption>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={title} className="w-full overflow-visible text-[10px]">
-        {[0, 0.5, 1].map((t) => (
-          <g key={t}>
-            <line x1={PAD} y1={sy(t)} x2={W - 16} y2={sy(t)} stroke="currentColor" strokeOpacity={0.12} />
-            <text x={PAD - 6} y={sy(t) + 3} textAnchor="end" fill="currentColor" opacity={0.6}>{(t * 100).toFixed(0)}%</text>
-          </g>
-        ))}
-        <line x1={PAD} y1={H - PAD} x2={W - 16} y2={H - PAD} stroke="currentColor" strokeOpacity={0.25} />
-        <line x1={PAD} y1={16} x2={PAD} y2={H - PAD} stroke="currentColor" strokeOpacity={0.25} />
-        <text x={PAD} y={H - 12} fill="currentColor" opacity={0.6}>{fmtX(0)}</text>
-        <text x={W - 16} y={H - 12} textAnchor="end" fill="currentColor" opacity={0.6}>{fmtX(maxX)}</text>
-        {frontier.length > 1 && <polyline fill="none" stroke="var(--color-accent-ink, currentColor)" strokeWidth={1.75} strokeDasharray="4 3" points={poly} />}
-        {points.map((p) => (
-          <g key={p.id}>
-            <circle cx={sx(p.x)} cy={sy(p.y)} r={p.pareto ? 5.5 : 4} fill={p.pareto ? 'var(--color-accent-ink, currentColor)' : 'currentColor'} fillOpacity={p.pareto ? 0.9 : 0.45}>
-              <title>{`${p.label}: ${(p.y * 100).toFixed(1)}% @ ${fmtX(p.x)}${p.pareto ? ' (Pareto)' : ''}`}</title>
-            </circle>
-            {inlineLabels && <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 20)}</text>}
-          </g>
-        ))}
-      </svg>
-    </Card>
-  );
-}
+import { buildParetoPoints, ScatterCurve } from './ui.tsx';
 
 function formatAbCell(a: DashboardArm): string {
   const total = a.humanWins + a.humanTies + a.humanLosses;
@@ -208,8 +153,8 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
 
   const yOf = (a: DashboardArm) => (yMetric === 'meanScore' ? a.meanScore : a.passRate);
   const yLabel = yMetric === 'passRate' ? 'Pass rate' : 'Mean score';
-  const costPoints = buildPoints(data.arms, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), yOf);
-  const speedPoints = buildPoints(data.arms, (a) => (perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null)), yOf);
+  const costPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), yOf);
+  const speedPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null)), yOf);
   const paretoCost = new Set(costPoints.filter((p) => p.pareto).map((p) => p.id));
   const paretoSpeed = new Set(speedPoints.filter((p) => p.pareto).map((p) => p.id));
 

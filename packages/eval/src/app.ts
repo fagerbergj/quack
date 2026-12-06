@@ -12,6 +12,7 @@ import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.t
 import { captureCase } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard } from './dashboard.ts';
+import { buildLeaderboard } from './leaderboard.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
 import { readSession } from './record.ts';
@@ -309,6 +310,18 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return buildDashboard(runs, trialsByRun, caseTitles, prefs, { datasetId, suiteId, track });
   }
 
+  function buildLeaderboardView(url: URL) {
+    const rawTrack = url.searchParams.get('track') ?? 'agent';
+    if (rawTrack !== 'agent' && rawTrack !== 'judge') throw new BadRequest('track must be "agent" or "judge"');
+    const rawMode = url.searchParams.get('mode') ?? 'latest';
+    if (rawMode !== 'latest' && rawMode !== 'best') throw new BadRequest('mode must be "latest" or "best"');
+    const suites = store.listSuites();
+    const runs = store.listRuns({ track: rawTrack }).filter((r) => r.status === 'completed' || r.status === 'failed');
+    const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
+    const prefs = store.listPreferences();
+    return buildLeaderboard(suites, runs, trialsByRun, prefs, { track: rawTrack, mode: rawMode });
+  }
+
   function suiteRunBase(suite: ReturnType<EvalStore['getSuite']>, raw: JsonBody): JsonBody {
     if (!suite) return raw;
     return {
@@ -537,6 +550,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, cmp);
     }],
     [/^\/dashboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildDashboardView(url)) : methodNotAllowed(res, 'GET'))],
+    [/^\/leaderboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildLeaderboardView(url)) : methodNotAllowed(res, 'GET'))],
     [/^\/matrix$/, async ({ method, req, res }) => (method === 'POST' ? send(res, 201, { runs: startMatrix(await readJson(req)) }) : methodNotAllowed(res, 'POST'))],
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {

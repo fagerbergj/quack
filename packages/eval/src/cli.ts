@@ -22,6 +22,7 @@ const USAGE = [
   '  baseline <runId> [--tag NAME] [--off]',
   '  compare <baselineRunId> <candidateRunId> [--markdown] [--force]',
   '  dashboard [--dataset ID] [--suite ID] [--track agent|judge]',
+  '  leaderboard [--track agent|judge] [--mode latest|best]',
   '  sync --from <url> --dataset <name> [--version N] [--baseline <runId>]',
   '  rates',
   '  rate <provider/model> --in N --out N [--cache-read N] [--local]',
@@ -58,7 +59,7 @@ function fmtTable(rows: Array<Array<string | number | undefined>>, head: string[
 const strOpt = { type: 'string' } as const;
 const boolOpt = { type: 'boolean' } as const;
 const OPTS = {
-  url: strOpt, track: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
+  url: strOpt, track: strOpt, mode: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
   agent: strOpt, model: strOpt, name: strOpt, repeat: strOpt, network: strOpt, judge: strOpt, 'decision-model': strOpt,
   tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
   json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
@@ -197,6 +198,28 @@ const HANDLERS: Record<string, Handler> = {
       ];
     });
     return { data, text: fmtTable(rows, ['RUN', 'PASS', 'A/B (W/T/L)', 'TOKENS (IN/OUT/CACHE)', 'CACHE%', 'WALL (TOT/P50)', 'TOK/S', 'TURNS', 'COST']) };
+  },
+  leaderboard: async (api, _pos, v) => {
+    const qs = new URLSearchParams({ ...(v.track && { track: v.track }), ...(v.mode && { mode: v.mode }) }).toString();
+    const data = await api<{
+      models: Array<{
+        rank: number; modelLabel: string; suitesCovered: number; totalSuites: number;
+        passRate: number; passedTrials: number; totalTrials: number; meanScore: number | null;
+        medianActiveMs: number; tokensPerActiveSec: number | null; cacheHitRate: number | null;
+        totalCostUsd: number; abWinRate: number | null; humanWins: number; humanTies: number; humanLosses: number;
+      }>;
+    }>('GET', `/leaderboard${qs ? `?${qs}` : ''}`);
+    const rows = data.models.map((m) => {
+      const abTot = m.humanWins + m.humanTies + m.humanLosses;
+      const ab = abTot > 0 ? `${fmtPct(m.abWinRate)} (${m.humanWins}/${m.humanTies}/${m.humanLosses})` : '—';
+      return [
+        `#${m.rank}`, m.modelLabel, `${m.suitesCovered}/${m.totalSuites}`,
+        `${fmtPct(m.passRate)} (${m.passedTrials}/${m.totalTrials})`,
+        m.meanScore != null ? m.meanScore.toFixed(3) : '—',
+        fmtSec(m.medianActiveMs), m.tokensPerActiveSec ?? '—', fmtPct(m.cacheHitRate), `$${m.totalCostUsd.toFixed(3)}`, ab,
+      ];
+    });
+    return { data, text: fmtTable(rows, ['RANK', 'MODEL', 'SUITES', 'PASS', 'SCORE', 'P50', 'TOK/S', 'CACHE%', 'COST', 'A/B']) };
   },
   sync: async (api, _pos, v) => {
     const data = await api<{ datasetId: string; version: number; casesImported: number; blobsFetched: number }>('POST', '/sync', { upstreamUrl: v.from, dataset: v.dataset, version: v.version ? Number(v.version) : undefined, baselineRunId: v.baseline });

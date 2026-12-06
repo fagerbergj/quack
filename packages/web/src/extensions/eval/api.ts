@@ -129,11 +129,38 @@ export type DashboardCaseRow = {
 
 export type DashboardSummary = { warnings?: string[]; arms: DashboardArm[]; cases: DashboardCaseRow[]; preferencesCount: number };
 
+export type LeaderboardMode = 'latest' | 'best';
+
+export type LeaderboardCell = {
+  runId: string; runName: string; passRate: number; meanScore: number | null;
+  passedTrials: number; totalTrials: number; medianActiveMs: number;
+};
+
+export type LeaderboardRow = Pick<
+  DashboardArm,
+  'modelLabel' | 'passRate' | 'meanScore' | 'passedTrials' | 'totalTrials' | 'medianActiveMs' | 'costPerTaskUsd' | 'tokensPerActiveSec' | 'cacheHitRate' | 'humanWins' | 'humanTies' | 'humanLosses' | 'paretoCost' | 'paretoSpeed'
+> & {
+  rank: number; modelKey: string; suitesCovered: number; totalSuites: number;
+  timeoutTrials: number; abWinRate: number | null;
+  suites: Record<string, LeaderboardCell>;
+};
+
+export type LeaderboardSummary = {
+  track: EvalTrack; mode: LeaderboardMode;
+  suites: Array<{ suiteId: string; name: string }>;
+  models: LeaderboardRow[];
+};
+
 export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));
 
 export const getDashboard = (opts?: { datasetId?: string; suiteId?: string; track?: EvalTrack }) => {
   const qs = new URLSearchParams({ ...(opts?.datasetId && { datasetId: opts.datasetId }), ...(opts?.suiteId && { suiteId: opts.suiteId }), ...(opts?.track && { track: opts.track }) }).toString();
   return apiFetch(`apps/eval/dashboard${qs ? `?${qs}` : ''}`).then((r) => json<DashboardSummary>(r));
+};
+
+export const getLeaderboard = (opts?: { track?: EvalTrack; mode?: LeaderboardMode }) => {
+  const qs = new URLSearchParams({ ...(opts?.track && { track: opts.track }), ...(opts?.mode && { mode: opts.mode }) }).toString();
+  return apiFetch(`apps/eval/leaderboard${qs ? `?${qs}` : ''}`).then((r) => json<LeaderboardSummary>(r));
 };
 
 export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?: EvalTrack; namePrefix?: string; repeat?: number; arms: Array<{ label: string; subject: Record<string, unknown> }> }) =>
