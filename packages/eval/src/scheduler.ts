@@ -28,6 +28,7 @@ export function createScheduler(opts: SchedulerOptions) {
   const now = opts.now ?? (() => new Date());
   const listeners = new Map<string, Set<(e: RunEvent) => void>>();
   const active = new Map<string, { model: string; runId: string; ac: AbortController }>();
+  let lastModel: string | undefined;
   let stopped = false;
   let drainPromise: Promise<void> | undefined;
 
@@ -94,7 +95,7 @@ export function createScheduler(opts: SchedulerOptions) {
   }
 
   function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
-    const candidates = opts.store.nextQueuedTrials(Math.max(free * 16, 64)).filter((t) => !active.has(t.id));
+    const candidates = opts.store.nextQueuedTrials(Math.max(free * 64, 1000)).filter((t) => !active.has(t.id));
     if (!candidates.length) return [];
     const seen = new Map<string, string>();
     const runModel = (runId: string) => {
@@ -106,8 +107,9 @@ export function createScheduler(opts: SchedulerOptions) {
       }
       return m;
     };
-    // Hold back a new model's head while the previous model's tail is still active so llama-swap never thrashes.
-    const targetModel = active.size > 0 ? active.values().next().value!.model : runModel(candidates[0]!.runId);
+    // Stay on the active model while in-flight, or keep draining the last hot model across queued runs before swapping GPUs.
+    const hotModel = lastModel && candidates.some((t) => runModel(t.runId) === lastModel) ? lastModel : undefined;
+    const targetModel = active.size > 0 ? active.values().next().value!.model : (hotModel ?? runModel(candidates[0]!.runId));
     const out: Array<{ trial: EvalTrial; model: string }> = [];
     for (const trial of candidates) {
       if (out.length >= free) break;
@@ -122,6 +124,7 @@ export function createScheduler(opts: SchedulerOptions) {
     const free = Math.max(0, opts.maxConcurrency - active.size);
     if (!free) return drainPromise ?? Promise.resolve();
     for (const { trial, model } of pickAffinityBatch(free)) {
+      lastModel = model;
       const ac = new AbortController();
       active.set(trial.id, { model, runId: trial.runId, ac });
       const p = runOne(trial, ac.signal).finally(() => {

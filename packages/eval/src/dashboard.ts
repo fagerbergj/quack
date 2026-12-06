@@ -1,4 +1,5 @@
 import { summarizeRun } from './compare.ts';
+import { summarizeFailures } from './stats.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
   AbPreference,
@@ -62,6 +63,11 @@ function isDominatedBy(a: DashboardArm, others: DashboardArm[], valueOf: (x: Das
   });
 }
 
+const failureField = (trials: EvalTrial[]) => {
+  const failureCounts = summarizeFailures(trials);
+  return Object.keys(failureCounts).length ? { failureCounts } : {};
+};
+
 function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): DashboardArm {
   const sum = run.summary ?? summarizeRun(run, trials);
   const passRate = sum.totalTrials ? round(sum.passedTrials / sum.totalTrials) : 0;
@@ -93,6 +99,7 @@ function buildArm(run: EvalRun, trials: EvalTrial[], prefs: AbPreference[]): Das
     medianActiveMs: sum.medianActiveMs, p90ActiveMs: sum.p90ActiveMs, meanActiveMs, activeMsPerPassedTask,
     totalWallMs, medianWallMs: Math.round(median(walls)), p90WallMs: Math.round(percentile(walls, 90)),
     medianJudgeMs: sum.medianJudgeMs, meanTurns, meanRevisions, timeoutTrials,
+    ...failureField(trials),
     tokens, totalTokens, ...tokenAnatomy(tokens, allActiveMs), ...humanTallies(run.id, prefs),
     paretoCost: false, paretoSpeed: false,
   };

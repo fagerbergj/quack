@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, totalTokensOf } from './rates.ts';
+import { classifyTrialFailure, computePassRateStats, repeatReliability, summarizeFailures } from './stats.ts';
 import type {
   AbPreference,
   AbTally,
@@ -75,15 +76,19 @@ export function summarizeRun(run: EvalRun, trials: EvalTrial[]): RunSummary {
   const timeoutTrials = failed.filter((t) => isTimeoutError(t.error)).length;
   const totalCostUsd = round(trials.reduce((s, t) => s + t.metrics.estimatedCostUsd, 0), 6);
   const totalRequests = trials.reduce((s, t) => s + Object.values(t.metrics.requestsByModel).reduce((a, b) => a + b, 0), 0);
+  const failureCounts = summarizeFailures(trials);
+  const rel = run.repeat > 1 ? repeatReliability(trials) : undefined;
   const base: RunSummary = {
     totalTrials: trials.length, completedTrials: done.length, failedTrials: failed.length, passedTrials: passed.length,
     passRate: trials.length ? round(passed.length / trials.length) : 0,
+    ...(rel && { passAtK: rel.passAtK, passPowerK: rel.passPowerK }),
     meanScore: avg(scores),
     medianActiveMs: Math.round(median(active)),
     p90ActiveMs: Math.round(percentile(active, 90)),
     medianJudgeMs: Math.round(median(judgeMs)),
     totalWallMs, medianWallMs: Math.round(median(walls)), p90WallMs: Math.round(percentile(walls, 90)),
     tokens, ...tokenRates(tokens, allActiveMs), meanTurns, timeoutTrials,
+    ...(Object.keys(failureCounts).length > 0 && { failureCounts }),
     totalCostUsd, totalRequests,
   };
   return run.track === 'judge' ? { ...base, ...judgeTotals(done) } : { ...base, ...agentLabelTotals(done) };
@@ -219,6 +224,8 @@ function compareCase(caseId: string, bt: EvalTrial[], ct: EvalTrial[], caseTitle
     candidateWallMs: Math.round(median(ct.map((t) => t.metrics.wallMs))),
     baselineTokens: caseTokens(bt),
     candidateTokens: caseTokens(ct),
+    baselineFailure: bt.map(classifyTrialFailure).find(Boolean) ?? null,
+    candidateFailure: ct.map(classifyTrialFailure).find(Boolean) ?? null,
   };
 }
 
@@ -249,6 +256,7 @@ export function compareRuns(
     baseline: { id: base.id, name: base.name, gitSha: base.gitSha, subject: base.subject, summary: bSum },
     candidate: { id: cand.id, name: cand.name, gitSha: cand.gitSha, subject: cand.subject, summary: cSum },
     ab: headToHeadAb(base.id, cand.id, preferences),
+    passRateStats: computePassRateStats(bSum.passedTrials, bSum.totalTrials, cSum.passedTrials, cSum.totalTrials, cases),
     deltas: buildDeltas(bSum, cSum),
     cases,
     checks: compareChecks(base, baseTrials, cand, candTrials),
@@ -317,6 +325,20 @@ function checkRows(checks: CheckComparison[]): string[] {
   ];
 }
 
+const fmtCi = (ci: [number, number] | null | undefined) => (ci ? `[${pct(ci[0])}, ${pct(ci[1])}]` : '—');
+const fmtFailures = (f: RunSummary['failureCounts']) =>
+  f && Object.keys(f).length ? Object.entries(f).sort(([, a], [, b]) => (b ?? 0) - (a ?? 0)).map(([k, v]) => `${k}: ${v}`).join(', ') : 'none';
+
+function statsRows(r: ComparisonReport): string[] {
+  const s = r.passRateStats;
+  if (!s) return [];
+  const pStr = s.mcnemarP !== null ? `McNemar p=${s.mcnemarP.toFixed(4)}${s.significant ? ' (significant)' : ''}` : 'no discordant pairs';
+  const rows = [`| Pass rate 95% CI | ${fmtCi(s.baselineCi)} | ${fmtCi(s.candidateCi)} | ${pStr} |`];
+  const [bF, cF] = [r.baseline.summary.failureCounts, r.candidate.summary.failureCounts];
+  if (bF || cF) rows.push(`| Failure taxonomy | ${fmtFailures(bF)} | ${fmtFailures(cF)} | — |`);
+  return rows;
+}
+
 /** Renders a PR-ready Markdown report from a ComparisonReport. */
 export function renderComparisonMarkdown(r: ComparisonReport): string {
   const [bSum, cSum] = [r.baseline.summary, r.candidate.summary];
@@ -329,6 +351,7 @@ export function renderComparisonMarkdown(r: ComparisonReport): string {
     `- **Candidate**: \`${r.candidate.id}\` (${r.candidate.gitSha.slice(0, 8)})`,
     ...warnRows, '', '## Headline Metrics', '| Metric | Baseline | Candidate | Delta |', '| --- | ---: | ---: | ---: |',
     `| Pass rate | ${pct(bSum.passRate)} | ${pct(cSum.passRate)} | ${signed(r.deltas.passRate, pct)} |`,
+    ...statsRows(r),
     `| Mean score | ${bSum.meanScore?.toFixed(3) ?? '—'} | ${cSum.meanScore?.toFixed(3) ?? '—'} | ${optSigned(r.deltas.meanScore, (n) => n.toFixed(3))} |`,
     ...abRows, wallRow(bSum, cSum, r.deltas),
     `| Active latency (p50 / p90) | ${bSum.medianActiveMs}ms / ${bSum.p90ActiveMs}ms | ${cSum.medianActiveMs}ms / ${cSum.p90ActiveMs}ms | ${signed(r.deltas.medianActiveMs, (n) => `${n}ms`)} |`,
