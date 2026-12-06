@@ -3,7 +3,9 @@ import { reviewPullRequest } from './action.ts';
 import { evalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
 import { MIRROR_PATH } from './pulls.ts';
+import { reviewKind } from './review.ts';
 import { settingsProblems } from './settings.ts';
+import { prBodyKind } from './task.ts';
 import { githubSessionExtensions, type GithubSessionConfig } from './post.ts';
 
 // The launch credential comes from the endpoint the runtime primed, never the definition file.
@@ -18,6 +20,10 @@ export const manifest: ExtensionManifest = {
   // The pull requests the page's badges read and their live events, and the webhook GitHub signs (the app verifies the signature).
   pages: [{ method: 'GET', path: MIRROR_PATH }, { method: 'GET', path: '/events' }, { method: 'POST', path: '/webhook' }],
   evalAdapters: [evalAdapter],
+  artifactNotifications: [
+    { kind: reviewKind.kind, label: 'Review ready' },
+    { kind: prBodyKind.kind, label: 'PR ready' },
+  ],
   actions: [reviewPullRequest],
   session: (config) => {
     const { url, token } = appEndpoint('github');

@@ -2,22 +2,40 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { serviceHttp } from '@quack/sdk';
+import { serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
 import webpush from 'web-push';
 import type { CatalogEvent } from '@quack/catalog';
 
 export type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };
 type Send = (sub: Subscription, payload: string) => Promise<unknown>;
+export type PushArtifact = { kind: string; version: number; summary?: string; content?: string };
+export type ArtifactLabelFor = (artifact: PushArtifact & { session: string }) => string | undefined;
 export type PushOptions = {
   dataDir: string;
   env?: { QUACK_VAPID_PUBLIC_KEY?: string; QUACK_VAPID_PRIVATE_KEY?: string; QUACK_VAPID_SUBJECT?: string };
-  /** The session's sealed versions, read when a run ends: the newest of each kind is the run's report. */
-  artifacts?: (session: string) => Promise<Array<{ kind: string; version: number }>>;
+  /** The session's sealed versions, read when a run ends: the newest of each kind notifies once. */
+  artifacts?: (session: string) => Promise<PushArtifact[]>;
+  /** Kind-specific notification title prefix (contributed by extension manifests); falls back to "Finished". */
+  artifactLabel?: ArtifactLabelFor;
   /** The session's display title, for the notification; undefined when it has none. */
   title?: (session: string) => Promise<string | undefined>;
   send?: Send;
   now?: () => number;
 };
+
+/** Builds a kind-to-label resolver from loaded extension manifests so the distributor names no extension. */
+export function artifactLabelFrom(manifests: readonly ExtensionManifest[]): ArtifactLabelFor {
+  const byKind = new Map<string, ArtifactNotification['label']>();
+  for (const m of manifests) {
+    for (const entry of m.artifactNotifications ?? []) {
+      if (!byKind.has(entry.kind)) byKind.set(entry.kind, entry.label);
+    }
+  }
+  return (artifact) => {
+    const entry = byKind.get(artifact.kind);
+    return typeof entry === 'function' ? entry(artifact) : entry;
+  };
+}
 
 // An event older than this is a replay or a long outage catching up, not something new to wake a phone for.
 const RECENT_MS = 6 * 3600_000;
@@ -76,12 +94,26 @@ export function openNotifications(opts: PushOptions) {
 
   type Item = { key: string; what: string; body?: string };
 
-  // A run's end is when its reports are final: the newest version of each kind the session holds, each pushed once.
+  function labelFor(session: string, artifact: PushArtifact): string {
+    try {
+      return oneLine(opts.artifactLabel?.({ session, ...artifact })) || 'Finished';
+    } catch {
+      return 'Finished';
+    }
+  }
+
+  // A run's end is when its sealed outputs are final: the newest version of each kind the session holds, each pushed once.
   async function reports(session: string, events: CatalogEvent[]): Promise<Item[]> {
     if (!events.some((e) => !('extension' in e) && e.type === 'run.ended' && e.data.outcome !== 'failed')) return [];
-    const newest = new Map<string, number>();
-    for (const a of (await opts.artifacts?.(session)) ?? []) newest.set(a.kind, Math.max(a.version, newest.get(a.kind) ?? 0));
-    return [...newest].map(([kind, version]) => ({ key: `${session}\nreport:${kind}:${version}`, what: 'Report ready' }));
+    const newest = new Map<string, PushArtifact>();
+    for (const a of (await opts.artifacts?.(session)) ?? []) {
+      const prev = newest.get(a.kind);
+      if (!prev || a.version > prev.version) newest.set(a.kind, a);
+    }
+    return [...newest.values()].map((a) => {
+      const body = oneLine(a.summary);
+      return { key: `${session}\nreport:${a.kind}:${a.version}`, what: labelFor(session, a), ...(body && { body }) };
+    });
   }
 
   // The sent row is written before the send, so a crash can lose a push but never repeat one.

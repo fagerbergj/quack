@@ -8,7 +8,7 @@ import { parseDeployment, priceOf } from '@quack/session';
 import { backfillCatalog } from './catalog-sync.ts';
 import { createDistributor } from './server.ts';
 import { openOutbox } from './outbox.ts';
-import { openNotifications } from './notifications.ts';
+import { artifactLabelFrom, openNotifications } from './notifications.ts';
 import { pinnedAgentPath } from './process-driver.ts';
 import { credentialBroker } from './credentials.ts';
 import { sessionDriver } from './session-driver.ts';
@@ -54,6 +54,7 @@ const apps = appsGateway(mounted, broker.sessionOf, granted);
 const push = openNotifications({
   dataDir, env: process.env, title: async (key) => (await catalog.getSession(key))?.title,
   artifacts: async (key) => (await catalog.listArtifacts({ session: key, pageSize: 1000 })).rows,
+  artifactLabel: artifactLabelFrom(manifests),
 });
 // QUACK_PROXY_SECRET is the value the reverse proxy sends in x-quack-proxy-secret; without it no identity header is believed.
 const sessions = { sessionOf: broker.sessionOf, crossSession: async (key: string) => crossSession(await pinnedDefinition(key), manifests), events: eventsRoute(catalog, async (key, events) => {

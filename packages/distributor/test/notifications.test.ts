@@ -12,7 +12,8 @@ import { num, obj, str } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog, type CatalogEvent } from '@quack/catalog';
 import { gated, inProcessFetch, pendingApprovals, resolveApproval, setDefaultSessionTitle } from '@quack/sdk';
 import { openSession, sessionFacts, startLifecycleSender } from '@quack/session';
-import { openNotifications as openPush } from '../src/notifications.ts';
+import { manifests } from '@quack/runtime/catalog';
+import { artifactLabelFrom, openNotifications as openPush } from '../src/notifications.ts';
 
 const dirs: string[] = [];
 after(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); });
@@ -101,7 +102,78 @@ test("a run's end pushes the newest version of each kind as a report, once per v
   await push.notify('s', [ended('succeeded', 3)]);
   stored.push({ kind: 'cards', version: 3 });
   await push.notify('s', [ended('succeeded', 4)]);
-  assert.deepEqual(sent, ['Session failed', 'Report ready', 'Report ready', 'Report ready']);
+  assert.deepEqual(sent, ['Session failed', 'Finished', 'Finished', 'Finished']);
+  push.close();
+});
+
+test('finished-run pushes use manifest-contributed kind labels and include the artifact summary in the body', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-push-labels-'));
+  dirs.push(dir);
+  const bySession: Record<string, Array<{ kind: string; version: number; summary?: string }>> = {
+    'github:o/r#42': [{ kind: 'github.review', version: 1, summary: 'Approve · no findings' }],
+    'github:o/r#43': [{ kind: 'github.pr_body', version: 1, summary: 'Fix push labels' }],
+    'research:abc': [{ kind: 'research.report', version: 1, summary: 'South Shore recommends arriving early.' }],
+    'contracts:c1': [{ kind: 'contract.spec', version: 1, summary: 'Schema v2' }],
+    'remarkable:n1': [{ kind: 'remarkable.transcript', version: 1, summary: 'Architecture · 4 pages' }],
+    'sleeper:lg1:13:lineup': [{ kind: 'sleeper.cards', version: 1, summary: '134.2 vs 118.6 projected' }],
+    'sleeper:lg1:13:waivers': [{ kind: 'sleeper.cards', version: 1, summary: 'Top add: RB1' }],
+    'unknown:x': [{ kind: 'custom.thing', version: 1, summary: 'Done details' }],
+  };
+  const titles: Record<string, string> = {
+    'github:o/r#42': 'Add eval leaderboard',
+    'github:o/r#43': 'Draft PR',
+    'research:abc': 'Hospital guidance',
+    'contracts:c1': 'Report contract',
+    'remarkable:n1': 'Weekly notes',
+    'sleeper:lg1:13:lineup': 'Week 13 lineup',
+    'sleeper:lg1:13:waivers': 'Week 13 waivers',
+    'unknown:x': 'Custom job',
+  };
+  const sent: Array<{ title: string; body: string }> = [];
+  const push = openPush({
+    dataDir: dir, now: () => NOW,
+    title: async (s) => titles[s],
+    artifacts: async (s) => bySession[s] ?? [],
+    artifactLabel: artifactLabelFrom(manifests),
+    send: async (_s, p) => { const { title, body } = JSON.parse(p); sent.push({ title, body }); },
+  });
+  const server = createServer((req, res) => void push.routes(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
+  server.close();
+
+  for (const s of Object.keys(bySession)) await push.notify(s, [ended('succeeded', 1)]);
+  assert.deepEqual(sent, [
+    { title: 'Review ready: Add eval leaderboard', body: 'Approve · no findings' },
+    { title: 'PR ready: Draft PR', body: 'Fix push labels' },
+    { title: 'Research done: Hospital guidance', body: 'South Shore recommends arriving early.' },
+    { title: 'Contract ready: Report contract', body: 'Schema v2' },
+    { title: 'Transcribed: Weekly notes', body: 'Architecture · 4 pages' },
+    { title: 'Lineup ready: Week 13 lineup', body: '134.2 vs 118.6 projected' },
+    { title: 'Waivers ready: Week 13 waivers', body: 'Top add: RB1' },
+    { title: 'Finished: Custom job', body: 'Done details' },
+  ]);
+  push.close();
+});
+
+test('a throwing artifactLabel callback falls back to Finished without dropping the push', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-push-throw-'));
+  dirs.push(dir);
+  const sent: Array<{ title: string; body: string }> = [];
+  const push = openPush({
+    dataDir: dir, now: () => NOW,
+    title: async () => 'Job',
+    artifacts: async () => [{ kind: 'x', version: 1, summary: 'Summary line' }],
+    artifactLabel: () => { throw new Error('boom'); },
+    send: async (_s, p) => { const { title, body } = JSON.parse(p); sent.push({ title, body }); },
+  });
+  const server = createServer((req, res) => void push.routes(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
+  server.close();
+
+  await push.notify('s', [ended('succeeded', 1)]);
+  assert.deepEqual(sent, [{ title: 'Finished: Job', body: 'Summary line' }]);
   push.close();
 });
 
