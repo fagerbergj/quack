@@ -146,20 +146,18 @@ describe('Evals', () => {
       models: [
         {
           rank: 1, modelKey: 'local/qwen4-35b', modelLabel: 'local/qwen4-35b', suitesCovered: 1, totalSuites: 1,
-          passedTrials: 44, totalTrials: 49, passRate: 0.898, macroPassRate: 0.898, meanScore: 0.94,
-          medianActiveMs: 185_000, totalCostUsd: 0.98, costPerTaskUsd: 0.02, tokensPerActiveSec: 171.6,
+          passedTrials: 44, totalTrials: 49, passRate: 0.898, meanScore: 0.94,
+          medianActiveMs: 185_000, costPerTaskUsd: 0.02, tokensPerActiveSec: 171.6,
           cacheHitRate: 0.964, timeoutTrials: 0, humanWins: 32, humanTies: 0, humanLosses: 8, abWinRate: 0.8,
           paretoCost: true, paretoSpeed: true,
           suites: {
             s2: {
               runId: 'r-q4', runName: 'agent-suite · qwen4', passRate: 0.898, meanScore: 0.94,
-              passedTrials: 44, totalTrials: 49, medianActiveMs: 185_000, costPerTaskUsd: 0.02,
-              tokensPerActiveSec: 171.6, cacheHitRate: 0.964, timeoutTrials: 0, createdAt: '2026-12-06T00:00:00Z',
+              passedTrials: 44, totalTrials: 49, medianActiveMs: 185_000,
             },
           },
         },
       ],
-      preferencesCount: 40,
     },
     'GET /apps/eval/dashboard': {
       warnings: [],
@@ -389,6 +387,8 @@ describe('Evals', () => {
     expect(await screen.findByText('Cross-Suite Matrix')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'agent-suite' }));
     expect(await screen.findByRole('heading', { name: 'agent-suite' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '‹ Evals' }));
+    expect(await screen.findByText('Model Rankings')).toBeInTheDocument();
   });
 
   test('shows a calm message when the eval extension is not mounted', async () => {

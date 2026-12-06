@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Badge, Card, EmptyState, Meter, Segmented, Select } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { getLeaderboard, type EvalTrack, type LeaderboardMode, type LeaderboardModelRow, type LeaderboardSuiteCell, type LeaderboardSuiteCol, type LeaderboardSummary } from './api.ts';
+import { getLeaderboard, type EvalTrack, type LeaderboardCell, type LeaderboardMode, type LeaderboardRow, type LeaderboardSummary } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
-import { buildParetoPoints, ScatterCurve } from './ui.tsx';
+import { ScatterCurve } from './ui.tsx';
 
 type SortKey = 'rank' | 'passRate' | 'meanScore' | 'speed' | 'cost';
 
-const EMPTY: LeaderboardSummary = { track: 'agent', mode: 'latest', suites: [], models: [], preferencesCount: 0 };
+const EMPTY: LeaderboardSummary = { track: 'agent', mode: 'latest', suites: [], models: [] };
 
 function passTone(rate: number): 'success' | 'warning' | 'danger' {
   if (rate >= 0.9) return 'success';
@@ -15,13 +15,13 @@ function passTone(rate: number): 'success' | 'warning' | 'danger' {
   return 'danger';
 }
 
-function formatAb(m: LeaderboardModelRow): string {
+function formatAb(m: LeaderboardRow): string {
   const total = m.humanWins + m.humanTies + m.humanLosses;
   if (total === 0) return '—';
   return `${fmtPct(m.abWinRate)} (${m.humanWins}/${m.humanTies}/${m.humanLosses})`;
 }
 
-function sortModels(models: LeaderboardModelRow[], sortBy: SortKey): LeaderboardModelRow[] {
+function sortModels(models: LeaderboardRow[], sortBy: SortKey): LeaderboardRow[] {
   if (sortBy === 'rank') return models;
   return [...models].sort((a, b) => {
     if (sortBy === 'passRate') return b.passRate - a.passRate || (b.meanScore ?? -1) - (a.meanScore ?? -1);
@@ -31,7 +31,7 @@ function sortModels(models: LeaderboardModelRow[], sortBy: SortKey): Leaderboard
   });
 }
 
-function LeaderboardTable({ models }: { models: LeaderboardModelRow[] }) {
+function LeaderboardTable({ models }: { models: LeaderboardRow[] }) {
   return (
     <Card as="section" aria-label="Model leaderboard" className="overflow-x-auto">
       <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Model Rankings</h2>
@@ -89,11 +89,12 @@ function LeaderboardTable({ models }: { models: LeaderboardModelRow[] }) {
   );
 }
 
-function SuiteCellView({ cell, onOpen }: { cell: LeaderboardSuiteCell; onOpen: () => void }) {
+function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => void }) {
   return (
     <button
       type="button"
       onClick={onOpen}
+      title={cell.runName}
       className="focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center rounded-[10px] border-0 bg-transparent px-2 py-1 text-left transition hover:bg-soft sm:min-h-[34px]"
     >
       <div className="flex items-center gap-1.5 whitespace-nowrap">
@@ -108,7 +109,7 @@ function SuiteCellView({ cell, onOpen }: { cell: LeaderboardSuiteCell; onOpen: (
 }
 
 function CrossSuiteMatrix({ models, suites, onOpenSuite }: {
-  models: LeaderboardModelRow[]; suites: LeaderboardSuiteCol[]; onOpenSuite: (suiteId: string) => void;
+  models: LeaderboardRow[]; suites: Array<{ suiteId: string; name: string }>; onOpenSuite: (suiteId: string) => void;
 }) {
   return (
     <Card as="section" aria-label="Cross-suite matrix" className="overflow-x-auto">
@@ -164,8 +165,8 @@ export function LeaderboardTab({ setError, onOpenSuite }: { setError: (m: string
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
   const sorted = sortModels(data.models, sortBy);
-  const speedPoints = buildParetoPoints(sorted, (m) => m.modelKey, (m) => m.modelLabel, (m) => (m.medianActiveMs > 0 ? m.medianActiveMs : null), (m) => m.passRate);
-  const costPoints = buildParetoPoints(sorted, (m) => m.modelKey, (m) => m.modelLabel, (m) => m.costPerTaskUsd, (m) => m.passRate);
+  const speedPoints = sorted.flatMap((m) => (m.medianActiveMs > 0 ? [{ id: m.modelKey, label: m.modelLabel, x: m.medianActiveMs, y: m.passRate, pareto: m.paretoSpeed }] : []));
+  const costPoints = sorted.flatMap((m) => (m.costPerTaskUsd != null ? [{ id: m.modelKey, label: m.modelLabel, x: m.costPerTaskUsd, y: m.passRate, pareto: m.paretoCost }] : []));
 
   return (
     <div className="flex flex-col gap-4">

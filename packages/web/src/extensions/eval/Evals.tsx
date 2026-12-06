@@ -16,7 +16,7 @@ import { SuiteView } from './SuiteView.tsx';
 type TopTab = 'overview' | 'leaderboard' | 'dashboards';
 
 type View =
-  | { kind: 'home'; tab?: TopTab }
+  | { kind: 'home' }
   | { kind: 'suite'; suiteId: string }
   | { kind: 'runs' }
   | { kind: 'datasets'; datasetId?: string }
@@ -46,8 +46,8 @@ function HomeMenu({ hasSuites, onAction }: { hasSuites: boolean; onAction: (acti
   );
 }
 
-function EvalHome({ tab, data, reload, setError, onNavigate }: {
-  tab: TopTab; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
+function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
+  tab: TopTab; onTab: (t: TopTab) => void; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
 }) {
   const [sheet, setSheet] = useState<Sheet>('none');
   const actions = useRunActions(data.runs, reload, setError);
@@ -78,7 +78,7 @@ function EvalHome({ tab, data, reload, setError, onNavigate }: {
           label="Eval view"
           value={tab}
           options={[['overview', 'Overview'], ['leaderboard', 'Leaderboard'], ['dashboards', 'Dashboards']]}
-          onChange={(next) => onNavigate({ kind: 'home', tab: next })}
+          onChange={onTab}
         />
       </div>
 
@@ -131,8 +131,8 @@ function EvalHome({ tab, data, reload, setError, onNavigate }: {
   );
 }
 
-function EvalPage({ view, data, reload, setError, onNavigate }: {
-  view: View; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
+function EvalPage({ view, homeTab, onHomeTab, data, reload, setError, onNavigate }: {
+  view: View; homeTab: TopTab; onHomeTab: (t: TopTab) => void; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
 }) {
   const home = () => onNavigate({ kind: 'home' });
   if (view.kind === 'suite') {
@@ -155,11 +155,12 @@ function EvalPage({ view, data, reload, setError, onNavigate }: {
   if (view.kind === 'runs') return <RunsTab runs={data.runs} datasets={data.datasets} models={data.models} reload={reload} setError={setError} onBack={home} />;
   if (view.kind === 'datasets') return <DatasetsTab datasets={data.datasets} initialDatasetId={view.datasetId} reload={reload} setError={setError} onBack={home} />;
   if (view.kind === 'rates') return <RatesTab models={data.models} reload={reload} setError={setError} onBack={home} />;
-  return <EvalHome tab={view.kind === 'home' ? (view.tab ?? 'overview') : 'overview'} data={data} reload={reload} setError={setError} onNavigate={onNavigate} />;
+  return <EvalHome tab={homeTab} onTab={onHomeTab} data={data} reload={reload} setError={setError} onNavigate={onNavigate} />;
 }
 
 export function Evals(_props: { rows: Row[] | undefined }) {
   const [view, setView] = useState<View>({ kind: 'home' });
+  const [homeTab, setHomeTab] = useState<TopTab>('overview');
   const [actionError, setActionError] = useState('');
   const { data, error: loadError, reload } = useLoad<Loaded | undefined>(loadAll, [], undefined);
   useWatchActiveRun(data?.runs ?? [], reload);
@@ -171,7 +172,7 @@ export function Evals(_props: { rows: Row[] | undefined }) {
     <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-4 pb-10 sm:px-6 lg:pt-8">
       {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-[13.5px] text-danger">{error}</p>}
       {!data && !error && <p className="m-0 text-sm text-muted">Loading evals…</p>}
-      {data && <EvalPage view={view} data={data} reload={reload} setError={setActionError} onNavigate={go} />}
+      {data && <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={go} />}
     </div>
   );
 }

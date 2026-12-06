@@ -138,6 +138,38 @@ test('buildLeaderboard aggregates suites, honors latest vs best mode, handles pa
   assert.equal(inkBest.passedTrials, 5);
 });
 
+test('buildLeaderboard isolates sibling suites sharing one datasetId and preserves zero-token pricing', () => {
+  const suites = [
+    suite('s-rev-v1', 'reviewer-v1', 'ds-shared'),
+    suite('s-rev-v2', 'reviewer-v2', 'ds-shared'),
+  ];
+  const runs: EvalRun[] = [
+    agentRun('r-v1', 's-rev-v1', 'ds-shared', 'qwen4-35b', '2026-12-01T00:00:00Z'),
+    agentRun('r-v2', 's-rev-v2', 'ds-shared', 'qwen4-35b', '2026-12-02T00:00:00Z'),
+    // Ad-hoc run without suiteId falls back to matching dataset suites.
+    { ...agentRun('r-adhoc', 's-rev-v1', 'ds-shared', 'inkling-2-mini', '2026-12-02T01:00:00Z'), suiteId: undefined },
+  ];
+  const trials = new Map<string, EvalTrial[]>([
+    ['r-v1', [trial('r-v1', 'c1', true, { activeMs: 1000 })]],
+    ['r-v2', [trial('r-v2', 'c1', false, { activeMs: 1000, input: 100 })]],
+    ['r-adhoc', [trial('r-adhoc', 'c1', true, { activeMs: 500 })]],
+  ]);
+
+  const best = buildLeaderboard(suites, runs, trials, [], { track: 'agent', mode: 'best' });
+  const q4 = best.models.find((m) => m.modelKey === 'local/qwen4-35b')!;
+  assert.equal(q4.suites['s-rev-v1']!.runId, 'r-v1');
+  assert.equal(q4.suites['s-rev-v1']!.costPerTaskUsd, 0);
+  // r-v1 (100%) must NOT overwrite r-v2 (0%) in s-rev-v2 even in best mode.
+  assert.equal(q4.suites['s-rev-v2']!.runId, 'r-v2');
+  assert.equal(q4.suites['s-rev-v2']!.passRate, 0);
+  assert.equal(q4.suites['s-rev-v2']!.costPerTaskUsd, null);
+
+  // Ad-hoc run without suiteId populates both suites on ds-shared.
+  const ink = best.models.find((m) => m.modelKey === 'local/inkling-2-mini')!;
+  assert.equal(ink.suitesCovered, 2);
+  assert.equal(ink.costPerTaskUsd, 0);
+});
+
 test('GET /leaderboard validates mode and returns cross-suite summary', async () => {
   const ctx: AppContext = {
     settings: { maxConcurrency: 2, defaultRetainDays: 7 },

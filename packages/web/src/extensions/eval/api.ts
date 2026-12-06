@@ -131,30 +131,24 @@ export type DashboardSummary = { warnings?: string[]; arms: DashboardArm[]; case
 
 export type LeaderboardMode = 'latest' | 'best';
 
-export type LeaderboardSuiteCol = {
-  suiteId: string; name: string; track: EvalTrack; datasetId: string; baselineRunId?: string | null;
-};
-
-export type LeaderboardSuiteCell = {
+export type LeaderboardCell = {
   runId: string; runName: string; passRate: number; meanScore: number | null;
   passedTrials: number; totalTrials: number; medianActiveMs: number;
-  costPerTaskUsd: number | null; tokensPerActiveSec: number | null;
-  cacheHitRate: number | null; timeoutTrials: number; createdAt: string;
 };
 
-export type LeaderboardModelRow = {
-  rank: number; modelKey: string; modelLabel: string; suitesCovered: number; totalSuites: number;
-  passedTrials: number; totalTrials: number; passRate: number; macroPassRate: number;
-  meanScore: number | null; medianActiveMs: number; totalCostUsd: number;
-  costPerTaskUsd: number | null; tokensPerActiveSec: number | null; cacheHitRate: number | null;
-  timeoutTrials: number; humanWins: number; humanTies: number; humanLosses: number;
-  abWinRate: number | null; paretoCost: boolean; paretoSpeed: boolean;
-  suites: Record<string, LeaderboardSuiteCell>;
+export type LeaderboardRow = Pick<
+  DashboardArm,
+  'modelLabel' | 'passRate' | 'meanScore' | 'passedTrials' | 'totalTrials' | 'medianActiveMs' | 'costPerTaskUsd' | 'tokensPerActiveSec' | 'cacheHitRate' | 'humanWins' | 'humanTies' | 'humanLosses' | 'paretoCost' | 'paretoSpeed'
+> & {
+  rank: number; modelKey: string; suitesCovered: number; totalSuites: number;
+  timeoutTrials: number; abWinRate: number | null;
+  suites: Record<string, LeaderboardCell>;
 };
 
 export type LeaderboardSummary = {
-  track: EvalTrack; mode: LeaderboardMode; suites: LeaderboardSuiteCol[];
-  models: LeaderboardModelRow[]; preferencesCount: number;
+  track: EvalTrack; mode: LeaderboardMode;
+  suites: Array<{ suiteId: string; name: string }>;
+  models: LeaderboardRow[];
 };
 
 export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${encodeURIComponent(key)}`).then((r) => json<EvalSessionRecord>(r));

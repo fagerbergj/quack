@@ -508,7 +508,6 @@ export type LeaderboardModelRow = {
   passedTrials: number;
   totalTrials: number;
   passRate: number;
-  macroPassRate: number;
   meanScore: number | null;
   medianActiveMs: number;
   totalCostUsd: number;

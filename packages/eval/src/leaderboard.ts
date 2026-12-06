@@ -1,5 +1,4 @@
 import { summarizeRun } from './compare.ts';
-import { subjectLabel } from './dashboard.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
   AbPreference,
@@ -15,25 +14,26 @@ import type {
 
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 
-type Candidate = { run: EvalRun; cell: LeaderboardSuiteCell; totalCostUsd: number; activeMs: number; tokens: ReturnType<typeof emptyTokens>; priced: boolean };
+type Candidate = { run: EvalRun; cell: LeaderboardSuiteCell; totalCostUsd: number; activeMs: number; tokens: ReturnType<typeof emptyTokens> };
 
 function buildCandidate(run: EvalRun, trials: EvalTrial[]): Candidate | null {
   const sum = run.summary ?? summarizeRun(run, trials);
   if (!sum.totalTrials) return null;
   const tokens = trials.reduce((acc, t) => addTokens(acc, t.metrics.tokens), emptyTokens());
   const totalTok = totalTokensOf(tokens);
+  // Unpriced models report $0 across non-zero tokens; treat them as unknown rather than free.
   const priced = sum.totalCostUsd > 0 || totalTok === 0;
   const activeMs = trials.reduce((s, t) => s + t.metrics.activeMs, 0);
   const timeoutTrials = sum.timeoutTrials ?? trials.filter((t) => t.status === 'failed' && isTimeoutError(t.error)).length;
   const promptTotal = tokens.input + tokens.cacheRead;
   const genTotal = tokens.output + tokens.reasoning;
   return {
-    run, totalCostUsd: sum.totalCostUsd, activeMs, tokens, priced: sum.totalCostUsd > 0,
+    run, totalCostUsd: sum.totalCostUsd, activeMs, tokens,
     cell: {
       runId: run.id, runName: run.name, passRate: round(sum.passedTrials / sum.totalTrials),
       meanScore: sum.meanScore, passedTrials: sum.passedTrials, totalTrials: sum.totalTrials,
       medianActiveMs: sum.medianActiveMs,
-      costPerTaskUsd: priced && sum.totalCostUsd > 0 ? round(sum.totalCostUsd / sum.totalTrials, 6) : null,
+      costPerTaskUsd: priced && sum.totalTrials ? round(sum.totalCostUsd / sum.totalTrials, 6) : null,
       tokensPerActiveSec: activeMs > 0 && genTotal > 0 ? round(genTotal / (activeMs / 1000), 1) : null,
       cacheHitRate: promptTotal > 0 ? round(tokens.cacheRead / promptTotal) : null,
       timeoutTrials, createdAt: run.createdAt,
@@ -87,31 +87,28 @@ function summarizeModel(
   const list = [...picks.values()];
   const passedTrials = list.reduce((s, c) => s + c.cell.passedTrials, 0);
   const totalTrials = list.reduce((s, c) => s + c.cell.totalTrials, 0);
-  const macroPassRate = list.length ? round(list.reduce((s, c) => s + c.cell.passRate, 0) / list.length) : 0;
   const scores = list.map((c) => c.cell.meanScore).filter((s): s is number => s !== null);
   const totalCostUsd = round(list.reduce((s, c) => s + c.totalCostUsd, 0), 6);
-  const anyPriced = list.some((c) => c.priced);
   const tokens = list.reduce((acc, c) => addTokens(acc, c.tokens), emptyTokens());
+  const priced = totalCostUsd > 0 || totalTokensOf(tokens) === 0;
   const tokActiveMs = list.filter((c) => totalTokensOf(c.tokens) > 0).reduce((s, c) => s + c.activeMs, 0);
   const promptTotal = tokens.input + tokens.cacheRead;
   const genTotal = tokens.output + tokens.reasoning;
-  const latestRun = list.reduce((a, b) => (b.run.createdAt > a.run.createdAt ? b : a)).run;
   const suites: Record<string, LeaderboardSuiteCell> = {};
   for (const [sid, c] of picks) suites[sid] = c.cell;
   return {
     rank: 0,
     modelKey,
-    modelLabel: latestRun.track === 'judge' ? subjectLabel(latestRun.subject) : modelKey,
+    modelLabel: modelKey,
     suitesCovered: list.length,
     totalSuites,
     passedTrials,
     totalTrials,
     passRate: totalTrials ? round(passedTrials / totalTrials) : 0,
-    macroPassRate,
     meanScore: scores.length ? round(scores.reduce((s, n) => s + n, 0) / scores.length) : null,
     medianActiveMs: Math.round(median(list.map((c) => c.cell.medianActiveMs))),
     totalCostUsd,
-    costPerTaskUsd: anyPriced && totalTrials ? round(totalCostUsd / totalTrials, 6) : null,
+    costPerTaskUsd: priced && totalTrials ? round(totalCostUsd / totalTrials, 6) : null,
     tokensPerActiveSec: tokActiveMs > 0 && genTotal > 0 ? round(genTotal / (tokActiveMs / 1000), 1) : null,
     cacheHitRate: promptTotal > 0 ? round(tokens.cacheRead / promptTotal) : null,
     timeoutTrials: list.reduce((s, c) => s + c.cell.timeoutTrials, 0),
@@ -138,7 +135,9 @@ export function buildLeaderboard(
   const picksByModel = new Map<string, Map<string, Candidate>>();
 
   for (const run of finishedRuns) {
-    const matched = trackSuites.filter((s) => run.suiteId === s.id || (!run.suiteId && run.datasetId === s.datasetId) || run.datasetId === s.datasetId);
+    const matched = run.suiteId
+      ? trackSuites.filter((s) => s.id === run.suiteId)
+      : trackSuites.filter((s) => s.datasetId === run.datasetId);
     if (!matched.length) continue;
     const cand = buildCandidate(run, trialsByRun.get(run.id) ?? []);
     if (!cand) continue;
