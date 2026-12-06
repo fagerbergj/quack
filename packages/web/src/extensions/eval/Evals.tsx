@@ -91,7 +91,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
       {sheet === 'matrix' && data.suites.length > 0 && (
         <MatrixLauncher suites={data.suites} models={data.models} onLaunched={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
       )}
-      <ActiveComparison actions={actions} onError={setError} />
+      <ActiveComparison actions={actions} models={data.models} onError={setError} />
 
       {tab === 'leaderboard' && (
         <LeaderboardTab setError={setError} onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />

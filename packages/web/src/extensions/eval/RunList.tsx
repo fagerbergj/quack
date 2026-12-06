@@ -272,7 +272,7 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
 
 type RunActions = ReturnType<typeof useRunActions>;
 
-export function ActiveComparison({ actions, datasetId, onError }: { actions: RunActions; datasetId?: string; onError: (m: string) => void }) {
+export function ActiveComparison({ actions, datasetId, models = [], onError }: { actions: RunActions; datasetId?: string; models?: DeploymentModelRow[]; onError: (m: string) => void }) {
   if (!actions.report) return null;
   return (
     <ComparisonView
@@ -280,7 +280,9 @@ export function ActiveComparison({ actions, datasetId, onError }: { actions: Run
       report={actions.report}
       datasetId={datasetId ?? actions.reportCand?.datasetId ?? ''}
       baselines={actions.reportBaselines}
+      models={models}
       onSwitchBaseline={(baseId) => actions.compare(baseId, actions.report!.candidateRunId)}
+      onRefresh={() => actions.compare(actions.report!.baselineRunId, actions.report!.candidateRunId)}
       onClose={() => actions.setReport(undefined)}
       onError={onError}
     />

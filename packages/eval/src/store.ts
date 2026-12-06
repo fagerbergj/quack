@@ -3,7 +3,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { blobRefsInBody } from './blobs.ts';
 import { modelKey } from './rates.ts';
 import type {
+  AbPositionOutcome,
   AbPreference,
+  AbSource,
   AbWinner,
   AgentCaseBody,
   AgentLabels,
@@ -139,6 +141,9 @@ CREATE TABLE IF NOT EXISTS ab_preferences (
   winner TEXT NOT NULL,
   note TEXT,
   blind INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'human',
+  judge_model TEXT,
+  position_outcome TEXT,
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ab_prefs_dataset ON ab_preferences(dataset_id, created_at DESC);
@@ -221,6 +226,10 @@ export type EvalStore = ReturnType<typeof openEvalStore>;
 export function openEvalStore(dbPath: string, now: () => Date = () => new Date()) {
   const db = new DatabaseSync(dbPath);
   db.exec(SCHEMA);
+  const abCols = new Set((db.prepare('PRAGMA table_info(ab_preferences)').all() as DbRow[]).map((c) => str(c.name)));
+  if (!abCols.has('source')) db.exec("ALTER TABLE ab_preferences ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
+  if (!abCols.has('judge_model')) db.exec('ALTER TABLE ab_preferences ADD COLUMN judge_model TEXT');
+  if (!abCols.has('position_outcome')) db.exec('ALTER TABLE ab_preferences ADD COLUMN position_outcome TEXT');
   const iso = () => now().toISOString();
 
   function listRates(): ModelRate[] {
@@ -489,16 +498,23 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   const toPreference = (r: DbRow): AbPreference => ({
     id: str(r.id), datasetId: str(r.dataset_id), caseId: str(r.case_id),
     leftRunId: str(r.left_run_id), rightRunId: str(r.right_run_id),
-    winner: str(r.winner) as AbWinner, note: optStr(r.note), blind: Boolean(r.blind), createdAt: str(r.created_at),
+    winner: str(r.winner) as AbWinner, note: optStr(r.note), blind: Boolean(r.blind),
+    source: (optStr(r.source) as AbSource | undefined) ?? 'human',
+    judgeModel: optStr(r.judge_model),
+    positionOutcome: optStr(r.position_outcome) as AbPositionOutcome | undefined,
+    createdAt: str(r.created_at),
   });
 
   function savePreference(input: Omit<AbPreference, 'id' | 'createdAt'>): AbPreference {
-    const pref: AbPreference = { ...input, id: `pref_${randomUUID().slice(0, 12)}`, createdAt: now().toISOString() };
-    // Upsert by (dataset, case, unordered run pair) so re-voting updates in place rather than double-counting.
-    db.prepare(`DELETE FROM ab_preferences WHERE dataset_id = ? AND case_id = ? AND ((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))`)
-      .run(pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.rightRunId, pref.leftRunId);
-    db.prepare('INSERT INTO ab_preferences (id, dataset_id, case_id, left_run_id, right_run_id, winner, note, blind, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner, pref.note ?? null, pref.blind ? 1 : 0, pref.createdAt);
+    const source: AbSource = input.source ?? 'human';
+    const pref: AbPreference = { ...input, source, id: `pref_${randomUUID().slice(0, 12)}`, createdAt: now().toISOString() };
+    // Upsert by (dataset, case, unordered run pair, source, judgeModel) so human and per-judge LLM votes coexist cleanly.
+    db.prepare(`DELETE FROM ab_preferences WHERE dataset_id = ? AND case_id = ?
+      AND ((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))
+      AND COALESCE(source, 'human') = ? AND COALESCE(judge_model, '') = ?`)
+      .run(pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.rightRunId, pref.leftRunId, source, pref.judgeModel ?? '');
+    db.prepare('INSERT INTO ab_preferences (id, dataset_id, case_id, left_run_id, right_run_id, winner, note, blind, source, judge_model, position_outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner, pref.note ?? null, pref.blind ? 1 : 0, source, pref.judgeModel ?? null, pref.positionOutcome ?? null, pref.createdAt);
     return pref;
   }
 

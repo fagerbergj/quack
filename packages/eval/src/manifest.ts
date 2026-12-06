@@ -31,6 +31,8 @@ const EVAL_PAGES: PageRoute[] = [
   { method: 'POST', path: '/matrix' },
   { method: 'GET', path: '/preferences' },
   { method: 'POST', path: '/preferences' },
+  { method: 'GET', path: '/ab' },
+  { method: 'POST', path: '/ab' },
   { method: 'GET', path: '/models' },
   { method: 'PUT', path: /^\/rates\/.+$/ },
   { method: 'POST', path: '/retention/sweep' },

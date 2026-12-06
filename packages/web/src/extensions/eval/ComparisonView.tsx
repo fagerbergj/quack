@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Select, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
-import { fetchComparisonMarkdown, getEvalSession, type ComparisonReport, type EvalRun, type EvalSessionRecord } from './api.ts';
+import { fetchComparisonMarkdown, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
@@ -15,8 +15,74 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
 
-export function ComparisonView({ report, datasetId, baselines = [], onSwitchBaseline, onClose, onError }: {
-  report: ComparisonReport; datasetId: string; baselines?: EvalRun[]; onSwitchBaseline?: (baseId: string) => void; onClose: () => void; onError: (m: string) => void;
+function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; lastRun?: AbJudgeRunReport }) {
+  const ag = ab?.agreement;
+  return (
+    <div className="flex flex-wrap items-center gap-2 tabular-nums">
+      <span className="font-semibold text-ink">Blind A/B</span>
+      {ab && ab.human.total > 0 && (
+        <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>
+      )}
+      {ab && ab.llm.total > 0 && (
+        <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>
+      )}
+      {ag && (
+        <Badge tone={ag.exactRate != null && ag.exactRate >= 0.8 ? 'success' : 'warning'}>
+          Agree {fmtPct(ag.exactRate)} (n={ag.overlap})
+        </Badge>
+      )}
+      {lastRun && (
+        <span role="status" className="text-muted">
+          Ran {lastRun.judgeModel}: {lastRun.winsRight}W/{lastRun.ties}T/{lastRun.winsLeft}L ({lastRun.positionSplits} splits)
+        </span>
+      )}
+    </div>
+  );
+}
+
+function BlindAbBar({ report, models, onRefresh, onError }: {
+  report: ComparisonReport; models: DeploymentModelRow[]; onRefresh?: () => void; onError: (m: string) => void;
+}) {
+  const defaultJudge = models[0] ? `${models[0].provider}/${models[0].modelId}` : '';
+  const [judge, setJudge] = useState(defaultJudge);
+  const [busy, setBusy] = useState(false);
+  const [lastRun, setLastRun] = useState<AbJudgeRunReport>();
+  const activeJudge = judge || defaultJudge;
+  const ab = report.abBySource;
+  if (!ab?.human.total && !ab?.llm.total && models.length === 0) return null;
+
+  const trigger = async () => {
+    const ref = splitModel(activeJudge);
+    if (!ref) return onError('Select a judge model first.');
+    setBusy(true);
+    try {
+      setLastRun(await runBlindAb({ leftRunId: report.baselineRunId, rightRunId: report.candidateRunId, judgeModel: ref }));
+      onRefresh?.();
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2.5 text-xs">
+      <BlindAbBadges ab={ab} lastRun={lastRun} />
+      {models.length > 0 && (
+        <div className="flex items-center gap-1.5">
+          <Select compact aria-label="Blind A/B judge model" value={activeJudge} onChange={(e) => setJudge(e.target.value)} className="bg-surface">
+            {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>)}
+          </Select>
+          <Button size="sm" disabled={busy} onClick={trigger}>{busy ? 'Judging…' : 'Run blind A/B'}</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ComparisonView({ report, datasetId, baselines = [], models = [], onSwitchBaseline, onRefresh, onClose, onError }: {
+  report: ComparisonReport; datasetId: string; baselines?: EvalRun[]; models?: DeploymentModelRow[];
+  onSwitchBaseline?: (baseId: string) => void; onRefresh?: () => void; onClose: () => void; onError: (m: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [inspected, setInspected] = useState<EvalSessionRecord>();
@@ -88,6 +154,8 @@ export function ComparisonView({ report, datasetId, baselines = [], onSwitchBase
           </>
         )}
       </div>
+
+      <BlindAbBar report={report} models={models} onRefresh={onRefresh} onError={onError} />
 
       {report.cases.length > 0 && (
         <div className="overflow-x-auto">

@@ -22,6 +22,7 @@ const USAGE = [
   '  judge-run --dataset <id|name> [--version N] --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--reuse] [--decision-only] [--repeat N]',
   '  baseline <runId> [--tag NAME] [--off]',
   '  compare <baselineRunId> <candidateRunId> [--markdown] [--force]',
+  '  ab <leftRunId> <rightRunId> --judge <provider/model>',
   '  dashboard [--dataset ID] [--suite ID] [--track agent|judge]',
   '  leaderboard [--track agent|judge] [--mode latest|best]',
   '  sync --from <url> --dataset <name> [--version N] [--baseline <runId>]',
@@ -195,6 +196,20 @@ const HANDLERS: Record<string, Handler> = {
     const wallPart = cmp.deltas.totalWallMs != null ? `  wallΔ=${cmp.deltas.totalWallMs >= 0 ? '+' : '-'}${fmtSec(Math.abs(cmp.deltas.totalWallMs))}` : '';
     const tokPart = cmp.deltas.totalTokens != null ? `  tokΔ=${cmp.deltas.totalTokens >= 0 ? '+' : '-'}${fmtTok(Math.abs(cmp.deltas.totalTokens))}` : '';
     return { data: cmp, text: `${cmp.id}  verdict=${cmp.verdict}  passΔ=${(cmp.deltas.passRate * 100).toFixed(1)}%${abPart}${wallPart}${tokPart}  costΔ=$${cmp.deltas.costUsd.toFixed(4)}` };
+  },
+  ab: async (api, pos, v) => {
+    if (!v.judge) throw new Error('--judge provider/model is required');
+    const data = await api<{
+      judgeModel: string; evaluated: number; skipped: number; errors: number;
+      winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
+      agreement?: { overlap: number; exactRate: number | null; directionalRate: number | null };
+    }>('POST', '/ab', { leftRunId: pos[0], rightRunId: pos[1], judgeModel: parseModel(v.judge) });
+    const ag = data.agreement ? `  human-agree=${fmtPct(data.agreement.exactRate)} (n=${data.agreement.overlap})` : '';
+    const extra = [data.skipped ? `skipped=${data.skipped}` : '', data.errors ? `errors=${data.errors}` : ''].filter(Boolean).join('  ');
+    return {
+      data,
+      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}${extra ? `  ${extra}` : ''}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
+    };
   },
   dashboard: async (api, _pos, v) => {
     const qs = new URLSearchParams({ ...(v.dataset && { datasetId: v.dataset }), ...(v.suite && { suiteId: v.suite }), ...(v.track && { track: v.track }) }).toString();

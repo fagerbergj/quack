@@ -77,6 +77,12 @@ const REPORT = {
   warnings: [{ code: 'git-sha-change', message: 'Code revision changed' }],
   baseline: { id: 'r1', name: 'base-v1', gitSha: 'aaaa1111', summary: RUNS[0]!.summary },
   candidate: { id: 'r2', name: 'cand-v2', gitSha: 'bbbb2222', summary: RUNS[1]!.summary },
+  abBySource: {
+    human: { wins: 1, ties: 0, losses: 0, total: 1, winRate: 1 },
+    llm: { wins: 3, ties: 1, losses: 0, total: 4, winRate: 0.875 },
+    agreement: { overlap: 1, exactMatches: 1, exactRate: 1, directionalOverlap: 1, directionalMatches: 1, directionalRate: 1 },
+    judges: [{ judgeModel: 'local/qwen', wins: 3, ties: 1, losses: 0, total: 4, winRate: 0.875, positionSplits: 1 }],
+  },
   deltas: { passRate: -0.75, meanScore: -0.25, costUsd: 0.002, medianActiveMs: 20, p90ActiveMs: 30, f1: -0.33, escalationRate: 0.25 },
   cases: [{ caseId: 'c1', title: 'Case 1', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 }],
   checks: [{ check: 'quality.valid', baselineMetRate: 1, candidateMetRate: 0.5, deltaMetRate: -0.5, candidateEscalationRate: 0.1 }],
@@ -188,6 +194,7 @@ describe('Evals', () => {
     },
     'POST /apps/eval/matrix': { runs: [RUNS[0]] },
     'POST /apps/eval/preferences': { id: 'pref_1', datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: true, createdAt: '2026-11-28T02:00:00Z' },
+    'POST /apps/eval/ab': { judgeModel: 'local/qwen', evaluated: 2, skipped: 0, errors: 0, winsLeft: 0, winsRight: 1, ties: 1, positionSplits: 1, winRateRight: 0.75 },
     'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': {
       sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' },
       usage: { input: 400, cacheRead: 100, output: 90 },
@@ -217,6 +224,15 @@ describe('Evals', () => {
     expect(screen.getByText('regression')).toBeInTheDocument();
     expect(screen.getByText('F1')).toBeInTheDocument();
     expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
+    expect(screen.getByText('Human 100% (1/0/0)')).toBeInTheDocument();
+    expect(screen.getByText('LLM 88% (3/1/0)')).toBeInTheDocument();
+    expect(screen.getByText('Agree 100% (n=1)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run blind A/B' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/ab')).toEqual({
+      leftRunId: 'r1', rightRunId: 'r2', judgeModel: { provider: 'local', modelId: 'qwen' },
+    }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Ran local/qwen: 1W/1T/0L (1 splits)');
 
     fireEvent.click(screen.getByRole('button', { name: 'cand' }));
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
@@ -307,7 +323,7 @@ describe('Evals', () => {
     expect(await screen.findByText('cand-v2')).toBeInTheDocument();
 
     const url = 'apps/eval/runs/r-live/watch';
-    expect(streamsOf(url)).toHaveLength(1);
+    await waitFor(() => expect(streamsOf(url)).toHaveLength(1));
     const before = fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length;
     streamsOf(url)[0]!.emit('update', { type: 'trial.completed' });
     await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length).toBeGreaterThan(before));

@@ -130,7 +130,7 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
       {panel === 'matrix' && (
         <MatrixLauncher suites={[suite]} defaultSuiteId={suite.id} models={models} agent={agent} artifactKind={artifactKind} onLaunched={() => (setPanel('none'), reload())} onCancel={() => setPanel('none')} setError={setError} />
       )}
-      <ActiveComparison actions={actions} datasetId={suite.datasetId} onError={setError} />
+      <ActiveComparison actions={actions} datasetId={suite.datasetId} models={models} onError={setError} />
       <SuiteRunsSection own={own} allRuns={own} actions={actions} />
 
       {dataset && dataset.latestVersion > 0 && (

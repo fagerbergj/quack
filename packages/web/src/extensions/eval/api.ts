@@ -33,6 +33,7 @@ export type ComparisonReport = {
   warnings: Array<{ code: string; message: string }>;
   baseline: { id: string; name: string; gitSha: string; summary: RunSummary };
   candidate: { id: string; name: string; gitSha: string; summary: RunSummary };
+  abBySource?: AbSourceBreakdown;
   deltas: { passRate: number; meanScore: number | null; costUsd: number; medianActiveMs: number; p90ActiveMs: number; f1: number | null; escalationRate: number | null };
   cases: Array<{
     caseId: string; title: string; status: string;
@@ -107,6 +108,17 @@ export type EvalSessionRecord = {
 
 export type AbWinner = 'left' | 'right' | 'tie';
 export type AbPreference = { id: string; datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; blind: boolean; note?: string };
+export type AbTally = { wins: number; ties: number; losses: number; total: number; winRate: number | null };
+export type AbSourceBreakdown = {
+  human: AbTally;
+  llm: AbTally;
+  agreement?: { overlap: number; exactMatches: number; exactRate: number | null; directionalOverlap: number; directionalMatches: number; directionalRate: number | null };
+  judges: Array<AbTally & { judgeModel: string; positionSplits: number }>;
+};
+export type AbJudgeRunReport = {
+  judgeModel: string; evaluated: number; skipped: number; errors: number;
+  winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
+};
 
 export type DashboardArm = {
   runId: string; name: string; modelLabel: string; isBaseline: boolean;
@@ -168,6 +180,9 @@ export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?
 
 export const savePreference = (body: { datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; note?: string; blind?: boolean }) =>
   post<AbPreference>('/preferences', body);
+
+export const runBlindAb = (body: { leftRunId: string; rightRunId: string; judgeModel: { provider: string; modelId: string }; maxCases?: number }) =>
+  post<AbJudgeRunReport>('/ab', body);
 
 export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
 export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);
