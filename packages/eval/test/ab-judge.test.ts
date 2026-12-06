@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { inProcessFetch, type AppContext } from '@quack/sdk';
 import { combineSwappedVerdicts, computeAbAgreement, runBlindAbJudge } from '../src/ab-judge.ts';
 import { runEvalCli } from '../src/cli.ts';
-import { compareRuns, createEvalApp, emptyTokens, openEvalStore } from '../src/index.ts';
-import type { AbPreference, EvalRun, EvalTrial } from '../src/types.ts';
+import { buildDashboard, buildLeaderboard, compareRuns, createEvalApp, emptyTokens, openEvalStore, renderComparisonMarkdown } from '../src/index.ts';
+import type { AbPreference, EvalRun, EvalTrial, Suite } from '../src/types.ts';
 
 test('combineSwappedVerdicts resolves consistent winners, leans, ties, and position splits', () => {
   assert.deepEqual(combineSwappedVerdicts('A', 'B'), { outcome: 'left', winner: 'left' });
@@ -150,7 +154,55 @@ test('runBlindAbJudge position-swaps outputs, uses structured record_verdict too
   assert.equal(cmp.abBySource?.llm.total, 2);
   assert.equal(cmp.abBySource?.agreement?.exactRate, 1);
   assert.equal(cmp.abBySource?.judges.length, 1);
+  const md = renderComparisonMarkdown(cmp);
+  assert.match(md, /Human A\/B win rate/);
+  assert.match(md, /LLM blind A\/B win rate/);
+  assert.match(md, /Human↔LLM A\/B agreement/);
+
+  // LLM-only votes must NOT leak into humanWins/preferencesCount on dashboard or leaderboard.
+  const llmOnly = allPrefs.filter((p) => p.source === 'llm');
+  const trialsMap = new Map<string, EvalTrial[]>([[r1.id, store.listTrials(r1.id)], [r2.id, store.listTrials(r2.id)]]);
+  const dash = buildDashboard([r1, r2], trialsMap, new Map(), llmOnly, { datasetId });
+  assert.equal(dash.preferencesCount, 0);
+  assert.equal(dash.arms[1]!.humanWins, 0);
+  const suite: Suite = {
+    id: 's1', name: 'ab-suite', track: 'agent', datasetId, datasetVersion: 1, criteria: { track: 'agent' },
+    defaultRepeat: 1, baselineRunId: null, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+  };
+  const lb = buildLeaderboard([suite], [r1, r2], trialsMap, llmOnly, { track: 'agent', mode: 'latest' });
+  assert.equal(lb.preferencesCount, 0);
+  assert.ok(lb.models.every((m) => m.humanWins === 0 && m.humanTies === 0 && m.humanLosses === 0));
   store.close();
+});
+
+test('openEvalStore migrates legacy ab_preferences tables without source/judge_model/position_outcome columns', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ab-mig-'));
+  const dbPath = join(dir, 'eval.sqlite');
+  try {
+    const raw = new DatabaseSync(dbPath);
+    raw.exec(`CREATE TABLE ab_preferences (
+      id TEXT PRIMARY KEY, dataset_id TEXT NOT NULL, case_id TEXT NOT NULL,
+      left_run_id TEXT NOT NULL, right_run_id TEXT NOT NULL, winner TEXT NOT NULL,
+      note TEXT, blind INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+    )`);
+    raw.prepare('INSERT INTO ab_preferences VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run('pref_legacy', 'ds1', 'c1', 'r1', 'r2', 'left', 'legacy note', 1, '2026-11-01T00:00:00Z');
+    raw.close();
+
+    const store = openEvalStore(dbPath);
+    try {
+      const prefs = store.listPreferences({ datasetId: 'ds1' });
+      assert.equal(prefs.length, 1);
+      assert.equal(prefs[0]!.source, 'human');
+      assert.equal(prefs[0]!.judgeModel, undefined);
+      store.savePreference({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'right', blind: true, source: 'llm', judgeModel: 'local/j1', positionOutcome: 'right' });
+      assert.equal(store.listPreferences({ datasetId: 'ds1' }).length, 2);
+    } finally {
+      store.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', async () => {
@@ -197,6 +249,13 @@ test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', 
     assert.equal(summary.llm.wins, 1);
     assert.equal(summary.llm.ties, 1);
     assert.equal(summary.judges.length, 1);
+
+    // Reject comparing a run against itself.
+    const sameRes = await baseFetch('http://eval/ab', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ leftRunId: r1.id, rightRunId: r1.id, judgeModel: { provider: jm.provider, modelId: jm.id } }),
+    });
+    assert.equal(sameRes.status, 400);
   } finally {
     await app.stop();
   }

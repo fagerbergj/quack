@@ -573,15 +573,23 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       const [left, right] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
+      if (left.id === right.id) throw new BadRequest('leftRunId and rightRunId must be different runs');
       if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
       if (!isModelRef(b.judgeModel)) throw new BadRequest('judgeModel must have provider and modelId');
-      const maxCases = b.maxCases === undefined ? undefined : Number(b.maxCases);
-      if (maxCases !== undefined && (!Number.isInteger(maxCases) || maxCases < 1)) throw new BadRequest('maxCases must be a positive integer');
+      const maxCases = b.maxCases === undefined ? 100 : Number(b.maxCases);
+      if (!Number.isInteger(maxCases) || maxCases < 1 || maxCases > 200) throw new BadRequest('maxCases must be an integer between 1 and 200');
       const caseIds = Array.isArray(b.caseIds) ? b.caseIds.filter((c): c is string => typeof c === 'string') : undefined;
-      send(res, 201, await runBlindAbJudge(
-        { leftRunId: left.id, rightRunId: right.id, judgeModel: b.judgeModel as ModelRef, caseIds, maxCases },
-        { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput },
-      ));
+      const ac = new AbortController();
+      const onClose = () => ac.abort();
+      req.once('close', onClose);
+      try {
+        send(res, 201, await runBlindAbJudge(
+          { leftRunId: left.id, rightRunId: right.id, judgeModel: b.judgeModel as ModelRef, caseIds, maxCases },
+          { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, signal: ac.signal },
+        ));
+      } finally {
+        req.off('close', onClose);
+      }
     }],
     [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
     [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {

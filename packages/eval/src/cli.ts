@@ -185,9 +185,10 @@ const HANDLERS: Record<string, Handler> = {
       agreement?: { overlap: number; exactRate: number | null; directionalRate: number | null };
     }>('POST', '/ab', { leftRunId: pos[0], rightRunId: pos[1], judgeModel: parseModel(v.judge) });
     const ag = data.agreement ? `  human-agree=${fmtPct(data.agreement.exactRate)} (n=${data.agreement.overlap})` : '';
+    const extra = [data.skipped ? `skipped=${data.skipped}` : '', data.errors ? `errors=${data.errors}` : ''].filter(Boolean).join('  ');
     return {
       data,
-      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
+      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}${extra ? `  ${extra}` : ''}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
     };
   },
   dashboard: async (api, _pos, v) => {

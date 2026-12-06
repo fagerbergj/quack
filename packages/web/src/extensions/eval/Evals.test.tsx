@@ -323,7 +323,7 @@ describe('Evals', () => {
     expect(await screen.findByText('cand-v2')).toBeInTheDocument();
 
     const url = 'apps/eval/runs/r-live/watch';
-    expect(streamsOf(url)).toHaveLength(1);
+    await waitFor(() => expect(streamsOf(url)).toHaveLength(1));
     const before = fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length;
     streamsOf(url)[0]!.emit('update', { type: 'trial.completed' });
     await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => u === 'apps/eval/runs').length).toBeGreaterThan(before));

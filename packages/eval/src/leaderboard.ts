@@ -52,7 +52,8 @@ function isBetter(a: Candidate, b: Candidate, mode: LeaderboardMode): boolean {
 
 function modelAbTallies(modelKey: string, runModel: Map<string, string>, prefs: AbPreference[]) {
   let [wins, ties, losses] = [0, 0, 0];
-  for (const p of dedupeAbPreferences(prefs)) {
+  const humanOnly = prefs.filter((p) => (p.source ?? 'human') === 'human');
+  for (const p of dedupeAbPreferences(humanOnly)) {
     const [lm, rm] = [runModel.get(p.leftRunId), runModel.get(p.rightRunId)];
     if (!lm || !rm || lm === rm) continue;
     if (lm !== modelKey && rm !== modelKey) continue;
@@ -168,7 +169,7 @@ export function buildLeaderboard(
   }
 
   const datasetIds = new Set(trackSuites.map((s) => s.datasetId));
-  const relevantPrefs = prefs.filter((p) => datasetIds.has(p.datasetId));
+  const relevantPrefs = prefs.filter((p) => (p.source ?? 'human') === 'human' && datasetIds.has(p.datasetId));
   return {
     track,
     mode,
