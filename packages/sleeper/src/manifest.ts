@@ -6,6 +6,7 @@ import { runJob } from './action.ts';
 import { withChat } from './chat.ts';
 import { HISTORY_WORKFLOW, historyFromEnv } from './history/index.ts';
 import { LINEUP_WORKFLOW, lineupFromEnv } from './lineup/index.ts';
+import { cardsKind } from './lineup/card.ts';
 import { DIGEST_WORKFLOW, digestFromEnv, RETRO_WORKFLOW, retroFromEnv } from './report/index.ts';
 import { FINDER_WORKFLOW, finderFromEnv } from './trades/index.ts';
 import { TRENDS_WORKFLOW, trendsFromEnv } from './trends/index.ts';
@@ -16,6 +17,21 @@ const env = ['QUACK_EXA_API_KEY'];
 /** A card job built from the environment, judged with the decision model its agent's workflows config names. */
 const job = (fromEnv: (env: NodeJS.ProcessEnv, config: never) => Workflow) => ({ build: (config: unknown) => withChat(fromEnv(process.env, config as never)), env });
 
+const SLEEPER_LABELS: Record<string, string> = {
+  lineup: 'Lineup ready',
+  waivers: 'Waivers ready',
+  'trade-finder': 'Trade finder ready',
+  trends: 'Scout ready',
+  digest: 'Recap ready',
+  retro: 'Retro ready',
+  history: 'League history ready',
+};
+
+function sleeperNotificationLabel({ session }: { session: string }): string {
+  const m = /^sleeper:[^:]+:\d+:([a-z-]+)(?::|$)/.exec(session);
+  return (m && SLEEPER_LABELS[m[1]!]) || 'Sleeper ready';
+}
+
 /** Sleeper contributes workflows and an eval adapter per judged card; an agent binds one through the workflows extension. */
 export const manifest: ExtensionManifest = {
   name: 'sleeper',
@@ -25,6 +41,7 @@ export const manifest: ExtensionManifest = {
   peers: ['schedules'],
   pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
   evalAdapters: cardAdapters,
+  artifactNotifications: [{ kind: cardsKind.kind, label: sleeperNotificationLabel }],
   actions: [runJob],
   workflows: {
     [LINEUP_WORKFLOW]: job(lineupFromEnv),

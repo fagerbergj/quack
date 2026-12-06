@@ -84,6 +84,14 @@ export type ExtensionManifest = {
   /** Third-party keyed services whose secrets stay on the distributor while container sessions reach them via `/proxy/<name>`. */
   proxiedServices?: readonly ProxiedService[];
   evalAdapters?: EvalAdapter[];
+  /** Push-notification labels for artifact kinds this extension owns, so the distributor names no extension. */
+  artifactNotifications?: readonly ArtifactNotification[];
+};
+
+/** Push-notification phrasing for one artifact kind when a run finishes with a sealed version. */
+export type ArtifactNotification = {
+  kind: string;
+  label: string | ((artifact: { session: string; kind: string; version: number; summary?: string; content?: string }) => string);
 };
 
 /** A third-party keyed service whose secret stays on the distributor while a container session reaches it through `/proxy/<name>`. */

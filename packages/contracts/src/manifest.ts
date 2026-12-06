@@ -12,6 +12,7 @@ export const manifest: ExtensionManifest = {
   optional: ['judge'],
   actions: [defineContract],
   evalAdapters: [{ kind: CONTRACT_KIND, judge: { rubric: contractRubric, declaration: contractDeclaration, inputs: recordedSpecInputs } }],
+  artifactNotifications: [{ kind: CONTRACT_KIND, label: 'Contract ready' }],
   session: () => contractsSessionExtensions(),
   // The page reaches it through the proxy like any page route: it reads the catalog, and writes only review comments to its own database.
   app: (ctx) => contractsApp(ctx),
