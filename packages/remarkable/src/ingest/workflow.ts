@@ -66,8 +66,8 @@ async function transcribePage(c: StepContext, deps: IngestDeps, n: number, count
   const data = Buffer.from(await must(c.api.env!.readBinaryFile(pageFile(n), c.ctx), pageFile(n))).toString('base64');
   const content = [{ type: 'text' as const, text: `Page ${n} of ${count}.` }, { type: 'image' as const, data, mimeType: 'image/jpeg' }];
   const reply = await observeGeneration({ provider: model.provider, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages: [{ role: 'user', content, timestamp: c.api.now() }] }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
-  // The vision call bypasses pi's usage tracking, so its spend lands on the step's cost.
-  await c.report({ cost: reply.usage?.cost?.total ?? 0 });
+  // The vision call bypasses pi's usage tracking, so its spend, turn, and token usage land on the step record.
+  await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
   const page = contentText(reply.content).trim();
   if (!page) throw new Error('the model returned an empty page');
   return page;

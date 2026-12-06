@@ -125,9 +125,16 @@ const HANDLERS: Record<string, Handler> = {
     return { data, text: `pinned v${data.version} (${data.caseHashes.length} cases)` };
   },
   'hydrate-bundles': async (api, pos, v) => {
-    const repoDirs = v['repo-dirs']
-      ? Object.fromEntries(v['repo-dirs'].split(',').map((pair) => pair.split('=').map((s) => s.trim())).filter(([k, val]) => k && val))
-      : undefined;
+    let repoDirs: Record<string, string> | undefined;
+    if (v['repo-dirs']) {
+      repoDirs = {};
+      for (const raw of v['repo-dirs'].split(',')) {
+        const i = raw.indexOf('=');
+        const [k, val] = i > 0 ? [raw.slice(0, i).trim(), raw.slice(i + 1).trim()] : ['', ''];
+        if (!k || !val) throw new Error(`--repo-dirs entry must be owner/repo=DIR, got "${raw}"`);
+        repoDirs[k] = val;
+      }
+    }
     const data = await api<{ hydrated: number; skipped: number; failed: Array<{ caseId: string; reason: string }>; pinnedVersion?: number }>(
       'POST',
       `/datasets/${encodeURIComponent(pos[0] ?? '')}/hydrate-bundles`,

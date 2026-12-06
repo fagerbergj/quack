@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject } from '@earendil-works/pi-durable';
@@ -231,8 +231,13 @@ function repoHasCommit(dir: string, sha: string): boolean {
 }
 
 function isInside(root: string, target: string): boolean {
-  const rel = relative(resolve(root), resolve(target));
-  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  if (!existsSync(target)) return false;
+  try {
+    const rel = relative(realpathSync(root), realpathSync(target));
+    return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  } catch {
+    return false;
+  }
 }
 
 function discoverSessionGitRepo(sessionDir: string, owner: string, repo: string, headSha: string): string | undefined {
