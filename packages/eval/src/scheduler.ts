@@ -28,6 +28,7 @@ export function createScheduler(opts: SchedulerOptions) {
   const now = opts.now ?? (() => new Date());
   const listeners = new Map<string, Set<(e: RunEvent) => void>>();
   const active = new Map<string, { model: string; runId: string; ac: AbortController }>();
+  let lastModel: string | undefined;
   let stopped = false;
   let drainPromise: Promise<void> | undefined;
 
@@ -93,28 +94,37 @@ export function createScheduler(opts: SchedulerOptions) {
     }
   }
 
-  function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
-    const candidates = opts.store.nextQueuedTrials(Math.max(free * 16, 64)).filter((t) => !active.has(t.id));
-    if (!candidates.length) return [];
-    const seen = new Map<string, string>();
-    const runModel = (runId: string) => {
-      let m = seen.get(runId);
-      if (m === undefined) {
-        const r = opts.store.getRun(runId);
-        m = r ? primaryModelKey(r.subject) : 'unknown';
-        seen.set(runId, m);
-      }
-      return m;
-    };
-    // Hold back a new model's head while the previous model's tail is still active so llama-swap never thrashes.
-    const targetModel = active.size > 0 ? active.values().next().value!.model : runModel(candidates[0]!.runId);
-    const out: Array<{ trial: EvalTrial; model: string }> = [];
-    for (const trial of candidates) {
-      if (out.length >= free) break;
-      const model = runModel(trial.runId);
-      if (model === targetModel) out.push({ trial, model });
+  function queuedRunsByModel(): Map<string, string[]> {
+    const runs = opts.store.listRunsByStatus(['queued', 'running']);
+    const byModel = new Map<string, string[]>();
+    for (const r of runs) {
+      const m = primaryModelKey(r.subject);
+      byModel.set(m, [...(byModel.get(m) ?? []), r.id]);
     }
-    return out;
+    return byModel;
+  }
+
+  function pickForModel(model: string, runIds: string[], free: number): Array<{ trial: EvalTrial; model: string }> {
+    return opts.store.nextQueuedTrials(free, runIds).map((trial) => ({ trial, model }));
+  }
+
+  function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
+    const byModel = queuedRunsByModel();
+    if (!byModel.size) return [];
+    // Stay on the active model while in-flight, or keep draining the last hot model before swapping GPUs.
+    if (active.size > 0) {
+      const target = active.values().next().value!.model;
+      return pickForModel(target, byModel.get(target) ?? [], free);
+    }
+    if (lastModel && byModel.has(lastModel)) {
+      const hot = pickForModel(lastModel, byModel.get(lastModel)!, free);
+      if (hot.length) return hot;
+    }
+    const first = opts.store.nextQueuedTrials(1)[0];
+    if (!first) return [];
+    const run = opts.store.getRun(first.runId);
+    const model = run ? primaryModelKey(run.subject) : 'unknown';
+    return pickForModel(model, byModel.get(model)!, free);
   }
 
   function pump(): Promise<void> {
@@ -122,6 +132,7 @@ export function createScheduler(opts: SchedulerOptions) {
     const free = Math.max(0, opts.maxConcurrency - active.size);
     if (!free) return drainPromise ?? Promise.resolve();
     for (const { trial, model } of pickAffinityBatch(free)) {
+      lastModel = model;
       const ac = new AbortController();
       active.set(trial.id, { model, runId: trial.runId, ac });
       const p = runOne(trial, ac.signal).finally(() => {

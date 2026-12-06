@@ -15,6 +15,57 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
 
+const FAILURE_LABEL: Record<string, string> = {
+  timeout: 'timeout',
+  revision_cap: 'rev cap',
+  code_gate: 'code gate',
+  severity_miscalibration: 'severity',
+  unverified_link: 'unverified link',
+  sandbox_error: 'sandbox',
+  other: 'other',
+};
+
+function FailureBadges({ label, counts }: { label: string; counts?: Record<string, number> }) {
+  const entries = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  if (!entries.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <span className="text-muted">{label}:</span>
+      {entries.map(([cat, n]) => (
+        <Badge key={cat} tone="danger">{FAILURE_LABEL[cat] ?? cat} ×{n}</Badge>
+      ))}
+    </div>
+  );
+}
+
+function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
+  const stats = report.passRateStats;
+  const hasBaseFail = Object.values(report.baseline.summary.failureCounts ?? {}).some((n) => n > 0);
+  const hasCandFail = Object.values(report.candidate.summary.failureCounts ?? {}).some((n) => n > 0);
+  if (!stats && !hasBaseFail && !hasCandFail) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs tabular-nums">
+      {stats?.baselineCi && (
+        <span className="text-muted">
+          Base 95% CI {fmtPct(stats.baselineCi[0], 1)}–{fmtPct(stats.baselineCi[1], 1)}
+        </span>
+      )}
+      {stats?.candidateCi && (
+        <span className="text-ink-2">
+          Cand 95% CI {fmtPct(stats.candidateCi[0], 1)}–{fmtPct(stats.candidateCi[1], 1)}
+        </span>
+      )}
+      {stats?.mcnemarP != null && (
+        <Badge tone={stats.significant ? 'accent' : 'neutral'}>
+          McNemar p={stats.mcnemarP.toFixed(3)}{stats.significant ? ' · significant' : ''}
+        </Badge>
+      )}
+      <FailureBadges label="Base failures" counts={report.baseline.summary.failureCounts} />
+      <FailureBadges label="Cand failures" counts={report.candidate.summary.failureCounts} />
+    </div>
+  );
+}
+
 function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; lastRun?: AbJudgeRunReport }) {
   const ag = ab?.agreement;
   return (
@@ -155,6 +206,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
         )}
       </div>
 
+      <StatsAndFailuresBar report={report} />
       <BlindAbBar report={report} models={models} onRefresh={onRefresh} onError={onError} />
 
       {report.cases.length > 0 && (
@@ -174,7 +226,10 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
               {report.cases.map((c) => (
                 <tr key={c.caseId}>
                   <td className="py-2.5 pr-3 font-medium text-ink">{c.title}</td>
-                  <td className="py-2.5 pr-3 text-muted">{c.status}</td>
+                  <td className="py-2.5 pr-3 text-muted">
+                    <span>{c.status}</span>
+                    {c.candidateFailure && <Badge tone="danger" className="ml-1.5">{FAILURE_LABEL[c.candidateFailure] ?? c.candidateFailure}</Badge>}
+                  </td>
                   <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.baselinePassRate, 1)}</td>
                   <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.candidatePassRate, 1)}</td>
                   <td className="py-2.5 pr-3 tabular-nums text-muted whitespace-nowrap">{fmtDuration(c.baselineActiveMs)} → {fmtDuration(c.candidateActiveMs)}</td>

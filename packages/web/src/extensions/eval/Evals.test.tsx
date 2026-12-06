@@ -76,7 +76,8 @@ const REPORT = {
   id: 'cmp1', track: 'judge', baselineRunId: 'r1', candidateRunId: 'r2', verdict: 'regression',
   warnings: [{ code: 'git-sha-change', message: 'Code revision changed' }],
   baseline: { id: 'r1', name: 'base-v1', gitSha: 'aaaa1111', summary: RUNS[0]!.summary },
-  candidate: { id: 'r2', name: 'cand-v2', gitSha: 'bbbb2222', summary: RUNS[1]!.summary },
+  candidate: { id: 'r2', name: 'cand-v2', gitSha: 'bbbb2222', summary: { ...RUNS[1]!.summary, failureCounts: { code_gate: 2 } } },
+  passRateStats: { baselineCi: [0.3424, 1], candidateCi: [0.0456, 0.6994], mcnemarP: 0.0313, discordant: { regressed: 6, improved: 0 }, significant: true },
   abBySource: {
     human: { wins: 1, ties: 0, losses: 0, total: 1, winRate: 1 },
     llm: { wins: 3, ties: 1, losses: 0, total: 4, winRate: 0.875 },
@@ -84,7 +85,7 @@ const REPORT = {
     judges: [{ judgeModel: 'local/qwen', wins: 3, ties: 1, losses: 0, total: 4, winRate: 0.875, positionSplits: 1 }],
   },
   deltas: { passRate: -0.75, meanScore: -0.25, costUsd: 0.002, medianActiveMs: 20, p90ActiveMs: 30, f1: -0.33, escalationRate: 0.25 },
-  cases: [{ caseId: 'c1', title: 'Case 1', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 }],
+  cases: [{ caseId: 'c1', title: 'Case 1', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140, candidateFailure: 'code_gate' }],
   checks: [{ check: 'quality.valid', baselineMetRate: 1, candidateMetRate: 0.5, deltaMetRate: -0.5, candidateEscalationRate: 0.1 }],
 };
 
@@ -224,6 +225,8 @@ describe('Evals', () => {
     expect(screen.getByText('regression')).toBeInTheDocument();
     expect(screen.getByText('F1')).toBeInTheDocument();
     expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
+    expect(screen.getByText('McNemar p=0.031 · significant')).toBeInTheDocument();
+    expect(screen.getByText('code gate ×2')).toBeInTheDocument();
     expect(screen.getByText('Human 100% (1/0/0)')).toBeInTheDocument();
     expect(screen.getByText('LLM 88% (3/1/0)')).toBeInTheDocument();
     expect(screen.getByText('Agree 100% (n=1)')).toBeInTheDocument();

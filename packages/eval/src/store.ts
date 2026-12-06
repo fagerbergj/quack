@@ -467,7 +467,21 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return Number(trials);
   }
 
-  function nextQueuedTrials(limit: number): EvalTrial[] {
+  function listRunsByStatus(statuses: RunStatus[]): EvalRun[] {
+    if (!statuses.length) return [];
+    const rows = db.prepare(`SELECT * FROM runs WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY created_at ASC`).all(...statuses) as DbRow[];
+    return rows.map(toRun);
+  }
+
+  function nextQueuedTrials(limit: number, runIds?: string[]): EvalTrial[] {
+    if (runIds) {
+      if (!runIds.length) return [];
+      const placeholders = runIds.map(() => '?').join(', ');
+      const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
+        WHERE t.status = 'queued' AND r.status IN ('queued', 'running') AND t.run_id IN (${placeholders})
+        ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(...runIds, limit) as DbRow[];
+      return rows.map(toTrial);
+    }
     const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
       WHERE t.status = 'queued' AND r.status IN ('queued', 'running') ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(limit) as DbRow[];
     return rows.map(toTrial);
@@ -599,7 +613,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     listRates, getRate, putRate,
     listDatasets, getDataset, createDataset, addDraftCase, getCaseByHash, listDraftCases, patchDraftCase, listVersions, getVersionCases, pinVersion,
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
-    createRun, getRun, listRuns, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
+    createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
     saveComparison, getComparison, listComparisons, savePreference, listPreferences, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }

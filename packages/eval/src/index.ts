@@ -5,6 +5,7 @@ export { openBlobStore, blobDirFor, sha256, isBlobHash, type BlobStore } from '.
 export { addTokens, emptyTokens, estimateCost, median, modelKey, percentile, primaryModelKey } from './rates.ts';
 export { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.ts';
 export { combineSwappedVerdicts, computeAbAgreement, dedupeAbPreferences, runBlindAbJudge, summarizeAbBySource, type BlindAbDeps, type BlindAbRequest } from './ab-judge.ts';
+export { classifyTrialFailure, computePassRateStats, mcnemarPValue, repeatReliability, summarizeFailures, wilsonInterval } from './stats.ts';
 export { buildDashboard, subjectLabel } from './dashboard.ts';
 export { buildLeaderboard } from './leaderboard.ts';
 export { runJudgeTrial, type JudgeRunnerDeps, type JudgeTrialOutput } from './judge-runner.ts';

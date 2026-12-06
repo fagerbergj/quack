@@ -16,8 +16,10 @@ export type EvalCase = {
 
 export type RunSummary = {
   totalTrials: number; completedTrials: number; failedTrials: number; passedTrials: number;
-  passRate: number; meanScore: number | null; medianActiveMs: number; p90ActiveMs: number;
+  passRate: number; passAtK?: number; passPowerK?: number;
+  meanScore: number | null; medianActiveMs: number; p90ActiveMs: number;
   medianJudgeMs: number; totalCostUsd: number; totalRequests: number;
+  failureCounts?: Record<string, number>;
   f1?: number | null; escalationRate?: number | null; outages?: number;
 };
 
@@ -34,12 +36,20 @@ export type ComparisonReport = {
   baseline: { id: string; name: string; gitSha: string; summary: RunSummary };
   candidate: { id: string; name: string; gitSha: string; summary: RunSummary };
   abBySource?: AbSourceBreakdown;
+  passRateStats?: {
+    baselineCi: [number, number] | null;
+    candidateCi: [number, number] | null;
+    mcnemarP: number | null;
+    discordant: { regressed: number; improved: number };
+    significant: boolean;
+  };
   deltas: { passRate: number; meanScore: number | null; costUsd: number; medianActiveMs: number; p90ActiveMs: number; f1: number | null; escalationRate: number | null };
   cases: Array<{
     caseId: string; title: string; status: string;
     baselinePassRate: number | null; candidatePassRate: number | null;
     baselineSessionKey?: string; candidateSessionKey?: string;
     baselineActiveMs: number; candidateActiveMs: number;
+    baselineFailure?: string | null; candidateFailure?: string | null;
   }>;
   checks: Array<{ check: string; baselineMetRate: number | null; candidateMetRate: number | null; deltaMetRate: number | null; candidateEscalationRate: number | null }>;
 };

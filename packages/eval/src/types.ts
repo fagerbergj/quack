@@ -257,12 +257,31 @@ export type EvalTrial = {
   finishedAt?: string;
 };
 
+export type FailureCategory =
+  | 'timeout'
+  | 'revision_cap'
+  | 'code_gate'
+  | 'severity_miscalibration'
+  | 'unverified_link'
+  | 'sandbox_error'
+  | 'other';
+
+export type PassRateStats = {
+  baselineCi: [number, number] | null;
+  candidateCi: [number, number] | null;
+  mcnemarP: number | null;
+  discordant: { regressed: number; improved: number };
+  significant: boolean;
+};
+
 export type RunSummary = {
   totalTrials: number;
   completedTrials: number;
   failedTrials: number;
   passedTrials: number;
   passRate: number;
+  passAtK?: number;
+  passPowerK?: number;
   meanScore: number | null;
   medianActiveMs: number;
   p90ActiveMs: number;
@@ -276,6 +295,7 @@ export type RunSummary = {
   tokensPerActiveSec?: number | null;
   meanTurns?: number;
   timeoutTrials?: number;
+  failureCounts?: Partial<Record<FailureCategory, number>>;
   totalCostUsd: number;
   totalRequests: number;
   caught?: number;
@@ -333,6 +353,8 @@ export type CaseComparison = {
   candidateWallMs?: number;
   baselineTokens?: number;
   candidateTokens?: number;
+  baselineFailure?: FailureCategory | null;
+  candidateFailure?: FailureCategory | null;
 };
 
 export type CheckComparison = {
@@ -355,6 +377,7 @@ export type ComparisonReport = {
   candidate: { id: string; name: string; gitSha: string; subject: EvalSubject; summary: RunSummary };
   ab?: AbTally;
   abBySource?: AbSourceBreakdown;
+  passRateStats?: PassRateStats;
   deltas: {
     passRate: number;
     meanScore: number | null;
@@ -496,6 +519,7 @@ export type DashboardArm = {
   meanTurns: number;
   meanRevisions: number;
   timeoutTrials: number;
+  failureCounts?: Partial<Record<FailureCategory, number>>;
   tokens: TokenUsage;
   totalTokens: number;
   cacheHitRate: number | null;
