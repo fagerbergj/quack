@@ -369,8 +369,42 @@ test('POST /datasets/:id/hydrate-bundles backfills missing git bundles and pins 
       assert.ok(ws?.gitBundleBlob, 'hydrated case has gitBundleBlob');
       assert.equal(ws?.baseSha, baseSha);
       assert.ok(app.blobs.has(ws!.gitBundleBlob!), 'bundle stored in blob store');
+
+      // Hydrating drafts replaces the original draft in place instead of leaving duplicate drafts.
+      const draftDs = app.store.createDataset({ name: 'draft-only', track: 'agent', description: '' });
+      app.store.addDraftCase({
+        id: 'pr-draft', datasetId: draftDs.id, track: 'agent', title: 'Draft PR',
+        body: { agentKind: 'reviewer', inputs: ['Review'], fixture: { docs: {}, workspace: { owner: 'acme', repo: 'demo', headSha } } },
+        provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+      });
+      const draftRes = await f(`http://eval/datasets/${draftDs.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gitRepoDir: repoDir }),
+      });
+      assert.equal(draftRes.status, 200);
+      const remainingDrafts = app.store.listDraftCases(draftDs.id);
+      assert.equal(remainingDrafts.length, 1, 'superseded draft deleted rather than duplicated');
+      assert.ok((remainingDrafts[0]!.body as { fixture: { workspace?: { gitBundleBlob?: string } } }).fixture.workspace?.gitBundleBlob);
+
+      // Invalid version rejected with 400.
+      const badVer = await f(`http://eval/datasets/${ds.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 0 }),
+      });
+      assert.equal(badVer.status, 400);
     } finally {
       await app.stop();
+    }
+
+    // Rejects explicit host paths when allowHostPaths is false.
+    const lockedApp = createEvalApp({ ...ctx, settings: { maxConcurrency: 1, defaultRetainDays: 7, allowHostPaths: false } }, { adapters: [], models: createModels() });
+    const lockedFetch = inProcessFetch((r, s) => lockedApp.handle(r, s));
+    try {
+      const ds = lockedApp.store.createDataset({ name: 'locked-ds', track: 'agent', description: '' });
+      const denied = await lockedFetch(`http://eval/datasets/${ds.id}/hydrate-bundles`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ gitRepoDir: repoDir }),
+      });
+      assert.equal(denied.status, 400);
+    } finally {
+      await lockedApp.stop();
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

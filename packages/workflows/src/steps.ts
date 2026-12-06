@@ -138,7 +138,12 @@ async function revise(step: Extract<Step, { kind: 'judged' }>, c: StepContext, m
     throw err;
   });
   const sealed = latestSealed(await c.api.snapshot(Artifacts, c.api.conversationId, c.ctx), step.artifact.kind)!;
-  if (refused && (refused.verdict.kind === 'deny' || !sealed.verdict)) throw new Error(refused.message);
+  if (refused && (refused.verdict.kind === 'deny' || !sealed.verdict)) {
+    if (!c.signal.aborted && (answer.turns || answer.cost)) {
+      await c.report({ cost: answer.cost, turns: answer.turns, usage: answer.usage });
+    }
+    throw new Error(refused.message);
+  }
   return c.api.memo<Revision>(key, { version: sealed.version, reply: answer.reply, cost: answer.cost, turns: answer.turns, usage: answer.usage, ...(refused && { failed: refused.message }) }, c.ctx);
 }
 
@@ -149,17 +154,22 @@ async function judgedStep(step: Extract<Step, { kind: 'judged' }>, c: StepContex
   let turns = 0;
   let usage = zeroUsage();
   let last = 0;
-  for (let revisions = 0; ; revisions++) {
-    const r = await revise(step, c, messages, revisions);
-    cost += r.cost;
-    turns += r.turns ?? 0;
-    usage = addStepUsage(usage, r.usage);
-    const verdict = (await sealedVersion(c.api, step.artifact.kind, r.version, c.ctx))!.verdict as Verdict | null;
-    // An unchanged answer reseals the same version, whose verdict cannot change: the step ends with it.
-    if (!r.failed || r.version === last) return { result: { version: r.version, revisions, passed: verdict?.passed ?? null, score: verdict?.score ?? null, gatesFailed: verdict?.gatesFailed ?? [] }, cost, turns, usage };
-    last = r.version;
-    const lines = feedback(verdict!.checks).map((l) => `- ${l}`).join('\n');
-    messages.push(r.reply as unknown as Message, { role: 'user', content: `The ${step.artifact.kind} built from that answer failed its checks:\n${lines}\nAnswer again with one JSON object that fixes each point and nothing else.`, timestamp: c.api.now() });
+  try {
+    for (let revisions = 0; ; revisions++) {
+      const r = await revise(step, c, messages, revisions);
+      cost += r.cost;
+      turns += r.turns ?? 0;
+      usage = addStepUsage(usage, r.usage);
+      const verdict = (await sealedVersion(c.api, step.artifact.kind, r.version, c.ctx))!.verdict as Verdict | null;
+      // An unchanged answer reseals the same version, whose verdict cannot change: the step ends with it.
+      if (!r.failed || r.version === last) return { result: { version: r.version, revisions, passed: verdict?.passed ?? null, score: verdict?.score ?? null, gatesFailed: verdict?.gatesFailed ?? [] }, cost, turns, usage };
+      last = r.version;
+      const lines = feedback(verdict!.checks).map((l) => `- ${l}`).join('\n');
+      messages.push(r.reply as unknown as Message, { role: 'user', content: `The ${step.artifact.kind} built from that answer failed its checks:\n${lines}\nAnswer again with one JSON object that fixes each point and nothing else.`, timestamp: c.api.now() });
+    }
+  } catch (err) {
+    if (!c.signal.aborted && (turns > 0 || cost > 0)) await c.report({ cost, turns, usage });
+    throw err;
   }
 }
 

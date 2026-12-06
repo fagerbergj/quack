@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject } from '@earendil-works/pi-durable';
 import type { EvalAdapter, RecordedSession, SealedArtifact } from '@quack/sdk';
 import { sha256, type BlobStore } from './blobs.ts';
@@ -230,10 +230,15 @@ function repoHasCommit(dir: string, sha: string): boolean {
   }
 }
 
+function isInside(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target));
+  return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+}
+
 function discoverSessionGitRepo(sessionDir: string, owner: string, repo: string, headSha: string): string | undefined {
   const ws = join(sessionDir, 'workspace');
   if (!existsSync(ws)) return undefined;
-  const candidates = [join(ws, repo), join(ws, owner, repo), join(ws, `${owner}-${repo}`)];
+  const candidates = [join(ws, repo), join(ws, owner, repo), join(ws, `${owner}-${repo}`)].filter((d) => isInside(ws, d));
   try {
     for (const ent of readdirSync(ws, { withFileTypes: true })) {
       if (ent.isDirectory()) candidates.push(join(ws, ent.name));
@@ -241,9 +246,10 @@ function discoverSessionGitRepo(sessionDir: string, owner: string, repo: string,
   } catch {}
   const seen = new Set<string>();
   for (const dir of candidates) {
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    if (repoHasCommit(dir, headSha)) return dir;
+    const abs = resolve(dir);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    if (repoHasCommit(abs, headSha)) return abs;
   }
   return undefined;
 }
@@ -262,18 +268,19 @@ function resolveBaseSha(repoDir: string, headSha: string, baseRef: string): stri
   return undefined;
 }
 
+function buildWorkspaceFixture(docs: Record<string, JsonObject>, blobs: BlobStore, gitRepoDir?: string, localDir?: string): WorkspaceFixture | undefined {
+  const pr = (docs['github.pr'] as { pr?: { owner: string; repo: string; baseRef?: string; baseSha?: string; headSha: string } } | undefined)?.pr;
+  if (!pr) return undefined;
+  const repoDir = gitRepoDir ?? (localDir ? discoverSessionGitRepo(localDir, pr.owner, pr.repo, pr.headSha) : undefined);
+  const baseSha = pr.baseSha ?? (repoDir ? resolveBaseSha(repoDir, pr.headSha, pr.baseRef ?? 'main') : undefined);
+  if (baseSha && !pr.baseSha) pr.baseSha = baseSha;
+  const bundle = repoDir ? bundleRepoRefs(repoDir, baseSha, pr.headSha, blobs) : undefined;
+  return { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
+}
+
 async function buildAgentBody(record: SessionRecord, agentKind: string, vcrEntries: VcrEntry[], blobs: BlobStore, gitRepoDir?: string, localDir?: string): Promise<AgentCaseBody> {
   const docs = Object.fromEntries(Object.entries(record.docs).filter(([k]) => !k.startsWith('pi.') && !k.startsWith('quack.')));
-  const prDoc = docs['github.pr'] as { pr?: { owner: string; repo: string; baseRef?: string; baseSha?: string; headSha: string } } | undefined;
-  const pr = prDoc?.pr;
-  let workspace: WorkspaceFixture | undefined;
-  if (pr) {
-    const repoDir = gitRepoDir ?? (localDir ? discoverSessionGitRepo(localDir, pr.owner, pr.repo, pr.headSha) : undefined);
-    const baseSha = pr.baseSha ?? (repoDir ? resolveBaseSha(repoDir, pr.headSha, pr.baseRef ?? 'main') : undefined);
-    if (baseSha && !pr.baseSha) pr.baseSha = baseSha;
-    const bundle = repoDir ? bundleRepoRefs(repoDir, baseSha, pr.headSha, blobs) : undefined;
-    workspace = { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
-  }
+  const workspace = buildWorkspaceFixture(docs, blobs, gitRepoDir, localDir);
   const httpCassetteBlob = await buildCassette(record, vcrEntries, blobs);
   const lastRun = record.runs.at(-1);
   const facts = lastRun?.results?.facts;
@@ -374,6 +381,33 @@ function resolveHydrateRepo(c: EvalCase, ws: WorkspaceFixture, opts: HydrateBund
   return undefined;
 }
 
+type CaseHydrateOutcome =
+  | { kind: 'skipped'; hash: string }
+  | { kind: 'hydrated'; hash: string }
+  | { kind: 'failed'; hash: string; reason: string };
+
+function hydrateSingleCase(c: EvalCase, store: EvalStore, blobs: BlobStore, opts: HydrateBundlesOptions): CaseHydrateOutcome {
+  if (c.track !== 'agent') return { kind: 'skipped', hash: c.hash };
+  const body = c.body as AgentCaseBody;
+  const ws = body.fixture?.workspace;
+  if (!ws?.owner || !ws.repo || !ws.headSha || (ws.gitBundleBlob && blobs.has(ws.gitBundleBlob))) {
+    return { kind: 'skipped', hash: c.hash };
+  }
+  const repoDir = resolveHydrateRepo(c, ws, opts);
+  if (!repoDir) return { kind: 'failed', hash: c.hash, reason: `no local git repo found containing ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const pr = (body.fixture.docs['github.pr'] as { pr?: { baseRef?: string; baseSha?: string } } | undefined)?.pr;
+  const baseSha = ws.baseSha ?? resolveBaseSha(repoDir, ws.headSha, pr?.baseRef ?? 'main');
+  if (!baseSha) return { kind: 'failed', hash: c.hash, reason: `could not resolve baseSha for ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const bundle = bundleRepoRefs(repoDir, baseSha, ws.headSha, blobs);
+  if (!bundle) return { kind: 'failed', hash: c.hash, reason: `failed to bundle ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const nextDocs = pr && !pr.baseSha
+    ? { ...body.fixture.docs, 'github.pr': { ...(body.fixture.docs['github.pr'] as Record<string, unknown>), pr: { ...pr, baseSha } } }
+    : body.fixture.docs;
+  const nextBody: AgentCaseBody = { ...body, fixture: { ...body.fixture, docs: nextDocs, workspace: { ...ws, baseSha, gitBundleBlob: bundle } } };
+  const updated = store.patchDraftCase(c.hash, { body: nextBody })!;
+  return { kind: 'hydrated', hash: updated.hash };
+}
+
 /** Backfills missing offline git bundles on an agent dataset's workspace cases and optionally pins a new version. */
 export function hydrateDatasetBundles(store: EvalStore, blobs: BlobStore, datasetId: string, opts: HydrateBundlesOptions = {}): HydrateBundlesResult {
   const ds = store.getDataset(datasetId);
@@ -388,46 +422,13 @@ export function hydrateDatasetBundles(store: EvalStore, blobs: BlobStore, datase
   const caseHashes: string[] = [];
 
   for (const c of sourceCases) {
-    if (c.track !== 'agent') { skipped++; caseHashes.push(c.hash); continue; }
-    const body = c.body as AgentCaseBody;
-    const ws = body.fixture?.workspace;
-    if (!ws?.owner || !ws.repo || !ws.headSha || (ws.gitBundleBlob && blobs.has(ws.gitBundleBlob))) {
-      skipped++;
-      caseHashes.push(c.hash);
-      continue;
-    }
-    const repoDir = resolveHydrateRepo(c, ws, opts);
-    if (!repoDir) {
-      failed.push({ caseId: c.id, reason: `no local git repo found containing ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` });
-      caseHashes.push(c.hash);
-      continue;
-    }
-    const pr = (body.fixture.docs['github.pr'] as { pr?: { baseRef?: string; baseSha?: string } } | undefined)?.pr;
-    const baseSha = ws.baseSha ?? resolveBaseSha(repoDir, ws.headSha, pr?.baseRef ?? 'main');
-    const bundle = bundleRepoRefs(repoDir, baseSha, ws.headSha, blobs);
-    if (!bundle) {
-      failed.push({ caseId: c.id, reason: `failed to bundle ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` });
-      caseHashes.push(c.hash);
-      continue;
-    }
-    const nextDocs = pr && baseSha && !pr.baseSha
-      ? { ...body.fixture.docs, 'github.pr': { ...(body.fixture.docs['github.pr'] as Record<string, unknown>), pr: { ...pr, baseSha } } }
-      : body.fixture.docs;
-    const nextBody: AgentCaseBody = {
-      ...body,
-      fixture: { ...body.fixture, docs: nextDocs, workspace: { ...ws, ...(baseSha && { baseSha }), gitBundleBlob: bundle } },
-    };
-    const draft = store.addDraftCase({
-      id: c.id, datasetId, track: c.track, title: c.title, tags: c.tags,
-      body: nextBody, labels: c.labels, provenance: c.provenance,
-    });
-    hydrated++;
-    caseHashes.push(draft.hash);
+    const res = hydrateSingleCase(c, store, blobs, opts);
+    caseHashes.push(res.hash);
+    if (res.kind === 'hydrated') hydrated++;
+    else if (res.kind === 'skipped') skipped++;
+    else failed.push({ caseId: c.id, reason: res.reason });
   }
 
-  let pinnedVersion: number | undefined;
-  if (opts.pinNote !== undefined && hydrated > 0) {
-    pinnedVersion = store.pinVersion(datasetId, opts.pinNote, caseHashes).version;
-  }
+  const pinnedVersion = opts.pinNote !== undefined && hydrated > 0 ? store.pinVersion(datasetId, opts.pinNote, caseHashes).version : undefined;
   return { datasetId, hydrated, skipped, failed, caseHashes, ...(pinnedVersion !== undefined && { pinnedVersion }) };
 }
