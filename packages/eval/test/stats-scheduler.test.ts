@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyTrialFailure, mcnemarPValue, summarizeFailures, wilsonInterval } from '../src/stats.ts';
-import { compareRuns, createScheduler, emptyTokens, openEvalStore, renderComparisonMarkdown, summarizeRun } from '../src/index.ts';
+import { classifyTrialFailure, compareRuns, createScheduler, emptyTokens, mcnemarPValue, openEvalStore, renderComparisonMarkdown, summarizeFailures, summarizeRun, wilsonInterval } from '../src/index.ts';
 import type { EvalRun, EvalTrial } from '../src/types.ts';
 
 function mkTrial(overrides: Partial<EvalTrial> = {}): EvalTrial {
@@ -44,6 +43,9 @@ test('classifyTrialFailure categorizes timeouts, revision caps, links, severity,
     'code_gate',
   );
   assert.equal(classifyTrialFailure(mkTrial({ passed: false })), 'other');
+  // Non-sandbox harness/provider errors must fall into 'other', never 'sandbox_error'.
+  assert.equal(classifyTrialFailure(mkTrial({ status: 'failed', error: 'ProviderError: 429 rate limit exceeded' })), 'other');
+  assert.equal(classifyTrialFailure(mkTrial({ status: 'failed', error: 'no agent bundle for "reviewer"' })), 'other');
 
   const counts = summarizeFailures([
     mkTrial({ id: 't1', passed: true }),
@@ -101,6 +103,7 @@ test('summarizeRun computes pass@k, pass^k, and failureCounts; compareRuns inclu
   const md = renderComparisonMarkdown(cmp);
   assert.match(md, /95% CI/);
   assert.match(md, /McNemar/);
+  assert.match(md, /Repeat pass@k \/ pass\^k/);
   assert.match(md, /timeout/);
 });
 

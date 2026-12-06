@@ -17,6 +17,7 @@ import { prepareWorkspace } from './git-mirror.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { emptyTokens, estimateCost } from './rates.ts';
 import { asJudged, readSession, type SessionRecord } from './record.ts';
+import { hasFailedCodeScores } from './stats.ts';
 import type {
   AgentCaseBody,
   AgentCriteria,
@@ -157,7 +158,7 @@ function budgetsOk(b: AgentCriteria['budgets'], metrics: TrialMetrics): boolean 
 function evaluateAgentPass(verdict: Verdict | null, assertions: AgentTrialAssertions, criteria: AgentCriteria, metrics: TrialMetrics, error?: string): boolean {
   if (error) return false;
   if (criteria.requireDelivered && !assertions.delivered) return false;
-  if (criteria.requireZeroCodeGatesFailed && Object.entries(assertions.codeScores).some(([k, v]) => k.endsWith('.code_gates_failed') && v > 0)) return false;
+  if (criteria.requireZeroCodeGatesFailed && hasFailedCodeScores(assertions.codeScores)) return false;
   if (verdict && !verdict.passed) return false;
   if (assertions.caught === false || assertions.falseBlock === true) return false;
   return budgetsOk(criteria.budgets, metrics);

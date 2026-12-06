@@ -15,10 +15,14 @@ function failedCheckIds(trial: EvalTrial): string[] {
   return [...gates, ...failedChecks];
 }
 
+/** True when any adapter code-gate score counter is positive. */
+export function hasFailedCodeScores(scores: Record<string, number> | undefined): boolean {
+  return Boolean(scores && Object.entries(scores).some(([k, v]) => k.endsWith('.code_gates_failed') && v > 0));
+}
+
 function hasFailedCodeGate(trial: EvalTrial): boolean {
   if ((trial.verdict?.gatesFailed?.length ?? 0) > 0) return true;
-  const scores = (trial.assertions as AgentTrialAssertions | undefined)?.codeScores;
-  return Boolean(scores && Object.entries(scores).some(([k, v]) => k.endsWith('.code_gates_failed') && v > 0));
+  return hasFailedCodeScores((trial.assertions as AgentTrialAssertions | undefined)?.codeScores);
 }
 
 function isNonPassingTrial(trial: EvalTrial): boolean {
@@ -40,7 +44,7 @@ function classifyVerdictFailure(trial: EvalTrial): FailureCategory {
 export function classifyTrialFailure(trial: EvalTrial): FailureCategory | null {
   if (!isNonPassingTrial(trial)) return null;
   if (isTimeoutError(trial.error)) return 'timeout';
-  if (trial.error && (SANDBOX_RE.test(trial.error) || (!trial.verdict && trial.status === 'failed'))) return 'sandbox_error';
+  if (trial.error && SANDBOX_RE.test(trial.error)) return 'sandbox_error';
   return classifyVerdictFailure(trial);
 }
 

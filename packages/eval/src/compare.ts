@@ -331,11 +331,18 @@ const fmtFailures = (f: RunSummary['failureCounts']) =>
 
 function statsRows(r: ComparisonReport): string[] {
   const s = r.passRateStats;
-  if (!s) return [];
-  const pStr = s.mcnemarP !== null ? `McNemar p=${s.mcnemarP.toFixed(4)}${s.significant ? ' (significant)' : ''}` : 'no discordant pairs';
-  const rows = [`| Pass rate 95% CI | ${fmtCi(s.baselineCi)} | ${fmtCi(s.candidateCi)} | ${pStr} |`];
-  const [bF, cF] = [r.baseline.summary.failureCounts, r.candidate.summary.failureCounts];
-  if (bF || cF) rows.push(`| Failure taxonomy | ${fmtFailures(bF)} | ${fmtFailures(cF)} | — |`);
+  const rows: string[] = [];
+  if (s) {
+    const pStr = s.mcnemarP !== null ? `McNemar p=${s.mcnemarP.toFixed(4)}${s.significant ? ' (significant)' : ''}` : 'no discordant pairs';
+    rows.push(`| Pass rate 95% CI | ${fmtCi(s.baselineCi)} | ${fmtCi(s.candidateCi)} | ${pStr} |`);
+  }
+  const [bSum, cSum] = [r.baseline.summary, r.candidate.summary];
+  if (bSum.passAtK != null || cSum.passAtK != null) {
+    rows.push(`| Repeat pass@k / pass^k | ${pct(bSum.passAtK)} / ${pct(bSum.passPowerK)} | ${pct(cSum.passAtK)} / ${pct(cSum.passPowerK)} | — |`);
+  }
+  if (bSum.failureCounts || cSum.failureCounts) {
+    rows.push(`| Failure taxonomy | ${fmtFailures(bSum.failureCounts)} | ${fmtFailures(cSum.failureCounts)} | — |`);
+  }
   return rows;
 }
 

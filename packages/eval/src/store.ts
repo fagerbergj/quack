@@ -458,7 +458,15 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return Number(trials);
   }
 
-  function nextQueuedTrials(limit: number): EvalTrial[] {
+  function nextQueuedTrials(limit: number, runIds?: string[]): EvalTrial[] {
+    if (runIds) {
+      if (!runIds.length) return [];
+      const placeholders = runIds.map(() => '?').join(', ');
+      const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
+        WHERE t.status = 'queued' AND r.status IN ('queued', 'running') AND t.run_id IN (${placeholders})
+        ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(...runIds, limit) as DbRow[];
+      return rows.map(toTrial);
+    }
     const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
       WHERE t.status = 'queued' AND r.status IN ('queued', 'running') ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(limit) as DbRow[];
     return rows.map(toTrial);

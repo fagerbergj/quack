@@ -25,12 +25,31 @@ const FAILURE_LABEL: Record<string, string> = {
   other: 'other',
 };
 
+function FailureBadges({ label, counts }: { label: string; counts?: Record<string, number> }) {
+  const entries = Object.entries(counts ?? {}).filter(([, n]) => n > 0);
+  if (!entries.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      <span className="text-muted">{label}:</span>
+      {entries.map(([cat, n]) => (
+        <Badge key={cat} tone="danger">{FAILURE_LABEL[cat] ?? cat} ×{n}</Badge>
+      ))}
+    </div>
+  );
+}
+
 function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
   const stats = report.passRateStats;
-  const failures = Object.entries(report.candidate.summary.failureCounts ?? {}).filter(([, n]) => n > 0);
-  if (!stats && failures.length === 0) return null;
+  const hasBaseFail = Object.values(report.baseline.summary.failureCounts ?? {}).some((n) => n > 0);
+  const hasCandFail = Object.values(report.candidate.summary.failureCounts ?? {}).some((n) => n > 0);
+  if (!stats && !hasBaseFail && !hasCandFail) return null;
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs tabular-nums">
+      {stats?.baselineCi && (
+        <span className="text-muted">
+          Base 95% CI {fmtPct(stats.baselineCi[0], 1)}–{fmtPct(stats.baselineCi[1], 1)}
+        </span>
+      )}
       {stats?.candidateCi && (
         <span className="text-ink-2">
           Cand 95% CI {fmtPct(stats.candidateCi[0], 1)}–{fmtPct(stats.candidateCi[1], 1)}
@@ -41,14 +60,8 @@ function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
           McNemar p={stats.mcnemarP.toFixed(3)}{stats.significant ? ' · significant' : ''}
         </Badge>
       )}
-      {failures.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          <span className="text-muted">Failures:</span>
-          {failures.map(([cat, n]) => (
-            <Badge key={cat} tone="danger">{FAILURE_LABEL[cat] ?? cat} ×{n}</Badge>
-          ))}
-        </div>
-      )}
+      <FailureBadges label="Base failures" counts={report.baseline.summary.failureCounts} />
+      <FailureBadges label="Cand failures" counts={report.candidate.summary.failureCounts} />
     </div>
   );
 }
