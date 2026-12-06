@@ -15,16 +15,41 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
 
+function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; lastRun?: AbJudgeRunReport }) {
+  const ag = ab?.agreement;
+  return (
+    <div className="flex flex-wrap items-center gap-2 tabular-nums">
+      <span className="font-semibold text-ink">Blind A/B</span>
+      {ab && ab.human.total > 0 && (
+        <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>
+      )}
+      {ab && ab.llm.total > 0 && (
+        <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>
+      )}
+      {ag && (
+        <Badge tone={ag.exactRate != null && ag.exactRate >= 0.8 ? 'success' : 'warning'}>
+          Agree {fmtPct(ag.exactRate)} (n={ag.overlap})
+        </Badge>
+      )}
+      {lastRun && (
+        <span role="status" className="text-muted">
+          Ran {lastRun.judgeModel}: {lastRun.winsRight}W/{lastRun.ties}T/{lastRun.winsLeft}L ({lastRun.positionSplits} splits)
+        </span>
+      )}
+    </div>
+  );
+}
+
 function BlindAbBar({ report, models, onRefresh, onError }: {
   report: ComparisonReport; models: DeploymentModelRow[]; onRefresh?: () => void; onError: (m: string) => void;
 }) {
-  const [judge, setJudge] = useState(() => (models[0] ? `${models[0].provider}/${models[0].modelId}` : ''));
+  const defaultJudge = models[0] ? `${models[0].provider}/${models[0].modelId}` : '';
+  const [judge, setJudge] = useState(defaultJudge);
   const [busy, setBusy] = useState(false);
   const [lastRun, setLastRun] = useState<AbJudgeRunReport>();
-  const activeJudge = judge || (models[0] ? `${models[0].provider}/${models[0].modelId}` : '');
+  const activeJudge = judge || defaultJudge;
   const ab = report.abBySource;
-  const hasSummary = Boolean(ab && (ab.human.total > 0 || ab.llm.total > 0));
-  if (!hasSummary && models.length === 0) return null;
+  if (!ab?.human.total && !ab?.llm.total && models.length === 0) return null;
 
   const trigger = async () => {
     const ref = splitModel(activeJudge);
@@ -42,25 +67,7 @@ function BlindAbBar({ report, models, onRefresh, onError }: {
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2.5 text-xs">
-      <div className="flex flex-wrap items-center gap-2 tabular-nums">
-        <span className="font-semibold text-ink">Blind A/B</span>
-        {ab && ab.human.total > 0 && (
-          <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>
-        )}
-        {ab && ab.llm.total > 0 && (
-          <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>
-        )}
-        {ab?.agreement && (
-          <Badge tone={ab.agreement.exactRate != null && ab.agreement.exactRate >= 0.8 ? 'success' : 'warning'}>
-            Agree {fmtPct(ab.agreement.exactRate)} (n={ab.agreement.overlap})
-          </Badge>
-        )}
-        {lastRun && (
-          <span role="status" className="text-muted">
-            Ran {lastRun.judgeModel}: {lastRun.winsRight}W/{lastRun.ties}T/{lastRun.winsLeft}L ({lastRun.positionSplits} splits)
-          </span>
-        )}
-      </div>
+      <BlindAbBadges ab={ab} lastRun={lastRun} />
       {models.length > 0 && (
         <div className="flex items-center gap-1.5">
           <Select compact aria-label="Blind A/B judge model" value={activeJudge} onChange={(e) => setJudge(e.target.value)} className="bg-surface">
