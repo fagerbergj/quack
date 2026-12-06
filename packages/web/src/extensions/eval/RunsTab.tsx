@@ -45,7 +45,7 @@ export function RunsTab({ runs, datasets, models, reload, setError, onBack }: {
       <SearchFilter label="Search runs" text={text} onText={setText} fields={FIELDS} values={filters} onValues={setFilters} />
 
       {launching && <LaunchForm datasets={datasets} models={models} onStarted={() => (setLaunching(false), reload())} onCancel={() => setLaunching(false)} onError={setError} />}
-      <ActiveComparison actions={actions} onError={setError} />
+      <ActiveComparison actions={actions} models={models} onError={setError} />
 
       {visible.length === 0 ? (
         <EmptyState title="No matching eval runs." />

@@ -1,3 +1,4 @@
+import { dedupeAbPreferences } from './ab-judge.ts';
 import { summarizeRun } from './compare.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
@@ -35,7 +36,7 @@ function trialScore(t: EvalTrial): number | null {
 
 function humanTallies(runId: string, prefs: AbPreference[]) {
   let [wins, losses, ties] = [0, 0, 0];
-  for (const p of prefs) {
+  for (const p of dedupeAbPreferences(prefs)) {
     if (p.leftRunId !== runId && p.rightRunId !== runId) continue;
     if (p.winner === 'tie') ties++;
     else if ((p.leftRunId === runId && p.winner === 'left') || (p.rightRunId === runId && p.winner === 'right')) wins++;

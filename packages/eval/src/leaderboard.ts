@@ -1,3 +1,4 @@
+import { dedupeAbPreferences } from './ab-judge.ts';
 import { summarizeRun } from './compare.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
@@ -51,7 +52,7 @@ function isBetter(a: Candidate, b: Candidate, mode: LeaderboardMode): boolean {
 
 function modelAbTallies(modelKey: string, runModel: Map<string, string>, prefs: AbPreference[]) {
   let [wins, ties, losses] = [0, 0, 0];
-  for (const p of prefs) {
+  for (const p of dedupeAbPreferences(prefs)) {
     const [lm, rm] = [runModel.get(p.leftRunId), runModel.get(p.rightRunId)];
     if (!lm || !rm || lm === rm) continue;
     if (lm !== modelKey && rm !== modelKey) continue;

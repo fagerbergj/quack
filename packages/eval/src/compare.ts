@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { dedupeAbPreferences, summarizeAbBySource } from './ab-judge.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, totalTokensOf } from './rates.ts';
 import type {
   AbPreference,
@@ -158,7 +159,7 @@ const RANK: Record<CaseComparison['status'], number> = { regressed: 0, flaky: 1,
 
 function headToHeadAb(baseRunId: string, candRunId: string, prefs: AbPreference[]): AbTally {
   let [wins, ties, losses] = [0, 0, 0];
-  for (const p of prefs) {
+  for (const p of dedupeAbPreferences(prefs)) {
     const direct = p.leftRunId === baseRunId && p.rightRunId === candRunId;
     const swapped = p.leftRunId === candRunId && p.rightRunId === baseRunId;
     if (!direct && !swapped) continue;
@@ -249,6 +250,7 @@ export function compareRuns(
     baseline: { id: base.id, name: base.name, gitSha: base.gitSha, subject: base.subject, summary: bSum },
     candidate: { id: cand.id, name: cand.name, gitSha: cand.gitSha, subject: cand.subject, summary: cSum },
     ab: headToHeadAb(base.id, cand.id, preferences),
+    abBySource: summarizeAbBySource(base.id, cand.id, preferences),
     deltas: buildDeltas(bSum, cSum),
     cases,
     checks: compareChecks(base, baseTrials, cand, candTrials),
