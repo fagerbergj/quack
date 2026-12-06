@@ -12,6 +12,7 @@ const USAGE = [
   '  dataset-create <name> --track agent|judge [--description TEXT]',
   '  capture <session-key> --dataset <id|name> [--from URL] [--export-file FILE] [--git-repo DIR] [--kind K] [--version N] [--title T]',
   '  pin <dataset> [--note TEXT]',
+  '  hydrate-bundles <dataset> [--git-repo DIR] [--repo-dirs owner/repo=DIR,...] [--version N] [--note TEXT]',
   '  suites',
   '  suite-create <name> --track agent|judge --dataset <id|name> [--repeat N] [--network strict-offline|record|live]',
   '  suite-run <suite> --agent <name> [--model p/m] [--name N] | --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>]',
@@ -61,7 +62,7 @@ const boolOpt = { type: 'boolean' } as const;
 const OPTS = {
   url: strOpt, track: strOpt, mode: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
   agent: strOpt, model: strOpt, name: strOpt, repeat: strOpt, network: strOpt, judge: strOpt, 'decision-model': strOpt,
-  tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
+  tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, 'repo-dirs': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
   json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
 } as const;
 
@@ -123,6 +124,25 @@ const HANDLERS: Record<string, Handler> = {
   pin: async (api, pos, v) => {
     const data = await api<{ version: number; caseHashes: string[] }>('POST', `/datasets/${encodeURIComponent(pos[0] ?? '')}/versions`, { note: v.note ?? '' });
     return { data, text: `pinned v${data.version} (${data.caseHashes.length} cases)` };
+  },
+  'hydrate-bundles': async (api, pos, v) => {
+    let repoDirs: Record<string, string> | undefined;
+    if (v['repo-dirs']) {
+      repoDirs = {};
+      for (const raw of v['repo-dirs'].split(',')) {
+        const i = raw.indexOf('=');
+        const [k, val] = i > 0 ? [raw.slice(0, i).trim(), raw.slice(i + 1).trim()] : ['', ''];
+        if (!k || !val) throw new Error(`--repo-dirs entry must be owner/repo=DIR, got "${raw}"`);
+        repoDirs[k] = val;
+      }
+    }
+    const data = await api<{ hydrated: number; skipped: number; failed: Array<{ caseId: string; reason: string }>; pinnedVersion?: number }>(
+      'POST',
+      `/datasets/${encodeURIComponent(pos[0] ?? '')}/hydrate-bundles`,
+      { ...(v.version && { version: Number(v.version) }), ...(v['git-repo'] && { gitRepoDir: v['git-repo'] }), ...(repoDirs && { repoDirs }), ...(v.note !== undefined && { pinNote: v.note }) },
+    );
+    const pin = data.pinnedVersion !== undefined ? `  pinned=v${data.pinnedVersion}` : '';
+    return { data, text: `hydrated=${data.hydrated}  skipped=${data.skipped}  failed=${data.failed.length}${pin}` };
   },
   suites: async (api) => {
     const data = await api<{ suites: Array<{ id: string; name: string; track: string; datasetId: string; datasetVersion: number | 'latest'; defaultRepeat: number; baselineRunId?: string | null }> }>('GET', '/suites');

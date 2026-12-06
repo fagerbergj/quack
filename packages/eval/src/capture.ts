@@ -1,13 +1,13 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject } from '@earendil-works/pi-durable';
 import type { EvalAdapter, RecordedSession, SealedArtifact } from '@quack/sdk';
 import { sha256, type BlobStore } from './blobs.ts';
 import { asJudged, readSession, type SessionRecord } from './record.ts';
-import type { NewCaseInput } from './store.ts';
-import type { AgentCaseBody, AgentFixture, EvalTrack, JudgeCaseBody, JudgeVersionInput, ScriptedVerdict, WorkspaceFixture } from './types.ts';
+import type { EvalStore, NewCaseInput } from './store.ts';
+import type { AgentCaseBody, AgentFixture, EvalCase, EvalTrack, JudgeCaseBody, JudgeVersionInput, ScriptedVerdict, WorkspaceFixture } from './types.ts';
 import type { VcrEntry } from './vcr.ts';
 
 export type CaptureRequest = {
@@ -220,26 +220,73 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
   return { artifactKind: kind, ...(rubricName && { rubricName }), versions };
 }
 
-function resolveBaseSha(repoDir: string, headSha: string, baseRef: string): string | undefined {
+function repoHasCommit(dir: string, sha: string): boolean {
+  if (!existsSync(join(dir, '.git'))) return false;
   try {
-    return execFileSync('git', ['-C', repoDir, 'merge-base', `origin/${baseRef}`, headSha], { encoding: 'utf8', stdio: 'pipe' }).trim()
-      || execFileSync('git', ['-C', repoDir, 'rev-parse', `${headSha}^`], { encoding: 'utf8', stdio: 'pipe' }).trim();
+    execFileSync('git', ['-C', dir, 'cat-file', '-e', `${sha}^{commit}`], { stdio: 'pipe' });
+    return true;
   } catch {
-    return undefined;
+    return false;
   }
 }
 
-async function buildAgentBody(record: SessionRecord, agentKind: string, vcrEntries: VcrEntry[], blobs: BlobStore, gitRepoDir?: string): Promise<AgentCaseBody> {
-  const docs = Object.fromEntries(Object.entries(record.docs).filter(([k]) => !k.startsWith('pi.') && !k.startsWith('quack.')));
-  const prDoc = docs['github.pr'] as { pr?: { owner: string; repo: string; baseRef?: string; baseSha?: string; headSha: string } } | undefined;
-  const pr = prDoc?.pr;
-  let workspace: WorkspaceFixture | undefined;
-  if (pr) {
-    const baseSha = pr.baseSha ?? (gitRepoDir ? resolveBaseSha(gitRepoDir, pr.headSha, pr.baseRef ?? 'main') : undefined);
-    if (baseSha && !pr.baseSha) pr.baseSha = baseSha;
-    const bundle = gitRepoDir ? bundleRepoRefs(gitRepoDir, baseSha, pr.headSha, blobs) : undefined;
-    workspace = { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
+function isInside(root: string, target: string): boolean {
+  if (!existsSync(target)) return false;
+  try {
+    const rel = relative(realpathSync(root), realpathSync(target));
+    return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
+  } catch {
+    return false;
   }
+}
+
+function discoverSessionGitRepo(sessionDir: string, owner: string, repo: string, headSha: string): string | undefined {
+  const ws = join(sessionDir, 'workspace');
+  if (!existsSync(ws)) return undefined;
+  const candidates = [join(ws, repo), join(ws, owner, repo), join(ws, `${owner}-${repo}`)].filter((d) => isInside(ws, d));
+  try {
+    for (const ent of readdirSync(ws, { withFileTypes: true })) {
+      if (ent.isDirectory()) candidates.push(join(ws, ent.name));
+    }
+  } catch {}
+  const seen = new Set<string>();
+  for (const dir of candidates) {
+    const abs = resolve(dir);
+    if (seen.has(abs)) continue;
+    seen.add(abs);
+    if (repoHasCommit(abs, headSha)) return abs;
+  }
+  return undefined;
+}
+
+function resolveBaseSha(repoDir: string, headSha: string, baseRef: string): string | undefined {
+  for (const args of [
+    ['merge-base', `origin/${baseRef}`, headSha],
+    ['merge-base', baseRef, headSha],
+    ['rev-parse', `${headSha}^`],
+  ]) {
+    try {
+      const out = execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
+      if (out) return out;
+    } catch {}
+  }
+  return undefined;
+}
+
+function buildWorkspaceFixture(docs: Record<string, JsonObject>, blobs: BlobStore, gitRepoDir?: string, localDir?: string): WorkspaceFixture | undefined {
+  const pr = (docs['github.pr'] as { pr?: { owner: string; repo: string; baseRef?: string; baseSha?: string; headSha: string } } | undefined)?.pr;
+  if (!pr) return undefined;
+  const repoDir = gitRepoDir ?? (localDir ? discoverSessionGitRepo(localDir, pr.owner, pr.repo, pr.headSha) : undefined);
+  const baseSha = pr.baseSha ?? (repoDir ? resolveBaseSha(repoDir, pr.headSha, pr.baseRef ?? 'main') : undefined);
+  if (baseSha && !pr.baseSha) pr.baseSha = baseSha;
+  // Require baseSha before bundling so capture never writes a head-only offline mirror that cannot diff.
+  const bundle = repoDir && baseSha ? bundleRepoRefs(repoDir, baseSha, pr.headSha, blobs) : undefined;
+  return { owner: pr.owner, repo: pr.repo, baseSha, headSha: pr.headSha, ...(bundle && { gitBundleBlob: bundle }) };
+}
+
+async function buildAgentBody(record: SessionRecord, agentKind: string, vcrEntries: VcrEntry[], blobs: BlobStore, gitRepoDir?: string, localDir?: string): Promise<AgentCaseBody> {
+  const docs = Object.fromEntries(Object.entries(record.docs).filter(([k]) => !k.startsWith('pi.') && !k.startsWith('quack.')));
+  const workspace = buildWorkspaceFixture(docs, blobs, gitRepoDir, localDir);
   const httpCassetteBlob = await buildCassette(record, vcrEntries, blobs);
   const lastRun = record.runs.at(-1);
   const facts = lastRun?.results?.facts;
@@ -272,12 +319,12 @@ async function mergeLocalSession(record: SessionRecord, dir: string): Promise<vo
   }
 }
 
-async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ record: SessionRecord; vcrEntries: VcrEntry[]; agentKind: string; title: string }> {
+async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ record: SessionRecord; vcrEntries: VcrEntry[]; agentKind: string; title: string; localDir?: string }> {
   if (req.sessionDir) {
     const record = await readSession(req.sessionDir);
     const agentKind = readOptionalText(join(req.sessionDir, 'agent')) ?? 'unknown';
     const title = readOptionalText(join(req.sessionDir, 'title')) ?? readOptionalText(join(req.sessionDir, 'session-key')) ?? req.sessionDir;
-    return { record, vcrEntries: [], agentKind, title };
+    return { record, vcrEntries: [], agentKind, title, localDir: req.sessionDir };
   }
   let exp: ExportedSession;
   if (req.exportFile) {
@@ -294,15 +341,15 @@ async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ rec
   const { record, vcrEntries } = recordFromExport(exp);
   const localDir = req.sessionKey && !req.sourceUrl ? deps.localSessionDir?.(req.sessionKey) : undefined;
   if (localDir) await mergeLocalSession(record, localDir);
-  return { record, vcrEntries, agentKind: exp.session.agent, title: exp.session.title || exp.session.key };
+  return { record, vcrEntries, agentKind: exp.session.agent, title: exp.session.title || exp.session.key, localDir };
 }
 
 /** Captures a real Quack session (via distributor export, export file, or local session dir) into a draft Case. */
 export async function captureCase(req: CaptureRequest, deps: CaptureDeps): Promise<NewCaseInput> {
-  const { record, vcrEntries, agentKind, title } = await loadExport(req, deps);
+  const { record, vcrEntries, agentKind, title, localDir } = await loadExport(req, deps);
   const body = req.track === 'judge'
     ? await buildJudgeBody(record, deps.adapters, deps.blobs, req.artifactKind, req.version)
-    : await buildAgentBody(record, agentKind, vcrEntries, deps.blobs, req.gitRepoDir);
+    : await buildAgentBody(record, agentKind, vcrEntries, deps.blobs, req.gitRepoDir, localDir);
   return {
     datasetId: req.datasetId,
     track: req.track,
@@ -312,4 +359,82 @@ export async function captureCase(req: CaptureRequest, deps: CaptureDeps): Promi
     labels: {},
     provenance: { sourceSessionKey: req.sessionKey, sourceVersion: req.version, capturedAt: (deps.now ?? (() => new Date()))().toISOString(), notes: req.notes },
   };
+}
+
+export type HydrateBundlesOptions = {
+  version?: number;
+  gitRepoDir?: string;
+  repoDirs?: Record<string, string>;
+  pinNote?: string;
+  localSessionDir?: (sessionKey: string) => string | undefined;
+};
+
+export type HydrateBundlesResult = {
+  datasetId: string;
+  hydrated: number;
+  skipped: number;
+  failed: Array<{ caseId: string; reason: string }>;
+  caseHashes: string[];
+  pinnedVersion?: number;
+};
+
+function resolveHydrateRepo(c: EvalCase, ws: WorkspaceFixture, opts: HydrateBundlesOptions): string | undefined {
+  const key = ws.owner && ws.repo ? `${ws.owner}/${ws.repo}` : '';
+  const explicit = (key && opts.repoDirs?.[key]) || opts.gitRepoDir;
+  if (explicit && ws.headSha && repoHasCommit(explicit, ws.headSha)) return explicit;
+  const sessDir = c.provenance.sourceSessionKey ? opts.localSessionDir?.(c.provenance.sourceSessionKey) : undefined;
+  if (sessDir && ws.owner && ws.repo && ws.headSha) return discoverSessionGitRepo(sessDir, ws.owner, ws.repo, ws.headSha);
+  return undefined;
+}
+
+type CaseHydrateOutcome =
+  | { kind: 'skipped'; hash: string }
+  | { kind: 'hydrated'; hash: string }
+  | { kind: 'failed'; hash: string; reason: string };
+
+function hydrateSingleCase(c: EvalCase, store: EvalStore, blobs: BlobStore, opts: HydrateBundlesOptions): CaseHydrateOutcome {
+  if (c.track !== 'agent') return { kind: 'skipped', hash: c.hash };
+  const body = c.body as AgentCaseBody;
+  const ws = body.fixture?.workspace;
+  if (!ws?.owner || !ws.repo || !ws.headSha || (ws.gitBundleBlob && blobs.has(ws.gitBundleBlob))) {
+    return { kind: 'skipped', hash: c.hash };
+  }
+  const repoDir = resolveHydrateRepo(c, ws, opts);
+  if (!repoDir) return { kind: 'failed', hash: c.hash, reason: `no local git repo found containing ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const pr = (body.fixture.docs['github.pr'] as { pr?: { baseRef?: string; baseSha?: string } } | undefined)?.pr;
+  const baseSha = ws.baseSha ?? resolveBaseSha(repoDir, ws.headSha, pr?.baseRef ?? 'main');
+  if (!baseSha) return { kind: 'failed', hash: c.hash, reason: `could not resolve baseSha for ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const bundle = bundleRepoRefs(repoDir, baseSha, ws.headSha, blobs);
+  if (!bundle) return { kind: 'failed', hash: c.hash, reason: `failed to bundle ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  const nextDocs = pr && !pr.baseSha
+    ? { ...body.fixture.docs, 'github.pr': { ...(body.fixture.docs['github.pr'] as Record<string, unknown>), pr: { ...pr, baseSha } } }
+    : body.fixture.docs;
+  const nextBody: AgentCaseBody = { ...body, fixture: { ...body.fixture, docs: nextDocs, workspace: { ...ws, baseSha, gitBundleBlob: bundle } } };
+  const updated = store.patchDraftCase(c.hash, { body: nextBody })!;
+  return { kind: 'hydrated', hash: updated.hash };
+}
+
+/** Backfills missing offline git bundles on an agent dataset's workspace cases and optionally pins a new version. */
+export function hydrateDatasetBundles(store: EvalStore, blobs: BlobStore, datasetId: string, opts: HydrateBundlesOptions = {}): HydrateBundlesResult {
+  const ds = store.getDataset(datasetId);
+  if (!ds) throw new Error(`no such dataset: ${datasetId}`);
+  const sourceCases = opts.version !== undefined
+    ? store.getVersionCases(datasetId, opts.version)
+    : ds.latestVersion > 0
+      ? store.getVersionCases(datasetId, ds.latestVersion)
+      : store.listDraftCases(datasetId);
+  let [hydrated, skipped] = [0, 0];
+  const failed: Array<{ caseId: string; reason: string }> = [];
+  const caseHashes: string[] = [];
+
+  for (const c of sourceCases) {
+    const res = hydrateSingleCase(c, store, blobs, opts);
+    caseHashes.push(res.hash);
+    if (res.kind === 'hydrated') hydrated++;
+    else if (res.kind === 'skipped') skipped++;
+    else failed.push({ caseId: c.id, reason: res.reason });
+  }
+
+  const pinnedVersion = opts.pinNote !== undefined && hydrated > 0 ? store.pinVersion(datasetId, opts.pinNote, caseHashes).version : undefined;
+  return { datasetId, hydrated, skipped, failed, caseHashes, ...(pinnedVersion !== undefined && { pinnedVersion }) };
 }

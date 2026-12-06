@@ -9,7 +9,7 @@ import { buildModels, parseDeployment, resolveDeployment } from '@quack/session'
 import { adaptersOf } from './adapters.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
-import { captureCase } from './capture.ts';
+import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard } from './dashboard.ts';
 import { buildLeaderboard } from './leaderboard.ts';
@@ -428,6 +428,25 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       send(res, 201, store.pinVersion(ds.id, typeof b.note === 'string' ? b.note : '', Array.isArray(b.caseHashes) ? b.caseHashes : undefined));
+    }],
+    [/^\/datasets\/([^/]+)\/hydrate-bundles$/, async ({ method, match, req, res }) => {
+      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      const ds = needDataset(match[1]);
+      const b = await readJson(req);
+      if (!settings.allowHostPaths && (b.gitRepoDir || b.repoDirs)) {
+        throw new BadRequest('gitRepoDir and repoDirs require eval.settings.allowHostPaths');
+      }
+      const version = b.version === undefined ? undefined : Number(b.version);
+      if (version !== undefined && (!Number.isInteger(version) || version < 1)) throw new BadRequest('version must be a positive integer');
+      const repoDirs = b.repoDirs && typeof b.repoDirs === 'object' && !Array.isArray(b.repoDirs) ? (b.repoDirs as Record<string, string>) : undefined;
+      send(res, 200, hydrateDatasetBundles(store, blobs, ds.id, {
+        version,
+        gitRepoDir: typeof b.gitRepoDir === 'string' && b.gitRepoDir ? b.gitRepoDir : undefined,
+        repoDirs,
+        pinNote: typeof b.pinNote === 'string' ? b.pinNote : undefined,
+        // Scoped to the distributor's managed sessions dir (matching /cases/capture).
+        localSessionDir,
+      }));
     }],
     [/^\/datasets\/([^/]+)\/cases$/, async ({ method, match, url, req, res }) => {
       const ds = needDataset(match[1]);

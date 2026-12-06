@@ -1,6 +1,8 @@
 import type { JsonValue } from '@earendil-works/chord';
 import { defineDoc } from '@earendil-works/pi-durable';
 
+export type StepUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };
+
 // Documents are strict JSON, so absent values are null rather than optional fields.
 export type StepRecord = {
   name: string;
@@ -9,6 +11,10 @@ export type StepRecord = {
   startedAt: number | null;
   durationMs: number | null;
   cost: number;
+  /** LLM calls made by this step; absent on records written before it existed. */
+  turns?: number;
+  /** Token totals across this step's LLM calls; absent on records written before it existed. */
+  usage?: StepUsage;
   /** Set by steps that work through units (pages); absent on records written before it existed. */
   progress?: { done: number; total: number } | null;
   error: string | null;
