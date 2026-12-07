@@ -65,7 +65,7 @@ const isSimilar = (dist: number, { shared, jaccard, containment }: ReturnType<ty
 
 // Scores how likely two findings describe the same issue across line shifts and minor rewording; 0 means no match.
 function matchScore(cur: MatchEntry, prev: MatchEntry): number {
-  if (cur.path !== prev.path || (cur.label === 'blocking' && prev.label !== 'blocking')) return 0;
+  if (cur.path !== prev.path || cur.label !== prev.label) return 0;
   if (cur.norm && cur.norm === prev.norm) return 2;
   if (!cur.path || cur.line === undefined || prev.line === undefined) return 0;
   const dist = Math.abs(cur.line - prev.line);
@@ -91,17 +91,18 @@ function claimMatch(cur: MatchEntry, pool: MatchEntry[], used: Set<number>): boo
 const unanchored = (f: Finding) => `- ${f.label}${f.anchor ? ` (${f.anchor})` : ''}: ${f.path ? `${f.path}:${f.line} — ` : ''}${f.text}`;
 const EVIDENCE_SKIP = new Set(['takeaway', 'verdict', 'findings', 'approach']);
 
-type Rendered = { approach: Finding[]; inline: Finding[]; unposted: Finding[]; open: number; resolved?: number };
+type Rendered = { approach: Finding[]; inline: Finding[]; unposted: Finding[]; openPrior: number; openThreads: number; resolved?: number };
 
 // GitHub already shows the verdict (the review state) and each inline finding, so the body keeps the takeaway, approach & scope, what is not inline, and the evidence collapsed.
 function render(r: ParsedReview, x: Rendered): string {
   const out = [r.sections.takeaway?.trim() || `Verdict: ${r.verdict}.`];
   if (x.approach.length) out.push(['Approach & scope:', ...x.approach.map(unanchored)].join('\n'));
-  const progress = x.resolved !== undefined
-    ? `Since the last review: ${x.resolved} no longer raised, ${x.open} still open in their threads.`
-    : x.open > 0 ? `${x.open} still open in earlier threads.` : '';
-  const notes = [x.inline.length ? `${countFindings(x.inline)} inline.` : '', progress].filter(Boolean);
-  if (notes.length) out.push(notes.join(' '));
+  const parts = [
+    x.inline.length ? `${countFindings(x.inline)} inline.` : '',
+    x.resolved !== undefined ? `Since the last review: ${x.resolved} no longer raised, ${x.openPrior} still open in their threads.` : '',
+    x.openThreads > 0 ? `${x.openThreads} ${x.resolved !== undefined ? 'also ' : ''}still open in earlier threads.` : '',
+  ].filter(Boolean);
+  if (parts.length) out.push(parts.join(' '));
   if (x.unposted.length) out.push(['Not anchored to a diff line:', ...x.unposted.map(unanchored)].join('\n'));
   const evidence = Object.entries(r.sections).filter(([k, v]) => !EVIDENCE_SKIP.has(k) && v.trim()).map(([k, v]) => `**${k[0].toUpperCase()}${k.slice(1)}**\n\n${v.trim()}`);
   if (evidence.length) out.push(`<details><summary>What I checked</summary>\n\n${evidence.join('\n\n')}\n\n</details>`);
@@ -121,21 +122,23 @@ export function splitReview(content: string, diff: string, files: string[], repo
   const comments: InlineComment[] = [];
   const inline: Finding[] = [];
   const unposted: Finding[] = [];
-  let open = 0;
+  let openThreads = 0;
   for (const f of codeFindings) {
     const path = f.path && f.line ? resolveCitedPath(files, repoName, f.path) : undefined;
     const entry = entryOf(f, files, repoName);
     const inPrior = priorPool ? claimMatch(entry, priorPool, usedPrior) : false;
     const inThread = claimMatch(entry, threadPool, usedThreads);
-    if (inPrior || inThread) { open++; continue; }
+    if (inPrior) continue;
+    if (inThread) { openThreads++; continue; }
     if (!path || !shown.get(path)?.has(f.line!)) { unposted.push(f); continue; }
     const first = firstSentence(f.text);
     const rest = f.text.slice(first.length).trim();
     inline.push(f);
     comments.push({ path, line: f.line!, body: `**${f.label}${f.anchor ? ` (${f.anchor})` : ''}**: ${first}${rest ? `\n\n${rest}` : ''}` });
   }
-  const resolved = priorPool ? priorPool.length - usedPrior.size : undefined;
-  return { body: render(r, { approach, inline, unposted, open, resolved }), fallbackBody: render(r, { approach, inline: [], unposted: [...inline, ...unposted], open, resolved }), comments };
+  const openPrior = usedPrior.size;
+  const resolved = priorPool ? priorPool.length - openPrior : undefined;
+  return { body: render(r, { approach, inline, unposted, openPrior, openThreads, resolved }), fallbackBody: render(r, { approach, inline: [], unposted: [...inline, ...unposted], openPrior, openThreads, resolved }), comments };
 }
 
 /** The review as it posts: in-diff findings inline, judged against the checkout's own diff; `prior` is the session's last posted review. */

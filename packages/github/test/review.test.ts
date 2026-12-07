@@ -420,25 +420,28 @@ test('a re-review does not repeat a finding already posted on the same line, and
   assert.equal(body, `Two things.\n\n1 suggestion inline. Since the last review: 1 no longer raised, 1 still open in their threads.\n\n${EVIDENCE}`);
 });
 
-test('a re-review deduplicates shifted lines, different path forms, and minor rewording, without merging distinct findings or burying blocking escalations', () => {
+test('a re-review deduplicates shifted lines, different path forms, and minor rewording, without merging distinct findings or suppressing label changes', () => {
   const shiftDiff = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,9 @@\n+pad1\n+pad2\n+pad3\n one\n+two\n+three\n+four\n+five\n+six\n`;
   const first = wrap([
     '- blocking (defect): a.ts:2 — Guard against missing user before reading user.id or it throws.\n',
     '- question: src/a.ts:3 — Does the cache evict stale entries on logout?\n',
-    '- nit: src/a.ts:4 — Rename tmp to total.\n',
+    '- blocking (defect): src/a.ts:4 — Rename tmp to total before exporting.\n',
   ].join(''));
   const second = wrap([
     // Same finding: path normalized (src/a.ts vs a.ts), shifted down 3 lines, and slightly rephrased.
     '- blocking (defect): src/a.ts:5 — Check for missing user before reading user.id to avoid throwing.\n',
-    // Escalated from question to blocking on the shifted line: must post, not be silently suppressed.
+    // Label changed (question -> blocking): must post.
     '- blocking (security): src/a.ts:6 — Cache never evicts stale entries on logout.\n',
+    // Label downgraded (blocking -> nit): must post so the downgrade is visible.
+    '- nit: src/a.ts:7 — Rename tmp to total before exporting.\n',
     // Distinct new finding on an adjacent line in the same file: must post.
-    '- suggestion: src/a.ts:7 — Extract retry backoff into a helper.\n',
+    '- suggestion: src/a.ts:8 — Extract retry backoff into a helper.\n',
   ].join(''));
   const { body, comments } = splitReview(second, shiftDiff, ['src/a.ts'], 'repo', first);
   assert.deepEqual(comments.map((c) => [c.line, c.body]), [
     [6, '**blocking (security)**: Cache never evicts stale entries on logout.'],
-    [7, '**suggestion**: Extract retry backoff into a helper.'],
+    [7, '**nit**: Rename tmp to total before exporting.'],
+    [8, '**suggestion**: Extract retry backoff into a helper.'],
   ]);
   assert.match(body, /Since the last review: 2 no longer raised, 1 still open in their threads\./);
 });

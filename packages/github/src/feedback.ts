@@ -122,13 +122,17 @@ function fit(items: string[], budget: number, each = EACH, what = 'review items'
   return [...shown, ...(shown.length < items.length ? [`(${items.length - shown.length} more ${what} cut to fit the size budget; read them on the pull request)`] : [])];
 }
 
+function formatFeedbackItems(reviews: ReviewFeedback['reviews'], comments: ReviewFeedback['comments']): string[] {
+  return [
+    ...reviews.map((r) => `- ${r.author} ${r.state} on ${r.commit.slice(0, 7)} (${r.current ? 'current head' : 'an older head'})${r.body.trim() ? `:\n${r.body.trim()}` : ''}`),
+    ...comments.map((c) => `- ${c.author} on ${c.path}${c.line ? `:${c.line}` : ''}:\n${c.body.trim()}`),
+  ];
+}
+
 /** The feedback as text for the implementer, within a total character budget. */
 export function renderFeedback(f: ReviewFeedback | undefined, budget = BUDGET): string {
   if (!f) return '';
-  const lines = fit([
-    ...f.reviews.map((r) => `- ${r.author} ${r.state} on ${r.commit.slice(0, 7)} (${r.current ? 'current head' : 'an older head'})${r.body.trim() ? `:\n${r.body.trim()}` : ''}`),
-    ...f.comments.map((c) => `- ${c.author} on ${c.path}${c.line ? `:${c.line}` : ''}:\n${c.body.trim()}`),
-  ], budget);
+  const lines = fit(formatFeedbackItems(f.reviews, f.comments), budget);
   if (f.commentsError) lines.push(`(inline review comments could not be read: ${f.commentsError})`);
   return lines.length ? `Open review feedback:\n${lines.join('\n')}` : '';
 }
@@ -158,13 +162,10 @@ export function renderOwnThreads(f: ReviewFeedback | undefined, budget = OWN_BUD
 /** Other reviewers' open reviews and unresolved inline comments, excluding the app's own threads already shown separately. */
 export function renderOtherFeedback(f: ReviewFeedback | undefined, budget = OTHER_BUDGET): string {
   if (!f) return '';
-  const ownKeys = new Set((f.ownThreads ?? []).map((t) => `${t.path}|${t.line ?? ''}|${t.body.trim()}`));
-  const reviews = f.reviews.filter((r) => !sameAuthor(r.author, f.botLogin));
-  const comments = f.comments.filter((c) => !sameAuthor(c.author, f.botLogin) && !ownKeys.has(`${c.path}|${c.line ?? ''}|${c.body.trim()}`));
-  const lines = fit([
-    ...reviews.map((r) => `- ${r.author} ${r.state} on ${r.commit.slice(0, 7)} (${r.current ? 'current head' : 'an older head'})${r.body.trim() ? `:\n${r.body.trim()}` : ''}`),
-    ...comments.map((c) => `- ${c.author} on ${c.path}${c.line ? `:${c.line}` : ''}:\n${c.body.trim()}`),
-  ], budget);
+  const ownKeys = new Set((f.ownThreads ?? []).map((t) => `${t.path}|${t.body.trim()}`));
+  const reviews = f.reviews.filter((r) => !sameAuthor(r.author, f.botLogin) && !r.body.includes('<!-- quack-delivery:'));
+  const comments = f.comments.filter((c) => !sameAuthor(c.author, f.botLogin) && !ownKeys.has(`${c.path}|${c.body.trim()}`));
+  const lines = fit(formatFeedbackItems(reviews, comments), budget);
   if (f.commentsError) lines.push(`(other reviewers' inline comments could not be read: ${f.commentsError})`);
   return lines.length ? `Other reviewers' open feedback:\n${lines.join('\n')}` : '';
 }
