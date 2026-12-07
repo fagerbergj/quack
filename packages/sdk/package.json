@@ -5,7 +5,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./query": "./src/query.ts",
-    "./report": "./src/report.ts"
+    "./report": "./src/report.ts",
+    "./review": "./src/review.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.8.0",
