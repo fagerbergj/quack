@@ -1,7 +1,7 @@
 # The v1 image: one build serves the distributor (with its session processes), the GitHub, schedules, Sleeper and reMarkable services; compose picks
 # the entrypoint. Session processes review code, so the image carries git and Go.
 # oasdiff checks contract versions for breaking changes (packages/contracts); pinned to a release.
-FROM golang:1.27.3-trixie AS oasdiff
+FROM golang:1.27.4-trixie AS oasdiff
 RUN go install github.com/oasdiff/oasdiff@v1.34.0
 
 FROM node:26.14-trixie-slim AS deps
