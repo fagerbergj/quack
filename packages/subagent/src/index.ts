@@ -133,7 +133,8 @@ function createRunnerTask(live: Set<TaskId>, notify: () => void) {
   });
 }
 
-async function waitWhile(waiters: Set<() => void>, stillWaiting: () => Promise<boolean>, signal?: AbortSignal): Promise<void> {
+/** Waits while `stillWaiting` holds; `perWake` returns after one wake so a caller can re-check task records in a commit. */
+async function waitWhile(waiters: Set<() => void>, stillWaiting: () => Promise<boolean>, signal?: AbortSignal, perWake = false): Promise<void> {
   if (!(await stillWaiting())) return;
   await whileWaiting(async () => {
     while (true) {
@@ -143,6 +144,7 @@ async function waitWhile(waiters: Set<() => void>, stillWaiting: () => Promise<b
       try {
         if (!(await stillWaiting())) return;
         await waitOrAbort(next, signal);
+        if (perWake) return;
       } finally {
         waiters.delete(wake);
       }
@@ -197,7 +199,7 @@ function createReconcileTask(waiters: Set<() => void>) {
             done = true;
             return { status: 'terminal', outcome: { status: 'completed', result: step.decision } };
           }, ctx);
-          if (waitLive) await waitWhile(waiters, async () => hasRunning(await runtime.snapshot(Calls, runtime.conversationId, ctx)), runtime.signal);
+          if (waitLive) await waitWhile(waiters, async () => hasRunning(await runtime.snapshot(Calls, runtime.conversationId, ctx)), runtime.signal, true);
         }
       },
     },
