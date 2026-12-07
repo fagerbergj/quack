@@ -12,6 +12,8 @@ updates:
         patterns:
           - "@earendil-works/*"
       minor-and-patch:
+        exclude-patterns:
+          - "@earendil-works/*"
         update-types:
           - minor
           - patch

@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
-const VERSION = '3.8.8';
+const VERSION = '3.8.10';
 const require = createRequire(import.meta.url);
 const pkg = JSON.parse(readFileSync(require.resolve('liqe/package.json'), 'utf8')) as { version: string };
 if (pkg.version !== VERSION) throw new Error(`tools/patch-liqe.ts patches liqe ${VERSION}, found ${pkg.version}: re-check the grammar edit`);
