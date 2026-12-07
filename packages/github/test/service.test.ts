@@ -43,7 +43,7 @@ let pr7Merged = false;
 let scopedLifeMs = 3600_000;
 let reviewCommentsDown = false;
 const posted15: any[] = [];
-const thread = (isResolved: boolean, path: string, body: string) => ({ isResolved, path, line: 4, originalLine: 4, comments: { nodes: [{ body, author: { login: 'maria' } }] } });
+const thread = (isResolved: boolean, path: string, body: string, login = 'maria', databaseId?: number) => ({ isResolved, path, line: 4, originalLine: 4, comments: { nodes: [{ ...(databaseId !== undefined ? { databaseId } : {}), body, author: { login } }] } });
 const threads = [thread(false, 'app.ts', 'Off by one.'), thread(true, 'old.ts', 'Fixed already.')];
 const commentWaiters: Array<() => void> = [];
 // Newest first, as the service asks: page 1 is full of others' comments and the reply, page 2 holds the app's comment it answers.
@@ -947,7 +947,7 @@ test("a pull request record carries the app's own inline comments with their rep
 });
 
 test('a GraphQL-resolved own thread is marked resolved on ownThreads', async () => {
-  threads.push({ isResolved: true, path: 'app.ts', line: 4, originalLine: 4, comments: { nodes: [{ databaseId: 800, body: 'question: exposed?', author: { login: 'quack-app[bot]' } }] } } as any);
+  threads.push(thread(true, 'app.ts', 'question: exposed?', 'quack-app[bot]', 800));
   try {
     const pr = await (await fetch(`${service}/pulls/acme/widgets/7`, { headers: { authorization: 'Bearer svc-secret' } })).json();
     assert.equal(pr.feedback.ownThreads[0].resolved, true);
