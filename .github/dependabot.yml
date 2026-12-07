@@ -8,7 +8,7 @@ updates:
       prefix: chore
       include: scope
     groups:
-      pi:
+      earendil:
         patterns:
           - "@earendil-works/*"
       minor-and-patch:
