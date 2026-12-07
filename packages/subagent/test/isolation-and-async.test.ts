@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { defineExtension, defineTool, InboxDoc } from '@earendil-works/pi-durable';
+import { DEFAULT_RESTART_LIMIT, defineExtension, defineTool, InboxDoc, wrapTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { Artifacts, artifactsExtension, rootOnlyExtension, rootOnlyTool, type ArtifactKind } from '@quack/sdk';
@@ -180,11 +180,18 @@ test('a subagent that finishes while the parent runs a tool delivers its result 
   assert.equal(parentTurn, 3, 'parent received child result mid-run with no yield retry');
 });
 
-test('subagent strips root-only extensions and root-only tools while keeping read-only sibling tools', async () => {
+test('subagent strips root-only extensions and root-only tools (even wrapped or deferred) while keeping read-only sibling tools', async () => {
   const childTools: string[][] = [];
-  const noop = (name: string) => defineTool({ name, description: name, parameters: obj({}, { open: true }), async execute() { return { output: [{ type: 'text', text: name }] }; } });
+  const childDeferred: string[][] = [];
+  const noop = (name: string, deferred?: boolean) => defineTool({ name, description: name, ...(deferred && { deferred }), parameters: obj({}, { open: true }), async execute() { return { output: [{ type: 'text', text: name }] }; } });
   const deliveryExt = rootOnlyExtension(defineExtension({ name: 'delivery', tools: [noop('checkout_pr'), noop('deliver')] }));
-  const mixedExt = defineExtension({ name: 'mixed', tools: [noop('read_guide'), rootOnlyTool(noop('ask_question'))] });
+  const wrappedTarget = rootOnlyTool(noop('ask_question'));
+  const deferredTarget = rootOnlyTool(noop('secret_deferred', true));
+  const mixedExt = defineExtension({
+    name: 'mixed',
+    tools: [noop('read_guide'), wrappedTarget, deferredTarget],
+    wraps: [wrapTool(wrappedTarget, (t) => ({ ...t }))],
+  });
 
   const step = async (c: { messages: Array<{ role: string; content: unknown; toolsAdded?: Array<{ name: string }> }> }) => {
     const all = JSON.stringify(c.messages);
@@ -211,8 +218,83 @@ test('subagent strips root-only extensions and root-only tools while keeping rea
     agent: { model: { provider: m.provider, modelId: m.id }, extensions: [deliveryExt, mixedExt, subagentExtension()] },
   });
   await session.submit('parent check', 'r1', true);
+  const convs = await session.root.commit(async (tx) => (await tx.scanConversations({ ownerConversationId: session.root.id }, 10)).items, BACKGROUND_CONTEXT);
+  for (const conv of convs) {
+    const handle = await session.harness.conversation(conv.id, BACKGROUND_CONTEXT);
+    const childAgent = await handle!.agent(BACKGROUND_CONTEXT);
+    childDeferred.push(childAgent.deferred.map((t) => t.name));
+  }
   await session.close();
 
   assert.equal(childTools.length, 1);
   assert.deepEqual(childTools[0], ['read_guide']);
+  assert.deepEqual(childDeferred, [[]], 'deferred root-only tool must also be stripped');
+});
+
+test('a subagent.run task that faults on restartLimit does not wedge Calls, onYield, or later runs', async () => {
+  let toolHit!: () => void;
+  let waitTool = new Promise<void>((r) => (toolHit = r));
+
+  const slowTool = defineTool({
+    name: 'slow_work',
+    description: 'blocks until aborted',
+    parameters: obj({}, { open: true }),
+    replay: 'safe',
+    async execute(_args, _api, ctx) {
+      toolHit();
+      await new Promise<void>((_, reject) => {
+        if (ctx.abortSignal?.aborted) reject(ctx.abortSignal.reason);
+        else ctx.abortSignal?.addEventListener('abort', () => reject(ctx.abortSignal!.reason), { once: true });
+      });
+      return { output: [{ type: 'text', text: 'done' }] };
+    },
+  });
+
+  const makeModels = () => {
+    const step = async (c: { messages: Array<{ role: string; content: unknown }> }) => {
+      const all = JSON.stringify(c.messages);
+      if (all.includes('will-fault') && !all.includes('start parent')) {
+        return fauxAssistantMessage(fauxToolCall('slow_work', {}), { stopReason: 'toolUse' });
+      }
+      if (all.includes('ended unexpectedly')) return fauxAssistantMessage('recovered after fault');
+      if (all.includes('second run')) return fauxAssistantMessage('second ok');
+      if (all.includes('Started subagent')) return fauxAssistantMessage('parent waiting');
+      return fauxAssistantMessage(fauxToolCall('subagent', { task: 'will-fault' }), { stopReason: 'toolUse' });
+    };
+    const faux = fauxProvider({ models: [{ id: 'm' }] });
+    faux.setResponses(Array.from({ length: 20 }, () => step as never));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    return { models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } };
+  };
+
+  let curDir = join(root, `s${n++}`);
+  const open = (d: string) => {
+    const { models, model } = makeModels();
+    return openSession({ dir: d, models, agent: { model, extensions: [defineExtension({ name: 'slow', tools: [slowTool] }), subagentExtension()] } });
+  };
+
+  // Snapshot the session dir while subagent.run is in flight (simulating abrupt crashes) DEFAULT_RESTART_LIMIT times so pi-durable faults it.
+  let session = await open(curDir);
+  void session.submit('start parent', 'r1');
+  await waitTool;
+  for (let i = 0; i < DEFAULT_RESTART_LIMIT; i++) {
+    const nextDir = join(root, `s${n++}`);
+    await cp(curDir, nextDir, { recursive: true });
+    await session.close();
+    curDir = nextDir;
+    waitTool = new Promise<void>((r) => (toolHit = r));
+    session = await open(curDir);
+    if (i < DEFAULT_RESTART_LIMIT - 1) await waitTool;
+  }
+  await session.harness.waitForIdle(BACKGROUND_CONTEXT);
+  const runner = (await session.root.commit(async (tx) => (await tx.scanTasks({ conversationId: session.root.id }, 20)).items, BACKGROUND_CONTEXT)).find((t) => t.kind === 'subagent.run');
+  assert.equal(runner?.state.status, 'terminal');
+  assert.equal(runner?.state.outcome.status, 'faulted');
+  const follow = await session.submit('second run', 'r2', true);
+  assert.equal(follow.status, 'done');
+  assert.equal((follow as { answer: string }).answer, 'recovered after fault');
+  const clean = await session.submit('second run', 'r3', true);
+  assert.equal(clean.status, 'done');
+  await session.close();
 });

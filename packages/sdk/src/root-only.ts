@@ -1,11 +1,11 @@
 import type { Extension, ToolRegistration } from '@earendil-works/pi-durable';
 
-const tools = new WeakSet<ToolRegistration>();
+const toolNames = new Set<string>();
 const extensions = new WeakSet<Extension>();
 
-/** Marks a tool as belonging only to the root conversation so child conversations (subagents) omit it. */
+/** Marks a tool as belonging only to the root conversation so child conversations (subagents) omit it by name. */
 export function rootOnlyTool<T extends ToolRegistration>(tool: T): T {
-  tools.add(tool);
+  toolNames.add(tool.name);
   return tool;
 }
 
@@ -15,5 +15,5 @@ export function rootOnlyExtension<T extends Extension>(extension: T): T {
   return extension;
 }
 
-export const isRootOnlyTool = (tool: ToolRegistration): boolean => tools.has(tool);
+export const isRootOnlyTool = (tool: ToolRegistration): boolean => toolNames.has(tool.name);
 export const isRootOnlyExtension = (extension: Extension): boolean => extensions.has(extension);
