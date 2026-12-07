@@ -304,7 +304,7 @@ test('two subagent.run tasks that fault on restartLimit both reconcile cleanly w
   await session.close();
 });
 
-test('after a restart with a child still in flight, reconcile waits for the live child and lets an earlier onYield hook run after', async () => {
+test('after a restart with a child still in flight, the parent waits for the child and lets an earlier onYield hook run after', async () => {
   let childHit!: () => void;
   let waitChild = new Promise<void>((r) => (childHit = r));
   let releaseChild!: () => void;

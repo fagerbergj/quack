@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { contentText } from '@earendil-works/pi-ai';
 import { obj, str } from '@earendil-works/pi-schema';
-import { AssistantEntry, configure, defineDoc, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, InboxDoc, type ConversationHandle, type ConversationId, type Extension, type HookApi, type SettledSubmissionRecord, type TaskId, type Tx, type YieldDecision } from '@earendil-works/pi-durable';
+import { AssistantEntry, configure, defineDoc, defineExtension, defineTask, defineTool, GenerationTask, hook, hookTask, InboxDoc, type ConversationHandle, type ConversationId, type Extension, type SettledSubmissionRecord, type TaskId, type Tx, type YieldDecision } from '@earendil-works/pi-durable';
 import { isRootOnlyExtension, isRootOnlyTool, registerPendingWork, whileWaiting, type ExtensionManifest } from '@quack/sdk';
 
 export type { SubagentArgs, SubagentDetails } from './contract.ts';
@@ -133,16 +133,16 @@ function createRunnerTask(live: Set<TaskId>, notify: () => void) {
   });
 }
 
-async function waitForChildren(api: HookApi, live: Set<TaskId>, waiters: Set<() => void>, ctx: Context): Promise<void> {
-  if (!hasLiveRunning(await api.snapshot(Calls, api.conversationId, ctx), live)) return;
+async function waitWhile(waiters: Set<() => void>, stillWaiting: () => Promise<boolean>, signal?: AbortSignal): Promise<void> {
+  if (!(await stillWaiting())) return;
   await whileWaiting(async () => {
     while (true) {
       let wake!: () => void;
       const next = new Promise<void>((r) => (wake = r));
       waiters.add(wake);
       try {
-        if (!hasLiveRunning(await api.snapshot(Calls, api.conversationId, ctx), live)) return;
-        await waitOrAbort(next, ctx.abortSignal);
+        if (!(await stillWaiting())) return;
+        await waitOrAbort(next, signal);
       } finally {
         waiters.delete(wake);
       }
@@ -150,7 +150,9 @@ async function waitForChildren(api: HookApi, live: Set<TaskId>, waiters: Set<() 
   });
 }
 
-async function reconcileStep(tx: Tx, conversationId: ConversationId, parent: ConversationHandle | undefined, now: number, reconciled: boolean): Promise<'reconciled' | 'wait' | YieldDecision> {
+type ReconcileStep = { kind: 'reconciled' } | { kind: 'wait' } | { kind: 'decide'; decision: YieldDecision };
+
+async function reconcileStep(tx: Tx, conversationId: ConversationId, parent: ConversationHandle | undefined, now: number, reconciled: boolean): Promise<ReconcileStep> {
   const doc = await tx.doc(Calls, conversationId);
   const inbox = await tx.doc(InboxDoc, conversationId);
   // Reconcile one stale entry per commit because parent.admit() reads tables before writing and cannot run twice in one tx.
@@ -161,14 +163,17 @@ async function reconcileStep(tx: Tx, conversationId: ConversationId, parent: Con
     if (rec && rec.state.status !== 'completing' && rec.state.status !== 'terminal') { liveCount++; continue; }
     doc.runs![callKey] = { ...run, status: 'failed' };
     if (parent) await admitResult(tx, parent, now, callKey, String(run.id), false, 'the subagent task ended unexpectedly');
-    return 'reconciled';
+    return { kind: 'reconciled' };
   }
-  if (liveCount > 0) return 'wait';
+  if (liveCount > 0) return { kind: 'wait' };
   const hasResults = (reconciled && Boolean(parent)) || hasQueuedResults(inbox);
   return {
-    continue: hasResults
-      ? 'Subagent result(s) arrived above. Incorporate them and continue.'
-      : 'Background subagent runs finished. Complete any remaining work and finish.',
+    kind: 'decide',
+    decision: {
+      continue: hasResults
+        ? 'Subagent result(s) arrived above. Incorporate them and continue.'
+        : 'Background subagent runs finished. Complete any remaining work and finish.',
+    },
   };
 }
 
@@ -187,23 +192,12 @@ function createReconcileTask(waiters: Set<() => void>) {
           let waitLive = false;
           await runtime.commit(async (tx) => {
             const step = await reconcileStep(tx, runtime.conversationId, parent, runtime.now(), reconciled);
-            if (step === 'reconciled') { reconciled = true; return undefined; }
-            if (step === 'wait') { waitLive = true; return undefined; }
+            if (step.kind === 'reconciled') { reconciled = true; return undefined; }
+            if (step.kind === 'wait') { waitLive = true; return undefined; }
             done = true;
-            return { status: 'terminal', outcome: { status: 'completed', result: step } };
+            return { status: 'terminal', outcome: { status: 'completed', result: step.decision } };
           }, ctx);
-          if (!waitLive) continue;
-          await whileWaiting(async () => {
-            let wake!: () => void;
-            const next = new Promise<void>((r) => (wake = r));
-            waiters.add(wake);
-            try {
-              if (!hasRunning(await runtime.snapshot(Calls, runtime.conversationId, ctx))) return;
-              await waitOrAbort(next, runtime.signal);
-            } finally {
-              waiters.delete(wake);
-            }
-          });
+          if (waitLive) await waitWhile(waiters, async () => hasRunning(await runtime.snapshot(Calls, runtime.conversationId, ctx)), runtime.signal);
         }
       },
     },
@@ -261,7 +255,7 @@ export function subagentExtension(): Extension {
     })],
     hooks: [hook(GenerationTask, {
       async onYield(_answer, api, ctx) {
-        await waitForChildren(api, live, waiters, ctx);
+        await waitWhile(waiters, async () => hasLiveRunning(await api.snapshot(Calls, api.conversationId, ctx), live), ctx.abortSignal);
         if (hasRunning(await api.snapshot(Calls, api.conversationId, ctx))) return { kind: 'tasks', tasks: [hookTask(reconcileTask, {})] };
         if (!hasQueuedResults(await api.snapshot(InboxDoc, api.conversationId, ctx))) return undefined;
         return { kind: 'continue', continue: 'Subagent result(s) arrived above. Incorporate them and continue.' };
