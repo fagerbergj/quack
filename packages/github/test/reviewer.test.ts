@@ -355,6 +355,39 @@ test('a reply to an own comment on the reviewed head is worth another look: the 
   await session.close();
 });
 
+test('checkout_pr shows other reviewers\' open reviews and unresolved comments, and a new human comment triggers another look on the same head', async () => {
+  const feedback = {
+    reviews: [{ author: 'maria', state: 'CHANGES_REQUESTED' as const, commit: 'a'.repeat(40), current: true, body: 'Please guard the empty-list case.' }],
+    comments: [{ author: 'maria', path: 'app.ts', line: 1, body: 'Off by one on empty input.' }],
+    ownThreads: [],
+    ownThreadsCut: 0,
+  };
+  const { seen, session, live } = await reviewRun((seen) => {
+    const step = recorder(seen);
+    return [checkout(), step(write(review)), step(call('submit_review', {})), step(fauxAssistantMessage('Posted.')), checkout(), step(fauxAssistantMessage('Looking again.'))];
+  }, { feedback });
+  assert.match(seen[0], /Other reviewers' open feedback:/);
+  assert.match(seen[0], /maria CHANGES_REQUESTED/);
+  assert.match(seen[0], /Off by one on empty input/);
+  live.feedback = { ...feedback, comments: [...feedback.comments, { author: 'lee', path: 'app.ts', line: 2, body: 'Also check null timeout.' }] };
+  await session.submit('/review', 'gh-2', true);
+  assert.match(seen[3], /Checked out \w{40}.*Also check null timeout/);
+  await session.close();
+});
+
+test('a fresh reviewer session deduplicates inline comments against live unresolved ownThreads from post.ts', async () => {
+  const thread = { id: 9, path: 'app.ts', line: 1, commit: 'a'.repeat(40), at: '2026-11-09T22:58:17Z', outdated: false, resolved: false, body: '**nit**: a named constant would explain why the value is 2.', replies: [], repliesCut: 0 };
+  const feedback = { reviews: [], comments: [], ownThreads: [thread], ownThreadsCut: 0 };
+  const { service, session } = await reviewRun((seen) => {
+    const step = recorder(seen);
+    return [checkout(), step(write(review)), step(call('submit_review', {})), step(fauxAssistantMessage('Posted.'))];
+  }, { feedback });
+  assert.equal(service.posted.length, 1);
+  assert.equal(service.posted[0].comments?.length ?? 0, 0, 'already open in live ownThreads, so no duplicate inline comment is posted');
+  assert.match(service.posted[0].body, /1 still open in earlier threads\./);
+  await session.close();
+});
+
 // A looping model: its first turn is `first`, then it alternates a fresh draft with a submit, forever.
 const loop = (first: ReturnType<typeof call>, seen: string[], counter: { turns: number }): FauxResponseStep[] => [
   ...Array.from({ length: 60 }, (_, i) => (_c: unknown) => {

@@ -420,6 +420,51 @@ test('a re-review does not repeat a finding already posted on the same line, and
   assert.equal(body, `Two things.\n\n1 suggestion inline. Since the last review: 1 no longer raised, 1 still open in their threads.\n\n${EVIDENCE}`);
 });
 
+test('a re-review deduplicates shifted lines, different path forms, and minor rewording, without merging distinct findings or suppressing label changes', () => {
+  const shiftDiff = `diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,4 +1,9 @@\n+pad1\n+pad2\n+pad3\n one\n+two\n+three\n+four\n+five\n+six\n`;
+  const first = wrap([
+    '- blocking (defect): a.ts:2 — Guard against missing user before reading user.id or it throws.\n',
+    '- question: src/a.ts:3 — Does the cache evict stale entries on logout?\n',
+    '- blocking (defect): src/a.ts:4 — Rename tmp to total before exporting.\n',
+  ].join(''));
+  const second = wrap([
+    // Same finding: path normalized (src/a.ts vs a.ts), shifted down 3 lines, and slightly rephrased.
+    '- blocking (defect): src/a.ts:5 — Check for missing user before reading user.id to avoid throwing.\n',
+    // Label changed (question -> blocking): must post.
+    '- blocking (security): src/a.ts:6 — Cache never evicts stale entries on logout.\n',
+    // Label downgraded (blocking -> nit): must post so the downgrade is visible.
+    '- nit: src/a.ts:7 — Rename tmp to total before exporting.\n',
+    // Distinct new finding on an adjacent line in the same file: must post.
+    '- suggestion: src/a.ts:8 — Extract retry backoff into a helper.\n',
+  ].join(''));
+  const { body, comments } = splitReview(second, shiftDiff, ['src/a.ts'], 'repo', first);
+  assert.deepEqual(comments.map((c) => [c.line, c.body]), [
+    [6, '**blocking (security)**: Cache never evicts stale entries on logout.'],
+    [7, '**nit**: Rename tmp to total before exporting.'],
+    [8, '**suggestion**: Extract retry backoff into a helper.'],
+  ]);
+  assert.match(body, /Since the last review: 2 no longer raised, 1 still open in their threads\./);
+});
+
+test('a fresh session without prior review text deduplicates against live unresolved ownThreads, but not resolved or outdated ones', () => {
+  const threads = [
+    { id: 1, path: 'src/a.ts', line: 2, commit: 'a'.repeat(40), at: '2026-11-09T22:00:00Z', outdated: false, body: '**nit**: Trim trailing spaces here.', replies: [], repliesCut: 0 },
+    { id: 2, path: 'src/a.ts', line: 3, commit: 'a'.repeat(40), at: '2026-11-09T22:00:00Z', outdated: false, resolved: true, body: '**suggestion**: Drop dead branch.', replies: [], repliesCut: 0 },
+    { id: 3, path: 'src/a.ts', line: null, commit: 'a'.repeat(40), at: '2026-11-09T22:00:00Z', outdated: true, body: '**nit**: Rename old var.', replies: [], repliesCut: 0 },
+  ];
+  const next = wrap([
+    '- nit: src/a.ts:2 — Trim trailing spaces here.\n',
+    '- suggestion: src/a.ts:3 — Drop dead branch.\n',
+    '- nit: src/a.ts:4 — Rename old var.\n',
+  ].join(''));
+  const { body, comments } = splitReview(next, DIFF, ['src/a.ts'], 'repo', undefined, threads);
+  assert.deepEqual(comments.map((c) => [c.line, c.body]), [
+    [3, '**suggestion**: Drop dead branch.'],
+    [4, '**nit**: Rename old var.'],
+  ]);
+  assert.match(body, /1 suggestion, 1 nit inline\. 1 still open in earlier threads\./);
+});
+
 test('the review kind reads its outcome from the verdict, as the review is posted', () => {
   assert.equal(reviewKind.outcome?.(review), 'request_changes');
   assert.equal(reviewKind.outcome?.('# Review\nfine\n'), undefined);

@@ -41,7 +41,7 @@ function post(config: SessionConfig) {
     const marks = v?.limitReached ? marksOf(v) : '';
     const event = EVENT[parseReview(sealed.content).verdict ?? ''];
     const prior = await lastPosted(api, doc.posted?.at(-1), ctx);
-    const { body: text, fallbackBody, comments } = await postable(api, config.repoDir ?? 'repo', pr.baseRef, sealed.content, ctx, prior);
+    const { body: text, fallbackBody, comments } = await postable(api, config.repoDir ?? 'repo', pr.baseRef, sealed.content, ctx, prior, pr.feedback?.ownThreads);
     // The request id makes a resubmit after a lost answer or a crash find the posted review instead of posting it again.
     const requestId = `${api.conversationId}/v${sealed.version}`;
     const body = { commitId: pr.headSha, event, body: text + marks, requestId, ...(comments.length ? { comments, fallbackBody: fallbackBody + marks } : {}) };
