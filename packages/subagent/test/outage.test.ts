@@ -14,16 +14,33 @@ const dir = await mkdtemp(join(tmpdir(), 'quack-subagent-outage-'));
 after(() => rm(dir, { recursive: true, force: true }));
 const HOUR = 3_600_000;
 
+function delivered(messages: Array<{ role: string; content: unknown }>) {
+  return messages
+    .filter((m) => m.role === 'user')
+    .map((m) => contentText(m.content as never))
+    .flatMap((t) => {
+      const m = /^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t);
+      return m ? [m[1]!] : [];
+    });
+}
+
 // The parent hands each task to a child; a child whose task is in `down` gets that error, as from an endpoint refusing it.
 function endpoint(provider?: string) {
   const down = new Map<string, string>();
   const tries = new Map<string, number>();
   let hold: Promise<void> | undefined;
   const step = async (c: { messages: Array<{ role: string; content: unknown }> }) => {
-    const last = c.messages.at(-1)!;
-    if (last.role === 'toolResult') return fauxAssistantMessage(c.messages.filter((m) => m.role === 'toolResult').map((m) => contentText(m.content as never)).sort().join(' | '));
-    const text = contentText(last.content as never);
-    if (text.startsWith('parent ')) return fauxAssistantMessage(text.split(' ').slice(1).map((task) => fauxToolCall('subagent', { task })), { stopReason: 'toolUse' });
+    const firstUser = c.messages.find((m) => m.role === 'user');
+    const firstText = firstUser ? contentText(firstUser.content as never) : '';
+    if (firstText.startsWith('parent ')) {
+      const last = c.messages.at(-1)!;
+      if (last.role === 'user' && contentText(last.content as never) === firstText) {
+        return fauxAssistantMessage(firstText.split(' ').slice(1).map((task) => fauxToolCall('subagent', { task })), { stopReason: 'toolUse' });
+      }
+      const answers = delivered(c.messages).sort();
+      return fauxAssistantMessage(answers.length ? answers.join(' | ') : 'waiting');
+    }
+    const text = contentText(c.messages.at(-1)!.content as never);
     tries.set(text, (tries.get(text) ?? 0) + 1);
     if (down.has(text)) return fauxAssistantMessage('', { stopReason: 'error', errorMessage: down.get(text)! });
     await hold;

@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineExtension, GenerationTask, hook, LiveDoc, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { feedback, judged, MAX_GATE_ROUNDS, type Verdict } from '@quack/judge';
-import { Artifacts, artifactsExtension, attachLink, gate, sealedVersion, sealedVersions, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { Artifacts, artifactsExtension, attachLink, gate, hasPendingWork, rootOnlyExtension, sealedVersion, sealedVersions, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { checkoutTool, liveHead, PullRequestDoc, type SessionConfig } from './checkout.ts';
 import { postable } from './inline.ts';
 import { parseReview, reviewInputs, reviewKind } from './review.ts';
@@ -70,6 +70,7 @@ const linkHook = () => {
   let retries = 0;
   return hook(GenerationTask, {
     async onYield(answer, api, ctx) {
+      if (api.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(api, ctx)) return undefined;
       const current = String((await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs[0] ?? '');
       if (current !== run) [run, retries] = [current, 0];
       const text = answer.content.flatMap((p) => (p.type === 'text' ? [p.text] : [])).join('\n');
@@ -102,9 +103,9 @@ function postGate(config: GithubSessionConfig) {
 /** The GitHub extension's session half: checkout, the review artifact judged when the agent enables the judge, and its post. */
 export function githubSessionExtensions(config: GithubSessionConfig): Extension[] {
   // No judge rubric for the implementer yet (the audit wants a labelled set first): a person's approval gates the push.
-  if (config.role === 'implementer') return [defineExtension({ name: 'github', tools: [checkoutTaskTool(config), deliverTool(config)] }), artifactsExtension([prBodyKind])];
+  if (config.role === 'implementer') return [rootOnlyExtension(defineExtension({ name: 'github', tools: [checkoutTaskTool(config), deliverTool(config)] })), artifactsExtension([prBodyKind])];
   judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip });
   unregister?.();
   unregister = gate('artifact.sealed', postGate(config));
-  return [defineExtension({ name: 'github', tools: [checkoutTool(config)], hooks: [linkHook()] }), artifactsExtension([reviewKind])];
+  return [rootOnlyExtension(defineExtension({ name: 'github', tools: [checkoutTool(config)], hooks: [linkHook()] })), artifactsExtension([reviewKind])];
 }
