@@ -159,19 +159,35 @@ function createReconcileTask() {
     phases: {
       async reconcile(_task, runtime, ctx) {
         const parent = await runtime.conversation(runtime.conversationId, ctx);
-        await runtime.commit(async (tx) => {
-          const doc = await tx.doc(Calls, runtime.conversationId);
-          for (const [callKey, run] of Object.entries(doc.runs ?? {})) {
-            if (run.status !== 'running') continue;
-            const rec = await tx.task(run.taskId);
-            if (rec && rec.state.status !== 'completing' && rec.state.status !== 'terminal') continue;
-            doc.runs![callKey] = { ...run, status: 'failed' };
-            if (parent) await admitResult(tx, parent, runtime.now(), callKey, String(run.id), false, 'the subagent task ended unexpectedly');
-          }
-          const inbox = await tx.doc(InboxDoc, runtime.conversationId);
-          const result: YieldDecision = hasQueuedResults(inbox) ? { continue: 'Subagent result(s) arrived above. Incorporate them and continue.' } : {};
-          return { status: 'terminal', outcome: { status: 'completed', result } };
-        }, ctx);
+        let done = false;
+        let reconciled = false;
+        while (!done) {
+          await runtime.commit(async (tx) => {
+            const doc = await tx.doc(Calls, runtime.conversationId);
+            const inbox = await tx.doc(InboxDoc, runtime.conversationId);
+            // Reconcile one stale entry per commit because parent.admit() reads tables before writing and cannot run twice in one tx.
+            let nextStale: [string, ChildRun] | undefined;
+            for (const [callKey, run] of Object.entries(doc.runs ?? {})) {
+              if (run.status !== 'running') continue;
+              const rec = await tx.task(run.taskId);
+              if (rec && rec.state.status !== 'completing' && rec.state.status !== 'terminal') continue;
+              nextStale = [callKey, run];
+              break;
+            }
+            if (nextStale) {
+              const [callKey, run] = nextStale;
+              doc.runs![callKey] = { ...run, status: 'failed' };
+              if (parent) await admitResult(tx, parent, runtime.now(), callKey, String(run.id), false, 'the subagent task ended unexpectedly');
+              reconciled = true;
+              return undefined;
+            }
+            const result: YieldDecision = (reconciled && parent) || hasQueuedResults(inbox)
+              ? { continue: 'Subagent result(s) arrived above. Incorporate them and continue.' }
+              : {};
+            done = true;
+            return { status: 'terminal', outcome: { status: 'completed', result } };
+          }, ctx);
+        }
       },
     },
     async abort(_task, runtime, ctx) {

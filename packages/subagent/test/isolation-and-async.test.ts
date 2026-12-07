@@ -231,9 +231,10 @@ test('subagent strips root-only extensions and root-only tools (even wrapped or 
   assert.deepEqual(childDeferred, [[]], 'deferred root-only tool must also be stripped');
 });
 
-test('a subagent.run task that faults on restartLimit does not wedge Calls, onYield, or later runs', async () => {
-  let toolHit!: () => void;
-  let waitTool = new Promise<void>((r) => (toolHit = r));
+test('two subagent.run tasks that fault on restartLimit both reconcile cleanly without ReadAfterWrite or wedging Calls', async () => {
+  let hits = 0;
+  let bothHit!: () => void;
+  let waitBoth = new Promise<void>((r) => (bothHit = r));
 
   const slowTool = defineTool({
     name: 'slow_work',
@@ -241,7 +242,7 @@ test('a subagent.run task that faults on restartLimit does not wedge Calls, onYi
     parameters: obj({}, { open: true }),
     replay: 'safe',
     async execute(_args, _api, ctx) {
-      toolHit();
+      if (++hits >= 2) bothHit();
       await new Promise<void>((_, reject) => {
         if (ctx.abortSignal?.aborted) reject(ctx.abortSignal.reason);
         else ctx.abortSignal?.addEventListener('abort', () => reject(ctx.abortSignal!.reason), { once: true });
@@ -253,16 +254,19 @@ test('a subagent.run task that faults on restartLimit does not wedge Calls, onYi
   const makeModels = () => {
     const step = async (c: { messages: Array<{ role: string; content: unknown }> }) => {
       const all = JSON.stringify(c.messages);
-      if (all.includes('will-fault') && !all.includes('start parent')) {
+      if (all.includes('will-fault-') && !all.includes('start parent')) {
         return fauxAssistantMessage(fauxToolCall('slow_work', {}), { stopReason: 'toolUse' });
       }
       if (all.includes('ended unexpectedly')) return fauxAssistantMessage('recovered after fault');
       if (all.includes('second run')) return fauxAssistantMessage('second ok');
       if (all.includes('Started subagent')) return fauxAssistantMessage('parent waiting');
-      return fauxAssistantMessage(fauxToolCall('subagent', { task: 'will-fault' }), { stopReason: 'toolUse' });
+      return fauxAssistantMessage(
+        [fauxToolCall('subagent', { task: 'will-fault-1' }), fauxToolCall('subagent', { task: 'will-fault-2' })],
+        { stopReason: 'toolUse' },
+      );
     };
     const faux = fauxProvider({ models: [{ id: 'm' }] });
-    faux.setResponses(Array.from({ length: 20 }, () => step as never));
+    faux.setResponses(Array.from({ length: 30 }, () => step as never));
     const models = createModels();
     models.setProvider(faux.provider);
     return { models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } };
@@ -274,23 +278,24 @@ test('a subagent.run task that faults on restartLimit does not wedge Calls, onYi
     return openSession({ dir: d, models, agent: { model, extensions: [defineExtension({ name: 'slow', tools: [slowTool] }), subagentExtension()] } });
   };
 
-  // Snapshot the session dir while subagent.run is in flight (simulating abrupt crashes) DEFAULT_RESTART_LIMIT times so pi-durable faults it.
+  // Snapshot the session dir while both subagent.run tasks are in flight DEFAULT_RESTART_LIMIT times so pi-durable faults both.
   let session = await open(curDir);
   void session.submit('start parent', 'r1');
-  await waitTool;
+  await waitBoth;
   for (let i = 0; i < DEFAULT_RESTART_LIMIT; i++) {
     const nextDir = join(root, `s${n++}`);
     await cp(curDir, nextDir, { recursive: true });
     await session.close();
     curDir = nextDir;
-    waitTool = new Promise<void>((r) => (toolHit = r));
+    hits = 0;
+    waitBoth = new Promise<void>((r) => (bothHit = r));
     session = await open(curDir);
-    if (i < DEFAULT_RESTART_LIMIT - 1) await waitTool;
+    if (i < DEFAULT_RESTART_LIMIT - 1) await waitBoth;
   }
   await session.harness.waitForIdle(BACKGROUND_CONTEXT);
-  const runner = (await session.root.commit(async (tx) => (await tx.scanTasks({ conversationId: session.root.id }, 20)).items, BACKGROUND_CONTEXT)).find((t) => t.kind === 'subagent.run');
-  assert.equal(runner?.state.status, 'terminal');
-  assert.equal(runner?.state.outcome.status, 'faulted');
+  const runners = (await session.root.commit(async (tx) => (await tx.scanTasks({ conversationId: session.root.id }, 30)).items, BACKGROUND_CONTEXT)).filter((t) => t.kind === 'subagent.run');
+  assert.equal(runners.length, 2);
+  assert.ok(runners.every((r) => r.state.status === 'terminal' && r.state.outcome.status === 'faulted'));
   const follow = await session.submit('second run', 'r2', true);
   assert.equal(follow.status, 'done');
   assert.equal((follow as { answer: string }).answer, 'recovered after fault');
