@@ -46,8 +46,9 @@ function memberName(m: t.TSTypeElement) {
 
 function members(list: t.TSTypeElement[], at: string, depth: number): Field[] {
   return list.flatMap((m) => {
-    const name = memberName(m), own = `${at}/${name}`, of = annotation(m.typeAnnotation);
-    const sig = m.type === 'TSPropertySignature' || m.type === 'TSIndexSignature' ? undefined : m.parameters;
+    const name = memberName(m), own = `${at}/${name}`;
+    const of = annotation(m.type === 'TSPropertySignature' || m.type === 'TSIndexSignature' ? m.typeAnnotation : m.returnType);
+    const sig = m.type === 'TSPropertySignature' || m.type === 'TSIndexSignature' ? undefined : m.params;
     const inner = sig ? { rows: [] } : nested(of, own, depth + 1);
     const type = sig ? `(${params(sig)}) => ${of ? flat(of) : 'void'}` : (inner.type ?? (of ? flat(of) : 'unknown'));
     const optional = (m.type === 'TSPropertySignature' || m.type === 'TSMethodSignature') && Boolean(m.optional);
@@ -107,7 +108,7 @@ const unwrap = (s: t.Statement): t.Node => (isExport(s) && (s as t.ExportNamedDe
 // A member with no initializer takes the previous numeric value plus one, from 0, as the compiler numbers it.
 function enumRows(e: t.TSEnumDeclaration): Field[] {
   let next = 0;
-  return e.members.map((m) => {
+  return e.body.members.map((m) => {
     // From the text, so `-1` and `0x10` count as numbers; a string initializer is NaN and leaves the next member unnumbered.
     const lit = m.initializer && !Number.isNaN(Number(flat(m.initializer))) ? Number(flat(m.initializer)) : undefined;
     const value = m.initializer ? flat(m.initializer) : String(next);
@@ -138,7 +139,7 @@ const NOT_CHILDREN = new Set(['loc', 'leadingComments', 'trailingComments', 'inn
 
 function referenced(n: t.Node, out = new Set<string>()): Set<string> {
   if (n.type === 'TSTypeReference') out.add(root(n.typeName));
-  if (n.type === 'TSExpressionWithTypeArguments') out.add(root(n.expression));
+  if (n.type === 'TSInterfaceHeritage' || n.type === 'TSClassImplements') out.add(root(n.expression));
   if (n.type === 'TSTypeQuery') out.add(root(n.exprName));
   if (n.type === 'ClassDeclaration' && n.superClass) out.add(root(n.superClass));
   for (const [k, v] of Object.entries(n)) {

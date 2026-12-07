@@ -27,6 +27,16 @@ export function Dialog({ label, labelledBy, onClose, className, scrim = SCRIM, c
     if (p && !p.contains(document.activeElement)) (p.querySelector<HTMLElement>('[data-autofocus]') ?? p.querySelector<HTMLElement>(FOCUSABLE) ?? p).focus();
     return () => opener?.focus();
   }, []);
+  useEffect(() => {
+    // When a focused control inside the dialog becomes disabled, browsers (and jsdom 31+) drop focus to body; catch Escape on the topmost modal.
+    const onDocKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !panel.current || panel.current.contains(e.target as Node)) return;
+      const open = document.querySelectorAll('[role="dialog"]');
+      if (open[open.length - 1] === panel.current) onClose();
+    };
+    document.addEventListener('keydown', onDocKey);
+    return () => document.removeEventListener('keydown', onDocKey);
+  }, [onClose]);
   const keys = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Escape') return (e.stopPropagation(), onClose());
     if (e.key !== 'Tab') return;
