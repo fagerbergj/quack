@@ -8,12 +8,24 @@ export { inputsOf, parseReport, recordedReportInputs, reportDeclaration, reportI
 export { isPublicAddress, safeGet } from './net.ts';
 export { formatResults, htmlToText, sourceText, SourcesDoc, type ResearchConfig, type SourceRecord } from './tools.ts';
 
-/** The research extension's session half: source tools, the fetch log, and the report artifact, judged when the agent enables the judge. */
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Problems with an agent's `extensions.research`; extra legacy keys are ignored so pinned snapshots from before #2060 still load. */
+export function researchConfigProblems(config: unknown): string[] {
+  if (config === undefined) return [];
+  if (!isObject(config)) return ['research must be an object'];
+  const problems: string[] = [];
+  if (config.report !== undefined && typeof config.report !== 'boolean') problems.push('research.report must be a boolean');
+  if (config.exaUrl !== undefined && (typeof config.exaUrl !== 'string' || !/^https?:\/\//.test(config.exaUrl))) problems.push('research.exaUrl must be an http(s) URL');
+  if (config.maxFetchBytes !== undefined && (!Number.isInteger(config.maxFetchBytes) || (config.maxFetchBytes as number) <= 0)) problems.push('research.maxFetchBytes must be a positive integer');
+  return problems;
+}
+
+/** The research extension's session half: source tools, the fetch log, and (unless `report: false`) the judged report artifact. */
 export function researchSessionExtensions(config: ResearchConfig = {}, deps: { isPublic?: (ip: string) => boolean; inputs?: ReturnType<typeof reportInputs> } = {}): Extension[] {
+  const tools = defineExtension({ name: 'research', tools: [webSearchTool(config), webFetchTool(config, deps.isPublic), readSourceTool()] });
+  if (config.report === false) return [tools];
   judged(reportKind.kind, { rubric: researchRubric, declaration: reportDeclaration, inputs: deps.inputs ?? reportInputs() });
-  return [
-    defineExtension({ name: 'research', tools: [webSearchTool(config), webFetchTool(config, deps.isPublic), readSourceTool()] }),
-    artifactsExtension([reportKind]),
-  ];
+  return [tools, artifactsExtension([reportKind])];
 }
 export { manifest } from './manifest.ts';
