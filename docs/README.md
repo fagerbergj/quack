@@ -24,7 +24,11 @@ An item's arms run one after another, never at once; `--concurrency` runs that m
 
 Each recorded input is sent once the run before it settles.
 
-The replay answers the run's asks: a question takes the item's next recorded answer when it is one of the options (or free text where the question takes it), else its suggested option; an approval takes the item's next recorded verdict, and the replay stops at the first approval past them. An approve the session holds for a judged version's approve-time checks becomes a rejection by the checks when they fail; when they cannot run it reopens the approval, and the replay answers it again with the next recorded verdict.
+How the replay answers asks:
+
+- **Questions**: Takes the item's next recorded answer when it matches an option (or free text when accepted); otherwise picks the suggested option.
+- **Approvals**: Takes the item's next recorded verdict and stops at the first approval past the recorded verdicts.
+- **Approve-time checks**: An approval held for a judged version's approve-time checks becomes a rejection when checks fail. When checks cannot run, the approval reopens and the replay answers it again with the next recorded verdict.
 
 `--suggested` drops the recorded answers, and `--verdict approve|stop|reject:<reason>`, repeated, replaces the recorded verdicts; a contracts review round is a rejection whose reason carries the review's `quack-review` block.
 
@@ -67,13 +71,21 @@ A `:reuse` arm's batch, one session's drafts in version order against one store,
 
 `--rows` appends each case's rows to a JSON-lines file as the case finishes, so a stopped run keeps what it judged, and `replay-judge.ts --table rows.jsonl` prints the table from such a file.
 
-`--budget`, on a run or with `--table`, prints each arm's checks (by rubric and criterion) by escalation rate, escalated / (`clef` + `esc`), after the table, marks any check over 10% `UNHEALTHY`, and then exits non-zero. A decision-only row's line ends with its escalations by cause.
-A check declared `decisionModel: false` is marked `declared`, and one an arm without a decision model judged `not-asked`; neither fails the command, while an asked check the decision model settled nothing for (over its cap, or never sure) does.
-`node packages/eval/src/escalation-report.ts <dir> [--decision-model clef] [--since <epoch ms>]` prints the same rates per `rubric@version` and check from the prod verdicts in a directory of `quack export` files, skipping files that are not exports, and fails when it finds no verdict; a verdict records each check's escalations by cause, so a line ends with that split and `outage` (items left undecided) is shown but not rated. Only an older verdict without the split, for a check the decision model settled nothing for, shows as `no-clef` and does not fail.
+`--budget` (on a run or with `--table`) prints each arm's checks by escalation rate (`escalated / (clef + esc)`) after the table, marks any check over 10% `UNHEALTHY`, and exits non-zero when unhealthy.
+
+- **Decision-only lines**: End with escalations broken down by cause.
+- **Skipped markers**: A check declared `decisionModel: false` is marked `declared`, and one judged without a decision model is marked `not-asked`; neither fails the command. An asked check where the decision model settled nothing (over its cap or never sure) does fail.
+- **Production exports**: `node packages/eval/src/escalation-report.ts <dir> [--decision-model clef] [--since <epoch ms>]` prints the same rates per `rubric@version` and check from a directory of `quack export` files (skipping non-exports and failing if no verdicts exist). Each line ends with the cause split; `outage` (undecided items) is shown without rating, and legacy verdicts without a split where nothing was settled show `no-clef` without failing.
 
 A row is one check of one case under one arm: `met`, its place (`pos`, 1 first), the items the decision model settled (`clef`), the items escalated (`esc`) and the items reused from an earlier draft (`reused`), and the case's judge milliseconds (`ms`) and model requests by model id (`requests`).
 
-`--decision-only` asks only the decision model and never the judge model, so use it to triage a pass-only rework: it counts what escalates and why, and the judge model's accuracy on escalated items is the same in both arms only while both ask an escalation the same way. Across a change to how escalations are asked, such as one item per call against several, that accuracy differs, so a decision-only triage cannot predict the verdicts of a run that spans it. Every arm needs a decision model and no `:reuse`. An escalated item is left unanswered and listed in its row's `items` by cause (`declared`, `unsure`, `pass-only-no`, `over-window`, `refused` when Clef answered the request with a durable error such as a 4xx, or `outage` when Clef was asked and never answered), beside the items Clef passed (`pass`) or failed (`no`), or held unsure on a check declared `confident-only` (`held`, which passes without escalating). Each arm's line gives the causes and the round verdicts as a range: `pass` if the round passes even with every escalated item failing, `fail` if it fails even with every one passing, and `open` otherwise. A round Clef did not answer measures nothing, so its rows are kept and the run stops with an error. `--expect labels.json`, on such a run or with `--table`, reads hand labels `{ case: { unit id: { flag } } }` (as in a `wrong-output/expected.json`) and gives each labelled item's outcome once per check that judged it and repeat, with totals per arm and check: a real failure (`flag: true`) is `caught` when it escalates or Clef's no stands, and `passed-by-clef` when Clef passes it; a false flag is `false-flag-cleared` when Clef passes it. Its judge seconds count Clef alone, and its `met` and verdicts are not a judge's, so final timing and verdict claims still need a full replay. It reads Clef's answers and the escalations off the judge's memo names, so a ref arm from before those names misreports its items or fails.
+`--decision-only` queries only the decision model (never the judge model) to triage a pass-only rework by counting what escalates and why. Every arm must configure a decision model and omit `:reuse`.
+
+- **Scope limit**: Judge accuracy on escalated items stays comparable across arms only when both arms ask escalations the same way (for example, switching from one item per call to batched calls invalidates decision-only verdict predictions). Final timing and verdict claims still require a full replay because judge seconds count Clef alone.
+- **Item outcomes**: Escalated items are left unanswered and grouped in `items` by cause (`declared`, `unsure`, `pass-only-no`, `over-window`, `refused` for a durable error such as a 4xx, or `outage` when Clef was asked and never answered), alongside `pass`, `no`, and `held` (unsure items on `confident-only` checks that pass without escalating).
+- **Round verdict ranges**: Each arm reports `pass` if the round passes even when every escalated item fails, `fail` if it fails even when all pass, and `open` otherwise. If Clef does not answer a round, its rows are kept and the run stops with an error.
+- **Hand labels (`--expect labels.json`)**: On a run or with `--table`, reads `{ case: { unit id: { flag } } }` (as in `wrong-output/expected.json`) and reports each labelled item's outcome once per check that judged it and repeat, with totals per arm and check: a real failure (`flag: true`) is `caught` if it escalates or Clef's `no` stands, or `passed-by-clef` if Clef passes it; a false flag is `false-flag-cleared` when Clef passes it.
+- **Memo compatibility**: Reads Clef answers and escalations from the judge's memo names, so ref arms predating those names misreport items or fail.
 
 A replay rebuilds a `contract.spec` version's evidence as the session stood at its seal: the versions, approvals and answers recorded by then, and each file of a git clone in the workspace as the commit the clone's reflog says HEAD held then, since a session goes on pulling after it seals a version.
 
@@ -125,7 +137,15 @@ The contract is `contracts:ea66d629-d6f9-472e-bc63-0d325dc65296`.
 
 ## Session models
 
-A session runs the first of these that is set: its own pick, its agent's `model`, the Settings default, the deployment's `defaultModel`, then the first available model. A pick or Settings default that is no longer available is skipped with a warning. The deployment's `defaultModel` is optional, so a fresh install runs from `QUACK_DATA_DIR` alone.
+A session picks the first available model in this order:
+
+1. The session's own pick
+2. The agent's `model`
+3. The Settings default
+4. The deployment's `defaultModel`
+5. The first available model
+
+A pick or Settings default that is no longer available is skipped with a warning. `defaultModel` is optional, so a fresh install runs from `QUACK_DATA_DIR` alone.
 
 The available models are each provider's hand-written models, then every other model its `GET {baseUrl}/models` lists, without the decision-model (`systemone`) providers. A provider that cannot list offers only its hand-written ones. The distributor reuses one discovery for 60 s, or for 5 s when a provider could not list, and callers that arrive while one is in flight share it.
 
@@ -136,7 +156,11 @@ The available models are each provider's hand-written models, then every other m
 - `GET /settings` and `PATCH /settings` with `{ "defaultModel": "provider/model" | null }` read and set the Settings default. It is kept in `settings.json` in the data dir, and the distributor logs who changed it.
 - `PATCH /sessions/{key}` with `{ "model": "provider/model" | null }` sets or clears the session's pick. `GET /sessions/{key}` and the patch's answer return the pick as `model` and the model the next run resolves to as `resolvedModel`, which counts the agent's own model. A model that is not available is refused with 400, which names the ones that are. So is a pick for a session that has no directory on this host.
 
-The pick is stored in the session dir, beside `agent` and outside the pinned `agent-def` snapshot, so setting it never changes the pin. It applies from the session's next run. An idle process restarts at once. A busy one restarts once its run ends, so a run already going keeps its model. A run waiting on a person, sleeping until a wake time, or parked in its outage backoff still counts as going. If the idle sweep stops such a process, its run resumes on the pick. A new Settings default reaches a running session when its process next starts. The capacity gate is the chosen model's provider's. The message box's picker and the Settings page show the model by name, the one the next run resolves to; choosing another sets it, and choosing the Settings model clears the pick, so the session follows Settings again. Its description says whether the model is the session's pick, from Settings or from its agent.
+How session model picks take effect:
+
+- **Storage**: Stored in the session dir beside `agent` (outside the pinned `agent-def` snapshot), so changing it never alters the pin.
+- **Restart timing**: Applies on the next run. Idle processes restart immediately; busy processes restart after the current run ends (runs waiting on a person, sleeping until a wake time, or parked in outage backoff still count as busy, though an idle-sweep stop lets them resume on the pick). A new Settings default applies the next time a session's process starts.
+- **Capacity and UI**: The capacity gate uses the chosen model's provider. The composer picker and Settings page display the resolved model and note whether it came from the session pick, Settings, or the agent; choosing the Settings model clears the session pick so the session follows Settings again.
 
 The judge's and extensions' own models (`judgeModel`, `decisionModel` and the like in their settings) are not affected.
 
@@ -183,7 +207,9 @@ The distributor talks to the Docker Engine at `QUACK_DOCKER_HOST` (default `/var
 - `POST /containers/{name}/wait`
 - `DELETE /containers/{name}`
 
-The **docker gate** (`node packages/distributor/src/docker-gate.ts`, from the same image) runs in its own container. It mounts the real socket and serves `QUACK_GATE_LISTEN` (a TCP port, default `2375`, or a socket path); the distributor's `QUACK_DOCKER_HOST` names it, e.g. `tcp://quack-docker-gate:2375`. It reads the same `QUACK_SESSION_IMAGE`, `QUACK_SESSION_RUNTIME`, `QUACK_SESSION_NETWORK` and `QUACK_DATA_VOLUME`/`QUACK_HOST_DATA_DIR` as the distributor, and answers 403 to anything but the calls above:
+The **docker gate** (`node packages/distributor/src/docker-gate.ts`, from the same image) runs in its own container with the real Docker socket mounted and listens on `QUACK_GATE_LISTEN` (a TCP port, default `2375`, or a socket path). Point the distributor's `QUACK_DOCKER_HOST` at it (for example, `tcp://quack-docker-gate:2375`).
+
+It reads the same `QUACK_SESSION_IMAGE`, `QUACK_SESSION_RUNTIME`, `QUACK_SESSION_NETWORK`, and `QUACK_DATA_VOLUME`/`QUACK_HOST_DATA_DIR` settings as the distributor and returns `403` for anything outside the calls above:
 
 - a list must filter on the `quack.session` label, and only the session network can be read;
 - a create must use the session image, runtime and network, drop all capabilities, mount only one session directory (`quack-session-<dir>` mounts `<dir>`), and carry only the `quack.session` label. Its body may hold only the keys the driver sends, so `Privileged`, `CapAdd`, `Devices`, the host namespaces and extra networks are refused;
