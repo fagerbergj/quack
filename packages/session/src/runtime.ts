@@ -93,8 +93,9 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
   registry.install(defineExtension({ name: 'turn-ends', hooks: [hook(GenerationTask, {
     async afterTools(assistant, _results, api) {
       const root = turnsOf;
-      if (api.conversationId !== root?.id) return;
+      if (api.conversationId !== root?.id) return undefined;
       await root.commit(async (tx) => recordTurn(await tx.doc(LifecycleStream, root.id), String(assistant), +(opts.now?.() ?? Date.now())), ctx);
+      return undefined;
     },
   })] }));
   for (const ext of opts.agent.extensions ?? []) registry.install(ext);
@@ -153,7 +154,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
       if (run) return { kept, queue: 'placed by the run already going', running: run.inputs.map(String) };
       // The stopped run's questions close before the next run starts, so a question that run asks stays open.
       if (closing) for (const q of Object.values((await tx.doc(Questions, c.id)).items)) if (!q.answer) q.closed = true;
-      if (kept.length) await c.submit(tx, { type: 'continue' });
+      if (kept.length) await c.admit(tx, { type: 'continue' });
       return { kept, queue: kept.length ? 'started the next run' : 'empty' };
     }, ctx);
   }
@@ -185,7 +186,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
   async function admit(content: UserInput, requestId?: string, whenBusy?: 'steer' | 'followUp', by?: Principal) {
     const at = +(opts.now?.() ?? Date.now());
     const [id, gone] = await root.commit(async (tx) => {
-      const sid = await root.submit(tx, { type: 'input', content, requestId, whenBusy });
+      const sid = await root.admit(tx, { type: 'input', content, requestId, whenBusy });
       return [sid, await withdrawForMessages(tx, root.id, await tx.doc(Approvals, root.id), at, { person: by ? String(sid) : undefined })] as const;
     }, ctx);
     if (gone.length) note('withdraw-approvals', { reason: 'steered', approvals: gone });

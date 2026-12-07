@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT, type Context } from '@earendil-works/chord/context';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { defineExtension, defineTask, defineTool, GenerationTask, hook, type Conversation, type ConversationId, type Extension, type Harness, type RunningTask, type TaskRuntime, type ToolExecutionApi, type Tx } from '@earendil-works/pi-durable';
 import type { Dispatch, DispatchingExtension, Resume } from '@quack/sdk';
 import { type Message } from '@earendil-works/pi-ai';

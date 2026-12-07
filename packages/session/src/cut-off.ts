@@ -21,7 +21,7 @@ export const cutOffExtension = (limit = CUT_OFF_LIMIT) => {
           const count = (prior && prior.run === run ? prior.count : 0) + 1;
           if (count > limit) return void streak.delete(api.conversationId);
           streak.set(api.conversationId, { run, count });
-          return { continue: 'Your last reply hit the output limit and was cut off before you acted. Keep your reasoning short and make your next tool call now.' };
+          return { kind: 'continue', continue: 'Your last reply hit the output limit and was cut off before you acted. Keep your reasoning short and make your next tool call now.' };
         },
       }),
     ],

@@ -181,7 +181,7 @@ export function awaitingApproval() {
       const key = `${String(run)}:${newest.version}:${proposals}`;
       if (asked.get(api.conversationId) === key) return undefined;
       asked.set(api.conversationId, key);
-      return { continue: `Version ${(parseSpec(newest.content) as ContractSpec).version} passed its checks but is not approved. Call submit_contract to put it to the person before you finish.` };
+      return { kind: 'continue', continue: `Version ${(parseSpec(newest.content) as ContractSpec).version} passed its checks but is not approved. Call submit_contract to put it to the person before you finish.` };
     },
   });
 }

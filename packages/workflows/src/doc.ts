@@ -1,4 +1,4 @@
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { defineDoc } from '@earendil-works/pi-durable';
 
 export type StepUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };

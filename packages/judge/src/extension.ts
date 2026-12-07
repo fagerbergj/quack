@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { artifactKind, Artifacts, gate, latestSealed, sealedVersion, unsubmitted, type Approval, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { checkDeclaration, type Declaration, type Inputs } from './declaration.ts';
 import { check, checkApproval, hasApprovalChecks, report, type JudgeOptions, type Verdict } from './index.ts';
@@ -75,16 +75,16 @@ const yieldHook = () => {
         if (await how.refuse?.(api, ctx)) continue;
         const last = latestSealed(doc, kind);
         const v = last?.verdict as Verdict | null | undefined;
-        if (!last) return { continue: `Write ${path} and call ${tool} before you finish.` };
+        if (!last) return { kind: 'continue', continue: `Write ${path} and call ${tool} before you finish.` };
         const stale = await overtaken(api, declared, last, ctx);
-        if (stale) return { continue: stale };
-        if (!v) return { continue: `Call ${tool} to check ${path} before you finish.` };
-        if (!v.passed && !v.limitReached) return { continue: `${kind} v${last.version} failed its checks. Revise ${path} using the feedback, then call ${tool} again.` };
+        if (stale) return { kind: 'continue', continue: stale };
+        if (!v) return { kind: 'continue', continue: `Call ${tool} to check ${path} before you finish.` };
+        if (!v.passed && !v.limitReached) return { kind: 'continue', continue: `${kind} v${last.version} failed its checks. Revise ${path} using the feedback, then call ${tool} again.` };
         const pending = await unsubmitted(api, declared, ctx);
         if (pending) {
           if (unsubmittedRetries >= MAX_UNSUBMITTED_RETRIES) return undefined;
           unsubmittedRetries++;
-          return { continue: pending };
+          return { kind: 'continue', continue: pending };
         }
       }
       return undefined;

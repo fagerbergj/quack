@@ -1,4 +1,4 @@
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { contentText } from '@earendil-works/pi-ai';
 import type { DecisionModelRef, ModelRef } from '@quack/judge';
 import { agentModel, observeGeneration, seal, type Decision } from '@quack/sdk';

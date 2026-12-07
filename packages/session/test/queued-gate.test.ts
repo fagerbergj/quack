@@ -23,7 +23,7 @@ const tool = gated(defineTool({
 // Like the contracts awaitingApproval hook: asks the run to go on once, which a queued follow-up must win over.
 const continueOnce = () => {
   let asked = false;
-  return hook(GenerationTask, { onYield: async () => (asked ? undefined : ((asked = true), { continue: 'Call submit_contract before you finish.' })) });
+  return hook(GenerationTask, { onYield: async () => (asked ? undefined : ((asked = true), { kind: 'continue', continue: 'Call submit_contract before you finish.' })) });
 };
 
 // Records the user and tool-result texts of each model call; the first call parks on the gated tool, every later one answers.

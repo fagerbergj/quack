@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { contentText, validateToolArguments, type Message } from '@earendil-works/pi-ai';
 import type { Schema } from '@earendil-works/pi-schema';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { feedback, judged, type Judged, type Verdict } from '@quack/judge';
 import { Artifacts, decide, latestSealed, observeGeneration, person as sdkPerson, seal, SealRefused, sealedVersion, type ArtifactKind, type DecisionPoint, type Resolver } from '@quack/sdk';
