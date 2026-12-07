@@ -7,6 +7,6 @@
   },
   "dependencies": {
     "@quack/sdk": "*",
-    "cron-parser": "5.10.2"
+    "cron-parser": "5.10.7"
   }
 }

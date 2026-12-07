@@ -6,11 +6,11 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@napi-rs/canvas": "1.0.13",
+    "@napi-rs/canvas": "1.2.1",
     "@quack/judge": "*",
     "@quack/sdk": "*",
     "@quack/workflows": "*",
-    "unpdf": "2.1.0"
+    "unpdf": "2.2.3"
   },
   "devDependencies": {
     "@quack/session": "*"
