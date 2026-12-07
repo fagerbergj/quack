@@ -2,55 +2,10 @@ import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { Inputs } from '@quack/judge';
 import type { ArtifactKind, SealedArtifact } from '@quack/sdk';
+import { LABELS, parseReview, VERDICTS, type Finding } from '@quack/sdk/review';
 import { PullRequestDoc } from './checkout.ts';
 
-export const LABELS = ['blocking', 'suggestion', 'nit', 'question'] as const;
-export const VERDICTS = ['approve', 'comment', 'request_changes'] as const;
-
-export type Finding = { index: number; label: string; anchor?: string; path?: string; line?: number; text: string };
-export type ParsedReview = { sections: Record<string, string>; verdict?: string; findings: Finding[]; unparsed: string[] };
-
-export const FINDING = /^- (\w+)(?:\s*\((\w+)\))?:\s*(.*)$/;
-// A path with a directory or an extension, a root dotfile (.gitignore), or a capitalized root file (Dockerfile), so `node:18` is not one.
-const CITATION = /^`?((?:\.{1,2}\/)?[\w.@+-]*\/[\w.@/+-]+|[\w@+-][\w@+-]*\.[\w.@+-]+|\.[\w@+-][\w.@+-]*|[A-Z][\w-]*):(\d+)(?:-\d+)?`?\s*[—–-]?\s*(.*)$/s;
-
-export const FENCE = /^(```|~~~)/;
-// A '- ' line that is no finding, or a '* ' / '+ ' / '1. ' item: a list the gates would never see.
-export const BULLET = /^(- |[*+] |\d+\. )/;
-
-/** The findings under `## Findings`; a fenced block is the finding's continuation, whatever its lines start with. */
-function parseFindings(section: string): Pick<ParsedReview, 'findings' | 'unparsed'> {
-  const findings: Finding[] = [];
-  const unparsed: string[] = [];
-  let fenced = false;
-  for (const line of section.split('\n')) {
-    const fence = FENCE.test(line);
-    const inside = fenced || fence;
-    if (fence) fenced = !fenced;
-    const m = inside ? null : FINDING.exec(line);
-    if (m) {
-      const cite = CITATION.exec(m[3]);
-      findings.push({ index: findings.length + 1, label: m[1], anchor: m[2], path: cite?.[1], line: cite ? Number(cite[2]) : undefined, text: cite?.[3] ?? m[3] });
-    } else if (!inside && BULLET.test(line)) unparsed.push(line);
-    else if (findings.length && (inside || line.trim())) findings.at(-1)!.text += `\n${line}`;
-  }
-  // The blank lines that end an unclosed fence are the section's padding, not part of the block.
-  if (fenced && findings.length) findings.at(-1)!.text = findings.at(-1)!.text.replace(/\n+$/, '');
-  return { findings, unparsed };
-}
-
-/** Splits a review into its `## ` sections and parses its findings; tolerant, so the validator can name what is wrong. */
-export function parseReview(text: string): ParsedReview {
-  const sections: Record<string, string> = {};
-  let current = '';
-  for (const line of text.split('\n')) {
-    const heading = /^## (\w+)/.exec(line);
-    if (heading) current = heading[1].toLowerCase();
-    else if (current) sections[current] = `${sections[current] ?? ''}${line}\n`;
-  }
-  const { findings, unparsed } = parseFindings(sections.findings ?? '');
-  return { sections, verdict: sections.verdict?.trim().split(/\s/)[0]?.toLowerCase(), findings, unparsed };
-}
+export { parseReview, type Finding, type ParsedReview } from '@quack/sdk/review';
 
 /** Structure problems, all at once; content problems are the judge's to find. */
 export function validateReview(text: string): string[] {
@@ -132,19 +87,33 @@ const MENTION = /(?<![\w./@+-])((?:\.{1,2}\/)?[\w.@+-]*\/[\w.@/+-]*\w|[\w@+-]+\.
 const NO_LINES = '(the cited lines do not exist)';
 export type Citation = { group: string; finding: string; cite: string; code: string };
 
-// One excerpt per path:line the finding names, its own citation first; a mention that does not resolve is left out, since
-// cites_existing_lines already holds the finding to its own citation.
+// One excerpt per path:line the finding names, its own citation first; approach findings without a leading path:line emit only mentioned citations.
 async function citationsOf(api: ToolExecutionApi, repoDir: string, f: Finding, own: Awaited<ReturnType<typeof excerpt>>, text: string, ctx: Context, tracked: Tracked): Promise<Citation[]> {
-  const out = [{ group: String(f.index), finding: text, cite: `${own.path ?? '?'}:${f.line ?? '?'}`, code: own.excerpt || NO_LINES }];
-  const seen = new Set([`${f.path}:${f.line}`, out[0].cite]);
+  const hasOwn = f.scope !== 'approach' || Boolean(f.path && f.line);
+  const base = { group: String(f.index), finding: text };
+  const out: Citation[] = hasOwn ? [{ ...base, cite: `${own.path ?? '?'}:${f.line ?? '?'}`, code: own.excerpt || NO_LINES }] : [];
+  const seen = new Set(hasOwn ? [`${f.path}:${f.line}`, out[0].cite] : []);
   for (const [, path, line] of f.text.matchAll(MENTION)) {
     if (seen.has(`${path}:${line}`)) continue;
     const e = await excerpt(api, repoDir, { path, line: Number(line) }, ctx, tracked);
     if (!e.exists || seen.has(`${e.path}:${line}`)) continue;
     seen.add(`${e.path}:${line}`);
-    out.push({ ...out[0], cite: `${e.path}:${line}`, code: e.excerpt });
+    out.push({ ...base, cite: `${e.path}:${line}`, code: e.excerpt });
   }
   return out;
+}
+
+const NO_SINGLE_LINE = '(PR-level finding; no single line cited)';
+
+async function findingInput(api: ToolExecutionApi, repoDir: string, f: Finding, ctx: Context, tracked: Tracked) {
+  const e = await excerpt(api, repoDir, f, ctx, tracked);
+  const id = String(f.index);
+  const approach = f.scope === 'approach';
+  const loc = !approach || (e.path && f.line) ? `${e.path ?? '?'}:${f.line ?? '?'} ` : '';
+  const text = `${f.label}${f.anchor ? ` (${f.anchor})` : ''}: ${loc}${f.text}`;
+  const cites = await citationsOf(api, repoDir, f, e, text, ctx, tracked);
+  const citedCode = e.excerpt || (approach ? cites.map((c) => `${c.cite}\n${c.code}`).join('\n\n') || NO_SINGLE_LINE : NO_LINES);
+  return { fact: approach ? undefined : { id, cited: e.exists }, item: { id, blocking: f.label === 'blocking', text, citedCode }, cites };
 }
 
 export const diffOf = (api: ToolExecutionApi, repoDir: string, baseRef: string, ctx: Context) => gitRead(api, repoDir, ['diff', `origin/${baseRef}...HEAD`], ctx);
@@ -162,12 +131,10 @@ export function reviewInputs(repoDir = 'repo') {
     const findings = [];
     const citations: Citation[] = [];
     for (const f of r.findings) {
-      const e = await excerpt(api, repoDir, f, ctx, tracked);
-      const id = String(f.index);
-      facts.findings.push({ id, cited: e.exists });
-      const text = `${f.label}${f.anchor ? ` (${f.anchor})` : ''}: ${e.path ?? '?'}:${f.line ?? '?'} ${f.text}`;
-      findings.push({ id, blocking: f.label === 'blocking', text, citedCode: e.excerpt || NO_LINES });
-      citations.push(...(await citationsOf(api, repoDir, f, e, text, ctx, tracked)));
+      const built = await findingInput(api, repoDir, f, ctx, tracked);
+      if (built.fact) facts.findings.push(built.fact);
+      findings.push(built.item);
+      citations.push(...built.cites);
     }
     return {
       review: sealed.content,

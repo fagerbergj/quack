@@ -126,9 +126,9 @@ function promiseOf(sentence: string, names: string[], s: Shown) {
   return { sentence: cut(sentence, 1500), diff: [note, shown].filter(Boolean).join('\n\n'), review: review || '(the review names none of these)' };
 }
 
-// A finding's text after its `label (anchor): path:line ` prefix, so a name counts as reported only in the finding's prose.
+// A finding's text after its `label (anchor): [path:line] ` prefix, so a name counts as reported only in the finding's prose.
 const blockingProse = (findings?: string) => (findings ? (JSON.parse(findings) as Array<{ blocking: boolean; text: string }>) : [])
-  .filter((f) => f.blocking).map((f) => f.text.replace(/^[\w-]+(?: \([^)]*\))?: \S+ /, '')).join('\n');
+  .filter((f) => f.blocking).map((f) => f.text.replace(/^[\w-]+(?: \([^)]*\))?: (?:(?:\S+:\d+|\?:\?) )?/, '')).join('\n');
 
 /** One item per promising description sentence that names code or a file, with the hunks and review text holding those names.
  *  A sentence that names nothing makes no item, nor does one whose every name a blocking finding repeats: the review reported it. */

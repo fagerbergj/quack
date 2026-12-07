@@ -463,3 +463,108 @@ test('a Verified item names its source when it shows a command, file:line, CI ch
   assert.deepEqual(reviewDeclaration.checks.verified_names_evidence.aggregate, { name: 'share', by: 'either' }, 'a named source settles the item; the rest go to Clef');
 });
 
+test('parses optional ## Approach & Scope findings, bolded labels, and counts both sections in summary and verdict', () => {
+  const md = `## Takeaway
+Avoid duplicating the retry loop before fixing the null check.
+
+## Verdict
+request_changes
+
+## Approach & Scope
+- **blocking (design)** — packages/a/src/retry.ts duplicates the shared retry helper in src/a.ts:2.
+- **suggestion**: drop the unused flag from the PR scope.
+
+## Findings
+- **blocking (defect)**: src/a.ts:3 — misses null check.
+
+## Verified
+- read src/a.ts:1-4
+`;
+  const r = parseReview(md);
+  assert.deepEqual(validateReview(md), []);
+  assert.deepEqual(r.findings.map((f) => [f.index, f.scope, f.label, f.anchor, f.path, f.line]), [
+    [1, 'approach', 'blocking', 'design', undefined, undefined],
+    [2, 'approach', 'suggestion', undefined, undefined, undefined],
+    [3, undefined, 'blocking', 'defect', 'src/a.ts', 3],
+  ]);
+  assert.equal(reviewKind.summarize?.(md), 'Request changes · 2 blocking, 1 suggestion');
+
+  const verdict = code('structured_verdict', 'verdict_matches_labels');
+  const approachOnlyBlock = '## Takeaway\nRework.\n## Verdict\nrequest_changes\n## Approach & Scope\n- blocking (design): wrong abstraction.\n## Findings\n';
+  assert.equal(verdict(approachOnlyBlock, {}).met, 1);
+  assert.equal(verdict(approachOnlyBlock.replace('request_changes', 'approve'), {}).met, 0);
+  const approachQuestion = '## Takeaway\nQuestion.\n## Verdict\ncomment\n## Approach & Scope\n- question: should this be a separate PR?\n## Findings\n';
+  assert.equal(verdict(approachQuestion, {}).met, 1);
+  assert.equal(verdict(approachQuestion.replace('comment', 'approve'), {}).met, 0);
+
+  const badApproach = '## Takeaway\nx\n## Verdict\napprove\n## Approach & Scope\n- praise: nice\n- unstructured bullet\n## Findings\n';
+  assert.equal(validateReview(badApproach).length, 2);
+});
+
+test('cites_existing_lines gates only Level 3 ## Findings, not ## Approach & Scope, and approach prose keeps mentioned code and promise tokens', async () => {
+  const pr = { owner: 'acme', repo: 'widgets', number: 7, title: 't', body: '`backoff` now doubles the retry budget.', baseRef: 'main', headSha: 'abc', checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }], linkedIssues: [] };
+  const exec = async (_argv: string[], o: { onOutput?: (t: string) => void }) => (o.onOutput?.(PROMISE_DIFF), { ok: true, value: { exitCode: 0 } });
+  const readTextFile = async (p: string) => (p === 'repo/src/flag.ts' ? { ok: true, value: 'export const verbose = true;\n' } : { ok: false });
+  const api = { conversationId: 'c', snapshot: async () => ({ pr }), env: { exec, readTextFile } };
+  const content = `## Takeaway
+Missing promised backoff change.
+
+## Verdict
+request_changes
+
+## Approach & Scope
+- blocking (delivery): \`backoff\` is untouched in this diff; see src/flag.ts:1.
+- suggestion: consider splitting docs into a follow-up.
+
+## Findings
+- nit: src/flag.ts:1 — rename verbose.
+`;
+  const inputs = await reviewInputs()(api as never, { content } as never, {} as never);
+  const built = await buildEvidence(reviewDeclaration, inputs);
+  const cites = code('claims_grounded', 'cites_existing_lines');
+  assert.equal(cites(content, built.evidence).met, 1, 'approach findings without leading path:line pass cites_existing_lines');
+  assert.deepEqual(JSON.parse(inputs.facts).findings, [{ id: '3', cited: true }], 'only Level 3 findings are line-gated');
+  assert.deepEqual(JSON.parse(inputs.citations).map((c: { group: string; cite: string }) => [c.group, c.cite]), [
+    ['1', 'src/flag.ts:1'],
+    ['3', 'src/flag.ts:1'],
+  ], 'approach findings cite only lines they actually mention and never emit ?:?');
+  assert.equal(built.evidence.promise.length, 0, 'blocking (delivery) under Approach & Scope keeps its first prose token for promises_handled');
+
+  const badInline = content.replace('- nit: src/flag.ts:1 — rename verbose.', '- nit: missing/file.ts:99 — bogus.');
+  const badInputs = await reviewInputs()(api as never, { content: badInline } as never, {} as never);
+  const badBuilt = await buildEvidence(reviewDeclaration, badInputs);
+  assert.equal(cites(badInline, badBuilt.evidence).met, 0, 'Level 3 inline finding without valid line still fails');
+});
+
+test('splitReview renders ## Approach & Scope at the top of the GitHub body, separate from unanchored inline findings and details', () => {
+  const first = `## Takeaway
+Two levels.
+
+## Verdict
+request_changes
+
+## Approach & Scope
+- blocking (design): duplicates retry logic in src/a.ts:2.
+
+## Findings
+- nit: src/a.ts:2 — Trim it.
+- nit: src/a.ts:90 — Off diff.
+
+## Verified
+- read it
+`;
+  const { body, comments } = splitReview(first, DIFF, ['src/a.ts'], 'repo');
+  assert.equal(comments.length, 1);
+  assert.equal(
+    body,
+    'Two levels.\n\nApproach & scope:\n- blocking (design): duplicates retry logic in src/a.ts:2.\n\n1 nit inline.\n\nNot anchored to a diff line:\n- nit: src/a.ts:90 — Off diff.\n\n<details><summary>What I checked</summary>\n\n**Verified**\n\n- read it\n\n</details>',
+  );
+  // Re-review counts open/resolved threads over inline findings only, while keeping current Approach & scope in the body.
+  const second = first.replace('- nit: src/a.ts:90 — Off diff.\n', '');
+  const rereview = splitReview(second, DIFF, ['src/a.ts'], 'repo', first);
+  assert.equal(rereview.comments.length, 0);
+  assert.match(rereview.body, /Approach & scope:\n- blocking \(design\): duplicates retry logic in src\/a\.ts:2\./);
+  assert.match(rereview.body, /Since the last review: 1 no longer raised, 1 still open in their threads\./);
+});
+
+

@@ -22,11 +22,12 @@ const deployment = parseDeployment({
 beforeEach(() => primeSessionEndpoint({ url: 'http://127.0.0.1:8080', token: 'x' }));
 afterEach(() => primeSessionEndpoint(undefined));
 
-test('the shipped reviewer definition loads with its prompt, and the GitHub tools', async () => {
+test('the shipped reviewer definition loads with its prompt, the GitHub tools, and tools-only web research', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/reviewer/agent.json', import.meta.url)), deployment, catalog);
   assert.match(agent.instructions!, /^You review one pull request/);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
-  for (const name of ['checkout_pr', 'submit_review', 'bash', 'write']) assert.ok(tools.includes(name), `${name} in ${tools.join(', ')}`);
+  for (const name of ['checkout_pr', 'submit_review', 'web_search', 'web_fetch', 'read_source', 'bash', 'write']) assert.ok(tools.includes(name), `${name} in ${tools.join(', ')}`);
+  assert.ok(!tools.includes('submit_report'), 'reviewer enables research in tools-only mode without submit_report');
 });
 
 test('the shipped researcher definition loads with the research tools and the report judge', async () => {
@@ -85,12 +86,14 @@ test('a session process inherits the deployment-level Langfuse variables whateve
 });
 
 const reviewer = fileURLToPath(new URL('../../../agents/reviewer/agent.json', import.meta.url));
+const implementer = fileURLToPath(new URL('../../../agents/implementer/agent.json', import.meta.url));
 
-test('a session process gets no per-service url or token: only what the host lists and the deployment file path', () => {
+test('a session process gets only its extensions\' declared env, the host defaults and the deployment file path', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-env-'));
   writeFileSync(join(dir, 'deployment.json'), JSON.stringify(deployment));
   const host = { PATH: '/bin', HOME: '/h', QUACK_CONFIG: join(dir, 'deployment.json'), QUACK_EXA_API_KEY: 'exa', QUACK_ADMIN_TOKEN: 'admin', QUACK_OTHER_SECRET: 'l' };
-  assert.deepEqual(Object.keys(sessionEnv(reviewer, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
+  assert.deepEqual(Object.keys(sessionEnv(implementer, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
+  assert.deepEqual(Object.keys(sessionEnv(reviewer, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG', 'QUACK_EXA_API_KEY']);
 });
 
 test('the gate is on for a session that was handed the distributor and its launch credential, and off otherwise', () => {

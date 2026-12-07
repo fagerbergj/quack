@@ -1,59 +1,9 @@
-// The github.review grammar (contracts:038d6f48-11fe-48e3-8953-5a90e61b3f2c v6). The web is a core package and cannot import
-// @quack/github, so this mirrors packages/github/src/review.ts; test-fixtures/review/ holds both to the same readings.
-export type Finding = { index: number; label: string; anchor?: string; path?: string; line?: number; text: string };
-export type Reading = { sections: Record<string, string>; verdict?: string; findings: Finding[]; unparsed: string[] };
+import { parseReview as readReview, type Finding, type ParsedReview as Reading } from '@quack/sdk/review';
+
+export { readReview, type Finding, type Reading };
 /** A finding plus what the card shows: a one-sentence title and the rest, "why and fix", for a disclosure. */
 export type Item = Finding & { title: string; more: string };
 export type Review = Reading & { takeaway: string; items: Item[]; verified: string[]; notes: string[] };
-
-const FINDING = /^- (\w+)(?:\s*\((\w+)\))?:\s*(.*)$/;
-const CITATION = /^`?((?:\.{1,2}\/)?[\w.@+-]*\/[\w.@/+-]+|[\w@+-][\w@+-]*\.[\w.@+-]+|\.[\w@+-][\w.@+-]*|[A-Z][\w-]*):(\d+)(?:-\d+)?`?\s*[—–-]?\s*(.*)$/s;
-const FENCE = /^(```|~~~)/;
-const BULLET = /^(- |[*+] |\d+\. )/;
-
-// Whether each line sits outside a code fence; a fence's own lines count as inside.
-function outsideFences(lines: string[]): boolean[] {
-  let open = false;
-  return lines.map((l) => {
-    const edge = FENCE.test(l);
-    const inside = open || edge;
-    if (edge) open = !open;
-    return !inside;
-  });
-}
-
-function findingsOf(section: string): Pick<Reading, 'findings' | 'unparsed'> {
-  const lines = section.split('\n');
-  const free = outsideFences(lines);
-  const out: Pick<Reading, 'findings' | 'unparsed'> = { findings: [], unparsed: [] };
-  lines.forEach((line, i) => {
-    const m = free[i] ? FINDING.exec(line) : null;
-    const last = out.findings.at(-1);
-    if (m) out.findings.push(toFinding(m, out.findings.length + 1));
-    else if (free[i] && BULLET.test(line)) out.unparsed.push(line);
-    else if (last && (!free[i] || line.trim())) last.text += `\n${line}`;
-  });
-  const last = out.findings.at(-1);
-  if (last && lines.filter((l) => FENCE.test(l)).length % 2) last.text = last.text.replace(/\n+$/, '');
-  return out;
-}
-
-function toFinding(m: RegExpExecArray, index: number): Finding {
-  const c = CITATION.exec(m[3]);
-  return { index, label: m[1], anchor: m[2], path: c?.[1], line: c ? Number(c[2]) : undefined, text: c ? c[3] : m[3] };
-}
-
-/** The review Markdown as the contract reads it; the same reading the github package's parser gives. */
-export function readReview(md: string): Reading {
-  const sections: Record<string, string> = {};
-  let key: string | undefined;
-  for (const line of md.split('\n')) {
-    const heading = /^## (\w+)/.exec(line);
-    key = heading ? heading[1].toLowerCase() : key;
-    if (key && !heading) sections[key] = `${sections[key] ?? ''}${line}\n`;
-  }
-  return { sections, verdict: sections.verdict?.trim().split(/\s/)[0]?.toLowerCase(), ...findingsOf(sections.findings ?? '') };
-}
 
 // Top-level "- " lines start an item; a "- " inside a code fence belongs to the item above.
 function items(text: string): string[] {

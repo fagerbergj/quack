@@ -1,0 +1,61 @@
+// The github.review Markdown grammar: sections, verdict, and findings under `## Approach & Scope` and `## Findings`.
+
+export const LABELS = ['blocking', 'suggestion', 'nit', 'question'] as const;
+export const VERDICTS = ['approve', 'comment', 'request_changes'] as const;
+
+export type Finding = { index: number; label: string; anchor?: string; path?: string; line?: number; text: string; scope?: 'approach' };
+export type ParsedReview = { sections: Record<string, string>; verdict?: string; findings: Finding[]; unparsed: string[] };
+
+const FINDING = /^- (?:\*\*(\w+)(?:\s*\((\w+)\))?\*\*(?::|\s*[—–-])|(\w+)(?:\s*\((\w+)\))?:)\s*(.*)$/;
+// A path with a directory or an extension, a root dotfile (.gitignore), or a capitalized root file (Dockerfile), so `node:18` is not one.
+const CITATION = /^`?((?:\.{1,2}\/)?[\w.@+-]*\/[\w.@/+-]+|[\w@+-][\w@+-]*\.[\w.@+-]+|\.[\w@+-][\w.@+-]*|[A-Z][\w-]*):(\d+)(?:-\d+)?`?\s*[—–-]?\s*(.*)$/s;
+
+const FENCE = /^(```|~~~)/;
+// A '- ' line that is no finding, or a '* ' / '+ ' / '1. ' item: a list the gates would never see.
+const BULLET = /^(- |[*+] |\d+\. )/;
+
+function findingFrom(m: RegExpExecArray, index: number, scope?: 'approach'): Finding {
+  const label = m[1] ?? m[3];
+  const anchor = m[2] ?? m[4];
+  const body = m[5];
+  const cite = CITATION.exec(body);
+  return { index, ...(scope && { scope }), label, anchor, path: cite?.[1], line: cite ? Number(cite[2]) : undefined, text: cite?.[3] ?? body };
+}
+
+/** Parses finding bullets in a review section; a fenced block is the finding's continuation, whatever its lines start with. */
+function parseFindings(section: string, startIndex = 1, scope?: 'approach'): Pick<ParsedReview, 'findings' | 'unparsed'> {
+  const findings: Finding[] = [];
+  const unparsed: string[] = [];
+  let fenced = false;
+  for (const line of section.split('\n')) {
+    const fence = FENCE.test(line);
+    const inside = fenced || fence;
+    if (fence) fenced = !fenced;
+    const m = inside ? null : FINDING.exec(line);
+    if (m) findings.push(findingFrom(m, startIndex + findings.length, scope));
+    else if (!inside && BULLET.test(line)) unparsed.push(line);
+    else if (findings.length && (inside || line.trim())) findings.at(-1)!.text += `\n${line}`;
+  }
+  // The blank lines that end an unclosed fence are the section's padding, not part of the block.
+  if (fenced && findings.length) findings.at(-1)!.text = findings.at(-1)!.text.replace(/\n+$/, '');
+  return { findings, unparsed };
+}
+
+/** Splits a review into its `## ` sections and parses its findings; tolerant, so the validator can name what is wrong. */
+export function parseReview(text: string): ParsedReview {
+  const sections: Record<string, string> = {};
+  let current = '';
+  for (const line of text.split('\n')) {
+    const heading = /^## (\w+)/.exec(line);
+    if (heading) current = heading[1].toLowerCase();
+    else if (current) sections[current] = `${sections[current] ?? ''}${line}\n`;
+  }
+  const approach = parseFindings(sections.approach ?? '', 1, 'approach');
+  const inline = parseFindings(sections.findings ?? '', approach.findings.length + 1);
+  return {
+    sections,
+    verdict: sections.verdict?.trim().split(/\s/)[0]?.toLowerCase(),
+    findings: [...approach.findings, ...inline.findings],
+    unparsed: [...approach.unparsed, ...inline.unparsed],
+  };
+}

@@ -20,3 +20,13 @@ test('the card view derives from that reading: titles and "more" per finding, a 
   expect(parseReview(md('verdict-capitalised')).verdict).toBe('approve');
   expect(parseReview(md('citation-forms')).items[0]).toMatchObject({ path: undefined, title: 'Node:18 is the pin, right?' });
 });
+
+test('reads ## Approach & Scope findings and bolded labels the same way as the normative parser', () => {
+  const sample = '## Takeaway\nRework.\n\n## Verdict\nrequest_changes\n\n## Approach & Scope\n- **blocking (design)** — duplicates helper.\n\n## Findings\n- **nit**: src/a.ts:2 — rename.\n';
+  const r = parseReview(sample);
+  expect(r.unparsed).toEqual([]);
+  expect(r.findings).toEqual([
+    { index: 1, scope: 'approach', label: 'blocking', anchor: 'design', path: undefined, line: undefined, text: 'duplicates helper.' },
+    { index: 2, label: 'nit', anchor: undefined, path: 'src/a.ts', line: 2, text: 'rename.' },
+  ]);
+});

@@ -29,13 +29,14 @@ function firstSentence(text: string): string {
 
 const keyOf = (f: Finding) => `${f.label}|${f.path}|${f.line}|${f.text}`;
 const unanchored = (f: Finding) => `- ${f.label}${f.anchor ? ` (${f.anchor})` : ''}: ${f.path ? `${f.path}:${f.line} — ` : ''}${f.text}`;
-const EVIDENCE_SKIP = new Set(['takeaway', 'verdict', 'findings']);
+const EVIDENCE_SKIP = new Set(['takeaway', 'verdict', 'findings', 'approach']);
 
-type Rendered = { inline: Finding[]; unposted: Finding[]; open: number; resolved?: number };
+type Rendered = { approach: Finding[]; inline: Finding[]; unposted: Finding[]; open: number; resolved?: number };
 
-// GitHub already shows the verdict (the review state) and each inline finding, so the body keeps the takeaway, what is not inline, and the evidence collapsed.
+// GitHub already shows the verdict (the review state) and each inline finding, so the body keeps the takeaway, approach & scope, what is not inline, and the evidence collapsed.
 function render(r: ParsedReview, x: Rendered): string {
   const out = [r.sections.takeaway?.trim() || `Verdict: ${r.verdict}.`];
+  if (x.approach.length) out.push(['Approach & scope:', ...x.approach.map(unanchored)].join('\n'));
   const notes = [x.inline.length ? `${countFindings(x.inline)} inline.` : '', x.resolved === undefined ? '' : `Since the last review: ${x.resolved} no longer raised, ${x.open} still open in their threads.`].filter(Boolean);
   if (notes.length) out.push(notes.join(' '));
   if (x.unposted.length) out.push(['Not anchored to a diff line:', ...x.unposted.map(unanchored)].join('\n'));
@@ -48,12 +49,14 @@ function render(r: ParsedReview, x: Rendered): string {
 export function splitReview(content: string, diff: string, files: string[], repoName: string, prior?: string): { body: string; fallbackBody: string; comments: InlineComment[] } {
   const shown = commentableLines(diff);
   const r = parseReview(content);
-  const before = prior === undefined ? undefined : parseReview(prior).findings.map(keyOf);
+  const approach = r.findings.filter((f) => f.scope === 'approach');
+  const codeFindings = r.findings.filter((f) => f.scope !== 'approach');
+  const before = prior === undefined ? undefined : parseReview(prior).findings.filter((f) => f.scope !== 'approach').map(keyOf);
   const comments: InlineComment[] = [];
   const inline: Finding[] = [];
   const unposted: Finding[] = [];
   let open = 0;
-  for (const f of r.findings) {
+  for (const f of codeFindings) {
     const path = f.path && f.line ? resolveCitedPath(files, repoName, f.path) : undefined;
     if (before?.includes(keyOf(f))) { open++; continue; }
     if (!path || !shown.get(path)?.has(f.line!)) { unposted.push(f); continue; }
@@ -62,8 +65,8 @@ export function splitReview(content: string, diff: string, files: string[], repo
     inline.push(f);
     comments.push({ path, line: f.line!, body: `**${f.label}${f.anchor ? ` (${f.anchor})` : ''}**: ${first}${rest ? `\n\n${rest}` : ''}` });
   }
-  const resolved = before && before.filter((k) => !r.findings.some((f) => keyOf(f) === k)).length;
-  return { body: render(r, { inline, unposted, open, resolved }), fallbackBody: render(r, { inline: [], unposted: [...inline, ...unposted], open, resolved }), comments };
+  const resolved = before && before.filter((k) => !codeFindings.some((f) => keyOf(f) === k)).length;
+  return { body: render(r, { approach, inline, unposted, open, resolved }), fallbackBody: render(r, { approach, inline: [], unposted: [...inline, ...unposted], open, resolved }), comments };
 }
 
 /** The review as it posts: in-diff findings inline, judged against the checkout's own diff; `prior` is the session's last posted review. */
