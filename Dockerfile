@@ -43,7 +43,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 # rmc draws reMarkable notebooks (packages/remarkable); its venv comes first on PATH so python3 finds it.
 COPY packages/remarkable/requirements.txt /tmp/rm-requirements.txt
 RUN python3 -m venv /opt/rmc && /opt/rmc/bin/pip install --no-cache-dir --no-deps -r /tmp/rm-requirements.txt && rm /tmp/rm-requirements.txt
-COPY --from=golang:1.27.3-trixie /usr/local/go /usr/local/go
+COPY --from=oasdiff /usr/local/go /usr/local/go
 COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
 WORKDIR /app
