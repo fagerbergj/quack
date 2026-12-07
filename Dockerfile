@@ -4,7 +4,7 @@
 FROM golang:1.27.3-trixie AS oasdiff
 RUN go install github.com/oasdiff/oasdiff@v1.34.0
 
-FROM node:26.13-trixie-slim AS deps
+FROM node:26.14-trixie-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/catalog/package.json packages/catalog/
@@ -38,7 +38,7 @@ COPY packages/sdk packages/sdk
 COPY packages/web packages/web
 RUN npm run build -w packages/web
 
-FROM node:26.13-trixie-slim
+FROM node:26.14-trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 python3-venv && rm -rf /var/lib/apt/lists/*
 # rmc draws reMarkable notebooks (packages/remarkable); its venv comes first on PATH so python3 finds it.
 COPY packages/remarkable/requirements.txt /tmp/rm-requirements.txt
