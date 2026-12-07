@@ -303,3 +303,81 @@ test('two subagent.run tasks that fault on restartLimit both reconcile cleanly w
   assert.equal(clean.status, 'done');
   await session.close();
 });
+
+test('after a restart with a child still in flight, reconcile waits for the live child and lets an earlier onYield hook run after', async () => {
+  let childHit!: () => void;
+  let waitChild = new Promise<void>((r) => (childHit = r));
+  let releaseChild!: () => void;
+  let childHold = new Promise<void>((r) => (releaseChild = r));
+  let allowFinish = false;
+  let earlierHookRan = false;
+
+  const makeModels = () => {
+    const step = async (c: { messages: Array<{ role: string; content: unknown }> }, opts?: { signal?: AbortSignal }) => {
+      const all = JSON.stringify(c.messages);
+      if (all.includes('live-child') && !all.includes('start parent')) {
+        childHit();
+        await Promise.race([
+          childHold,
+          new Promise<void>((_, reject) => {
+            if (opts?.signal?.aborted) reject(opts.signal.reason);
+            else opts?.signal?.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+          }),
+        ]);
+        return fauxAssistantMessage('child answer after restart');
+      }
+      if (all.includes('hook-requested')) return fauxAssistantMessage('final after earlier hook');
+      if (all.includes('child answer after restart')) {
+        allowFinish = true;
+        return fauxAssistantMessage('parent incorporates child');
+      }
+      if (all.includes('Started subagent')) return fauxAssistantMessage('parent yields early');
+      return fauxAssistantMessage(fauxToolCall('subagent', { task: 'live-child' }), { stopReason: 'toolUse' });
+    };
+    const faux = fauxProvider({ models: [{ id: 'm' }] });
+    faux.setResponses(Array.from({ length: 20 }, () => step as never));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    return { models, model: { provider: faux.getModel().provider, modelId: faux.getModel().id } };
+  };
+
+  // Mimic judge/github/contracts installing before subagent and deferring while hasPendingWork is true.
+  const { GenerationTask, hook, ROOT_CONVERSATION_ID } = await import('@earendil-works/pi-durable');
+  const { hasPendingWork } = await import('@quack/sdk');
+  const earlierExt = () => defineExtension({
+    name: 'earlier-gate',
+    hooks: [hook(GenerationTask, {
+      async onYield(_answer, api, ctx) {
+        if (api.conversationId !== ROOT_CONVERSATION_ID) return undefined;
+        if (await hasPendingWork(api, ctx)) return undefined;
+        if (earlierHookRan) return undefined;
+        earlierHookRan = true;
+        return { kind: 'continue', continue: 'hook-requested' };
+      },
+    })],
+  });
+
+  const dir = join(root, `s${n++}`);
+  const open = () => {
+    const { models, model } = makeModels();
+    return openSession({ dir, models, agent: { model, extensions: [earlierExt(), subagentExtension()] } });
+  };
+
+  let session = await open();
+  void session.submit('start parent', 'r1');
+  await waitChild;
+  await session.close();
+
+  // Reopen with a fresh subagentExtension (empty in-memory `live` set); release the child after it resumes.
+  waitChild = new Promise<void>((r) => (childHit = r));
+  childHold = new Promise<void>((r) => (releaseChild = r));
+  session = await open();
+  await waitChild;
+  releaseChild();
+  await session.harness.waitForIdle(BACKGROUND_CONTEXT);
+  const msgs = await session.messages(20);
+  assert.equal(allowFinish, true, 'parent received the live child result after restart');
+  assert.equal(earlierHookRan, true, 'earlier onYield hook ran once the child finished');
+  assert.ok(msgs.some((m) => m.role === 'assistant' && m.text === 'final after earlier hook'), `expected final answer, got ${JSON.stringify(msgs)}`);
+  await session.close();
+});

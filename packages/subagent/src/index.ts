@@ -150,8 +150,30 @@ async function waitForChildren(api: HookApi, live: Set<TaskId>, waiters: Set<() 
   });
 }
 
-// Reconciles Calls entries whose runner task ended externally (e.g. restartLimit fault) without running its commit or abort handler.
-function createReconcileTask() {
+async function reconcileStep(tx: Tx, conversationId: ConversationId, parent: ConversationHandle | undefined, now: number, reconciled: boolean): Promise<'reconciled' | 'wait' | YieldDecision> {
+  const doc = await tx.doc(Calls, conversationId);
+  const inbox = await tx.doc(InboxDoc, conversationId);
+  // Reconcile one stale entry per commit because parent.admit() reads tables before writing and cannot run twice in one tx.
+  let liveCount = 0;
+  for (const [callKey, run] of Object.entries(doc.runs ?? {})) {
+    if (run.status !== 'running') continue;
+    const rec = await tx.task(run.taskId);
+    if (rec && rec.state.status !== 'completing' && rec.state.status !== 'terminal') { liveCount++; continue; }
+    doc.runs![callKey] = { ...run, status: 'failed' };
+    if (parent) await admitResult(tx, parent, now, callKey, String(run.id), false, 'the subagent task ended unexpectedly');
+    return 'reconciled';
+  }
+  if (liveCount > 0) return 'wait';
+  const hasResults = (reconciled && Boolean(parent)) || hasQueuedResults(inbox);
+  return {
+    continue: hasResults
+      ? 'Subagent result(s) arrived above. Incorporate them and continue.'
+      : 'Background subagent runs finished. Complete any remaining work and finish.',
+  };
+}
+
+// Reconciles Calls entries whose runner task ended externally (e.g. restartLimit fault), and waits on any still-live runner absent from `live` after a restart.
+function createReconcileTask(waiters: Set<() => void>) {
   return defineTask<Record<string, never>, { phase: 'reconcile' }, YieldDecision>({
     name: 'subagent.reconcile',
     version: 1,
@@ -162,31 +184,26 @@ function createReconcileTask() {
         let done = false;
         let reconciled = false;
         while (!done) {
+          let waitLive = false;
           await runtime.commit(async (tx) => {
-            const doc = await tx.doc(Calls, runtime.conversationId);
-            const inbox = await tx.doc(InboxDoc, runtime.conversationId);
-            // Reconcile one stale entry per commit because parent.admit() reads tables before writing and cannot run twice in one tx.
-            let nextStale: [string, ChildRun] | undefined;
-            for (const [callKey, run] of Object.entries(doc.runs ?? {})) {
-              if (run.status !== 'running') continue;
-              const rec = await tx.task(run.taskId);
-              if (rec && rec.state.status !== 'completing' && rec.state.status !== 'terminal') continue;
-              nextStale = [callKey, run];
-              break;
-            }
-            if (nextStale) {
-              const [callKey, run] = nextStale;
-              doc.runs![callKey] = { ...run, status: 'failed' };
-              if (parent) await admitResult(tx, parent, runtime.now(), callKey, String(run.id), false, 'the subagent task ended unexpectedly');
-              reconciled = true;
-              return undefined;
-            }
-            const result: YieldDecision = (reconciled && parent) || hasQueuedResults(inbox)
-              ? { continue: 'Subagent result(s) arrived above. Incorporate them and continue.' }
-              : {};
+            const step = await reconcileStep(tx, runtime.conversationId, parent, runtime.now(), reconciled);
+            if (step === 'reconciled') { reconciled = true; return undefined; }
+            if (step === 'wait') { waitLive = true; return undefined; }
             done = true;
-            return { status: 'terminal', outcome: { status: 'completed', result } };
+            return { status: 'terminal', outcome: { status: 'completed', result: step } };
           }, ctx);
+          if (!waitLive) continue;
+          await whileWaiting(async () => {
+            let wake!: () => void;
+            const next = new Promise<void>((r) => (wake = r));
+            waiters.add(wake);
+            try {
+              if (!hasRunning(await runtime.snapshot(Calls, runtime.conversationId, ctx))) return;
+              await waitOrAbort(next, runtime.signal);
+            } finally {
+              waiters.delete(wake);
+            }
+          });
         }
       },
     },
@@ -202,7 +219,7 @@ export function subagentExtension(): Extension {
   const waiters = new Set<() => void>();
   const notify = () => { for (const w of waiters) w(); };
   const runnerTask = createRunnerTask(live, notify);
-  const reconcileTask = createReconcileTask();
+  const reconcileTask = createReconcileTask(waiters);
 
   const extension: Extension = defineExtension({
     name: 'subagent',
