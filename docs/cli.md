@@ -80,9 +80,9 @@ A list prints one page, of at most `--page-size` rows (the server's default 100,
 
 ## Verdicts
 
-`show --verdict` attaches the judge's verdict for each kind's newest version (and adds a `verdicts` field under `--json`).
+`show --verdict` attaches the judge's verdict for each kind's newest version, when it has one (and adds a `verdicts` field under `--json`).
 
-- **Reported fields**: Outcome (`passed`, `failed`, or failed and released at `maxRevisions` model-checked revisions or after 5 consecutive code-gate failures), score, rubric and version, failed gates, and each failed check with its first note trimmed to one line.
+- **Reported fields**: Outcome (`passed`, `failed`, or failed and released at the revision limit after `maxRevisions` revisions whose model checks ran, or at the gate limit after 5 consecutive versions that failed a code gate and so ran no model check), score, rubric and version, failed gates, and each failed check with its first note trimmed to one line.
 - **Session process note**: Because verdicts are absent from REST artifact rows, `--verdict` reads them from the session socket, starting a stopped session process just as opening it in the web UI does.
 
 ```
