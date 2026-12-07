@@ -34,7 +34,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: npm run lint:ts -- "origin/${BASE_REF}"
       - if: github.event_name == 'pull_request'
-        uses: astral-sh/setup-uv@v10.4.0
+        uses: astral-sh/setup-uv@v10.4.2
       - if: github.event_name == 'pull_request'
         name: Lint and typecheck changed Python files
         env:
