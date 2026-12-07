@@ -1,4 +1,4 @@
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, int, obj, str } from '@earendil-works/pi-schema';
 import { defineWorkflow, type StepContext, type Step } from '@quack/workflows';
 import { newsFor, newsLink, subjectNews } from '../lineup/news.ts';

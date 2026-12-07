@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Schema } from '@earendil-works/pi-schema';
 import type { Declaration, Judged, Rubric } from '@quack/judge';
 import type { Step, StepContext } from '@quack/workflows';

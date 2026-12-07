@@ -1,5 +1,5 @@
 // The lifecycle channel's per-event size cap, and the event data whose size is checked where it is made.
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { SealedArtifact } from './artifacts.ts';
 
 /** No channel event may JSON-encode past this, so any one fits a batch under the 1 MiB body limit. */

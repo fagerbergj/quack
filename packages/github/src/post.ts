@@ -79,7 +79,7 @@ const linkHook = () => {
       if (!made.length || retries >= MAX_LINK_RETRIES) return undefined;
       retries++;
       const real = posted.length ? `The reviews it posted: ${posted.join(', ')}.` : 'It has posted no review.';
-      return { continue: `Your reply links ${made.join(' and ')}, but this session posted no such review. ${real} Reply again without that link.` };
+      return { kind: 'continue', continue: `Your reply links ${made.join(' and ')}, but this session posted no such review. ${real} Reply again without that link.` };
     },
   });
 };

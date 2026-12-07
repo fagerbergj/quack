@@ -1,4 +1,3 @@
-import type { JsonValue } from '@earendil-works/chord';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, type JsonObject } from '@earendil-works/pi-durable';
 import { defineWorkflow, type StepContext } from '@quack/workflows';

@@ -172,7 +172,7 @@ function validateAfter(tool: ToolRegistration, kinds: ArtifactKind[]): ToolRegis
     async execute(args, api, ctx) {
       const result = await tool.execute(args, api, ctx);
       const kind = kinds.find((k) => k.path === (args as { path?: string }).path);
-      if (!kind || result.isError) return result;
+      if (!kind || 'kind' in result || result.isError) return result;
       const content = await readWorkspace(api, kind.path, ctx);
       const written = { hash: sha256(content), input: (await newestInput(api, ctx)) ?? '' };
       await api.commit(async (tx) => {

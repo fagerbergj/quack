@@ -1,4 +1,4 @@
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 
 export type LangfuseConfig = { baseUrl: string; publicKey: string; secretKey: string };
 export type DatasetItem = { id: string; input: JsonValue; expectedOutput?: JsonValue; metadata?: JsonValue };

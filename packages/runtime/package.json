@@ -7,7 +7,7 @@
     "validate": "node src/validate.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-codemode": "1.5.0",
+    "@earendil-works/pi-codemode": "1.8.0",
     "@quack/contracts": "*",
     "@quack/eval": "*",
     "@quack/github": "*",

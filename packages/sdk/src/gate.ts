@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { JsonValue } from '@earendil-works/chord';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Context } from '@earendil-works/chord/context';
 import { principalName, type Principal } from './principal.ts';
 import { whileWaiting } from './signals.ts';
