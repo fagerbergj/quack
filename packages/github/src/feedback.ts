@@ -12,14 +12,16 @@ export type ReviewFeedback = {
   /** Own comments left out past the cap, and why the comments could not be read. */
   ownThreadsCut?: number;
   ownThreadsError?: string;
+  /** The app's GitHub login (e.g. `quack[bot]`), so other-reviewer rendering skips the app's own reviews and comments. */
+  botLogin?: string;
 };
 
-export type OwnThread = { id: number; path: string; line: number | null; commit: string; at: string; /** GitHub no longer shows it on the diff: the commented code changed. */ outdated: boolean; body: string; replies: Array<{ author: string; at: string; body: string }>; repliesCut: number };
+export type OwnThread = { id: number; path: string; line: number | null; commit: string; at: string; /** GitHub no longer shows it on the diff: the commented code changed. */ outdated: boolean; /** Resolved on GitHub (via GraphQL), even when the commented line did not change. */ resolved?: boolean; body: string; replies: Array<{ author: string; at: string; body: string }>; repliesCut: number };
 
 export const MAX_OWN_THREADS = 20;
 export const MAX_THREAD_REPLIES = 5;
 
-const THREADS = `query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:1){nodes{body author{login}}}}}}}}`;
+const THREADS = `query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`;
 
 /** Each reviewer's latest review that still asks for something; an approval clears the reviewer's earlier request. */
 export function openReviews(reviews: any[], headSha: string): ReviewFeedback['reviews'] {
@@ -33,12 +35,19 @@ export function openReviews(reviews: any[], headSha: string): ReviewFeedback['re
 }
 
 // Resolution exists only in GraphQL. shortcut: the first 100 threads; a busier PR shows its oldest.
-async function openComments(app: GithubApp, owner: string, repo: string, number: number): Promise<ReviewFeedback['comments']> {
+async function openComments(app: GithubApp, owner: string, repo: string, number: number): Promise<{ comments: ReviewFeedback['comments']; resolvedIds: Set<number> }> {
   const { json } = await app.asInstallation(owner, repo, 'POST', '/graphql', { query: THREADS, variables: { owner, repo, n: number } });
   const nodes = json?.data?.repository?.pullRequest?.reviewThreads?.nodes;
   if (json?.errors?.length || !nodes) throw new Error(json?.errors?.[0]?.message ?? 'no review threads returned');
-  return nodes.filter((t: any) => !t.isResolved && t.comments.nodes[0])
-    .map((t: any) => ({ author: t.comments.nodes[0].author?.login ?? 'unknown', path: t.path, line: t.line ?? t.originalLine ?? null, body: t.comments.nodes[0].body }));
+  const resolvedIds = new Set<number>();
+  const comments: ReviewFeedback['comments'] = [];
+  for (const t of nodes) {
+    const first = t.comments?.nodes?.[0];
+    if (!first) continue;
+    if (t.isResolved) { if (typeof first.databaseId === 'number') resolvedIds.add(first.databaseId); continue; }
+    comments.push({ author: first.author?.login ?? 'unknown', path: t.path, line: t.line ?? t.originalLine ?? null, body: first.body });
+  }
+  return { comments, resolvedIds };
 }
 
 /** `login`'s top-level review comments, newest first, each with its newest replies; GitHub points every reply at the thread's first comment. */
@@ -76,16 +85,20 @@ export const allReviews = (app: GithubApp, owner: string, repo: string, base: st
 const reviewComments = (app: GithubApp, owner: string, repo: string, base: string) => allPages(app, owner, repo, `${base}/comments?sort=created&direction=desc&`, MAX_COMMENT_PAGES);
 
 export async function reviewFeedback(app: GithubApp, owner: string, repo: string, number: number, headSha: string): Promise<ReviewFeedback> {
-  const base = `/repos/${owner}/${repo}/pulls/${number}`;
-  const found: ReviewFeedback = { reviews: openReviews(await allReviews(app, owner, repo, base), headSha), comments: [] };
+  const found: ReviewFeedback = { reviews: openReviews(await allReviews(app, owner, repo, `/repos/${owner}/${repo}/pulls/${number}`), headSha), comments: [] };
+  let resolvedIds = new Set<number>();
   try {
-    found.comments = await openComments(app, owner, repo, number);
+    const res = await openComments(app, owner, repo, number);
+    found.comments = res.comments;
+    resolvedIds = res.resolvedIds;
   } catch (err) {
     found.commentsError = (err as Error).message.slice(0, 200);
   }
   try {
-    const { threads, cut } = ownThreads(await reviewComments(app, owner, repo, base), `${await app.slug()}[bot]`);
-    Object.assign(found, { ownThreads: threads, ownThreadsCut: cut });
+    const login = `${await app.slug()}[bot]`;
+    found.botLogin = login;
+    const { threads, cut } = ownThreads(await reviewComments(app, owner, repo, `/repos/${owner}/${repo}/pulls/${number}`), login);
+    Object.assign(found, { ownThreads: threads.map((t) => (resolvedIds.has(t.id) ? { ...t, resolved: true } : t)), ownThreadsCut: cut });
   } catch (err) {
     found.ownThreadsError = (err as Error).message.slice(0, 200);
   }
@@ -121,11 +134,13 @@ export function renderFeedback(f: ReviewFeedback | undefined, budget = BUDGET): 
 }
 
 const OWN_BUDGET = 12_000;
+const OTHER_BUDGET = 4_000;
 const indent = (s: string) => s.trim().split('\n').map((l) => `  ${l}`).join('\n');
+const sameAuthor = (a: string, b?: string) => Boolean(b && a.toLowerCase() === b.toLowerCase());
 
 function renderThread(t: OwnThread): string {
   const where = `${t.path}${t.line ? `:${t.line}` : ''}`;
-  const state = t.outdated ? 'the commented code has changed since' : 'the commented line is unchanged in the current diff';
+  const state = t.resolved ? 'resolved on GitHub' : t.outdated ? 'the commented code has changed since' : 'the commented line is unchanged in the current diff';
   const replies = t.replies.map((r) => `- reply by ${r.author} at ${r.at}:\n${indent(r.body)}`);
   if (t.repliesCut) replies.unshift(`- (${t.repliesCut} older replies not shown)`);
   return [`### ${where}, commented on ${t.commit.slice(0, 8)} at ${t.at}; ${state}`, t.body.trim(), ...(replies.length ? replies : ['- no replies'])].join('\n');
@@ -138,4 +153,18 @@ export function renderOwnThreads(f: ReviewFeedback | undefined, budget = OWN_BUD
   const cut = f.ownThreadsCut ? [`(${f.ownThreadsCut} older comments of yours not shown)`] : [];
   const head = `Your earlier inline comments on this pull request, newest first: up to ${MAX_OWN_THREADS}, each with its newest ${MAX_THREAD_REPLIES} replies.`;
   return [head, ...fit(f.ownThreads.map(renderThread), budget, 3_000, 'of your comments'), ...cut].join('\n\n');
+}
+
+/** Other reviewers' open reviews and unresolved inline comments, excluding the app's own threads already shown separately. */
+export function renderOtherFeedback(f: ReviewFeedback | undefined, budget = OTHER_BUDGET): string {
+  if (!f) return '';
+  const ownKeys = new Set((f.ownThreads ?? []).map((t) => `${t.path}|${t.line ?? ''}|${t.body.trim()}`));
+  const reviews = f.reviews.filter((r) => !sameAuthor(r.author, f.botLogin));
+  const comments = f.comments.filter((c) => !sameAuthor(c.author, f.botLogin) && !ownKeys.has(`${c.path}|${c.line ?? ''}|${c.body.trim()}`));
+  const lines = fit([
+    ...reviews.map((r) => `- ${r.author} ${r.state} on ${r.commit.slice(0, 7)} (${r.current ? 'current head' : 'an older head'})${r.body.trim() ? `:\n${r.body.trim()}` : ''}`),
+    ...comments.map((c) => `- ${c.author} on ${c.path}${c.line ? `:${c.line}` : ''}:\n${c.body.trim()}`),
+  ], budget);
+  if (f.commentsError) lines.push(`(other reviewers' inline comments could not be read: ${f.commentsError})`);
+  return lines.length ? `Other reviewers' open feedback:\n${lines.join('\n')}` : '';
 }

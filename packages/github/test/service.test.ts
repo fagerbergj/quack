@@ -943,6 +943,17 @@ test("a pull request record carries the app's own inline comments with their rep
   const pr = await (await fetch(`${service}/pulls/acme/widgets/7`, { headers: { authorization: 'Bearer svc-secret' } })).json();
   assert.deepEqual(pr.feedback.ownThreads, [{ id: 800, path: 'app.ts', line: 4, commit: 'old999', at: '2026-11-09T22:58:00Z', outdated: false, body: 'question: exposed?', replies: [{ author: 'dev', at: '2026-11-09T23:01:00Z', body: 'Checked on prod.' }], repliesCut: 0 }]);
   assert.equal(pr.feedback.ownThreadsCut, 0);
+  assert.equal(pr.feedback.botLogin, 'quack-app[bot]');
+});
+
+test('a GraphQL-resolved own thread is marked resolved on ownThreads', async () => {
+  threads.push({ isResolved: true, path: 'app.ts', line: 4, originalLine: 4, comments: { nodes: [{ databaseId: 800, body: 'question: exposed?', author: { login: 'quack-app[bot]' } }] } } as any);
+  try {
+    const pr = await (await fetch(`${service}/pulls/acme/widgets/7`, { headers: { authorization: 'Bearer svc-secret' } })).json();
+    assert.equal(pr.feedback.ownThreads[0].resolved, true);
+  } finally {
+    threads.pop();
+  }
 });
 
 test("a failed read of the app's own comments leaves the record readable, with the failure noted", async () => {

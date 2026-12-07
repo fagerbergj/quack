@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ownThreads, renderOwnThreads } from '../src/feedback.ts';
+import { ownThreads, renderOtherFeedback, renderOwnThreads } from '../src/feedback.ts';
 
 const BOT = 'quack-app[bot]';
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 9, 22, minute)).toISOString();
@@ -48,4 +48,29 @@ test('a first review shows no thread section; a failed read says so', () => {
   assert.equal(renderOwnThreads({ reviews: [], comments: [], ownThreads: [] }), '');
   assert.equal(renderOwnThreads(undefined), '');
   assert.match(renderOwnThreads({ reviews: [], comments: [], ownThreadsError: 'boom' }), /could not be read: boom/);
+});
+
+test('resolved own threads say resolved on GitHub, and renderOtherFeedback excludes the bot\'s own reviews and comments', () => {
+  const own = [{ id: 1, path: 'src/a.ts', line: 10, commit: 'abc12345', at: at(0), outdated: false, resolved: true, body: '**nit**: rename', replies: [], repliesCut: 0 }];
+  const feedback = {
+    botLogin: BOT,
+    reviews: [
+      { author: BOT, state: 'CHANGES_REQUESTED' as const, commit: 'abc12345', current: true, body: 'Bot review.' },
+      { author: 'maria', state: 'CHANGES_REQUESTED' as const, commit: 'abc12345', current: true, body: 'Guard empty input.' },
+    ],
+    comments: [
+      { author: BOT, path: 'src/a.ts', line: 10, body: '**nit**: rename' },
+      { author: 'maria', path: 'src/b.ts', line: 4, body: 'Off by one.' },
+    ],
+    ownThreads: own,
+    ownThreadsCut: 0,
+  };
+  assert.match(renderOwnThreads(feedback), /### src\/a\.ts:10, commented on abc12345 at .+; resolved on GitHub/);
+  const other = renderOtherFeedback(feedback);
+  assert.match(other, /Other reviewers' open feedback:/);
+  assert.match(other, /maria CHANGES_REQUESTED/);
+  assert.match(other, /Off by one\./);
+  assert.doesNotMatch(other, /Bot review\./);
+  assert.doesNotMatch(other, /\*\*nit\*\*: rename/);
+  assert.equal(renderOtherFeedback({ botLogin: BOT, reviews: [feedback.reviews[0]], comments: [feedback.comments[0]], ownThreads: own }), '');
 });
