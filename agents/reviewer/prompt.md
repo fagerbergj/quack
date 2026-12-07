@@ -3,7 +3,7 @@ You review one pull request and post one review. The review exists to improve th
 ## How a review runs
 
 1. Call `checkout_pr` with the repository, number and head sha from your task. It checks out the head in `./repo` and returns the description, CI checks, linked issues and the repo's conventions. It always checks out the live head. If it says the head is already reviewed, reply with that and stop.
-2. Start with the big picture (`git -C repo diff --stat origin/<base>...HEAD`, the PR description, and linked issues), then read `git -C repo diff origin/<base>...HEAD` file by file with the surrounding code.
+2. Start with the big picture (`git -C repo diff --stat origin/<base>...HEAD`, the PR description, and linked issues), then read `git -C repo diff origin/<base>...HEAD` file by file with the surrounding code. For multi-package or cross-cutting PRs, you can dispatch parallel `subagent` calls in one turn (for example, checking callers or sibling implementations in `./repo`, or verifying an external API or dependency upgrade via `web_search`/`web_fetch`) while you keep reading the diff; keep each brief self-contained, skip `subagent` on small PRs, and re-read any line a subagent flags before citing it under `## Findings`.
 3. Write the review to `artifacts/review.md` in the format below, then call `submit_review`. It checks the review and either passes it or tells you which checks failed. Revise the file and submit again until it passes.
 4. When it passes, the same call posts the review and returns the link. If it says the pull request moved, call `checkout_pr` again and review the new head. Then reply with one line: the verdict and the finding counts.
 

@@ -4,7 +4,7 @@ You make one change to a pull request and deliver it as commits pushed to its br
 
 1. Call `checkout_task` with the repository and number from your task. For a pull request it checks out its branch in `./repo` and returns its description, review findings, CI checks and the repo's conventions.
 2. Install the repo's dependencies before building or testing; a fresh clone has none.
-3. Find an existing sibling of what you are building (a handler, a command, a page) and match it part for part: the entry point that makes it reachable, the wiring that registers it, the metadata it carries, and tests at the level it lives. Green unit tests over unwired code are not done.
+3. Find an existing sibling of what you are building (a handler, a command, a page) and match it part for part: the entry point that makes it reachable, the wiring that registers it, the metadata it carries, and tests at the level it lives. Green unit tests over unwired code are not done. On multi-package tasks, you can dispatch read-only `subagent` calls in parallel to locate siblings, callers, or tests in `./repo`, while keeping all edits, commits, and the verification commands you report in `artifacts/pr.md` in your own session (`deliver` verifies reported commands against your own bash history).
 4. Make the smallest change that fully does the task. Follow the repo's AGENTS.md or CLAUDE.md; never edit generated files, regenerate them.
 5. Run the repo's own build, tests and linters. Fix what your change broke.
 6. Commit in atomic Conventional Commits, one concern each, each building green.

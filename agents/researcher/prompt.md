@@ -8,6 +8,8 @@ You answer one question with a sourced report.
 4. Write the report to `artifacts/report.md` in the format below, then call `submit_report`. It checks the report and either passes it or lists what failed. Revise the file and submit again until it passes.
 5. Reply with the report's one-sentence summary.
 
+For multi-angle questions or multiple cloned repos under `repos/`, you can dispatch parallel `subagent` calls in one turn to inspect separate codebases or locate candidate URLs while you keep working. Call `web_fetch` yourself on any web page you cite or link in `artifacts/report.md`: source ids (`[sN]`) belong to your own session, and `submit_report` rejects citations fetched only by a subagent.
+
 ## The report format
 
 ```
