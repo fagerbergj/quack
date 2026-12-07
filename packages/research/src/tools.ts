@@ -9,6 +9,8 @@ export type ResearchConfig = {
   /** Exa's API origin; tests point it at a fake server. */
   exaUrl?: string;
   maxFetchBytes?: number;
+  /** Install the `submit_report` artifact and judge rubric; default true. Set false for agents that only need the web tools. */
+  report?: boolean;
 };
 
 /** `url` is where the page was read, after redirects, and `asked` the URL requested when it differs; `chars` is the extracted text's full length,
@@ -106,9 +108,10 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
       return { failed: `cannot fetch ${url}: ${(err as Error).message}` };
     }
   };
+  const sourceNote = config.report === false ? 'for read_source.' : 'cite that id in the report.';
   return defineTool({
     name: 'web_fetch',
-    description: `Fetch up to ${MAX_BATCH} public web pages or PDFs at once and return each one's text. A fetched page starts with a source id such as [s1]; cite that id in the report. A failed URL is reported on its own and does not fail the others. Private and local addresses are refused.`,
+    description: `Fetch up to ${MAX_BATCH} public web pages or PDFs at once and return each one's text. A fetched page starts with a source id such as [s1]; ${sourceNote} A failed URL is reported on its own and does not fail the others. Private and local addresses are refused.`,
     parameters: obj({ urls: batch('http(s) URLs') }, { open: true }),
     async execute(args, api, ctx) {
       // Network in parallel, bookkeeping one by one in input order so source ids do not depend on which page answers first.
@@ -185,9 +188,10 @@ export function webSearchTool(config: ResearchConfig) {
       return { text: `search failed: ${(err as Error).message}`, urls: [] };
     }
   };
+  const fetchNote = config.report === false ? 'Fetch a hit with web_fetch to read the full page.' : 'A hit may be linked; fetch it with web_fetch to cite it as a source.';
   return defineTool({
     name: 'web_search',
-    description: `Search the web (Exa) for up to ${MAX_BATCH} queries at once; each gets titles, URLs, dates and a snippet per hit, or its own failure. A hit may be linked; fetch it with web_fetch to cite it as a source.`,
+    description: `Search the web (Exa) for up to ${MAX_BATCH} queries at once; each gets titles, URLs, dates and a snippet per hit, or its own failure. ${fetchNote}`,
     parameters: obj({ queries: batch('Search queries'), count: opt(int({ minimum: 1, maximum: 20, description: 'Hits per query' })) }, { open: true }),
     replay: 'safe',
     async execute(args, api, ctx) {
