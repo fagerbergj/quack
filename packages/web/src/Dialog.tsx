@@ -20,12 +20,24 @@ type Props = {
 // Focus starts on an element marked data-autofocus, else one that autoFocus already focused, else the first control.
 export function Dialog({ label, labelledBy, onClose, className, scrim = SCRIM, children }: Props) {
   const panel = useRef<HTMLElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
   // Read while rendering, before an autoFocus child takes focus on commit.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
   useEffect(() => {
     const p = panel.current;
     if (p && !p.contains(document.activeElement)) (p.querySelector<HTMLElement>('[data-autofocus]') ?? p.querySelector<HTMLElement>(FOCUSABLE) ?? p).focus();
-    return () => opener?.focus();
+    // When a focused control inside the dialog becomes disabled, browsers (and jsdom 31+) drop focus to body; catch Escape on the topmost modal.
+    const onDocKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || !panel.current || panel.current.contains(e.target as Node)) return;
+      const open = document.querySelectorAll('[role="dialog"]');
+      if (open[open.length - 1] === panel.current) close.current();
+    };
+    document.addEventListener('keydown', onDocKey);
+    return () => {
+      document.removeEventListener('keydown', onDocKey);
+      opener?.focus();
+    };
   }, []);
   const keys = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === 'Escape') return (e.stopPropagation(), onClose());
