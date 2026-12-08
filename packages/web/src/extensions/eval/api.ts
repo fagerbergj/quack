@@ -62,9 +62,15 @@ export type ModelRate = {
 
 export type DeploymentModelRow = { provider: string; modelId: string; contextWindow?: number; rate?: ModelRate };
 
+export type EvalTrial = {
+  id: string; caseId: string; repeatIndex: number; status: string; passed: boolean | null;
+  score?: number | null; failureCategory?: string | null; error?: string | null; sessionKey?: string | null;
+  metrics: { wallMs: number; activeMs: number; judgeMs: number; turns: number; estimatedCostUsd: number };
+};
+
 export type EvalSuite = {
   id: string; name: string; track: EvalTrack; datasetId: string; datasetVersion: number | 'latest';
-  environment?: { networkMode: string; timeoutMs?: number };
+  environment?: { networkMode: string; sleeperMode?: string; timeoutMs?: number };
   defaultRepeat: number; baselineRunId?: string | null; createdAt: string;
 };
 
@@ -99,6 +105,8 @@ export const splitModel = (s: string) => {
 };
 
 export const startEvalRun = (body: Record<string, unknown>) => post<EvalRun>('/runs', body);
+export const listRunTrials = (runId: string) => apiFetch(`apps/eval/runs/${encodeURIComponent(runId)}/trials`).then((r) => json<{ trials: EvalTrial[] }>(r)).then((d) => d.trials);
+export const regradeEvalRun = (runId: string, body: { subject?: Record<string, unknown> } = {}) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/regrade`, body);
 export const setRunBaseline = (runId: string, isBaseline: boolean) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/baseline`, { isBaseline });
 export const cancelEvalRun = (runId: string) => post<EvalRun>(`/runs/${encodeURIComponent(runId)}/cancel`, {});
 export const compareEvalRuns = (baselineRunId: string, candidateRunId: string) => post<ComparisonReport>('/comparisons', { baselineRunId, candidateRunId });
@@ -197,5 +205,5 @@ export const runBlindAb = (body: { leftRunId: string; rightRunId: string; judgeM
 export const listModelsAndRates = () => apiFetch('apps/eval/models').then((r) => json<{ models: DeploymentModelRow[]; rates: ModelRate[] }>(r));
 export const saveModelRate = (r: ModelRate) => put<ModelRate>(`/rates/${encodeURIComponent(r.provider)}/${encodeURIComponent(r.modelId)}`, r);
 export const listSuites = () => apiFetch('apps/eval/suites').then((r) => json<{ suites: EvalSuite[] }>(r)).then((d) => d.suites);
-export const createSuite = (body: { name: string; track: EvalTrack; datasetId: string; defaultRepeat: number; environment?: { networkMode: string; timeoutMs?: number } }) => post<EvalSuite>('/suites', body);
+export const createSuite = (body: { name: string; track: EvalTrack; datasetId: string; defaultRepeat: number; environment?: { networkMode: string; sleeperMode?: string; timeoutMs?: number } }) => post<EvalSuite>('/suites', body);
 export const runSuite = (id: string, body: { name?: string; subject: Record<string, unknown>; repeat?: number }) => post<EvalRun>(`/suites/${encodeURIComponent(id)}/run`, body);

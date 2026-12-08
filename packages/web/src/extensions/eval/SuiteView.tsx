@@ -6,6 +6,7 @@ import { DatasetDetail } from './DatasetsTab.tsx';
 import { fmtDuration, plural, runsForSuite, trackLabel } from './format.ts';
 import { ActiveComparison, RunListCard, useRunActions } from './RunList.tsx';
 import { defaultSuiteAgent, MatrixLauncher } from './SuitesTab.tsx';
+import { JudgeOptionFields } from './ui.tsx';
 
 function suiteMeta(suite: EvalSuite, dataset?: Dataset): string {
   const version = suite.datasetVersion === 'latest' ? (dataset?.latestVersion ? `v${dataset.latestVersion}` : 'latest') : `v${suite.datasetVersion}`;
@@ -32,16 +33,23 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
   artifactKind: string; onArtifactKind: (v: string) => void; onLaunched: () => void; setError: (m: string) => void;
 }) {
   const [selectedModel, setSelectedModel] = useState('');
+  const [decisionModel, setDecisionModel] = useState('');
+  const [rubricName, setRubricName] = useState('');
+  const [reuse, setReuse] = useState(false);
+  const [decisionOnly, setDecisionOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const activeModel = selectedModel || (models[0] ? `${models[0].provider}/${models[0].modelId}` : '');
 
   const launch = async () => {
     const model = splitModel(activeModel);
     if (!model) return setError('Select a provider/model first.');
+    const dm = decisionModel.trim() ? splitModel(decisionModel) : null;
+    if (suite.track === 'judge' && decisionModel.trim() && !dm) return setError('Decision model must be provider/model, e.g. clef/clef.');
+    const rubric = rubricName.trim();
     setBusy(true);
     try {
       const subject = suite.track === 'judge'
-        ? { track: 'judge', artifactKind, judgeModel: model, decisionModel: null }
+        ? { track: 'judge', artifactKind, ...(rubric && { rubricName: rubric }), judgeModel: model, decisionModel: dm, reuse, decisionOnly }
         : { track: 'agent', agent, model };
       await runSuite(suite.id, { name: `${suite.name} · ${model.modelId}`, subject });
       onLaunched();
@@ -62,11 +70,15 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
       </div>
       <details className="text-xs">
         <summary className="cursor-pointer text-ink-2">Target options</summary>
-        <div className="mt-2 flex flex-wrap gap-2">
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {suite.track === 'agent' ? (
             <label className="flex items-center gap-1.5 text-ink-2">Agent<Field value={agent} onChange={(e) => onAgent(e.target.value)} className="w-36" /></label>
           ) : (
-            <label className="flex items-center gap-1.5 text-ink-2">Judge kind<Field value={artifactKind} onChange={(e) => onArtifactKind(e.target.value)} className="w-40" /></label>
+            <>
+              <Field label="Judge kind" value={artifactKind} onChange={(e) => onArtifactKind(e.target.value)} />
+              <Field label="Decision model (optional)" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
+              <JudgeOptionFields rubricName={rubricName} onRubricName={setRubricName} reuse={reuse} onReuse={setReuse} decisionOnly={decisionOnly} onDecisionOnly={setDecisionOnly} />
+            </>
           )}
         </div>
       </details>
