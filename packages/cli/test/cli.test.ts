@@ -271,7 +271,7 @@ describe('quack', () => {
     const r = await cli(['show', 'ui:a', '--messages', '1']);
     assert.match(r.stdout, /Last messages\nassistant: hi there$/);
     assert.equal(calls.find((c) => c.path === '/sessions/ui:a/messages')!.query.limit, '1');
-    for (const n of ['0', '51', 'x']) assert.equal((await cli(['show', 'ui:a', '--messages', n])).code, 1);
+    for (const n of ['0', '201', 'x']) assert.equal((await cli(['show', 'ui:a', '--messages', n])).code, 1);
   });
 
   it('show follows the asks pages so nothing pending is left out', async () => {

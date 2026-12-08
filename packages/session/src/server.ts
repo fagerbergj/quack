@@ -100,12 +100,18 @@ async function decide(session: Session, req: IncomingMessage, match: RegExpExecA
   return w ? [409, { error: withdrawnText(w.reason), withdrawn: { reason: w.reason, supersededBy: w.supersededBy } }] : [409, { error: 'unknown or already decided' }];
 }
 
+const MAX_MESSAGES_LIMIT = 200;
+
 // An unknown id and an unreadable one answer alike, so a guessed id does not reveal that it exists.
 async function messages(session: Session, req: IncomingMessage): Promise<[number, unknown]> {
   const params = new URL(req.url ?? '', 'http://x').searchParams;
   const conversation = params.get('conversation') ?? undefined;
   if (conversation !== undefined && !(await session.readable(conversation))) return [404, { error: 'no such conversation' }];
-  return [200, { messages: await session.messages(Math.min(50, Number(params.get('limit')) || 10), conversation) }];
+  const parsed = Math.floor(Number(params.get('limit')));
+  const limit = parsed > 0 ? Math.min(MAX_MESSAGES_LIMIT, parsed) : 10;
+  const found = await session.messages(limit + 1, conversation);
+  const hasMore = found.length > limit;
+  return [200, { messages: hasMore ? found.slice(-limit) : found, ...(hasMore && { hasMore: true }) }];
 }
 
 const artifacts = async (session: Session): Promise<[number, unknown]> => [200, { artifacts: await sealedOf(session.harness, session.root) }];

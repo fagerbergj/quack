@@ -40,7 +40,8 @@ test('a subagent call nests its child conversation, fetched from the session whe
   sub.open = true;
   fireEvent(sub, new Event('toggle'));
   expect(await screen.findByText('child notes')).toBeInTheDocument();
-  expect(urls).toEqual(['sessions/research%3Aone/messages?conversation=child-1&limit=50']);
+  expect(urls).toEqual(['sessions/research%3Aone/messages?conversation=child-1&limit=200']);
+  expect(within(sub).queryByText(/Showing the latest/)).toBeNull();
   vi.unstubAllGlobals();
 });
 
@@ -78,7 +79,7 @@ test('reopening or refreshing a subagent transcript fetches newer child messages
   const replies = [
     { messages: [] },
     { messages: [{ role: 'user', text: 'audit callers' }] },
-    { messages: [{ role: 'user', text: 'audit callers' }, { role: 'assistant', text: 'all callers checked' }] },
+    { messages: [{ role: 'user', text: 'audit callers' }, { role: 'assistant', text: 'all callers checked' }], hasMore: true },
   ];
   let fetches = 0;
   vi.stubGlobal('fetch', async () => Response.json(replies[Math.min(fetches++, replies.length - 1)]));
@@ -94,6 +95,7 @@ test('reopening or refreshing a subagent transcript fetches newer child messages
   expect(await within(sub).findByText('audit callers')).toBeInTheDocument();
   await userEvent.click(within(sub).getByRole('button', { name: 'Refresh' }));
   expect(await within(sub).findByText('all callers checked')).toBeInTheDocument();
+  expect(within(sub).getByText('Showing the latest 2 messages.')).toBeInTheDocument();
   expect(fetches).toBe(3);
   vi.unstubAllGlobals();
 });

@@ -266,7 +266,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
       }
     },
     // The newest `limit` person and assistant messages, oldest first, so a reader need not hold the socket open for the transcript.
-    // `conversation` reads another of this session's conversations; callers check it with `readable` first.
+    // Tool-call-only assistant turns have no text and are skipped so they do not crowd out real messages.
     async messages(limit: number, conversation?: string): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
       const found: Array<{ role: 'user' | 'assistant'; text: string }> = [];
       let cursor: unknown;
@@ -274,7 +274,10 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
         const page = await root.commit((tx) => tx.scanEntries({ conversationId: (conversation ?? root.id) as never, order: 'descending' }, 64, cursor as never), ctx);
         for (const e of page.items) {
           const m = e.model?.[0] as { content?: Parameters<typeof contentText>[0] } | undefined;
-          if ((e.kind === 'pi.user' || e.kind === 'pi.assistant') && m?.content && found.length < limit) found.push({ role: e.kind === 'pi.user' ? 'user' : 'assistant', text: contentText(m.content) });
+          if ((e.kind !== 'pi.user' && e.kind !== 'pi.assistant') || !m?.content || found.length >= limit) continue;
+          const text = contentText(m.content);
+          if (e.kind === 'pi.assistant' && !text.trim()) continue;
+          found.push({ role: e.kind === 'pi.user' ? 'user' : 'assistant', text });
         }
         cursor = page.next as never;
       } while (cursor && found.length < limit);

@@ -108,8 +108,8 @@ async function summary(c: Client, key: string, n: number, judged?: boolean): Pro
 async function show(c: Client, [key]: string[], o: Opts, out: Out): Promise<Result> {
   if (!key) throw usageError('usage: quack show [-f] [--verdict] [--messages N] <key>');
   const n = Number(o.messages ?? 5);
-  // The session server returns at most 50; refusing more beats printing fewer than asked.
-  if (!Number.isInteger(n) || n < 1 || n > 50) throw usageError('--messages takes 1 to 50');
+  // The session server returns at most 200; refusing more beats printing fewer than asked.
+  if (!Number.isInteger(n) || n < 1 || n > 200) throw usageError('--messages takes 1 to 200');
   const { data, lines } = await summary(c, key, n, o.verdict);
   if (!o.follow) return { data, text: lines.join('\n') };
   out.stdout(lines.join('\n'));
