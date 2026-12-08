@@ -1,6 +1,7 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
+import { setSessionModel } from './api.ts';
 import { RailBody } from './Rail.tsx';
 import { needId } from './sessions.ts';
 
@@ -78,4 +79,21 @@ test("a version whose extension gives a standing (a contract's decision) is mark
   render(<RailBody sessionKey="contracts:c1" title="t" view={{ items: [] } as never} meta={[]} items={[passed]} approvals={[]} questions={[]} markOf={() => ({ mark: 'bad', status: 'changes asked' })} />);
   const row = screen.getByRole('button', { name: /^v1, changes asked, / });
   expect(row.querySelector('[data-mark]')).toHaveAttribute('data-mark', 'bad');
+});
+
+test('SessionInfo shows the active session model from GET /sessions/<key> even when the agent has no model, and updates on setSessionModel', async () => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === 'agents') return Response.json({ agents: [{ name: 'reviewer', version: 20, status: 'promoted' }] });
+    if (url === 'sessions/ui%3Am1' && init?.method === 'PATCH') {
+      return Response.json({ model: 'local/qwen3.8-27b', resolvedModel: 'local/qwen3.8-27b' });
+    }
+    if (url === 'sessions/ui%3Am1') return Response.json({ resolvedModel: 'local/qwen4-35b' });
+    return new Response(null, { status: 404 });
+  });
+  render(<RailBody sessionKey="ui:m1" title="t" agent="reviewer" view={{ items: [] } as never} meta={[]} items={[]} approvals={[]} questions={[]} />);
+  const info = within(await screen.findByRole('region', { name: 'Session' }));
+  expect((await info.findByText('Model')).nextElementSibling).toHaveTextContent('qwen4-35b · local');
+  await setSessionModel('ui:m1', 'local/qwen3.8-27b');
+  expect(await info.findByText('qwen3.8-27b')).toBeInTheDocument();
+  expect(info.getByText('Model').nextElementSibling).toHaveTextContent('qwen3.8-27b · local');
 });

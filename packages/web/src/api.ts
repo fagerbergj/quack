@@ -111,9 +111,17 @@ export type ModelInfo = { name: string; contextWindow?: number; images?: boolean
 export const listModels = async () => json<{ models: ModelInfo[]; defaultModel?: string }>(await apiFetch('models'));
 /** The session's own pick (`model`, absent when it has none) and the model its next run resolves to, the agent's own included. */
 export type SessionModel = { model?: string; resolvedModel?: string };
+const sessionModelListeners = new Set<(key: string, next: SessionModel) => void>();
+export function onSessionModelChange(fn: (key: string, next: SessionModel) => void): () => void {
+  sessionModelListeners.add(fn);
+  return () => { sessionModelListeners.delete(fn); };
+}
 export const getSessionModel = async (key: string) => json<SessionModel>(await apiFetch(base(key)));
-export const setSessionModel = async (key: string, model: string | null) =>
-  json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }));
+export const setSessionModel = async (key: string, model: string | null) => {
+  const next = await json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }));
+  for (const fn of sessionModelListeners) fn(key, next);
+  return next;
+};
 export const setDefaultModel = (model: string | null) => housekeep('settings', 'PATCH', { defaultModel: model });
 /** Where the session downloads as one JSON file; a plain link, so the browser saves it. */
 export const exportUrl = (key: string) => `${base(key)}/export`;

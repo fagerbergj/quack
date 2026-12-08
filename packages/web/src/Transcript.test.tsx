@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { expect, test, vi } from 'vitest';
 import { SessionKeyContext } from './extension.ts';
@@ -40,5 +41,59 @@ test('a subagent call nests its child conversation, fetched from the session whe
   fireEvent(sub, new Event('toggle'));
   expect(await screen.findByText('child notes')).toBeInTheDocument();
   expect(urls).toEqual(['sessions/research%3Aone/messages?conversation=child-1&limit=50']);
+  vi.unstubAllGlobals();
+});
+
+test('a delivered subagent.result renders as a collapsed subagent disclosure, not a user bubble', () => {
+  const okEntry = {
+    kind: 'entry',
+    entry: {
+      id: 'sr1',
+      kind: 'subagent.result',
+      data: { conversationId: 'child-1', callKey: 't1', ok: true },
+      model: [{ role: 'user', content: '[Subagent child-1 finished]\nFound 3 callers in `src/a.ts`.', timestamp: 1_700_000_000_000 }],
+    },
+  };
+  const failEntry = {
+    kind: 'entry',
+    entry: {
+      id: 'sr2',
+      kind: 'subagent.result',
+      data: { conversationId: 'child-2', callKey: 't2', ok: false },
+      model: [{ role: 'user', content: '[Subagent child-2 failed]\nTimed out.', timestamp: 1_700_000_001_000 }],
+    },
+  };
+  render(<Transcript view={{ ...emptyView, items: [okEntry, failEntry] as unknown as View['items'] }} load={() => undefined} />);
+  expect(screen.queryByRole('article', { name: 'You' })).toBeNull();
+  expect(screen.getByText('Subagent finished')).toBeInTheDocument();
+  expect(screen.getByText('Subagent failed')).toBeInTheDocument();
+  expect(screen.getByText(/Found 3 callers/)).toBeInTheDocument();
+  expect(screen.queryByText(/\[Subagent child-1 finished\]/)).toBeNull();
+});
+
+test('reopening or refreshing a subagent transcript fetches newer child messages', async () => {
+  const call = { role: 'assistant', timestamp: 1, content: [{ type: 'toolCall', id: 's2', name: 'subagent', arguments: { task: 'audit callers' } }] };
+  const result = { role: 'toolResult', timestamp: 2, toolCallId: 's2', toolName: 'subagent', content: [{ type: 'text', text: 'started' }], isError: false, details: { conversationId: 'child-2' } };
+  const items = [{ kind: 'entry', entry: { id: 'a', kind: 'pi.assistant', model: [call] } }, { kind: 'entry', entry: { id: 'b', kind: 'pi.tool-result', model: [result] } }] as unknown as View['items'];
+  const replies = [
+    { messages: [] },
+    { messages: [{ role: 'user', text: 'audit callers' }] },
+    { messages: [{ role: 'user', text: 'audit callers' }, { role: 'assistant', text: 'all callers checked' }] },
+  ];
+  let fetches = 0;
+  vi.stubGlobal('fetch', async () => Response.json(replies[Math.min(fetches++, replies.length - 1)]));
+  render(<SessionKeyContext value="research:two"><Transcript view={{ ...emptyView, items }} load={() => undefined} /></SessionKeyContext>);
+  const sub = screen.getByText('Subagent transcript').closest('details')!;
+  sub.open = true;
+  fireEvent(sub, new Event('toggle'));
+  expect(await within(sub).findByText('No messages yet.')).toBeInTheDocument();
+  sub.open = false;
+  fireEvent(sub, new Event('toggle'));
+  sub.open = true;
+  fireEvent(sub, new Event('toggle'));
+  expect(await within(sub).findByText('audit callers')).toBeInTheDocument();
+  await userEvent.click(within(sub).getByRole('button', { name: 'Refresh' }));
+  expect(await within(sub).findByText('all callers checked')).toBeInTheDocument();
+  expect(fetches).toBe(3);
   vi.unstubAllGlobals();
 });
