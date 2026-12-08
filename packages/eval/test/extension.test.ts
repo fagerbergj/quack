@@ -576,6 +576,7 @@ test('passRate uses totalTrials denominator, runJudgeTrial stops on AbortSignal,
 
     assert.equal((await req(app, 'POST', '/suites', { name: 'bad-to-0', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 0 } })).status, 400);
     assert.equal((await req(app, 'POST', '/suites', { name: 'bad-to-huge', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 99_999_999 } })).status, 400);
+    assert.equal((await req(app, 'POST', '/suites', { name: 'bad-sleeper', track: 'agent', datasetId: ds.id, environment: { networkMode: 'strict-offline', sleeperMode: 'typo' } })).status, 400);
 
     const suiteRes = await req(app, 'POST', '/suites', { name: 'long-agent', track: 'agent', datasetId: ds.id, environment: { networkMode: 'live', timeoutMs: 3_600_000 } });
     assert.equal(suiteRes.status, 201);
@@ -591,6 +592,18 @@ test('passRate uses totalTrials denominator, runJudgeTrial stops on AbortSignal,
     assert.equal(finished.summary.failedTrials, 1);
     assert.equal(finished.summary.totalTrials, 2);
     assert.equal(finished.summary.passRate, 0.5);
+
+    const trialRows = (await req(app, 'GET', `/runs/${runRes.data.id}/trials`)).data.trials as Array<{ caseId: string; score: number | null; failureCategory: string }>;
+    const tPass = trialRows.find((t) => t.caseId === 'c1')!;
+    const tFail = trialRows.find((t) => t.caseId === 'c2')!;
+    assert.equal(tPass.score, 1);
+    assert.equal(tPass.failureCategory, null);
+    assert.equal(tFail.score, null);
+    assert.equal(tFail.failureCategory, 'timeout');
+
+    const delByName = await req(app, 'DELETE', '/suites/long-agent');
+    assert.equal(delByName.status, 204);
+    assert.equal((await req(app, 'GET', '/suites/long-agent')).status, 404);
 
     const dash = (await req(app, 'GET', `/dashboard?datasetId=${ds.id}`)).data;
     assert.equal(dash.arms[0].passRate, 0.5);
@@ -830,4 +843,75 @@ test('dashboard, comparisons, markdown, and CLI report token breakdown, wall tim
   );
   assert.equal(rc2, 0);
   assert.match(cmpLines.join('\n'), /ab=75\.0%\(1\/1\/0\)\s+wallΔ=-26\.0s\s+tokΔ=-200/);
+});
+
+test('eval CLI exposes cancel, regrade, matrix, suite-delete, --rubric, and --sleeper-mode', async () => {
+  const { runEvalCli } = await import('../src/cli.ts');
+  const calls: Array<{ method: string; path: string; body: unknown }> = [];
+  const fakeFetch = (async (url: string, init?: RequestInit) => {
+    const path = new URL(url).pathname.replace(/^\/apps\/eval/, '');
+    const method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ method, path, body });
+    if (method === 'DELETE' && path === '/suites/s1') return new Response(null, { status: 204 });
+    if (method === 'GET' && path === '/runs/r1') return Response.json({ id: 'r1', subject: { track: 'judge', artifactKind: 'research.report', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null } });
+    if (method === 'POST' && path === '/runs/r1/cancel') return Response.json({ id: 'r1', status: 'cancelled' });
+    if (method === 'POST' && path === '/runs/r1/regrade') return Response.json({ id: 'r2', name: 'base (regraded)' });
+    if (method === 'POST' && path === '/matrix') return Response.json({ runs: [{ id: 'm1', name: 'mat · a', status: 'queued' }, { id: 'm2', name: 'mat · b', status: 'queued' }] });
+    return Response.json({ id: 'ok', name: 'ok', track: 'agent' });
+  }) as unknown as typeof fetch;
+
+  const invoke = async (args: string[]) => {
+    const out: string[] = [];
+    const code = await runEvalCli(['--url', 'http://eval.test', ...args], {}, { stdout: (s) => out.push(s), stderr: (s) => out.push(s) }, fakeFetch);
+    return { code, text: out.join('\n') };
+  };
+
+  const c1 = await invoke(['cancel', 'r1']);
+  assert.equal(c1.code, 0);
+  assert.match(c1.text, /r1: status=cancelled/);
+
+  const c2 = await invoke(['regrade', 'r1']);
+  assert.equal(c2.code, 0);
+  assert.deepEqual(calls.at(-1), { method: 'POST', path: '/runs/r1/regrade', body: {} });
+
+  const c3 = await invoke(['regrade', 'r1', '--judge', 'local/qwen-27b', '--rubric', 'v2', '--reuse']);
+  assert.equal(c3.code, 0);
+  assert.deepEqual(calls.at(-1), {
+    method: 'POST',
+    path: '/runs/r1/regrade',
+    body: { subject: { track: 'judge', artifactKind: 'research.report', rubricName: 'v2', judgeModel: { provider: 'local', modelId: 'qwen-27b' }, decisionModel: null, reuse: true } },
+  });
+
+  const c4 = await invoke(['matrix', '--suite', 's1', '--models', 'local/a,local/b', '--agent', 'sleeper-lineup', '--sleeper-mode', 'pinned-facts']);
+  assert.equal(c4.code, 0);
+  assert.match(c4.text, /m1\s+mat · a\s+queued/);
+  assert.deepEqual(calls.at(-1), {
+    method: 'POST',
+    path: '/matrix',
+    body: {
+      suiteId: 's1',
+      environment: { networkMode: 'strict-offline', sleeperMode: 'pinned-facts' },
+      arms: [
+        { label: 'a', subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'a' } } },
+        { label: 'b', subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'b' } } },
+      ],
+    },
+  });
+
+  const c3b = await invoke(['regrade', 'r1', '--no-reuse', '--no-decision-only']);
+  assert.equal(c3b.code, 0);
+  assert.deepEqual(calls.at(-1), {
+    method: 'POST',
+    path: '/runs/r1/regrade',
+    body: { subject: { track: 'judge', artifactKind: 'research.report', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null, reuse: false, decisionOnly: false } },
+  });
+
+  const cBadMatrix = await invoke(['matrix', '--suite', 's1', '--models', 'local/a,local/b']);
+  assert.equal(cBadMatrix.code, 1);
+  assert.match(cBadMatrix.text, /matrix needs --agent A or --kind K/);
+
+  const c5 = await invoke(['suite-delete', 's1']);
+  assert.equal(c5.code, 0);
+  assert.match(c5.text, /deleted suite s1/);
 });

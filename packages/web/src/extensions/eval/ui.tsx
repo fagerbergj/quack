@@ -1,4 +1,4 @@
-import { Card, Select } from '../../ui/index.ts';
+import { Card, Field, Select } from '../../ui/index.ts';
 import type { Dataset, EvalTrack } from './api.ts';
 
 export type ScatterPoint = { id: string; label: string; x: number; y: number; pareto: boolean };
@@ -82,6 +82,46 @@ export function TrackDatasetFields({ track, onTrack, datasetId, onDataset, match
         {matching.length === 0 && <option value="">No pinned datasets</option>}
         {matching.map((d) => <option key={d.id} value={d.id}>{d.name} (v{d.latestVersion})</option>)}
       </Select>
+    </>
+  );
+}
+
+export function AgentEnvFields({ networkMode, onNetworkMode, sleeperMode, onSleeperMode }: {
+  networkMode: string; onNetworkMode: (v: string) => void; sleeperMode: string; onSleeperMode: (v: string) => void;
+}) {
+  return (
+    <>
+      <Select label="Network mode" value={networkMode} onChange={(e) => onNetworkMode(e.target.value)}>
+        <option value="strict-offline">Strict offline</option>
+        <option value="record">Record</option>
+        <option value="live">Live</option>
+      </Select>
+      <Select label="Sleeper mode" value={sleeperMode} onChange={(e) => onSleeperMode(e.target.value)}>
+        <option value="">Default</option>
+        <option value="pinned-facts">Pinned facts</option>
+      </Select>
+    </>
+  );
+}
+
+export function JudgeOptionFields({ rubricName, onRubricName, reuse, onReuse, decisionOnly, onDecisionOnly }: {
+  rubricName: string; onRubricName: (v: string) => void;
+  reuse: boolean; onReuse: (v: boolean) => void;
+  decisionOnly: boolean; onDecisionOnly: (v: boolean) => void;
+}) {
+  return (
+    <>
+      <Field label="Rubric name (optional)" value={rubricName} onChange={(e) => onRubricName(e.target.value)} placeholder="default for artifact kind" />
+      <div className="flex flex-wrap items-center gap-4 self-end pb-2 text-xs text-ink-2">
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input type="checkbox" checked={reuse} onChange={(e) => onReuse(e.target.checked)} />
+          <span>Reuse across versions</span>
+        </label>
+        <label className="inline-flex cursor-pointer items-center gap-1.5">
+          <input type="checkbox" checked={decisionOnly} onChange={(e) => onDecisionOnly(e.target.checked)} />
+          <span>Decision model only</span>
+        </label>
+      </div>
     </>
   );
 }

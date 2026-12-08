@@ -2,15 +2,19 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
 import { StatusMark } from '../../StatusIcon.tsx';
 import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Textarea } from '../../ui/index.ts';
-import { cancelEvalRun, compareEvalRuns, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
+import { cancelEvalRun, compareEvalRuns, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
-import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
+import { RunDetail } from './RunDetail.tsx';
+import { AgentEnvFields, JudgeOptionFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
 const REOPEN_MS = 2_000;
 const DOT = <span aria-hidden="true" className="text-line-strong">·</span>;
 
-type LaunchFields = { agent: string; model: string; promptOverride: string; artifactKind: string; judgeModel: string; decisionModel: string };
+type LaunchFields = {
+  agent: string; model: string; promptOverride: string;
+  artifactKind: string; rubricName: string; judgeModel: string; decisionModel: string; reuse: boolean; decisionOnly: boolean;
+};
 
 function buildAgentSubject(fields: LaunchFields) {
   const m = fields.model.trim() ? splitModel(fields.model) : undefined;
@@ -23,7 +27,8 @@ function buildJudgeSubject(fields: LaunchFields) {
   if (!jm) return { error: 'Judge model must be provider/model, e.g. local/qwen.' };
   const dm = fields.decisionModel.trim() ? splitModel(fields.decisionModel) : null;
   if (fields.decisionModel.trim() && !dm) return { error: 'Decision model must be provider/model, e.g. clef/clef.' };
-  return { subject: { track: 'judge', artifactKind: fields.artifactKind, judgeModel: jm, decisionModel: dm } };
+  const rubric = fields.rubricName.trim();
+  return { subject: { track: 'judge', artifactKind: fields.artifactKind, ...(rubric && { rubricName: rubric }), judgeModel: jm, decisionModel: dm, reuse: fields.reuse, decisionOnly: fields.decisionOnly } };
 }
 
 const buildSubject = (track: EvalTrack, fields: LaunchFields) => (track === 'agent' ? buildAgentSubject(fields) : buildJudgeSubject(fields));
@@ -67,6 +72,7 @@ function baselineFor(runs: EvalRun[], r: EvalRun): EvalRun | undefined {
 
 export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m: string) => void) {
   const [report, setReport] = useState<ComparisonReport>();
+  const [inspected, setInspected] = useState<EvalRun>();
 
   const toggleBaseline = async (r: EvalRun) => {
     try {
@@ -79,7 +85,22 @@ export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m:
 
   const compare = async (baseId: string, candId: string) => {
     try {
+      setInspected(undefined);
       setReport(await compareEvalRuns(baseId, candId));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const inspect = (r: EvalRun) => {
+    setReport(undefined);
+    setInspected(r);
+  };
+
+  const regrade = async (r: EvalRun) => {
+    try {
+      await regradeEvalRun(r.id);
+      reload();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -99,7 +120,7 @@ export function useRunActions(runs: EvalRun[], reload: () => void, setError: (m:
     ? runs.filter((b) => b.status === 'completed' && b.id !== reportCand.id && sameCompareScope(reportCand, b))
     : [];
 
-  return { report, setReport, reportCand, reportBaselines, toggleBaseline, compare, cancel };
+  return { report, setReport, inspected, setInspected, reportCand, reportBaselines, toggleBaseline, compare, inspect, regrade, cancel };
 }
 
 export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
@@ -110,10 +131,15 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
   const [name, setName] = useState('');
   const [agent, setAgent] = useState('reviewer');
   const [model, setModel] = useState('');
+  const [networkMode, setNetworkMode] = useState('strict-offline');
+  const [sleeperMode, setSleeperMode] = useState('');
   const [promptOverride, setPromptOverride] = useState('');
   const [artifactKind, setArtifactKind] = useState('github.review');
+  const [rubricName, setRubricName] = useState('');
   const [judgeModel, setJudgeModel] = useState('');
   const [decisionModel, setDecisionModel] = useState('');
+  const [reuse, setReuse] = useState(false);
+  const [decisionOnly, setDecisionOnly] = useState(false);
   const [repeat, setRepeat] = useState('1');
   const [busy, setBusy] = useState(false);
 
@@ -122,11 +148,12 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     if (!chosenId) return onError('Pin at least one dataset version before starting a run.');
-    const built = buildSubject(track, { agent, model, promptOverride, artifactKind, judgeModel, decisionModel });
+    const built = buildSubject(track, { agent, model, promptOverride, artifactKind, rubricName, judgeModel, decisionModel, reuse, decisionOnly });
     if ('error' in built) return onError(built.error!);
+    const environment = track === 'agent' ? { networkMode, ...(sleeperMode && { sleeperMode }) } : undefined;
     setBusy(true);
     try {
-      await startEvalRun({ track, datasetId: chosenId, name: name || `${track}-run`, subject: built.subject, repeat: Number(repeat) || 1 });
+      await startEvalRun({ track, datasetId: chosenId, name: name || `${track}-run`, subject: built.subject, ...(environment && { environment }), repeat: Number(repeat) || 1 });
       onError('');
       onStarted();
     } catch (err) {
@@ -146,6 +173,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
           <>
             <Field label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)} />
             <Field label="Model override (provider/model)" list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" />
+            <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />
             <details className="rounded-xl border border-line bg-soft px-3 py-2 text-xs sm:col-span-2">
               <summary className="cursor-pointer font-medium text-ink-2">Prompt override (A/B)</summary>
               <Textarea
@@ -164,6 +192,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
             <Field label="Artifact kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} />
             <Field label="Judge model (provider/model)" list="eval-model-list" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)} placeholder="local/qwen3.8-flash-next" required />
             <Field label="Decision model (optional provider/model)" wrapperClassName="sm:col-span-2" list="eval-model-list" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
+            <JudgeOptionFields rubricName={rubricName} onRubricName={setRubricName} reuse={reuse} onReuse={setReuse} decisionOnly={decisionOnly} onDecisionOnly={setDecisionOnly} />
           </>
         )}
         <datalist id="eval-model-list">
@@ -208,13 +237,15 @@ export function ScoreColumn({ run }: { run?: EvalRun }) {
   );
 }
 
-function RunMenu({ run, base, onCompare, onToggleBaseline }: {
-  run: EvalRun; base?: EvalRun; onCompare: () => void; onToggleBaseline: () => void;
+function RunMenu({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline }: {
+  run: EvalRun; base?: EvalRun; onCompare: () => void; onInspect: () => void; onRegrade: () => void; onToggleBaseline: () => void;
 }) {
   return (
     <ActionMenu label={`More for ${run.name}`} widthClass="min-w-48">
-      {base && <MenuItem onSelect={onCompare}>Compare with baseline</MenuItem>}
-      <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>
+      {base && run.status === 'completed' && <MenuItem onSelect={onCompare}>Compare with baseline</MenuItem>}
+      <MenuItem onSelect={onInspect}>Inspect trials</MenuItem>
+      {run.status === 'completed' && run.track === 'judge' && <MenuItem onSelect={onRegrade}>Regrade</MenuItem>}
+      {run.status === 'completed' && <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>}
       <div className="mt-1 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
         {trackLabel(run.track)} · v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
       </div>
@@ -239,18 +270,19 @@ function RunDetails({ run }: { run: EvalRun }) {
   );
 }
 
-function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
-  run: EvalRun; base?: EvalRun; onCompare: () => void; onToggleBaseline: () => void; onCancel: () => void;
+function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, onCancel }: {
+  run: EvalRun; base?: EvalRun; onCompare: () => void; onInspect: () => void; onRegrade: () => void; onToggleBaseline: () => void; onCancel: () => void;
 }) {
   const active = run.status === 'queued' || run.status === 'running';
   const canCompare = Boolean(base && run.status === 'completed');
+  const canOpen = canCompare || !active;
 
   return (
     <li className="relative flex items-start gap-3 py-3 pr-1.5 pl-4 hover:bg-soft/70">
       <RunStatus run={run} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        {canCompare ? (
-          <button type="button" onClick={onCompare} title={run.name} className="line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] leading-snug font-semibold text-ink outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-link">
+        {canOpen ? (
+          <button type="button" onClick={canCompare ? onCompare : onInspect} title={run.name} className="line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] leading-snug font-semibold text-ink outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-link">
             {run.name}
           </button>
         ) : (
@@ -263,7 +295,7 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
         {active ? (
           <Button variant="danger" size="sm" onClick={onCancel} className="relative z-10 mr-2">Cancel</Button>
         ) : (
-          run.status === 'completed' && <RunMenu run={run} base={base} onCompare={onCompare} onToggleBaseline={onToggleBaseline} />
+          <RunMenu run={run} base={base} onCompare={onCompare} onInspect={onInspect} onRegrade={onRegrade} onToggleBaseline={onToggleBaseline} />
         )}
       </div>
     </li>
@@ -273,6 +305,9 @@ function RunRow({ run, base, onCompare, onToggleBaseline, onCancel }: {
 type RunActions = ReturnType<typeof useRunActions>;
 
 export function ActiveComparison({ actions, datasetId, models = [], onError }: { actions: RunActions; datasetId?: string; models?: DeploymentModelRow[]; onError: (m: string) => void }) {
+  if (actions.inspected) {
+    return <RunDetail key={actions.inspected.id} run={actions.inspected} onClose={() => actions.setInspected(undefined)} />;
+  }
   if (!actions.report) return null;
   return (
     <ComparisonView
@@ -300,6 +335,8 @@ export function RunListCard({ items, allRuns, actions }: { items: EvalRun[]; all
             run={r}
             base={base}
             onCompare={() => base && actions.compare(base.id, r.id)}
+            onInspect={() => actions.inspect(r)}
+            onRegrade={() => actions.regrade(r)}
             onToggleBaseline={() => actions.toggleBaseline(r)}
             onCancel={() => actions.cancel(r)}
           />

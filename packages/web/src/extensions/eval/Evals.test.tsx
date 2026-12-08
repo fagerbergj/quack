@@ -141,6 +141,13 @@ describe('Evals', () => {
     'POST /apps/eval/comparisons': REPORT,
     'POST /apps/eval/runs': { ...RUNS[1], id: 'r3' },
     'POST /apps/eval/runs/r2/baseline': { ...RUNS[1], isBaseline: true },
+    'POST /apps/eval/runs/r2/regrade': { ...RUNS[1], id: 'r2-regraded', name: 'cand-v2 (regraded)' },
+    'GET /apps/eval/runs/r-adhoc-base/trials': {
+      trials: [
+        { id: 't1', caseId: 'case-alpha', repeatIndex: 0, status: 'completed', passed: true, score: 0.92, metrics: { wallMs: 5000, activeMs: 4200, judgeMs: 800, turns: 4, estimatedCostUsd: 0.015 } },
+        { id: 't2', caseId: 'case-beta', repeatIndex: 0, status: 'failed', passed: false, failureCategory: 'timeout', error: 'trial exceeded 30m limit', metrics: { wallMs: 1_800_000, activeMs: 1_800_000, judgeMs: 0, turns: 12, estimatedCostUsd: 0.04 } },
+      ],
+    },
     'POST /apps/eval/runs/r-live/cancel': { ...RUNS[1], id: 'r-live', status: 'cancelled' },
     'POST /apps/eval/suites': { ...SUITES[0], id: 's3', name: 'long-agent' },
     'POST /apps/eval/suites/s1/run': { ...RUNS[1], id: 'r4' },
@@ -454,6 +461,49 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
       suiteId: 's-j',
       arms: [{ subject: { track: 'judge', artifactKind: 'github.review' } }],
+    }));
+  });
+
+  test('inspects single-run trials/errors, regrades judge runs, and sends judge flags and agent environment options', async () => {
+    const user = userEvent.setup();
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+
+    // Open All runs to test single-run inspection (r-adhoc-base has no baseline to compare) and regrade on judge run r2.
+    await user.click(screen.getByRole('button', { name: 'All runs ›' }));
+    expect(await screen.findByText('adhoc-agent-baseline')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'adhoc-agent-baseline' }));
+    expect(await screen.findByText('case-alpha')).toBeInTheDocument();
+    expect(screen.getByText('trial exceeded 30m limit')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+
+    openMenuItem('More for cand-v2', 'Regrade');
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/regrade')).toEqual({}));
+
+    // LaunchForm: judge track flags (rubricName, reuse, decisionOnly)
+    fetchMock.mockClear();
+    await user.click(screen.getByRole('button', { name: 'New run' }));
+    await user.type(screen.getByLabelText('Judge model (provider/model)'), 'local/qwen');
+    await user.type(screen.getByLabelText('Rubric name (optional)'), 'research.v16');
+    await user.click(screen.getByLabelText('Reuse across versions'));
+    await user.click(screen.getByLabelText('Decision model only'));
+    await user.click(screen.getByRole('button', { name: 'Start run' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
+      track: 'judge',
+      subject: { track: 'judge', rubricName: 'research.v16', reuse: true, decisionOnly: true },
+    }));
+
+    // LaunchForm: agent track environment (networkMode + sleeperMode)
+    fetchMock.mockClear();
+    await user.click(screen.getByRole('button', { name: 'New run' }));
+    await user.selectOptions(screen.getByLabelText('Track'), 'agent');
+    await user.selectOptions(screen.getByLabelText('Network mode'), 'record');
+    await user.selectOptions(screen.getByLabelText('Sleeper mode'), 'pinned-facts');
+    await user.click(screen.getByRole('button', { name: 'Start run' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
+      track: 'agent',
+      environment: { networkMode: 'record', sleeperMode: 'pinned-facts' },
     }));
   });
 });

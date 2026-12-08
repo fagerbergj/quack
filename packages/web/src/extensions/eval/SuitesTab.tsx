@@ -3,7 +3,7 @@ import { Button, Card, EmptyState, Field, ListCard, Select, Textarea } from '../
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
 import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
-import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
+import { AgentEnvFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
 /** Authoritative default agent for a suite: newest run's `subject.agent` when present, else suite name with `-core` stripped. */
 export function defaultSuiteAgent(suite?: EvalSuite, runs?: EvalRun[], override?: string): string {
@@ -127,6 +127,8 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
   const [datasetId, setDatasetId] = useState('');
   const [repeat, setRepeat] = useState('1');
   const [timeoutMin, setTimeoutMin] = useState('30');
+  const [networkMode, setNetworkMode] = useState('strict-offline');
+  const [sleeperMode, setSleeperMode] = useState('');
   const [busy, setBusy] = useState(false);
 
   const { matching, chosenId: chosenDs } = pickPinnedDataset(datasets, track, datasetId);
@@ -138,7 +140,10 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
     const timeoutMs = Number.isFinite(mins) && mins > 0 ? Math.round(mins * 60_000) : undefined;
     setBusy(true);
     try {
-      await createSuite({ name: name.trim(), track, datasetId: chosenDs, defaultRepeat: Number(repeat) || 1, ...(track === 'agent' && { environment: { networkMode: 'strict-offline', ...(timeoutMs && { timeoutMs }) } }) });
+      await createSuite({
+        name: name.trim(), track, datasetId: chosenDs, defaultRepeat: Number(repeat) || 1,
+        ...(track === 'agent' && { environment: { networkMode, ...(sleeperMode && { sleeperMode }), ...(timeoutMs && { timeoutMs }) } }),
+      });
       setName('');
       onCreated();
     } catch (err) {
@@ -159,6 +164,9 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
             <Field label="Timeout (min)" type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" />
           )}
         </div>
+        {track === 'agent' && (
+          <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />
+        )}
         <div className="flex justify-end gap-2 sm:col-span-2">
           <Button onClick={onCancel}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating…' : 'Create suite'}</Button>
