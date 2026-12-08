@@ -1,0 +1,14 @@
+{
+  "name": "daily-briefing",
+  "version": 1,
+  "status": "draft",
+  "prompt": "prompt.md",
+  "extensions": {
+    "google": {},
+    "messages": {},
+    "memory": {}
+  },
+  "retention": {
+    "idleDays": 30
+  }
+}

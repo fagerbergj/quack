@@ -11,6 +11,8 @@ export type ServiceConfig = {
   distributorToken?: string;
   /** Runs the retention sweep daily; off by default, so deleting is opt-in. */
   retentionSweep?: boolean;
+  /** Deployment-declared schedules synced with source='config' on boot without touching API registrations. */
+  jobs?: Record<string, Omit<Schedule, 'id'>>;
   now?: () => Date;
   fetch?: typeof fetch;
   tickMs?: number;
@@ -56,6 +58,18 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   `);
   const upsert = db.prepare(`INSERT INTO schedules (id, source, def, created) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def, source = excluded.source`);
   const record = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?)`);
+
+  if (config.jobs) {
+    const keep = new Set(Object.keys(config.jobs));
+    for (const [id, raw] of Object.entries(config.jobs)) {
+      const def = validate({ ...raw, id });
+      upsert.run(id, 'config', JSON.stringify(def), now().toISOString());
+    }
+    const existing = db.prepare(`SELECT id FROM schedules WHERE source = 'config'`).all() as Array<{ id: string }>;
+    for (const r of existing) {
+      if (!keep.has(r.id)) db.prepare(`DELETE FROM schedules WHERE id = ? AND source = 'config'`).run(r.id);
+    }
+  }
 
   type Row = { id: string; def: string; created: string };
   const rows = () => db.prepare('SELECT * FROM schedules ORDER BY id').all() as Row[];

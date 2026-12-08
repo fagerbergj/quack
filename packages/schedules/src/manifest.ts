@@ -8,11 +8,15 @@ export const manifest: ExtensionManifest = {
   settings: settingsProblems,
   // The schedules page lists and deletes; registering is for sessions and the sleeper app.
   pages: [{ method: 'GET', path: '/' }, { method: 'DELETE', path: /^\/.+$/ }],
-  app: ({ settings, dbPath, distributorUrl, fetch, env }) => createSchedulesService({
-    distributorUrl,
-    fetch,
-    dbPath,
-    distributorToken: env.QUACK_ADMIN_TOKEN,
-    retentionSweep: checkedSettings<SchedulesSettings>('schedules', settings, settingsProblems)?.retentionSweep === true,
-  }),
+  app: ({ settings, dbPath, distributorUrl, fetch, env }) => {
+    const cfg = checkedSettings<SchedulesSettings>('schedules', settings, settingsProblems);
+    return createSchedulesService({
+      distributorUrl,
+      fetch,
+      dbPath,
+      distributorToken: env.QUACK_ADMIN_TOKEN,
+      retentionSweep: cfg?.retentionSweep === true,
+      jobs: cfg?.jobs,
+    });
+  },
 };

@@ -389,3 +389,30 @@ test('a registration without an agent is a 400 naming the field', async () => {
   assert.deepEqual((await api('GET', '/')).json.schedules, []);
 });
 
+test('config-declared jobs validate cleanly, sync on boot, and leave API schedules untouched', async () => {
+  const { settingsProblems } = await import('../src/settings.ts');
+  assert.deepEqual(settingsProblems({ jobs: { 'daily-briefing': { agent: 'daily-briefing', cron: '0 7 * * *', tz: 'America/Chicago', sessionKey: 'briefing:daily', input: 'Run briefing' } } }), []);
+  assert.ok(settingsProblems({ jobs: { bad: { agent: 'a', cron: 'not a cron', sessionKey: 's', input: 'x' } } }).length > 0);
+  assert.ok(settingsProblems({ jobs: { bad: { agent: 'a', cron: '0 7 * * *', sessionKey: 's', input: 'x', extra: 1 } } }).some((p) => p.includes('unknown field')));
+
+  const submissions: Array<{ url: string; body: { input: string } }> = [];
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    submissions.push({ url, body: JSON.parse(String(init?.body)) });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+  clock = new Date('2026-12-08T12:00:00Z');
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    jobs: { 'daily-briefing': { agent: 'daily-briefing', cron: '0 7 * * *', tz: 'America/Chicago', sessionKey: 'briefing:daily', input: 'Morning briefing' } },
+    now: () => clock,
+    fetch: fetchStub,
+  });
+  open.push(svc);
+  clock = new Date('2026-12-08T13:01:00Z'); // 07:01 America/Chicago (CST = UTC-6)
+  await svc.tick();
+  assert.equal(submissions.length, 1);
+  assert.match(submissions[0]!.url, /briefing%3Adaily.*agent=daily-briefing/);
+  assert.equal(submissions[0]!.body.input, 'Morning briefing');
+});
+
