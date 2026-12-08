@@ -1,12 +1,13 @@
 {
   "name": "quack",
-  "version": 8,
+  "version": 9,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
     "google": {},
     "home": {},
     "memory": {},
+    "messages": {},
     "subagent": {}
   },
   "compaction": {
