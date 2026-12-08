@@ -1,7 +1,7 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { contentText, type Message } from '@earendil-works/pi-ai';
 import type { DecisionModelRef, ModelRef } from '@quack/judge';
-import { agentModel, observeGeneration, seal, type Decision } from '@quack/sdk';
+import { agentModel, observeGeneration, seal, transientModelError, type Decision } from '@quack/sdk';
 import { defineDoc } from '@earendil-works/pi-durable';
 import { defineWorkflow, type StepContext } from '@quack/workflows';
 import { decisionModelChoice, parseTopic } from './classify.ts';
@@ -131,12 +131,15 @@ async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepCon
   const reply = await observeGeneration({ provider: model.provider, signal: c.signal, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
   if (reply.stopReason === 'error') {
     if (c.signal.aborted) throw new Error(reply.errorMessage || 'aborted');
-    return { retry: reply.errorMessage || 'the model returned an error' };
+    const detail = reply.errorMessage || 'the model returned an error';
+    if (!transientModelError(reply)) throw new Error(`step propose: ${detail}`);
+    return { retry: detail };
   }
   await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
   try {
     return { topic: parseTopic(contentText(reply.content), existing) };
   } catch (err) {
+    if (c.signal.aborted) throw err;
     messages.push(reply, { role: 'user', content: 'Answer with only a 2 to 4 word topic name, no explanation or punctuation.', timestamp: c.api.now() });
     return { retry: err instanceof Error ? err.message : String(err) };
   }

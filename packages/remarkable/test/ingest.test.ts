@@ -354,14 +354,16 @@ test('a restart mid-transcribe resumes at the next page; the finished page is vi
   }
 });
 
-test('propose retries model errors and verbose replies, reports turns, and fails after exhausting retries', async () => {
+test('propose retries transient errors and verbose replies with a repair turn, fails fast on permanent errors, and reports turns', async () => {
   const runWith = async (proposals: Array<ReturnType<typeof fauxAssistantMessage>>) => {
     let idx = 0;
+    const seenMessages: Array<Array<{ role?: string; content: unknown }>> = [];
     const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-    faux.setResponses(Array.from({ length: 12 }, () => (c: { messages: Array<{ content: unknown }> }) => {
+    faux.setResponses(Array.from({ length: 12 }, () => (c: { messages: Array<{ role?: string; content: unknown }> }) => {
       const last = c.messages.at(-1)!.content;
       if (Array.isArray(last)) return fauxAssistantMessage('Handwritten words');
       if (String(last).includes('Which existing topic')) return fauxAssistantMessage(JSON.stringify({ choice: NONE, confidence: 0.9, reason: 'none' }));
+      seenMessages.push([...c.messages]);
       return proposals[Math.min(idx++, proposals.length - 1)];
     }));
     const models = createModels();
@@ -374,7 +376,7 @@ test('propose retries model errors and verbose replies, reports turns, and fails
       const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
       const doc = (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!;
       const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript']?.versions ?? [];
-      return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed };
+      return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed, seenMessages };
     } finally {
       await s.close();
       await rm(dir, { recursive: true, force: true });
@@ -382,13 +384,24 @@ test('propose retries model errors and verbose replies, reports turns, and fails
   };
 
   const recovered = await runWith([
-    fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'provider hiccup' }),
+    fauxAssistantMessage('', { stopReason: 'error', errorMessage: '503 service unavailable' }),
     fauxAssistantMessage('This handwritten document covers far too many different things at once'),
     fauxAssistantMessage('shop layout'),
   ]);
   assert.equal(recovered.outcome.status, 'completed');
   assert.equal((JSON.parse(recovered.sealed[0].content) as Transcript).topic, 'shop layout');
   assert.equal(recovered.nameStep?.turns, 2, 'only completed replies report turns, not stopReason error');
+  assert.equal(recovered.seenMessages.length, 3);
+  assert.equal(recovered.seenMessages[2].length, 3, 'third call carries the failed assistant reply and repair follow-up');
+  assert.match(String(recovered.seenMessages[2][2].content), /2 to 4 word topic name/);
+
+  const permanent = await runWith([
+    fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 exceeds context length' }),
+    fauxAssistantMessage('unused'),
+  ]);
+  assert.equal(permanent.outcome.status, 'failed');
+  assert.equal(permanent.seenMessages.length, 1, 'permanent model error does not burn retries');
+  assert.match(permanent.outcome.status === 'failed' ? permanent.outcome.error.message : '', /^step propose: 400 exceeds context length/);
 
   const failed = await runWith([
     fauxAssistantMessage('This is still way too long to be a topic name'),
@@ -399,8 +412,9 @@ test('propose retries model errors and verbose replies, reports turns, and fails
   assert.match(failed.outcome.status === 'failed' ? failed.outcome.error.message : '', /^step propose: the model did not propose a short topic name/);
 });
 
-test('renderNotebook aborts immediately when its signal is already aborted', async () => {
+test('renderNotebook enforces AbortSignal and timeoutMs', async () => {
   const ac = new AbortController();
   ac.abort(new Error('cancelled'));
   await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { signal: ac.signal }), /cancelled/);
+  await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { timeoutMs: 1 }), /could not read Notes: render timed out/);
 });

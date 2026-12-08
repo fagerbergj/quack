@@ -34,8 +34,8 @@ async function rasterize(svg: Uint8Array): Promise<Uint8Array> {
 
 type Pages = { fileType: string; pages?: number; error?: { page: number; reason: string } };
 
-// Bounds a stuck rmc render subprocess so a corrupt notebook fails instead of hanging the session.
-const RENDER_TIMEOUT_MS = 120_000;
+// Bounds a stuck rmc render subprocess (generous for large notebooks) so a corrupt file fails instead of hanging the session.
+const RENDER_TIMEOUT_MS = 300_000;
 
 export type RenderNotebookOptions = { signal?: AbortSignal; timeoutMs?: number };
 
@@ -50,7 +50,7 @@ async function draw(rmdoc: Uint8Array, dir: string, opts?: RenderNotebookOptions
     if (opts?.signal?.aborted) throw err;
     const e = err as { stderr?: string; killed?: boolean; signal?: string; message?: string };
     const stderr = String(e.stderr ?? '').trim();
-    throw new Error(stderr.split('\n').at(-1) || (e.killed && e.signal === 'SIGTERM' ? 'render timed out' : e.message ?? String(err)));
+    throw new Error(e.killed && e.signal === 'SIGTERM' ? 'render timed out' : stderr.split('\n').at(-1) || (e.message ?? String(err)));
   }
 }
 
