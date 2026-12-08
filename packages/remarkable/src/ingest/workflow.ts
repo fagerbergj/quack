@@ -1,5 +1,5 @@
 import type { JsonValue } from '@earendil-works/chord/json';
-import { contentText } from '@earendil-works/pi-ai';
+import { contentText, type Message } from '@earendil-works/pi-ai';
 import type { DecisionModelRef, ModelRef } from '@quack/judge';
 import { agentModel, observeGeneration, seal, type Decision } from '@quack/sdk';
 import { defineDoc } from '@earendil-works/pi-durable';
@@ -66,8 +66,8 @@ async function transcribePage(c: StepContext, deps: IngestDeps, n: number, count
   const data = Buffer.from(await must(c.api.env!.readBinaryFile(pageFile(n), c.ctx), pageFile(n))).toString('base64');
   const content = [{ type: 'text' as const, text: `Page ${n} of ${count}.` }, { type: 'image' as const, data, mimeType: 'image/jpeg' }];
   const reply = await observeGeneration({ provider: model.provider, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages: [{ role: 'user', content, timestamp: c.api.now() }] }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
-  // Only report spend/turns on a completed model reply, matching workflows/steps.ts converse().
-  if (reply.stopReason !== 'error') await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
+  if (reply.stopReason === 'error') throw new Error(reply.errorMessage || 'the model returned an error');
+  await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
   const page = contentText(reply.content).trim();
   if (!page) throw new Error('the model returned an empty page');
   return page;
@@ -125,18 +125,41 @@ async function transcribe(c: StepContext, deps: IngestDeps): Promise<JsonValue> 
   return pages;
 }
 
+const PROPOSE_ATTEMPTS = 3;
+
+async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepContext['api']['models']['getModel']>>, messages: Message[], existing: string[]): Promise<{ topic: string } | { retry: string }> {
+  const reply = await observeGeneration({ provider: model.provider, signal: c.signal, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
+  if (reply.stopReason === 'error') {
+    if (c.signal.aborted) throw new Error(reply.errorMessage || 'aborted');
+    return { retry: reply.errorMessage || 'the model returned an error' };
+  }
+  await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
+  try {
+    return { topic: parseTopic(contentText(reply.content), existing) };
+  } catch (err) {
+    messages.push(reply, { role: 'user', content: 'Answer with only a 2 to 4 word topic name, no explanation or punctuation.', timestamp: c.api.now() });
+    return { retry: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 async function propose(c: StepContext): Promise<string> {
   const existing = step<string[]>(c, 'topics');
   const chosen = step<Decision>(c, 'topic').choice;
   if (chosen !== NONE) return chosen;
+  const made = await c.api.memo<string>('topic-proposal', c.ctx);
+  if (made !== undefined) return made;
   const agent = await c.api.agent(c.ctx);
   const model = agent.model && c.api.models.getModel(agent.model.provider, agent.model.modelId);
   if (!model) throw new Error('step propose: the session model is not available');
   const ask = `Name the topic of this handwritten document in 2 to 4 words, such as "home renovation" or "quarterly planning". Existing topics, none of which fit: ${existing.join(', ') || 'none'}. Answer with the name only.\n\n${text(c).slice(0, EXCERPT_CHARS)}`;
-  const made = await c.api.memo<string>('topic-proposal', c.ctx);
-  if (made !== undefined) return made;
-  const reply = await observeGeneration({ provider: model.provider, signal: c.signal, messages: [{ role: 'user', content: ask, timestamp: c.api.now() }] }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
-  return c.api.memo<string>('topic-proposal', parseTopic(contentText(reply.content), existing), c.ctx);
+  const messages: Message[] = [{ role: 'user', content: ask, timestamp: c.api.now() }];
+  let reason = '';
+  for (let attempt = 0; attempt < PROPOSE_ATTEMPTS; attempt++) {
+    const out = await proposeOnce(c, model, messages, existing);
+    if ('topic' in out) return c.api.memo<string>('topic-proposal', out.topic, c.ctx);
+    reason = out.retry;
+  }
+  throw new Error(`step propose: ${reason}`);
 }
 
 /** Ingest (RMK-2, RMK-3): render pages, transcribe each, classify by topic, then seal the transcript. */
@@ -157,7 +180,7 @@ export function ingestWorkflow(deps: IngestDeps) {
           };
           // Notebooks are drawn here from their .rm files; rmfakecloud's export fails on current firmware and only serves PDFs and epubs.
           const images =
-            (await renderNotebook(await deps.service.rmdoc(id).catch(fetching('download')), name)) ??
+            (await renderNotebook(await deps.service.rmdoc(id).catch(fetching('download')), name, { signal: c.signal })) ??
             (await renderPages(await deps.service.pdf(id).catch(fetching('export'))));
           if (!images.length) throw new Error('step render: the document has no pages');
           for (const [i, image] of images.entries()) await must(c.api.env!.writeFile(pageFile(i + 1), image, c.ctx), pageFile(i + 1));

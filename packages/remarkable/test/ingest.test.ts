@@ -353,3 +353,54 @@ test('a restart mid-transcribe resumes at the next page; the finished page is vi
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('propose retries model errors and verbose replies, reports turns, and fails after exhausting retries', async () => {
+  const runWith = async (proposals: Array<ReturnType<typeof fauxAssistantMessage>>) => {
+    let idx = 0;
+    const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+    faux.setResponses(Array.from({ length: 12 }, () => (c: { messages: Array<{ content: unknown }> }) => {
+      const last = c.messages.at(-1)!.content;
+      if (Array.isArray(last)) return fauxAssistantMessage('Handwritten words');
+      if (String(last).includes('Which existing topic')) return fauxAssistantMessage(JSON.stringify({ choice: NONE, confidence: 0.9, reason: 'none' }));
+      return proposals[Math.min(idx++, proposals.length - 1)];
+    }));
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const m = faux.getModel();
+    const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
+    const workflow = ingestWorkflow({ service: fakeService() });
+    const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([workflow])] } });
+    try {
+      const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
+      const doc = (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!;
+      const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript']?.versions ?? [];
+      return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed };
+    } finally {
+      await s.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  };
+
+  const recovered = await runWith([
+    fauxAssistantMessage('', { stopReason: 'error', errorMessage: 'provider hiccup' }),
+    fauxAssistantMessage('This handwritten document covers far too many different things at once'),
+    fauxAssistantMessage('shop layout'),
+  ]);
+  assert.equal(recovered.outcome.status, 'completed');
+  assert.equal((JSON.parse(recovered.sealed[0].content) as Transcript).topic, 'shop layout');
+  assert.equal(recovered.nameStep?.turns, 2, 'only completed replies report turns, not stopReason error');
+
+  const failed = await runWith([
+    fauxAssistantMessage('This is still way too long to be a topic name'),
+    fauxAssistantMessage('Still far too many words for a short topic'),
+    fauxAssistantMessage('Yet another overly long explanation of the document'),
+  ]);
+  assert.equal(failed.outcome.status, 'failed');
+  assert.match(failed.outcome.status === 'failed' ? failed.outcome.error.message : '', /^step propose: the model did not propose a short topic name/);
+});
+
+test('renderNotebook aborts immediately when its signal is already aborted', async () => {
+  const ac = new AbortController();
+  ac.abort(new Error('cancelled'));
+  await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { signal: ac.signal }), /cancelled/);
+});

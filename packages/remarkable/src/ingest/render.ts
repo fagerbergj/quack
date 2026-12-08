@@ -34,29 +34,40 @@ async function rasterize(svg: Uint8Array): Promise<Uint8Array> {
 
 type Pages = { fileType: string; pages?: number; error?: { page: number; reason: string } };
 
-async function draw(rmdoc: Uint8Array, dir: string): Promise<Pages> {
-  const pending = run('python3', [SCRIPT, dir], { maxBuffer: 1 << 20 });
+// Bounds a stuck rmc render subprocess so a corrupt notebook fails instead of hanging the session.
+const RENDER_TIMEOUT_MS = 120_000;
+
+export type RenderNotebookOptions = { signal?: AbortSignal; timeoutMs?: number };
+
+async function draw(rmdoc: Uint8Array, dir: string, opts?: RenderNotebookOptions): Promise<Pages> {
+  if (opts?.signal?.aborted) throw opts.signal.reason ?? new Error('aborted');
+  const pending = run('python3', [SCRIPT, dir], { maxBuffer: 1 << 20, timeout: opts?.timeoutMs ?? RENDER_TIMEOUT_MS, signal: opts?.signal });
   pending.child.stdin!.on('error', () => {});
   pending.child.stdin!.end(rmdoc);
   try {
     return JSON.parse((await pending).stdout) as Pages;
   } catch (err) {
-    const stderr = String((err as { stderr?: string }).stderr ?? '').trim();
-    throw new Error(stderr.split('\n').at(-1) || (err as Error).message);
+    if (opts?.signal?.aborted) throw err;
+    const e = err as { stderr?: string; killed?: boolean; signal?: string; message?: string };
+    const stderr = String(e.stderr ?? '').trim();
+    throw new Error(stderr.split('\n').at(-1) || (e.killed && e.signal === 'SIGTERM' ? 'render timed out' : e.message ?? String(err)));
   }
 }
 
 /** Every page of a notebook in an rmfakecloud .rmdoc zip as a JPEG, drawn by rmc; undefined for a PDF or epub, which rmfakecloud's own export renders. */
-export async function renderNotebook(rmdoc: Uint8Array, name: string): Promise<Uint8Array[] | undefined> {
+export async function renderNotebook(rmdoc: Uint8Array, name: string, opts?: RenderNotebookOptions): Promise<Uint8Array[] | undefined> {
+  if (opts?.signal?.aborted) throw opts.signal.reason ?? new Error('aborted');
   const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
   try {
-    const out = await draw(rmdoc, dir).catch((err: Error) => {
+    const out = await draw(rmdoc, dir, opts).catch((err: Error) => {
+      if (opts?.signal?.aborted) throw err;
       throw new Error(`could not read ${name}: ${err.message}`);
     });
     if (out.error) throw new Error(`could not render page ${out.error.page} of ${name}: ${out.error.reason}`);
     if (out.pages === undefined) return undefined;
     const pages: Uint8Array[] = [];
     for (let n = 1; n <= out.pages; n++) {
+      if (opts?.signal?.aborted) throw opts.signal.reason ?? new Error('aborted');
       pages.push(
         await rasterize(await readFile(join(dir, `${n}.svg`))).catch((err: Error) => {
           throw new Error(`could not render page ${n} of ${name}: ${err.message}`);
