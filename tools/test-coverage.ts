@@ -11,6 +11,7 @@ import { extractTestLocations, resolveTestLocation, type FileCoverage } from './
 const execFileAsync = promisify(execFile);
 const HOOK_URL = new URL('./test-coverage-hook.ts', import.meta.url).href;
 const CHANGED_TEST_RE = /^(packages\/[^/]+\/test\/.+\.test\.ts|tools\/.+\.test\.ts)$/;
+const ANY_TEST_RE = /\.test\.[cm]?[jt]sx?$/;
 
 export interface PerTestCoverage {
   id: string;
@@ -79,7 +80,14 @@ function changedTestFilesSince(root: string, ref: string): string[] {
     maxBuffer: 1 << 24,
   });
   const candidates = [...new Set([...diffOut.split('\n'), ...untracked.split('\n')].filter(Boolean))];
-  return filterChangedTestFiles(candidates).filter((f) => existsSync(join(root, f)));
+  const matched = filterChangedTestFiles(candidates).filter((f) => existsSync(join(root, f)));
+  const skipped = candidates
+    .map((p) => p.replace(/\\/g, '/'))
+    .filter((p) => ANY_TEST_RE.test(p) && !CHANGED_TEST_RE.test(p));
+  if (skipped.length > 0) {
+    console.error(`test-coverage: skipped non-node:test files: ${skipped.join(', ')}`);
+  }
+  return matched;
 }
 
 async function runTestFile(root: string, absFile: string, outJson: string): Promise<PerTestCoverage[]> {
@@ -94,12 +102,13 @@ async function runTestFile(root: string, absFile: string, outJson: string): Prom
       const stdout = (err as { stdout?: string }).stdout ?? '';
       throw new Error(`test file failed: ${rel}\n${stderr || stdout}`, { cause: err });
     }
-    throw new Error(`test failures in ${rel}`, { cause: err });
+    console.error(`test-coverage: ${rel} had test failures; keeping collected coverage`);
   }
   const raw = JSON.parse(readFileSync(outJson, 'utf8')) as RawHookTest[];
   const locs = extractTestLocations(absFile, readFileSync(absFile, 'utf8'));
+  const cursor = new Map<string, number>();
   return raw.map((t) => {
-    const { line, endLine } = resolveTestLocation(locs, t.name);
+    const { line, endLine } = resolveTestLocation(locs, t.name, cursor);
     return { id: `${rel}::${t.name}`, file: rel, name: t.name, line, endLine, covered: t.covered };
   });
 }

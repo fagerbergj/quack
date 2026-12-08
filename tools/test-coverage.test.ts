@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -135,6 +135,24 @@ test('extractTestLocations finds top-level test, nested describe/it, subtests, a
   assert.deepEqual(resolveTestLocation(locs, 'with sub'), { line: 10, endLine: 14 });
   assert.deepEqual(resolveTestLocation(locs, 'with sub > child step'), { line: 11, endLine: 13 });
   assert.deepEqual(resolveTestLocation(locs, 'case x works'), { line: 16, endLine: 18 });
+  assert.deepEqual(resolveTestLocation(locs, 'missing test'), { line: 0, endLine: 0 });
+  const cursor = new Map<string, number>();
+  const dupLocs = extractTestLocations('dup.test.ts', "test('dup', () => {});\ntest('dup', () => {});\n");
+  assert.deepEqual(resolveTestLocation(dupLocs, 'dup', cursor), { line: 1, endLine: 1 });
+  assert.deepEqual(resolveTestLocation(dupLocs, 'dup', cursor), { line: 2, endLine: 2 });
+  assert.deepEqual(resolveTestLocation(dupLocs, 'dup'), { line: 1, endLine: 1 });
+});
+
+test('branch IDs stay unique when nested branch constructs share a start offset', () => {
+  const src = [
+    'export function pick(a: boolean, b: boolean, c: boolean): number {',
+    '  const x = a && b && c;',
+    '  return a || b ? (x ? 1 : 2) : 3;',
+    '}',
+  ].join('\n');
+  const idx = buildSourceIndex('nested.ts', src);
+  const ids = idx.branches.map((b) => b.id);
+  assert.equal(new Set(ids).size, ids.length, `colliding branch IDs: ${ids.join(', ')}`);
 });
 
 test('parseArgs and filterChangedTestFiles handle CLI flags and diff filtering', () => {
@@ -159,7 +177,8 @@ test('end-to-end collection produces distinct per-test lines and branches on fix
     const srcDir = join(dir, 'packages/demo/src');
     const testDir = join(dir, 'packages/demo/test');
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
-    execFileSync('mkdir', ['-p', srcDir, testDir]);
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(testDir, { recursive: true });
     writeFileSync(
       join(srcDir, 'math.ts'),
       [

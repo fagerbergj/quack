@@ -130,49 +130,51 @@ function scanCodeLines(text: string, lineStarts: readonly number[]): Set<number>
   return lines;
 }
 
-function posId(sf: ts.SourceFile, node: ts.Node, arm: number): string {
+function posId(sf: ts.SourceFile, node: ts.Node, site: number, arm: number): string {
   const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-  return `${line + 1}:${character}:${arm}`;
+  return `${line + 1}:${character}:${site}:${arm}`;
 }
 
-function pushGuarded(sf: ts.SourceFile, node: ts.Node, target: ts.Node, out: BranchSite[]): void {
+function pushGuarded(sf: ts.SourceFile, node: ts.Node, target: ts.Node, site: number, out: BranchSite[]): void {
   const start = target.getStart(sf);
-  out.push({ id: posId(sf, node, 0), start });
-  out.push({ id: posId(sf, node, 1), start, parentStart: node.getStart(sf) });
+  out.push({ id: posId(sf, node, site, 0), start });
+  out.push({ id: posId(sf, node, site, 1), start, parentStart: node.getStart(sf) });
 }
 
-function addNodeBranches(sf: ts.SourceFile, node: ts.Node, out: BranchSite[]): void {
+function addNodeBranches(sf: ts.SourceFile, node: ts.Node, nextSite: () => number, out: BranchSite[]): void {
   if (ts.isIfStatement(node)) {
+    const site = nextSite();
     if (node.elseStatement) {
-      out.push({ id: posId(sf, node, 0), start: node.thenStatement.getStart(sf) });
-      out.push({ id: posId(sf, node, 1), start: node.elseStatement.getStart(sf) });
+      out.push({ id: posId(sf, node, site, 0), start: node.thenStatement.getStart(sf) });
+      out.push({ id: posId(sf, node, site, 1), start: node.elseStatement.getStart(sf) });
     } else {
-      pushGuarded(sf, node, node.thenStatement, out);
+      pushGuarded(sf, node, node.thenStatement, site, out);
     }
     return;
   }
   if (ts.isConditionalExpression(node)) {
-    out.push({ id: posId(sf, node, 0), start: node.whenTrue.getStart(sf) });
-    out.push({ id: posId(sf, node, 1), start: node.whenFalse.getStart(sf) });
+    const site = nextSite();
+    out.push({ id: posId(sf, node, site, 0), start: node.whenTrue.getStart(sf) });
+    out.push({ id: posId(sf, node, site, 1), start: node.whenFalse.getStart(sf) });
     return;
   }
   if (ts.isBinaryExpression(node) && LOGICAL_OPS.has(node.operatorToken.kind)) {
-    pushGuarded(sf, node, node.right, out);
+    pushGuarded(sf, node, node.right, nextSite(), out);
     return;
   }
   if (ts.isCaseClause(node) || ts.isDefaultClause(node)) {
-    out.push({ id: posId(sf, node, 0), start: (node.statements[0] ?? node).getStart(sf) });
+    out.push({ id: posId(sf, node, nextSite(), 0), start: (node.statements[0] ?? node).getStart(sf) });
     return;
   }
   if (ts.isCatchClause(node)) {
-    out.push({ id: posId(sf, node, 0), start: node.block.getStart(sf) });
+    out.push({ id: posId(sf, node, nextSite(), 0), start: node.block.getStart(sf) });
     return;
   }
   if (ts.isIterationStatement(node, false) && !ts.isDoStatement(node)) {
-    pushGuarded(sf, node, node.statement, out);
+    pushGuarded(sf, node, node.statement, nextSite(), out);
     return;
   }
-  if (ts.isParameter(node) && node.initializer) pushGuarded(sf, node, node.initializer, out);
+  if (ts.isParameter(node) && node.initializer) pushGuarded(sf, node, node.initializer, nextSite(), out);
 }
 
 /** Parse a production source file once to build its line table and static branch sites. */
@@ -181,8 +183,10 @@ export function buildSourceIndex(filePath: string, text: string): SourceIndex {
   const codeLines = scanCodeLines(text, lineStarts);
   const sf = ts.createSourceFile(filePath, text, ts.ScriptTarget.Latest, true);
   const branches: BranchSite[] = [];
+  let siteSeq = 0;
+  const nextSite = (): number => siteSeq++;
   const visit = (node: ts.Node): void => {
-    addNodeBranches(sf, node, branches);
+    addNodeBranches(sf, node, nextSite, branches);
     ts.forEachChild(node, visit);
   };
   visit(sf);
@@ -331,10 +335,18 @@ export function extractTestLocations(filePath: string, text: string): TestLocati
   return { exact, patterns };
 }
 
-/** Resolve a node:test fullName to its 1-based start/end line in the test file. */
-export function resolveTestLocation(index: TestLocationIndex, fullName: string): TestLocation {
+/** Resolve a node:test fullName to its 1-based start/end line, or {0, 0} if unresolved. */
+export function resolveTestLocation(
+  index: TestLocationIndex,
+  fullName: string,
+  cursor?: Map<string, number>,
+): TestLocation {
   const hits = index.exact.get(fullName);
-  if (hits && hits.length > 0) return hits.length > 1 ? hits.shift()! : hits[0]!;
+  if (hits && hits.length > 0) {
+    const idx = cursor ? Math.min(cursor.get(fullName) ?? 0, hits.length - 1) : 0;
+    cursor?.set(fullName, idx + 1);
+    return hits[idx]!;
+  }
   const matched = index.patterns.find((p) => p.re.test(fullName));
-  return matched ? matched.loc : { line: 1, endLine: 1 };
+  return matched ? matched.loc : { line: 0, endLine: 0 };
 }

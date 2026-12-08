@@ -33,12 +33,15 @@ if (outPath) {
   const postSync = <T>(method: string, params?: Record<string, unknown>): T => {
     let out: T | undefined;
     let failure: Error | null = null;
+    let called = false;
     const cb = (err: Error | null, res?: T): void => {
+      called = true;
       failure = err;
       out = res;
     };
     if (params) session.post(method, params, cb as never);
     else session.post(method, cb as never);
+    if (!called) throw new Error(`inspector ${method} did not dispatch synchronously`);
     if (failure) throw failure;
     return out as T;
   };
@@ -89,10 +92,16 @@ if (outPath) {
     active.push({ name: t.fullName, covered: new Map() });
   });
 
-  afterEach(() => {
+  let warnedConcurrency = false;
+
+  afterEach((t) => {
     const frame = active.pop();
     snapInto(frame?.covered);
     if (!frame) return;
+    if (frame.name !== t.fullName && !warnedConcurrency) {
+      warnedConcurrency = true;
+      console.error(`test-coverage: interleaved test frames in ${testRel} (concurrency: true is unsupported)`);
+    }
     const parent = active[active.length - 1];
     if (parent) {
       for (const [file, cov] of frame.covered) parent.covered.set(file, mergeFileCoverage(parent.covered.get(file), cov));
