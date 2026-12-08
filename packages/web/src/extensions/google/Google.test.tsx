@@ -1,0 +1,73 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, test } from 'vitest';
+import { Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
+import { Google } from './Google.tsx';
+
+const ACCOUNTS = [
+  { email: 'me@gmail.com', label: 'personal', scopes: ['gmail', 'calendar'], connectedAt: 1_700_000_000_000, lastError: null, isDefault: true },
+  { email: 'work@corp.com', label: '', scopes: ['gmail', 'calendar'], connectedAt: 1_700_000_001_000, lastError: 'Google session expired', isDefault: false },
+];
+
+const sentBody = (method: string, path: string) => {
+  const hit = fetchMock.mock.calls.find(([u, init]) => String(u) === path && (init?.method ?? 'GET') === method);
+  expect(hit, `expected ${method} ${path}`).toBeDefined();
+  return hit?.[1]?.body ? JSON.parse(String(hit[1].body)) : undefined;
+};
+
+afterEach(() => {
+  location.hash = '';
+});
+
+describe('Google extension page', () => {
+  useHarness(() => ({
+    'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: 'https://quack.test/apps/google/auth/callback', accounts: ACCOUNTS },
+    'PATCH /apps/google/accounts/work%40corp.com': { account: { ...ACCOUNTS[1], label: 'Work', isDefault: true } },
+    'DELETE /apps/google/accounts/me%40gmail.com': { removed: 'me@gmail.com' },
+  }));
+
+  test('renders setup instructions when OAuth env vars are missing', async () => {
+    routes['GET /apps/google/status'] = {
+      configured: false,
+      missingEnv: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
+      redirectUri: 'https://quack.test/apps/google/auth/callback',
+      accounts: [],
+    };
+    render(<Google />);
+    expect(await screen.findByText('Google OAuth setup required')).toBeInTheDocument();
+    expect(screen.getByText('GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET')).toBeInTheDocument();
+    expect(screen.getByText('https://quack.test/apps/google/auth/callback')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Connect account' })).not.toBeInTheDocument();
+  });
+
+  test('lists multiple accounts, edits labels, sets default, and disconnects', async () => {
+    const user = userEvent.setup();
+    location.hash = '#/google?connected=me%40gmail.com';
+    render(<Google />);
+    expect(await screen.findByText('me@gmail.com')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Connected me@gmail.com.');
+    expect(screen.getByText('Reconnect needed')).toBeInTheDocument();
+    expect(screen.getByText('Google session expired')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Actions for work@corp.com' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Edit label' }));
+    await user.type(screen.getByLabelText('Nickname'), 'Work');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBody('PATCH', 'apps/google/accounts/work%40corp.com')).toEqual({ label: 'Work' }));
+
+    fetchMock.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for work@corp.com' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Set as default' }));
+    await waitFor(() => expect(sentBody('PATCH', 'apps/google/accounts/work%40corp.com')).toEqual({ isDefault: true }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for me@gmail.com' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u) === 'apps/google/accounts/me%40gmail.com' && i?.method === 'DELETE')).toBe(true));
+  });
+
+  test('shows a calm message when the Google extension is not mounted', async () => {
+    routes['GET /apps/google/status'] = new Fail(404, { detail: 'no such app' });
+    render(<Google />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Google is not enabled on this server.');
+  });
+});
