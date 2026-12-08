@@ -1,0 +1,303 @@
+import { randomBytes } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, type App, type AppContext } from '@quack/sdk';
+import { createCalendarClient } from './calendar.ts';
+import { openGoogleDb, toPublicAccount, type AccountRecord } from './db.ts';
+import { createGmailClient, type AuthFetcher } from './gmail.ts';
+import { buildAuthUrl, createTokenManager, exchangeCode } from './oauth.ts';
+import { settingsProblems, type GoogleSettings } from './settings.ts';
+
+const STATE_TTL_MS = 10 * 60_000;
+const MAX_BODY_BYTES = 512 * 1024;
+
+type JsonBody = Record<string, unknown>;
+type HttpError = Error & { status?: number };
+const httpErr = (status: number, message: string): HttpError => Object.assign(new Error(message), { status });
+
+const sendJson = (res: ServerResponse, status: number, body: unknown) => {
+  res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+};
+
+const redirect = (res: ServerResponse, location: string) => {
+  res.writeHead(302, { location, 'cache-control': 'no-store' }).end();
+};
+
+async function readJson(req: IncomingMessage): Promise<JsonBody> {
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes > MAX_BODY_BYTES) throw httpErr(413, 'request body too large');
+    chunks.push(chunk);
+  }
+  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw httpErr(400, 'body must be a JSON object');
+    return parsed as JsonBody;
+  } catch (err) {
+    if ((err as HttpError).status) throw err;
+    throw httpErr(400, 'malformed JSON body');
+  }
+}
+
+const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+const reqStr = (v: unknown, field: string): string => {
+  const s = optStr(v);
+  if (!s) throw httpErr(400, `${field} is required`);
+  return s;
+};
+const strArray = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim()) : undefined);
+const emailPayload = (b: JsonBody) => ({
+  to: reqStr(b.to, 'to'), cc: optStr(b.cc), bcc: optStr(b.bcc), subject: reqStr(b.subject, 'subject'), body: reqStr(b.body, 'body'),
+  threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
+});
+
+function resolveRedirectUri(settings: GoogleSettings | undefined, env: NodeJS.ProcessEnv, req?: IncomingMessage): string {
+  const explicit = settings?.redirectUri ?? env.GOOGLE_REDIRECT_URI;
+  if (explicit) return explicit;
+  if (settings?.publicBaseUrl) return `${settings.publicBaseUrl.replace(/\/+$/, '')}/apps/google/auth/callback`;
+  const proto = String(req?.headers['x-forwarded-proto'] ?? 'http').split(',')[0]!.trim();
+  const host = String(req?.headers['x-forwarded-host'] ?? req?.headers.host ?? 'localhost:8080').split(',')[0]!.trim();
+  return `${proto}://${host}/apps/google/auth/callback`;
+}
+
+async function fanOut<T>(accounts: AccountRecord[], fn: (email: string) => Promise<T[]>): Promise<{ items: T[]; errors: Array<{ account: string; error: string }> }> {
+  const settled = await Promise.allSettled(accounts.map(async (a) => ({ email: a.email, items: await fn(a.email) })));
+  const items: T[] = [];
+  const errors: Array<{ account: string; error: string }> = [];
+  for (let i = 0; i < settled.length; i++) {
+    const r = settled[i]!;
+    if (r.status === 'fulfilled') items.push(...r.value.items);
+    else errors.push({ account: accounts[i]!.email, error: r.reason instanceof Error ? r.reason.message : String(r.reason) });
+  }
+  return { items, errors };
+}
+
+export type GoogleAppDeps = {
+  googleFetch?: typeof fetch;
+  now?: () => number;
+  randomState?: () => string;
+};
+
+/** Builds the `/apps/google` service: OAuth2 account manager plus Gmail and Calendar API proxy routes. */
+export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App {
+  const settings = checkedSettings<GoogleSettings | undefined>('google', ctx.settings, settingsProblems);
+  const clientIdEnv = settings?.clientIdEnv ?? 'GOOGLE_CLIENT_ID';
+  const clientSecretEnv = settings?.clientSecretEnv ?? 'GOOGLE_CLIENT_SECRET';
+  const clientId = ctx.env[clientIdEnv]?.trim() ?? '';
+  const clientSecret = ctx.env[clientSecretEnv]?.trim() ?? '';
+  const configured = Boolean(clientId && clientSecret);
+  const missingEnv = [!clientId && clientIdEnv, !clientSecret && clientSecretEnv].filter(Boolean) as string[];
+  const doFetch = deps.googleFetch ?? fetch;
+  const now = deps.now ?? Date.now;
+  const nextState = deps.randomState ?? (() => randomBytes(24).toString('hex'));
+  const db = openGoogleDb(ctx.dbPath);
+  const tokens = createTokenManager(db, { clientId, clientSecret, fetch: doFetch, now });
+
+  const needConfigured = () => {
+    if (!configured) throw httpErr(503, `Google extension is not configured (missing ${missingEnv.join(', ')})`);
+  };
+
+  const callGoogle: AuthFetcher = async <T>(email: string, url: string, init?: RequestInit): Promise<T> => {
+    needConfigured();
+    const attempt = async () => {
+      const token = await tokens.getAccessToken(email);
+      const headers = new Headers(init?.headers);
+      headers.set('authorization', `Bearer ${token}`);
+      if (init?.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
+      return doFetch(url, { ...init, headers });
+    };
+    let res = await attempt();
+    if (res.status === 401) {
+      tokens.invalidate(email);
+      res = await attempt();
+    }
+    if (res.status === 204) return undefined as T;
+    const data = (await res.json().catch(() => null)) as { error?: { message?: string } | string } | null;
+    if (!res.ok) {
+      const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
+      throw httpErr(res.status >= 500 ? 502 : res.status, msg ?? `Google API returned HTTP ${res.status}`);
+    }
+    return data as T;
+  };
+
+  const gmail = createGmailClient(callGoogle);
+  const calendar = createCalendarClient(callGoogle, (ctx.deployment as { timeZone?: string }).timeZone);
+
+  const pickOne = (ref?: string): AccountRecord => {
+    const resolved = db.resolveAccount(ref);
+    if (!resolved.ok) throw httpErr(400, resolved.error);
+    return resolved.account;
+  };
+
+  const pickMany = (ref?: string): AccountRecord[] => {
+    if (ref?.trim()) return [pickOne(ref)];
+    const all = db.listAccounts();
+    if (!all.length) throw httpErr(400, 'No Google accounts connected. Connect one in Quack under Google.');
+    return all;
+  };
+
+  type RouteHandler = (req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray) => Promise<void> | void;
+
+  const handleAuthStart: RouteHandler = (req, res, url) => {
+    needConfigured();
+    const state = nextState();
+    db.createState(state, now());
+    const loginHint = optStr(url.searchParams.get('account'));
+    redirect(res, buildAuthUrl({ clientId, redirectUri: resolveRedirectUri(settings, ctx.env, req), state, loginHint }));
+  };
+
+  const handleAuthCallback: RouteHandler = async (req, res, url) => {
+    const oauthErr = optStr(url.searchParams.get('error'));
+    if (oauthErr) return void redirect(res, `/#/google?error=${encodeURIComponent(oauthErr)}`);
+    const code = optStr(url.searchParams.get('code'));
+    const state = optStr(url.searchParams.get('state'));
+    if (!code || !state || !db.consumeState(state, now(), STATE_TTL_MS)) {
+      return void redirect(res, '/#/google?error=invalid_oauth_state');
+    }
+    try {
+      needConfigured();
+      const got = await exchangeCode({ clientId, clientSecret, redirectUri: resolveRedirectUri(settings, ctx.env, req), code, fetch: doFetch });
+      db.upsertAccount({ email: got.email, refreshToken: got.refreshToken, scopes: got.scopes, connectedAt: now() });
+      tokens.seed(got.email, got.accessToken, got.expiresIn);
+      redirect(res, `/#/google?connected=${encodeURIComponent(got.email)}`);
+    } catch (err) {
+      redirect(res, `/#/google?error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`);
+    }
+  };
+
+  const handleAccountRoute: RouteHandler = async (req, res, _url, match) => {
+    const email = safeDecode(match[1]!);
+    if (!email) throw httpErr(400, 'malformed account email');
+    if (req.method === 'PATCH') {
+      const b = await readJson(req);
+      const updated = db.updateAccount(email, { ...(typeof b.label === 'string' && { label: b.label }), ...(b.isDefault === true && { isDefault: true }) });
+      if (!updated) throw httpErr(404, 'no such Google account');
+      return void sendJson(res, 200, { account: toPublicAccount(updated) });
+    }
+    if (req.method === 'DELETE') {
+      const removed = db.removeAccount(email);
+      if (!removed) throw httpErr(404, 'no such Google account');
+      tokens.invalidate(removed.email);
+      await tokens.revoke(removed.refreshToken);
+      return void sendJson(res, 200, { removed: removed.email });
+    }
+    methodNotAllowed(res, 'PATCH, DELETE');
+  };
+
+  const routes: Array<[string | '*', RegExp, RouteHandler]> = [
+    ['GET', /^\/status$/, (req, res) => sendJson(res, 200, { configured, missingEnv, redirectUri: resolveRedirectUri(settings, ctx.env, req), accounts: db.listAccounts().map(toPublicAccount) })],
+    ['GET', /^\/accounts$/, (_req, res) => sendJson(res, 200, { accounts: db.listAccounts().map(toPublicAccount) })],
+    ['GET', /^\/auth\/start$/, handleAuthStart],
+    ['GET', /^\/auth\/callback$/, handleAuthCallback],
+    ['*', /^\/accounts\/([^/]+)$/, handleAccountRoute],
+    ['POST', /^\/gmail\/search$/, async (req, res) => {
+      const b = await readJson(req);
+      const accounts = pickMany(optStr(b.account));
+      const { items, errors } = await fanOut(accounts, (email) => gmail.search(email, { query: optStr(b.query), maxResults: typeof b.maxResults === 'number' ? b.maxResults : undefined, labelIds: strArray(b.labelIds) }));
+      sendJson(res, 200, { messages: items, ...(errors.length && { errors }) });
+    }],
+    ['POST', /^\/gmail\/read$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const messages = await gmail.read(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId) });
+      sendJson(res, 200, { account: acct.email, messages });
+    }],
+    ['GET', /^\/gmail\/labels$/, async (_req, res, url) => {
+      const accounts = pickMany(optStr(url.searchParams.get('account')));
+      const { items, errors } = await fanOut(accounts, async (email) => (await gmail.listLabels(email)).map((l) => ({ account: email, ...l })));
+      sendJson(res, 200, { labels: items, ...(errors.length && { errors }) });
+    }],
+    ['POST', /^\/gmail\/drafts$/, async (req, res) => {
+      const b = await readJson(req);
+      sendJson(res, 201, await gmail.createDraft(pickOne(optStr(b.account)).email, emailPayload(b)));
+    }],
+    ['POST', /^\/gmail\/send$/, async (req, res) => {
+      const b = await readJson(req);
+      sendJson(res, 200, await gmail.send(pickOne(optStr(b.account)).email, emailPayload(b)));
+    }],
+    ['POST', /^\/gmail\/modify$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const out = await gmail.modifyLabels(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), addLabels: strArray(b.addLabels), removeLabels: strArray(b.removeLabels) });
+      sendJson(res, 200, out);
+    }],
+    ['POST', /^\/gmail\/trash$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const out = await gmail.trash(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId) });
+      sendJson(res, 200, out);
+    }],
+    ['GET', /^\/calendar\/list$/, async (_req, res, url) => {
+      const accounts = pickMany(optStr(url.searchParams.get('account')));
+      const { items, errors } = await fanOut(accounts, (email) => calendar.listCalendars(email));
+      sendJson(res, 200, { calendars: items, ...(errors.length && { errors }) });
+    }],
+    ['POST', /^\/calendar\/events$/, async (req, res) => {
+      const b = await readJson(req);
+      const accounts = pickMany(optStr(b.account));
+      const { items, errors } = await fanOut(accounts, (email) => calendar.listEvents(email, { calendarId: optStr(b.calendarId), timeMin: optStr(b.timeMin), timeMax: optStr(b.timeMax), query: optStr(b.query), maxResults: typeof b.maxResults === 'number' ? b.maxResults : undefined }));
+      items.sort((a, z) => a.start.localeCompare(z.start));
+      sendJson(res, 200, { events: items, ...(errors.length && { errors }) });
+    }],
+    ['POST', /^\/calendar\/freebusy$/, async (req, res) => {
+      const b = await readJson(req);
+      const timeMin = reqStr(b.timeMin, 'timeMin');
+      const timeMax = reqStr(b.timeMax, 'timeMax');
+      const accounts = pickMany(optStr(b.account));
+      const { items, errors } = await fanOut(accounts, async (email) => (await calendar.freeBusy(email, { timeMin, timeMax, calendarIds: strArray(b.calendarIds), timeZone: optStr(b.timeZone) })).busy);
+      items.sort((a, z) => a.start.localeCompare(z.start));
+      sendJson(res, 200, { busy: items, ...(errors.length && { errors }) });
+    }],
+    ['POST', /^\/calendar\/events\/create$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const event = await calendar.createEvent(acct.email, { calendarId: optStr(b.calendarId), summary: reqStr(b.summary, 'summary'), start: reqStr(b.start, 'start'), end: reqStr(b.end, 'end'), timeZone: optStr(b.timeZone), location: optStr(b.location), description: optStr(b.description), attendees: strArray(b.attendees) });
+      sendJson(res, 201, { event });
+    }],
+    ['POST', /^\/calendar\/events\/update$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const event = await calendar.updateEvent(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), summary: optStr(b.summary), start: optStr(b.start), end: optStr(b.end), timeZone: optStr(b.timeZone), location: typeof b.location === 'string' ? b.location : undefined, description: typeof b.description === 'string' ? b.description : undefined, attendees: strArray(b.attendees) });
+      sendJson(res, 200, { event });
+    }],
+    ['POST', /^\/calendar\/events\/rsvp$/, async (req, res) => {
+      const b = await readJson(req);
+      const status = reqStr(b.status, 'status');
+      if (status !== 'accepted' && status !== 'declined' && status !== 'tentative') throw httpErr(400, 'status must be accepted, declined, or tentative');
+      const acct = pickOne(optStr(b.account));
+      const event = await calendar.rsvp(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), status });
+      sendJson(res, 200, { event });
+    }],
+    ['POST', /^\/calendar\/events\/delete$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const out = await calendar.deleteEvent(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId') });
+      sendJson(res, 200, out);
+    }],
+  ];
+
+  return {
+    async handle(req, res) {
+      const url = new URL(req.url ?? '/', 'http://x');
+      const method = req.method ?? 'GET';
+      try {
+        for (const [m, pattern, fn] of routes) {
+          const match = pattern.exec(url.pathname);
+          if (!match) continue;
+          if (m !== '*' && m !== method) return void methodNotAllowed(res, m);
+          return void (await fn(req, res, url, match));
+        }
+        sendProblem(res, 404, 'not found');
+      } catch (err) {
+        const status = (err as HttpError).status ?? 500;
+        sendProblem(res, status, err instanceof Error ? err.message : String(err));
+      }
+    },
+    stop() {
+      db.close();
+    },
+  };
+}

@@ -35,6 +35,7 @@
         "@quack/contracts",
         "@quack/eval",
         "@quack/github",
+        "@quack/google",
         "@quack/home",
         "@quack/judge",
         "@quack/memory",
