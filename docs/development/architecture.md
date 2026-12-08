@@ -22,7 +22,7 @@ Browser / CLI ──(PORT 8080)──► Distributor (quack-v1)
 
 - **Distributor** - Owns persistent storage (`catalog.sqlite`, `settings.json`, extension databases), serves the React web UI and REST/SSE/WebSocket APIs, mounts extension apps in-process, and launches or stops sessions on demand.
 - **Session runtime** - Runs one conversation at a time on `pi-durable`, loads only the extensions declared in the session's `agent.json`, and persists durable logs in its own session directory.
-- **Docker gate (`quack-docker-gate`)** - In production Docker mode, the distributor has no direct access to `/var/run/docker.sock`. Instead, it talks to `quack-docker-gate`, which allows only the seven Docker Engine calls needed to create, start, stop, wait, inspect, list, and delete labeled session containers.
+- **Docker gate (`quack-docker-gate`)** - In production Docker mode, the distributor has no direct access to `/var/run/docker.sock`. Instead, it talks to `quack-docker-gate`, which allows only the seven Docker Engine calls needed for session containers: `GET /networks/{name}`, `GET /containers/json`, `POST /containers/create`, `POST /containers/{ref}/start`, `POST /containers/{ref}/stop`, `POST /containers/{ref}/wait`, and `DELETE /containers/{ref}`.
 
 ## Credential isolation
 

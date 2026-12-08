@@ -19,7 +19,7 @@ This playbook maps literal Quack error messages and failure symptoms to their ro
 - **Cause** - The Google Cloud OAuth consent screen is still in **Testing** mode, where Google revokes refresh tokens after 7 days, or the user revoked access in Google Account security settings.
 - **Fix** - Switch the OAuth consent screen publishing status in Google Cloud Console to **In production** (unverified is fine for personal accounts), then click `⋯ → Reconnect` beside the affected account on `#/google`.
 
-### `Multiple Google accounts connected (...); specify account.`
+### `Multiple Google accounts connected (...); pass account.`
 
 - **Cause** - A write tool (`gmail_create_draft`, `gmail_modify_labels`, `gmail_trash`, or `calendar_*`) was called without specifying `account` while two or more Google accounts are connected.
 - **Fix** - Tell Quack which account email or nickname (for example, `personal` or `work`) to target, or set clear nicknames via `⋯ → Edit label` on `#/google`.
@@ -31,10 +31,10 @@ This playbook maps literal Quack error messages and failure symptoms to their ro
 - **Cause** - `quack-gmessages` is stopped, unhealthy, on a different Docker network than `quack-v1`, or rejecting the bearer token (`401 unauthorized`).
 - **Fix** - Confirm `quack-gmessages` is running on the same internal network as `quack-v1`, verify `GMESSAGES_URL` (for example, `http://quack-gmessages:8090`) and `GMESSAGES_TOKEN` match on both containers, and inspect `docker logs quack-gmessages`.
 
-### `unpaired on phone` or `Phone offline` badge on `#/messages`
+### `No phone paired yet.` or `Phone offline` badge on `#/messages`
 
-- **Cause** - The pairing was removed from Google Messages on Android, or the phone temporarily lost internet connectivity.
-- **Fix** - For **Phone offline**, restore network access on the Android phone and wait for reconnect (synced messages stay searchable in the meantime). For **unpaired on phone**, open `#/messages` and click **Pair Android phone** to scan a new QR code.
+- **Cause** - The Android device was unpaired from Google Messages (removing the pairing resets `#/messages` to **No phone paired yet.**), or the phone temporarily lost internet connectivity.
+- **Fix** - For **Phone offline**, restore network access on the Android phone and wait for reconnect (synced messages stay searchable in the meantime). For **No phone paired yet.**, open `#/messages` and click **Pair Android phone** to scan a new QR code.
 
 ### `quack-gmessages` fails to open SQLite on startup with permission denied
 

@@ -76,6 +76,12 @@ node packages/eval/src/replay-judge.ts \
 - **Escalation budget (`--budget`)** - Computes `escalated / (clef + escalated)` per check, flags checks above 10% as `UNHEALTHY`, and exits non-zero when unhealthy. Re-print tables from a saved log with `replay-judge.ts --table rows.jsonl --budget`.
 - **Hand labels (`--expect labels.json`)** - Scores labeled units (`{ case: { unitId: { flag } } }`) as `caught`, `passed-by-clef`, or `false-flag-cleared`.
 
+### Replay caveats
+
+- **Timing and verdict claims** - `--decision-only` measures only the decision model, requires omitting `:reuse`, and assumes both arms batch escalations identically; final timing and verdict claims require a full replay.
+- **Memo and rubric compatibility** - Replays read Clef outcomes from judge memo names and run the arm's current code gates, so older refs without matching memos or rubric gates are comparable only on model checks.
+- **Workspace snapshots** - Replaying `contract.spec` reconstructs git clones at the HEAD recorded in the reflog when the version sealed; symlinks pointing outside the workspace never resolve.
+
 ## Production escalation reports
 
 Measure decision-model escalation rates directly from exported production sessions (`quack export`):

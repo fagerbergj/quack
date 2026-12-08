@@ -41,7 +41,7 @@ The root object is closed; unknown keys fail validation (`packages/runtime/src/v
 | `QUACK_AGENTS_DIR` | No | *(none)* | Directory containing agent bundles (read dynamically on `GET /agents`). |
 | `QUACK_AGENT` | No | *(none)* | Default fallback `agent.json` path. |
 | `QUACK_WEB_DIR` | No | *(none)* | Built static web UI directory (`/app/web` in the container image). |
-| `QUACK_ADMIN_TOKEN` | No | *(none)* | Bearer token required for `DELETE /sessions/{key}` and tailnet CLI auth. |
+| `QUACK_ADMIN_TOKEN` | No | *(none)* | Bearer token forwarded by `@quack/schedules` and optional CLI client auth; the distributor does not enforce it on public routes. |
 | `QUACK_PROXY_SECRET` | No | *(none)* | Shared secret verified via `X-Quack-Proxy-Secret` before trusting forward-auth identity headers (`X-Authentik-Username`). |
 | `QUACK_VAPID_PUBLIC_KEY`, `QUACK_VAPID_PRIVATE_KEY`, `QUACK_VAPID_SUBJECT` | No | *(auto-generated in `vapid.json`)* | Web Push VAPID keys and contact subject. |
 | `QUACK_COMMIT`, `QUACK_BUILT_AT` | No | *(none)* | Build metadata returned by `GET /version` and `GET /sessions:watch`. |
@@ -67,6 +67,7 @@ The root object is closed; unknown keys fail validation (`packages/runtime/src/v
 
 ### Public listener (`PORT`)
 
+- **Auth boundary** - Browser requests through forward-auth verify `X-Quack-Proxy-Secret` before trusting `X-Authentik-Username`; direct tailnet requests are trusted at the network perimeter; session launch tokens cannot write to the catalog.
 - **Metadata and config** - `GET /version`, `GET /agents`, `GET /agents/{name}[?version=N]`, `POST /agents/{name}/promote`, `GET /models`, `GET /settings`, `PATCH /settings`.
 - **Sessions catalog** - `GET /sessions`, `GET /sessions:watch`, `GET /sessions/{key}`, `PATCH /sessions/{key}`, `DELETE /sessions/{key}`.
 - **Asks and artifacts** - `GET /asks`, `GET /sessions/{key}/asks`, `GET /sessions/{key}/asks/{id}`, `PATCH /sessions/{key}/asks/{id}`, `GET /artifacts`, `GET /sessions/{key}/artifacts`.

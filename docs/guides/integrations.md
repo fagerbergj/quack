@@ -89,7 +89,7 @@ Run `quack app sleeper /schedule` or open **Sleeper** (`#/sleeper`) and confirm 
 
 ## Memory (`@quack/memory`)
 
-`@quack/memory` indexes sealed artifacts and finished session transcripts into local SQLite + vector embeddings so agents (`quack`, `researcher`, `daily-briefing`, and `sleeper-*`) can search past decisions, reports, and notes via `search_sessions`, `search_artifacts`, `list_sessions`, and `read_archive`.
+`@quack/memory` indexes sealed artifacts and finished session transcripts into local SQLite + vector embeddings so agents can search past decisions, reports, and notes via `search_sessions`, `search_artifacts`, `list_sessions`, and `read_archive`. By default it archives `quack`, `researcher`, `remarkable-ingest`, and the seven `sleeper-*` agents; include additional agents (such as `daily-briefing`) via `settings.agents`.
 
 ### Configuration
 

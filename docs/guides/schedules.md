@@ -5,7 +5,7 @@ This guide explains how to configure `@quack/schedules` for recurring cron jobs 
 ## Prerequisites
 
 - Mount `"schedules"` under `extensions` in `deployment.json`.
-- If enabling `retentionSweep`, set `QUACK_ADMIN_TOKEN` on the distributor so the schedules service can delete expired idle sessions.
+- If enabling `retentionSweep`, set `retention.idleDays` in each agent bundle whose idle sessions should expire.
 
 ## Step 1: Declare recurring jobs in `deployment.json`
 
@@ -54,7 +54,7 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 
 ## Step 2: Enable idle session retention sweep
 
-Set `"retentionSweep": true` under `extensions.schedules.settings` and set `QUACK_ADMIN_TOKEN` on the distributor. Once every 24 hours, the service deletes non-running sessions with zero pending asks that have been idle longer than their agent bundle's `retention.idleDays`. The standing `home:main` session is always exempt from deletion.
+Set `"retentionSweep": true` under `extensions.schedules.settings`. Once every 24 hours, the service deletes non-running sessions with zero pending asks that have been idle longer than their agent bundle's `retention.idleDays`. The literal session key `home:main` is always exempt from deletion; other `home:*` sessions follow `agents/quack`'s `retention.idleDays`.
 
 ## Step 3: Inspect or remove schedules
 

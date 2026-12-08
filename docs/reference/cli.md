@@ -26,7 +26,7 @@ This reference documents every command, flag, server configuration rule, and que
 | `artifact <key> <kind> [--version N]` | Prints the newest version of an artifact kind, or a specific version number. |
 | `app <name> <path>` | Sends `GET /apps/<name><path>` to a mounted extension app. |
 | `stop`, `resume`, `rename`, `archive`, `unarchive`, `delete` | Manages session lifecycle state (`quack <cmd> <key>`). |
-| `export <key> [file]` | Downloads a session export JSON snapshot to stdout or `[file]`. |
+| `export <key> [file]` | Writes a session export JSON snapshot to `[file]` (default: `quack-<key>.json`) and prints the written path. |
 | `agents` | Lists available agent bundles and versions. |
 | `server [add <name> <url> [--token T] \| use <name> \| list [--keys] \| remove <name>]` | Manages saved distributor targets; `server` alone prints the active server and reachability. |
 | `completion bash\|zsh` | Prints shell completion script (`source <(quack completion bash)`). |
@@ -37,7 +37,7 @@ This reference documents every command, flag, server configuration rule, and que
 `server add` verifies `GET /version` and saves a named target; `server use` makes it the default for subsequent commands. Pass `--server NAME` to override the active server for one command.
 
 ```bash
-quack server add prod http://100.64.0.6:18081
+quack server add prod http://<tailnet-host>:<port>
 quack server use prod
 quack server list
 quack server

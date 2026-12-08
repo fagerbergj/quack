@@ -83,7 +83,7 @@ docker run --rm -l traefik.enable=false \
 
 ## Verification
 
-- **Check running commit** - `curl -s http://<tailnet-host>:18081/version` matches the deployed SHA.
+- **Check running commit** - `curl -s http://<tailnet-host>:<port>/version` matches the deployed SHA.
 - **Check SSO redirect** - `curl -s -o /dev/null -w "%{http_code}\n" https://<your-quack-host>/` returns `302`.
 - **Check GitHub webhook** - An unsigned `POST` to `https://<your-quack-host>/github/webhook` returns HTTP `401` with `{"error":"bad signature"}`.
 - **Check extensions** - `quack app google /status`, `quack app messages /status`, and `quack app schedules /` return HTTP `200` with expected state.
