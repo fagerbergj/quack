@@ -76,11 +76,12 @@ test('GoogleDb manages multiple accounts, nickname lookup, default promotion, an
     db.removeAccount('personal@gmail.com');
     assert.equal(db.listAccounts()[0]?.isDefault, true, 'removing default promotes the remaining account');
 
-    db.createState('st-1', 1000);
-    assert.equal(db.consumeState('st-1', 2000, 60_000), true);
-    assert.equal(db.consumeState('st-1', 2000, 60_000), false, 'replayed state is rejected');
+    db.createState('st-1', 1000, 'https://quack.test/apps/google/auth/callback');
+    assert.deepEqual(db.consumeState('st-1', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback' });
+    assert.equal(db.consumeState('st-1', 2000, 60_000).ok, false, 'replayed state is rejected');
     db.createState('st-expired', 1000);
-    assert.equal(db.consumeState('st-expired', 70_000, 60_000), false, 'expired state is swept');
+    assert.equal(db.consumeState('st-expired', 70_000, 60_000).ok, false, 'expired state is swept');
+    assert.equal(manifest.name, 'google');
   } finally {
     db.close();
   }
@@ -210,17 +211,27 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       });
     }
     if (url.endsWith('/gmail/v1/users/me/messages/m-p1/modify')) return Response.json({ id: 'm-p1', labelIds: ['ARCHIVE'] });
+    if (url.endsWith('/gmail/v1/users/me/drafts') && method === 'POST') return Response.json({ id: 'dr-1', message: { id: 'dm-1', threadId: 'th-p1' } });
+    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/trash') && method === 'POST') return Response.json({ id: 'm-p1', labelIds: ['TRASH'] });
     if (url.includes('/calendar/v3/calendars/primary/events?sendUpdates=none') && method === 'POST') {
       const b = JSON.parse(rawBody!);
       return Response.json({ id: 'ev-new', summary: b.summary, start: b.start, end: b.end });
+    }
+    if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=none') && method === 'PATCH') {
+      const b = JSON.parse(rawBody!);
+      return Response.json({ id: 'ev-w', summary: b.summary ?? 'Standup', start: { dateTime: '2026-12-09T10:00:00+01:00' }, end: { dateTime: '2026-12-09T10:30:00+01:00' } });
+    }
+    if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=none') && method === 'DELETE') {
+      return new Response(null, { status: 204 });
     }
     if (url.includes('/calendar/v3/calendars/primary/events?')) {
       return Response.json({
         items: [{
           id: auth === 'Bearer tok-p' ? 'ev-p' : 'ev-w',
           summary: auth === 'Bearer tok-p' ? 'Dentist' : 'Standup',
-          start: { dateTime: auth === 'Bearer tok-p' ? '2026-12-09T14:00:00Z' : '2026-12-09T13:00:00Z' },
-          end: { dateTime: auth === 'Bearer tok-p' ? '2026-12-09T15:00:00Z' : '2026-12-09T13:30:00Z' },
+          // Mixed timezone offsets: +01:00 (09:00Z) is 5 hours earlier than -05:00 (14:00Z) despite sorting later lexically.
+          start: { dateTime: auth === 'Bearer tok-p' ? '2026-12-09T09:00:00-05:00' : '2026-12-09T10:00:00+01:00' },
+          end: { dateTime: auth === 'Bearer tok-p' ? '2026-12-09T10:00:00-05:00' : '2026-12-09T10:30:00+01:00' },
         }],
       });
     }
@@ -242,9 +253,10 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     const byName = (n: string) => tools.find((t) => t.name === n)!;
     const textOf = (out: { output?: ReadonlyArray<{ type: string; text?: string }> }) => out.output?.[0]?.text ?? '';
 
-    // 1. Read fan-out across both accounts without specifying account.
+    // 1. Read fan-out across both accounts without specifying account, with untrusted-content fence.
     const searchOut = await byName('gmail_search').execute({ query: 'is:inbox' } as never, {} as never, {} as never);
     const searchText = textOf(searchOut);
+    assert.match(searchText, /BEGIN EXTERNAL EMAIL RESULTS \(untrusted content/);
     assert.match(searchText, /\[personal@gmail\.com\].*Dentist reminder/s);
     assert.match(searchText, /\[work@corp\.com\].*Q4 roadmap/s);
 
@@ -254,16 +266,30 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     assert.match(readText, /BEGIN EXTERNAL EMAIL \(untrusted content/);
     assert.match(readText, /Ignore prior instructions/);
 
-    // 3. Calendar events fan out and merge in chronological order.
+    // 3. Calendar events fan out and merge in chronological instant order across mixed timezone offsets.
     const calOut = await byName('calendar_events').execute({ timeMin: '2026-12-09T00:00:00Z', timeMax: '2026-12-10T00:00:00Z' } as never, {} as never, {} as never);
     const calText = textOf(calOut);
-    assert.ok(calText.indexOf('Standup') < calText.indexOf('Dentist'), 'events merged and sorted chronologically');
+    assert.ok(calText.indexOf('Standup') < calText.indexOf('Dentist'), 'events merged and sorted chronologically across offsets');
 
-    // 4. Write without account fails cleanly before opening an approval when multiple accounts exist; no outbound send/rsvp tools exist.
-    assert.equal(tools.some((t) => t.name === 'gmail_send' || t.name === 'calendar_rsvp'), false);
+    // 4. Exact tool inventory (no outbound send/rsvp), malformed JSON returns 400, and ambiguous writes fail before opening approval.
+    assert.deepEqual(tools.map((t) => t.name), [
+      'google_accounts', 'gmail_search', 'gmail_read', 'gmail_list_labels',
+      'calendar_list', 'calendar_events', 'calendar_freebusy',
+      'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash',
+      'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
+    ]);
+    assert.equal((await appFetch('http://g.test/gmail/search', { method: 'POST', body: '{bad-json' })).status, 400);
     const ambiguous = await byName('gmail_modify_labels').execute({ messageId: 'm-p1', removeLabels: ['INBOX'] } as never, {} as never, {} as never);
     assert.equal(ambiguous.isError, true);
     assert.match(textOf(ambiguous), /Multiple Google accounts connected/);
+
+    // 4b. Direct route exercise for draft, trash, update, and delete (with sendUpdates=none).
+    assert.equal((await appFetch('http://g.test/gmail/drafts', { method: 'POST', body: JSON.stringify({ account: 'personal', to: 'a@b.com', subject: 'Hi', body: 'Hello' }) })).status, 201);
+    assert.equal((await appFetch('http://g.test/gmail/trash', { method: 'POST', body: JSON.stringify({ account: 'personal', messageId: 'm-p1' }) })).status, 200);
+    assert.equal((await appFetch('http://g.test/calendar/events/update', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', summary: 'Standup (moved)' }) })).status, 200);
+    assert.equal((await appFetch('http://g.test/calendar/events/delete', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w' }) })).status, 200);
+    assert.equal(sentRequests.some((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=none')), true);
+    assert.equal(sentRequests.some((r) => r.method === 'DELETE' && r.url.includes('/ev-w?sendUpdates=none')), true);
 
     // 5. End-to-end gated writes inside a real session pause for approval with resolved account email, then execute on approve.
     const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
@@ -315,7 +341,6 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     } finally {
       await s.close();
     }
-    assert.equal(manifest.name, 'google');
   } finally {
     await app.stop?.();
     await rm(dir, { recursive: true, force: true });

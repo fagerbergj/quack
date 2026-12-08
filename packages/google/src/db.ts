@@ -54,6 +54,7 @@ export function openGoogleDb(dbPath: string) {
     );
     CREATE TABLE IF NOT EXISTS oauth_states (
       state TEXT PRIMARY KEY,
+      redirect_uri TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL
     );
   `);
@@ -125,14 +126,14 @@ export function openGoogleDb(dbPath: string) {
       }
       return target;
     },
-    createState(state: string, now: number) {
-      db.prepare('INSERT INTO oauth_states (state, created_at) VALUES (?, ?)').run(state, now);
+    createState(state: string, now: number, redirectUri = '') {
+      db.prepare('INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES (?, ?, ?)').run(state, redirectUri, now);
     },
     // Consumes a CSRF state atomically; expired states are swept first so replayed or stale callbacks fail.
-    consumeState(state: string, now: number, ttlMs: number): boolean {
+    consumeState(state: string, now: number, ttlMs: number): { ok: true; redirectUri: string } | { ok: false } {
       db.prepare('DELETE FROM oauth_states WHERE created_at < ?').run(now - ttlMs);
-      const res = db.prepare('DELETE FROM oauth_states WHERE state = ?').run(state);
-      return Number(res.changes) > 0;
+      const row = db.prepare('DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri').get(state) as { redirect_uri: string } | undefined;
+      return row ? { ok: true, redirectUri: row.redirect_uri } : { ok: false };
     },
   };
 }

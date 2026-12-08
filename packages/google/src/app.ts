@@ -49,6 +49,14 @@ const reqStr = (v: unknown, field: string): string => {
   return s;
 };
 const strArray = (v: unknown): string[] | undefined => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim()) : undefined);
+function uiBasePath(settings: GoogleSettings | undefined): string {
+  if (!settings?.publicBaseUrl) return '';
+  return new URL(settings.publicBaseUrl).pathname.replace(/\/+$/, '');
+}
+
+// All-day events carry bare YYYY-MM-DD (UTC midnight); timed events carry offsets, so compare parsed instants.
+const byStart = (a: { start: string }, z: { start: string }) => Date.parse(a.start) - Date.parse(z.start);
+
 const emailPayload = (b: JsonBody) => ({
   to: reqStr(b.to, 'to'), cc: optStr(b.cc), bcc: optStr(b.bcc), subject: reqStr(b.subject, 'subject'), body: reqStr(b.body, 'body'),
   threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
@@ -141,30 +149,35 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
 
   type RouteHandler = (req: IncomingMessage, res: ServerResponse, url: URL, match: RegExpExecArray) => Promise<void> | void;
 
+  const uiHash = (query: string) => `${uiBasePath(settings)}/#/google?${query}`;
+
   const handleAuthStart: RouteHandler = (req, res, url) => {
     needConfigured();
     const state = nextState();
-    db.createState(state, now());
+    const redirectUri = resolveRedirectUri(settings, ctx.env, req);
+    db.createState(state, now(), redirectUri);
     const loginHint = optStr(url.searchParams.get('account'));
-    redirect(res, buildAuthUrl({ clientId, redirectUri: resolveRedirectUri(settings, ctx.env, req), state, loginHint }));
+    redirect(res, buildAuthUrl({ clientId, redirectUri, state, loginHint }));
   };
 
   const handleAuthCallback: RouteHandler = async (req, res, url) => {
     const oauthErr = optStr(url.searchParams.get('error'));
-    if (oauthErr) return void redirect(res, `/#/google?error=${encodeURIComponent(oauthErr)}`);
+    if (oauthErr) return void redirect(res, uiHash(`error=${encodeURIComponent(oauthErr)}`));
     const code = optStr(url.searchParams.get('code'));
     const state = optStr(url.searchParams.get('state'));
-    if (!code || !state || !db.consumeState(state, now(), STATE_TTL_MS)) {
-      return void redirect(res, '/#/google?error=invalid_oauth_state');
+    const consumed = code && state ? db.consumeState(state, now(), STATE_TTL_MS) : { ok: false as const };
+    if (!code || !consumed.ok) {
+      return void redirect(res, uiHash('error=invalid_oauth_state'));
     }
     try {
       needConfigured();
-      const got = await exchangeCode({ clientId, clientSecret, redirectUri: resolveRedirectUri(settings, ctx.env, req), code, fetch: doFetch });
+      const redirectUri = consumed.redirectUri || resolveRedirectUri(settings, ctx.env, req);
+      const got = await exchangeCode({ clientId, clientSecret, redirectUri, code, fetch: doFetch });
       db.upsertAccount({ email: got.email, refreshToken: got.refreshToken, scopes: got.scopes, connectedAt: now() });
       tokens.seed(got.email, got.accessToken, got.expiresIn);
-      redirect(res, `/#/google?connected=${encodeURIComponent(got.email)}`);
+      redirect(res, uiHash(`connected=${encodeURIComponent(got.email)}`));
     } catch (err) {
-      redirect(res, `/#/google?error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`);
+      redirect(res, uiHash(`error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`));
     }
   };
 
@@ -235,7 +248,7 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const b = await readJson(req);
       const accounts = pickMany(optStr(b.account));
       const { items, errors } = await fanOut(accounts, (email) => calendar.listEvents(email, { calendarId: optStr(b.calendarId), timeMin: optStr(b.timeMin), timeMax: optStr(b.timeMax), query: optStr(b.query), maxResults: typeof b.maxResults === 'number' ? b.maxResults : undefined }));
-      items.sort((a, z) => a.start.localeCompare(z.start));
+      items.sort(byStart);
       sendJson(res, 200, { events: items, ...(errors.length && { errors }) });
     }],
     ['POST', /^\/calendar\/freebusy$/, async (req, res) => {
@@ -244,7 +257,7 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const timeMax = reqStr(b.timeMax, 'timeMax');
       const accounts = pickMany(optStr(b.account));
       const { items, errors } = await fanOut(accounts, async (email) => (await calendar.freeBusy(email, { timeMin, timeMax, calendarIds: strArray(b.calendarIds), timeZone: optStr(b.timeZone) })).busy);
-      items.sort((a, z) => a.start.localeCompare(z.start));
+      items.sort(byStart);
       sendJson(res, 200, { busy: items, ...(errors.length && { errors }) });
     }],
     ['POST', /^\/calendar\/events\/create$/, async (req, res) => {
