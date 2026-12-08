@@ -3,7 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import { baseSources, cycleFindings } from './cycles.ts';
 import { clones, MIN_TOKENS } from './dupl.ts';
 import { tangleFindings } from './tangles.ts';

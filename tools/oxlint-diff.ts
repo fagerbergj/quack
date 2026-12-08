@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export interface OxlintDiagnostic {
@@ -10,7 +12,14 @@ export interface OxlintDiagnostic {
 }
 
 const TS_JS_GLOBS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
-const OXLINT_PKG = "oxlint@1.95.0";
+
+export function resolveOxlintBin(resolve: (id: string) => string = createRequire(import.meta.url).resolve): string {
+  try {
+    return join(dirname(resolve("oxlint/package.json")), "bin/oxlint");
+  } catch {
+    return "oxlint";
+  }
+}
 
 // Parse `git diff -U0` output into a map of repo-relative file path -> touched line numbers.
 export function parseDiffLines(diffText: string): Map<string, Set<number>> {
@@ -45,12 +54,24 @@ export function filterDiagnostics(
 }
 
 function runOxlintJson(files: readonly string[]): OxlintDiagnostic[] {
-  let stdout = "";
+  let stdout: string;
   try {
-    stdout = execFileSync("npx", ["--yes", OXLINT_PKG, "--config", ".oxlintrc.json", "--format", "json", ...files], {
-      encoding: "utf8",
-      maxBuffer: 32 * 1024 * 1024,
-    });
+    stdout = execFileSync(
+      resolveOxlintBin(),
+      [
+        "--type-aware",
+        "--report-unused-disable-directives-severity=error",
+        "--config",
+        ".oxlintrc.json",
+        "--format",
+        "json",
+        ...files,
+      ],
+      {
+        encoding: "utf8",
+        maxBuffer: 32 * 1024 * 1024,
+      },
+    );
   } catch (err: unknown) {
     const out = (err as { stdout?: string | Buffer }).stdout;
     if (typeof out === "string" && out.trim().startsWith("{")) stdout = out;

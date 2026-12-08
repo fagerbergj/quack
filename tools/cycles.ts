@@ -1,7 +1,7 @@
 // Import cycles a diff adds or grows: runtime imports between files of one package, by file and by directory.
 import { execFileSync } from 'node:child_process';
 import { dirname, posix } from 'node:path';
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 
 /** A tie from `from`:`line` to `to`; `step` says it in a finding, the import by default. */
 export type Edge = { from: string; to: string; line: number; step?: string };

@@ -5,9 +5,59 @@
   },
   "rules": {
     "no-unused-vars": "error",
+    "eqeqeq": ["error", "always", { "null": "ignore" }],
+    "preserve-caught-error": "error",
+    "no-useless-assignment": "error",
     "typescript/no-explicit-any": "error",
+    "typescript/no-floating-promises": [
+      "error",
+      {
+        "ignoreVoid": true,
+        "ignoreIIFE": true,
+        "allowForKnownSafeCalls": [
+          {
+            "from": "package",
+            "package": "node:test",
+            "name": ["test", "describe", "it", "suite", "before", "after", "beforeEach", "afterEach"]
+          }
+        ]
+      }
+    ],
+    "typescript/no-misused-promises": [
+      "error",
+      {
+        "checksVoidReturn": {
+          "attributes": false
+        }
+      }
+    ],
+    "typescript/no-deprecated": "error",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-expect-error": "allow-with-description",
+        "ts-ignore": true,
+        "ts-nocheck": true,
+        "ts-check": false,
+        "minimumDescriptionLength": 10
+      }
+    ],
+    "unicorn/no-abusive-eslint-disable": "error",
+    "import/no-self-import": "error",
+    "import/no-duplicates": "error",
     "react/react-in-jsx-scope": "off"
   },
+  "overrides": [
+    {
+      "files": ["packages/web/**/*.test.{ts,tsx}"],
+      "plugins": ["typescript", "unicorn", "import", "react", "vitest"],
+      "rules": {
+        "vitest/no-focused-tests": "error",
+        "vitest/no-disabled-tests": "error",
+        "vitest/require-mock-type-parameters": "off"
+      }
+    }
+  ],
   "ignorePatterns": [
     "**/dist/**",
     "**/node_modules/**",

@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 
 /** Package layers (RFC extension dependencies): arrows point down only; services and tools sit beside the stack as leaves. */
 export const LAYERS: Record<string, 'core' | 'foundation' | 'feature' | 'leaf'> = {

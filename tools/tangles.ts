@@ -1,5 +1,5 @@
 // Tangles a diff adds or grows: top-level things in two or more files of one package that use each other at runtime with no import cycle.
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import { addTie, fileCycles, gate, importEdges, moveEdges, pkg, resolver, type Base, type Edge, type Graph } from './cycles.ts';
 
 type Ref = { name: string; member?: string; line: number };

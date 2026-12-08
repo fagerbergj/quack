@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { filterDiagnostics, parseDiffLines, type OxlintDiagnostic } from "./oxlint-diff.ts";
+import { filterDiagnostics, parseDiffLines, resolveOxlintBin, type OxlintDiagnostic } from "./oxlint-diff.ts";
 
 describe("oxlint-diff", () => {
   it("parses added and modified line ranges from unified -U0 diffs", () => {
@@ -33,5 +33,15 @@ describe("oxlint-diff", () => {
     const hits = filterDiagnostics(diags, touched);
     assert.equal(hits.length, 1);
     assert.equal(hits[0]?.message, "new");
+  });
+
+  it("resolves the installed oxlint binary and falls back to PATH when absent", () => {
+    assert.match(resolveOxlintBin(), /\/oxlint\/bin\/oxlint$/);
+    assert.equal(
+      resolveOxlintBin(() => {
+        throw new Error("MODULE_NOT_FOUND");
+      }),
+      "oxlint",
+    );
   });
 });
