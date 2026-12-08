@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import { evalNowMs, inProcessFetch, type AppContext, type EvalAdapter } from '@quack/sdk';
-import { mergeAgentBundle } from '../src/agent-runner.ts';
+import { mergeAgentBundle, shouldRegrade } from '../src/agent-runner.ts';
 import { runEvalCli } from '../src/cli.ts';
-import { buildTrialEnv, bundleRepoRefs, captureCase, createEvalApp, openBlobStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
+import { buildTrialEnv, bundleRepoRefs, captureCase, createEvalApp, openBlobStore, openEvalStore, prepareWorkspace, runAgentTrial, startVcrServer } from '../src/index.ts';
 import type { EvalCase } from '../src/types.ts';
 
 test('buildTrialEnv passes toolchain and provider keys only, stripping host secrets', () => {
@@ -164,6 +164,7 @@ test('runAgentTrial injects frozen clock, VCR proxies, sleeper pinned facts, and
     assert.ok(capturedEnv.QUACK_EVAL_FETCH_PROXY.includes('/__fetch'));
     assert.ok(capturedEnv.QUACK_EXA_URL.includes('/__svc/exa'));
     assert.ok(capturedEnv.QUACK_SLEEPER_API_URL.includes('/__svc/sleeper'));
+    assert.ok(capturedEnv.QUACK_FANTASYCALC_URL.includes('/__svc/fantasycalc'));
     assert.ok(capturedEnv.QUACK_SLEEPER_FACTS_FILE);
     assert.equal(existsSync(join(capturedSessionDir, 'trace.txt')), true);
   } finally {
@@ -214,6 +215,85 @@ test('runAgentTrial skips VCR in live mode even when a cassette is attached and 
   } finally {
     if (prevKey === undefined) delete process.env.QUACK_EXA_API_KEY;
     else process.env.QUACK_EXA_API_KEY = prevKey;
+  }
+});
+
+test('shouldRegrade triggers when a verdict has code gates plus a different model resolver, and skips code-only, decision-model, or matching verdicts', () => {
+  const criteria = {
+    track: 'agent' as const,
+    evaluatorModels: { judgeModel: { provider: 'local', modelId: 'qwen3.8-27b' }, decisionModel: { provider: 'clef', modelId: 'clef' } },
+  };
+  const verdict = (checks: Array<{ id: string; resolvers: Record<string, number> }>) => ({
+    passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'github.reviewer@23', undecided: [],
+    checks: checks.map((c) => ({ criterion: 'c', label: c.id, weight: 1, met: 1, units: 1, notes: [], ...c })),
+  });
+  assert.equal(shouldRegrade(verdict([{ id: 'gate', resolvers: { code: 1 } }, { id: 'model', resolvers: { 'qwen4-35b': 2 } }]), criteria), true);
+  assert.equal(shouldRegrade(verdict([{ id: 'gate', resolvers: { code: 1 } }, { id: 'model', resolvers: { 'qwen3.8-27b': 2, clef: 3, none: 1 } }]), criteria), false);
+  assert.equal(shouldRegrade(verdict([{ id: 'gate', resolvers: { code: 1 } }, { id: 'fast', resolvers: { clef: 4 } }]), criteria), false);
+  assert.equal(shouldRegrade(verdict([{ id: 'gate', resolvers: { code: 1 } }]), criteria), false);
+  assert.equal(shouldRegrade(verdict([{ id: 'fast', resolvers: { clef: 4 } }]), { track: 'agent', evaluatorModels: { judgeModel: { provider: 'local', modelId: 'qwen3.8-27b' } } }), true);
+});
+
+test('runAgentTrial in record mode persists recorded VCR entries to blobs, survives throws, and is protected from blob GC', async () => {
+  const sessionsDir = mkdtempSync(join(tmpdir(), 'quack-record-vcr-'));
+  const blobs = openBlobStore();
+  const store = openEvalStore(':memory:');
+  const evalCase: EvalCase = {
+    hash: 'h-rec', id: 'sl-1', datasetId: 'ds1', track: 'agent', title: 'Sleeper 1', tags: [], labels: {},
+    provenance: { capturedAt: '2026-11-29T00:00:00Z' }, draft: false, createdAt: '2026-11-29T00:00:00Z',
+    body: { agentKind: 'sleeper-lineup', inputs: ['Run'], fixture: { docs: {} } },
+  };
+  const stubMetrics = { wallMs: 10, queueWaitMs: 0, activeMs: 10, judgeMs: 0, turns: 1, revisions: 0, requestsByModel: {}, tokens: { input: 1, cacheRead: 0, cacheWrite: 0, output: 1, reasoning: 0 }, estimatedCostUsd: 0 };
+  let capturedSessionDir = '';
+  try {
+    const out = await runAgentTrial(
+      evalCase, { track: 'agent', agent: 'sleeper-lineup' }, { networkMode: 'record' }, { track: 'agent' },
+      {
+        adapters: [], blobs, deployment: { providers: {} } as never, models: createModels(),
+        rateOf: () => undefined, agentsDir: sessionsDir, sessionsDir,
+        vcrFetch: async (url) => new Response(JSON.stringify({ url: String(url), ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
+        executeTrial: async (ctx) => {
+          capturedSessionDir = ctx.sessionDir;
+          const res = await fetch(`${ctx.env.QUACK_FANTASYCALC_URL}/values`);
+          assert.equal(res.status, 200);
+          return { sessionKey: ctx.sessionKey, delivered: [], verdict: null, assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, passed: true, metrics: stubMetrics };
+        },
+      },
+      { runId: 'run-rec', repeatIndex: 0 },
+    );
+    const blobHash = out.assertions.recordedCassetteBlob;
+    assert.ok(blobHash, 'record mode saves cassette blob hash on assertions');
+    const saved = JSON.parse(blobs.getText(blobHash!)!) as { version: number; entries: Array<{ url: string }> };
+    assert.equal(saved.entries.length, 1);
+    assert.equal(saved.entries[0]!.url, 'https://api.fantasycalc.com/values');
+    assert.equal(existsSync(join(capturedSessionDir, 'vcr-cassette.json')), true);
+
+    const ds = store.createDataset({ name: 'ds-rec', track: 'agent' });
+    const storedCase = store.addDraftCase({ datasetId: ds.id, id: 'sl-1', track: 'agent', title: 'Sleeper 1', body: evalCase.body, provenance: evalCase.provenance });
+    const run = store.createRun({ track: 'agent', name: 'rec', gitSha: 'abc', subject: { track: 'agent', agent: 'sleeper-lineup' }, datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1 }, [storedCase]);
+    const [trial] = store.listTrials(run.id);
+    store.updateTrial(trial!.id, { status: 'completed', assertions: out.assertions, passed: true, metrics: stubMetrics });
+    assert.ok(store.referencedBlobs().has(blobHash!), 'referencedBlobs retains recordedCassetteBlob across retention sweeps');
+
+    let failedSessionDir = '';
+    await assert.rejects(() => runAgentTrial(
+      evalCase, { track: 'agent', agent: 'sleeper-lineup' }, { networkMode: 'record' }, { track: 'agent' },
+      {
+        adapters: [], blobs, deployment: { providers: {} } as never, models: createModels(),
+        rateOf: () => undefined, agentsDir: sessionsDir, sessionsDir,
+        vcrFetch: async () => new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } }),
+        executeTrial: async (ctx) => {
+          failedSessionDir = ctx.sessionDir;
+          await fetch(`${ctx.env.QUACK_FANTASYCALC_URL}/after-boom`);
+          throw new Error('trial exploded');
+        },
+      },
+      { runId: 'run-rec-throw', repeatIndex: 0 },
+    ), /trial exploded/);
+    assert.equal(existsSync(join(failedSessionDir, 'vcr-cassette.json')), true, 'throwing record-mode trial still flushes vcr-cassette.json');
+  } finally {
+    store.close();
+    rmSync(sessionsDir, { recursive: true, force: true });
   }
 });
 

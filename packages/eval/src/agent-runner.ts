@@ -47,6 +47,8 @@ export type AgentRunnerDeps = {
   now?: () => number;
   hostEnv?: NodeJS.ProcessEnv;
   containerSeams?: ContainerSeams;
+  /** Test seam to replace live upstream fetches in VCR record mode. */
+  vcrFetch?: typeof fetch;
   /** Test seam to replace spawning a real child process in unit tests. */
   executeTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
 };
@@ -115,13 +117,13 @@ const newestVerdict = (record: SessionRecord, kind?: string): Verdict | null =>
 const revisionsOf = (record: SessionRecord): number =>
   Object.values(record.artifacts).reduce((s, vs) => s + Math.max(0, vs.length - 1), 0);
 
-function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolean {
+export function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolean {
   if (!criteria.evaluatorModels) return false;
   if (!verdict) return true;
   if (criteria.rubricVersion !== undefined && !verdict.rubric.endsWith(`@${criteria.rubricVersion}`)) return true;
-  const targetModel = criteria.evaluatorModels.judgeModel.modelId;
-  const used = new Set(verdict.checks.flatMap((c) => Object.keys(c.resolvers)));
-  return used.size > 0 && !used.has(targetModel) && !used.has('code');
+  const { judgeModel, decisionModel } = criteria.evaluatorModels;
+  const allowed = new Set(['code', 'none', judgeModel.modelId, ...(decisionModel ? [decisionModel.modelId] : [])]);
+  return verdict.checks.some((c) => Object.keys(c.resolvers).some((r) => !allowed.has(r)));
 }
 
 async function resolveJudgeInputs(adapters: EvalAdapter[], record: SessionRecord, kind: string, sealed: { version: number; content: string }) {
@@ -234,7 +236,10 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
   const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
   const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
   const vcr: VcrServer | undefined = environment.networkMode !== 'live'
-    ? await startVcrServer({ mode: environment.networkMode, cassette, upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app' } })
+    ? await startVcrServer({
+        mode: environment.networkMode, cassette, fetchImpl: deps.vcrFetch,
+        upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app', fantasycalc: 'https://api.fantasycalc.com' },
+      })
     : undefined;
   let factsFile: string | undefined;
   if (environment.sleeperMode === 'pinned-facts' && body.fixture.workflowFactsBlob) {
@@ -245,6 +250,38 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
     }
   }
   return { doubles, vcr, factsFile };
+}
+
+function persistRecordedCassette(vcr: VcrServer | undefined, networkMode: EnvironmentProfile['networkMode'], blobs: BlobStore, sessionDir: string, preserve: boolean): string | undefined {
+  if (networkMode !== 'record' || !vcr) return undefined;
+  const cassette = vcr.cassette();
+  if (!cassette.entries.length) return undefined;
+  const json = JSON.stringify(cassette);
+  if (preserve) writeFileSync(join(sessionDir, 'vcr-cassette.json'), json, 'utf8');
+  return blobs.put(json);
+}
+
+function buildAgentEnv(
+  body: AgentCaseBody, environment: EnvironmentProfile, sessionDir: string, sessionKey: string,
+  workspace: ReturnType<typeof prepareWorkspace>, started: { doubles: EvalService[]; vcr?: VcrServer; factsFile?: string }, hostEnv: NodeJS.ProcessEnv,
+): Record<string, string> {
+  const { vcr, factsFile, doubles } = started;
+  const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : hostEnv.QUACK_EXA_API_KEY;
+  return {
+    QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
+    QUACK_SESSION_DIR: sessionDir,
+    QUACK_SESSION_KEY: sessionKey,
+    ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
+    ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
+    ...(vcr && {
+      QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`,
+      QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper`, QUACK_FANTASYCALC_URL: `${vcr.url}/__svc/fantasycalc`,
+    }),
+    // Live and record modes forward the real Exa key for upstream search; strict-offline uses the VCR stub.
+    ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }),
+    ...(factsFile && { QUACK_SLEEPER_FACTS_FILE: factsFile }),
+    ...Object.assign({}, ...doubles.map((d) => d.env)),
+  };
 }
 
 /** Runs one Agent Track trial inside a deterministic offline environment with preserved eval session storage. */
@@ -267,35 +304,32 @@ export async function runAgentTrial(
   let workspace: ReturnType<typeof prepareWorkspace> | undefined;
   let doubles: EvalService[] = [];
   let vcr: VcrServer | undefined;
+  let savedCassette: string | undefined;
+  const saveCassette = () => (savedCassette ??= persistRecordedCassette(vcr, environment.networkMode, deps.blobs, sessionDir, preserve));
   try {
     workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
     const started = await startEnvDoubles(body, environment, scratchDir, deps);
     doubles = started.doubles;
     vcr = started.vcr;
-    const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : hostEnv.QUACK_EXA_API_KEY;
-    const env: Record<string, string> = {
-      QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
-      QUACK_SESSION_DIR: sessionDir,
-      QUACK_SESSION_KEY: sessionKey,
-      ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
-      ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
-      ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`, QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper` }),
-      // Live and record modes forward the real Exa key for upstream search; strict-offline uses the VCR stub.
-      ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }),
-      ...(started.factsFile && { QUACK_SLEEPER_FACTS_FILE: started.factsFile }),
-      ...Object.assign({}, ...doubles.map((d) => d.env)),
-    };
-    if (deps.executeTrial) return await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
-    const now = deps.now ?? Date.now;
-    const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
-      ? await runContainerTrial({
-          sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
-          writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir),
-          deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
-        })
-      : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
-    return await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+    const env = buildAgentEnv(body, environment, sessionDir, sessionKey, workspace, started, hostEnv);
+    let out: AgentTrialOutput;
+    if (deps.executeTrial) {
+      out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
+    } else {
+      const now = deps.now ?? Date.now;
+      const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
+        ? await runContainerTrial({
+            sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
+            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir),
+            deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
+          })
+        : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
+      out = await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+    }
+    const recordedCassetteBlob = saveCassette();
+    return recordedCassetteBlob ? { ...out, assertions: { ...out.assertions, recordedCassetteBlob } } : out;
   } finally {
+    saveCassette();
     await Promise.all(doubles.map((d) => d.close()));
     await vcr?.close();
     workspace?.close();

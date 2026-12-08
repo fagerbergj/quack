@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } from './format.ts';
+import { MatrixLauncher } from './SuitesTab.tsx';
 
 const RUNS = [
   {
@@ -418,5 +420,40 @@ describe('Evals', () => {
     routes['GET /apps/eval/models'] = missing;
     render(<Evals rows={undefined} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Eval extension is not mounted.');
+  });
+
+  test('MatrixLauncher lets users override agent and judge artifactKind instead of hardcoding reviewer/research.report', async () => {
+    const user = userEvent.setup();
+    render(
+      <MatrixLauncher
+        suites={[
+          { id: 's-sl', name: 'my-custom-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+          { id: 's-j', name: 'review-judge', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest', defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+        ]}
+        runs={[{ ...RUNS[4]!, id: 'r-sl', suiteId: 's-sl', track: 'agent' as const, status: 'completed' as const, subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'qwen' } } }]}
+        models={MODELS}
+        onLaunched={() => undefined}
+        onCancel={() => undefined}
+        setError={() => undefined}
+      />,
+    );
+    const agentField = screen.getByLabelText('Agent') as HTMLInputElement;
+    expect(agentField.value).toBe('sleeper-lineup');
+    await user.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
+      suiteId: 's-sl',
+      arms: [{ subject: { track: 'agent', agent: 'sleeper-lineup' } }],
+    }));
+
+    fetchMock.mockClear();
+    await user.selectOptions(screen.getByLabelText('Matrix suite'), 's-j');
+    const kindField = screen.getByLabelText('Judge kind');
+    await user.clear(kindField);
+    await user.type(kindField, 'github.review');
+    await user.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
+      suiteId: 's-j',
+      arms: [{ subject: { track: 'judge', artifactKind: 'github.review' } }],
+    }));
   });
 });

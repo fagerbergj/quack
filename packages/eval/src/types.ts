@@ -236,6 +236,7 @@ export type AgentTrialAssertions = {
   codeScores: Record<string, number>;
   finalScore: number | null;
   regraded: boolean;
+  recordedCassetteBlob?: string;
 };
 
 export type EvalTrial = {
