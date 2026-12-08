@@ -6,6 +6,7 @@ export type SearchMode = 'rrf' | 'fts' | 'vector';
 export type SearchParams = {
   query: string;
   mode?: SearchMode;
+  sessionKey?: string;
   sourceKind?: SourceKind;
   artifactKind?: string;
   after?: string;
@@ -162,8 +163,10 @@ function fuseRrf(
 export async function searchArchive(db: MemoryDb, embedder: Embedder, params: SearchParams): Promise<SearchHit[]> {
   const mode: SearchMode = params.mode ?? 'rrf';
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT)));
-  const maxPerSession = Math.max(1, Math.floor(params.maxPerSession ?? DEFAULT_MAX_PER_SESSION));
+  const defaultCap = params.sessionKey ? limit : DEFAULT_MAX_PER_SESSION;
+  const maxPerSession = Math.max(1, Math.floor(params.maxPerSession ?? defaultCap));
   const filter: ChunkFilter = {
+    sessionKey: params.sessionKey,
     sourceKind: params.sourceKind,
     artifactKind: params.artifactKind,
     after: params.after,

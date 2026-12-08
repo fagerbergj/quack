@@ -15,6 +15,7 @@ import { LifecycleStream, recordTurn } from './lifecycle.ts';
 import { outageRetry, resumeModelFault, watchModelFaults } from './model-fault.ts';
 import { PolicyExecutionEnv, sessionPolicy, type ExecPolicy } from './exec.ts';
 import { transcriptOf } from './export.ts';
+import { createIdleCompactor, idleCompactionBudget, type CompactionConfig, type IdleCompactor } from './idle-compact.ts';
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -25,6 +26,8 @@ export type AgentSpec = {
   instructions?: string;
   /** From the agent's bundle: shortens the deployment's command timeout, never lengthens it. */
   commandTimeoutSeconds?: number;
+  /** Optional idle compaction policy derived against the model's contextWindow. */
+  compaction?: CompactionConfig;
 };
 
 /** The date line of every run's system prompt; a section is resent only when its text changes, so it costs one entry per day. */
@@ -59,18 +62,24 @@ export async function queuedOf(harness: Harness, root: Conversation) {
   return (inbox?.items ?? []).flatMap((i) => (i.mode === 'followUp' ? [{ id: String(i.id), text: contentText(i.content as Parameters<typeof contentText>[0]), content: i.content as UserInput }] : []));
 }
 
-async function syncRootAgent(harness: Harness, spec: AgentSpec): Promise<Conversation> {
+async function syncRootAgent(harness: Harness, spec: AgentSpec, models: MutableModels): Promise<Conversation> {
   const thinkingLevel = spec.reasoningEffort ?? 'off';
-  const agent = { model: spec.model, instructions: spec.instructions, ...(spec.reasoningEffort && { thinkingLevel: spec.reasoningEffort }) };
+  const budget = idleCompactionBudget(spec.compaction, models.getModel(spec.model.provider, spec.model.modelId)?.contextWindow);
+  const compaction = budget ? { keepRecentTokens: budget.keepRecentTokens } : undefined;
+  const agent = { model: spec.model, instructions: spec.instructions, ...(spec.reasoningEffort && { thinkingLevel: spec.reasoningEffort }), ...(compaction && { compaction }) };
   const root = await harness.root(ctx, { agent });
-  // A session reopened under a newer definition takes its model, reasoningEffort and instructions; its history stays.
+  // A session reopened under a newer definition takes its model, reasoningEffort, instructions and compaction policy; its history stays.
   const current = await root.agent(ctx);
-  const stale = current.instructions !== agent.instructions || current.model?.provider !== agent.model.provider || current.model?.modelId !== agent.model.modelId || current.thinkingLevel !== thinkingLevel;
-  if (stale) await root.configure({ model: agent.model, instructions: agent.instructions ?? null, thinkingLevel: spec.reasoningEffort ?? null }, ctx);
+  const stale = current.instructions !== agent.instructions
+    || current.model?.provider !== agent.model.provider
+    || current.model?.modelId !== agent.model.modelId
+    || current.thinkingLevel !== thinkingLevel
+    || current.compaction?.keepRecentTokens !== compaction?.keepRecentTokens;
+  if (stale) await root.configure({ model: agent.model, instructions: agent.instructions ?? null, thinkingLevel: spec.reasoningEffort ?? null, compaction: compaction ?? null }, ctx);
   return root;
 }
 
-export async function openSession(opts: { dir: string; models: MutableModels; agent: AgentSpec; exec?: ExecPolicy; timeZone?: string; now?: () => Date; setTimer?: SetTimer; retry?: Partial<ConversationRetryPolicy>; /** How long a run waits out a failing model endpoint; absent keeps MODEL_RETRY's few minutes, as a session with no deployment behind it should. */ outageHours?: number; /** Test seam: model responses one run may take (default TURN_CEILING). */ turnCeiling?: number; log?: (line: string) => void; /** The session's key, for log lines. */ key?: string }) {
+export async function openSession(opts: { dir: string; models: MutableModels; agent: AgentSpec; exec?: ExecPolicy; timeZone?: string; now?: () => Date; setTimer?: SetTimer; retry?: Partial<ConversationRetryPolicy>; /** How long a run waits out a failing model endpoint; absent keeps MODEL_RETRY's few minutes, as a session with no deployment behind it should. */ outageHours?: number; /** Test seam: model responses one run may take (default TURN_CEILING). */ turnCeiling?: number; /** Test seam: idle window before idle compaction triggers. */ idleCompactMs?: number; log?: (line: string) => void; /** The session's key, for log lines. */ key?: string }) {
   const registry = createRegistry();
   registry.install(clockExtension(opts.timeZone ?? 'America/New_York', opts.now ?? (() => new Date())));
   registry.install(loopGuardExtension());
@@ -78,6 +87,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
   // The sink needs the harness, which opens after the registry; hooks only call it once a run is going.
   let open: Harness | undefined;
   let turnsOf: Conversation | undefined;
+  let idleCompact: IdleCompactor | undefined;
   const log = opts.log ?? console.error;
   const note = (event: string, fields: Record<string, unknown>) => log(JSON.stringify({ event: `session.${event}`, key: opts.key, ...fields }));
   registry.install(unknownToolExtension(async (id) => (await (await open!.conversation(id, ctx))!.agent(ctx)).tools.map((t) => t.name)));
@@ -95,6 +105,14 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
       const root = turnsOf;
       if (api.conversationId !== root?.id) return undefined;
       await root.commit(async (tx) => recordTurn(await tx.doc(LifecycleStream, root.id), String(assistant), +(opts.now?.() ?? Date.now())), ctx);
+      return undefined;
+    },
+    async afterRun(_run, api) {
+      const root = turnsOf;
+      if (api.conversationId === root?.id && idleCompact) {
+        await idleCompact.recordActivity().catch(() => undefined);
+        void root.waitForIdle(ctx).then(() => idleCompact?.check()).catch(() => undefined);
+      }
       return undefined;
     },
   })] }));
@@ -123,12 +141,15 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     settings: { retry, afterFailedRun: 'continue', steeringMode: 'all', followUpMode: 'all' },
   }, ctx);
   open = harness;
-  const root = await syncRootAgent(harness, opts.agent);
+  const root = await syncRootAgent(harness, opts.agent, opts.models);
   turnsOf = root;
+  idleCompact = opts.agent.compaction?.idle?.enabled
+    ? createIdleCompactor({ harness, root, models: opts.models, compaction: opts.agent.compaction, now: opts.now ? () => +opts.now!() : undefined, setTimer: opts.setTimer, idleMs: opts.idleCompactMs })
+    : undefined;
   harness.resume();
   await watchModelFaults(harness, root, log, { provider: opts.agent.model.provider, retry, now: () => +(opts.now?.() ?? Date.now()) });
   // A process that stopped mid-abort left the queue with nothing to run it. A close ends the wait; a storage error reaches onReport.
-  void root.waitForIdle(ctx).then(() => startQueued(root, false)).catch(() => undefined);
+  void root.waitForIdle(ctx).then(async () => { await startQueued(root, false); idleCompact?.check(); }).catch(() => undefined);
 
   // Stops the conversation's current work only. Conversation.abort() withdraws queued inputs, so this aborts the work's
   // tasks instead and lets the inputs queued behind it start the next run.
@@ -208,7 +229,9 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     withdrawEnded,
     // For the idle sweep: `busy` is work that must keep the process, `wakeAt` the earliest sleep to be woken for.
     async standing() {
-      const { active, at: wakeAt } = harness.wake();
+      const { active, at: harnessAt } = harness.wake();
+      const idleAt = idleCompact?.wakeAt();
+      const wakeAt = harnessAt === undefined ? idleAt : idleAt === undefined ? harnessAt : Math.min(harnessAt, idleAt);
       const waitingOnHuman = active && (await onlyAwaitingHumans());
       const waiting = modelWait.get();
       return { busy: active && !waitingOnHuman, waitingOnHuman, wakeAt, waiting, note: waitNote(waiting) };
@@ -302,6 +325,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
     },
     resume: async () => (await resume?.({ harness, root })) ?? (await resumeModelFault(root, harness)),
     close: async () => {
+      idleCompact?.stop();
       await harness.close(ctx);
     },
   };

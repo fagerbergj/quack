@@ -134,9 +134,12 @@ describe('memory session tools & per-turn search budget', () => {
 
       // Advancing to a new turn resets both per-turn search and read budgets.
       turn = 'turn-2';
-      const nextTurn = await byName.search_sessions!.execute({ query: 'Clef' } as never, api, {} as never);
+      const nextTurn = await byName.search_sessions!.execute({ query: 'Clef', session_key: 'home:main' } as never, api, {} as never);
       assert.match(textOf(nextTurn), /session=home:main/);
       assert.equal(searchRequests, MAX_SEARCH_CALLS_PER_TURN + 1);
+
+      const otherSession = await byName.search_sessions!.execute({ query: 'Clef', session_key: 'sleeper:other' } as never, api, {} as never);
+      assert.match(textOf(otherSession), /No archive matches found/);
 
       const nextRead = await byName.read_archive!.execute({ session_key: 'home:main', start_idx: 0 } as never, api, {} as never);
       assert.match(textOf(nextRead), /Assistant reply:/);

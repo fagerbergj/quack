@@ -581,3 +581,17 @@ test('the session\'s pick and the Settings default are read from the session dir
   assert.deepEqual(readModelChoice(dir), { session: 'local/b', default: 'local/a' });
   await rm(dir, { recursive: true });
 });
+
+test('compaction.idle validates enabled and threshold in (0, 1) and forwards to AgentSpec', async () => {
+  const base = { name: 'quack', version: 1, extensions: {} };
+  assert.deepEqual(bundleProblems({ ...base, compaction: { idle: { enabled: true, threshold: 0.1 } } }), []);
+  assert.deepEqual(bundleProblems({ ...base, compaction: { idle: { enabled: false } } }), []);
+  assert.ok(bundleProblems({ ...base, compaction: { idle: { enabled: 'yes' } } }).some((p) => /enabled/.test(p)));
+  assert.ok(bundleProblems({ ...base, compaction: { idle: { enabled: true, threshold: 0 } } }).some((p) => /threshold/.test(p)));
+  assert.ok(bundleProblems({ ...base, compaction: { idle: { enabled: true, threshold: 1 } } }).some((p) => /threshold/.test(p)));
+  assert.ok(bundleProblems({ ...base, compaction: { idle: { enabled: true, extra: 1 } } }).some((p) => /extra/.test(p)));
+  assert.ok(bundleProblems({ ...base, compaction: { other: {} } }).some((p) => /other/.test(p)));
+  const def = parseDefinition({ ...base, compaction: { idle: { enabled: true, threshold: 0.15 } } }, parseDeployment(two), {});
+  const spec = await agentSpec(def, {});
+  assert.deepEqual(spec.compaction, { idle: { enabled: true, threshold: 0.15 } });
+});
