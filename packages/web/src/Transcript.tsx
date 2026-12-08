@@ -21,6 +21,7 @@ type Step = { t: 'think'; text: string } | { t: 'call'; call: Call; result?: Too
 type Item =
   | { k: 'user'; key: string; m: Message }
   | { k: 'compact'; key: string; m: Message }
+  | { k: 'subagent'; key: string; m: Message; ok: boolean }
   | { k: 'prose'; key: string; text: string }
   | { k: 'error'; key: string; text: string }
   | { k: 'work'; key: string; start: number; steps: Step[] }
@@ -137,6 +138,23 @@ function Compacted({ m }: { m: Message }) {
   );
 }
 
+// Async background subagent results are written as user-role entries for the model, not messages from the person.
+const SUBAGENT_PREFIX = /^\[Subagent [^\]]+\]\n?/;
+function SubagentResult({ m, ok }: { m: Message; ok: boolean }) {
+  const at = new Date(m.timestamp);
+  const body = (m.role === 'user' ? text(m.content) : '').replace(SUBAGENT_PREFIX, '');
+  return (
+    <details className={meta}>
+      <summary className={sum}>
+        <Chevron />
+        <span className={ok ? undefined : 'text-danger'}>{ok ? 'Subagent finished' : 'Subagent failed'}</span>
+        <time dateTime={at.toISOString()} className="ml-auto">{at.toLocaleString()}</time>
+      </summary>
+      <div className="ml-[18px] text-ink-2"><Markdown text={body} /></div>
+    </details>
+  );
+}
+
 // The duck paddles while a run is active or waits on the user; reduced-motion stops it.
 export function Working({ label }: { label: string }) {
   return (
@@ -170,6 +188,7 @@ function RowView({ item, meta, load, running, onOpen, markOf }: RowProps): React
     case 'user': return <UserRow m={item.m} meta={meta} />;
     case 'artifact': return <LedgerItem a={item.a} round={item.round} draft={item.draft} running={running} onOpen={onOpen} markOf={markOf} />;
     case 'compact': return <Compacted m={item.m} />;
+    case 'subagent': return <SubagentResult m={item.m} ok={item.ok} />;
     case 'prose': return <article aria-label="Assistant" className="min-w-0 text-[14.5px] leading-relaxed text-ink"><Markdown text={item.text} /></article>;
     case 'error': return <p className="m-0 text-[13px] text-danger">{`Error: ${item.text}`}</p>;
     case 'work': return <Activity start={item.start} steps={item.steps} />;
@@ -190,22 +209,29 @@ function blocks(m: AssistantMessage, key: string, results: Map<string, ToolResul
   return m.errorMessage ? [{ k: 'error', key: `${key}:err`, text: m.errorMessage }, ...out] : out;
 }
 
-// Consecutive steps fold into one work item; prose, user lines and compactions end it.
-type Msg = { key: string; m: Message; compaction: boolean };
+// Consecutive steps fold into one work item; prose, user lines, subagent results and compactions end it.
+type Msg = { key: string; m: Message; userKind: 'user' | 'compact' | 'subagent'; subagentOk: boolean };
 
 // Each sealed version goes in before the first message that came after it, ending any run of work it interrupts.
 const NONE: Meta = [];
 const NO_ARTIFACTS: SealedArtifact[] = [];
 const ignore = () => undefined;
 
+function userKindOf(entry: { kind?: string; data?: unknown }): { userKind: Msg['userKind']; subagentOk: boolean } {
+  if (entry.kind === 'pi.compaction') return { userKind: 'compact', subagentOk: true };
+  if (entry.kind === 'subagent.result') return { userKind: 'subagent', subagentOk: (entry.data as { ok?: unknown } | undefined)?.ok !== false };
+  return { userKind: 'user', subagentOk: true };
+}
+
 function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[]): Item[] {
   const seq = view.items.flatMap((it, i): (Msg | Item)[] => {
     if (it.kind === 'earlier') return [{ k: 'earlier', key: 'earlier' }];
     if (it.kind === 'gap') return [{ k: 'gap', key: `gap:${i}`, after: it.after, upTo: it.upTo }];
-    return (it.entry.model ?? []).map((m, j) => ({ key: `${it.entry.id}:${j}`, m, compaction: it.entry.kind === 'pi.compaction' }));
+    const meta = userKindOf(it.entry);
+    return (it.entry.model ?? []).map((m, j) => ({ key: `${it.entry.id}:${j}`, m, ...meta }));
   });
-  if (view.partial) seq.push({ key: 'partial', m: view.partial, compaction: false });
-  const messages = seq.filter((x): x is Msg => 'compaction' in x);
+  if (view.partial) seq.push({ key: 'partial', m: view.partial, userKind: 'user', subagentOk: true });
+  const messages = seq.filter((x): x is Msg => 'userKind' in x);
   const results = new Map(messages.flatMap(({ m }) => (m.role === 'toolResult' ? [[m.toolCallId, m] as const] : [])));
   const called = new Set(messages.flatMap(({ m }) => (m.role === 'assistant' ? m.content.flatMap((b) => (b.type === 'toolCall' ? [b.id] : [])) : [])));
   const items: Item[] = [];
@@ -224,13 +250,13 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
     }
   };
   for (const x of seq) {
-    if (!('compaction' in x)) {
+    if (!('userKind' in x)) {
       items.push(x);
       continue;
     }
-    const { key, m, compaction } = x;
+    const { key, m, userKind, subagentOk } = x;
     seal(m.timestamp);
-    if (m.role === 'user') items.push({ k: compaction ? 'compact' : 'user', key, m });
+    if (m.role === 'user') items.push(userKind === 'subagent' ? { k: 'subagent', key, m, ok: subagentOk } : { k: userKind, key, m });
     else if (m.role === 'assistant') blocks(m, key, results).forEach((x) => add(m.timestamp, x));
     else if (m.role === 'toolResult' && !called.has(m.toolCallId)) add(m.timestamp, { t: 'orphan', result: m });
   }

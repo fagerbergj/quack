@@ -1,5 +1,5 @@
-import { Fragment, useState, type ReactNode } from 'react';
-import { listAgents, type AgentSummary, type Approval, type Question, type SealedArtifact, type Spend } from './api.ts';
+import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { getSessionModel, listAgents, onSessionModelChange, type AgentSummary, type Approval, type Question, type SealedArtifact, type SessionModel, type Spend } from './api.ts';
 import { ledgerId } from './Artifacts.tsx';
 import { byVerdict, delivered, versionOf, type MarkOf } from './delivered.ts';
 import { describe } from './Needs.tsx';
@@ -103,10 +103,15 @@ function Cost({ spend }: { spend?: Spend }) {
 }
 
 const NO_AGENTS: AgentSummary[] = [];
+const NO_MODEL: SessionModel = {};
 
-function SessionInfo({ agent, created, activity }: { agent?: string; created?: string; activity?: string }) {
+function SessionInfo({ sessionKey, agent, created, activity }: { sessionKey: string; agent?: string; created?: string; activity?: string }) {
   const { data: agents } = useLoad(listAgents, [], NO_AGENTS);
-  const model = agents.find((a) => a.name === agent)?.model;
+  const { data: loaded } = useLoad(() => getSessionModel(sessionKey), [sessionKey], NO_MODEL);
+  const [updated, setUpdated] = useState<{ key: string; data: SessionModel } | null>(null);
+  useEffect(() => onSessionModelChange((key, data) => { if (key === sessionKey) setUpdated({ key, data }); }), [sessionKey]);
+  const current = updated?.key === sessionKey ? updated.data : loaded;
+  const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent)?.model;
   if (!agent && !created) return null;
   const [provider, id] = model?.includes('/') ? [model.slice(0, model.indexOf('/')), model.slice(model.indexOf('/') + 1)] : [undefined, model];
   const rows: Array<[string, ReactNode]> = [
@@ -128,7 +133,7 @@ function SessionInfo({ agent, created, activity }: { agent?: string; created?: s
 // The trigger text of a review is the first user message; the rail reads the pull request's branches from it.
 export function openingOf(view: View): string | undefined {
   for (const it of view.items) {
-    if (it.kind !== 'entry') continue;
+    if (it.kind !== 'entry' || it.entry.kind === 'pi.compaction' || it.entry.kind === 'subagent.result') continue;
     const m = (it.entry.model ?? []).find((x) => x.role === 'user');
     if (m) return typeof m.content === 'string' ? m.content : m.content.map((c) => (c.type === 'text' ? c.text : '')).join('');
   }
@@ -150,7 +155,7 @@ export function RailBody(d: RailData) {
       <Versions items={d.items} markOf={d.markOf ?? byVerdict} />
       <NeedsYou approvals={d.approvals} questions={d.questions} />
       <Cost spend={d.spend} />
-      <SessionInfo agent={d.about?.agent ?? d.agent} created={d.about?.created} activity={d.about?.activity} />
+      <SessionInfo sessionKey={d.sessionKey} agent={d.about?.agent ?? d.agent} created={d.about?.created} activity={d.about?.activity} />
     </div>
   );
 }
