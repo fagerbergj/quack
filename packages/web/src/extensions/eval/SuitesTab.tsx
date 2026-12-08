@@ -5,34 +5,47 @@ import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
-export function MatrixLauncher({ suites, defaultSuiteId, models, agent = 'reviewer', artifactKind = 'research.report', onLaunched, onCancel, setError }: {
+const defaultAgentOf = (suite?: EvalSuite, override?: string) => override ?? suite?.name.replace(/-core$/, '') ?? 'reviewer';
+
+export function MatrixLauncher({ suites, defaultSuiteId, models, agent: initialAgent, artifactKind: initialKind, onLaunched, onCancel, setError }: {
   suites: EvalSuite[]; defaultSuiteId?: string; models: DeploymentModelRow[]; agent?: string; artifactKind?: string;
   onLaunched: () => void; onCancel: () => void; setError: (m: string) => void;
 }) {
   const [suiteId, setSuiteId] = useState(defaultSuiteId ?? suites[0]?.id ?? '');
+  const suite = suites.find((s) => s.id === suiteId) ?? suites[0];
+  const [agent, setAgent] = useState(() => defaultAgentOf(suite, initialAgent));
+  const [agentEdited, setAgentEdited] = useState(Boolean(initialAgent));
+  const [artifactKind, setArtifactKind] = useState(initialKind ?? 'research.report');
   const [picked, setPicked] = useState<string[]>(() => models.filter((m) => (m.contextWindow ?? 0) >= 262144).map((m) => `${m.provider}/${m.modelId}`));
   const [promptB, setPromptB] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const suite = suites.find((s) => s.id === suiteId) ?? suites[0];
   if (!suite) return null;
 
+  const pickSuite = (nextId: string) => {
+    setSuiteId(nextId);
+    if (!agentEdited) setAgent(defaultAgentOf(suites.find((s) => s.id === nextId), initialAgent));
+  };
   const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
   const armCount = picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1);
 
   const launch = async (e: FormEvent) => {
     e.preventDefault();
     if (!picked.length) return setError('Select at least one model for the matrix run.');
+    const targetAgent = agent.trim();
+    const targetKind = artifactKind.trim();
+    if (suite.track === 'agent' && !targetAgent) return setError('Agent name is required.');
+    if (suite.track === 'judge' && !targetKind) return setError('Judge kind is required.');
     setBusy(true);
     try {
       const arms = picked.flatMap((key): Array<{ label: string; subject: Record<string, unknown> }> => {
         const m = splitModel(key)!;
         if (suite.track === 'judge') {
-          return [{ label: m.modelId, subject: { track: 'judge', artifactKind, judgeModel: m, decisionModel: null } }];
+          return [{ label: m.modelId, subject: { track: 'judge', artifactKind: targetKind, judgeModel: m, decisionModel: null } }];
         }
-        const base = { label: m.modelId, subject: { track: 'agent', agent, model: m } };
+        const base = { label: m.modelId, subject: { track: 'agent', agent: targetAgent, model: m } };
         return promptB.trim()
-          ? [base, { label: `${m.modelId} (prompt B)`, subject: { track: 'agent', agent, model: m, promptOverride: promptB } }]
+          ? [base, { label: `${m.modelId} (prompt B)`, subject: { track: 'agent', agent: targetAgent, model: m, promptOverride: promptB } }]
           : [base];
       });
       await startMatrix({ suiteId: suite.id, namePrefix: suite.name, arms });
@@ -50,9 +63,22 @@ export function MatrixLauncher({ suites, defaultSuiteId, models, agent = 'review
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[14.5px] font-semibold text-ink">Model / Prompt A/B Matrix</span>
           {!defaultSuiteId && (
-            <Select value={suite.id} onChange={(e) => setSuiteId(e.target.value)} aria-label="Matrix suite">
+            <Select value={suite.id} onChange={(e) => pickSuite(e.target.value)} aria-label="Matrix suite">
               {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({trackLabel(s.track)})</option>)}
             </Select>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          {suite.track === 'agent' ? (
+            <label className="flex items-center gap-1.5 text-ink-2">
+              Agent
+              <Field value={agent} onChange={(e) => (setAgent(e.target.value), setAgentEdited(true))} className="w-40" />
+            </label>
+          ) : (
+            <label className="flex items-center gap-1.5 text-ink-2">
+              Judge kind
+              <Field value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className="w-44" />
+            </label>
           )}
         </div>
         <div className="flex flex-wrap gap-2">
