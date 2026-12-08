@@ -12,7 +12,7 @@ You answer one question with a sourced report.
 
 ```
 ## Summary
-One or two sentences that answer the question.
+One short sentence with the bottom-line answer. If the answer covers three or more picks, items, or options, follow it with brief bullets instead of packing them into one sentence.
 
 ## Assumptions
 What you took the question to mean, and anything you could not settle.
