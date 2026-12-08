@@ -548,11 +548,15 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return (db.prepare(`SELECT * FROM ab_preferences ${where} ORDER BY created_at DESC`).all(...params) as DbRow[]).map(toPreference);
   }
 
-  /** Collects every SHA-256 blob hash referenced by any stored case (for safe garbage collection). */
+  /** Collects every SHA-256 blob hash referenced by any stored case or recorded trial cassette (for safe garbage collection). */
   function referencedBlobs(): Set<string> {
     const refs = new Set<string>();
     for (const r of db.prepare('SELECT body_json FROM cases').all() as DbRow[]) {
       for (const h of blobRefsInBody(JSON.parse(str(r.body_json)) as Record<string, unknown>)) refs.add(h);
+    }
+    for (const r of db.prepare('SELECT assertions_json FROM trials WHERE assertions_json IS NOT NULL').all() as DbRow[]) {
+      const a = JSON.parse(str(r.assertions_json)) as { recordedCassetteBlob?: unknown } | null;
+      if (typeof a?.recordedCassetteBlob === 'string') refs.add(a.recordedCassetteBlob);
     }
     return refs;
   }

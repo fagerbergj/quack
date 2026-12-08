@@ -89,7 +89,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         <CreateSuiteForm datasets={data.datasets} onCreated={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
       )}
       {sheet === 'matrix' && data.suites.length > 0 && (
-        <MatrixLauncher suites={data.suites} models={data.models} onLaunched={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
+        <MatrixLauncher suites={data.suites} runs={data.runs} models={data.models} onLaunched={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
       )}
       <ActiveComparison actions={actions} models={data.models} onError={setError} />
 

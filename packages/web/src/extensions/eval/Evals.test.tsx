@@ -427,9 +427,10 @@ describe('Evals', () => {
     render(
       <MatrixLauncher
         suites={[
-          { id: 's-sl', name: 'sleeper-lineup-core', track: 'agent', datasetId: 'ds2', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
+          { id: 's-sl', name: 'my-custom-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
           { id: 's-j', name: 'review-judge', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest', defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
         ]}
+        runs={[{ ...RUNS[4]!, id: 'r-sl', suiteId: 's-sl', track: 'agent' as const, status: 'completed' as const, subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'qwen' } } }]}
         models={MODELS}
         onLaunched={() => undefined}
         onCancel={() => undefined}

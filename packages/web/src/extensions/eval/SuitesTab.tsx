@@ -5,15 +5,23 @@ import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
-const defaultAgentOf = (suite?: EvalSuite, override?: string) => override ?? suite?.name.replace(/-core$/, '') ?? 'reviewer';
+/** Authoritative default agent for a suite: newest run's `subject.agent` when present, else suite name with `-core` stripped. */
+export function defaultSuiteAgent(suite?: EvalSuite, runs?: EvalRun[], override?: string): string {
+  if (override) return override;
+  if (suite && runs?.length) {
+    const recent = runsForSuite(runs, suite).find((r) => typeof r.subject.agent === 'string' && r.subject.agent.trim());
+    if (recent && typeof recent.subject.agent === 'string') return recent.subject.agent;
+  }
+  return suite?.name.replace(/-core$/, '') ?? 'reviewer';
+}
 
-export function MatrixLauncher({ suites, defaultSuiteId, models, agent: initialAgent, artifactKind: initialKind, onLaunched, onCancel, setError }: {
-  suites: EvalSuite[]; defaultSuiteId?: string; models: DeploymentModelRow[]; agent?: string; artifactKind?: string;
+export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: initialAgent, artifactKind: initialKind, onLaunched, onCancel, setError }: {
+  suites: EvalSuite[]; runs?: EvalRun[]; defaultSuiteId?: string; models: DeploymentModelRow[]; agent?: string; artifactKind?: string;
   onLaunched: () => void; onCancel: () => void; setError: (m: string) => void;
 }) {
   const [suiteId, setSuiteId] = useState(defaultSuiteId ?? suites[0]?.id ?? '');
   const suite = suites.find((s) => s.id === suiteId) ?? suites[0];
-  const [agent, setAgent] = useState(() => defaultAgentOf(suite, initialAgent));
+  const [agent, setAgent] = useState(() => defaultSuiteAgent(suite, runs, initialAgent));
   const [agentEdited, setAgentEdited] = useState(Boolean(initialAgent));
   const [artifactKind, setArtifactKind] = useState(initialKind ?? 'research.report');
   const [picked, setPicked] = useState<string[]>(() => models.filter((m) => (m.contextWindow ?? 0) >= 262144).map((m) => `${m.provider}/${m.modelId}`));
@@ -24,7 +32,7 @@ export function MatrixLauncher({ suites, defaultSuiteId, models, agent: initialA
 
   const pickSuite = (nextId: string) => {
     setSuiteId(nextId);
-    if (!agentEdited) setAgent(defaultAgentOf(suites.find((s) => s.id === nextId), initialAgent));
+    if (!agentEdited) setAgent(defaultSuiteAgent(suites.find((s) => s.id === nextId), runs, initialAgent));
   };
   const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
   const armCount = picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1);
@@ -70,15 +78,9 @@ export function MatrixLauncher({ suites, defaultSuiteId, models, agent: initialA
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {suite.track === 'agent' ? (
-            <label className="flex items-center gap-1.5 text-ink-2">
-              Agent
-              <Field value={agent} onChange={(e) => (setAgent(e.target.value), setAgentEdited(true))} className="w-40" />
-            </label>
+            <Field label="Agent" value={agent} onChange={(e) => (setAgent(e.target.value), setAgentEdited(true))} wrapperClassName="flex-row items-center" className="w-40" />
           ) : (
-            <label className="flex items-center gap-1.5 text-ink-2">
-              Judge kind
-              <Field value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} className="w-44" />
-            </label>
+            <Field label="Judge kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} wrapperClassName="flex-row items-center" className="w-44" />
           )}
         </div>
         <div className="flex flex-wrap gap-2">

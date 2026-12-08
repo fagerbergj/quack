@@ -5,7 +5,7 @@ import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetDetail } from './DatasetsTab.tsx';
 import { fmtDuration, plural, runsForSuite, trackLabel } from './format.ts';
 import { ActiveComparison, RunListCard, useRunActions } from './RunList.tsx';
-import { MatrixLauncher } from './SuitesTab.tsx';
+import { defaultSuiteAgent, MatrixLauncher } from './SuitesTab.tsx';
 
 function suiteMeta(suite: EvalSuite, dataset?: Dataset): string {
   const version = suite.datasetVersion === 'latest' ? (dataset?.latestVersion ? `v${dataset.latestVersion}` : 'latest') : `v${suite.datasetVersion}`;
@@ -101,7 +101,7 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
   reload: () => void; setError: (m: string) => void; onBack: () => void; onOpenDataset?: (datasetId: string) => void;
 }) {
   const [panel, setPanel] = useState<'none' | 'run' | 'matrix'>('none');
-  const [agent, setAgent] = useState(suite.name.replace(/-core$/, ''));
+  const [agent, setAgent] = useState(() => defaultSuiteAgent(suite, runs));
   const [artifactKind, setArtifactKind] = useState('research.report');
 
   const own = runsForSuite(runs, suite);
