@@ -25,6 +25,10 @@ export type CardJob<F, D> = {
   rubric: Rubric;
 } & CardJudging<F>;
 
+/** Reads pre-recorded facts when running an offline pinned-facts eval, else undefined. */
+export const pinnedFacts = (deps: { pinnedFactsFile?: string }): JsonValue | undefined =>
+  deps.pinnedFactsFile ? (JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue) : undefined;
+
 /** The facts step (code) and the judged card step every card job ends with. */
 export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
   const judgeOf = cardJudge(job.rubric, job);
@@ -33,7 +37,8 @@ export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
     {
       name: 'facts', kind: 'code',
       run: async (c) => {
-        if (deps.pinnedFactsFile) return JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue;
+        const pinned = pinnedFacts(deps);
+        if (pinned !== undefined) return pinned;
         return (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
       },
     },

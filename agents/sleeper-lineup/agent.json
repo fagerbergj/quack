@@ -1,6 +1,6 @@
 {
   "name": "sleeper-lineup",
-  "version": 12,
+  "version": 13,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
@@ -20,7 +20,8 @@
         "maxInputTokens": 8192
       }
     },
-    "subagent": {}
+    "subagent": {},
+    "memory": {}
   },
   "retention": {
     "idleDays": 30

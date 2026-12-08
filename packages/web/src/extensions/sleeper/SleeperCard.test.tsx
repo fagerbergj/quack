@@ -33,6 +33,26 @@ test('waivers show ranked candidates, who to drop, the why and news links', () =
   expect(w.getAllByRole('link').length).toBeGreaterThan(0);
 });
 
+test('FAAB waivers show remaining FAAB and candidate bids instead of priority null', () => {
+  const w = JSON.parse(waivers8.content);
+  w.waiver_type = 'faab';
+  w.my_priority = null;
+  w.faab_left = 65;
+  w.candidates[0].size = { kind: 'faab', bid: 18, left: 65, pct: 28 };
+  pane({ ...(waivers8 as unknown as SealedArtifact), content: JSON.stringify(w) });
+  const card = within(screen.getByRole('article', { name: 'Week 8 waivers' }));
+  expect(card.getByText('FAAB · $65 left')).toBeInTheDocument();
+  expect(card.getByText('$18 FAAB (28%)')).toBeInTheDocument();
+  expect(card.queryByText(/priority null/i)).toBeNull();
+});
+
+test('a queue league with no waiver position names the type alone', () => {
+  const w = JSON.parse(waivers8.content);
+  w.my_priority = null;
+  pane({ ...(waivers8 as unknown as SealedArtifact), content: JSON.stringify(w) });
+  expect(within(screen.getByRole('article', { name: 'Week 8 waivers' })).getByText('Rolling')).toBeInTheDocument();
+});
+
 test('a starter drop and the picks a history note cites are drawn from the card fields', () => {
   const w = JSON.parse(waivers8.content);
   w.candidates[0].drop.role = 'starter';

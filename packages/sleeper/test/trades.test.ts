@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -222,4 +222,20 @@ test('a model host refusing the finder call fails the card step with the host\'s
   const { outcome, failed } = await refusedRun(finderWorkflow(deps()), FINDER);
   assert.equal(outcome.status, 'failed');
   assert.deepEqual([failed?.name, failed?.error], ['card', 'step card: model call failed: 503 no slot free']);
+});
+
+test('finderWorkflow reads pinnedFactsFile without calling the live Sleeper API', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sleeper-pinned-trades-'));
+  const pinnedFile = join(dir, 'facts.json');
+  const pinned = { league: 'L1', week: 9, teams: 12, playoffTeams: 6, mine: { rosterId: 1, team: 'T', record: '5-3', rank: 3, stance: 'contender', needs: {}, byes: [], surplus: [], players: {} }, partners: [] };
+  writeFileSync(pinnedFile, JSON.stringify(pinned), 'utf8');
+  try {
+    const throwingClient = new Proxy({}, { get: () => () => { throw new Error('live Sleeper client must not be called when pinnedFactsFile is set'); } });
+    const wf = finderWorkflow({ ...deps(), client: throwingClient as never, pinnedFactsFile: pinnedFile });
+    const factsStep = wf.steps.find((s) => s.name === 'facts')!;
+    const out = await (factsStep as { run: (c: unknown) => Promise<unknown> }).run({ input: JSON.stringify(FINDER) });
+    assert.deepEqual(out, pinned);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,6 @@
 {
   "name": "sleeper-trends",
-  "version": 9,
+  "version": 10,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
@@ -20,7 +20,8 @@
         "maxInputTokens": 8192
       }
     },
-    "subagent": {}
+    "subagent": {},
+    "memory": {}
   },
   "retention": {
     "idleDays": 30
