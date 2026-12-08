@@ -22,4 +22,3 @@ Projections, records and needs are exact. Use player ids ONLY in the JSON `give`
 - Each suggestion names the partner by roster id, one `give` from your roster and one `get` from that partner's surplus.
 - `note` is one or two crisp sentences explaining why this partner would plausibly say yes (their needs, stance, bye holes, or schedule), the ROS/usage value case, and the linked news for both players (or say none was found).
 - `summary` states the top deal in one sentence, or that there are none.
-- Check prior trade ideas, partner talks, or owner preferences in the archive with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or `search_sessions` so you don't repeat rejected angles.

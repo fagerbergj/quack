@@ -1,6 +1,6 @@
 {
   "name": "sleeper-history",
-  "version": 11,
+  "version": 10,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {

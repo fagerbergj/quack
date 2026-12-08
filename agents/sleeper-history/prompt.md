@@ -21,4 +21,3 @@ Figures are exact. Quote them, do not recompute them.
 - `summary` is the net-position story across the seasons.
 - `seasons` has at most one note per reviewed season, using that season's key: what the manager controlled against what they did not.
 - A note never writes a pick number or a draft or finish rank. List the pick numbers it discusses in `picks`; the card shows their figures beside the note.
-- When earlier season discussions or prior cards add useful context, check the archive with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or `search_sessions`.
