@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { defineDoc, defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { defineDoc, defineTool, ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { safeGet } from './net.ts';
 
@@ -20,7 +20,7 @@ export type SourceRecord = { id: string; url: string; asked?: string; fetchedAt:
 /** A search hit's URL, the first time any search returned it. */
 export type Found = { url: string; at: number };
 
-/** Everything the session fetched, in order, and every search hit; the judge checks a report's citations and links against them. `found` is absent on sessions from before it. */
+/** Everything the session (root and subagents) fetched, in order, and every search hit; stored on ROOT_CONVERSATION_ID so subagent fetches share sequential ids and count for report checks. */
 export const SourcesDoc = defineDoc<{ sources: SourceRecord[]; found?: Found[] }>({
   kind: 'research.sources', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ sources: [], found: [] }), checkpointWhen: () => false,
 });
@@ -35,7 +35,7 @@ export async function sourceText(api: ToolExecutionApi, id: string, ctx: Context
 }
 
 async function stored(api: ToolExecutionApi, id: string, ctx: Context) {
-  const rec = (await api.snapshot(SourcesDoc, api.conversationId, ctx))?.sources.find((s) => s.id === id);
+  const rec = (await api.snapshot(SourcesDoc, ROOT_CONVERSATION_ID, ctx))?.sources.find((s) => s.id === id);
   const read = rec && (await api.env?.readTextFile(sourcePath(rec.hash), ctx));
   return rec && read?.ok ? { text: read.value, chars: rec.chars ?? read.value.length } : undefined;
 }
@@ -127,7 +127,7 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
         // Kept for read_source; a failed write is ignored so it loses only that text, not the fetch.
         await api.env?.writeFile(sourcePath(record.hash), page.text.slice(0, MAX_STORED_CHARS), ctx);
         const id = await api.commit(async (tx) => {
-          const doc = await tx.doc(SourcesDoc, api.conversationId);
+          const doc = await tx.doc(SourcesDoc, ROOT_CONVERSATION_ID);
           const next = `s${doc.sources.length + 1}`;
           doc.sources = [...doc.sources, { id: next, ...record }];
           return next;
@@ -199,7 +199,7 @@ export function webSearchTool(config: ResearchConfig) {
       const results = await mapLimit(args.queries, (q) => search(q, args.count ?? 8));
       // A rerun after a crash records nothing twice: a hit already found keeps its first time.
       await api.commit(async (tx) => {
-        const doc = await tx.doc(SourcesDoc, api.conversationId);
+        const doc = await tx.doc(SourcesDoc, ROOT_CONVERSATION_ID);
         const seen = new Set((doc.found ?? []).map((f) => f.url));
         const fresh = [...new Set(results.flatMap((r) => r.urls))].filter((url) => !seen.has(url));
         if (fresh.length) doc.found = [...(doc.found ?? []), ...fresh.map((url) => ({ url, at: api.now() }))];

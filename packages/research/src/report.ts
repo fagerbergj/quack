@@ -1,5 +1,5 @@
 import type { Context } from '@earendil-works/chord/context';
-import type { ToolExecutionApi } from '@earendil-works/pi-durable';
+import { ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { factsOf, type Declaration, type Inputs, type Rubric } from '@quack/judge';
 import type { ArtifactKind, RecordedSession } from '@quack/sdk';
 import { citedIds, fenced, findingItems, sectionBody, splitReport, type Section } from '@quack/sdk/report';
@@ -57,7 +57,7 @@ export function inputsOf(report: string, sources: SourceRecord[], found: Found[]
 
 export function reportInputs() {
   return async (api: ToolExecutionApi, sealed: { content: string }, ctx: Context): Promise<Inputs> => {
-    const doc = await api.snapshot(SourcesDoc, api.conversationId, ctx);
+    const doc = await api.snapshot(SourcesDoc, ROOT_CONVERSATION_ID, ctx);
     const repos = await liveVerifiedRepos(api, sealed.content, ctx);
     return inputsOf(sealed.content, doc?.sources ?? [], doc?.found ?? [], repos);
   };
