@@ -61,7 +61,8 @@ test('messages app handles unconfigured state gracefully and proxies pairing + r
     return Response.json({ error: 'not found' }, { status: 404 });
   }) as typeof fetch;
 
-  const app = createMessagesApp(makeCtx({ env: { GMESSAGES_URL: 'http://gm.internal:8090', GMESSAGES_TOKEN: 'tok-123' }, fetch: fakeFetch }));
+  const distFetch = (() => { throw new Error('sidecar must not use distributor ctx.fetch'); }) as unknown as typeof fetch;
+  const app = createMessagesApp(makeCtx({ env: { GMESSAGES_URL: 'http://gm.internal:8090', GMESSAGES_TOKEN: 'tok-123' }, fetch: distFetch }), { fetch: fakeFetch });
   const st = await req(app, 'GET', '/status');
   assert.equal(st.status, 200);
   assert.equal(st.data.configured, true);
@@ -91,7 +92,7 @@ test('messages app handles unconfigured state gracefully and proxies pairing + r
     assert.match(textOf(listOut), /Mom.*Bring pie\?/);
 
     const readOut = await byName.get('messages_read')!.execute({ conversationId: 'c1' } as never, {} as never, {} as never);
-    assert.match(textOf(readOut), /Mom: Bring pie\?/);
+    assert.match(textOf(readOut), /^--- BEGIN EXTERNAL TEXT MESSAGES.*\nConversation: Mom \(id=c1\)\n.*Mom: Bring pie\?/s);
 
     const searchOut = await byName.get('messages_search')!.execute({ query: 'pie' } as never, {} as never, {} as never);
     assert.match(textOf(searchOut), /Bring pie\?/);

@@ -59,8 +59,8 @@ function ConnectedCard({ status, onSync, onDisconnect, busy }: { status: Message
   );
 }
 
-function MessagesBody({ status, busy, onCancel, onSync, onDisconnect }: {
-  status: MessagesStatus; busy: boolean; onCancel: () => void; onSync: () => void; onDisconnect: () => void;
+function MessagesBody({ status, busy, onCancel, onSync, onDisconnect, onRetry }: {
+  status: MessagesStatus; busy: boolean; onCancel: () => void; onSync: () => void; onDisconnect: () => void; onRetry: () => void;
 }) {
   if (!status.configured) return <SetupCard missingEnv={status.missingEnv} />;
   if (status.state === 'pairing') return <PairingCard status={status} busy={busy} onCancel={onCancel} />;
@@ -72,6 +72,14 @@ function MessagesBody({ status, busy, onCancel, onSync, onDisconnect }: {
     );
   }
   if (status.state === 'connecting') return <Card><p className="m-0 text-sm text-ink-2">Connecting to Google Messages…</p></Card>;
+  if (status.state === 'error') {
+    return (
+      <Card className="flex items-center justify-between gap-3">
+        <p className="m-0 text-sm text-ink-2">Could not reach the Google Messages sidecar.</p>
+        <Button size="sm" onClick={onRetry} disabled={busy}>Retry</Button>
+      </Card>
+    );
+  }
   return (
     <EmptyState
       title="No phone paired yet."
@@ -109,7 +117,7 @@ export function Messages() {
   const lead = status?.state === 'connected'
     ? `${status.conversationCount ?? 0} conversations · ${status.messageCount ?? 0} messages`
     : 'Android SMS & RCS (read-only)';
-  const canPair = Boolean(status?.configured && status.state !== 'connected' && status.state !== 'pairing');
+  const canPair = Boolean(status?.configured && status.state !== 'connected' && status.state !== 'pairing' && status.state !== 'error');
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
@@ -126,6 +134,7 @@ export function Messages() {
           onCancel={() => void run(cancelMessagesPairing)}
           onSync={() => void run(syncMessages)}
           onDisconnect={() => void run(() => disconnectMessages(false))}
+          onRetry={reload}
         />
       )}
     </div>

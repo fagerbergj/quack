@@ -66,4 +66,14 @@ describe('Messages extension page', () => {
     expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
     expect(calls).toContain('POST apps/messages/sync');
   });
+
+  test('renders error state with Retry and hides Pair button when sidecar is unreachable', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => okJson({ configured: true, missingEnv: [], state: 'error', error: 'fetch failed' })));
+    render(<Messages />);
+    expect(await screen.findByText('Could not reach the Google Messages sidecar.')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('fetch failed');
+    expect(screen.queryByRole('button', { name: 'Pair Android phone' })).toBeNull();
+    expect(screen.queryByText('No phone paired yet.')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+  });
 });

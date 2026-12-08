@@ -14,13 +14,14 @@ const parsePosInt = (raw: string | null): number | undefined => {
 
 type RouteHandler = (url: URL, res: ServerResponse, match: RegExpExecArray) => Promise<void>;
 
-export function createMessagesApp(ctx: AppContext, opts: { client?: MessagesClient } = {}): App {
+export function createMessagesApp(ctx: AppContext, opts: { client?: MessagesClient; fetch?: typeof fetch; timeoutMs?: number } = {}): App {
   const settings = checkedSettings<MessagesSettings>('messages', ctx.settings, settingsProblems) ?? {};
   const urlEnv = settings.urlEnv ?? 'GMESSAGES_URL';
   const tokenEnv = settings.tokenEnv ?? 'GMESSAGES_TOKEN';
   const baseUrl = settings.baseUrl ?? ctx.env[urlEnv]?.trim();
   const token = ctx.env[tokenEnv]?.trim() || undefined;
-  const client = opts.client ?? (baseUrl ? createMessagesClient({ baseUrl, token, fetch: ctx.fetch }) : undefined);
+  // Sidecar lives over real HTTP, never ctx.fetch (which dispatches in-process into the distributor).
+  const client = opts.client ?? (baseUrl ? createMessagesClient({ baseUrl, token, fetch: opts.fetch, timeoutMs: opts.timeoutMs }) : undefined);
 
   const requireClient = (): MessagesClient => {
     if (!client) throw new SidecarError(503, `Google Messages sidecar is not configured (set ${urlEnv})`);

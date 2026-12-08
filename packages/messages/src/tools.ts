@@ -76,8 +76,8 @@ export function messagesTools(opts: MessagesToolsOptions = {}): ToolRegistration
         );
         if (!res.ok) return fail(res.message);
         const header = res.data.conversation ? `Conversation: ${res.data.conversation.name || res.data.conversation.id} (id=${res.data.conversation.id})` : `Conversation ${params.conversationId}`;
-        if (!res.data.messages.length) return ok(`${header}\nNo messages synced yet.`);
-        return ok(`${header}\n${fence(res.data.messages.map(fmtMsg).join('\n'))}`);
+        if (!res.data.messages.length) return ok(fence(`${header}\nNo messages synced yet.`));
+        return ok(fence(`${header}\n${res.data.messages.map(fmtMsg).join('\n')}`));
       },
     }),
     defineTool({

@@ -103,13 +103,14 @@ const buildQs = (entries: Record<string, string | number | boolean | undefined>)
   return s ? `?${s}` : '';
 };
 
-export function createMessagesClient(opts: { baseUrl: string; token?: string; fetch?: typeof fetch }): MessagesClient {
+export function createMessagesClient(opts: { baseUrl: string; token?: string; fetch?: typeof fetch; timeoutMs?: number }): MessagesClient {
   const base = opts.baseUrl.replace(/\/+$/, '');
   const doFetch = opts.fetch ?? fetch;
+  const timeoutMs = opts.timeoutMs ?? 15_000;
   const headers: Record<string, string> = opts.token ? { authorization: `Bearer ${opts.token}` } : {};
 
   async function request<T>(method: string, path: string): Promise<T> {
-    const res = await doFetch(`${base}${path}`, { method, headers });
+    const res = await doFetch(`${base}${path}`, { method, headers, signal: AbortSignal.timeout(timeoutMs) });
     return readJsonResponse<T>(res, 'sidecar returned');
   }
 
