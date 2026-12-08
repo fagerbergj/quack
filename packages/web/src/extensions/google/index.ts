@@ -24,7 +24,6 @@ export const googleExtension: Extension = {
     gmail_read: () => 'Reading email',
     gmail_list_labels: () => 'Listing Gmail labels',
     gmail_create_draft: (a) => (strArg(a, 'to') ? `Drafting email to ${strArg(a, 'to')}` : 'Creating email draft'),
-    gmail_send: (a) => (strArg(a, 'to') ? `Sending email to ${strArg(a, 'to')}` : 'Sending email'),
     gmail_modify_labels: () => 'Updating email labels',
     gmail_trash: () => 'Moving email to Trash',
     calendar_list: () => 'Listing calendars',
@@ -32,7 +31,6 @@ export const googleExtension: Extension = {
     calendar_freebusy: () => 'Checking availability',
     calendar_create_event: (a) => (strArg(a, 'summary') ? `Creating event "${strArg(a, 'summary')}"` : 'Creating calendar event'),
     calendar_update_event: () => 'Updating calendar event',
-    calendar_rsvp: (a) => (strArg(a, 'status') ? `Responding ${strArg(a, 'status')} to event` : 'Updating RSVP'),
     calendar_delete_event: () => 'Deleting calendar event',
   },
 };
