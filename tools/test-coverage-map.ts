@@ -32,6 +32,8 @@ export interface SourceIndex {
   branches: readonly BranchSite[];
 }
 
+export const WARN_PREFIX = 'test-coverage:';
+
 export interface FileCoverage {
   lines: number[];
   branches: string[];

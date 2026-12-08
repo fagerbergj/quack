@@ -6,7 +6,7 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { extractTestLocations, resolveTestLocation, type FileCoverage } from './test-coverage-map.ts';
+import { WARN_PREFIX, extractTestLocations, resolveTestLocation, type FileCoverage } from './test-coverage-map.ts';
 
 const execFileAsync = promisify(execFile);
 const HOOK_URL = new URL('./test-coverage-hook.ts', import.meta.url).href;
@@ -85,14 +85,15 @@ function changedTestFilesSince(root: string, ref: string): string[] {
     .map((p) => p.replace(/\\/g, '/'))
     .filter((p) => ANY_TEST_RE.test(p) && !CHANGED_TEST_RE.test(p));
   if (skipped.length > 0) {
-    console.error(`test-coverage: skipped non-node:test files: ${skipped.join(', ')}`);
+    console.error(`${WARN_PREFIX} skipped non-node:test files: ${skipped.join(', ')}`);
   }
   return matched;
 }
 
-function forwardHookWarnings(stderr: string): void {
+/** Forward hook diagnostic lines prefixed with WARN_PREFIX from child stderr. */
+export function forwardHookWarnings(stderr: string, emit: (line: string) => void = console.error): void {
   for (const line of stderr.split('\n')) {
-    if (line.startsWith('test-coverage:')) console.error(line);
+    if (line.startsWith(WARN_PREFIX)) emit(line);
   }
 }
 
@@ -116,7 +117,7 @@ async function runTestFile(
       throw new Error(`test file failed: ${rel}\n${stderr || stdout}`, { cause: err });
     }
     failed = true;
-    console.error(`test-coverage: ${rel} had test failures; keeping collected coverage`);
+    console.error(`${WARN_PREFIX} ${rel} had test failures; keeping collected coverage`);
   }
   const raw = JSON.parse(readFileSync(outJson, 'utf8')) as RawHookTest[];
   const locs = extractTestLocations(absFile, readFileSync(absFile, 'utf8'));
@@ -127,7 +128,7 @@ async function runTestFile(
     if (line === 0) unresolved++;
     return { id: `${rel}::${t.name}`, file: rel, name: t.name, line, endLine, covered: t.covered };
   });
-  if (unresolved > 0) console.error(`test-coverage: ${unresolved} unresolved test location(s) in ${rel}`);
+  if (unresolved > 0) console.error(`${WARN_PREFIX} ${unresolved} unresolved test location(s) in ${rel}`);
   return { tests, failed };
 }
 

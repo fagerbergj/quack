@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
+  WARN_PREFIX,
   buildSourceIndex,
   extractTestLocations,
   flattenRanges,
@@ -13,7 +14,7 @@ import {
   resolveTestLocation,
   type V8FunctionCoverage,
 } from './test-coverage-map.ts';
-import { collectCoverage, filterChangedTestFiles, parseArgs } from './test-coverage.ts';
+import { collectCoverage, filterChangedTestFiles, forwardHookWarnings, parseArgs } from './test-coverage.ts';
 
 test('isProductionFile filters repo production sources and excludes tests, node_modules, and tools', () => {
   assert.equal(isProductionFile('packages/google/src/tools.ts', 'packages/google/test/google.test.ts'), true);
@@ -267,6 +268,39 @@ test('CLI --out writes valid JSON report to disk', () => {
     const parsed = JSON.parse(readFileSync(outPath, 'utf8')) as { version: number; tests: unknown[] };
     assert.equal(parsed.version, 1);
     assert.deepEqual(parsed.tests, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('forwardHookWarnings lifts prefixed warnings and CLI preserves report with exit 1 on failure', () => {
+  const seen: string[] = [];
+  forwardHookWarnings(`TAP noise\n${WARN_PREFIX} interleaved frames\nother stderr`, (l) => seen.push(l));
+  assert.deepEqual(seen, [`${WARN_PREFIX} interleaved frames`]);
+
+  const dir = mkdtempSync(join(tmpdir(), 'quack-cov-fail-'));
+  try {
+    const srcDir = join(dir, 'packages/demo/src');
+    const testDir = join(dir, 'packages/demo/test');
+    const outFile = join(dir, 'cov.json');
+    mkdirSync(srcDir, { recursive: true });
+    mkdirSync(testDir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module' }));
+    writeFileSync(join(srcDir, 'v.ts'), 'export const val = () => 1;\n');
+    writeFileSync(
+      join(testDir, 'v.test.ts'),
+      "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { val } from '../src/v.ts';\ntest('fails', () => { assert.equal(val(), 2); });\n",
+    );
+    let status = 0;
+    try {
+      execFileSync(process.execPath, [join(process.cwd(), 'tools/test-coverage.ts'), '--out', outFile, join(testDir, 'v.test.ts')], { cwd: dir, stdio: 'pipe' });
+    } catch (err: unknown) {
+      status = (err as { status?: number }).status ?? 0;
+    }
+    assert.equal(status, 1);
+    const parsed = JSON.parse(readFileSync(outFile, 'utf8')) as { version: number; tests: unknown[] };
+    assert.equal(parsed.version, 1);
+    assert.equal(parsed.tests.length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -5,6 +5,7 @@ import { relative } from 'node:path';
 import { after, afterEach, beforeEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  WARN_PREFIX,
   buildSourceIndex,
   isProductionFile,
   mapScriptCoverage,
@@ -100,7 +101,7 @@ if (outPath) {
     if (!frame) return;
     if (frame.name !== t.fullName && !warnedConcurrency) {
       warnedConcurrency = true;
-      console.error(`test-coverage: interleaved test frames in ${testRel} (concurrency: true is unsupported)`);
+      console.error(`${WARN_PREFIX} interleaved test frames in ${testRel} (concurrency: true is unsupported)`);
     }
     const parent = active[active.length - 1];
     if (parent) {
