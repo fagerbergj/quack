@@ -400,3 +400,62 @@ test('findingItems: a mark on the paragraph above a list or on the bullet a sub-
   assert.equal(texts[0], 'A-MAC scores each memory on factors: [s16]\n- Utility: an LLM rates future use.', 'a marked lead-in is the claim\'s context');
   assert.equal(texts[3], '- Encoding depth: four tiers.', 'an unmarked lead-in is left out of the claim the judge reads');
 });
+
+test('subagent web_search and web_fetch share the root SourcesDoc so read_source and links_retrieved accept them without id collisions', async () => {
+  await withExaKey('test-key', async () => {
+    const base = await web();
+    const searches: unknown[] = [];
+    const exaUrl = await exa(searches);
+    const faux = fauxProvider({ models: [{ id: 'worker' }] });
+    const seen: string[] = [];
+    const step = seeing(seen);
+    const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
+    models.setProvider(faux.provider);
+    models.setProvider(judgeFaux().provider);
+    const m = faux.getModel();
+    const dir = await mkdtemp(join(tmpdir(), 'quack-research-child-'));
+    dirs.push(dir);
+    const judge = await judgeManifest.session!({ judgeModel: { provider: 'judge', modelId: 'j' } }, {}, []);
+    const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...researchSessionExtensions({ exaUrl }, { isPublic: loopbackOk })] } });
+    try {
+      // Child 1 searches Exa and fetches /page -> [s1].
+      faux.setResponses([
+        call('web_search', { queries: ['ducks'], count: 2 }),
+        step(call('web_fetch', { urls: [`${base}/page`] })),
+        step(fauxAssistantMessage('child-1 done')),
+      ]);
+      const child1 = await session.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: m.provider, modelId: m.id } } }, BACKGROUND_CONTEXT);
+      await (await child1.submit({ type: 'input', content: 'research ducks' }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+
+      // Child 2 fetches /paper.pdf -> [s2] (must not collide with child 1's [s1]).
+      faux.setResponses([
+        call('web_fetch', { urls: [`${base}/paper.pdf`] }),
+        step(fauxAssistantMessage('child-2 done')),
+      ]);
+      const child2 = await session.harness.createConversation({ ownership: { kind: 'ownerless' }, agent: { model: { provider: m.provider, modelId: m.id } } }, BACKGROUND_CONTEXT);
+      await (await child2.submit({ type: 'input', content: 'read pdf' }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+
+      // Root reads [s1] via read_source and submits a report citing [s1], [s2], and the child-searched URL.
+      const body = `## Summary\nDucks fly.\n## Assumptions\nNone.\n## Findings\n- [Ducks](${base}/page) and [Duck facts](https://example.org/ducks). [s1][s2]\n`;
+      faux.setResponses([
+        call('read_source', { id: 's1', offset: 0 }),
+        step(call('write', { path: 'artifacts/report.md', content: body })),
+        step(call('submit_report', {})),
+        step(fauxAssistantMessage('Done.')),
+      ]);
+      const done = await session.submit('Write the report.', 'r-root', true);
+      assert.match(seen[2], /\[s2\] .*paper\.pdf/, 'child 2 got sequential id s2, not colliding s1');
+      assert.match(seen[3], /Ducks & geese fly/, 'root read_source reads child-fetched s1');
+      assert.doesNotMatch(seen[5], /gate links\.links_retrieved/, 'root submit_report accepts subagent fetches and search hits');
+      assert.equal(done.status === 'done' && done.answer, 'Done.');
+
+      const sources = await session.harness.snapshot(SourcesDoc, session.root.id, BACKGROUND_CONTEXT);
+      assert.deepEqual(sources!.sources.map((s) => s.id), ['s1', 's2']);
+      assert.deepEqual(sources!.found!.map((f) => f.url), ['https://example.org/ducks', 'https://example.org/bare']);
+      const kinds = (await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT))!.kinds['research.report'];
+      assert.deepEqual(kinds.versions.map((v) => (v.verdict as { passed?: boolean })?.passed), [true]);
+    } finally {
+      await session.close();
+    }
+  });
+});
