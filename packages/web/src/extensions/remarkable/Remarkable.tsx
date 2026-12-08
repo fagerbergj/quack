@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Duck } from '../../Pond.tsx';
 import type { Row } from '../../sessions.ts';
-import { documentTree, ingest, notebooks, type Entry, type State } from './api.ts';
+import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
 
 const CHIPS: Record<State, { label: string; cls: string }> = {
   changed: { label: 'Changed', cls: 'bg-warning-bg text-warning' },
@@ -65,6 +65,11 @@ function Notebook({ entry, on, toggle }: { entry: Entry; on: boolean; toggle: ()
           <span className="text-xs text-muted">{day(entry.modified)}</span>
         </span>
       </label>
+      {entry.state !== 'new' && (
+        <a href={`#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`} className="focus-ring inline-flex min-h-11 items-center rounded px-2 text-xs text-muted no-underline hover:text-ink sm:min-h-[34px]">
+          {entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript'}
+        </a>
+      )}
       {entry.state === 'failed' && entry.error && (
         <details className="mt-1 px-2">
           <summary className="flex min-h-11 cursor-pointer items-center text-[13px] text-muted">Details</summary>
@@ -108,7 +113,15 @@ function useTree() {
     }
   }, []);
   useEffect(() => void load(true), [load]);
-  return { tree, error, picked, setPicked, reload: () => load(false) };
+  const reload = useCallback(() => load(false), [load]);
+  return { tree, error, picked, setPicked, reload };
+}
+
+function subtitleOf(tree: Entry[]): string {
+  const { changed, failed, ingesting, fresh } = stateCounts(tree);
+  if (changed) return `${changed} changed since last ingest`;
+  const parts = [failed && `${failed} failed`, ingesting && `${ingesting} ingesting`, fresh && `${fresh} new`].filter(Boolean);
+  return parts.length ? parts.join(' · ') : 'Everything is up to date';
 }
 
 export function Remarkable(_: { rows: Row[] | undefined }) {
@@ -117,7 +130,12 @@ export function Remarkable(_: { rows: Row[] | undefined }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const here = tree ? walk(tree, path) : [];
-  const changed = tree ? notebooks(tree).filter((n) => n.state === 'changed').length : 0;
+  const ingesting = tree ? stateCounts(tree).ingesting > 0 : false;
+  useEffect(() => {
+    if (!ingesting) return;
+    const t = setInterval(() => void reload(), 4000);
+    return () => clearInterval(t);
+  }, [ingesting, reload]);
   const toggle = (id: string) => setPicked((s) => { const next = new Set(s); if (!next.delete(id)) next.add(id); return next; });
   const start = async () => {
     setBusy(true);
@@ -139,7 +157,7 @@ export function Remarkable(_: { rows: Row[] | undefined }) {
         </span>
         <div className="min-w-0">
           <h1 className="m-0 text-[19px] leading-tight">reMarkable</h1>
-          {tree && <p className="m-0 text-[12.5px] text-muted">{changed ? `${changed} changed since last ingest` : 'Everything is up to date'}</p>}
+          {tree && <p className="m-0 text-[12.5px] text-muted">{subtitleOf(tree)}</p>}
         </div>
         <button type="button" aria-label="Refresh" title="Refresh" onClick={() => void reload()} className="ml-auto grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7" /></svg>

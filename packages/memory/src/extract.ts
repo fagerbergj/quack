@@ -57,7 +57,7 @@ const WEB_FETCH_SOURCE_RE = /^\[(s\d+)\]\s+(https?:\/\/\S+)/gm;
 const INLINE_URL_RE = /https?:\/\/[^\s)\]>"]+/g;
 const SOURCE_REF_RE = /\[(s\d+)\]/g;
 
-const EXTRACT_SCHEMA_VERSION = 'extract_v2';
+const EXTRACT_SCHEMA_VERSION = 'extract_v3';
 const MAX_CHUNK_CHARS = 1500;
 const MAX_CONTEXT_CHARS = 1500;
 const MAX_TURN_CHARS = 4000;
@@ -282,6 +282,34 @@ function isEligibleOwnerTurn(text: string, agent: string): boolean {
 
 type DraftChunk = Omit<ExtractedChunk, 'id' | 'sessionKey' | 'chunkIdx'>;
 
+type RemarkablePage = { page?: unknown; text?: unknown };
+type RemarkableDoc = { document?: { name?: unknown }; topic?: unknown; pages?: unknown };
+
+function extractRemarkableTranscript(content: string, fallbackHeading: string): Array<{ heading: string; text: string }> {
+  try {
+    const parsed = JSON.parse(content) as RemarkableDoc;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.pages)) return chunkMarkdownSections(content, fallbackHeading);
+    const topic = typeof parsed.topic === 'string' && parsed.topic.trim() ? parsed.topic.trim() : '';
+    const docName = typeof parsed.document?.name === 'string' && parsed.document.name.trim() ? parsed.document.name.trim() : fallbackHeading;
+    const prefix = topic || docName;
+    const out: Array<{ heading: string; text: string }> = [];
+    parsed.pages.forEach((raw, idx) => {
+      const p = raw as RemarkablePage;
+      const body = typeof p?.text === 'string' ? p.text.trim() : '';
+      if (!body) return;
+      const pageNum = typeof p.page === 'number' ? p.page : idx + 1;
+      const pageHeading = prefix ? `${prefix} · Page ${pageNum}` : `Page ${pageNum}`;
+      for (const s of chunkMarkdownSections(body, pageHeading)) {
+        const heading = s.heading === pageHeading ? pageHeading : `${pageHeading} · ${s.heading}`;
+        out.push({ heading, text: s.text });
+      }
+    });
+    return out;
+  } catch {
+    return chunkMarkdownSections(content, fallbackHeading);
+  }
+}
+
 function extractArtifacts(
   artifacts: readonly ExportedArtifact[],
   sourceUrls: ReadonlyMap<string, string>,
@@ -299,7 +327,7 @@ function extractArtifacts(
   const transcript = latestArtifact(artifacts, 'remarkable.transcript', false);
   if (transcript) {
     const date = isoDate(transcript.sealedAt) || fallbackDate;
-    for (const s of chunkMarkdownSections(transcript.content, title)) {
+    for (const s of extractRemarkableTranscript(transcript.content, title)) {
       out.push({ sourceKind: 'artifact', artifactKind: 'remarkable.transcript', title, heading: s.heading, date, text: s.text, context: '', urls: collectChunkUrls(s.text) });
     }
   }
