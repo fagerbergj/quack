@@ -63,7 +63,7 @@ function Waivers({ c }: { c: Card }) {
     <>
       <Sum text={c.summary} />
       <p className="m-0 mt-2 text-[12px] text-muted">{waiverHeader(c)}</p>
-      <List>{c.candidates.map((x: any) => <WaiverCandidate key={x.rank} x={x} />)}</List>
+      <List>{c.candidates.map((x: Card) => <WaiverCandidate key={x.rank} x={x} />)}</List>
       {also.length > 0 && (
         <details className="text-[13px]">
           <summary className="flex min-h-11 cursor-pointer items-center text-ink-2">{`${also.length} more players checked`}</summary>
