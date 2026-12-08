@@ -23,9 +23,14 @@ const Bar = ({ pct, tone }: { pct: number; tone: string }) => (
 const Swatch = ({ tone }: { tone: string }) => <span aria-hidden="true" className={`mr-1.5 inline-block h-2.5 w-2.5 rounded-[3px] ${tone}`} />;
 const big = 'font-display font-semibold tabular-nums tracking-[-0.02em]';
 
+function waiverMeta(c: Card): string | undefined {
+  if (c.waiver_type === 'faab') return c.faab_left != null ? `$${c.faab_left} FAAB left` : undefined;
+  return c.my_priority == null ? undefined : `Priority ${c.my_priority} of ${c.teams}`;
+}
+
 /** The header line beside a closed card's title. */
 export const metas: Record<string, (c: Card) => string | undefined> = {
-  waivers: (c) => (c.waiver_type === 'faab' && c.faab_left != null ? `$${c.faab_left} FAAB left` : c.my_priority == null ? undefined : `Priority ${c.my_priority} of ${c.teams}`),
+  waivers: waiverMeta,
   // A bare date is midday UTC so it names the same day in the league zone.
   trends: (c) => (c.since ? `Since ${weekday(Date.parse(`${c.since}T12:00:00Z`))}` : undefined),
   digest: (c) => (c.playoff_line?.remaining_weeks == null ? undefined : `${plural(c.playoff_line.remaining_weeks, 'week')} to the playoffs`),

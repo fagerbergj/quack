@@ -46,6 +46,13 @@ test('FAAB waivers show remaining FAAB and candidate bids instead of priority nu
   expect(card.queryByText(/priority null/i)).toBeNull();
 });
 
+test('a queue league with no waiver position names the type alone', () => {
+  const w = JSON.parse(waivers8.content);
+  w.my_priority = null;
+  pane({ ...(waivers8 as unknown as SealedArtifact), content: JSON.stringify(w) });
+  expect(within(screen.getByRole('article', { name: 'Week 8 waivers' })).getByText('Rolling')).toBeInTheDocument();
+});
+
 test('a starter drop and the picks a history note cites are drawn from the card fields', () => {
   const w = JSON.parse(waivers8.content);
   w.candidates[0].drop.role = 'starter';

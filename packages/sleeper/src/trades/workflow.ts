@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, int, obj, str } from '@earendil-works/pi-schema';
 import { defineWorkflow, type StepContext, type Step } from '@quack/workflows';
@@ -10,7 +9,7 @@ import { cardsKind } from '../lineup/card.ts';
 import { buildFinderCard, type FinderDecision } from './card.ts';
 import { buildTradeFacts, dealable, type FinderInput, type Side, type TradeFacts } from './facts.ts';
 import { tradeDeclaration, tradeInputs, tradeRubric } from './rubric.ts';
-import { cardJudge } from '../job.ts';
+import { cardJudge, pinnedFacts } from '../job.ts';
 import { contextTail, TRADE_LEGEND } from '../context.ts';
 import { activityNote } from '../signals.ts';
 import { line } from '../waivers/workflow.ts';
@@ -56,7 +55,8 @@ export function finderWorkflow(deps: TradeJobDeps) {
     name: 'facts',
     kind: 'code',
     run: async (c) => {
-      if (deps.pinnedFactsFile) return JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue;
+      const pinned = pinnedFacts(deps);
+      if (pinned !== undefined) return pinned;
       const i = JSON.parse(String(c.input)) as FinderInput;
       return (await buildTradeFacts({ client: deps.client, market: deps.market }, await liveLeague(deps.client, i.league), i)) as unknown as JsonValue;
     },
