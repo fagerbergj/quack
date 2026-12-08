@@ -197,6 +197,35 @@ describe('extractSession artifact extraction', () => {
     assert.equal(rm.chunks[1]!.heading, 'Upgrade Plan');
     assert.match(rm.chunks[1]!.text, /9300-16i/);
 
+    const rmJsonExport: ExportedSession = {
+      session: { key: 'remarkable:nb-1', agent: 'remarkable-ingest', title: 'Rack Plan', lastActivity: '2026-11-11T00:00:00Z' },
+      artifacts: [
+        {
+          kind: 'remarkable.transcript',
+          version: 1,
+          sealedAt: Date.parse('2026-11-11T00:00:00Z'),
+          content: JSON.stringify({
+            kind: 'remarkable.transcript',
+            document: { id: 'nb-1', name: 'Rack Plan', version: 'v1' },
+            topic: 'Home Networking',
+            pages: [
+              { page: 1, text: '# Switches\nUse SG3218XP-M2 for the 2.5G PoE drops.\n\n## Uplinks\nRun 10G DAC to the router.' },
+              { page: 2, text: 'Label every patch panel port before mounting the UPS.' },
+            ],
+          }),
+        },
+      ],
+    };
+    const rmJson = extractSession(rmJsonExport);
+    assert.equal(rmJson.eligible, true);
+    assert.equal(rmJson.chunks.length, 3);
+    assert.equal(rmJson.chunks[0]!.heading, 'Home Networking · Page 1 · Switches');
+    assert.match(rmJson.chunks[0]!.text, /SG3218XP-M2/);
+    assert.doesNotMatch(rmJson.chunks[0]!.text, /"pages"|\\"kind\\"/);
+    assert.equal(rmJson.chunks[1]!.heading, 'Home Networking · Page 1 · Uplinks');
+    assert.equal(rmJson.chunks[2]!.heading, 'Home Networking · Page 2');
+    assert.match(rmJson.chunks[2]!.text, /patch panel port/);
+
     const sleeperExport: ExportedSession = {
       session: { key: 'sleeper:waivers:w10', agent: 'sleeper-waivers', title: 'Week 10 Waivers', lastActivity: '2026-11-12T00:00:00Z' },
       artifacts: [

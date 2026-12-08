@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { More } from '../../More.tsx';
+import { remarkable } from './index.ts';
 import { Remarkable } from './Remarkable.tsx';
 
 const nb = (id: string, name: string, state: string, over: object = {}) => ({ id, name, folder: false, modified: '2026-10-01T12:00:00Z', state, ...over });
@@ -70,4 +71,43 @@ test('More lists every app as a tile and the reMarkable tile says how many chang
   expect(screen.queryByRole('link', { name: /Sleeper/ })).toBeNull(); // it is in the default bottom bar
   expect(screen.getByRole('link', { name: /reMarkable/ })).toBeInTheDocument();
   expect(await within(screen.getByRole('link', { name: /reMarkable/ })).findByText('2 changed')).toBeInTheDocument();
+});
+
+test('ingested notebooks link to their session while new notebooks do not', async () => {
+  render(<Remarkable rows={undefined} />);
+  await screen.findByText('Campaign Notes');
+  const links = screen.getAllByRole('link', { name: /View (?:transcript|session)/ });
+  expect(links.map((l) => l.getAttribute('href'))).toEqual([
+    '#/s/remarkable%3Aa',
+    '#/s/remarkable%3Ac',
+    '#/s/remarkable%3Ad',
+  ]);
+});
+
+test('status reports failed or new notebooks instead of saying everything is up to date', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ tree: [nb('c', 'Broken pad', 'failed'), nb('b', 'Fresh pad', 'new')] }), { status: 200 })));
+  render(<Remarkable rows={undefined} />);
+  expect(await screen.findByText('1 failed · 1 new')).toBeInTheDocument();
+  expect(screen.queryByText('Everything is up to date')).toBeNull();
+});
+
+test('remarkable.transcript artifact renders readable document pages instead of raw JSON', () => {
+  const content = JSON.stringify({
+    kind: 'remarkable.transcript',
+    document: { id: 'nb-1', name: 'Rack Plan', version: 'v1' },
+    topic: 'Home Networking',
+    pages: [
+      { page: 1, text: '## Switches\nUse SG3218XP-M2.' },
+      { page: 2, text: 'Label every patch port.' },
+    ],
+  });
+  const card = remarkable.card?.({ kind: 'remarkable.transcript', version: 1, hash: 'h', content, sealedAt: 1 });
+  expect(card).toBeTruthy();
+  render(<>{card}</>);
+  expect(screen.getByRole('heading', { name: 'Rack Plan' })).toBeInTheDocument();
+  expect(screen.getByText('Home Networking')).toBeInTheDocument();
+  expect(screen.getByText('Page 1')).toBeInTheDocument();
+  expect(screen.getByText('Page 2')).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Switches' })).toBeInTheDocument();
+  expect(screen.getByText('Label every patch port.')).toBeInTheDocument();
 });
