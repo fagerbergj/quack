@@ -1,6 +1,6 @@
 import type { GoogleDb } from './db.ts';
 
-// gmail.modify covers search, read, labels, drafts, and trash while withholding permanent delete; outbound send is not exposed.
+// gmail.modify covers search, read, labels, drafts, and trash, while withholding permanent delete.
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/gmail.modify',
