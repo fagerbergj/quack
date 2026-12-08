@@ -412,7 +412,7 @@ test('a review with only inline findings keeps the takeaway, a count line and th
   ]);
   assert.equal(body, `Two things.\n\n1 suggestion, 2 nits inline.\n\n${EVIDENCE}`);
   assert.doesNotMatch(body, /## |Posted inline|…/);
-  assert.match(fallbackBody, /Not anchored to a diff line:\n- suggestion \(design\): a\.ts:2 — Rename it\./, 'when GitHub refuses the inline comments every finding is in the body');
+  assert.match(fallbackBody, /\*\*Not anchored to a diff line\*\*\n- \*\*suggestion \(design\)\*\* \(`a\.ts:2`\): Rename it\./, 'when GitHub refuses the inline comments every finding is in the body');
 });
 
 test('a finding GitHub cannot anchor is listed once in full in the body, and a long inline sentence is never truncated', () => {
@@ -420,7 +420,7 @@ test('a finding GitHub cannot anchor is listed once in full in the body, and a l
   const text = wrap(`- blocking (defect): src/a.ts:90 — Off the diff.\n  more detail\n- nit: src/a.ts:2 — ${long} Then more.\n`);
   const { body, comments } = splitReview(text, DIFF, ['src/a.ts'], 'repo');
   assert.equal(comments[0].body, `**nit**: ${long}\n\nThen more.`);
-  assert.equal(body, `Two things.\n\n1 nit inline.\n\nNot anchored to a diff line:\n- blocking (defect): src/a.ts:90 — Off the diff.\n  more detail\n\n${EVIDENCE}`);
+  assert.equal(body, `Two things.\n\n1 nit inline.\n\n**Not anchored to a diff line**\n- **blocking (defect)** (\`src/a.ts:90\`): Off the diff.\n  more detail\n\n${EVIDENCE}`);
 });
 
 test('empty Verified and Notes leave no section and no empty details block', () => {
@@ -631,14 +631,41 @@ request_changes
   assert.equal(comments.length, 1);
   assert.equal(
     body,
-    'Two levels.\n\nApproach & scope:\n- blocking (design): duplicates retry logic in src/a.ts:2.\n\n1 nit inline.\n\nNot anchored to a diff line:\n- nit: src/a.ts:90 — Off diff.\n\n<details><summary>What I checked</summary>\n\n**Verified**\n\n- read it\n\n</details>',
+    'Two levels.\n\n**Approach & scope**\n- **blocking (design)**: duplicates retry logic in src/a.ts:2.\n\n1 nit inline.\n\n**Not anchored to a diff line**\n- **nit** (`src/a.ts:90`): Off diff.\n\n<details><summary>What I checked</summary>\n\n**Verified**\n\n- read it\n\n</details>',
   );
   // Re-review counts open/resolved threads over inline findings only, while keeping current Approach & scope in the body.
   const second = first.replace('- nit: src/a.ts:90 — Off diff.\n', '');
   const rereview = splitReview(second, DIFF, ['src/a.ts'], 'repo', first);
   assert.equal(rereview.comments.length, 0);
-  assert.match(rereview.body, /Approach & scope:\n- blocking \(design\): duplicates retry logic in src\/a\.ts:2\./);
+  assert.match(rereview.body, /\*\*Approach & scope\*\*\n- \*\*blocking \(design\)\*\*: duplicates retry logic in src\/a\.ts:2\./);
   assert.match(rereview.body, /Since the last review: 1 no longer raised, 1 still open in their threads\./);
+});
+
+test('splitReview posts line-anchored Approach & Scope findings inline and avoids claiming threads for unanchored prior findings', () => {
+  const first = `## Takeaway
+Avoid duplicating the helper.
+
+## Verdict
+comment
+
+## Approach & Scope
+- suggestion: src/a.ts:2 — duplicates the shared helper.
+- suggestion: split the docs change into a follow-up.
+
+## Findings
+- question: src/a.ts:90 — should the untouched file change too?
+`;
+  const r1 = splitReview(first, DIFF, ['src/a.ts'], 'repo');
+  assert.deepEqual(r1.comments, [{ path: 'src/a.ts', line: 2, body: '**suggestion**: duplicates the shared helper.' }]);
+  assert.equal(
+    r1.body,
+    'Avoid duplicating the helper.\n\n**Approach & scope**\n- **suggestion**: split the docs change into a follow-up.\n\n1 suggestion inline.\n\n**Not anchored to a diff line**\n- **question** (`src/a.ts:90`): should the untouched file change too?',
+  );
+  const second = first.replace('- suggestion: src/a.ts:2 — duplicates the shared helper.\n', '');
+  const r2 = splitReview(second, DIFF, ['src/a.ts'], 'repo', first);
+  assert.deepEqual(r2.comments, []);
+  assert.match(r2.body, /Since the last review: 1 no longer raised, 1 still open\./);
+  assert.doesNotMatch(r2.body, /in their threads/);
 });
 
 
