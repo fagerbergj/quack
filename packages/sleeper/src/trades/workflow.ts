@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, int, obj, str } from '@earendil-works/pi-schema';
 import { defineWorkflow, type StepContext, type Step } from '@quack/workflows';
@@ -55,6 +56,7 @@ export function finderWorkflow(deps: TradeJobDeps) {
     name: 'facts',
     kind: 'code',
     run: async (c) => {
+      if (deps.pinnedFactsFile) return JSON.parse(readFileSync(deps.pinnedFactsFile, 'utf8')) as JsonValue;
       const i = JSON.parse(String(c.input)) as FinderInput;
       return (await buildTradeFacts({ client: deps.client, market: deps.market }, await liveLeague(deps.client, i.league), i)) as unknown as JsonValue;
     },

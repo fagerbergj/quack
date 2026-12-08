@@ -25,15 +25,18 @@ const big = 'font-display font-semibold tabular-nums tracking-[-0.02em]';
 
 /** The header line beside a closed card's title. */
 export const metas: Record<string, (c: Card) => string | undefined> = {
-  waivers: (c) => (c.my_priority == null ? undefined : `Priority ${c.my_priority} of ${c.teams}`),
+  waivers: (c) => (c.waiver_type === 'faab' && c.faab_left != null ? `$${c.faab_left} FAAB left` : c.my_priority == null ? undefined : `Priority ${c.my_priority} of ${c.teams}`),
   // A bare date is midday UTC so it names the same day in the league zone.
   trends: (c) => (c.since ? `Since ${weekday(Date.parse(`${c.since}T12:00:00Z`))}` : undefined),
   digest: (c) => (c.playoff_line?.remaining_weeks == null ? undefined : `${plural(c.playoff_line.remaining_weeks, 'week')} to the playoffs`),
   history: (c) => (c.seasons ? plural(c.seasons.length, 'season') : undefined),
 };
 
+export const faabBid = (x: Card): string | undefined => (x.size?.kind === 'faab' ? `$${x.size.bid} FAAB (${x.size.pct}%)` : undefined);
+
 function Claim({ x }: { x: Card }) {
   const drop = x.drop;
+  const bid = faabBid(x);
   return (
     <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3">
       <span className="row-span-2 grid h-7 w-7 place-items-center rounded-full bg-warning-bg font-display font-bold text-warning"><span className="sr-only">Rank </span>{x.rank}</span>
@@ -44,8 +47,9 @@ function Claim({ x }: { x: Card }) {
       </span>
       <span className={`row-span-2 text-right text-[18px] ${big}`}>{Number(x.proj).toFixed(1)}<small className="block text-[10.5px] font-medium text-muted">proj</small></span>
       <span className="min-w-0 break-words text-[13px] text-danger">{drop && <>{`− ${drop.player.name} `}<span className="text-muted">{[drop.player.pos, drop.role === 'ir' ? 'IR' : drop.role && sentence(drop.role)].filter(Boolean).join(' · ')}</span></>}</span>
-      {(x.market_rank || x.snap_trend || x.playoff_sched) && (
+      {(bid || x.market_rank || x.snap_trend || x.playoff_sched) && (
         <span className="col-start-2 col-end-4 flex flex-wrap gap-1.5 text-[11px]">
+          {bid && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 font-mono font-semibold text-warning">{bid}</span>}
           {x.market_rank && <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono font-medium text-ink-2">{`ROS ${x.market_rank}`}</span>}
           {x.snap_trend && <span className={`rounded-md px-1.5 py-0.5 font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</span>}
           {x.playoff_sched && <span className="rounded-md bg-surface px-1.5 py-0.5 font-medium text-ink-2">{x.playoff_sched}</span>}

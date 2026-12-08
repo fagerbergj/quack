@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import { expect, test } from 'vitest';
 // The app loads shapes through the extension index; importing it first here would enter the cycle from the wrong end.
 import '../index.ts';
-import { SHAPES } from './shapes.tsx';
+import { metas, SHAPES } from './shapes.tsx';
 import digest7 from './fixtures/7-digest.json';
 import retro7 from './fixtures/7-retro.json';
 import history8 from './fixtures/8-history.json';
@@ -76,6 +76,18 @@ test('a waiver claim renders breakout, ROS rank, snap trend and playoff schedule
   expect(screen.getByText('ROS TE13')).toBeInTheDocument();
   expect(screen.getByText('Snaps 67%→84%')).toBeInTheDocument();
   expect(screen.getByText('Playoffs easy #25')).toBeInTheDocument();
+});
+
+test('a FAAB waiver shape shows remaining budget in meta and candidate bid on the claim', () => {
+  const c = card(waivers8, (x) => {
+    x.waiver_type = 'faab';
+    x.my_priority = null;
+    x.faab_left = 65;
+    x.candidates[0].size = { kind: 'faab', bid: 18, left: 65, pct: 28 };
+  });
+  expect(metas.waivers(c)).toBe('$65 FAAB left');
+  render(<SHAPES.waivers c={c} />);
+  expect(screen.getByText('$18 FAAB (28%)')).toBeInTheDocument();
 });
 
 test('a week with no result is marked in the season strip label, so the count matches the cells', () => {

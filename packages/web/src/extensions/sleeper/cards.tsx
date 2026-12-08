@@ -2,7 +2,7 @@ import type { ComponentType, ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
 import { NewsList, snapTone } from './parts.tsx';
-import { KINDS, SHAPES, metas, pts, record, unid, type Shape } from './shapes.tsx';
+import { faabBid, KINDS, SHAPES, metas, pts, record, unid, type Shape } from './shapes.tsx';
 import type { Result } from './week.ts';
 
 type P = { name: string; pos: string; team: string | null; inj?: string | null };
@@ -18,36 +18,52 @@ const List = ({ children }: { children: ReactNode }) => <ul className="m-0 flex 
 const Figure = ({ n, label }: { n: string; label: string }) => <div className="min-w-0"><p className="m-0 text-[22px] font-semibold tabular-nums tracking-[-0.02em]">{n}</p><p className="m-0 text-[12px] text-muted">{label}</p></div>;
 const Sum = ({ text }: { text: string }) => <Blurb text={text} whole />;
 
+function waiverHeader(c: Card): string {
+  if (c.waiver_type === 'faab') return c.faab_left != null ? `FAAB · $${c.faab_left} left` : 'FAAB';
+  const kind = sentence(c.waiver_type);
+  return c.my_priority != null ? `${kind} · priority ${c.my_priority} of ${c.teams}` : kind;
+}
+
+function CandidateBadges({ x }: { x: Card }) {
+  const bid = faabBid(x);
+  if (!bid && !x.market_rank && !x.snap_trend && !x.playoff_sched) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5 pl-7">
+      {bid && <Chip tone="rounded-md bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warning">{bid}</Chip>}
+      {x.market_rank && <Chip>{`ROS ${x.market_rank}`}</Chip>}
+      {x.snap_trend && <Chip tone={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</Chip>}
+      {x.playoff_sched && <Chip>{x.playoff_sched}</Chip>}
+    </div>
+  );
+}
+
+function WaiverCandidate({ x }: { x: Card }) {
+  const details = [x.player.pos, x.player.team, x.owned_pct != null && `${x.owned_pct}% owned`, x.bye != null && `bye ${x.bye}`].filter(Boolean).join(' · ');
+  return (
+    <Row>
+      <div className="flex min-w-0 items-baseline gap-2">
+        <span className="w-5 flex-none text-[12px] text-muted">{x.rank}</span>
+        <span className="min-w-0 flex-1 break-words text-[14px] font-medium">
+          {`+ ${x.player.name}`}
+          {x.breakout && <> <Chip tone="rounded-md bg-success-bg px-1.5 py-0.5 text-[10.5px] font-semibold text-success">Breakout</Chip></>}
+        </span>
+        <span className="flex-none text-[14px] font-semibold tabular-nums">{x.proj.toFixed(1)}</span>
+      </div>
+      <p className="m-0 pl-7 text-[12px] text-muted">{details}</p>
+      <CandidateBadges x={x} />
+      {x.drop && <p className="m-0 pl-7 text-[13px] text-ink-2">{`− ${x.drop.player.name}`}{x.drop.role === 'starter' && <> <Chip>Starter</Chip></>}{x.drop.player.inj && <> <Chip>{x.drop.player.inj}</Chip></>}</p>}
+      <div className="pl-7"><Blurb text={x.why} /><NewsList items={x.news ?? []} /></div>
+    </Row>
+  );
+}
+
 function Waivers({ c }: { c: Card }) {
   const also: any[] = c.also_checked ?? [];
   return (
     <>
       <Sum text={c.summary} />
-      <p className="m-0 mt-2 text-[12px] text-muted">{`${sentence(c.waiver_type)} · priority ${c.my_priority} of ${c.teams}`}</p>
-      <List>
-        {c.candidates.map((x: any) => (
-          <Row key={x.rank}>
-            <div className="flex min-w-0 items-baseline gap-2">
-              <span className="w-5 flex-none text-[12px] text-muted">{x.rank}</span>
-              <span className="min-w-0 flex-1 break-words text-[14px] font-medium">
-                {`+ ${x.player.name}`}
-                {x.breakout && <> <Chip tone="rounded-md bg-success-bg px-1.5 py-0.5 text-[10.5px] font-semibold text-success">Breakout</Chip></>}
-              </span>
-              <span className="flex-none text-[14px] font-semibold tabular-nums">{x.proj.toFixed(1)}</span>
-            </div>
-            <p className="m-0 pl-7 text-[12px] text-muted">{`${x.player.pos} · ${x.player.team} · ${x.owned_pct}% owned · bye ${x.bye}`}</p>
-            {(x.market_rank || x.snap_trend || x.playoff_sched) && (
-              <div className="flex flex-wrap gap-1.5 pl-7">
-                {x.market_rank && <Chip>{`ROS ${x.market_rank}`}</Chip>}
-                {x.snap_trend && <Chip tone={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</Chip>}
-                {x.playoff_sched && <Chip>{x.playoff_sched}</Chip>}
-              </div>
-            )}
-            {x.drop && <p className="m-0 pl-7 text-[13px] text-ink-2">{`− ${x.drop.player.name}`}{x.drop.role === 'starter' && <> <Chip>Starter</Chip></>}{x.drop.player.inj && <> <Chip>{x.drop.player.inj}</Chip></>}</p>}
-            <div className="pl-7"><Blurb text={x.why} /><NewsList items={x.news ?? []} /></div>
-          </Row>
-        ))}
-      </List>
+      <p className="m-0 mt-2 text-[12px] text-muted">{waiverHeader(c)}</p>
+      <List>{c.candidates.map((x: any) => <WaiverCandidate key={x.rank} x={x} />)}</List>
       {also.length > 0 && (
         <details className="text-[13px]">
           <summary className="flex min-h-11 cursor-pointer items-center text-ink-2">{`${also.length} more players checked`}</summary>
