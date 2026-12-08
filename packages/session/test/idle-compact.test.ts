@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
 import type { SetTimer } from '@earendil-works/pi-durable';
+import { idleCompactionBudget } from '../src/idle-compact.ts';
 import { openSession, type AgentSpec } from '../src/index.ts';
 
 const root = await mkdtemp(join(tmpdir(), 'quack-idle-compact-'));
@@ -174,5 +175,58 @@ test('idle compaction disabled never schedules wakes or compacts', async () => {
     assert.equal((await session.standing()).wakeAt, undefined);
   } finally {
     await session.close();
+  }
+});
+
+test('idleCompactionBudget caps keepRecentTokens at pi-durable default on large windows', () => {
+  assert.deepEqual(idleCompactionBudget({ idle: { enabled: true, threshold: 0.4 } }, 262_144), {
+    thresholdTokens: 104_858,
+    keepRecentTokens: 20_000,
+  });
+  assert.deepEqual(idleCompactionBudget({ idle: { enabled: true, threshold: 0.1 } }, 100_000), {
+    thresholdTokens: 10_000,
+    keepRecentTokens: 5_000,
+  });
+});
+
+test('a failed idle compaction records attemptedTail so it does not loop across idle ticks or restarts', async () => {
+  const clock = new Clock();
+  const nonRetryableError = fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 invalid request' });
+  const first = await open(
+    'failed-no-loop',
+    [fauxAssistantMessage(bigText('a1')), fauxAssistantMessage(bigText('a2')), nonRetryableError],
+    clock,
+    { idle: { enabled: true, threshold: 0.02 } },
+    100_000,
+  );
+  await first.session.submit(bigText('u1'), 'r1', true);
+  await first.session.submit(bigText('u2'), 'r2', true);
+  await clock.settle();
+  await clock.advance(HOUR);
+  assert.equal(first.faux.state.callCount, 3, 'attempted compaction once');
+  // Context is still above threshold after the failure, yet no further retries fire.
+  await clock.advance(3 * HOUR);
+  assert.equal(first.faux.state.callCount, 3, 'does not retry the same tail');
+  assert.equal((await first.session.standing()).wakeAt, undefined);
+  await first.session.close();
+
+  // Reopening still remembers attemptedTail until new activity arrives.
+  const second = await open(
+    'failed-no-loop',
+    [fauxAssistantMessage('new reply'), fauxAssistantMessage('## Goal\nCompacted after new turn.')],
+    clock,
+    { idle: { enabled: true, threshold: 0.02 } },
+    100_000,
+  );
+  try {
+    await clock.advance(2 * HOUR);
+    assert.equal(second.faux.state.callCount, 0, 'reopen skips already-attempted tail');
+    await second.session.submit('fresh activity', 'r3', true);
+    await clock.settle();
+    await clock.advance(HOUR);
+    assert.equal(second.faux.state.callCount, 2, 'new tail compacts normally');
+    assert.equal((await second.session.root.context(BACKGROUND_CONTEXT)).head?.kind, 'pi.compaction');
+  } finally {
+    await second.session.close();
   }
 });

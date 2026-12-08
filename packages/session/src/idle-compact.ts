@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Message, MutableModels } from '@earendil-works/pi-ai';
 import { estimateContextTokens } from '@earendil-works/pi-ai/utils/estimate';
-import { defineDoc, LiveDoc, type Conversation, type EntryId, type Harness, type SetTimer } from '@earendil-works/pi-durable';
+import { DEFAULT_COMPACTION_POLICY, defineDoc, LiveDoc, type Conversation, type EntryId, type Harness, type SetTimer } from '@earendil-works/pi-durable';
 
 const ctx = BACKGROUND_CONTEXT;
 
@@ -9,7 +9,7 @@ const ctx = BACKGROUND_CONTEXT;
 export type IdleCompactionConfig = { enabled: boolean; threshold?: number };
 export type CompactionConfig = { idle?: IdleCompactionConfig };
 
-export const DEFAULT_IDLE_COMPACT_THRESHOLD = 0.1;
+export const DEFAULT_IDLE_COMPACT_THRESHOLD = 0.4;
 export const IDLE_COMPACT_MS = 60 * 60_000;
 
 type IdleCompactState = { lastActivityAt?: number; attemptedTail?: EntryId };
@@ -27,7 +27,8 @@ export function idleCompactionBudget(
   if (!idle?.enabled || !contextWindow || contextWindow <= 0) return undefined;
   const threshold = idle.threshold ?? DEFAULT_IDLE_COMPACT_THRESHOLD;
   const thresholdTokens = Math.max(1, Math.round(contextWindow * threshold));
-  return { thresholdTokens, keepRecentTokens: Math.max(1, Math.floor(thresholdTokens / 2)) };
+  const keepRecentTokens = Math.min(DEFAULT_COMPACTION_POLICY.keepRecentTokens, Math.max(1, Math.floor(thresholdTokens / 2)));
+  return { thresholdTokens, keepRecentTokens };
 }
 
 function latestMessageTimestamp(messages: readonly Message[]): number | undefined {
