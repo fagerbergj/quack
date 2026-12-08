@@ -1,0 +1,52 @@
+# Agent bundles reference
+
+This reference defines the `agents/<name>/agent.json` bundle schema, bundle pinning and lock rules, and the catalog of shipped agents in this repository. Source of truth: `packages/session/src/definition.ts` (`BUNDLE_KEYS`) and `tools/bundle-locks.ts`.
+
+## Bundle layout and schema
+
+Each shipped agent lives in `agents/<name>/` and contains `agent.json`, its prompt file (usually `prompt.md`), and `version.lock`. The `agent.json` schema is closed; unknown keys fail `tools/bundle-locks.ts` and `packages/runtime/src/validate.ts`.
+
+| Key | Required | Allowed values |
+| --- | --- | --- |
+| `name` | Yes | String matching `^[\w-][\w.-]*$`. |
+| `version` | Yes | Positive integer; increment on every change under `agents/<name>/`. |
+| `extensions` | Yes | Map of extension names to config objects (for example, `{ "google": {}, "home": {} }`). |
+| `status` | No | `"draft"` or `"promoted"`. |
+| `description` | No | Short plain-text description shown in agent listings. |
+| `model` | No | Pinned `"provider/modelId"` override. |
+| `reasoningEffort` | No | `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. |
+| `prompt` | No | Bare filename beside `agent.json` (no `/` or `\`). |
+| `exec` | No | `{ "timeoutSeconds": <number> }`. |
+| `retention` | No | `{ "idleDays": <number> }` (used by `@quack/schedules` retention sweep). |
+| `compaction` | No | `{ "idle": { "enabled": <boolean>, "threshold"?: <number in (0, 1)> } }`. |
+
+## Pinning and `version.lock` workflow
+
+1. Edit `agents/<name>/agent.json` or its prompt file.
+2. Increment `"version"` in `agents/<name>/agent.json`.
+3. Run `node tools/bundle-locks.ts` to recompute and rewrite `agents/<name>/version.lock`.
+
+How the distributor applies bundle updates:
+
+- **Digest enforcement** - On first use of `<name>/<version>`, the distributor records the bundle digest at `agent-versions/<name>/<version>/digest` in `QUACK_DATA_DIR`. A later mismatch for the same version number is rejected with HTTP `409`.
+- **Pinned sessions** - Existing sessions stay on the prompt snapshot pinned when they started, while picking up current `model` and `extensions.judge` settings on each restart.
+- **Standing Home sessions** - `home:` sessions refresh their full bundle snapshot on restart so prompt, extension, and compaction updates take effect immediately.
+
+## Shipped agents
+
+| Agent | Extensions | Purpose | Retention |
+| --- | --- | --- | --- |
+| `quack` | `google`, `home`, `memory`, `messages`, `subagent` | Front-door assistant (`home:` sessions): manages sessions, starts actions, and reads/triages mail, calendar, texts, and archive. | 30 days (idle compaction at 0.4) |
+| `daily-briefing` | `google`, `messages`, `memory` | Prepares scheduled daily life briefings covering calendar, unanswered texts, actionable emails, and archived notes. | 30 days |
+| `reviewer` | `judge`, `coding`, `github`, `research` (`report: false`), `subagent` | Reviews GitHub pull requests (`checkout_pr`) and posts judged reviews (`submit_review`). | 14 days |
+| `implementer` | `coding`, `github` (`role: "implementer"`), `subagent` | Checks out issues or PRs (`checkout_task`), edits code, and delivers commits/PRs (`deliver`). | 14 days |
+| `researcher` | `judge`, `coding`, `memory`, `research`, `subagent` | Researches technical questions via web search/fetch and shallow git clones to deliver judged reports. | *(none)* |
+| `contracts` | `judge`, `coding`, `contracts`, `subagent` | Designs and revises versioned REST, JSON Schema, and TypeScript specs in Contract Studio. | *(none)* |
+| `remarkable-ingest` | `workflows` (`remarkable.ingest`), `subagent` | Transcribes handwritten reMarkable notebooks into Markdown for archival. | *(none)* |
+| `sleeper-lineup` | `judge`, `workflows` (`sleeper.lineup`), `subagent`, `memory` | Weekly start/sit fantasy lineup recommendations. | 30 days |
+| `sleeper-waivers` | `judge`, `workflows` (`sleeper.waivers`), `subagent`, `memory` | Weekly waiver wire add/drop rankings sized in FAAB or priority. | 30 days |
+| `sleeper-trade-finder` | `judge`, `workflows` (`sleeper.trade-finder`), `subagent`, `memory` | Identifies actionable fantasy trade proposals from roster needs and market ranks. | 30 days |
+| `sleeper-trends` | `judge`, `workflows` (`sleeper.trends`), `subagent`, `memory` | Daily fantasy scout highlighting snap/target shifts and breakouts. | 30 days |
+| `sleeper-digest` | `judge`, `workflows` (`sleeper.digest`), `subagent`, `memory` | Weekly league recap and preview story with per-game notes. | 30 days |
+| `sleeper-history` | `judge`, `workflows` (`sleeper.history`), `subagent`, `memory` | Multi-season league history and draft report card narrative. | 30 days |
+| `sleeper-retro` | `judge`, `workflows` (`sleeper.retro`), `subagent` | Post-week lineup and waiver retrospective. | 30 days |

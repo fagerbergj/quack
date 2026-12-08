@@ -1,31 +1,53 @@
 # Quack
 
-Quack is a self-hosted agent server for local LLMs. A distributor runs one session process per conversation, each driving an agent bundle on pi-durable, and every sealed artifact can pass an independent judge before it counts. Extensions add the GitHub reviewer and implementer, Sleeper fantasy-football jobs, reMarkable ingest, research, schedules and contracts. A React web UI and the `quack` CLI talk to the distributor over REST and WebSocket.
+Quack is a self-hosted agent server for local and remote LLMs. A central distributor runs one isolated session process or gVisor container per conversation, drives versioned agent bundles on `pi-durable`, and lets an independent judge check sealed artifacts before delivery.
 
-## Layout
+## Capabilities
 
-- `packages/` - npm workspaces, TypeScript run directly by Node's type stripping. Core: `sdk` (the extension contract), `session`, `runtime`, `distributor`, `index`, `web`. Extensions: `judge`, `workflows`, `capacity`, `traces`, `github`, `home`, `sleeper`, `remarkable`, `research`, `contracts`, `schedules`. Tools: `eval`, `cli`.
-- `agents/` - agent bundles (`agent.json`, `prompt.md`, `version.lock`).
-- `tools/` - repo gates (`boundary`, `sloplint`, `dupl`, `bundle-locks`, `leak-check`), the QA rig and the reviewer bench.
-- `docs/` - the CLI, the QA rig, PR evidence and rollout checks.
-- `Dockerfile` - the one image every service runs from.
+- **Personal assistant and inbox triage** - Multi-account Gmail and Google Calendar (`@quack/google`), read-only Android SMS/RCS (`@quack/messages`), semantic session archive (`@quack/memory`), and scheduled daily briefings (`daily-briefing`).
+- **Engineering workflows** - GitHub pull request reviews and issue implementation (`@quack/github`), REST/TypeScript contract design in Contract Studio (`@quack/contracts`), and web/repo research reports (`@quack/research`).
+- **Additional extensions** - reMarkable notebook transcription (`@quack/remarkable`), Sleeper fantasy football workflows (`@quack/sleeper`), recurring cron schedules (`@quack/schedules`), and a built-in evaluation suite (`@quack/eval`).
+- **Interfaces** - React web UI behind forward-auth SSO and the `quack` operator CLI.
 
-## Build and test
+## Repository layout
 
-Needs Node 26.13 (`.node-version`). Everything runs from the repo root.
+- `packages/` - npm workspaces running TypeScript directly via Node type stripping.
+- `agents/` - Versioned agent bundles (`agent.json`, `prompt.md`, `version.lock`).
+- `tools/` - Repo gates (`boundary`, `sloplint`, `dupl`, `cycles`, `tangles`, `bundle-locks`, `oxlint-diff`, `leak-check`) and the Playwright QA rig (`tools/qa/`).
+- `docs/` - User guides, operator runbooks, reference tables, and contributor documentation.
+- `Dockerfile` - Single container image used by the distributor, docker gate, and session containers.
+
+## Quick start
+
+Quack requires Node 26.13 or newer (see `.node-version`). Run all commands from the repository root.
 
 ```bash
 npm ci
 npm run typecheck
-npm test                                  # node:test for packages and tools, then vitest for packages/web
-npm run sloplint -- diff origin/<trunk>   # after committing; reads commits only
-docker build .
+npm test
+npm run knip
 ```
 
-Three reMarkable tests need the `rmc` Python module: `pip install --no-deps -r packages/remarkable/requirements.txt`. The Postgres index tests skip unless `QUACK_TEST_DATABASE_URL` is set. The contracts tests need `oasdiff` on `PATH` (the version the Dockerfile pins).
+After committing a change, run the diff gates that CI runs on pull requests:
 
-## Run
+```bash
+npm run lint:ts -- origin/main
+npm run sloplint -- diff origin/main
+```
 
-`node packages/distributor/src/main.ts` serves the API and the web UI on `PORT` (default 8080), reading `QUACK_CONFIG` (the deployment file), `QUACK_AGENTS_DIR` and `QUACK_DATA_DIR`. `node packages/runtime/src/validate.ts` checks a deployment file, the bundles and every session's pinned agent before a rollout; see [docs/README.md](docs/README.md). The CLI is [docs/cli.md](docs/cli.md) and the QA rig is [docs/qa.md](docs/qa.md).
+Optional local test dependencies:
 
-CI (`.github/workflows/v1.yaml`) runs typecheck, tests and sloplint on every pull request, and each trunk push publishes `ghcr.io/fagerbergj/quack:v1-<sha>`.
+- **reMarkable render tests** - Install the Python `rmc` module with `pip install --no-deps -r packages/remarkable/requirements.txt`.
+- **Postgres catalog tests** - Set `QUACK_TEST_DATABASE_URL` to a Postgres 17 connection string (skipped when unset).
+- **Contracts diff tests** - Install `oasdiff` on `PATH` (pinned in `Dockerfile`).
+
+## Documentation
+
+Browse the full index in [docs/README.md](docs/README.md), or jump directly to a starting point:
+
+- **First local run** - [Getting started](docs/getting-started.md)
+- **Connect Gmail and Calendar** - [Configure Google](docs/guides/google.md)
+- **Pair Android SMS/RCS texts** - [Configure Google Messages](docs/guides/messages.md)
+- **Operator CLI** - [CLI reference](docs/reference/cli.md)
+- **Production deployment** - [Docker and gVisor deployment](docs/operations/deployment.md)
+- **Contributing extensions** - [Building extensions](docs/development/building-extensions.md)

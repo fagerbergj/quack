@@ -47,7 +47,7 @@ test('a live session container cannot see the distributor environment or other s
   }
 });
 
-// Keep in step with the egress proxy in docs/README.md.
+// Keep in step with the egress proxy in docs/operations/deployment.md.
 const PROXY_IMAGE = 'ubuntu/squid:6.6-24.04_edge@sha256:8a3baed477e2c282ab8aa5edad442f69873246964f225c5c2ae8364b6610963c';
 const SQUID_CONF = fileURLToPath(new URL('../egress/squid.conf', import.meta.url));
 

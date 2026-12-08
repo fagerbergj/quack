@@ -1,4 +1,4 @@
-// Judges recorded cases under one or more arms, N times, and prints the met table; an arm is label=ref[:decision-model][:reuse] (docs/README.md).
+// Judges recorded cases under one or more arms, N times, and prints the met table; an arm is label=ref[:decision-model][:reuse] (docs/development/evals.md).
 // Usage: see `usage` below; `--table <rows.jsonl>` prints the table of a rows file.
 import { randomInt } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
