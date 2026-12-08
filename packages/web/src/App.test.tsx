@@ -733,7 +733,7 @@ test('the rail links every area and marks the current one', async () => {
   routes['GET /agents'] = { agents: [] };
   render(<App />);
   const rail = screen.getAllByRole('navigation', { name: 'Main' })[0];
-  expect(within(rail).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/', '#/sessions', '#/artifacts', '#/sleeper', '#/agents', '#/remarkable', '#/schedules', '#/contracts', '#/evals', '#/memory', '#/settings']);
+  expect(within(rail).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/', '#/sessions', '#/artifacts', '#/sleeper', '#/agents', '#/remarkable', '#/schedules', '#/contracts', '#/evals', '#/memory', '#/google', '#/settings']);
   expect(within(rail).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   await userEvent.click(within(rail).getByRole('link', { name: 'Artifacts' }));
   expect(within(rail).getByRole('link', { name: 'Artifacts' })).toHaveAttribute('aria-current', 'page');
@@ -1853,7 +1853,7 @@ describe('bottom bar', () => {
     const rail = screen.getAllByRole('navigation', { name: 'Main' })[0]!;
     const top = () => [...rail.querySelectorAll(':scope > a')].map((l) => l.textContent);
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents']);
-    expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Schedules', 'Contracts', 'Evals', 'Memory', 'Settings']);
+    expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Schedules', 'Contracts', 'Evals', 'Memory', 'Google', 'Settings']);
     await userEvent.click(screen.getByRole('checkbox', { name: 'Sessions' }));
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents', 'Sessions']);
   });
@@ -2342,4 +2342,18 @@ test('a failed composer stop is reported', async () => {
   expect(alert.parentElement).toContainElement(stop);
   expect(stop).toBeEnabled();
   expect(stop).toHaveAttribute('aria-busy', 'false');
+});
+
+test('nav routes accept query strings and Google shows and clears the OAuth callback notice', async () => {
+  routes['GET /apps/google/status'] = {
+    configured: true,
+    missingEnv: [],
+    redirectUri: 'https://quack.example/apps/google/auth/callback',
+    accounts: [{ email: 'me@gmail.com', label: '', isDefault: true, connectedAt: '2026-12-08T00:00:00Z' }],
+  };
+  location.hash = '#/google?connected=me%40gmail.com';
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Google' })).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Connected me@gmail.com.');
+  expect(location.hash).toBe('#/google');
 });
