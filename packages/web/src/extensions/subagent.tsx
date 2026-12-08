@@ -7,11 +7,13 @@ import { useLoad } from '../useLoad.ts';
 const idOf = (details: unknown) => (details as { conversationId?: unknown } | null | undefined)?.conversationId;
 
 function Child({ sessionKey, id, rev }: { sessionKey: string; id: string; rev: number }) {
-  const { data: messages, error, reload } = useLoad(() => conversationMessages(sessionKey, id), [sessionKey, id, rev], undefined);
+  const { data, error, reload } = useLoad(() => conversationMessages(sessionKey, id), [sessionKey, id, rev], undefined);
   if (error) return <p className="m-0 text-[13px] text-danger">{`Could not load the subagent: ${error}`}</p>;
-  if (!messages) return <p className="m-0 text-[13px] text-muted">Loading…</p>;
+  if (!data) return <p className="m-0 text-[13px] text-muted">Loading…</p>;
+  const { messages, hasMore } = data;
   return (
     <div className="flex flex-col gap-2">
+      {hasMore && <p className="m-0 text-[12px] text-muted">{`Showing the latest ${messages.length} messages.`}</p>}
       {messages.length === 0 ? (
         <p className="m-0 text-[13px] text-muted">No messages yet.</p>
       ) : (

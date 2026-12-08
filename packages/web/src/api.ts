@@ -93,9 +93,10 @@ export const listVersions = async (key: string, kind: string): Promise<SealedArt
 export const listAllArtifacts = (q?: string) => listAll<Artifact>('artifacts', 'artifacts', q);
 /** Sealed versions as the session socket sends them, with the judge's verdicts. */
 export const sealedFrom = (artifacts: SealedArtifact[]) => artifacts.map(named);
-/** A subagent conversation's first 50 messages, as the session records them. */
-export const conversationMessages = async (key: string, conversation: string) =>
-  (await json<{ messages: Array<{ role: 'user' | 'assistant'; text: string }> }>(await apiFetch(`${base(key)}/messages?conversation=${encodeURIComponent(conversation)}&limit=50`))).messages;
+export type ConversationMessages = { messages: Array<{ role: 'user' | 'assistant'; text: string }>; hasMore?: boolean };
+/** A subagent conversation's newest messages (oldest first, capped at 200), as the session records them. */
+export const conversationMessages = async (key: string, conversation: string, limit = 200) =>
+  json<ConversationMessages>(await apiFetch(`${base(key)}/messages?conversation=${encodeURIComponent(conversation)}&limit=${limit}`));
 // Records a session's caller attached to its invocations (a PR's files and checks); empty when there are none.
 export const getMeta = async (key: string) => (await json<{ meta: Array<Record<string, unknown>> }>(await apiFetch(`${base(key)}/meta`))).meta;
 const housekeep = async (path: string, method: string, body: object) =>

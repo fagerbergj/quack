@@ -84,12 +84,23 @@ test('GET /artifacts lists sealed versions with their verdicts', async () => {
 });
 
 test('GET /messages returns the newest person and assistant messages, oldest first, capped by limit', async () => {
-  const h = await serve(defineExtension({ name: 'none' }), fauxAssistantMessage('first answer'), fauxAssistantMessage('second answer'));
+  const h = await serve(
+    defineExtension({ name: 'none' }),
+    fauxAssistantMessage(fauxToolCall('noop', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('first answer'),
+    fauxAssistantMessage('second answer'),
+  );
   await h.session.submit('first question', 'm-1', true);
   await h.session.submit('second question', 'm-2', true);
-  const read = async (query: string) => ((await (await fetch(`${h.base}/messages${query}`)).json()) as { messages: Array<{ role: string; text: string }> }).messages;
-  assert.deepEqual((await read('')).map((m) => [m.role, m.text]), [['user', 'first question'], ['assistant', 'first answer'], ['user', 'second question'], ['assistant', 'second answer']]);
-  assert.deepEqual((await read('?limit=2')).map((m) => m.text), ['second question', 'second answer']);
+  const read = async (query: string) => (await (await fetch(`${h.base}/messages${query}`)).json()) as { messages: Array<{ role: string; text: string }>; hasMore?: boolean };
+  const all = await read('');
+  assert.deepEqual(all.messages.map((m) => [m.role, m.text]), [['user', 'first question'], ['assistant', 'first answer'], ['user', 'second question'], ['assistant', 'second answer']]);
+  assert.equal(all.hasMore, undefined);
+  const capped = await read('?limit=2');
+  assert.deepEqual(capped.messages.map((m) => m.text), ['second question', 'second answer']);
+  assert.equal(capped.hasMore, true);
+  assert.equal((await read('?limit=-5')).messages.length, 4);
+  assert.equal((await read('?limit=4')).hasMore, undefined);
   await h.stop();
 });
 
