@@ -1,6 +1,6 @@
 {
   "name": "reviewer",
-  "version": 20,
+  "version": 21,
   "status": "promoted",
   "prompt": "prompt.md",
   "extensions": {

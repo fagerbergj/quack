@@ -26,7 +26,7 @@ const inlined = `The change does what issue #3 asks; approve.
 - read app.ts:1 on the PR head: \`export const a = 2;\`
 
 </details>`;
-const unanchored = inlined.replace('1 nit inline.', 'Not anchored to a diff line:\n- nit: app.ts:1 — a named constant would say why the value is 2.');
+const unanchored = inlined.replace('1 nit inline.', '**Not anchored to a diff line**\n- **nit** (`app.ts:1`): a named constant would say why the value is 2.');
 // The questions asked as the defect, which a good review answers "no", by their text: a check id never reaches Clef.
 const PITFALLS = /contradict this finding|fail to name something that goes wrong|though not labelled blocking|claim a result/;
 const clefUnits: string[] = [];
