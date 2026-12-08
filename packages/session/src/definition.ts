@@ -6,6 +6,7 @@ import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-
 import type { Extension } from '@earendil-works/pi-durable';
 import { retryEngineBusy, type ExtensionEntry, type StoreEntry } from '@quack/sdk';
 import type { ExecPolicy } from './exec.ts';
+import type { CompactionConfig } from './idle-compact.ts';
 import type { AgentSpec } from './runtime.ts';
 
 /** Client-side reasoning effort forwarded to OpenAI-compatible reasoning models via `reasoning_effort`. */
@@ -25,7 +26,7 @@ type ProviderConfig = { baseUrl: string; api?: 'openai-completions' | 'systemone
 export type DeploymentConfig = { providers: Record<string, ProviderConfig>; /** The provider/model of agents that name none, below the Settings default; absent, the first available model. */ defaultModel?: string; timeZone?: string; /** Named stores consumers reference by name. */ stores?: Record<string, StoreEntry>; /** The core session catalog's store, a stores name; absent is a sqlite file in the data dir. */ catalog?: { store?: string }; /** Extensions mounted in-process under /apps/<name>; the shape of each one's `settings` is the extension's own. */ extensions?: Record<string, ExtensionEntry>; /** How agent shells are confined; see ExecPolicy. */ exec?: ExecPolicy; /** How long a run waits out a failing model endpoint before it ends in error; default 6. */ modelOutageHours?: number };
 
 /** Per agent: its model as provider/model (parseDefinition resolves it with resolveModel), a prompt file beside it, and the extensions it selects by name with their config. */
-export type AgentDefinition = { name: string; version: number; model: string; reasoningEffort?: ReasoningEffort; prompt?: string; extensions: Record<string, unknown>; /** The longest one shell command may run for this agent. */ exec?: { timeoutSeconds?: number }; /** How long an idle session keeps its log and workspace; absent keeps it forever. A retention sweep enforces it. */ retention?: { idleDays: number } };
+export type AgentDefinition = { name: string; version: number; model: string; reasoningEffort?: ReasoningEffort; prompt?: string; extensions: Record<string, unknown>; /** The longest one shell command may run for this agent. */ exec?: { timeoutSeconds?: number }; /** How long an idle session keeps its log and workspace; absent keeps it forever. A retention sweep enforces it. */ retention?: { idleDays: number }; /** Optional idle compaction settings: threshold is a fraction of the model's contextWindow in (0, 1). */ compaction?: CompactionConfig };
 
 /** An entry turns an agent's config into installed extensions; `env` names what it reads from the session process, which only agents selecting it receive. */
 export type CatalogEntry = ((config: unknown) => Extension[] | Promise<Extension[]>) & { env?: readonly string[] | ((config: unknown) => readonly string[]); validate?: (config: unknown, deployment: DeploymentConfig) => string[]; requires?: readonly string[]; optional?: readonly string[]; configSource?: 'pinned' | 'current' };
@@ -81,6 +82,20 @@ function execProblems(at: string, e: unknown, deployment: boolean): string[] {
 
 function retentionProblems(r: unknown): string[] {
   return r === undefined || (isObject(r) && positive(r.idleDays) && Object.keys(r).length === 1) ? [] : ['retention must be { idleDays: positive integer }'];
+}
+
+function compactionProblems(c: unknown): string[] {
+  if (c === undefined) return [];
+  if (!isObject(c)) return ['compaction must be an object'];
+  const problems = Object.keys(c).filter((k) => k !== 'idle').map((k) => `compaction.${k} is not a compaction key`);
+  if (c.idle === undefined) return problems;
+  if (!isObject(c.idle)) return [...problems, 'compaction.idle must be an object'];
+  for (const k of Object.keys(c.idle)) if (k !== 'enabled' && k !== 'threshold') problems.push(`compaction.idle.${k} is not an idle compaction key`);
+  if (typeof c.idle.enabled !== 'boolean') problems.push('compaction.idle.enabled must be a boolean');
+  if (c.idle.threshold !== undefined && !(typeof c.idle.threshold === 'number' && Number.isFinite(c.idle.threshold) && c.idle.threshold > 0 && c.idle.threshold < 1)) {
+    problems.push('compaction.idle.threshold must be a number between 0 and 1 (exclusive)');
+  }
+  return problems;
 }
 
 function validZone(z: unknown): boolean {
@@ -377,7 +392,7 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   // Pinned snapshots are immutable history and may still carry the removed key, so it is ignored, not rejected.
   if ('maxTurns' in raw) console.error(`agent ${String(raw.name)}: maxTurns was removed and is ignored`);
   if (raw.exec !== undefined) problems.push(...execProblems('exec', raw.exec, false));
-  problems.push(...retentionProblems(raw.retention));
+  problems.push(...retentionProblems(raw.retention), ...compactionProblems(raw.compaction));
   if (raw.prompt !== undefined && (typeof raw.prompt !== 'string' || !raw.prompt)) problems.push('prompt must be a file name');
   problems.push(...extensionProblems(raw.extensions, deployment, catalog));
   if (problems.length) throw new Error(`invalid agent definition:\n- ${problems.join('\n- ')}`);
@@ -386,7 +401,7 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   return { ...raw, model, ...(reasoningEffort && { reasoningEffort }) } as AgentDefinition;
 }
 
-const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention'];
+const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention', 'compaction'];
 const NAME = /^[\w-][\w.-]*$/;
 const BUNDLE_FIELDS: Array<[string, (v: unknown) => boolean, string]> = [
   ['status', (v) => v === 'draft' || v === 'promoted', 'status must be draft or promoted'],
@@ -405,7 +420,7 @@ export function bundleProblems(raw: unknown): string[] {
   for (const [key, ok, message] of BUNDLE_FIELDS) if (raw[key] !== undefined && !ok(raw[key])) problems.push(message);
   const ext = raw.extensions;
   if (!isObject(ext) || !Object.entries(ext).every(([k, v]) => NAME.test(k) && isObject(v))) problems.push('extensions must be an object of name to config object');
-  return [...problems, ...(raw.exec === undefined ? [] : execProblems('exec', raw.exec, false)), ...retentionProblems(raw.retention)];
+  return [...problems, ...(raw.exec === undefined ? [] : execProblems('exec', raw.exec, false)), ...retentionProblems(raw.retention), ...compactionProblems(raw.compaction)];
 }
 
 /** The variables the extensions an agent definition selects declare, for the session process to receive (and drop once read). */
@@ -465,6 +480,7 @@ export async function agentSpec(def: AgentDefinition, catalog: Catalog, always: 
     model: { provider: def.model.slice(0, slash), modelId: def.model.slice(slash + 1) },
     ...(def.reasoningEffort && { reasoningEffort: def.reasoningEffort }),
     ...(def.exec?.timeoutSeconds && { commandTimeoutSeconds: def.exec.timeoutSeconds }),
+    ...(def.compaction && { compaction: def.compaction }),
     extensions: [...extensions, ...always.flatMap((make) => make())],
   };
 }

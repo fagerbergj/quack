@@ -28,6 +28,7 @@ export type MemoryAppOverrides = {
 type ParsedSearchBody = {
   query: string;
   mode: SearchMode;
+  sessionKey?: string;
   sourceKind?: SourceKind;
   artifactKind?: string;
   after?: string;
@@ -47,6 +48,7 @@ function parseSourceKind(raw: string | null): SourceKind | undefined | null {
 }
 
 function optionalSearchFilterProblem(b: Record<string, unknown>): string | undefined {
+  if (b.sessionKey !== undefined && (typeof b.sessionKey !== 'string' || !isSessionKey(b.sessionKey))) return 'sessionKey must be a valid session key';
   if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return 'sourceKind must be session or artifact';
   if (b.artifactKind !== undefined && typeof b.artifactKind !== 'string') return 'artifactKind must be a string';
   if (b.after !== undefined && !isIsoDate(b.after)) return 'after must be a YYYY-MM-DD date';
@@ -68,6 +70,7 @@ function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | 
     value: {
       query: b.query.trim(),
       mode,
+      sessionKey: b.sessionKey as string | undefined,
       sourceKind: b.sourceKind as SourceKind | undefined,
       artifactKind: b.artifactKind as string | undefined,
       after: b.after as string | undefined,

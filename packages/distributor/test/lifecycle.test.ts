@@ -162,3 +162,23 @@ test('a session with a process is read from its store on every page open, not fr
   const a = await driver.snapshot('research:live');
   assert.notEqual(await driver.snapshot('research:live'), a);
 });
+
+test('a standing home: session refreshes its agent-def snapshot from the current bundle on restart', async () => {
+  const { driver, launches, agentsDir } = await host();
+  const writeQuack = async (version: number, extensions: object, prompt: string) => {
+    await mkdir(join(agentsDir, 'quack'), { recursive: true });
+    await writeFile(join(agentsDir, 'quack', 'agent.json'), JSON.stringify({ name: 'quack', version, model: 'local/m', prompt: 'prompt.md', extensions }));
+    await writeFile(join(agentsDir, 'quack', 'prompt.md'), prompt);
+  };
+  await writeQuack(2, { home: {} }, 'old home prompt');
+  await driver.ensure('home:main', 'quack');
+  await driver.stop('home:main');
+
+  await writeQuack(6, { home: {}, memory: {} }, 'new home prompt with memory');
+  await driver.ensure('home:main');
+  const dir = launches[1].dir;
+  const refreshed = JSON.parse(await readFile(join(dir, 'agent-def', 'agent.json'), 'utf8'));
+  assert.equal(refreshed.version, 6);
+  assert.deepEqual(refreshed.extensions, { home: {}, memory: {} });
+  assert.equal(await readFile(join(dir, 'agent-def', 'prompt.md'), 'utf8'), 'new home prompt with memory');
+});

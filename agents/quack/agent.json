@@ -1,12 +1,18 @@
 {
   "name": "quack",
-  "version": 5,
+  "version": 6,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
     "home": {},
     "memory": {},
     "subagent": {}
+  },
+  "compaction": {
+    "idle": {
+      "enabled": true,
+      "threshold": 0.1
+    }
   },
   "retention": {
     "idleDays": 30

@@ -101,6 +101,13 @@ describe('MemoryDb & Hybrid RRF search', () => {
       assert.equal(rrf[0]!.id, 'research:rack#c0');
       assert.ok(rrf.some((h) => h.sessionKey === 'home:main'));
 
+      // Scoping to one sessionKey filters exclusively to that session and lifts maxPerSession to limit.
+      const scoped = await searchArchive(db, embedder, { query: 'rack', mode: 'rrf', sessionKey: 'research:rack', limit: 4 });
+      assert.equal(scoped.length, 4, 'single-session search lifts the default 2-per-session cap');
+      assert.ok(scoped.every((h) => h.sessionKey === 'research:rack'));
+      const scopedFts = await searchArchive(db, embedder, { query: 'rack', mode: 'fts', sessionKey: 'home:main', limit: 4 });
+      assert.deepEqual(scopedFts.map((h) => h.sessionKey), ['home:main']);
+
       const ftsOnly = await searchArchive(db, embedder, { query: 'CODA-56', mode: 'fts', sourceKind: 'session' });
       assert.equal(ftsOnly.length, 1);
       assert.equal(ftsOnly[0]!.sessionKey, 'home:main');

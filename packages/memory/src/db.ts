@@ -62,7 +62,7 @@ export type ArchiveStats = {
   dbBytes: number;
 };
 
-export type ChunkFilter = { sourceKind?: SourceKind; artifactKind?: string; after?: string; before?: string };
+export type ChunkFilter = { sessionKey?: string; sourceKind?: SourceKind; artifactKind?: string; after?: string; before?: string };
 
 type RawChunkRow = {
   id: string;
@@ -181,6 +181,10 @@ const splitCsv = (raw: string | null): string[] => (raw ? raw.split(',').filter(
 function filterWhere(filter: ChunkFilter, prefix = ''): { sql: string; params: string[] } {
   const clauses: string[] = [];
   const params: string[] = [];
+  if (filter.sessionKey) {
+    clauses.push(`${prefix}session_key = ?`);
+    params.push(filter.sessionKey);
+  }
   if (filter.sourceKind) {
     clauses.push(`${prefix}source_kind = ?`);
     params.push(filter.sourceKind);
@@ -201,6 +205,7 @@ function filterWhere(filter: ChunkFilter, prefix = ''): { sql: string; params: s
 }
 
 function matchesFilter(entry: EmbeddingEntry, filter: ChunkFilter): boolean {
+  if (filter.sessionKey && entry.sessionKey !== filter.sessionKey) return false;
   if (filter.sourceKind && entry.sourceKind !== filter.sourceKind) return false;
   if (filter.artifactKind && entry.artifactKind !== filter.artifactKind) return false;
   if (filter.after && (!entry.date || entry.date < filter.after)) return false;

@@ -109,7 +109,7 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
 
   async function runSearch(
     sourceKind: 'session' | 'artifact',
-    args: { query: string; limit?: number; artifact_kind?: string; after?: string; before?: string },
+    args: { query: string; limit?: number; session_key?: string; artifact_kind?: string; after?: string; before?: string },
     api: ToolApi,
     ctx: unknown,
   ) {
@@ -118,6 +118,7 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
       query: args.query,
       mode: 'rrf',
       sourceKind,
+      ...(args.session_key ? { sessionKey: args.session_key } : {}),
       ...(args.artifact_kind ? { artifactKind: args.artifact_kind } : {}),
       ...(args.after ? { after: args.after } : {}),
       ...(args.before ? { before: args.before } : {}),
@@ -149,9 +150,10 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
     }),
     defineTool({
       name: 'search_sessions',
-      description: 'Hybrid semantic + full-text search across archived personal chat sessions (home chats and interactive Sleeper follow-ups). Supports optional after/before (YYYY-MM-DD) date filters. Returns compact pointers with per-turn dates (prefer newer dates when hits conflict); follow up with read_archive for full verbatim text and paired assistant replies.',
+      description: 'Hybrid semantic + full-text search across archived personal chat sessions (home chats and interactive Sleeper follow-ups). Supports optional session_key (e.g. "home:main" to search your own earlier turns) and after/before (YYYY-MM-DD) date filters. Returns compact pointers with per-turn dates (prefer newer dates when hits conflict); follow up with read_archive for full verbatim text and paired assistant replies.',
       parameters: obj({
         query: str({ minLength: 1, description: 'Search query' }),
+        session_key: opt(str({ description: 'Optional session key filter (e.g. "home:main") to search within one session' })),
         after: opt(str({ description: 'Optional inclusive start date filter (YYYY-MM-DD)' })),
         before: opt(str({ description: 'Optional inclusive end date filter (YYYY-MM-DD)' })),
         limit: opt(int({ minimum: 1, maximum: 10, description: 'Max hits to return (default 6)' })),
