@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 6,
+  "version": 7,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
@@ -11,7 +11,7 @@
   "compaction": {
     "idle": {
       "enabled": true,
-      "threshold": 0.1
+      "threshold": 0.4
     }
   },
   "retention": {
