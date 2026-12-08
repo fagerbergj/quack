@@ -2343,3 +2343,17 @@ test('a failed composer stop is reported', async () => {
   expect(stop).toBeEnabled();
   expect(stop).toHaveAttribute('aria-busy', 'false');
 });
+
+test('nav routes accept query strings and Google shows and clears the OAuth callback notice', async () => {
+  routes['GET /apps/google/status'] = {
+    configured: true,
+    missingEnv: [],
+    redirectUri: 'https://quack.example/apps/google/auth/callback',
+    accounts: [{ email: 'me@gmail.com', label: '', isDefault: true, connectedAt: '2026-12-08T00:00:00Z' }],
+  };
+  location.hash = '#/google?connected=me%40gmail.com';
+  render(<App />);
+  expect(await screen.findByRole('heading', { name: 'Google' })).toBeInTheDocument();
+  expect(screen.getByRole('status')).toHaveTextContent('Connected me@gmail.com.');
+  expect(location.hash).toBe('#/google');
+});

@@ -108,3 +108,5 @@ export function cut(s: string): string {
 
 export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const plain = (full: string, text = cut(full)): Named => ({ title: text, full });
+export const textArg = (args: Record<string, unknown>, key: string): string =>
+  typeof args[key] === 'string' ? args[key].trim() : '';

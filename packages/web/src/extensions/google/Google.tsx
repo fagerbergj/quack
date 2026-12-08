@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus, updateGoogleAccount, type GoogleAccount } from './api.ts';
@@ -20,7 +20,6 @@ function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; o
     try {
       await updateGoogleAccount(account.email, { label });
       setEditing(false);
-      onError('');
       onUpdated();
     } catch (err) {
       onError((err as Error).message);
@@ -32,7 +31,6 @@ function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; o
   const setDefault = async () => {
     try {
       await updateGoogleAccount(account.email, { isDefault: true });
-      onError('');
       onUpdated();
     } catch (err) {
       onError((err as Error).message);
@@ -42,7 +40,6 @@ function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; o
   const disconnect = async () => {
     try {
       await disconnectGoogleAccount(account.email);
-      onError('');
       onUpdated();
     } catch (err) {
       onError((err as Error).message);
@@ -101,7 +98,16 @@ function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirect
 export function Google() {
   const { data: status, error: loadError, reload } = useLoad(getGoogleStatus, [], undefined);
   const [actionError, setActionError] = useState('');
-  const notice = readCallbackNotice();
+  const [notice] = useState(readCallbackNotice);
+  useEffect(() => {
+    if (typeof location !== 'undefined' && location.hash.includes('?')) {
+      history.replaceState(null, '', location.hash.slice(0, location.hash.indexOf('?')));
+    }
+  }, []);
+  const handleUpdated = () => {
+    setActionError('');
+    reload();
+  };
   const displayError = actionError || notice.error || (loadError === 'no such app' ? 'Google is not enabled on this server.' : loadError);
 
   return (
@@ -131,7 +137,7 @@ export function Google() {
             />
           ) : (
             <ListCard>
-              {status.accounts.map((a) => <AccountRow key={a.email} account={a} onUpdated={reload} onError={setActionError} />)}
+              {status.accounts.map((a) => <AccountRow key={a.email} account={a} onUpdated={handleUpdated} onError={setActionError} />)}
             </ListCard>
           )}
         </Section>
