@@ -1,5 +1,5 @@
 // Duplicated-code detection over token windows.
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 
 export const MIN_TOKENS = 80;
 

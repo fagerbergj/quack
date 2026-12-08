@@ -4,14 +4,14 @@ import { JsonView, parseJson } from './JsonView.tsx';
 
 /** Draws an extension's rendering of an artifact; if it throws, a plain fallback shows instead of taking the session view down. */
 export class ArtifactBoundary extends Component<{ artifact: SealedArtifact; children: ReactNode }, { failed: boolean }> {
-  state = { failed: false };
+  override state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  componentDidUpdate(prev: { artifact: SealedArtifact }) {
+  override componentDidUpdate(prev: { artifact: SealedArtifact }) {
     if (this.state.failed && prev.artifact !== this.props.artifact) this.setState({ failed: false });
   }
-  render() {
+  override render() {
     if (!this.state.failed) return this.props.children;
     const json = parseJson(this.props.artifact.content ?? '');
     return (

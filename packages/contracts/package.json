@@ -15,7 +15,7 @@
     "@stoplight/spectral-rulesets": "1.23.1",
     "ajv": "8.20.0",
     "liqe": "3.8.10",
-    "typescript": "^5.9.3"
+    "typescript": "^6.0.3"
   },
   "devDependencies": {
     "@quack/eval": "*",

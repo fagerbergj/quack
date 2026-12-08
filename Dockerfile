@@ -50,6 +50,7 @@ COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
+COPY --from=deps /app/packages/contracts/node_modules packages/contracts/node_modules
 COPY . .
 COPY --from=web /app/packages/web/dist /app/web
 # npm ci runs before the sources exist, so it links no bin for the workspace CLI.
