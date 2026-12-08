@@ -90,31 +90,53 @@ function changedTestFilesSince(root: string, ref: string): string[] {
   return matched;
 }
 
-async function runTestFile(root: string, absFile: string, outJson: string): Promise<PerTestCoverage[]> {
+function forwardHookWarnings(stderr: string): void {
+  for (const line of stderr.split('\n')) {
+    if (line.startsWith('test-coverage:')) console.error(line);
+  }
+}
+
+async function runTestFile(
+  root: string,
+  absFile: string,
+  outJson: string,
+): Promise<{ tests: PerTestCoverage[]; failed: boolean }> {
   const rel = relative(root, absFile).replace(/\\/g, '/');
   const args = ['--test', '--test-isolation=none', '--test-concurrency=1', '--import', HOOK_URL, absFile];
   const env = { ...process.env, QUACK_TEST_COV_OUT: outJson, QUACK_TEST_COV_ROOT: root, QUACK_TEST_COV_FILE: rel };
+  let failed = false;
   try {
-    await execFileAsync(process.execPath, args, { cwd: root, env, maxBuffer: 1 << 25 });
+    const { stderr } = await execFileAsync(process.execPath, args, { cwd: root, env, maxBuffer: 1 << 25 });
+    forwardHookWarnings(stderr);
   } catch (err: unknown) {
+    const stderr = (err as { stderr?: string }).stderr ?? '';
+    forwardHookWarnings(stderr);
     if (!existsSync(outJson)) {
-      const stderr = (err as { stderr?: string }).stderr ?? '';
       const stdout = (err as { stdout?: string }).stdout ?? '';
       throw new Error(`test file failed: ${rel}\n${stderr || stdout}`, { cause: err });
     }
+    failed = true;
     console.error(`test-coverage: ${rel} had test failures; keeping collected coverage`);
   }
   const raw = JSON.parse(readFileSync(outJson, 'utf8')) as RawHookTest[];
   const locs = extractTestLocations(absFile, readFileSync(absFile, 'utf8'));
   const cursor = new Map<string, number>();
-  return raw.map((t) => {
+  let unresolved = 0;
+  const tests = raw.map((t) => {
     const { line, endLine } = resolveTestLocation(locs, t.name, cursor);
+    if (line === 0) unresolved++;
     return { id: `${rel}::${t.name}`, file: rel, name: t.name, line, endLine, covered: t.covered };
   });
+  if (unresolved > 0) console.error(`test-coverage: ${unresolved} unresolved test location(s) in ${rel}`);
+  return { tests, failed };
 }
 
 /** Collect per-test V8 line and branch coverage across isolated test-file processes. */
-export async function collectCoverage(root: string, testFiles: readonly string[]): Promise<CoverageReport> {
+export async function collectCoverage(
+  root: string,
+  testFiles: readonly string[],
+  onFailedFile?: (file: string) => void,
+): Promise<CoverageReport> {
   const absFiles = [...new Set(testFiles.map((f) => resolve(root, f)))];
   if (absFiles.length === 0) return { version: 1, root, tests: [] };
 
@@ -127,7 +149,10 @@ export async function collectCoverage(root: string, testFiles: readonly string[]
     const worker = async (): Promise<void> => {
       while (nextIdx < absFiles.length) {
         const idx = nextIdx++;
-        results[idx] = await runTestFile(root, absFiles[idx]!, join(tmpDir, `${idx}.json`));
+        const file = absFiles[idx]!;
+        const res = await runTestFile(root, file, join(tmpDir, `${idx}.json`));
+        results[idx] = res.tests;
+        if (res.failed) onFailedFile?.(file);
       }
     };
     await Promise.all(Array.from({ length: workers }, () => worker()));
@@ -143,7 +168,10 @@ async function main(): Promise<void> {
   const fromDiff = args.diff ? changedTestFilesSince(root, args.diff) : [];
   const fromPositional = args.files.map((f) => resolve(process.cwd(), f));
   const allFiles = [...fromDiff.map((f) => join(root, f)), ...fromPositional];
-  const report = await collectCoverage(root, allFiles);
+  let hadFailures = false;
+  const report = await collectCoverage(root, allFiles, () => {
+    hadFailures = true;
+  });
   const json = `${JSON.stringify(report, null, 2)}\n`;
   if (args.out) {
     mkdirSync(dirname(resolve(args.out)), { recursive: true });
@@ -151,6 +179,7 @@ async function main(): Promise<void> {
   } else {
     process.stdout.write(json);
   }
+  if (hadFailures) process.exitCode = 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
