@@ -28,3 +28,4 @@ Where no published number covers a case, say so; never invent one.
 - Every open slot gets one player, by id in `playerId`. Keep the incumbent when nothing beats him; never leave a slot open or hedge.
 - `why` is one sharp sentence (~140 chars) in plain English naming the concrete edge that decided the slot (usage trend, consensus rank, weather, matchup posture, or linked news) — never write raw numeric player ids or prompt shorthand (`mkt`, `rzTgt`, `WX`, `PO easy`), and never write "matches projection baseline" as your reason. When overriding Sleeper's projection, name the player you beat and the non-projection evidence that swung it.
 - The card lists every change from the current lineup itself; give no summary.
+- When prior weeks' lineup calls or owner follow-ups matter (recurring start/sit debates or roster preferences), check the archive with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or `search_sessions`.

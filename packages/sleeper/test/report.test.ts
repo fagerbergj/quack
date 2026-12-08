@@ -264,7 +264,7 @@ test('the schedules service lists the two digest runs with their session keys an
   }
 });
 
-test('the digest and retro start on demand under their own week session keys', async () => {
+test('the digest starts on demand under its week session key and retired retro returns 404', async () => {
   const calls: Array<{ url: string; body: { input: string } }> = [];
   const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
   const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixtures), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', fetch: fake, now: () => new Date(AT) }));
@@ -272,8 +272,8 @@ test('the digest and retro start on demand under their own week session keys', a
   const post = (path: string) => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method: 'POST', headers: { authorization: 'Bearer t' } });
   try {
     assert.deepEqual(await (await post('/jobs/digest/runs?week=9')).json(), { sessionKey: 'sleeper:L1:9:digest' });
-    assert.deepEqual(await (await post('/jobs/retro/runs')).json(), { sessionKey: 'sleeper:L1:10:retro' });
-    assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?agent=sleeper-digest', 'http://d/sessions/sleeper%3AL1%3A10%3Aretro/invocations?agent=sleeper-retro']);
+    assert.equal((await post('/jobs/retro/runs')).status, 404);
+    assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?agent=sleeper-digest']);
     assert.deepEqual(JSON.parse(calls[0].body.input), RECAP);
   } finally {
     service.stop();

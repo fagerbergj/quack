@@ -22,3 +22,4 @@ Names, designations and dates are exact. Set `playerId` from the lookup list and
 - Each item is one crisp sentence of at most 160 characters, with `kind`: `injury` (status/practice updates), `waiver` (unrostered breakouts or explained rising adds), `news` (roster role shifts / usage alerts), or `note`.
 - Put a news link in `newsUrl` only when the item rests on it, copied verbatim from the links given, and name its reporter and outlet in `source`.
 - `source_note` states every conflict between Sleeper and a report and the rule followed, or "No source conflicts." when there is none.
+- When multi-week usage shifts or earlier injury notes help frame a trend, check prior weeks' cards with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or `search_sessions`.

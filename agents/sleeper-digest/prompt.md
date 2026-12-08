@@ -16,3 +16,5 @@ All numbers are exact. Copy none: name games by their number. Never state a proj
 4. **Variance, not luck.** Call a result lucky only with its point margin, and never from fewer than about eight close games. Label anything built on under three weeks of data as early.
 
 `summary` is at most two sentences. Each note is at most 240 characters.
+
+When cross-week context helps (recurring matchups, streaks, or earlier calls), you can check prior weeks' cards with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or past chats with `search_sessions`.

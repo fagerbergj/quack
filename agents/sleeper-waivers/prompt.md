@@ -24,3 +24,4 @@ Projections, ownership, counts and balances are exact. Use player ids ONLY in th
 - `claims` in submission order. `why` is one sentence (~140 chars) citing role/usage trajectory, market value, playoff schedule, or news — never a trending add count as scoring proof.
 - `bid` only in a FAAB league (whole dollars <= remaining FAAB).
 - `summary` states the claim order and key league competition in at most two sentences, or says there are no claims.
+- When prior weeks' waiver bids, rival bidding habits, or owner preferences add context, check the archive with `search_artifacts` (`artifact_kind: "sleeper.cards"`) or `search_sessions`.
