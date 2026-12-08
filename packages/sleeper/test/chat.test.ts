@@ -71,6 +71,7 @@ test('a scheduled start runs the workflow; a question after it gets a chat answe
   assert.match(CHAT_PROMPT, /no preamble/);
   assert.match(CHAT_PROMPT, /markdown links/);
   assert.match(CHAT_PROMPT, /never versions, check names, ids or scores/);
+  assert.match(CHAT_PROMPT, /search_artifacts.*search_sessions.*read_archive/);
   await s.close();
 });
 

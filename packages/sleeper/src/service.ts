@@ -5,7 +5,7 @@ import { startLineup } from './lineup/jobs.ts';
 import { startFinder } from './trades/jobs.ts';
 import { startTrends } from './trends/jobs.ts';
 import { startHistory } from './history/jobs.ts';
-import { startDigest, startRetro } from './report/jobs.ts';
+import { startDigest } from './report/jobs.ts';
 import { startWaivers } from './waivers/jobs.ts';
 import { takeSnapshot } from './snapshot.ts';
 import { openStore } from './store.ts';
@@ -50,7 +50,7 @@ const allow = (method: string, ...ok: string[]) => {
   if (!ok.includes(method)) throw new HttpError(405, 'method not allowed', ok.join(', '));
 };
 
-const PAGE_JOBS = { lineup: startLineup, waivers: startWaivers, trends: startTrends, digest: startDigest, retro: startRetro, 'trade-finder': startFinder, history: startHistory };
+const PAGE_JOBS = { lineup: startLineup, waivers: startWaivers, trends: startTrends, digest: startDigest, 'trade-finder': startFinder, history: startHistory };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 const cursor = pageCursor('snapshots');

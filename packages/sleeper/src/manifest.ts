@@ -39,6 +39,7 @@ export const manifest: ExtensionManifest = {
   settings: settingsProblems,
   app: sleeperApp,
   peers: ['schedules'],
+  // Keep retired `retro` in the allowlist so POST /jobs/retro/runs answers 404 from PAGE_JOBS rather than 401.
   pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
   evalAdapters: cardAdapters,
   artifactNotifications: [{ kind: cardsKind.kind, label: sleeperNotificationLabel }],
