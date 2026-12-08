@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
 import { Badge, Button, Card, EmptyState, type BadgeTone } from '../../ui/index.ts';
+import { useLoad } from '../../useLoad.ts';
 import { listRunTrials, type EvalRun, type EvalTrial } from './api.ts';
 import { fmtCost, fmtDuration, trackLabel } from './format.ts';
 
@@ -11,18 +11,8 @@ function trialBadge(t: EvalTrial): { label: string; tone: BadgeTone } {
 }
 
 /** Single-run trial and error inspector when there is no comparison baseline or a person inspects one run directly. */
-export function RunDetail({ run, onClose, onError }: { run: EvalRun; onClose: () => void; onError: (m: string) => void }) {
-  const [trials, setTrials] = useState<EvalTrial[]>();
-
-  useEffect(() => {
-    let live = true;
-    setTrials(undefined);
-    listRunTrials(run.id).then(
-      (rows) => { if (live) setTrials(rows); },
-      (err: unknown) => { if (live) onError((err as Error).message); },
-    );
-    return () => { live = false; };
-  }, [run.id, onError]);
+export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void }) {
+  const { data: trials, error } = useLoad(() => listRunTrials(run.id), [run.id], undefined);
 
   return (
     <Card className="flex flex-col gap-3">
@@ -35,11 +25,12 @@ export function RunDetail({ run, onClose, onError }: { run: EvalRun; onClose: ()
         </div>
         <Button size="sm" onClick={onClose}>Close</Button>
       </div>
-      {!trials ? (
+      {error && <p role="alert" className="m-0 text-xs text-danger">{error}</p>}
+      {!trials && !error ? (
         <p className="m-0 text-xs text-muted">Loading trials…</p>
-      ) : trials.length === 0 ? (
+      ) : trials && trials.length === 0 ? (
         <EmptyState title="No trials recorded for this run." />
-      ) : (
+      ) : trials ? (
         <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
           {trials.map((t) => {
             const badge = trialBadge(t);
@@ -59,7 +50,7 @@ export function RunDetail({ run, onClose, onError }: { run: EvalRun; onClose: ()
             );
           })}
         </ul>
-      )}
+      ) : null}
     </Card>
   );
 }

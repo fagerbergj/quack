@@ -306,7 +306,7 @@ type RunActions = ReturnType<typeof useRunActions>;
 
 export function ActiveComparison({ actions, datasetId, models = [], onError }: { actions: RunActions; datasetId?: string; models?: DeploymentModelRow[]; onError: (m: string) => void }) {
   if (actions.inspected) {
-    return <RunDetail key={actions.inspected.id} run={actions.inspected} onClose={() => actions.setInspected(undefined)} onError={onError} />;
+    return <RunDetail key={actions.inspected.id} run={actions.inspected} onClose={() => actions.setInspected(undefined)} />;
   }
   if (!actions.report) return null;
   return (
