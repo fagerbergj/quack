@@ -57,21 +57,23 @@ async function serve(driver: HostDriver, o: { timers?: Array<() => void>; outbox
   return { page, close, base };
 }
 
-// A stand-in session that records each input and answers only when the test says so.
+// A stand-in session that records each input and answers only when the test says so; `release` holds launch until queued inputs are in the outbox.
 async function standIn() {
   const http = createServer().listen(0);
   await new Promise((r) => http.once('listening', r));
   const wss = new WebSocketServer({ server: http });
   const inputs: Array<{ ws: ServerSocket; requestId: string }> = [];
   let arrived = () => {};
+  let release = () => {};
+  const gate = new Promise<void>((r) => (release = r));
   wss.on('connection', (s) => s.on('message', (d) => {
     const frame = JSON.parse(String(d));
     if (frame.type === 'input') (inputs.push({ ws: s, requestId: frame.requestId }), arrived());
   }));
-  const launch: Launch = async () => ({ url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, token: 't', stop: async () => {}, onExit: () => {} });
+  const launch: Launch = async () => (await gate, { url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, token: 't', stop: async () => {}, onExit: () => {} });
   const next = () => new Promise<void>((r) => (arrived = r));
-  const close = async () => (wss.close(), await new Promise((r) => http.close(r)));
-  return { launch, inputs, next, close };
+  const close = async () => (release(), wss.close(), await new Promise((r) => http.close(r)));
+  return { launch, inputs, next, release, close };
 }
 
 // Lets the outbox's own I/O turns run; the loop is bounded, so a broken exit fails the assertion after it rather than hanging.
@@ -203,6 +205,7 @@ test('a withdraw that races delivery is refused, and the row leaves every page o
     const shown = nextFrame(ws, (f) => f.type === 'queued' && f.items.length === 1);
     ws.send(input('on its way', 'r-1'));
     const [row] = (await shown).items;
+    fake.release();
     await sent;
     const refused = nextFrame(ws, (f) => f.type === 'error');
     ws.send(JSON.stringify({ type: 'withdraw', id: row.id }));
@@ -225,7 +228,10 @@ test('a queued send the session declines leaves the queue with its reason, namin
   try {
     await nextFrame(ws, (f) => f.type === 'view');
     const sent = fake.next();
+    const accepted = nextFrame(ws, (f) => f.type === 'accepted');
     ws.send(input('plan the trip', 'r-1'));
+    await accepted;
+    fake.release();
     await sent;
     const told = nextFrame(ws, (f) => f.type === 'error');
     const gone = nextFrame(ws, (f) => f.type === 'queued' && f.items.length === 0);
