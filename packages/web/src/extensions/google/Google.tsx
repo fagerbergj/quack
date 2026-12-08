@@ -62,7 +62,7 @@ function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; o
           {account.lastError ? (
             <p className="m-0 text-xs text-danger">{account.lastError}</p>
           ) : (
-            <p className="m-0 text-xs text-muted">Inbox &amp; personal calendar · never sends to others</p>
+            <p className="m-0 text-xs text-muted">Gmail &amp; Calendar · writes require approval</p>
           )}
         </div>
         <ActionMenu label={`Actions for ${account.email}`}>
