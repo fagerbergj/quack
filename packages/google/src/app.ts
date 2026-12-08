@@ -214,10 +214,6 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const b = await readJson(req);
       sendJson(res, 201, await gmail.createDraft(pickOne(optStr(b.account)).email, emailPayload(b)));
     }],
-    ['POST', /^\/gmail\/send$/, async (req, res) => {
-      const b = await readJson(req);
-      sendJson(res, 200, await gmail.send(pickOne(optStr(b.account)).email, emailPayload(b)));
-    }],
     ['POST', /^\/gmail\/modify$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
@@ -254,21 +250,13 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     ['POST', /^\/calendar\/events\/create$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
-      const event = await calendar.createEvent(acct.email, { calendarId: optStr(b.calendarId), summary: reqStr(b.summary, 'summary'), start: reqStr(b.start, 'start'), end: reqStr(b.end, 'end'), timeZone: optStr(b.timeZone), location: optStr(b.location), description: optStr(b.description), attendees: strArray(b.attendees) });
+      const event = await calendar.createEvent(acct.email, { calendarId: optStr(b.calendarId), summary: reqStr(b.summary, 'summary'), start: reqStr(b.start, 'start'), end: reqStr(b.end, 'end'), timeZone: optStr(b.timeZone), location: optStr(b.location), description: optStr(b.description) });
       sendJson(res, 201, { event });
     }],
     ['POST', /^\/calendar\/events\/update$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
-      const event = await calendar.updateEvent(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), summary: optStr(b.summary), start: optStr(b.start), end: optStr(b.end), timeZone: optStr(b.timeZone), location: typeof b.location === 'string' ? b.location : undefined, description: typeof b.description === 'string' ? b.description : undefined, attendees: strArray(b.attendees) });
-      sendJson(res, 200, { event });
-    }],
-    ['POST', /^\/calendar\/events\/rsvp$/, async (req, res) => {
-      const b = await readJson(req);
-      const status = reqStr(b.status, 'status');
-      if (status !== 'accepted' && status !== 'declined' && status !== 'tentative') throw httpErr(400, 'status must be accepted, declined, or tentative');
-      const acct = pickOne(optStr(b.account));
-      const event = await calendar.rsvp(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), status });
+      const event = await calendar.updateEvent(acct.email, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), summary: optStr(b.summary), start: optStr(b.start), end: optStr(b.end), timeZone: optStr(b.timeZone), location: typeof b.location === 'string' ? b.location : undefined, description: typeof b.description === 'string' ? b.description : undefined });
       sendJson(res, 200, { event });
     }],
     ['POST', /^\/calendar\/events\/delete$/, async (req, res) => {

@@ -111,7 +111,7 @@ export function createCalendarClient(call: AuthFetcher, defaultTimeZone?: string
       return { account, busy };
     },
     async createEvent(account: string, opts: {
-      calendarId?: string; summary: string; start: string; end: string; timeZone?: string; location?: string; description?: string; attendees?: string[];
+      calendarId?: string; summary: string; start: string; end: string; timeZone?: string; location?: string; description?: string;
     }): Promise<CalendarEvent> {
       const calId = opts.calendarId || 'primary';
       const tz = opts.timeZone ?? defaultTimeZone;
@@ -121,13 +121,12 @@ export function createCalendarClient(call: AuthFetcher, defaultTimeZone?: string
         end: eventTime(opts.end, tz),
         ...(opts.location !== undefined && { location: opts.location }),
         ...(opts.description !== undefined && { description: opts.description }),
-        ...(opts.attendees?.length && { attendees: opts.attendees.map((email) => ({ email })) }),
       };
-      const res = await call<RawEvent>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events`, { method: 'POST', body: JSON.stringify(body) });
+      const res = await call<RawEvent>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events?sendUpdates=none`, { method: 'POST', body: JSON.stringify(body) });
       return toEvent(account, calId, res);
     },
     async updateEvent(account: string, opts: {
-      calendarId?: string; eventId: string; summary?: string; start?: string; end?: string; timeZone?: string; location?: string; description?: string; attendees?: string[];
+      calendarId?: string; eventId: string; summary?: string; start?: string; end?: string; timeZone?: string; location?: string; description?: string;
     }): Promise<CalendarEvent> {
       const calId = opts.calendarId || 'primary';
       const tz = opts.timeZone ?? defaultTimeZone;
@@ -137,34 +136,16 @@ export function createCalendarClient(call: AuthFetcher, defaultTimeZone?: string
         ...(opts.end !== undefined && { end: eventTime(opts.end, tz) }),
         ...(opts.location !== undefined && { location: opts.location }),
         ...(opts.description !== undefined && { description: opts.description }),
-        ...(opts.attendees !== undefined && { attendees: opts.attendees.map((email) => ({ email })) }),
       };
-      const res = await call<RawEvent>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}`, {
+      const res = await call<RawEvent>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}?sendUpdates=none`, {
         method: 'PATCH',
         body: JSON.stringify(patch),
       });
       return toEvent(account, calId, res);
     },
-    async rsvp(account: string, opts: { calendarId?: string; eventId: string; status: 'accepted' | 'declined' | 'tentative' }): Promise<CalendarEvent> {
-      const calId = opts.calendarId || 'primary';
-      const url = `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}`;
-      const current = await call<RawEvent>(account, url);
-      const attendees = current.attendees ?? [];
-      let matched = false;
-      const updated = attendees.map((a) => {
-        if (a.self || a.email.toLowerCase() === account.toLowerCase()) {
-          matched = true;
-          return { ...a, responseStatus: opts.status };
-        }
-        return a;
-      });
-      if (!matched) updated.push({ email: account, responseStatus: opts.status });
-      const res = await call<RawEvent>(account, url, { method: 'PATCH', body: JSON.stringify({ attendees: updated }) });
-      return toEvent(account, calId, res);
-    },
     async deleteEvent(account: string, opts: { calendarId?: string; eventId: string }) {
       const calId = opts.calendarId || 'primary';
-      await call<unknown>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}`, { method: 'DELETE' });
+      await call<unknown>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}?sendUpdates=none`, { method: 'DELETE' });
       return { account, calendarId: calId, eventId: opts.eventId, deleted: true };
     },
   };

@@ -107,8 +107,8 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.match(agent.instructions!, /^You are quack's front door/);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_rsvp', 'calendar_update_event',
-    'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_send', 'gmail_trash',
+    'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
+    'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
     'google_accounts', 'list_sessions', 'read_archive', 'read_session', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));

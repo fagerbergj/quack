@@ -209,7 +209,11 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
         payload: { headers: [{ name: 'From', value: 'boss@corp.com' }, { name: 'To', value: 'work@corp.com' }, { name: 'Subject', value: 'Roadmap' }, { name: 'Date', value: 'Tue' }] },
       });
     }
-    if (url.endsWith('/gmail/v1/users/me/messages/send')) return Response.json({ id: 'sent-1', threadId: 'th-p1' });
+    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/modify')) return Response.json({ id: 'm-p1', labelIds: ['ARCHIVE'] });
+    if (url.includes('/calendar/v3/calendars/primary/events?sendUpdates=none') && method === 'POST') {
+      const b = JSON.parse(rawBody!);
+      return Response.json({ id: 'ev-new', summary: b.summary, start: b.start, end: b.end });
+    }
     if (url.includes('/calendar/v3/calendars/primary/events?')) {
       return Response.json({
         items: [{
@@ -219,12 +223,6 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
           end: { dateTime: auth === 'Bearer tok-p' ? '2026-12-09T15:00:00Z' : '2026-12-09T13:30:00Z' },
         }],
       });
-    }
-    if (url.endsWith('/calendar/v3/calendars/primary/events/ev-w') && method === 'GET') {
-      return Response.json({ id: 'ev-w', summary: 'Standup', start: { dateTime: '2026-12-09T13:00:00Z' }, end: { dateTime: '2026-12-09T13:30:00Z' }, attendees: [{ email: 'boss@corp.com', responseStatus: 'accepted' }, { email: 'work@corp.com', responseStatus: 'needsAction' }] });
-    }
-    if (url.endsWith('/calendar/v3/calendars/primary/events/ev-w') && method === 'PATCH') {
-      return Response.json({ id: 'ev-w', summary: 'Standup', start: { dateTime: '2026-12-09T13:00:00Z' }, end: { dateTime: '2026-12-09T13:30:00Z' }, attendees: JSON.parse(rawBody!).attendees });
     }
     return Response.json({});
   }) as typeof fetch;
@@ -261,16 +259,17 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     const calText = textOf(calOut);
     assert.ok(calText.indexOf('Standup') < calText.indexOf('Dentist'), 'events merged and sorted chronologically');
 
-    // 4. Write without account fails cleanly before opening an approval when multiple accounts exist.
-    const ambiguous = await byName('gmail_send').execute({ to: 'x@ex.com', subject: 'Hi', body: 'Hello' } as never, {} as never, {} as never);
+    // 4. Write without account fails cleanly before opening an approval when multiple accounts exist; no outbound send/rsvp tools exist.
+    assert.equal(tools.some((t) => t.name === 'gmail_send' || t.name === 'calendar_rsvp'), false);
+    const ambiguous = await byName('gmail_modify_labels').execute({ messageId: 'm-p1', removeLabels: ['INBOX'] } as never, {} as never, {} as never);
     assert.equal(ambiguous.isError, true);
     assert.match(textOf(ambiguous), /Multiple Google accounts connected/);
 
-    // 5. End-to-end gated write inside a real session pauses for approval with resolved account email, then executes on approve.
+    // 5. End-to-end gated writes inside a real session pause for approval with resolved account email, then execute on approve.
     const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
     faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('gmail_send', { account: 'personal', to: 'clinic@ex.com', subject: 'Confirm', body: 'See you Tuesday' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('calendar_rsvp', { account: 'work@corp.com', eventId: 'ev-w', status: 'accepted' }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { account: 'personal', messageId: 'm-p1', removeLabels: ['INBOX', 'UNREAD'] }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('calendar_create_event', { account: 'work@corp.com', summary: 'Pay electric bill', start: '2026-12-10', end: '2026-12-11' }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('Done.'),
     ]);
     const models = createModels();
@@ -292,26 +291,27 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       }).finally(() => watch.stop());
     };
     try {
-      await s.submit('confirm appointment and accept standup', 'r-1');
-      // Wait for first approval (gmail_send) and verify it has NOT sent yet.
+      await s.submit('archive reminder and add todo event', 'r-1');
+      // Wait for first approval (gmail_modify_labels) and verify it has NOT modified yet.
       let open = await waitForApproval();
       assert.equal(open.length, 1);
-      assert.equal(open[0]!.tool, 'gmail_send');
+      assert.equal(open[0]!.tool, 'gmail_modify_labels');
       assert.equal((open[0]!.args as { account: string }).account, 'personal@gmail.com', 'label resolved to concrete email on approval card');
-      assert.equal(sentRequests.some((r) => r.url.endsWith('/messages/send')), false, 'nothing sent before approval');
+      assert.equal(sentRequests.some((r) => r.url.endsWith('/modify')), false, 'nothing modified before approval');
       await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
-      // Wait for second approval (calendar_rsvp).
+      // Wait for second approval (calendar_create_event).
       open = await waitForApproval();
       assert.equal(open.length, 1);
-      assert.equal(open[0]!.tool, 'calendar_rsvp');
+      assert.equal(open[0]!.tool, 'calendar_create_event');
       await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
-      const res = await s.submit('confirm appointment and accept standup', 'r-1', true);
+      const res = await s.submit('archive reminder and add todo event', 'r-1', true);
       assert.equal(res.status, 'done');
-      assert.equal(sentRequests.some((r) => r.url.endsWith('/messages/send')), true);
-      const rsvpPatch = sentRequests.find((r) => r.method === 'PATCH' && r.url.endsWith('/events/ev-w'));
-      assert.deepEqual(rsvpPatch?.body, { attendees: [{ email: 'boss@corp.com', responseStatus: 'accepted' }, { email: 'work@corp.com', responseStatus: 'accepted' }] });
+      assert.equal(sentRequests.some((r) => r.url.endsWith('/m-p1/modify')), true);
+      const created = sentRequests.find((r) => r.method === 'POST' && r.url.includes('/events?sendUpdates=none'));
+      assert.ok(created, 'calendar event created with sendUpdates=none');
+      assert.deepEqual(created.body, { summary: 'Pay electric bill', start: { date: '2026-12-10' }, end: { date: '2026-12-11' } });
     } finally {
       await s.close();
     }

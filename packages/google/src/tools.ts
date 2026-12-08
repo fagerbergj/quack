@@ -1,5 +1,5 @@
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
-import { arr, int, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
+import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { appEndpoint, gated } from '@quack/sdk';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
@@ -217,8 +217,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
         return ok(`${lines}${formatErrors(res.data.errors)}`);
       },
     }),
-    gatedWrite('gmail_create_draft', 'Create a Gmail draft.', emailMsgParams, '/gmail/drafts', (d) => `Created draft ${String(d.draftId)} in ${String(d.account)}.`),
-    gatedWrite('gmail_send', 'Send an email from a connected Gmail account.', emailMsgParams, '/gmail/send', (d) => `Sent email ${String(d.messageId)} (thread ${String(d.threadId)}) from ${String(d.account)}.`),
+    gatedWrite('gmail_create_draft', 'Save a private Gmail draft (never sends email).', emailMsgParams, '/gmail/drafts', (d) => `Created draft ${String(d.draftId)} in ${String(d.account)}.`),
     gatedWrite(
       'gmail_modify_labels',
       'Modify labels on a Gmail message or thread (e.g. remove INBOX to archive, remove UNREAD to mark read).',
@@ -235,28 +234,21 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
     ),
     gatedWrite(
       'calendar_create_event',
-      'Create a Google Calendar event (start/end as RFC 3339 timestamps or YYYY-MM-DD for all-day).',
-      obj({ account: accountParam, calendarId: opt(str()), summary: str(), start: str(), end: str(), timeZone: opt(str()), location: opt(str()), description: opt(str()), attendees: opt(arr(str())) }, { open: true }),
+      'Create a personal Google Calendar event (start/end as RFC 3339 timestamps or YYYY-MM-DD for all-day; never emails external attendees).',
+      obj({ account: accountParam, calendarId: opt(str()), summary: str(), start: str(), end: str(), timeZone: opt(str()), location: opt(str()), description: opt(str()) }, { open: true }),
       '/calendar/events/create',
       (d) => { const e = d.event as CalendarEvent; return `Created event "${e.summary}" (${e.start} → ${e.end}, id=${e.id}) on ${e.account}.`; },
     ),
     gatedWrite(
       'calendar_update_event',
-      'Update fields on an existing Google Calendar event.',
-      obj({ account: accountParam, calendarId: opt(str()), eventId: str(), summary: opt(str()), start: opt(str()), end: opt(str()), timeZone: opt(str()), location: opt(str()), description: opt(str()), attendees: opt(arr(str())) }, { open: true }),
+      'Update fields on an existing personal Google Calendar event (never emails external attendees).',
+      obj({ account: accountParam, calendarId: opt(str()), eventId: str(), summary: opt(str()), start: opt(str()), end: opt(str()), timeZone: opt(str()), location: opt(str()), description: opt(str()) }, { open: true }),
       '/calendar/events/update',
       (d) => { const e = d.event as CalendarEvent; return `Updated event "${e.summary}" (${e.start} → ${e.end}, id=${e.id}) on ${e.account}.`; },
     ),
     gatedWrite(
-      'calendar_rsvp',
-      'RSVP (accepted, declined, or tentative) to a Google Calendar event for the connected account.',
-      obj({ account: accountParam, calendarId: opt(str()), eventId: str(), status: union([lit('accepted'), lit('declined'), lit('tentative')]) }, { open: true }),
-      '/calendar/events/rsvp',
-      (d) => { const e = d.event as CalendarEvent; return `Updated RSVP for "${e.summary}" (id=${e.id}) on ${e.account}.`; },
-    ),
-    gatedWrite(
       'calendar_delete_event',
-      'Delete a Google Calendar event.',
+      'Delete a personal Google Calendar event (never emails external attendees).',
       obj({ account: accountParam, calendarId: opt(str()), eventId: str() }, { open: true }),
       '/calendar/events/delete',
       (d) => `Deleted event ${String(d.eventId)} from ${String(d.account)}.`,

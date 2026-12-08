@@ -164,14 +164,6 @@ export function createGmailClient(call: AuthFetcher) {
       const res = await call<{ id: string; message?: { id: string; threadId: string } }>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
     },
-    async send(account: string, input: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string }) {
-      const raw = buildRawMessage(input);
-      const res = await call<{ id: string; threadId: string }>(account, `${GMAIL_BASE}/messages/send`, {
-        method: 'POST',
-        body: JSON.stringify({ raw, ...(input.threadId && { threadId: input.threadId }) }),
-      });
-      return { account, messageId: res.id, threadId: res.threadId };
-    },
     async modifyLabels(account: string, opts: { messageId?: string; threadId?: string; addLabels?: string[]; removeLabels?: string[] }) {
       const body = JSON.stringify({ addLabelIds: opts.addLabels ?? [], removeLabelIds: opts.removeLabels ?? [] });
       if (opts.threadId) {
