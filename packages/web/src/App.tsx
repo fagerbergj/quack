@@ -44,7 +44,7 @@ const ROUTES = new Set<Route>([...(import.meta.env.DEV ? ['design'] : []), 'more
 
 function navRoute(hash: string): Route {
   if (hash === '#/' || hash === '') return 'home';
-  const name = /^#\/(\w+)(?:\/[^/?]+)?\/?$/.exec(hash)?.[1];
+  const name = /^#\/(\w+)(?:\/[^/?]+)?(?:\?[^?#]*)?\/?$/.exec(hash)?.[1];
   return name && ROUTES.has(name) ? name : 'sessions';
 }
 

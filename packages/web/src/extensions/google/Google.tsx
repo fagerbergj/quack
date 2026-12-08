@@ -1,0 +1,147 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
+import { useLoad } from '../../useLoad.ts';
+import { connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus, updateGoogleAccount, type GoogleAccount } from './api.ts';
+
+function readCallbackNotice(): { connected?: string; error?: string } {
+  const hash = typeof location === 'undefined' ? '' : location.hash;
+  const q = hash.includes('?') ? new URLSearchParams(hash.slice(hash.indexOf('?') + 1)) : undefined;
+  return { connected: q?.get('connected') ?? undefined, error: q?.get('error') ?? undefined };
+}
+
+function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; onUpdated: () => void; onError: (m: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [label, setLabel] = useState(account.label);
+  const [busy, setBusy] = useState(false);
+
+  const saveLabel = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await updateGoogleAccount(account.email, { label });
+      setEditing(false);
+      onUpdated();
+    } catch (err) {
+      onError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setDefault = async () => {
+    try {
+      await updateGoogleAccount(account.email, { isDefault: true });
+      onUpdated();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const disconnect = async () => {
+    try {
+      await disconnectGoogleAccount(account.email);
+      onUpdated();
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  return (
+    <li className="flex flex-col gap-2 px-4 py-3">
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-[14.5px] font-semibold text-ink">{account.email}</span>
+            {account.label && <Badge tone="neutral">{account.label}</Badge>}
+            {account.isDefault && <Badge tone="success">Default</Badge>}
+            {account.lastError && <Badge tone="danger">Reconnect needed</Badge>}
+          </div>
+          {account.lastError ? (
+            <p className="m-0 text-xs text-danger">{account.lastError}</p>
+          ) : (
+            <p className="m-0 text-xs text-muted">Gmail &amp; Calendar · writes require approval</p>
+          )}
+        </div>
+        <ActionMenu label={`Actions for ${account.email}`}>
+          <MenuItem onSelect={() => (setLabel(account.label), setEditing((v) => !v))}>Edit label</MenuItem>
+          {!account.isDefault && <MenuItem onSelect={() => void setDefault()}>Set as default</MenuItem>}
+          <MenuItem onSelect={() => location.assign(connectGoogleUrl(account.email))}>Reconnect</MenuItem>
+          <MenuItem tone="danger" onSelect={() => void disconnect()}>Disconnect</MenuItem>
+        </ActionMenu>
+      </div>
+      {editing && (
+        <form onSubmit={saveLabel} className="flex flex-wrap items-end gap-2 pt-1">
+          <Field label="Nickname" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. personal or work" wrapperClassName="min-w-44 flex-1" />
+          <Button type="submit" size="sm" variant="primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
+          <Button size="sm" onClick={() => setEditing(false)}>Cancel</Button>
+        </form>
+      )}
+    </li>
+  );
+}
+
+function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirectUri: string }) {
+  return (
+    <Card className="flex flex-col gap-2.5">
+      <h2 className="m-0 text-[15px] font-semibold text-ink">Google OAuth setup required</h2>
+      <p className="m-0 text-[13px] text-ink-2">
+        Set <code className="font-mono text-xs">{missingEnv.join(', ')}</code> in the server environment, then register this Authorized Redirect URI in Google Cloud Console:
+      </p>
+      <code className="block overflow-x-auto rounded-lg bg-soft px-3 py-2 font-mono text-xs text-ink">{redirectUri}</code>
+      <p className="m-0 text-xs text-muted">
+        Enable the Gmail API and Google Calendar API, and set the OAuth consent screen publishing status to In production (unverified) so refresh tokens do not expire after 7 days.
+      </p>
+    </Card>
+  );
+}
+
+export function Google() {
+  const { data: status, error: loadError, reload } = useLoad(getGoogleStatus, [], undefined);
+  const [actionError, setActionError] = useState('');
+  const [notice] = useState(readCallbackNotice);
+  useEffect(() => {
+    if (typeof location !== 'undefined' && location.hash.includes('?')) {
+      history.replaceState(null, '', location.hash.slice(0, location.hash.indexOf('?')));
+    }
+  }, []);
+  const handleUpdated = () => {
+    setActionError('');
+    reload();
+  };
+  const displayError = actionError || notice.error || (loadError === 'no such app' ? 'Google is not enabled on this server.' : loadError);
+
+  return (
+    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
+      <PageHeader
+        title="Google"
+        lead={status ? `${status.accounts.length} connected ${status.accounts.length === 1 ? 'account' : 'accounts'}` : 'Gmail & Calendar'}
+        actions={
+          status?.configured ? (
+            <Button variant="primary" onClick={() => location.assign(connectGoogleUrl())}>Connect account</Button>
+          ) : undefined
+        }
+      />
+      {notice.connected && (
+        <p role="status" className="m-0 rounded-xl border border-line bg-success-bg/50 px-3.5 py-2.5 text-sm text-success">
+          Connected {notice.connected}.
+        </p>
+      )}
+      {displayError && <p role="alert" className="m-0 text-sm text-danger">{displayError}</p>}
+      {status && !status.configured && <SetupCard missingEnv={status.missingEnv} redirectUri={status.redirectUri} />}
+      {status?.configured && (
+        <Section title="Connected accounts">
+          {status.accounts.length === 0 ? (
+            <EmptyState
+              title="No Google accounts connected yet."
+              detail="Connect one or more Google accounts so Quack can read your email and calendar. Every modification requires your approval."
+            />
+          ) : (
+            <ListCard>
+              {status.accounts.map((a) => <AccountRow key={a.email} account={a} onUpdated={handleUpdated} onError={setActionError} />)}
+            </ListCard>
+          )}
+        </Section>
+      )}
+    </div>
+  );
+}
