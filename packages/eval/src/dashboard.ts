@@ -29,7 +29,7 @@ export function subjectLabel(subject: EvalSubject): string {
   return `${base}${effort}${prompt}`;
 }
 
-function trialScore(t: EvalTrial): number | null {
+export function trialScore(t: EvalTrial): number | null {
   if (typeof t.verdict?.score === 'number') return t.verdict.score;
   const a = t.assertions as AgentTrialAssertions | undefined;
   return typeof a?.finalScore === 'number' ? a.finalScore : null;

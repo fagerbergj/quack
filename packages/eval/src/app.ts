@@ -12,13 +12,14 @@ import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial,
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
-import { buildDashboard } from './dashboard.ts';
+import { buildDashboard, trialScore } from './dashboard.ts';
 import { buildLeaderboard } from './leaderboard.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
 import { readSession } from './record.ts';
 import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
+import { classifyTrialFailure } from './stats.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
 import type { AbWinner, AgentCriteria, AgentSubject, EnvironmentProfile, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate, ModelRef } from './types.ts';
@@ -114,6 +115,7 @@ const isModelRef = (v: unknown): boolean =>
 
 const MAX_TIMEOUT_MS = 4 * 60 * 60_000;
 const NETWORK_MODES = new Set(['strict-offline', 'record', 'live']);
+const SLEEPER_MODES = new Set(['pinned-facts']);
 
 function validateEnvironment(raw: unknown): EnvironmentProfile | undefined {
   if (raw === undefined || raw === null) return undefined;
@@ -121,6 +123,9 @@ function validateEnvironment(raw: unknown): EnvironmentProfile | undefined {
   const e = raw as Record<string, unknown>;
   const mode = e.networkMode ?? 'strict-offline';
   if (typeof mode !== 'string' || !NETWORK_MODES.has(mode)) throw new BadRequest('environment.networkMode must be "strict-offline", "record", or "live"');
+  if (e.sleeperMode !== undefined && (typeof e.sleeperMode !== 'string' || !SLEEPER_MODES.has(e.sleeperMode))) {
+    throw new BadRequest('environment.sleeperMode must be "pinned-facts"');
+  }
   if (e.timeoutMs !== undefined && (!Number.isInteger(e.timeoutMs) || (e.timeoutMs as number) < 1000 || (e.timeoutMs as number) > MAX_TIMEOUT_MS)) {
     throw new BadRequest(`environment.timeoutMs must be an integer between 1000 and ${MAX_TIMEOUT_MS}`);
   }
@@ -524,7 +529,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/suites\/([^/]+)$/, ({ method, match, res }) => {
       if (method === 'GET') return void send(res, 200, needSuite(match[1]));
       if (method !== 'DELETE') return void methodNotAllowed(res, 'GET, DELETE');
-      if (!store.deleteSuite(decodeParam(match[1]))) throw new NotFound('no such suite');
+      if (!store.deleteSuite(needSuite(match[1]).id)) throw new NotFound('no such suite');
       res.writeHead(204).end();
     }],
     [/^\/runs$/, async ({ method, url, req, res }) => {
@@ -535,7 +540,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 201, startRun(await readJson(req)));
     }],
     [/^\/runs\/([^/]+)\/watch$/, (c) => (c.method === 'GET' ? watchRun(c) : methodNotAllowed(c.res, 'GET'))],
-    [/^\/runs\/([^/]+)\/trials$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, { trials: store.listTrials(needRun(match[1]).id) }) : methodNotAllowed(res, 'GET'))],
+    [/^\/runs\/([^/]+)\/trials$/, ({ method, match, res }) => (method === 'GET'
+      ? send(res, 200, { trials: store.listTrials(needRun(match[1]).id).map((t) => ({ ...t, score: trialScore(t), failureCategory: classifyTrialFailure(t) })) })
+      : methodNotAllowed(res, 'GET'))],
     [/^\/runs\/([^/]+)\/cancel$/, ({ method, match, res }) => (method === 'POST' ? send(res, 200, scheduler.cancel(needRun(match[1]).id)) : methodNotAllowed(res, 'POST'))],
     [/^\/runs\/([^/]+)\/baseline$/, async ({ method, match, req, res }) => {
       if (method !== 'POST') return void methodNotAllowed(res, 'POST');

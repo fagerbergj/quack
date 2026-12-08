@@ -25,7 +25,7 @@
 | `agents` | Agent versions. |
 | `server [add <name> <url> [--token T] \| use <name> \| list [--keys] \| remove <name>]` | Saved servers; `server` alone prints where commands go now and whether it answers. |
 | `completion bash\|zsh` | Print a completion script: `source <(quack completion bash)`. Keys complete from `quack sessions --keys`, server names from `quack server list --keys`. |
-| `eval <args>` | Runs the `/apps/eval` CLI (`datasets`, `dataset-create`, `capture`, `pin`, `hydrate-bundles`, `suites`, `suite-create`, `suite-run`, `runs`, `run`, `judge-run`, `show`, `baseline`, `compare`, `dashboard`, `sync`, `rates`, `rate`). |
+| `eval <args>` | Runs the `/apps/eval` CLI (`datasets`, `dataset-create`, `capture`, `pin`, `hydrate-bundles`, `suites`, `suite-create`, `suite-delete`, `suite-run`, `runs`, `run`, `judge-run`, `matrix`, `show`, `cancel`, `regrade`, `baseline`, `compare`, `ab`, `dashboard`, `leaderboard`, `sync`, `rates`, `rate`; supports `--rubric`, `--reuse`, `--decision-only`, `--sleeper-mode`). |
 
 ## Servers
 

@@ -98,7 +98,6 @@ export function AgentEnvFields({ networkMode, onNetworkMode, sleeperMode, onSlee
       </Select>
       <Select label="Sleeper mode" value={sleeperMode} onChange={(e) => onSleeperMode(e.target.value)}>
         <option value="">Default</option>
-        <option value="full-vcr">Full VCR</option>
         <option value="pinned-facts">Pinned facts</option>
       </Select>
     </>

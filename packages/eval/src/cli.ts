@@ -14,14 +14,14 @@ const USAGE = [
   '  pin <dataset> [--note TEXT]',
   '  hydrate-bundles <dataset> [--git-repo DIR] [--repo-dirs owner/repo=DIR,...] [--version N] [--note TEXT]',
   '  suites',
-  '  suite-create <name> --track agent|judge --dataset <id|name> [--repeat N] [--network strict-offline|record|live] [--sleeper-mode full-vcr|pinned-facts]',
+  '  suite-create <name> --track agent|judge --dataset <id|name> [--repeat N] [--network strict-offline|record|live] [--sleeper-mode pinned-facts]',
   '  suite-delete <suite>',
   '  suite-run <suite> --agent <name> [--model p/m] [--name N] | --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--rubric R] [--reuse] [--decision-only]',
   '  runs [--track agent|judge] [--baseline-only]',
   '  show <runId>',
   '  cancel <runId>',
-  '  regrade <runId> [--judge p/m] [--decision-model <p/m|none>] [--kind K] [--rubric R] [--reuse] [--decision-only]',
-  '  run --dataset <id|name> [--version N] --agent <name> [--model p/m] [--name N] [--repeat N] [--network strict-offline|record|live] [--sleeper-mode full-vcr|pinned-facts]',
+  '  regrade <runId> [--judge p/m] [--decision-model <p/m|none>] [--kind K] [--rubric R] [--reuse|--no-reuse] [--decision-only|--no-decision-only]',
+  '  run --dataset <id|name> [--version N] --agent <name> [--model p/m] [--name N] [--repeat N] [--network strict-offline|record|live] [--sleeper-mode pinned-facts]',
   '  judge-run --dataset <id|name> [--version N] --kind <artifactKind> --judge <p/m> [--decision-model <p/m|none>] [--rubric R] [--reuse] [--decision-only] [--repeat N]',
   '  matrix (--suite <id|name> | --dataset <id|name> --track agent|judge) --models p1/m1,p2/m2 [--agent A | --kind K] [--decision-model <p/m|none>] [--rubric R] [--reuse] [--decision-only] [--name N] [--repeat N]',
   '  baseline <runId> [--tag NAME] [--off]',
@@ -68,7 +68,7 @@ const OPTS = {
   url: strOpt, track: strOpt, mode: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
   agent: strOpt, model: strOpt, models: strOpt, name: strOpt, repeat: strOpt, network: strOpt, 'sleeper-mode': strOpt, judge: strOpt, 'decision-model': strOpt, rubric: strOpt,
   tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, 'repo-dirs': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
-  json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
+  json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'no-reuse': boolOpt, 'decision-only': boolOpt, 'no-decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
 } as const;
 
 type Flags = ReturnType<typeof parseArgs<{ options: typeof OPTS }>>['values'];
@@ -102,16 +102,46 @@ const judgeSubjectOf = (v: Flags, judgeModel: { provider: string; modelId: strin
   decisionModel: parseDecisionModel(v['decision-model']), reuse: Boolean(v.reuse), decisionOnly: Boolean(v['decision-only']),
 });
 
-const hasRegradeOverride = (v: Flags) => Boolean(v.judge || v['decision-model'] !== undefined || v.kind || v.rubric || v.reuse || v['decision-only']);
+const boolOverride = (on: boolean | undefined, off: boolean | undefined) => (on ? true : off ? false : undefined);
+const hasRegradeOverride = (v: Flags) => Boolean(v.judge || v['decision-model'] !== undefined || v.kind || v.rubric || v.reuse || v['no-reuse'] || v['decision-only'] || v['no-decision-only']);
 function mergeRegradeSubject(src: Record<string, unknown>, v: Flags): Record<string, unknown> {
+  const reuse = boolOverride(v.reuse, v['no-reuse']);
+  const decisionOnly = boolOverride(v['decision-only'], v['no-decision-only']);
   return {
     ...src,
     ...(v.kind && { artifactKind: v.kind }),
     ...(v.rubric && { rubricName: v.rubric }),
     ...(v.judge && { judgeModel: parseModel(v.judge) }),
     ...(v['decision-model'] !== undefined && { decisionModel: parseDecisionModel(v['decision-model']) }),
-    ...(v.reuse && { reuse: true }),
-    ...(v['decision-only'] && { decisionOnly: true }),
+    ...(reuse !== undefined && { reuse }),
+    ...(decisionOnly !== undefined && { decisionOnly }),
+  };
+}
+
+function matrixTrack(v: Flags): boolean {
+  if (!v.agent && !v.kind) throw new Error('matrix needs --agent A or --kind K');
+  if (v.agent && v.kind) throw new Error('pass --agent A or --kind K, not both');
+  const isJudge = Boolean(v.kind);
+  if (!isJudge && (v.rubric || v.reuse || v['decision-only'] || v['decision-model'] !== undefined)) {
+    throw new Error('judge flags (--rubric, --reuse, --decision-only, --decision-model) require --kind K');
+  }
+  return isJudge;
+}
+
+function buildMatrixBody(v: Flags, specs: string[], isJudge: boolean) {
+  const arms = specs.map((spec) => {
+    const m = parseModel(spec);
+    return { label: m.modelId, subject: isJudge ? judgeSubjectOf(v, m) : { track: 'agent', agent: v.agent, model: m } };
+  });
+  return {
+    ...(v.suite && { suiteId: v.suite }),
+    ...(v.dataset && { datasetId: v.dataset }),
+    ...(v.track && { track: v.track }),
+    ...(v.version && { datasetVersion: Number(v.version) }),
+    ...(v.name && { namePrefix: v.name }),
+    ...(v.repeat && { repeat: Number(v.repeat) }),
+    ...(!isJudge && (v.network || v['sleeper-mode']) && { environment: agentEnvOf(v) }),
+    arms,
   };
 }
 
@@ -226,21 +256,7 @@ const HANDLERS: Record<string, Handler> = {
   matrix: async (api, _pos, v) => {
     const specs = (v.models ?? '').split(',').map((s) => s.trim()).filter(Boolean);
     if (!specs.length) throw new Error('--models provider/model,... is required');
-    const isJudge = v.track === 'judge' || (!v.agent && Boolean(v.kind));
-    const arms = specs.map((spec) => {
-      const m = parseModel(spec);
-      return { label: m.modelId, subject: isJudge ? judgeSubjectOf(v, m) : { track: 'agent', agent: v.agent, model: m } };
-    });
-    const body = {
-      ...(v.suite && { suiteId: v.suite }),
-      ...(v.dataset && { datasetId: v.dataset }),
-      ...(v.track && { track: v.track }),
-      ...(v.version && { datasetVersion: Number(v.version) }),
-      ...(v.name && { namePrefix: v.name }),
-      ...(v.repeat && { repeat: Number(v.repeat) }),
-      ...(!isJudge && (v.network || v['sleeper-mode']) && { environment: agentEnvOf(v) }),
-      arms,
-    };
+    const body = buildMatrixBody(v, specs, matrixTrack(v));
     const data = await api<{ runs: Array<{ id: string; name: string; status: string }> }>('POST', '/matrix', body);
     return { data, text: fmtTable(data.runs.map((r) => [r.id, r.name, r.status]), ['ID', 'NAME', 'STATUS']) };
   },
