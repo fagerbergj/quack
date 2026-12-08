@@ -50,7 +50,7 @@
   "overrides": [
     {
       "files": ["packages/web/**/*.test.{ts,tsx}"],
-      "plugins": ["vitest"],
+      "plugins": ["typescript", "unicorn", "import", "react", "vitest"],
       "rules": {
         "vitest/no-focused-tests": "error",
         "vitest/no-disabled-tests": "error",

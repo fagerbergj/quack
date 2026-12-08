@@ -1,5 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 export interface OxlintDiagnostic {
   code: string;
@@ -10,7 +12,14 @@ export interface OxlintDiagnostic {
 }
 
 const TS_JS_GLOBS = ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs"];
-const OXLINT_BIN = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
+
+export function resolveOxlintBin(resolve: (id: string) => string = createRequire(import.meta.url).resolve): string {
+  try {
+    return join(dirname(resolve("oxlint/package.json")), "bin/oxlint");
+  } catch {
+    return "oxlint";
+  }
+}
 
 // Parse `git diff -U0` output into a map of repo-relative file path -> touched line numbers.
 export function parseDiffLines(diffText: string): Map<string, Set<number>> {
@@ -48,7 +57,7 @@ function runOxlintJson(files: readonly string[]): OxlintDiagnostic[] {
   let stdout: string;
   try {
     stdout = execFileSync(
-      OXLINT_BIN,
+      resolveOxlintBin(),
       [
         "--type-aware",
         "--report-unused-disable-directives-severity=error",
