@@ -235,6 +235,31 @@ test('promises_handled asks nothing of a sentence that reports a run, says a nam
     'an unchanged clause after the main one keeps the sentence, and "alone" or "identical" can be a promise');
 });
 
+test('promises_handled ignores collapsed <details> blocks such as Dependabot release notes (#2612)', async () => {
+  const body = [
+    'Bumps `jsdom` from 27.4.0 to 31.0.1 in `packages/web/package.json`.',
+    '',
+    '<details>',
+    '<summary>Release notes</summary>',
+    '<h2>Other changes</h2>',
+    '<ul><li>Fixed <code>rect.toJSON()</code> and `performance.toJSON()` to use the method realm.</li></ul>',
+    '<details><summary>Commits</summary>',
+    '## Breaking changes',
+    'Renamed `legacyHook` in src/upstream.ts.',
+    '</details>',
+    '</details>',
+    '',
+    'Adds `customFlag` in src/flag.ts.',
+    'Inline `<details>...</details>` mentions in `src/flag.ts` stay intact.',
+  ].join('\n');
+  const units = await promiseUnits(body, PROMISE_DIFF);
+  assert.deepEqual(units.map((u) => promiseOf(u).sentence), [
+    'Bumps `jsdom` from 27.4.0 to 31.0.1 in `packages/web/package.json`.',
+    'Adds `customFlag` in src/flag.ts.',
+    'Inline `<details>...</details>` mentions in `src/flag.ts` stay intact.',
+  ], 'content and headings inside collapsed <details> blocks are not PR promises');
+});
+
 const P2422 = JSON.parse(readFileSync(new URL('./fixtures/promises-2422-v1.json', import.meta.url), 'utf8')) as { description: string; diff: string };
 
 test('#2422 v1: the promised `contract.guaranteeChunks` splitter the diff lacks is an item that says no hunk contains it', async () => {
@@ -499,8 +524,12 @@ test('a Verified item names its source when it shows a command, file:line, CI ch
   assert.deepEqual(['Ran the targeted suites: 46/46 pass.', 'Read the full 62-file diff.', 'Nobody ran the tests for this path.', 'I have not read the diff, only the summary.', 'did not read the vendored files'].map((t) => namedSources(t) > 0), [false, false, false, false, false], 'a bare verb names no source, so Clef reads it, negation included');
   // #2470 v2 Verified item 9 claimed a result and named nothing; the judge flagged it, and it is still asked.
   assert.equal(namedSources('Quote pairing itself is sound: on a line with two quoted phrases both read as mentions, and a real claim after a closed quote on the same line is still checked.'), 0);
-  const checks = ['build', 'e2e'];
-  assert.deepEqual(['`e2e` passed on this head.', 'build=success.', 'The build passed.'].map((t) => namedSources(t, checks) > 0), [true, true, false], "the PR's own checks count when cited, not as bare words");
+  const checks = ['build', 'e2e', 'check', 'typecheck', 'web', 'node (1/3)'];
+  assert.deepEqual(
+    ['`e2e` passed on this head.', 'build=success.', 'The build passed.', 'The check passed.', 'Did a sanity check on the build.', 'the green typecheck and web checks cover entry-point resolution.', 'The typecheck, lint, and web checks all passed.', 'The build check passed.', 'checks: node (1/3), web all green.'].map((t) => namedSources(t, checks) > 0),
+    [true, true, false, false, false, true, true, true, true],
+    "the PR's own checks count when backticked, as name=status, or named with check/job wording, not as bare words",
+  );
   const absent = ['Nothing imports `legacy` any more.', 'No callers of `x` are left.', '`rg legacy` finds nothing; no imports remain.', 'Searched the tree: nothing references `x`.'];
   assert.deepEqual(absent.map((t) => namedSources(t) > 0), [false, false, true, true], 'an absence claim is backed only by its search');
   const built = buildEvidence({ scopes: { verified: reviewDeclaration.scopes.verified }, checks: {} }, { review: '## Verified\n- CI `check` is green on this head.\n- Confirmed `x` is referenced nowhere.\n' });

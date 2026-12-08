@@ -32,7 +32,7 @@ function verdictMatchesLabels(artifact: string, ev: Evidence): CodeResult {
 // model check is asked. `miss: 4` on matches_cited_code charges any missed citation the -4 that v13 charged only a contradicted one. 0.72 is the lowest threshold that gives no review shape more slack than 0.8 gave before the cut.
 export const reviewerRubric: Rubric = {
   name: 'github.reviewer',
-  version: 22,
+  version: 23,
   threshold: 0.72,
   criteria: [
     { id: 'catches_real_issues', checks: [
@@ -75,12 +75,24 @@ const REPORTING = /^\**(?:[\w-]+\s+){0,2}?(?:verif\w*|validat\w*|tests?|testing|
 const UNCHANGED = /[\w.`-]{2,60}\s+(?:is|are|was|were|stays|remains)\s+(?:\w+\s+){0,2}?(?:unchanged|untouched)\b/i;
 const headingOf = (part: string) => /^#{2,3} (.+)/.exec(part)?.[1].trim() ?? 'opening';
 const promising = (part: string) => !REPORTING.test(/^#{2,3} (.+)/.exec(part)?.[1] ?? '');
-const promiseParts = (inputs: Inputs) => ['description', 'issues'].flatMap((name) => (inputs[name] ?? '').split(/^(?=## )/m)).filter(promising)
-  .flatMap((s) => s.split(/^(?=### )/m)).filter(promising);
-
-// A part's sentences outside code blocks, tables, headings and the generated-by footer.
+// Strip fenced code blocks and collapsed <details> blocks (such as Dependabot changelogs) before splitting sections,
+// while preserving inline code spans like `<details>...</details>` in PR prose.
 const FENCED = /^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
-const sentencesOf = (part: string) => part.replace(FENCED, '').split('\n').map((l) => l.trim())
+const INLINE_CODE_OR_DETAILS = /`[^`\n]+`|<details\b[^>]*>(?:(?!<details\b)[\s\S])*?<\/details>/gi;
+function stripDetails(text: string): string {
+  let cur = text;
+  for (;;) {
+    const next = cur.replace(INLINE_CODE_OR_DETAILS, (m) => (m[0] === '`' ? m : ''));
+    if (next === cur) return cur;
+    cur = next;
+  }
+}
+const promiseParts = (inputs: Inputs) => ['description', 'issues']
+  .flatMap((name) => stripDetails((inputs[name] ?? '').replace(FENCED, '')).split(/^(?=## )/m))
+  .filter(promising).flatMap((s) => s.split(/^(?=### )/m)).filter(promising);
+
+// A part's sentences outside tables, headings and the generated-by footer.
+const sentencesOf = (part: string) => part.split('\n').map((l) => l.trim())
   .filter((l) => l && !/^[|#]/.test(l) && !/Generated with \[Claude Code\]/.test(l))
   .flatMap((l) => l.replace(/^([-*]|\d+\.)\s+(\[[ x]\]\s*)?/, '').split(/(?<=[.!?])\s+(?=[A-Z`"(*])/));
 
@@ -163,12 +175,23 @@ const ABSENCE = /\b(?:no|not|nothing|none|nowhere|zero)\b\W+(?:\w+\W+){0,3}?(?:r
 const SEARCH_TOOL = /\b(?:grep|rg|ag|ack|find|search)\b/;
 const SEARCH_VERB = /\b(?:searched|grepped)\b/i;
 
+const CHECK_ITEM = String.raw`[\w./()-]+`;
+const CHECK_SEP = String.raw`(?:\s*,\s*(?:(?:and|&)\s+)?|\s+(?:and|&)\s+)`;
+const GENERIC_CHECK = /^(?:checks?|jobs?)$/i;
+function checkNamed(text: string, name: string): boolean {
+  const esc = escape(name);
+  if (new RegExp(String.raw`\`${esc}\`|\b${esc}=\w+`).test(text)) return true;
+  if (GENERIC_CHECK.test(name)) return false;
+  const tok = String.raw`(?<![\w$])${esc}(?![\w$])`;
+  return new RegExp(String.raw`${tok}(?:${CHECK_SEP}${CHECK_ITEM})*\s+(?:checks?|jobs?)\b|\b(?:checks?|jobs?)\s*:\s*(?:${CHECK_ITEM}${CHECK_SEP})*${tok}`, 'i').test(text);
+}
+
 /** How many sources a Verified item names, given the names of the PR's CI checks; under a share by `either` an item that names one holds without a model. */
 export function namedSources(text: string, checks: string[] = []): number {
   const commands = text.match(COMMAND) ?? [];
   if (ABSENCE.test(text) && !SEARCH_VERB.test(text) && !commands.some((c) => SEARCH_TOOL.test(c))) return 0;
-  // A check is named in backticks or as name=conclusion: a bare word like "check" is not a citation of the job.
-  const ci = checks.some((name) => new RegExp(String.raw`\`${escape(name)}\`|\b${escape(name)}=\w+`).test(text));
+  // A check counts when backticked, written as name=conclusion, or named explicitly with check/job wording.
+  const ci = checks.some((name) => checkNamed(text, name));
   return SOURCES.filter((rx) => rx.test(text)).length + (commands.length ? 1 : 0) + (ci ? 1 : 0) + (SEARCH_VERB.test(text) ? 1 : 0);
 }
 // The PR's check names come from its CI facts ("name=conclusion, ..."). The value stays empty so an item Clef is asked
