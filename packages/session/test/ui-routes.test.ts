@@ -45,16 +45,19 @@ test('POST /abort ends a run that is waiting on a tool', async () => {
   });
   const h = await serve(defineExtension({ name: 'hang', tools: [hang] }), fauxAssistantMessage(fauxToolCall('hang', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('unreachable'));
   const ws = new WebSocket(`${h.base.replace('http', 'ws')}/ws`);
-  await nextFrame(ws, (f) => f.type === 'view');
-  const ended = nextFrame(ws, runEnded());
-  await fetch(`${h.base}/invocations`, { method: 'POST', body: JSON.stringify({ input: 'go', requestId: 'a-1' }) });
-  await running;
-  const res = await fetch(`${h.base}/abort`, { method: 'POST' });
-  assert.deepEqual([res.status, await res.json()], [200, { aborted: true }]);
-  await ended;
-  assert.equal((await h.session.standing()).busy, false);
-  ws.close();
-  await h.stop();
+  try {
+    await nextFrame(ws, (f) => f.type === 'view');
+    const ended = nextFrame(ws, runEnded());
+    await fetch(`${h.base}/invocations`, { method: 'POST', body: JSON.stringify({ input: 'go', requestId: 'a-1' }) });
+    await running;
+    const res = await fetch(`${h.base}/abort`, { method: 'POST' });
+    assert.deepEqual([res.status, await res.json()], [200, { aborted: true }]);
+    await ended;
+    assert.equal((await h.session.standing()).busy, false);
+  } finally {
+    ws.close();
+    await h.stop();
+  }
 });
 
 test('GET /artifacts lists sealed versions with their verdicts', async () => {
@@ -75,12 +78,15 @@ test('GET /artifacts lists sealed versions with their verdicts', async () => {
     fauxAssistantMessage(fauxToolCall('submit', {}), { stopReason: 'toolUse' }),
     fauxAssistantMessage('done'),
   );
-  assert.deepEqual(await (await fetch(`${h.base}/artifacts`)).json(), { artifacts: [] });
-  await h.session.submit('write it', 'n-1', true);
-  const { artifacts } = (await (await fetch(`${h.base}/artifacts`)).json()) as { artifacts: Array<Record<string, unknown>> };
-  assert.equal(artifacts.length, 1);
-  assert.deepEqual([artifacts[0].kind, artifacts[0].version, artifacts[0].content, artifacts[0].verdict], ['test.note', 1, 'hello', { passed: false, checks: [] }]);
-  await h.stop();
+  try {
+    assert.deepEqual(await (await fetch(`${h.base}/artifacts`)).json(), { artifacts: [] });
+    await h.session.submit('write it', 'n-1', true);
+    const { artifacts } = (await (await fetch(`${h.base}/artifacts`)).json()) as { artifacts: Array<Record<string, unknown>> };
+    assert.equal(artifacts.length, 1);
+    assert.deepEqual([artifacts[0].kind, artifacts[0].version, artifacts[0].content, artifacts[0].verdict], ['test.note', 1, 'hello', { passed: false, checks: [] }]);
+  } finally {
+    await h.stop();
+  }
 });
 
 test('GET /messages returns the newest person and assistant messages, oldest first, capped by limit', async () => {
@@ -90,27 +96,33 @@ test('GET /messages returns the newest person and assistant messages, oldest fir
     fauxAssistantMessage('first answer'),
     fauxAssistantMessage('second answer'),
   );
-  await h.session.submit('first question', 'm-1', true);
-  await h.session.submit('second question', 'm-2', true);
-  const read = async (query: string) => (await (await fetch(`${h.base}/messages${query}`)).json()) as { messages: Array<{ role: string; text: string }>; hasMore?: boolean };
-  const all = await read('');
-  assert.deepEqual(all.messages.map((m) => [m.role, m.text]), [['user', 'first question'], ['assistant', 'first answer'], ['user', 'second question'], ['assistant', 'second answer']]);
-  assert.equal(all.hasMore, undefined);
-  const capped = await read('?limit=2');
-  assert.deepEqual(capped.messages.map((m) => m.text), ['second question', 'second answer']);
-  assert.equal(capped.hasMore, true);
-  assert.equal((await read('?limit=-5')).messages.length, 4);
-  assert.equal((await read('?limit=4')).hasMore, undefined);
-  await h.stop();
+  try {
+    await h.session.submit('first question', 'm-1', true);
+    await h.session.submit('second question', 'm-2', true);
+    const read = async (query: string) => (await (await fetch(`${h.base}/messages${query}`)).json()) as { messages: Array<{ role: string; text: string }>; hasMore?: boolean };
+    const all = await read('');
+    assert.deepEqual(all.messages.map((m) => [m.role, m.text]), [['user', 'first question'], ['assistant', 'first answer'], ['user', 'second question'], ['assistant', 'second answer']]);
+    assert.equal(all.hasMore, undefined);
+    const capped = await read('?limit=2');
+    assert.deepEqual(capped.messages.map((m) => m.text), ['second question', 'second answer']);
+    assert.equal(capped.hasMore, true);
+    assert.equal((await read('?limit=-5')).messages.length, 4);
+    assert.equal((await read('?limit=4')).hasMore, undefined);
+  } finally {
+    await h.stop();
+  }
 });
 
 test('GET /export returns the transcript with tool calls and results, and the sealed artifacts', async () => {
   const h = await serve(defineExtension({ name: 'none' }), fauxAssistantMessage(fauxToolCall('write', { path: 'a.md', content: 'x' }), { stopReason: 'toolUse' }), fauxAssistantMessage('done'));
-  await h.session.submit('write it', 'e-1', true);
-  const body = (await (await fetch(`${h.base}/export`)).json()) as { transcript: Array<{ kind: string }>; artifacts: unknown[] };
-  assert.deepEqual(body.transcript.map((e) => e.kind), ['pi.user', 'pi.assistant', 'pi.tool-result', 'pi.assistant']);
-  assert.deepEqual(body.artifacts, []);
-  await h.stop();
+  try {
+    await h.session.submit('write it', 'e-1', true);
+    const body = (await (await fetch(`${h.base}/export`)).json()) as { transcript: Array<{ kind: string }>; artifacts: unknown[] };
+    assert.deepEqual(body.transcript.map((e) => e.kind), ['pi.user', 'pi.assistant', 'pi.tool-result', 'pi.assistant']);
+    assert.deepEqual(body.artifacts, []);
+  } finally {
+    await h.stop();
+  }
 });
 
 test('errors are RFC 9457 problem+json, and an oversized body is 413', async () => {

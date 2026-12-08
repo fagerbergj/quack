@@ -48,7 +48,9 @@ const entry = (kind: string, text: string) => ({ kind, model: [{ role: kind === 
 const reply: Record<string, unknown> = {
   'GET /sessions/github%3Aacme%2Fwidgets%237/export': { transcript: [
     entry('pi.user', 'too old'), { kind: 'pi.tool-result', model: [{ role: 'toolResult', content: [{ type: 'text', text: 'tool output' }] }] },
-    entry('pi.user', 'Review it'), entry('pi.assistant', long), entry('pi.user', 'and the tests'), entry('pi.assistant', 'looked'), entry('pi.user', 'thanks'), entry('pi.assistant', 'done'),
+    entry('pi.user', 'Review it'), entry('pi.assistant', long), entry('pi.user', 'and the tests'),
+    { kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'bash', arguments: {} }] }] },
+    entry('pi.assistant', 'looked'), entry('pi.user', 'thanks'), entry('pi.assistant', 'done'),
   ], artifacts: [
     { kind: 'stale', version: 1, content: 'stale body', sealedAt: 0 }, { kind: 'review', version: 1, content: 'old body', sealedAt: 1 }, { kind: 'notes', version: 1, content: 'plain notes body', sealedAt: 2 },
     { kind: 'extra', version: 1, content: 'e', sealedAt: 3 }, { kind: 'review', version: 2, content: 'y'.repeat(7000), sealedAt: 4 },

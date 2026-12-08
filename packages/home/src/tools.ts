@@ -42,11 +42,14 @@ function resultLines(key: string, sealed: SessionExport['artifacts']): string[] 
   });
 }
 
-// The view the session's own GET /messages gives: the newest person and assistant entries with content, oldest first.
+// The view the session's own GET /messages gives: the newest person and assistant entries (skipping empty tool-call turns), oldest first.
 const lastMessages = (transcript: SessionExport['transcript']) => transcript
-  .filter((e) => (e.kind === 'pi.user' || e.kind === 'pi.assistant') && e.model[0]?.content)
-  .slice(-MAX_MESSAGES)
-  .map((e) => ({ role: e.kind === 'pi.user' ? 'user' : 'assistant', text: contentText(e.model[0]!.content!) }));
+  .flatMap((e) => {
+    if ((e.kind !== 'pi.user' && e.kind !== 'pi.assistant') || !e.model[0]?.content) return [];
+    const text = contentText(e.model[0].content);
+    return e.kind === 'pi.assistant' && !text.trim() ? [] : [{ role: e.kind === 'pi.user' ? 'user' : 'assistant', text }];
+  })
+  .slice(-MAX_MESSAGES);
 
 const askLine = (a: Awaited<ReturnType<Distributor['pendingAsks']>>[number]) =>
   a.type === 'question' && a.prompt ? `- ${oneLine(a.prompt.question)} [${a.prompt.options.join(' / ')}]` : `- approve ${a.toolCall?.tool ?? 'a tool call'}?`;

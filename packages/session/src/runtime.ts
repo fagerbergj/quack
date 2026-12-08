@@ -265,8 +265,8 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
         return [];
       }
     },
-    // The newest `limit` person and assistant messages, oldest first, so a reader need not hold the socket open for the transcript.
-    // Tool-call-only assistant turns have no text and are skipped so they do not crowd out real messages.
+    // The newest `limit` person and assistant messages (skipping empty tool-call assistant turns), oldest first.
+    // `conversation` reads another of this session's conversations; HTTP callers check it with `readable` first.
     async messages(limit: number, conversation?: string): Promise<Array<{ role: 'user' | 'assistant'; text: string }>> {
       const found: Array<{ role: 'user' | 'assistant'; text: string }> = [];
       let cursor: unknown;
