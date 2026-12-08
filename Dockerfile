@@ -13,6 +13,7 @@ COPY packages/contracts/package.json packages/contracts/
 COPY packages/distributor/package.json packages/distributor/
 COPY packages/eval/package.json packages/eval/
 COPY packages/github/package.json packages/github/
+COPY packages/google/package.json packages/google/
 COPY packages/home/package.json packages/home/
 COPY packages/judge/package.json packages/judge/
 COPY packages/memory/package.json packages/memory/

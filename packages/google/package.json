@@ -1,0 +1,13 @@
+{
+  "name": "@quack/google",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0",
+    "@quack/sdk": "*"
+  }
+}
