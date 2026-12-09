@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus, updateGoogleAccount, type GoogleAccount } from './api.ts';
@@ -9,13 +10,6 @@ function readCallbackNotice(): OAuthNotice {
   const hash = typeof location === 'undefined' ? '' : location.hash;
   const q = hash.includes('?') ? new URLSearchParams(hash.slice(hash.indexOf('?') + 1)) : undefined;
   return { connected: q?.get('connected') ?? undefined, error: q?.get('error') ?? undefined };
-}
-
-function isStandalonePwa(): boolean {
-  if (typeof window === 'undefined') return false;
-  const displayStandalone = window.matchMedia?.('(display-mode: standalone)').matches ?? false;
-  const iosStandalone = (navigator as { standalone?: boolean }).standalone === true;
-  return displayStandalone || iosStandalone;
 }
 
 function useGoogleOAuthPopup(awaitingRef: RefObject<boolean>, onResult: (notice: OAuthNotice) => void, onResume: () => void) {
@@ -156,7 +150,7 @@ export function Google() {
   useGoogleOAuthPopup(awaitingOAuthRef, handlePopupResult, reload);
 
   const startConnect = (account?: string) => {
-    if (isStandalonePwa()) {
+    if (installed()) {
       const popup = window.open(connectGoogleUrl(account, { popup: true }), '_blank');
       if (popup) {
         awaitingOAuthRef.current = true;

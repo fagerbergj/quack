@@ -38,7 +38,8 @@ async function guard<T>(message: string, verb: string, remedy: string, run: () =
 
 // iPadOS reports a Mac, so touch points tell them apart.
 const onIos = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const installed = () => matchMedia('(display-mode: standalone)').matches || (navigator as { standalone?: boolean }).standalone === true;
+export const installed = () =>
+  typeof window !== 'undefined' && ((window.matchMedia?.('(display-mode: standalone)').matches ?? false) || (navigator as { standalone?: boolean }).standalone === true);
 
 // Looking never registers the worker; only turning notifications on does.
 const registration = () => navigator.serviceWorker.getRegistration().then((r) => r ?? navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready));

@@ -16,6 +16,7 @@ const sentBody = (method: string, path: string) => {
 };
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   location.hash = '';
   vi.restoreAllMocks();
 });
@@ -82,6 +83,13 @@ describe('Google extension page', () => {
     });
     expect(await screen.findByRole('status')).toHaveTextContent('Connected extra@gmail.com.');
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/status')).toBe(true));
+
+    // Falls back to top-level navigation when the popup is blocked.
+    openSpy.mockReturnValueOnce(null);
+    const assignSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
+    await user.click(screen.getByRole('button', { name: 'Connect account' }));
+    expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start');
   });
 
   test('shows a calm message when the Google extension is not mounted', async () => {

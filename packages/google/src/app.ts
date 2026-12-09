@@ -225,6 +225,7 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
   const handleAuthCallback: RouteHandler = async (req, res, url) => {
     const state = optStr(url.searchParams.get('state'));
     const consumed = state ? db.consumeState(state, now(), STATE_TTL_MS) : { ok: false as const };
+    // Popup mode lives on the CSRF state row, so missing or expired states fall back to a normal redirect.
     const popup = consumed.ok && consumed.popup;
     const oauthErr = optStr(url.searchParams.get('error'));
     if (oauthErr) return finishAuth(res, popup, { error: oauthErr });

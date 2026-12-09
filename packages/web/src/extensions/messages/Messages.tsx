@@ -14,19 +14,25 @@ function SetupCard({ missingEnv }: { missingEnv: string[] }) {
   );
 }
 
-function PairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCancel: () => void; busy: boolean }) {
+function PairingCard({ status, onCancel, onError, busy }: { status: MessagesStatus; onCancel: () => void; onError: (m: string) => void; busy: boolean }) {
   const [copied, setCopied] = useState(false);
-  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
   const shareUrl = typeof location === 'undefined' ? '' : location.href;
+  const canShare = Boolean(shareUrl && typeof navigator !== 'undefined' && typeof navigator.share === 'function');
+  const canCopy = Boolean(shareUrl && typeof navigator !== 'undefined' && navigator.clipboard && 'writeText' in navigator.clipboard);
 
   const copyLink = async () => {
-    if (!shareUrl || !navigator.clipboard?.writeText) return;
-    await navigator.clipboard.writeText(shareUrl);
-    setCopied(true);
+    if (!canCopy) return;
+    await navigator.clipboard.writeText(shareUrl).then(
+      () => {
+        onError('');
+        setCopied(true);
+      },
+      () => onError('Could not copy the pairing link.'),
+    );
   };
 
   const shareLink = async () => {
-    if (!canShare || !shareUrl) return;
+    if (!canShare) return;
     try {
       await navigator.share({ title: 'Pair Google Messages in Quack', text: 'Open on another screen to scan with Google Messages.', url: shareUrl });
     } catch {
@@ -45,10 +51,12 @@ function PairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCan
       ) : (
         <p className="m-0 text-sm text-muted">Generating QR code…</p>
       )}
-      <div className="flex flex-wrap items-center gap-2">
-        {canShare && <Button size="sm" onClick={() => void shareLink()}>Share to another device</Button>}
-        <Button size="sm" onClick={() => void copyLink()}>{copied ? 'Link copied' : 'Copy pairing link'}</Button>
-      </div>
+      {(canShare || canCopy) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {canShare && <Button size="sm" onClick={() => void shareLink()}>Share to another device</Button>}
+          {canCopy && <Button size="sm" onClick={() => void copyLink()}>{copied ? 'Link copied' : 'Copy pairing link'}</Button>}
+        </div>
+      )}
       <ol className="m-0 flex flex-col gap-1 pl-5 text-[13px] text-ink-2">
         <li>Open <strong>Google Messages</strong> on your Android phone.</li>
         <li>Tap your profile icon, then choose <strong>Device pairing</strong>.</li>
@@ -85,11 +93,11 @@ function ConnectedCard({ status, onSync, onDisconnect, busy }: { status: Message
   );
 }
 
-function MessagesBody({ status, busy, onCancel, onSync, onDisconnect, onRetry }: {
-  status: MessagesStatus; busy: boolean; onCancel: () => void; onSync: () => void; onDisconnect: () => void; onRetry: () => void;
+function MessagesBody({ status, busy, onCancel, onSync, onDisconnect, onRetry, onError }: {
+  status: MessagesStatus; busy: boolean; onCancel: () => void; onSync: () => void; onDisconnect: () => void; onRetry: () => void; onError: (m: string) => void;
 }) {
   if (!status.configured) return <SetupCard missingEnv={status.missingEnv} />;
-  if (status.state === 'pairing') return <PairingCard status={status} busy={busy} onCancel={onCancel} />;
+  if (status.state === 'pairing') return <PairingCard status={status} busy={busy} onCancel={onCancel} onError={onError} />;
   if (status.state === 'connected') {
     return (
       <Section title="Google Messages">
@@ -168,6 +176,7 @@ export function Messages() {
           onSync={() => void run(syncMessages)}
           onDisconnect={() => void run(() => disconnectMessages(false))}
           onRetry={reload}
+          onError={setActionError}
         />
       )}
     </div>
