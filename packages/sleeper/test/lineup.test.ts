@@ -236,9 +236,11 @@ test('a session that ran the job twice replays each card on the facts of the run
   assert.deepEqual(await replayed(record, versions[1]), lineupInputsOf(second, versions[1].content));
 });
 
-test('with a news source wired the close calls are scored for news', async () => {
-  const { judged, verdict, record, sealed } = await runLineup(async () => [{ title: 'Practice report', url: 'https://www.nfl.com/n', date: hoursAgo(5) }]);
+test('with Exa news wired the close calls are scored on close_call_news', async () => {
+  const exa = await fakeExa();
+  const { judged, verdict, record, sealed } = await runLineup(exaNews({ apiKey: 'k', url: exa.url }));
   await replayed(record, sealed);
+  assert.equal(verdict.rubric, 'sleeper.lineup@8');
   assert.ok(verdict.checks.some((c) => c.id === 'close_call_news'));
   assert.ok(judged.some((q) => /Questionable starter/.test(q)));
 });
@@ -479,14 +481,6 @@ test('a job binds its decision model as the subject check, and without one the t
 test('a failing search leaves a close call with no news rather than failing the lineup', async () => {
   const url = await serve((_req, res) => res.writeHead(500).end('boom'));
   assert.deepEqual(await exaNews({ apiKey: 'k', url })((await facts()).players['102'], AT), []);
-});
-
-test('with Exa news wired the card is judged on close_call_news', async () => {
-  const exa = await fakeExa();
-  const { verdict, judged } = await runLineup(exaNews({ apiKey: 'k', url: exa.url }));
-  assert.equal(verdict.rubric, 'sleeper.lineup@8');
-  assert.ok(verdict.checks.some((c) => c.id === 'close_call_news'));
-  assert.ok(judged.some((q) => /Questionable starter/.test(q)));
 });
 
 const item = { title: 'Practice report', url: 'https://www.nfl.com/n', date: hoursAgo(5) };

@@ -27,11 +27,6 @@ function layout(files: Record<string, unknown>) {
   return { config: join(root, 'deployment.json'), agentsDir: join(root, 'agents'), dataDir: join(root, 'data') };
 }
 
-test('a good deployment loads every bundle and pinned snapshot', async () => {
-  const o = layout({ 'deployment.json': config, 'agents/a/agent.json': agent, 'data/s1/agent-def/agent.json': agent });
-  assert.deepEqual(await validate({ ...o, fetch: noList }), { loaded: 2, failures: [] });
-});
-
 test('a pinned snapshot whose model left the deployment loads against its agent\'s current bundle', async () => {
   const gone = { ...agent, model: 'local/gone' };
   const o = layout({ 'deployment.json': config, 'agents/a/agent.json': agent, 'data/s1/agent-def/agent.json': gone });

@@ -123,14 +123,10 @@ const gate = async (id: string, f: TrendsFacts, c: unknown) => {
   return check.code!(content, (await buildEvidence(trendsDeclaration, trendsInputsOf(f, content))).evidence);
 };
 
-test('no_bare_ids passes the good card', async () => {
-  const f = await factsOf(async () => [item]);
-  assert.equal((await gate('no_bare_ids', f, buildTrendsCard(f, decision))).met, 1);
-});
-
-test('no_bare_ids fails an item whose text carries a player id, not one with an add count or a name', async () => {
+test('no_bare_ids passes the good card and fails an item whose text carries a player id, not an add count or name', async () => {
   const f = await factsOf(async () => [item]);
   const c = buildTrendsCard(f, decision);
+  assert.equal((await gate('no_bare_ids', f, c)).met, 1);
   const text = (t: string) => gate('no_bare_ids', f, { ...c, items: [{ ...c.items[0], text: t }, ...c.items.slice(1)] });
   assert.ok((await text('102 Rob Rowe is Questionable.')).met < 1);
   assert.match((await text('Rob Rowe (102) is Questionable.')).detail!, /raw player id/);

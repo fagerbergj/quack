@@ -85,14 +85,9 @@ test('duplicate baseline texts match each baseline entry once, by id first', () 
 });
 
 test('with no approved spec every entry is an id\'d fact, ids unique across both lists, counted in code points', () => {
-  assert.deepEqual(gate(spec({ guarantees: ['Read-only'], nonGoals: [{ id: 'a', text: T }] })), [msg('guarantees[0]', STR_ID)]);
+  assert.deepEqual(gate(spec({ guarantees: ['Label: text'], nonGoals: [{ id: 'a', text: T }] })), [msg('guarantees[0]', STR_ID)]);
   assert.deepEqual(gate(spec({ guarantees: [{ id: 'a', text: T }], nonGoals: [{ id: 'a', text: U }] })), [msg('nonGoals[0]', "duplicate id — 'a' is used more than once, so give each entry its own id")]);
   assert.deepEqual(gate(spec({ guarantees: [{ id: 'Reuse.Key', text: T }, { text: U } as never] })), [msg('guarantees[0]', "bad id — 'Reuse.Key' is not lowercase dotted or dashed, so rename it"), msg('guarantees[1]', OBJ_ID)]);
   assert.deepEqual(gate(spec({ guarantees: [{ id: 'emoji', text: '😀'.repeat(160) }] })), []);
   assert.deepEqual(gate(spec({ guarantees: [{ id: 'emoji', text: '😀'.repeat(161) }] })), [msg('guarantees[0]', 'over 160 — the text is 161 characters, so split it into one fact per entry')]);
-});
-
-test('a Label: text string gets the string reason and an {text} object the object reason', () => {
-  assert.deepEqual(gate(spec({ guarantees: ['Label: text'] })), [msg('guarantees[0]', STR_ID)]);
-  assert.deepEqual(gate(spec({ guarantees: [{ text: 'x' } as never] })), [msg('guarantees[0]', OBJ_ID)]);
 });

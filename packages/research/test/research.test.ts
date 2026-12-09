@@ -73,17 +73,13 @@ test('safeGet refuses loopback by address and by name, and non-http schemes, wit
   assert.equal(hits, 0);
 });
 
-test('safeGet follows redirects, caps size and reports status', async () => {
+test('safeGet follows redirects, re-checks redirect hops, caps size and reports status', async () => {
   const base = await web();
   const o = { maxBytes: 1000, timeoutMs: 5000, isPublic: loopbackOk };
   assert.equal((await safeGet(`${base}/samehop`, o)).url, `${base}/page`);
+  await assert.rejects(safeGet(`${base}/hop`, o), /127\.0\.0\.2 is not a public address/);
   await assert.rejects(safeGet(`${base}/big`, o), /larger than 1000 bytes/);
   assert.equal((await safeGet(`${base}/nope`, o)).status, 404);
-});
-
-test('safeGet re-checks every redirect hop: a hop to another loopback address is refused before connecting', async () => {
-  const base = await web();
-  await assert.rejects(safeGet(`${base}/hop`, { maxBytes: 1000, timeoutMs: 5000, isPublic: loopbackOk }), /127\.0\.0\.2 is not a public address/);
 });
 
 test('text extraction and result shaping', () => {

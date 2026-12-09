@@ -222,15 +222,11 @@ test('drop_ladder passes a kicker into this week\'s empty slot for the spare pla
   assert.deepEqual(await ladder(f, [['Drew Stevens', 'Michael Mayer']]), { met: 0, detail: `${OUT}TE Michael Mayer (2.38 below the best free TE) is the only bench TE, too dear for a K` });
 });
 
-test('drop_ladder fails any drop of a player in an IR slot, which holds a free slot and makes no room', async () => {
+test('drop_ladder fails any drop of a player in an IR slot (including a kicker), which holds a free slot and makes no room', async () => {
   const tyson = 'WR Jordyn Tyson is on IR, which takes no bench spot, so dropping him makes no room';
   assert.deepEqual(await ladder(real.week9, [['Tyler Bass', 'Jordyn Tyson']]), { met: 0, detail: `${OUT}${tyson}` });
   assert.deepEqual(await ladder(real.week9, [['Drew Stevens', 'Jordyn Tyson'], ['Tyler Bass', 'Jordyn Tyson']]), { met: 0, detail: `${OUT}${tyson}; ${tyson}` });
-});
-
-test('drop_ladder fails dropping a kicker held in an IR slot too', async () => {
-  const f = real.week9;
-  const kicker = { ...f, roster: { ...f.roster, [idOf(f, 'Jordyn Tyson')]: { ...f.roster[idOf(f, 'Jordyn Tyson')], pos: 'K' } } };
+  const kicker = { ...real.week9, roster: { ...real.week9.roster, [idOf(real.week9, 'Jordyn Tyson')]: { ...real.week9.roster[idOf(real.week9, 'Jordyn Tyson')], pos: 'K' } } };
   assert.deepEqual(await ladder(kicker, [['Tyler Bass', 'Jordyn Tyson']]), { met: 0, detail: `${OUT}K Jordyn Tyson is on IR, which takes no bench spot, so dropping him makes no room` });
 });
 

@@ -29,25 +29,19 @@ test('a jump from the rail does not animate for a person who asked for reduced m
 const sealed = (n: number) => ({ kind: 'review', version: n, sealedAt: n * 1000, content: '', summary: '' }) as never;
 const versionsOf = (n: number) => render(<RailBody sessionKey="ui:u1" title="t" view={{ items: [] } as never} meta={[]} items={Array.from({ length: n }, (_, i) => sealed(i + 1))} approvals={[]} questions={[]} />);
 
-test('a long version history shows the latest three, newest first, and the rest on request', async () => {
+test('a long version history shows the latest three, newest first, and expands and collapses on request', async () => {
   versionsOf(8);
   const list = () => screen.getAllByRole('button', { name: /^v\d/ }).map((b) => b.textContent);
   expect(list()).toEqual(['v8', 'v7', 'v6']);
   const more = screen.getByRole('button', { name: 'Older…' });
   expect(more).toHaveAttribute('aria-expanded', 'false');
-  await userEvent.click(more);
-  expect(list()).toHaveLength(8);
-  expect(screen.getByRole('button', { name: 'Fewer' })).toHaveAttribute('aria-expanded', 'true');
-});
-
-test('a fourth version earns the disclosure, which collapses again', async () => {
-  versionsOf(4);
-  const more = screen.getByRole('button', { name: 'Older…' });
   expect(more).toHaveAttribute('aria-controls', 'rail-version-list');
   await userEvent.click(more);
-  expect(screen.getAllByRole('button', { name: /^v\d/ })).toHaveLength(4);
-  await userEvent.click(screen.getByRole('button', { name: 'Fewer' }));
-  expect(screen.getAllByRole('button', { name: /^v\d/ })).toHaveLength(3);
+  expect(list()).toHaveLength(8);
+  const fewer = screen.getByRole('button', { name: 'Fewer' });
+  expect(fewer).toHaveAttribute('aria-expanded', 'true');
+  await userEvent.click(fewer);
+  expect(list()).toHaveLength(3);
   expect(screen.getByRole('button', { name: 'Older…' })).toHaveAttribute('aria-expanded', 'false');
 });
 

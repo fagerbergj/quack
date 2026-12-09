@@ -127,7 +127,7 @@ test('a spent one-shot is deleted while its runs stay, so registering the same t
   await svc.tick();
   assert.equal(calls.length, 1);
   assert.deepEqual((await api('GET', '/')).json.schedules, []);
-  await put(api, once);
+  await put(api, { ...once, input: 'y' });
   clock = new Date('2026-01-01T11:00:00Z');
   await svc.tick();
   assert.equal(calls.length, 1);
@@ -177,18 +177,6 @@ test('an exhausted one-shot whose moment passed long ago is recorded missed, not
   await svc.tick();
   assert.equal(calls.length, 0);
   assert.deepEqual((await api('GET', '/')).json.schedules, [], 'recorded missed, it is spent and deleted');
-});
-
-test('a one-shot registered for the moment it is written fires once, and re-registering it does not fire it again', async () => {
-  const { svc, api } = await start(':memory:');
-  clock = new Date('2026-01-01T10:00:00Z');
-  const once = { id: 'now', agent: 'a', times: ['2026-01-01T10:00:00Z'], sessionKey: 'now', input: 'x' };
-  await put(api, once);
-  await svc.tick();
-  assert.equal(calls.length, 1);
-  await put(api, { ...once, input: 'y' });
-  await svc.tick();
-  assert.equal(calls.length, 1);
 });
 
 test('a one-shot registered after its time but inside its window fires; a recorded missed one is not retried', async () => {

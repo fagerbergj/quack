@@ -140,11 +140,6 @@ test('a session that keeps crashing stops auto-restarting until the next request
   assert.equal(launches, 5, 'the next request starts it');
 });
 
-test('a malformed session key is a client error', async () => {
-  const { base } = await startDistributor(60_000);
-  assert.equal((await fetch(`${base}/sessions/%ZZ/invocations`, { method: 'POST', body: '{}' })).status, 400);
-});
-
 const PROBLEM = 'application/problem+json';
 
 test('the distributor answers its own errors as problem+json: 404 for an unknown key, 400 for a bad one', async () => {
@@ -154,6 +149,7 @@ test('the distributor answers its own errors as problem+json: 404 for an unknown
   assert.equal(missing.headers.get('content-type'), PROBLEM);
   assert.deepEqual(await missing.json(), { type: 'about:blank', title: 'Not Found', status: 404, detail: 'no such session', error: 'no such session' });
   const bad = await fetch(`${base}/sessions/%ZZ/invocations`, { method: 'POST', body: '{}' });
+  assert.equal(bad.status, 400);
   assert.equal(bad.headers.get('content-type'), PROBLEM);
   assert.deepEqual(await bad.json(), { type: 'about:blank', title: 'Bad Request', status: 400, detail: 'invalid session key', error: 'invalid session key' });
 });
@@ -426,8 +422,8 @@ test('promoting a version does not fork it, but any other edit without a bump do
   const def = JSON.parse(await readFile(file, 'utf8'));
   await writeFile(file, JSON.stringify({ ...def, status: 'promoted' }));
   assert.equal((await invoke('github:p#2', { input: 'hi', wait: true }, 'reviewer')).status, 200);
-  const { agents } = (await (await fetch(`${base}/agents`)).json()) as { agents: Array<{ status: string }> };
-  assert.equal(agents[0].status, 'promoted');
+  const { agents } = (await (await fetch(`${base}/agents`)).json()) as { agents: unknown[] };
+  assert.deepEqual(agents, [{ name: 'reviewer', version: 1, status: 'promoted' }]);
   await writeFile(file, JSON.stringify({ ...def, status: 'promoted', description: 'edited' }));
   assert.equal((await invoke('github:p#3', { input: 'hi', wait: true }, 'reviewer')).status, 409);
 });
@@ -447,14 +443,6 @@ test('GET /version reports the build from the environment, null when unset', asy
       if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   }
-});
-
-test('GET /agents reports a promoted agent as promoted', async () => {
-  const dir = await agentsDirAt(3, 'reviewer');
-  await writeFile(join(dir, 'reviewer', 'agent.json'), JSON.stringify({ name: 'reviewer', version: 3, status: 'promoted', prompt: 'prompt.md', extensions: {} }));
-  const { base } = await startDistributor(60_000, { agentsDir: dir, defaultAgent: '' });
-  const { agents } = (await (await fetch(`${base}/agents`)).json()) as { agents: unknown[] };
-  assert.deepEqual(agents, [{ name: 'reviewer', version: 3, status: 'promoted' }]);
 });
 
 // A driver with no processes: sessions are stub /ping servers, so sleep and wake run on a fake clock.

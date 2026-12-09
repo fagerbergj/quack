@@ -28,11 +28,8 @@ test('a trusted /implement on an issue starts the implementer with the issue fac
   assert.match(t.input, /Implement issue acme\/widgets#12 \(\/implement by someone\)/);
   assert.match(t.input, /Title: Add cache TTL\nLabels: bug, cache\n\nEntries never expire\./);
   assert.match(t.input, /Instruction: keep it under 20 lines/);
+  assert.match(t.input, /Start with checkout_task: .*open review feedback/);
   assert.match(implement(' /implement ')!.input, /Instruction: \(none; implement the issue as written\)/);
-});
-
-test('/implement tells the implementer to start with checkout_task', () => {
-  assert.match(implement('/implement')!.input, /Start with checkout_task: .*open review feedback/);
 });
 
 test('/implement from an untrusted author, on a pull request, or glued to other text starts nothing', () => {

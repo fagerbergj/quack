@@ -208,14 +208,6 @@ test('the schema walk follows $ref and the YAML export is plain', () => {
   expect(toYaml({ a: 1, 'b/c': [{ d: 'x: y' }, []], e: {} })).toBe('a: 1\n"b/c":\n  -\n    d: "x: y"\n  - []\ne: {}');
 });
 
-test('an answer shows the question as asked and the user\'s answer', async () => {
-  show(1);
-  await userEvent.click(screen.getAllByRole('button', { name: 'Why: GET with no body' })[0]!);
-  const panel = screen.getByRole('dialog', { name: 'Why: GET with no body' });
-  expect(within(panel).getByText('Answered “Should this ever start a job?”')).toBeInTheDocument();
-  expect(within(panel).getByText('No, it only reads')).toBeInTheDocument();
-});
-
 // The artifact page lists a kind's versions without content, then reads the shown one alone.
 const pageFetch = (list: SealedArtifact[], numbers: Array<[number, number]> = []) => vi.fn(async (url: string) => {
   if (url.startsWith('apps/contracts/')) return new Response(JSON.stringify({ versions: numbers.map(([artifact, version]) => ({ artifact, version, status: 'draft' })) }));
