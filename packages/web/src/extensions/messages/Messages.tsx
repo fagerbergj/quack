@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Card, EmptyState, PageHeader, Section } from '../../ui/index.ts';
+import { Badge, Button, Card, PageHeader, Section, Textarea } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { cancelMessagesPairing, disconnectMessages, getMessagesStatus, startMessagesPairing, syncMessages, type MessagesStatus } from './api.ts';
+
+const CONFIG_URL = 'https://accounts.google.com/AccountChooser?continue=https://messages.google.com/web/config';
 
 function SetupCard({ missingEnv }: { missingEnv: string[] }) {
   return (
@@ -14,57 +16,98 @@ function SetupCard({ missingEnv }: { missingEnv: string[] }) {
   );
 }
 
-function PairingCard({ status, onCancel, onError, busy }: { status: MessagesStatus; onCancel: () => void; onError: (m: string) => void; busy: boolean }) {
-  const [copied, setCopied] = useState(false);
-  const shareUrl = typeof location === 'undefined' ? '' : location.href;
-  const canShare = Boolean(shareUrl && typeof navigator !== 'undefined' && typeof navigator.share === 'function');
-  const canCopy = Boolean(shareUrl && typeof navigator !== 'undefined' && navigator.clipboard && 'writeText' in navigator.clipboard);
+function GooglePairingForm({ onStart, busy }: { onStart: (cookies: string) => void; busy: boolean }) {
+  const [cookies, setCookies] = useState('');
 
-  const copyLink = async () => {
-    if (!canCopy) return;
-    await navigator.clipboard.writeText(shareUrl).then(
-      () => {
-        onError('');
-        setCopied(true);
-      },
-      () => onError('Could not copy the pairing link.'),
-    );
-  };
+  return (
+    <Card className="flex flex-col gap-3.5">
+      <div className="flex flex-col gap-1">
+        <h2 className="m-0 text-[15px] font-semibold text-ink">Pair with Google Account</h2>
+        <p className="m-0 text-[13px] text-ink-2">
+          Google Messages pairs by matching an emoji on your Android phone instead of scanning a QR code.
+        </p>
+      </div>
+      <ol className="m-0 flex flex-col gap-1.5 pl-5 text-[13px] text-ink-2">
+        <li>
+          On a desktop browser, open{' '}
+          <a href={CONFIG_URL} target="_blank" rel="noreferrer" className="font-medium text-accent underline">
+            messages.google.com/web/config
+          </a>{' '}
+          and sign in with the Google account used in Google Messages on your phone.
+        </li>
+        <li>
+          Open DevTools (<kbd className="rounded border border-line bg-soft px-1 py-0.5 font-mono text-[11px]">F12</kbd> → <strong>Network</strong>), reload the page, right-click the <code className="font-mono text-xs">config</code> request, and choose <strong>Copy → Copy as cURL</strong>.
+        </li>
+        <li>
+          Paste it below and click <strong>Start emoji pairing</strong> — then tap the matching emoji in Google Messages on your phone.
+        </li>
+      </ol>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (cookies.trim()) onStart(cookies.trim());
+        }}
+        className="flex flex-col gap-3"
+      >
+        <Textarea
+          label="Google Messages cURL or Cookie header"
+          hint="Accepts Copy as cURL, a raw Cookie header, or a JSON cookie object. Sent only to your private quack-gmessages sidecar."
+          grow={false}
+          rows={4}
+          value={cookies}
+          onChange={(e) => setCookies(e.target.value)}
+          placeholder="curl 'https://messages.google.com/web/config' -b 'SID=...; HSID=...; OSID=...; SAPISID=...'"
+          className="font-mono text-xs"
+          disabled={busy}
+        />
+        <div className="flex items-center gap-2">
+          <Button type="submit" variant="primary" disabled={busy || !cookies.trim()}>
+            {busy ? 'Requesting emoji…' : 'Start emoji pairing'}
+          </Button>
+        </div>
+      </form>
+    </Card>
+  );
+}
 
-  const shareLink = async () => {
-    if (!canShare) return;
-    try {
-      await navigator.share({ title: 'Pair Google Messages in Quack', text: 'Open on another screen to scan with Google Messages.', url: shareUrl });
-    } catch {
-      // User dismissed the system share sheet.
-    }
-  };
-
+function EmojiPairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCancel: () => void; busy: boolean }) {
   return (
     <Card className="flex flex-col items-start gap-3">
       <div className="flex w-full items-center justify-between gap-2">
-        <h2 className="m-0 text-[15px] font-semibold text-ink">Scan QR code with Android</h2>
+        <h2 className="m-0 text-[15px] font-semibold text-ink">Tap this emoji on your phone</h2>
+        <Button size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
+      </div>
+      <div
+        role="img"
+        aria-label={`Pairing emoji ${status.pairingEmoji}`}
+        className="flex h-28 w-28 items-center justify-center rounded-2xl border border-line bg-soft text-6xl leading-none select-none"
+      >
+        {status.pairingEmoji}
+      </div>
+      <ol className="m-0 flex flex-col gap-1 pl-5 text-[13px] text-ink-2">
+        <li>Open <strong>Google Messages</strong> on your Android phone.</li>
+        <li>Tap the matching emoji in the device-pairing prompt.</li>
+      </ol>
+      <p className="m-0 text-xs text-muted">
+        Waiting for confirmation from your phone — this page updates automatically once paired.
+      </p>
+    </Card>
+  );
+}
+
+function PairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCancel: () => void; busy: boolean }) {
+  if (status.pairingEmoji) return <EmojiPairingCard status={status} onCancel={onCancel} busy={busy} />;
+  return (
+    <Card className="flex flex-col items-start gap-3">
+      <div className="flex w-full items-center justify-between gap-2">
+        <h2 className="m-0 text-[15px] font-semibold text-ink">Waiting for pairing prompt…</h2>
         <Button size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
       </div>
       {status.qrPngDataUrl ? (
         <img src={status.qrPngDataUrl} alt="Google Messages pairing QR code" className="h-56 w-56 rounded-xl border border-line bg-white p-2" />
       ) : (
-        <p className="m-0 text-sm text-muted">Generating QR code…</p>
+        <p className="m-0 text-sm text-muted">Starting Google Messages pairing…</p>
       )}
-      {(canShare || canCopy) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {canShare && <Button size="sm" onClick={() => void shareLink()}>Share to another device</Button>}
-          {canCopy && <Button size="sm" onClick={() => void copyLink()}>{copied ? 'Link copied' : 'Copy pairing link'}</Button>}
-        </div>
-      )}
-      <ol className="m-0 flex flex-col gap-1 pl-5 text-[13px] text-ink-2">
-        <li>Open <strong>Google Messages</strong> on your Android phone.</li>
-        <li>Tap your profile icon, then choose <strong>Device pairing</strong>.</li>
-        <li>Tap <strong>QR code scanner</strong> and point it at the code above.</li>
-      </ol>
-      <p className="m-0 text-xs text-muted">
-        Using Quack on the phone you want to pair? Open this link on a computer or second screen to scan — the live QR code stays synced automatically.
-      </p>
     </Card>
   );
 }
@@ -93,11 +136,11 @@ function ConnectedCard({ status, onSync, onDisconnect, busy }: { status: Message
   );
 }
 
-function MessagesBody({ status, busy, onCancel, onSync, onDisconnect, onRetry, onError }: {
-  status: MessagesStatus; busy: boolean; onCancel: () => void; onSync: () => void; onDisconnect: () => void; onRetry: () => void; onError: (m: string) => void;
+function MessagesBody({ status, busy, onStart, onCancel, onSync, onDisconnect, onRetry }: {
+  status: MessagesStatus; busy: boolean; onStart: (cookies: string) => void; onCancel: () => void; onSync: () => void; onDisconnect: () => void; onRetry: () => void;
 }) {
   if (!status.configured) return <SetupCard missingEnv={status.missingEnv} />;
-  if (status.state === 'pairing') return <PairingCard status={status} busy={busy} onCancel={onCancel} onError={onError} />;
+  if (status.state === 'pairing') return <PairingCard status={status} busy={busy} onCancel={onCancel} />;
   if (status.state === 'connected') {
     return (
       <Section title="Google Messages">
@@ -114,12 +157,7 @@ function MessagesBody({ status, busy, onCancel, onSync, onDisconnect, onRetry, o
       </Card>
     );
   }
-  return (
-    <EmptyState
-      title="No phone paired yet."
-      detail="Pair Google Messages by QR code so Quack can read your SMS and RCS threads and spot unanswered texts."
-    />
-  );
+  return <GooglePairingForm onStart={onStart} busy={busy} />;
 }
 
 export function Messages() {
@@ -158,25 +196,20 @@ export function Messages() {
   const lead = status?.state === 'connected'
     ? `${status.conversationCount ?? 0} conversations · ${status.messageCount ?? 0} messages`
     : 'Android SMS & RCS (read-only)';
-  const canPair = Boolean(status?.configured && status.state !== 'connected' && status.state !== 'pairing' && status.state !== 'error');
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
-      <PageHeader
-        title="Messages"
-        lead={lead}
-        actions={canPair ? <Button variant="primary" disabled={busy} onClick={() => void run(startMessagesPairing)}>Pair Android phone</Button> : undefined}
-      />
+      <PageHeader title="Messages" lead={lead} />
       {displayError && <p role="alert" className="m-0 text-sm text-danger">{displayError}</p>}
       {status && (
         <MessagesBody
           status={status}
           busy={busy}
+          onStart={(cookies) => void run(() => startMessagesPairing(cookies))}
           onCancel={() => void run(cancelMessagesPairing)}
           onSync={() => void run(syncMessages)}
           onDisconnect={() => void run(() => disconnectMessages(false))}
           onRetry={reload}
-          onError={setActionError}
         />
       )}
     </div>

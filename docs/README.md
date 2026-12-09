@@ -9,7 +9,7 @@ This index organizes Quack's user, operator, and contributor documentation by au
 ## User and operator guides
 
 - [Configure Google (Gmail and Calendar)](guides/google.md) - Set up multi-account Google OAuth, connect accounts in `#/google`, and manage approval-gated inbox and calendar actions.
-- [Configure Google Messages (Android SMS and RCS)](guides/messages.md) - Run the read-only `quack-gmessages` sidecar, pair your Android phone by QR code, and search or track unanswered texts.
+- [Configure Google Messages (Android SMS and RCS)](guides/messages.md) - Run the read-only `quack-gmessages` sidecar, pair your Android phone with Google Account emoji pairing, and search or track unanswered texts.
 - [Configure other integrations](guides/integrations.md) - Enable GitHub, reMarkable, Sleeper, Memory, and Contracts extensions.
 - [Configure model providers](guides/models.md) - Define providers, control live model discovery, set concurrency capacity, and understand model selection order.
 - [Configure schedules and daily briefings](guides/schedules.md) - Declare recurring cron jobs such as `daily-briefing`, set timezones, and enable idle session retention sweeps.
