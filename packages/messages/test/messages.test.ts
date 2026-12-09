@@ -129,7 +129,8 @@ test('messages app handles unconfigured state gracefully and proxies pairing + r
         throw err;
       }) as typeof fetch,
     });
-    await assert.rejects(() => slowClient.startPairing({ cookies: 'SID=1' }), /sidecar timed out/i);
+    await assert.rejects(() => slowClient.startPairing({ cookies: 'SID=1' }), /waiting for an emoji/i);
+    await assert.rejects(() => slowClient.status(), { message: 'The Google Messages sidecar timed out.' });
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

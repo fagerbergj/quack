@@ -114,7 +114,7 @@ export function createMessagesClient(opts: { baseUrl: string; token?: string; fe
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const headers: Record<string, string> = opts.token ? { authorization: `Bearer ${opts.token}` } : {};
 
-  async function request<T>(method: string, path: string, reqOpts?: { body?: unknown; timeoutMs?: number }): Promise<T> {
+  async function request<T>(method: string, path: string, reqOpts?: { body?: unknown; timeoutMs?: number; timeoutMessage?: string }): Promise<T> {
     const reqHeaders: Record<string, string> = { ...headers };
     let body: string | undefined;
     if (reqOpts?.body !== undefined) {
@@ -131,7 +131,7 @@ export function createMessagesClient(opts: { baseUrl: string; token?: string; fe
       });
     } catch (err) {
       if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-        throw new SidecarError(504, 'The Google Messages sidecar timed out — keep Google Messages open on your phone and retry.');
+        throw new SidecarError(504, reqOpts?.timeoutMessage ?? 'The Google Messages sidecar timed out.');
       }
       throw err;
     }
@@ -140,10 +140,11 @@ export function createMessagesClient(opts: { baseUrl: string; token?: string; fe
 
   return {
     status: () => request<SidecarStatus>('GET', '/status'),
-    // Gaia pairing waits up to 20s for phone init after FetchConfig, so allow extra time.
+    // Sidecar parses cURL, raw Cookie header, or JSON map; Gaia init waits up to 20s for phone response.
     startPairing: (input) => request<SidecarStatus>('POST', '/pair/start', {
       ...(input?.cookies !== undefined && { body: { cookies: input.cookies } }),
       timeoutMs: Math.max(timeoutMs, 35_000),
+      timeoutMessage: 'The sidecar timed out waiting for an emoji — keep Google Messages open on your phone and retry.',
     }),
     cancelPairing: () => request<SidecarStatus>('POST', '/pair/cancel'),
     disconnect: (clearData = false) => request<SidecarStatus>('POST', `/pair/disconnect${buildQs({ clearData })}`),
