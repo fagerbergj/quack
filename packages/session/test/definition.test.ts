@@ -58,10 +58,11 @@ test('a pinned snapshot that still has maxTurns loads, with one warning', () => 
 test('a pinned snapshot that selects a removed extension loads without it, with one warning', () => {
   const warn = mock.method(console, 'error', () => {});
   try {
-    const def = parseDefinition({ name: 'reviewer', version: 6, status: 'promoted', model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: { coding: {}, lsp: { servers: [] } } }, parseDeployment(deployment), catalog);
+    const def = parseDefinition({ name: 'reviewer', version: 6, status: 'promoted', model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: { coding: {}, lsp: { servers: [] }, messages: {} } }, parseDeployment(deployment), catalog);
     assert.deepEqual(Object.keys(def.extensions), ['coding']);
-    assert.equal(warn.mock.callCount(), 1);
+    assert.equal(warn.mock.callCount(), 2);
     assert.match(String(warn.mock.calls[0].arguments[0]), /extension lsp was removed/);
+    assert.match(String(warn.mock.calls[1].arguments[0]), /extension messages was removed/);
   } finally {
     warn.mock.restore();
   }

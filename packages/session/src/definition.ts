@@ -323,7 +323,7 @@ export function resolveExtensions(selected: readonly string[], catalog: Catalog)
 }
 
 // Extensions a pinned snapshot may still select after they were removed; they load nothing.
-const REMOVED_EXTENSIONS: Record<string, string> = { lsp: 'cut 2026-11-03 (#2086)' };
+const REMOVED_EXTENSIONS: Record<string, string> = { lsp: 'cut 2026-11-03 (#2086)', messages: 'removed 2026-12-09 (#2648)' };
 
 function withoutRemoved(raw: Record<string, unknown>): Record<string, unknown> {
   if (!isObject(raw.extensions)) return raw;
