@@ -39,8 +39,18 @@ describe('Messages extension page', () => {
     vi.stubGlobal('fetch', fetchMock);
     render(<Messages />);
     expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
+    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     await userEvent.click(screen.getByRole('button', { name: 'Pair Android phone' }));
     expect(await screen.findByAltText('Google Messages pairing QR code')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Copy pairing link' }));
+    expect(writeText).toHaveBeenCalledWith(location.href);
+    expect(screen.getByRole('button', { name: 'Link copied' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Link copied' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy the pairing link.');
+
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
   });

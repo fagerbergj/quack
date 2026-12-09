@@ -22,6 +22,58 @@ const redirect = (res: ServerResponse, location: string) => {
   res.writeHead(302, { location, 'cache-control': 'no-store' }).end();
 };
 
+const sendHtml = (res: ServerResponse, html: string) => {
+  res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }).end(html);
+};
+
+const escapeHtml = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+function renderPopupCallbackHtml(result: { connected?: string; error?: string }, fallbackUrl: string): string {
+  const payload = JSON.stringify({ type: 'quack-google-oauth', ...result }).replace(/</g, '\\u003c');
+  const heading = result.connected ? 'Google account connected' : 'Google sign-in failed';
+  const detail = result.connected
+    ? `Connected ${result.connected}. You can close this window and return to Quack.`
+    : (result.error ?? 'Could not connect Google account.');
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${escapeHtml(heading)}</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:15px/1.5 system-ui,sans-serif;background:#faf9f7;color:#1c1917}
+    @media(prefers-color-scheme:dark){body{background:#121110;color:#f5f5f4}.card{background:#1c1917;border-color:#292524}.btn{background:#f5f5f4;color:#1c1917}p{color:#a8a29e}}
+    .card{max-width:420px;width:100%;padding:24px;border-radius:16px;border:1px solid #e7e5e4;background:#fff}
+    h1{margin:0 0 8px;font-size:18px}
+    p{margin:0 0 18px;color:#57534e}
+    .actions{display:flex;gap:12px;align-items:center}
+    .btn{appearance:none;border:0;border-radius:10px;padding:9px 14px;font:inherit;font-weight:600;background:#1c1917;color:#fff;cursor:pointer}
+    a{color:inherit;font-size:14px}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>${escapeHtml(heading)}</h1>
+    <p>${escapeHtml(detail)}</p>
+    <div class="actions">
+      <button class="btn" id="close" type="button">Return to Quack</button>
+      <a href="${escapeHtml(fallbackUrl)}">Open in this tab</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var msg = ${payload};
+      try { var ch = new BroadcastChannel('quack-google-oauth'); ch.postMessage(msg); ch.close(); } catch (e) {}
+      try { if (window.opener) window.opener.postMessage(msg, location.origin); } catch (e) {}
+      document.getElementById('close').addEventListener('click', function () { window.close(); });
+      window.close();
+    })();
+  </script>
+</body>
+</html>`;
+}
+
 async function readJson(req: IncomingMessage): Promise<JsonBody> {
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -151,33 +203,43 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
 
   const uiHash = (query: string) => `${uiBasePath(settings)}/#/google?${query}`;
 
+  const finishAuth = (res: ServerResponse, popup: boolean, result: { connected?: string; error?: string }) => {
+    const query = result.connected ? `connected=${encodeURIComponent(result.connected)}` : `error=${encodeURIComponent(result.error ?? 'oauth_failed')}`;
+    const target = uiHash(query);
+    if (popup) {
+      sendHtml(res, renderPopupCallbackHtml(result, target));
+      return;
+    }
+    redirect(res, target);
+  };
+
   const handleAuthStart: RouteHandler = (req, res, url) => {
     needConfigured();
     const state = nextState();
     const redirectUri = resolveRedirectUri(settings, ctx.env, req);
-    db.createState(state, now(), redirectUri);
+    db.createState(state, now(), redirectUri, url.searchParams.get('popup') === '1');
     const loginHint = optStr(url.searchParams.get('account'));
     redirect(res, buildAuthUrl({ clientId, redirectUri, state, loginHint }));
   };
 
   const handleAuthCallback: RouteHandler = async (req, res, url) => {
-    const oauthErr = optStr(url.searchParams.get('error'));
-    if (oauthErr) return void redirect(res, uiHash(`error=${encodeURIComponent(oauthErr)}`));
-    const code = optStr(url.searchParams.get('code'));
     const state = optStr(url.searchParams.get('state'));
-    const consumed = code && state ? db.consumeState(state, now(), STATE_TTL_MS) : { ok: false as const };
-    if (!code || !consumed.ok) {
-      return void redirect(res, uiHash('error=invalid_oauth_state'));
-    }
+    const consumed = state ? db.consumeState(state, now(), STATE_TTL_MS) : { ok: false as const };
+    // Popup mode lives on the CSRF state row, so missing or expired states fall back to a normal redirect.
+    const popup = consumed.ok && consumed.popup;
+    const oauthErr = optStr(url.searchParams.get('error'));
+    if (oauthErr) return finishAuth(res, popup, { error: oauthErr });
+    const code = optStr(url.searchParams.get('code'));
+    if (!code || !consumed.ok) return finishAuth(res, popup, { error: 'invalid_oauth_state' });
     try {
       needConfigured();
       const redirectUri = consumed.redirectUri || resolveRedirectUri(settings, ctx.env, req);
       const got = await exchangeCode({ clientId, clientSecret, redirectUri, code, fetch: doFetch });
       db.upsertAccount({ email: got.email, refreshToken: got.refreshToken, scopes: got.scopes, connectedAt: now() });
       tokens.seed(got.email, got.accessToken, got.expiresIn);
-      redirect(res, uiHash(`connected=${encodeURIComponent(got.email)}`));
+      finishAuth(res, popup, { connected: got.email });
     } catch (err) {
-      redirect(res, uiHash(`error=${encodeURIComponent(err instanceof Error ? err.message : String(err))}`));
+      finishAuth(res, popup, { error: err instanceof Error ? err.message : String(err) });
     }
   };
 

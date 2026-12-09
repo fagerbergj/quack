@@ -28,5 +28,10 @@ export const updateGoogleAccount = (email: string, patch: { label?: string; isDe
 export const disconnectGoogleAccount = (email: string) =>
   apiFetch(`apps/google/accounts/${encodeURIComponent(email)}`, { method: 'DELETE' }).then((r) => json<{ removed: string }>(r));
 
-export const connectGoogleUrl = (account?: string) =>
-  account ? `apps/google/auth/start?account=${encodeURIComponent(account)}` : 'apps/google/auth/start';
+export function connectGoogleUrl(account?: string, opts?: { popup?: boolean }): string {
+  const params = new URLSearchParams();
+  if (account) params.set('account', account);
+  if (opts?.popup) params.set('popup', '1');
+  const qs = params.toString();
+  return qs ? `apps/google/auth/start?${qs}` : 'apps/google/auth/start';
+}

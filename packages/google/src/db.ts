@@ -55,9 +55,14 @@ export function openGoogleDb(dbPath: string) {
     CREATE TABLE IF NOT EXISTS oauth_states (
       state TEXT PRIMARY KEY,
       redirect_uri TEXT NOT NULL DEFAULT '',
-      created_at INTEGER NOT NULL
+      created_at INTEGER NOT NULL,
+      popup INTEGER NOT NULL DEFAULT 0
     );
   `);
+  const stateCols = db.prepare('PRAGMA table_info(oauth_states)').all() as Array<{ name: string }>;
+  if (!stateCols.some((c) => c.name === 'popup')) {
+    db.exec('ALTER TABLE oauth_states ADD COLUMN popup INTEGER NOT NULL DEFAULT 0');
+  }
 
   const listAll = () => (db.prepare('SELECT * FROM google_accounts ORDER BY is_default DESC, connected_at ASC').all() as unknown as RawAccount[]).map(toRecord);
 
@@ -126,14 +131,14 @@ export function openGoogleDb(dbPath: string) {
       }
       return target;
     },
-    createState(state: string, now: number, redirectUri = '') {
-      db.prepare('INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES (?, ?, ?)').run(state, redirectUri, now);
+    createState(state: string, now: number, redirectUri = '', popup = false) {
+      db.prepare('INSERT INTO oauth_states (state, redirect_uri, created_at, popup) VALUES (?, ?, ?, ?)').run(state, redirectUri, now, popup ? 1 : 0);
     },
     // Consumes a CSRF state atomically; expired states are swept first so replayed or stale callbacks fail.
-    consumeState(state: string, now: number, ttlMs: number): { ok: true; redirectUri: string } | { ok: false } {
+    consumeState(state: string, now: number, ttlMs: number): { ok: true; redirectUri: string; popup: boolean } | { ok: false } {
       db.prepare('DELETE FROM oauth_states WHERE created_at < ?').run(now - ttlMs);
-      const row = db.prepare('DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri').get(state) as { redirect_uri: string } | undefined;
-      return row ? { ok: true, redirectUri: row.redirect_uri } : { ok: false };
+      const row = db.prepare('DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri, popup').get(state) as { redirect_uri: string; popup: number } | undefined;
+      return row ? { ok: true, redirectUri: row.redirect_uri, popup: row.popup === 1 } : { ok: false };
     },
   };
 }
