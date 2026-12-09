@@ -4,7 +4,7 @@ Quack is a self-hosted agent server for local and remote LLMs. A central distrib
 
 ## Capabilities
 
-- **Personal assistant and inbox triage** - Multi-account Gmail and Google Calendar (`@quack/google`), read-only Android SMS/RCS (`@quack/messages`), semantic session archive (`@quack/memory`), and scheduled daily briefings (`daily-briefing`).
+- **Personal assistant and inbox triage** - Multi-account Gmail and Google Calendar (`@quack/google`), semantic session archive (`@quack/memory`), and scheduled daily briefings (`daily-briefing`).
 - **Engineering workflows** - GitHub pull request reviews and issue implementation (`@quack/github`), REST/TypeScript contract design in Contract Studio (`@quack/contracts`), and web/repo research reports (`@quack/research`).
 - **Additional extensions** - reMarkable notebook transcription (`@quack/remarkable`), Sleeper fantasy football workflows (`@quack/sleeper`), recurring cron schedules (`@quack/schedules`), and a built-in evaluation suite (`@quack/eval`).
 - **Interfaces** - React web UI behind forward-auth SSO and the `quack` operator CLI.
@@ -47,7 +47,6 @@ Browse the full index in [docs/README.md](docs/README.md), or jump directly to a
 
 - **First local run** - [Getting started](docs/getting-started.md)
 - **Connect Gmail and Calendar** - [Configure Google](docs/guides/google.md)
-- **Pair Android SMS/RCS texts** - [Configure Google Messages](docs/guides/messages.md)
 - **Operator CLI** - [CLI reference](docs/reference/cli.md)
 - **Production deployment** - [Docker and gVisor deployment](docs/operations/deployment.md)
 - **Contributing extensions** - [Building extensions](docs/development/building-extensions.md)

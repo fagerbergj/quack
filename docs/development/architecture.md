@@ -29,7 +29,7 @@ Browser / CLI ──(PORT 8080)──► Distributor (quack-v1)
 Sandboxed session containers must never hold host secrets or third-party OAuth tokens. Quack enforces this through two boundaries:
 
 - **Credential broker (`/proxy/<service>/*`)** - Sessions reach LLM providers, Exa search, and Langfuse through the distributor's session listener (`QUACK_SESSION_PORT`), which injects API keys outside the container.
-- **Extension apps (`/apps/<name>/*`)** - Extensions that store credentials or talk to internal services (such as `@quack/google`, `@quack/messages`, `@quack/github`, and `@quack/remarkable`) run inside the distributor. Browser UI requests reach only routes declared in `manifest.pages`, while session tools call `/apps/<name>/*` using a per-session launch token scoped strictly to extensions selected by that agent.
+- **Extension apps (`/apps/<name>/*`)** - Extensions that store credentials or talk to internal services (such as `@quack/google`, `@quack/github`, and `@quack/remarkable`) run inside the distributor. Browser UI requests reach only routes declared in `manifest.pages`, while session tools call `/apps/<name>/*` using a per-session launch token scoped strictly to extensions selected by that agent.
 
 ## Package layers and boundaries
 
@@ -39,7 +39,7 @@ Workspace packages under `packages/` follow a strict four-layer dependency hiera
 | --- | --- | --- |
 | `core` | `sdk`, `session`, `catalog`, `distributor`, `runtime`, `web` | `core` |
 | `foundation` | `judge`, `workflows`, `capacity`, `traces`, `subagent` | `foundation`, `sdk` |
-| `feature` | `github`, `google`, `home`, `sleeper`, `remarkable`, `research`, `contracts`, `memory`, `messages` | `foundation`, `sdk` |
+| `feature` | `github`, `google`, `home`, `sleeper`, `remarkable`, `research`, `contracts`, `memory` | `foundation`, `sdk` |
 | `leaf` | `schedules`, `eval`, `cli` | `core`, `foundation`, `sdk` |
 
 - **Single contract** - Extensions (`foundation` and `feature`) never import `session`, `distributor`, or `catalog` directly; they communicate only through `@quack/sdk`.

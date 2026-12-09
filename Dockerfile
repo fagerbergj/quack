@@ -17,7 +17,6 @@ COPY packages/google/package.json packages/google/
 COPY packages/home/package.json packages/home/
 COPY packages/judge/package.json packages/judge/
 COPY packages/memory/package.json packages/memory/
-COPY packages/messages/package.json packages/messages/
 COPY packages/research/package.json packages/research/
 COPY packages/runtime/package.json packages/runtime/
 COPY packages/remarkable/package.json packages/remarkable/

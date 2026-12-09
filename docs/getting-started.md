@@ -84,6 +84,5 @@ node packages/cli/src/main.ts --url http://127.0.0.1:8080 new --agent quack "Lis
 ## Next steps
 
 - [Configure Google (Gmail and Calendar)](guides/google.md) to connect one or more Google accounts.
-- [Configure Google Messages](guides/messages.md) to sync Android SMS and RCS threads.
 - [Configure model providers](guides/models.md) to add fallback models, decision models, and pricing.
 - [Production deployment](operations/deployment.md) to isolate sessions in gVisor containers with `quack-docker-gate`.

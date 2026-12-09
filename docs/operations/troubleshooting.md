@@ -24,23 +24,6 @@ This playbook maps literal Quack error messages and failure symptoms to their ro
 - **Cause** - A write tool (`gmail_create_draft`, `gmail_modify_labels`, `gmail_trash`, or `calendar_*`) was called without specifying `account` while two or more Google accounts are connected.
 - **Fix** - Tell Quack which account email or nickname (for example, `personal` or `work`) to target, or set clear nicknames via `⋯ → Edit label` on `#/google`.
 
-## Google Messages sidecar
-
-### `Could not reach the Google Messages sidecar.` or `state: "error"` on `#/messages`
-
-- **Cause** - `quack-gmessages` is stopped, unhealthy, on a different Docker network than `quack-v1`, or rejecting the bearer token (`401 unauthorized`).
-- **Fix** - Confirm `quack-gmessages` is running on the same internal network as `quack-v1`, verify `GMESSAGES_URL` (for example, `http://quack-gmessages:8090`) and `GMESSAGES_TOKEN` match on both containers, and inspect `docker logs quack-gmessages`.
-
-### Unpaired state or `Phone offline` badge on `#/messages`
-
-- **Cause** - The Android device was unpaired from Google Messages (removing the pairing resets `#/messages` to the **Pair with Google Account** form), or the phone temporarily lost internet connectivity.
-- **Fix** - For **Phone offline**, restore network access on the Android phone and wait for reconnect (synced messages stay searchable in the meantime). If unpaired, open `#/messages`, paste fresh cookies from `messages.google.com/web/config`, and tap the matching emoji on your phone.
-
-### `quack-gmessages` fails to open SQLite on startup with permission denied
-
-- **Cause** - The mounted `/data` volume is owned by `root` while `quack-gmessages` runs as UID `1000`.
-- **Fix** - Run `chown -R 1000:1000` on the volume via your init container (matching `quack-v1-init`) and restart `quack-gmessages`.
-
 ## Docker, gVisor, and `quack-docker-gate`
 
 ### `quack-docker-gate` returns `403` when starting a session container

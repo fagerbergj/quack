@@ -4,7 +4,6 @@ import { evalExt } from './eval/index.ts';
 import { github } from './github.ts';
 import { googleExtension } from './google/index.ts';
 import { memoryExtension } from './memory/index.ts';
-import { messagesExtension } from './messages/index.ts';
 import { remarkable } from './remarkable/index.ts';
 import { research } from './research.tsx';
 import { schedules } from './schedules/index.ts';
@@ -12,4 +11,4 @@ import { sleeper } from './sleeper/index.ts';
 import { subagent } from './subagent.tsx';
 
 // A new extension adds one import and one entry; session kinds match in this order.
-export const EXTENSIONS: Extension[] = [github, research, sleeper, remarkable, schedules, contracts, evalExt, memoryExtension, googleExtension, messagesExtension, subagent];
+export const EXTENSIONS: Extension[] = [github, research, sleeper, remarkable, schedules, contracts, evalExt, memoryExtension, googleExtension, subagent];

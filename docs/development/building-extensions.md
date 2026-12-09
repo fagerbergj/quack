@@ -5,7 +5,7 @@ This guide explains how to scaffold a new workspace extension package in Quack, 
 ## Prerequisites
 
 - Read [Architecture overview](architecture.md) to understand the four package layers and credential-isolated `/apps/<name>/*` boundary.
-- Inspect an existing feature extension such as `packages/google` (SQLite + OAuth + gated writes) or `packages/messages` (read-only HTTP sidecar proxy) as a concrete template.
+- Inspect an existing feature extension such as `packages/google` (SQLite + OAuth + gated writes) or `packages/remarkable` (external service integration) as a concrete template.
 
 ## Step 1: Create the workspace package
 

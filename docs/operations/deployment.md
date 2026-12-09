@@ -59,10 +59,10 @@ The validator checks `deployment.json`, every extension's `settingsProblems`, ev
 docker compose stop quack-v1
 ```
 
-4. Recreate the gate, init container, sidecars (such as `quack-gmessages`), and `quack-v1` together:
+4. Recreate the gate, init container, and `quack-v1` together:
 
 ```bash
-docker compose up -d quack-docker-gate quack-v1-init quack-gmessages quack-v1
+docker compose up -d quack-docker-gate quack-v1-init quack-v1
 ```
 
 To roll back, revert the image pin and matching config commit, then repeat steps 3 and 4.
@@ -86,4 +86,4 @@ docker run --rm -l traefik.enable=false \
 - **Check running commit** - `curl -s http://<tailnet-host>:<port>/version` matches the deployed SHA.
 - **Check SSO redirect** - `curl -s -o /dev/null -w "%{http_code}\n" https://<your-quack-host>/` returns `302`.
 - **Check GitHub webhook** - An unsigned `POST` to `https://<your-quack-host>/github/webhook` returns HTTP `401` with `{"error":"bad signature"}`.
-- **Check extensions** - `quack app google /status`, `quack app messages /status`, and `quack app schedules /` return HTTP `200` with expected state.
+- **Check extensions** - `quack app google /status` and `quack app schedules /` return HTTP `200` with expected state.
