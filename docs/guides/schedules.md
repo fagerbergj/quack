@@ -23,7 +23,7 @@ Declare static schedules under `extensions.schedules.settings.jobs`. On boot, `@
             "cron": "0 7 * * *",
             "tz": "America/Chicago",
             "sessionKey": "briefing:daily",
-            "input": "Prepare today's daily life briefing: calendar, unanswered texts, actionable inbox emails, and forgotten todos/deadlines."
+            "input": "Prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
           }
         }
       }
@@ -50,7 +50,7 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 
 - **Idempotent submission** - Each occurrence uses a deterministic request ID (`schedule:<id>:<iso-time>`), so retries never double-fire.
 - **Catch-up after downtime** - When the distributor restarts after downtime, `@quack/schedules` fires the newest occurrence still before its deadline (the next occurrence by default) and records older occurrences as `missed`.
-- **Daily briefing sources** - `agents/daily-briefing` combines `google`, `messages`, and `memory`. If one integration is not yet connected, it notes that in one line and briefs from the available sources.
+- **Daily briefing sources** - `agents/daily-briefing` combines `google` and `memory`. If a source is not yet connected, it notes that in one line and briefs from the available sources.
 
 ## Step 2: Enable idle session retention sweep
 

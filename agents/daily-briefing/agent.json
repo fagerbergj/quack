@@ -1,11 +1,10 @@
 {
   "name": "daily-briefing",
-  "version": 1,
+  "version": 2,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
     "google": {},
-    "messages": {},
     "memory": {}
   },
   "retention": {

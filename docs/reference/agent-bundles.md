@@ -36,8 +36,8 @@ How the distributor applies bundle updates:
 
 | Agent | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `google`, `home`, `memory`, `messages`, `subagent` | Front-door assistant (`home:` sessions): manages sessions, starts actions, and reads/triages mail, calendar, texts, and archive. | 30 days (idle compaction at 0.4) |
-| `daily-briefing` | `google`, `messages`, `memory` | Prepares scheduled daily life briefings covering calendar, unanswered texts, actionable emails, and archived notes. | 30 days |
+| `quack` | `google`, `home`, `memory`, `subagent` | Front-door assistant (`home:` sessions): manages sessions, starts actions, and reads/triages mail, calendar, and archive. | 30 days (idle compaction at 0.4) |
+| `daily-briefing` | `google`, `memory` | Prepares scheduled daily life briefings covering calendar, actionable emails, and archived notes. | 30 days |
 | `reviewer` | `judge`, `coding`, `github`, `research` (`report: false`), `subagent` | Reviews GitHub pull requests (`checkout_pr`) and posts judged reviews (`submit_review`). | 14 days |
 | `implementer` | `coding`, `github` (`role: "implementer"`), `subagent` | Checks out issues or PRs (`checkout_task`), edits code, and delivers commits/PRs (`deliver`). | 14 days |
 | `researcher` | `judge`, `coding`, `memory`, `research`, `subagent` | Researches technical questions via web search/fetch and shallow git clones to deliver judged reports. | *(none)* |
