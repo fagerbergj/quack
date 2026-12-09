@@ -36,6 +36,14 @@ async function readOptionalJson(req: IncomingMessage): Promise<Record<string, un
   return parsed as Record<string, unknown>;
 }
 
+function parseStartPairingCookies(body: Record<string, unknown> | undefined): string | Record<string, string> | undefined {
+  if (!body || Object.keys(body).length === 0) return undefined;
+  const cookies = body.cookies;
+  if (typeof cookies === 'string') return cookies;
+  if (cookies && typeof cookies === 'object' && !Array.isArray(cookies)) return cookies as Record<string, string>;
+  throw new SidecarError(400, 'cookies must be a string or an object');
+}
+
 type RouteHandler = (req: IncomingMessage, url: URL, res: ServerResponse, match: RegExpExecArray) => Promise<void>;
 
 export function createMessagesApp(ctx: AppContext, opts: { client?: MessagesClient; fetch?: typeof fetch; timeoutMs?: number } = {}): App {
@@ -65,12 +73,8 @@ export function createMessagesApp(ctx: AppContext, opts: { client?: MessagesClie
   const routes: Array<[string, RegExp, RouteHandler]> = [
     ['GET', /^\/status$/, handleStatus],
     ['POST', /^\/pair\/start$/, async (req, _u, res) => {
-      const body = await readOptionalJson(req);
-      const cookies = body?.cookies;
-      const validCookies = typeof cookies === 'string' || (cookies && typeof cookies === 'object' && !Array.isArray(cookies))
-        ? (cookies as string | Record<string, string>)
-        : undefined;
-      send(res, 200, await requireClient().startPairing(validCookies !== undefined ? { cookies: validCookies } : undefined));
+      const cookies = parseStartPairingCookies(await readOptionalJson(req));
+      send(res, 200, await requireClient().startPairing(cookies !== undefined ? { cookies } : undefined));
     }],
     ['POST', /^\/pair\/cancel$/, async (_req, _u, res) => send(res, 200, await requireClient().cancelPairing())],
     ['POST', /^\/pair\/disconnect$/, async (_req, u, res) => send(res, 200, await requireClient().disconnect(u.searchParams.get('clearData') === 'true'))],

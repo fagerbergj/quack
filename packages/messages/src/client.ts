@@ -43,9 +43,7 @@ export type UnansweredThread = Conversation & {
 
 export type SidecarStatus = {
   state: 'unpaired' | 'pairing' | 'connecting' | 'connected' | 'error';
-  pairingMode?: 'google' | 'qr';
   pairingEmoji?: string;
-  pairingEmojiUrl?: string;
   qrUrl?: string;
   qrPngDataUrl?: string;
   phoneId?: string;
@@ -123,12 +121,20 @@ export function createMessagesClient(opts: { baseUrl: string; token?: string; fe
       reqHeaders['content-type'] = 'application/json';
       body = JSON.stringify(reqOpts.body);
     }
-    const res = await doFetch(`${base}${path}`, {
-      method,
-      headers: reqHeaders,
-      ...(body !== undefined && { body }),
-      signal: AbortSignal.timeout(reqOpts?.timeoutMs ?? timeoutMs),
-    });
+    let res: Response;
+    try {
+      res = await doFetch(`${base}${path}`, {
+        method,
+        headers: reqHeaders,
+        ...(body !== undefined && { body }),
+        signal: AbortSignal.timeout(reqOpts?.timeoutMs ?? timeoutMs),
+      });
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new SidecarError(504, 'The Google Messages sidecar timed out — keep Google Messages open on your phone and retry.');
+      }
+      throw err;
+    }
     return readJsonResponse<T>(res, 'sidecar returned');
   }
 

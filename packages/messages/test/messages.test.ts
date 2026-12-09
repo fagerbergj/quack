@@ -81,7 +81,15 @@ test('messages app handles unconfigured state gracefully and proxies pairing + r
   assert.equal(pair.status, 200);
   assert.equal(pair.data.pairingEmoji, '🦊');
   assert.equal(seen.at(-1)?.body, JSON.stringify({ cookies: 'Cookie: SID=s1' }));
+
+  const pairObj = await req(app, 'POST', '/pair/start', JSON.stringify({ cookies: { SID: 's1', OSID: 'o1' } }));
+  assert.equal(pairObj.status, 200);
+  assert.equal(seen.at(-1)?.body, JSON.stringify({ cookies: { SID: 's1', OSID: 'o1' } }));
+
+  assert.equal((await req(app, 'POST', '/pair/start', JSON.stringify({ cookies: 42 }))).status, 400);
+  assert.equal((await req(app, 'POST', '/pair/start', JSON.stringify({ cookie: 'typo' }))).status, 400);
   assert.equal((await req(app, 'POST', '/pair/start', '{bad-json')).status, 400);
+  assert.equal((await req(app, 'POST', '/pair/start', JSON.stringify({ cookies: 'x'.repeat(70_000) }))).status, 413);
   assert.equal((await req(app, 'GET', '/search')).status, 400);
 
   // Exercise all 4 read-only session tools against the mounted app.
@@ -110,9 +118,18 @@ test('messages app handles unconfigured state gracefully and proxies pairing + r
     const unansOut = await byName.get('messages_unanswered')!.execute({ days: 7 } as never, {} as never, {} as never);
     assert.match(textOf(unansOut), /1 awaiting reply/);
 
-    // Verify sidecar client propagates HTTP error status cleanly.
+    // Verify sidecar client propagates HTTP error status and maps timeouts cleanly.
     const client = createMessagesClient({ baseUrl: 'http://gm.internal:8090', fetch: fakeFetch });
     await assert.rejects(() => client.sync(), /not found/);
+    const slowClient = createMessagesClient({
+      baseUrl: 'http://gm.internal:8090',
+      fetch: (async () => {
+        const err = new Error('timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      }) as typeof fetch,
+    });
+    await assert.rejects(() => slowClient.startPairing({ cookies: 'SID=1' }), /sidecar timed out/i);
   } finally {
     await new Promise<void>((resolve) => srv.close(() => resolve()));
   }

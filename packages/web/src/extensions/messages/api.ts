@@ -4,9 +4,7 @@ export type MessagesStatus = {
   configured: boolean;
   missingEnv: string[];
   state?: 'unpaired' | 'pairing' | 'connecting' | 'connected' | 'error';
-  pairingMode?: 'google' | 'qr';
   pairingEmoji?: string;
-  pairingEmojiUrl?: string;
   qrUrl?: string;
   qrPngDataUrl?: string;
   phoneId?: string;
