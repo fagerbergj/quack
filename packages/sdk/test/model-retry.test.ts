@@ -57,29 +57,18 @@ test('an input the model says is too large is not retried, though the host answe
 });
 
 // Strata answers 200 and ends the stream with an error event, so the reply carries no status.
-const full = () => new Response(`data: ${JSON.stringify({ error: { type: 'server_error', message: 'prompt read (BGEN slot 1): the K/V pool is full (153729 positions on this lane, 801 more pages wanted, 761 free)' } })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
-
-test('a full K/V pool is retried and the next answer decides', async () => {
-  const r = rig([full, full, answer]);
-  assert.equal((await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT))?.choice, 'yes');
-  assert.deepEqual([r.sent.length, r.slept], [3, [2000, 4000]]);
-});
-
-test('a full K/V pool that never drains is returned after maxRetries', async () => {
-  const r = rig(Array.from({ length: MODEL_RETRY.maxRetries + 2 }, () => full));
-  assert.equal(await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT), undefined);
-  assert.equal(r.sent.length, MODEL_RETRY.maxRetries + 1);
-});
-
 const sse = (message: string) => () => new Response(`data: ${JSON.stringify({ error: { type: 'server_error', message } })}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+const full = sse('prompt read (BGEN slot 1): the K/V pool is full (153729 positions on this lane, 801 more pages wanted, 761 free)');
 const stopped = sse("the engine stopped while this request waited; it was not sent. The engine exited (code 1) after it reported: prefill: a pass did not finish in 120 s (a ring step's flag never came?). The next request starts the engine again. Its log: /tmp/strata-engine.log");
 // The engine's own words for a conversation no pool can hold: waiting cannot help.
 const outgrew = sse('prompt read (BGEN slot 1): the K/V pool is full with one lane decoding: its conversation outgrew the pool');
 
-test('an engine that stopped while the request waited is retried until it is back', async () => {
-  const r = rig([stopped, stopped, answer]);
-  assert.equal((await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT))?.choice, 'yes');
-  assert.deepEqual([r.sent.length, r.slept], [3, [2000, 4000]]);
+test('a full K/V pool or an engine that stopped while waiting is retried until it answers', async () => {
+  for (const transient of [full, stopped]) {
+    const r = rig([transient, transient, answer]);
+    assert.equal((await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT))?.choice, 'yes');
+    assert.deepEqual([r.sent.length, r.slept], [3, [2000, 4000]]);
+  }
 });
 
 test('a lane whose conversation outgrew the pool is not retried', async () => {
@@ -87,11 +76,13 @@ test('a lane whose conversation outgrew the pool is not retried', async () => {
   assert.deepEqual([await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT), r.sent.length, r.logs], [undefined, 1, []]);
 });
 
-test('exhausted retries leave the decision undecided', async () => {
-  const r = rig(Array.from({ length: MODEL_RETRY.maxRetries + 2 }, () => refused(503)));
-  assert.equal(await decide(r.api, point, [r.resolver], BACKGROUND_CONTEXT), undefined);
-  assert.equal(r.sent.length, MODEL_RETRY.maxRetries + 1, 'bounded: the first call and nine retries');
-  assert.ok(r.slept.every((ms) => ms <= MODEL_RETRY.maxAgentDelayMs));
+test('exhausted retries leave the decision undecided for both HTTP 503 and a full K/V pool', async () => {
+  for (const fail of [refused(503), full]) {
+    const r = rig(Array.from({ length: MODEL_RETRY.maxRetries + 2 }, () => fail));
+    assert.equal(await decide(r.api, point, [r.resolver], BACKGROUND_CONTEXT), undefined);
+    assert.equal(r.sent.length, MODEL_RETRY.maxRetries + 1, 'bounded: the first call and nine retries');
+    assert.ok(r.slept.every((ms) => ms <= MODEL_RETRY.maxAgentDelayMs));
+  }
 });
 
 test('an abort during the backoff stops at once, with no further call', async () => {

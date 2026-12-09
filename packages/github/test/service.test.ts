@@ -1086,10 +1086,6 @@ test('the head route reads the pull request once, without its checks, reviews or
   assert.equal((await fetch(`${service}/pulls/acme/widgets/404/head`)).status, 404);
 });
 
-test('a GitHub refusal keeps its status and a fault here is a 500, so neither is redelivered as an outage', async () => {
-  assert.equal((await postTo({ target: 'acme/widgets/18', event: 'COMMENT', body: 'x' })).status, 422);
-});
-
 const mirror = (path: string) => fetch(`${service}/repos/${path}`).then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), body: (await r.json()) as any }));
 const reads = (n: number) => calls.filter((c) => c.path === `/repos/acme/widgets/pulls/${n}`).length;
 

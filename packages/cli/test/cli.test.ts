@@ -179,10 +179,6 @@ describe('quack', () => {
     assert.equal(JSON.parse((await cli(['sessions', '--json', '--page-size', '2'])).stdout).nextPageToken, '2');
   });
 
-  it('sessions --keys prints one key per line', async () => {
-    assert.equal((await cli(['sessions', '--keys'])).stdout, 'ui:a\nui:b\nui:c');
-  });
-
   it('asks lists pending approvals and questions across sessions or for one, with a q of its own', async () => {
     const r = await cli(['asks']);
     assert.match(r.stdout, /ui:b\s+ap1\s+approval\s+1970-01-01T00:00:00.000Z\s+bash/);

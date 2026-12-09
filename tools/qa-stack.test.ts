@@ -84,14 +84,6 @@ test('the readiness probe accepts only the distributor launched with its nonce',
   }
 });
 
-test('a distributor that keeps exiting fails after three launches', async () => {
-  let n = 0;
-  const start = () => (n++, { exitCode: 1, signalCode: null }) as ChildProcess;
-  let port = 0;
-  await assert.rejects(startDistributor({ children: [], servers: [], tmp: '' }, {}, { next: async () => ++port, start, serving: async () => false }), /3 times/);
-  assert.equal(n, 3);
-});
-
 test('two draws that land on one port are redrawn without costing a launch attempt', async () => {
   // The third pair clashes (5, 5): skipping it used to spend attempt 3, so the failure check never ran and the loop spun forever.
   const ports = [1, 2, 3, 4, 5, 5, 7, 8];

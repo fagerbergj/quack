@@ -59,14 +59,6 @@ test('the public listener serves the Sessions API from the catalog: rename, arch
   assert.equal((await call('PATCH', '/sessions/idle', { archived: true })).status, 200, 'v1 archived is no longer a field; the write changes nothing');
 });
 
-test('a running session whose process reports a wait for a model slot carries it on its row after the next sweep', async () => {
-  const { listed, sweep } = await start({ busy: 'busy', ping: { status: 'HealthyBusy', waiting: { since: 5, ahead: 2, provider: 'local' } } });
-  assert.equal((await listed()).find((s) => s.key === 'busy')?.waiting, undefined);
-  await sweep();
-  assert.deepEqual((await listed()).find((s) => s.key === 'busy')?.waiting, { since: 5, ahead: 2, provider: 'local' });
-  assert.equal((await listed()).find((s) => s.key === 'idle')?.waiting, undefined);
-});
-
 test('the sweep announces a changed wait on the catalog feed, and an unchanged one not again', async () => {
   const { sweep, state, catalog } = await start({ busy: 'busy', ping: { status: 'HealthyBusy', waiting: { since: 5, ahead: 2, provider: 'local' } } });
   const heard: string[] = [];
@@ -79,11 +71,13 @@ test('the sweep announces a changed wait on the catalog feed, and an unchanged o
   assert.deepEqual(heard, ['busy', 'busy'], 'its clearing is');
 });
 
-test('a failed ping clears the wait, and an exited process loses its entry even if the key runs again', async () => {
+test('a running session carries its model-slot wait after a sweep; a failed ping or exited process clears it', async () => {
   const { listed, sweep, state } = await start({ busy: 'busy', ping: { status: 'HealthyBusy', waiting: { since: 5, ahead: 2, provider: 'local' } } });
   const waiting = async () => (await listed()).find((s) => s.key === 'busy')?.waiting;
+  assert.equal(await waiting(), undefined);
   await sweep();
-  assert.ok(await waiting());
+  assert.deepEqual(await waiting(), { since: 5, ahead: 2, provider: 'local' });
+  assert.equal((await listed()).find((s) => s.key === 'idle')?.waiting, undefined);
   state.hung = true;
   await sweep();
   assert.equal(await waiting(), undefined, 'a hung process does not keep showing its last wait');

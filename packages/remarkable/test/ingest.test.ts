@@ -92,15 +92,7 @@ test('a two-page document is rendered, transcribed per page and sealed with its 
   assert.deepEqual(r.calls, ['transcribe Page 1 of 2.', 'transcribe Page 2 of 2.', 'topic', 'propose']);
 });
 
-test('an existing topic wins when it fits, and nothing is proposed', async () => {
-  const service = fakeService(['home renovation', 'taxes']);
-  const r = await ingest(service, { topic: 'taxes' });
-  assert.equal(r.transcript().topic, 'taxes');
-  assert.ok(!r.calls.includes('propose'));
-  assert.deepEqual(service.list, ['home renovation', 'taxes']);
-});
-
-test('none of these proposes a topic that joins the list for the next document', async () => {
+test('none of these proposes a topic that joins the list, and an existing topic wins without proposing', async () => {
   const service = fakeService(['taxes']);
   const first = await ingest(service, { topic: NONE, proposal: 'garden plan' });
   assert.equal(first.transcript().topic, 'garden plan');
@@ -108,6 +100,7 @@ test('none of these proposes a topic that joins the list for the next document',
   const next = await ingest(service, { topic: 'garden plan' });
   assert.equal(next.transcript().topic, 'garden plan');
   assert.ok(!next.calls.includes('propose'));
+  assert.deepEqual(service.list, ['taxes', 'garden plan']);
 });
 
 test('a re-ingest of the same version joins the sealed run: no model call, one version, one topic', async () => {

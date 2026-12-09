@@ -44,13 +44,6 @@ function trial(
   };
 }
 
-test('buildLeaderboard returns empty state when no suites or finished runs exist', () => {
-  const res = buildLeaderboard([], [], new Map(), [], { track: 'agent', mode: 'latest' });
-  assert.deepEqual(res.suites, []);
-  assert.deepEqual(res.models, []);
-  assert.equal(res.preferencesCount, 0);
-});
-
 test('subjectLabel includes thinkingLevel when configured on agent subject', () => {
   assert.equal(
     subjectLabel({ track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'qwen4-35b', params: { thinkingLevel: 'xhigh' } } }),
@@ -189,10 +182,11 @@ test('GET /leaderboard validates mode and returns cross-suite summary', async ()
 
   const ok = await f('http://eval/leaderboard?track=agent&mode=latest');
   assert.equal(ok.status, 200);
-  const body = await ok.json() as { track: string; mode: string; suites: unknown[]; models: unknown[] };
+  const body = await ok.json() as { track: string; mode: string; suites: unknown[]; models: unknown[]; preferencesCount: number };
   assert.equal(body.track, 'agent');
   assert.equal(body.mode, 'latest');
   assert.deepEqual(body.suites, []);
   assert.deepEqual(body.models, []);
+  assert.equal(body.preferencesCount, 0);
   await app.stop();
 });
