@@ -43,6 +43,7 @@ export type UnansweredThread = Conversation & {
 
 export type SidecarStatus = {
   state: 'unpaired' | 'pairing' | 'connecting' | 'connected' | 'error';
+  pairingEmoji?: string;
   qrUrl?: string;
   qrPngDataUrl?: string;
   phoneId?: string;
@@ -54,9 +55,13 @@ export type SidecarStatus = {
   error?: string;
 };
 
+export type StartPairingInput = {
+  cookies?: string | Record<string, string>;
+};
+
 export type MessagesClient = {
   status: () => Promise<SidecarStatus>;
-  startPairing: () => Promise<SidecarStatus>;
+  startPairing: (input?: StartPairingInput) => Promise<SidecarStatus>;
   cancelPairing: () => Promise<SidecarStatus>;
   disconnect: (clearData?: boolean) => Promise<SidecarStatus>;
   sync: () => Promise<{ conversationCount: number; messageCount: number; status: SidecarStatus }>;
@@ -109,14 +114,38 @@ export function createMessagesClient(opts: { baseUrl: string; token?: string; fe
   const timeoutMs = opts.timeoutMs ?? 15_000;
   const headers: Record<string, string> = opts.token ? { authorization: `Bearer ${opts.token}` } : {};
 
-  async function request<T>(method: string, path: string): Promise<T> {
-    const res = await doFetch(`${base}${path}`, { method, headers, signal: AbortSignal.timeout(timeoutMs) });
+  async function request<T>(method: string, path: string, reqOpts?: { body?: unknown; timeoutMs?: number; timeoutMessage?: string }): Promise<T> {
+    const reqHeaders: Record<string, string> = { ...headers };
+    let body: string | undefined;
+    if (reqOpts?.body !== undefined) {
+      reqHeaders['content-type'] = 'application/json';
+      body = JSON.stringify(reqOpts.body);
+    }
+    let res: Response;
+    try {
+      res = await doFetch(`${base}${path}`, {
+        method,
+        headers: reqHeaders,
+        ...(body !== undefined && { body }),
+        signal: AbortSignal.timeout(reqOpts?.timeoutMs ?? timeoutMs),
+      });
+    } catch (err) {
+      if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+        throw new SidecarError(504, reqOpts?.timeoutMessage ?? 'The Google Messages sidecar timed out.');
+      }
+      throw err;
+    }
     return readJsonResponse<T>(res, 'sidecar returned');
   }
 
   return {
     status: () => request<SidecarStatus>('GET', '/status'),
-    startPairing: () => request<SidecarStatus>('POST', '/pair/start'),
+    // Sidecar parses cURL, raw Cookie header, or JSON map; Gaia init waits up to 20s for phone response.
+    startPairing: (input) => request<SidecarStatus>('POST', '/pair/start', {
+      ...(input?.cookies !== undefined && { body: { cookies: input.cookies } }),
+      timeoutMs: Math.max(timeoutMs, 35_000),
+      timeoutMessage: 'The sidecar timed out waiting for an emoji — keep Google Messages open on your phone and retry.',
+    }),
     cancelPairing: () => request<SidecarStatus>('POST', '/pair/cancel'),
     disconnect: (clearData = false) => request<SidecarStatus>('POST', `/pair/disconnect${buildQs({ clearData })}`),
     sync: () => request('POST', '/sync'),

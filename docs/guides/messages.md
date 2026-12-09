@@ -67,11 +67,13 @@ If neither `baseUrl` nor `GMESSAGES_URL` is set, Quack boots normally and shows 
 
 ## Step 3: Pair your Android phone
 
+Google Messages pairs with your Google account using an emoji confirmation prompt on your Android phone:
+
 1. Open Quack in your browser and go to **Messages** (`#/messages`).
-2. Click **Pair Android phone** to generate a QR code.
-3. On your Android phone, open **Google Messages**.
-4. Tap your profile icon, choose **Device pairing**, and tap **QR code scanner**.
-5. Scan the QR code displayed in Quack.
+2. In a desktop browser, open `https://accounts.google.com/AccountChooser?continue=https://messages.google.com/web/config` and sign in with the same Google account used in **Google Messages** on your phone.
+3. Open DevTools (**F12** -> **Network**), reload the page, right-click the `config` request, and choose **Copy -> Copy as cURL** (a raw `Cookie` header or JSON cookie object also works).
+4. Paste it into Quack and click **Start emoji pairing**.
+5. Open **Google Messages** on your Android phone and tap the matching emoji shown in Quack.
 
 Once paired, `#/messages` polls until the status flips to **Connected**, performs an initial backfill of recent conversations and messages into SQLite FTS5, and streams new incoming and outgoing SMS/RCS messages live.
 
@@ -96,4 +98,4 @@ Both the Home assistant (`agents/quack`) and `agents/daily-briefing` include the
 
 ## Troubleshooting
 
-See [Troubleshooting — Google Messages sidecar](../operations/troubleshooting.md#google-messages-sidecar) for unreachable sidecar errors, QR timeouts, or phone-revoked pairings.
+See [Troubleshooting — Google Messages sidecar](../operations/troubleshooting.md#google-messages-sidecar) for unreachable sidecar errors, emoji pairing timeouts, or phone-revoked pairings.

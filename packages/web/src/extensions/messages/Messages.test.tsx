@@ -15,13 +15,15 @@ describe('Messages extension page', () => {
     expect(screen.getByText('GMESSAGES_URL')).toBeInTheDocument();
   });
 
-  test('starts QR pairing and renders paired status with sync and disconnect', async () => {
+  test('submits Google cookies, displays pairing emoji, and cancels cleanly', async () => {
     let state: 'unpaired' | 'pairing' | 'connected' = 'unpaired';
+    const bodies: string[] = [];
     const fetchMock = vi.fn((url: string, init?: RequestInit) => {
       const m = init?.method ?? 'GET';
       if (url.endsWith('apps/messages/pair/start') && m === 'POST') {
+        bodies.push(typeof init?.body === 'string' ? init.body : '');
         state = 'pairing';
-        return okJson({ configured: true, missingEnv: [], state, qrPngDataUrl: 'data:image/png;base64,abc' });
+        return okJson({ configured: true, missingEnv: [], state, pairingMode: 'google', pairingEmoji: '🦊' });
       }
       if (url.endsWith('apps/messages/pair/cancel') && m === 'POST') {
         state = 'unpaired';
@@ -31,28 +33,24 @@ describe('Messages extension page', () => {
         configured: true,
         missingEnv: [],
         state,
-        ...(state === 'pairing' && { qrPngDataUrl: 'data:image/png;base64,abc' }),
+        ...(state === 'pairing' && { pairingMode: 'google', pairingEmoji: '🦊' }),
         conversationCount: 12,
         messageCount: 240,
       });
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<Messages />);
-    expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
-    const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
-    await userEvent.click(screen.getByRole('button', { name: 'Pair Android phone' }));
-    expect(await screen.findByAltText('Google Messages pairing QR code')).toBeInTheDocument();
+    const input = await screen.findByRole('textbox', { name: /Google Messages cURL or Cookie header/ });
+    const submit = screen.getByRole('button', { name: 'Start emoji pairing' });
+    expect(submit).toBeDisabled();
 
-    await userEvent.click(screen.getByRole('button', { name: 'Copy pairing link' }));
-    expect(writeText).toHaveBeenCalledWith(location.href);
-    expect(screen.getByRole('button', { name: 'Link copied' })).toBeInTheDocument();
-
-    await userEvent.click(screen.getByRole('button', { name: 'Link copied' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('Could not copy the pairing link.');
+    await userEvent.type(input, 'Cookie: SID=s1; OSID=o1');
+    await userEvent.click(submit);
+    expect(await screen.findByRole('img', { name: 'Pairing emoji 🦊' })).toBeInTheDocument();
+    expect(bodies).toEqual([JSON.stringify({ cookies: 'Cookie: SID=s1; OSID=o1' })]);
 
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }));
-    expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
+    expect(await screen.findByText('Pair with Google Account')).toBeInTheDocument();
   });
 
   test('shows connected stats and triggers sync and disconnect', async () => {
@@ -73,17 +71,16 @@ describe('Messages extension page', () => {
     expect(screen.getByText('15 conversations')).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Sync now' }));
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-    expect(await screen.findByText('No phone paired yet.')).toBeInTheDocument();
+    expect(await screen.findByText('Pair with Google Account')).toBeInTheDocument();
     expect(calls).toContain('POST apps/messages/sync');
   });
 
-  test('renders error state with Retry and hides Pair button when sidecar is unreachable', async () => {
+  test('renders error state with Retry and hides pairing form when sidecar is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(() => okJson({ configured: true, missingEnv: [], state: 'error', error: 'fetch failed' })));
     render(<Messages />);
     expect(await screen.findByText('Could not reach the Google Messages sidecar.')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent('fetch failed');
-    expect(screen.queryByRole('button', { name: 'Pair Android phone' })).toBeNull();
-    expect(screen.queryByText('No phone paired yet.')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Start emoji pairing' })).toBeNull();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
   });
 });

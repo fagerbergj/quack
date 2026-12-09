@@ -31,10 +31,10 @@ This playbook maps literal Quack error messages and failure symptoms to their ro
 - **Cause** - `quack-gmessages` is stopped, unhealthy, on a different Docker network than `quack-v1`, or rejecting the bearer token (`401 unauthorized`).
 - **Fix** - Confirm `quack-gmessages` is running on the same internal network as `quack-v1`, verify `GMESSAGES_URL` (for example, `http://quack-gmessages:8090`) and `GMESSAGES_TOKEN` match on both containers, and inspect `docker logs quack-gmessages`.
 
-### `No phone paired yet.` or `Phone offline` badge on `#/messages`
+### Unpaired state or `Phone offline` badge on `#/messages`
 
-- **Cause** - The Android device was unpaired from Google Messages (removing the pairing resets `#/messages` to **No phone paired yet.**), or the phone temporarily lost internet connectivity.
-- **Fix** - For **Phone offline**, restore network access on the Android phone and wait for reconnect (synced messages stay searchable in the meantime). For **No phone paired yet.**, open `#/messages` and click **Pair Android phone** to scan a new QR code.
+- **Cause** - The Android device was unpaired from Google Messages (removing the pairing resets `#/messages` to the **Pair with Google Account** form), or the phone temporarily lost internet connectivity.
+- **Fix** - For **Phone offline**, restore network access on the Android phone and wait for reconnect (synced messages stay searchable in the meantime). If unpaired, open `#/messages`, paste fresh cookies from `messages.google.com/web/config`, and tap the matching emoji on your phone.
 
 ### `quack-gmessages` fails to open SQLite on startup with permission denied
 
