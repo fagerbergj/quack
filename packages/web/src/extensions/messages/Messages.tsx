@@ -15,6 +15,25 @@ function SetupCard({ missingEnv }: { missingEnv: string[] }) {
 }
 
 function PairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCancel: () => void; busy: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const canShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+  const shareUrl = typeof location === 'undefined' ? '' : location.href;
+
+  const copyLink = async () => {
+    if (!shareUrl || !navigator.clipboard?.writeText) return;
+    await navigator.clipboard.writeText(shareUrl);
+    setCopied(true);
+  };
+
+  const shareLink = async () => {
+    if (!canShare || !shareUrl) return;
+    try {
+      await navigator.share({ title: 'Pair Google Messages in Quack', text: 'Open on another screen to scan with Google Messages.', url: shareUrl });
+    } catch {
+      // User dismissed the system share sheet.
+    }
+  };
+
   return (
     <Card className="flex flex-col items-start gap-3">
       <div className="flex w-full items-center justify-between gap-2">
@@ -26,11 +45,18 @@ function PairingCard({ status, onCancel, busy }: { status: MessagesStatus; onCan
       ) : (
         <p className="m-0 text-sm text-muted">Generating QR code…</p>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        {canShare && <Button size="sm" onClick={() => void shareLink()}>Share to another device</Button>}
+        <Button size="sm" onClick={() => void copyLink()}>{copied ? 'Link copied' : 'Copy pairing link'}</Button>
+      </div>
       <ol className="m-0 flex flex-col gap-1 pl-5 text-[13px] text-ink-2">
         <li>Open <strong>Google Messages</strong> on your Android phone.</li>
         <li>Tap your profile icon, then choose <strong>Device pairing</strong>.</li>
         <li>Tap <strong>QR code scanner</strong> and point it at the code above.</li>
       </ol>
+      <p className="m-0 text-xs text-muted">
+        Using Quack on the phone you want to pair? Open this link on a computer or second screen to scan — the live QR code stays synced automatically.
+      </p>
     </Card>
   );
 }
@@ -97,7 +123,14 @@ export function Messages() {
   useEffect(() => {
     if (!polling) return;
     const id = setInterval(reload, 3000);
-    return () => clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') reload();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
   }, [polling, reload]);
 
   const run = async (fn: () => Promise<unknown>) => {

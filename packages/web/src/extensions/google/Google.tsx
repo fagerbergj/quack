@@ -1,15 +1,56 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus, updateGoogleAccount, type GoogleAccount } from './api.ts';
 
-function readCallbackNotice(): { connected?: string; error?: string } {
+type OAuthNotice = { connected?: string; error?: string };
+
+function readCallbackNotice(): OAuthNotice {
   const hash = typeof location === 'undefined' ? '' : location.hash;
   const q = hash.includes('?') ? new URLSearchParams(hash.slice(hash.indexOf('?') + 1)) : undefined;
   return { connected: q?.get('connected') ?? undefined, error: q?.get('error') ?? undefined };
 }
 
-function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; onUpdated: () => void; onError: (m: string) => void }) {
+function isStandalonePwa(): boolean {
+  if (typeof window === 'undefined') return false;
+  const displayStandalone = window.matchMedia?.('(display-mode: standalone)').matches ?? false;
+  const iosStandalone = (navigator as { standalone?: boolean }).standalone === true;
+  return displayStandalone || iosStandalone;
+}
+
+function useGoogleOAuthPopup(awaitingRef: RefObject<boolean>, onResult: (notice: OAuthNotice) => void, onResume: () => void) {
+  useEffect(() => {
+    const apply = (data: unknown) => {
+      if (!data || typeof data !== 'object' || (data as { type?: unknown }).type !== 'quack-google-oauth') return;
+      const { connected, error } = data as OAuthNotice;
+      awaitingRef.current = false;
+      onResult({ connected, error });
+    };
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === location.origin) apply(e.data);
+    };
+    const handleResume = () => {
+      if (document.visibilityState === 'hidden' || !awaitingRef.current) return;
+      awaitingRef.current = false;
+      onResume();
+    };
+    const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('quack-google-oauth') : undefined;
+    if (channel) channel.onmessage = (e) => apply(e.data);
+    window.addEventListener('message', onMessage);
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+    return () => {
+      channel?.close();
+      window.removeEventListener('message', onMessage);
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+    };
+  }, [awaitingRef, onResult, onResume]);
+}
+
+function AccountRow({ account, onUpdated, onReconnect, onError }: {
+  account: GoogleAccount; onUpdated: () => void; onReconnect: () => void; onError: (m: string) => void;
+}) {
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(account.label);
   const [busy, setBusy] = useState(false);
@@ -65,7 +106,7 @@ function AccountRow({ account, onUpdated, onError }: { account: GoogleAccount; o
         <ActionMenu label={`Actions for ${account.email}`}>
           <MenuItem onSelect={() => (setLabel(account.label), setEditing((v) => !v))}>Edit label</MenuItem>
           {!account.isDefault && <MenuItem onSelect={() => void setDefault()}>Set as default</MenuItem>}
-          <MenuItem onSelect={() => location.assign(connectGoogleUrl(account.email))}>Reconnect</MenuItem>
+          <MenuItem onSelect={onReconnect}>Reconnect</MenuItem>
           <MenuItem tone="danger" onSelect={() => void disconnect()}>Disconnect</MenuItem>
         </ActionMenu>
       </div>
@@ -98,12 +139,33 @@ function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirect
 export function Google() {
   const { data: status, error: loadError, reload } = useLoad(getGoogleStatus, [], undefined);
   const [actionError, setActionError] = useState('');
-  const [notice] = useState(readCallbackNotice);
+  const [notice, setNotice] = useState<OAuthNotice>(readCallbackNotice);
+  const awaitingOAuthRef = useRef(false);
+
   useEffect(() => {
     if (typeof location !== 'undefined' && location.hash.includes('?')) {
       history.replaceState(null, '', location.hash.slice(0, location.hash.indexOf('?')));
     }
   }, []);
+
+  const handlePopupResult = useCallback((next: OAuthNotice) => {
+    setActionError('');
+    setNotice(next);
+    reload();
+  }, [reload]);
+  useGoogleOAuthPopup(awaitingOAuthRef, handlePopupResult, reload);
+
+  const startConnect = (account?: string) => {
+    if (isStandalonePwa()) {
+      const popup = window.open(connectGoogleUrl(account, { popup: true }), '_blank');
+      if (popup) {
+        awaitingOAuthRef.current = true;
+        return;
+      }
+    }
+    location.assign(connectGoogleUrl(account));
+  };
+
   const handleUpdated = () => {
     setActionError('');
     reload();
@@ -117,7 +179,7 @@ export function Google() {
         lead={status ? `${status.accounts.length} connected ${status.accounts.length === 1 ? 'account' : 'accounts'}` : 'Gmail & Calendar'}
         actions={
           status?.configured ? (
-            <Button variant="primary" onClick={() => location.assign(connectGoogleUrl())}>Connect account</Button>
+            <Button variant="primary" onClick={() => startConnect()}>Connect account</Button>
           ) : undefined
         }
       />
@@ -137,7 +199,9 @@ export function Google() {
             />
           ) : (
             <ListCard>
-              {status.accounts.map((a) => <AccountRow key={a.email} account={a} onUpdated={handleUpdated} onError={setActionError} />)}
+              {status.accounts.map((a) => (
+                <AccountRow key={a.email} account={a} onUpdated={handleUpdated} onReconnect={() => startConnect(a.email)} onError={setActionError} />
+              ))}
             </ListCard>
           )}
         </Section>

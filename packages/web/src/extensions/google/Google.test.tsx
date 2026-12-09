@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
 import { Google } from './Google.tsx';
 
@@ -17,6 +17,7 @@ const sentBody = (method: string, path: string) => {
 
 afterEach(() => {
   location.hash = '';
+  vi.restoreAllMocks();
 });
 
 describe('Google extension page', () => {
@@ -63,6 +64,24 @@ describe('Google extension page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Actions for me@gmail.com' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u) === 'apps/google/accounts/me%40gmail.com' && i?.method === 'DELETE')).toBe(true));
+  });
+
+  test('opens OAuth in a popup when running as a standalone PWA and refreshes on completion message', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
+    render(<Google />);
+    await screen.findByText('me@gmail.com');
+
+    await user.click(screen.getByRole('button', { name: 'Connect account' }));
+    expect(openSpy).toHaveBeenCalledWith('apps/google/auth/start?popup=1', '_blank');
+
+    fetchMock.mockClear();
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', { origin: location.origin, data: { type: 'quack-google-oauth', connected: 'extra@gmail.com' } }));
+    });
+    expect(await screen.findByRole('status')).toHaveTextContent('Connected extra@gmail.com.');
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/status')).toBe(true));
   });
 
   test('shows a calm message when the Google extension is not mounted', async () => {

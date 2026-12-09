@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
@@ -77,13 +78,39 @@ test('GoogleDb manages multiple accounts, nickname lookup, default promotion, an
     assert.equal(db.listAccounts()[0]?.isDefault, true, 'removing default promotes the remaining account');
 
     db.createState('st-1', 1000, 'https://quack.test/apps/google/auth/callback');
-    assert.deepEqual(db.consumeState('st-1', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback' });
+    assert.deepEqual(db.consumeState('st-1', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: false });
     assert.equal(db.consumeState('st-1', 2000, 60_000).ok, false, 'replayed state is rejected');
+    db.createState('st-popup', 1000, 'https://quack.test/apps/google/auth/callback', true);
+    assert.deepEqual(db.consumeState('st-popup', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: true });
     db.createState('st-expired', 1000);
     assert.equal(db.consumeState('st-expired', 70_000, 60_000).ok, false, 'expired state is swept');
     assert.equal(manifest.name, 'google');
   } finally {
     db.close();
+  }
+});
+
+test('GoogleDb migrates legacy oauth_states table lacking the popup column', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-google-migrate-'));
+  const dbPath = join(dir, 'google.db');
+  try {
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE google_accounts (email TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', refresh_token TEXT NOT NULL, scopes TEXT NOT NULL, connected_at INTEGER NOT NULL, last_error TEXT, is_default INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE oauth_states (state TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+      INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES ('old-st', 'https://quack.test/apps/google/auth/callback', 1000);
+    `);
+    legacy.close();
+    const migrated = openGoogleDb(dbPath);
+    try {
+      assert.deepEqual(migrated.consumeState('old-st', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: false });
+      migrated.createState('new-st', 2000, 'https://quack.test/apps/google/auth/callback', true);
+      assert.deepEqual(migrated.consumeState('new-st', 2500, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: true });
+    } finally {
+      migrated.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -174,6 +201,26 @@ test('OAuth connect/callback, multi-account status/update/disconnect, token cach
     const del = await appFetch('http://g.test/accounts/work%40corp.com', { method: 'DELETE' });
     assert.equal(del.status, 200);
     assert.deepEqual(revoked, ['rt-c2']);
+
+    // Popup flow (installed PWA) returns self-closing HTML broadcasting completion and escapes errors.
+    const popStart = await appFetch('http://g.test/auth/start?popup=1');
+    assert.equal(popStart.status, 302);
+    assert.match(popStart.headers.get('location') ?? '', /redirect_uri=https%3A%2F%2Fquack\.test%2Fapps%2Fgoogle%2Fauth%2Fcallback/);
+    const popCb = await appFetch('http://g.test/auth/callback?code=c1&state=state-3');
+    assert.equal(popCb.status, 200);
+    assert.match(popCb.headers.get('content-type') ?? '', /^text\/html/);
+    const popHtml = await popCb.text();
+    assert.match(popHtml, /BroadcastChannel\('quack-google-oauth'\)/);
+    assert.match(popHtml, /window\.close\(\)/);
+    assert.match(popHtml, /Connected me@gmail\.com/);
+
+    await appFetch('http://g.test/auth/start?popup=1');
+    const popErr = await appFetch('http://g.test/auth/callback?error=%3Cscript%3E&state=state-4');
+    assert.equal(popErr.status, 200);
+    const errHtml = await popErr.text();
+    assert.doesNotMatch(errHtml, /<script><\/script>|"<script>"/);
+    assert.match(errHtml, /&lt;script&gt;/);
+    assert.match(errHtml, /\\u003cscript>/);
   } finally {
     await app.stop?.();
   }
