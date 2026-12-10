@@ -26,6 +26,8 @@ export type IngestDeps = {
   visionModel?: ModelRef;
   /** A decision model such as Clef, asked first for the topic. */
   decisionModel?: DecisionModelRef;
+  /** Injectable backoff sleep used between transient topic-proposal retries. */
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 };
 
 /** Prefix of a failure to reach the remarkable service at all, as opposed to rmfakecloud failing behind it. */
@@ -126,14 +128,25 @@ async function transcribe(c: StepContext, deps: IngestDeps): Promise<JsonValue> 
 }
 
 const PROPOSE_ATTEMPTS = 3;
+const PROPOSE_BACKOFF_MS = 1000;
 
-async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepContext['api']['models']['getModel']>>, messages: Message[], existing: string[]): Promise<{ topic: string } | { retry: string }> {
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
+  return new Promise((resolve, reject) => {
+    let t: ReturnType<typeof setTimeout>;
+    const onAbort = () => { clearTimeout(t); reject(signal?.reason ?? new Error('aborted')); };
+    t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepContext['api']['models']['getModel']>>, messages: Message[], existing: string[]): Promise<{ topic: string } | { retry: string; backoff: boolean }> {
   const reply = await observeGeneration({ provider: model.provider, signal: c.signal, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
   if (reply.stopReason === 'error') {
     if (c.signal.aborted) throw new Error(reply.errorMessage || 'aborted');
     const detail = reply.errorMessage || 'the model returned an error';
     if (!transientModelError(reply)) throw new Error(`step propose: ${detail}`);
-    return { retry: detail };
+    return { retry: detail, backoff: true };
   }
   await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
   try {
@@ -141,11 +154,11 @@ async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepCon
   } catch (err) {
     if (c.signal.aborted) throw err;
     messages.push(reply, { role: 'user', content: 'Answer with only a 2 to 4 word topic name, no explanation or punctuation.', timestamp: c.api.now() });
-    return { retry: err instanceof Error ? err.message : String(err) };
+    return { retry: err instanceof Error ? err.message : String(err), backoff: false };
   }
 }
 
-async function propose(c: StepContext): Promise<string> {
+async function propose(c: StepContext, sleep: (ms: number, signal?: AbortSignal) => Promise<void>): Promise<string> {
   const existing = step<string[]>(c, 'topics');
   const chosen = step<Decision>(c, 'topic').choice;
   if (chosen !== NONE) return chosen;
@@ -161,6 +174,7 @@ async function propose(c: StepContext): Promise<string> {
     const out = await proposeOnce(c, model, messages, existing);
     if ('topic' in out) return c.api.memo<string>('topic-proposal', out.topic, c.ctx);
     reason = out.retry;
+    if (out.backoff && attempt + 1 < PROPOSE_ATTEMPTS) await sleep(PROPOSE_BACKOFF_MS * (attempt + 1), c.signal);
   }
   throw new Error(`step propose: ${reason}`);
 }
@@ -198,7 +212,7 @@ export function ingestWorkflow(deps: IngestDeps) {
         resolvers: resolvers((o) => (o === NONE ? 'No existing topic fits this document' : `Documents about ${o}`)),
         point: (c) => ({ question: 'Which existing topic does this document belong to?', options: [...step<string[]>(c, 'topics'), NONE], minConfidence: MIN_CONFIDENCE, evidence: text(c).slice(0, EXCERPT_CHARS) }),
       },
-      { name: 'name', kind: 'code', run: propose },
+      { name: 'name', kind: 'code', run: (c) => propose(c, deps.sleep ?? defaultSleep) },
       {
         name: 'file',
         kind: 'code',

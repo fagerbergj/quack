@@ -43,7 +43,7 @@ test('validateMockupHtml accepts self-contained HTML and catches all policy/stru
   assert.deepEqual(parseMockupMeta(VALID_V1), { title: 'Budget Tracker', description: 'Monthly spending overview and category caps' });
   assert.equal(summarizeMockup(VALID_V1), 'Budget Tracker — Monthly spending overview and category caps');
 
-  const broken = `<html><head><link rel="stylesheet" href="https://cdn.example/a.css"><script src="https://cdn.example/x.js"></script></head><body><iframe src="x"></iframe><a href="javascript:alert(1)">x</a></body></html>`;
+  const broken = `<html><head><link rel="stylesheet" href="theme.css"><script src="app.js"></script><style>@import "extra.css";</style></head><body><iframe src="x"></iframe><a href="javascript:alert(1)">x</a></body></html>`;
   const problems = validateMockupHtml(broken);
   assert.ok(problems.some((p) => /<title>/i.test(p)));
   assert.ok(problems.some((p) => /<body>/i.test(p)));
@@ -59,6 +59,8 @@ test('Mockup Studio session lifecycle: write -> submit -> request changes with r
     const faux = fauxProvider({ models: [{ id: 'faux-mockup' }] });
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall('write', { path: MOCKUP_PATH, content: VALID_V1 }), { stopReason: 'toolUse' }),
+      // First reply forgets submit_mockup; awaitingMockupApproval must nudge even before any sealed version exists.
+      fauxAssistantMessage('Draft ready without submitting.'),
       fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
       fauxAssistantMessage(fauxToolCall('edit', {
         path: MOCKUP_PATH,
@@ -120,8 +122,12 @@ test('Mockup Studio session lifecycle: write -> submit -> request changes with r
 
 test('mockupsApp lists Mockup Studio sessions and per-version standing, and designMockup starts mockups:<id>', async () => {
   const routes: Record<string, unknown> = {
-    '/sessions?q=key%3Amockups%5C%3A*%20AND%20-state%3Aarchived&orderBy=createdAt&pageSize=200': {
+    '/sessions?q=key%3Amockups%5C%3A*+AND+-state%3Aarchived&orderBy=createdAt&pageSize=200': {
       sessions: [{ key: 'mockups:m1', title: 'Fallback' }],
+      nextPageToken: 'p2',
+    },
+    '/sessions?q=key%3Amockups%5C%3A*+AND+-state%3Aarchived&orderBy=createdAt&pageSize=200&pageToken=p2': {
+      sessions: [{ key: 'mockups:m2', title: 'Page Two' }],
     },
     '/sessions/mockups%3Am1': { key: 'mockups:m1', title: 'Fallback' },
     '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
@@ -138,6 +144,8 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
         { state: 'resolved', resolution: { choice: 'approve' }, toolCall: { tool: 'propose_mockup', args: { version: 2 } } },
       ],
     },
+    '/sessions/mockups%3Am2/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [] },
+    '/sessions/mockups%3Am2/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
   };
 
   const fakeFetch = (async (url: string) => {
@@ -160,7 +168,10 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
 
   const list = await callApp('/mockups');
   assert.equal(list.status, 200);
-  assert.deepEqual(list.json.mockups, [{ key: 'mockups:m1', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, changesRequested: 1, pendingApproval: false }]);
+  assert.deepEqual(list.json.mockups, [
+    { key: 'mockups:m1', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, changesRequested: 1, pendingApproval: false },
+    { key: 'mockups:m2', title: 'Page Two', pendingApproval: false },
+  ]);
 
   const one = await callApp('/mockups/mockups%3Am1');
   assert.equal(one.status, 200);
@@ -168,6 +179,9 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
     { version: 1, status: 'changes_requested' },
     { version: 2, status: 'approved' },
   ]);
+
+  const badEscape = await callApp('/mockups/%zz');
+  assert.equal(badEscape.status, 404);
 
   let posted: { url: string; body: Record<string, unknown> } | undefined;
   const startFetch = (async (url: string, init?: RequestInit) => {

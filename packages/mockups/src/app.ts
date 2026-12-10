@@ -83,22 +83,29 @@ export function mockupRecordOf(key: string, fallbackTitle: string | undefined, a
   };
 }
 
+const MAX_CATALOG_PAGES = 10;
+
+const safeDecodeKey = (raw: string): string => {
+  try { return decodeURIComponent(raw); } catch { return ''; }
+};
+
 /** Read-only catalog app serving Mockup Studio session summaries and per-version standing. */
 export function mockupsApp(ctx: AppContext): App {
-  async function fetchPages<T>(endpoint: string, query: Record<string, string>, listKey: string): Promise<T[]> {
+  async function fetchPages<T>(endpoint: string, query: Record<string, string>, listKey: string, pageSize = '1000'): Promise<T[]> {
     const collected: T[] = [];
     let cursor: string | undefined;
-    do {
+    for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
       const target = new URL(`${ctx.distributorUrl}${endpoint}`);
       for (const [k, v] of Object.entries(query)) target.searchParams.set(k, v);
-      target.searchParams.set('pageSize', '1000');
+      target.searchParams.set('pageSize', pageSize);
       if (cursor) target.searchParams.set('pageToken', cursor);
       const reply = await ctx.fetch(target.toString());
       if (!reply.ok) throw new Error(`${endpoint} returned HTTP ${reply.status}`);
       const payload = (await reply.json()) as Record<string, T[]> & { nextPageToken?: string };
       collected.push(...(payload[listKey] ?? []));
       cursor = payload.nextPageToken;
-    } while (cursor);
+      if (!cursor) break;
+    }
     return collected;
   }
 
@@ -116,10 +123,8 @@ export function mockupsApp(ctx: AppContext): App {
     if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
     if (path === '/mockups') {
       const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
-      const listRes = await ctx.fetch(`${ctx.distributorUrl}/sessions?q=${encodeURIComponent(q)}&orderBy=createdAt&pageSize=200`);
-      if (!listRes.ok) return sendProblem(res, 502, `/sessions answered ${listRes.status}`);
-      const body = (await listRes.json()) as { sessions?: Array<{ key: string; title?: string }> };
-      const mockups = await Promise.all((body.sessions ?? []).map(async (s) => {
+      const sessions = await fetchPages<{ key: string; title?: string }>('/sessions', { q, orderBy: 'createdAt' }, 'sessions', '200');
+      const mockups = await Promise.all(sessions.map(async (s) => {
         const data = await readSessionData(s.key);
         return mockupRecordOf(s.key, s.title, data.artifacts, data.asks);
       }));
@@ -127,7 +132,7 @@ export function mockupsApp(ctx: AppContext): App {
     }
     const match = ONE_ROUTE.exec(path);
     if (!match) return sendProblem(res, 404, 'unknown mockup route');
-    const key = decodeURIComponent(match[1]!);
+    const key = safeDecodeKey(match[1]!);
     if (!key.startsWith('mockups:')) return sendProblem(res, 404, 'no such mockup');
     const sessRes = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
     if (sessRes.status === 404) return sendProblem(res, 404, 'no such mockup');

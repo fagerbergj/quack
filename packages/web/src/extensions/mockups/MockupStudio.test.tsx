@@ -162,9 +162,52 @@ describe('Mockup Studio extension', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await waitFor(() => expect(decided).toHaveBeenCalledWith('app-1'));
 
-    const formatted = formatMockupReview('Good start.', [{ id: '1', anchor: '#nav', label: 'nav', body: 'Pin to left rail' }]);
+    const formatted = formatMockupReview('Good start.', [{ id: '1', anchor: '#nav', label: 'nav', body: 'Use ```ts\nconst x = 1;\n``` style' }]);
+    expect(parseMockupReview(formatted).comments[0]?.body).toBe('Use ```ts\nconst x = 1;\n``` style');
+    // Trailing text after the closing fence must still preserve structured comments.
+    const withTrailing = `${formatted}\n\nPlease update before Friday.`;
+    const parsedTrailing = parseMockupReview(withTrailing);
+    expect(parsedTrailing.comments[0]?.body).toBe('Use ```ts\nconst x = 1;\n``` style');
+    expect(parsedTrailing.note).toContain('Good start.');
+    expect(parsedTrailing.note).toContain('Please update before Friday.');
     render(<ChangesRequestedCard content={JSON.stringify({ version: 1, note: formatted })} />);
     expect(screen.getByText('Good start.')).toBeInTheDocument();
-    expect(screen.getByText('Pin to left rail')).toBeInTheDocument();
+    expect(screen.getByText(/Use ```ts/)).toBeInTheDocument();
+  });
+
+  test('MockupStudio binds Comment mode and approval bar to the newest version when browsing older versions', async () => {
+    const user = userEvent.setup();
+    const artifactV2: SealedArtifact = { ...ARTIFACT_V1, version: 2, hash: 'h2' };
+    const proposalV2: Approval = { ...PROPOSAL_V1, id: 'app-2', args: { version: 2, title: 'Settings Redesign', hash: 'h2' } };
+    routes['GET /sessions/mockups%3Am1/artifacts/mockup.html/1'] = { content: SAMPLE_HTML };
+    render(
+      <MockupStudio
+        sessionKey="mockups:m1"
+        artifacts={[ARTIFACT_V1, artifactV2]}
+        approvals={[proposalV2]}
+        running={false}
+        decided={vi.fn()}
+        questions={[]}
+        activity=""
+        stand={() => ({ mark: 'you', status: 'Waiting on you', state: 'proposed' })}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Comment' }));
+    expect(screen.getByRole('button', { name: 'Commenting' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: 'Add general note' }));
+    expect(screen.getByPlaceholderText(/What should change here/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Version: v2/ }));
+    await user.click(screen.getByRole('menuitem', { name: /v1/ }));
+    // Switching to an older version closes the composer, exits comment mode, and keeps the approval bar bound to v2.
+    expect(screen.queryByPlaceholderText(/What should change here/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Comment' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByText('v2 waits on you')).toBeInTheDocument();
+
+    // Re-enabling Comment snaps back to v2 so comments never attach to an older version.
+    await user.click(screen.getByRole('button', { name: 'Comment' }));
+    expect(screen.getByRole('button', { name: 'Commenting' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Version: v2/ })).toBeInTheDocument();
   });
 });

@@ -54,7 +54,7 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 
 ## Step 2: Enable idle session retention sweep
 
-Set `"retentionSweep": true` under `extensions.schedules.settings`. Once every 24 hours, the service deletes non-running sessions with zero pending asks that have been idle longer than their agent bundle's `retention.idleDays`. The literal session key `home:main` is always exempt from deletion; other `home:*` sessions follow `agents/quack`'s `retention.idleDays`.
+Set `"retentionSweep": true` under `extensions.schedules.settings`. Once every 24 hours, the service deletes non-running sessions with zero pending asks that have been idle longer than their session agent's `retention.idleDays`. The literal session key `home:main` is always exempt from deletion; every other session follows the `retention.idleDays` configured on its own agent bundle.
 
 ## Step 3: Inspect or remove schedules
 

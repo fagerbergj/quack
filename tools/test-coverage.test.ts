@@ -289,15 +289,19 @@ test('forwardHookWarnings lifts prefixed warnings and CLI preserves report with 
     writeFileSync(join(srcDir, 'v.ts'), 'export const val = () => 1;\n');
     writeFileSync(
       join(testDir, 'v.test.ts'),
-      "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { val } from '../src/v.ts';\ntest('fails', () => { assert.equal(val(), 2); });\n",
+      `import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { val } from '../src/v.ts';\ntest('fails', () => { process.stderr.write('${WARN_PREFIX} child warning\\n'); assert.equal(val(), 2); });\n`,
     );
     let status = 0;
+    let parentStderr = '';
     try {
-      execFileSync(process.execPath, [join(process.cwd(), 'tools/test-coverage.ts'), '--out', outFile, join(testDir, 'v.test.ts')], { cwd: dir, stdio: 'pipe' });
+      execFileSync(process.execPath, [join(process.cwd(), 'tools/test-coverage.ts'), '--out', outFile, join(testDir, 'v.test.ts')], { cwd: dir, stdio: 'pipe', encoding: 'utf8' });
     } catch (err: unknown) {
-      status = (err as { status?: number }).status ?? 0;
+      const e = err as { status?: number; stderr?: string };
+      status = e.status ?? 0;
+      parentStderr = e.stderr ?? '';
     }
     assert.equal(status, 1);
+    assert.match(parentStderr, new RegExp(`${WARN_PREFIX} child warning`));
     const parsed = JSON.parse(readFileSync(outFile, 'utf8')) as { version: number; tests: unknown[] };
     assert.equal(parsed.version, 1);
     assert.equal(parsed.tests.length, 1);

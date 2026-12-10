@@ -1,5 +1,5 @@
 export {
-  A2UI_BASIC_CATALOG_ID,
+  A2UI_DASHBOARD_CATALOG_ID,
   A2UI_SURFACE_KIND,
   buildA2uiSurface,
   renderUiTool,

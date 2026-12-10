@@ -36,7 +36,7 @@ export function mockupsSessionExtensions(): Extension[] {
     return outcome.isError ? { kind: 'continue', feedback: outcome.text } : { kind: 'pass', note: outcome.text };
   }, { timeoutMs: 60 * 60_000 });
   return [
-    defineExtension({ name: 'mockups', tools: [askDesignQuestionTool], hooks: [awaitingMockupApproval()] }),
+    defineExtension({ name: 'mockups', tools: [askDesignQuestionTool], hooks: [awaitingMockupApproval(mockupKind)] }),
     artifactsExtension([mockupKind]),
   ];
 }

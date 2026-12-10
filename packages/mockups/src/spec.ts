@@ -6,9 +6,9 @@ const TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
 const BODY_RE = /<body[^>]*>([\s\S]*?)<\/body>/i;
 const META_DESC_RE = /<meta\s+[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["']([^"']+)["'][^>]*>/i;
 const META_DESC_REV_RE = /<meta\s+[^>]*content\s*=\s*["']([^"']+)["'][^>]*name\s*=\s*["']description["'][^>]*>/i;
-const EXTERNAL_SCRIPT_RE = /<script\b[^>]*\bsrc\s*=\s*["']\s*(?:https?:|\/\/)/i;
-const EXTERNAL_LINK_RE = /<link\b[^>]*\bhref\s*=\s*["']\s*(?:https?:|\/\/)/i;
-const EXTERNAL_IMPORT_RE = /@import\s+(?:url\(\s*)?["']?\s*(?:https?:|\/\/)/i;
+const EXTERNAL_SCRIPT_RE = /<script\b[^>]*\bsrc\s*=\s*["']\s*(?!data:)/i;
+const EXTERNAL_LINK_RE = /<link\b[^>]*\bhref\s*=\s*["']\s*(?!data:|#)/i;
+const EXTERNAL_IMPORT_RE = /@import\s+(?:url\(\s*)?["'](?!data:)/i;
 const EMBED_TAG_RE = /<\s*(?:iframe|object|embed)\b/i;
 const JS_URL_RE = /\b(?:href|src|action)\s*=\s*["']\s*javascript:/i;
 

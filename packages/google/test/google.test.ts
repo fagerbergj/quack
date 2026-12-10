@@ -245,6 +245,9 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     if (url.includes('/gmail/v1/users/me/messages?')) {
       return Response.json({ messages: [{ id: auth === 'Bearer tok-p' ? 'm-p1' : 'm-w1' }] });
     }
+    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/modify')) return Response.json({ id: 'm-p1', labelIds: ['ARCHIVE'] });
+    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/trash') && method === 'POST') return Response.json({ id: 'm-p1', labelIds: ['TRASH'] });
+    if (url.endsWith('/gmail/v1/users/me/drafts') && method === 'POST') return Response.json({ id: 'dr-1', message: { id: 'dm-1', threadId: 'th-p1' } });
     if (url.includes('/gmail/v1/users/me/messages/m-p1')) {
       return Response.json({
         id: 'm-p1', threadId: 'th-p1', labelIds: ['INBOX', 'UNREAD'], snippet: 'Dentist reminder',
@@ -257,9 +260,6 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
         payload: { headers: [{ name: 'From', value: 'boss@corp.com' }, { name: 'To', value: 'work@corp.com' }, { name: 'Subject', value: 'Roadmap' }, { name: 'Date', value: 'Tue' }] },
       });
     }
-    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/modify')) return Response.json({ id: 'm-p1', labelIds: ['ARCHIVE'] });
-    if (url.endsWith('/gmail/v1/users/me/drafts') && method === 'POST') return Response.json({ id: 'dr-1', message: { id: 'dm-1', threadId: 'th-p1' } });
-    if (url.endsWith('/gmail/v1/users/me/messages/m-p1/trash') && method === 'POST') return Response.json({ id: 'm-p1', labelIds: ['TRASH'] });
     if (url.includes('/calendar/v3/calendars/primary/events?sendUpdates=none') && method === 'POST') {
       const b = JSON.parse(rawBody!);
       return Response.json({ id: 'ev-new', summary: b.summary, start: b.start, end: b.end });

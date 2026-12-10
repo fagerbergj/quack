@@ -1,10 +1,9 @@
 import { dedupeAbPreferences } from './ab-judge.ts';
-import { summarizeRun } from './compare.ts';
+import { summarizeRun, trialScore } from './compare.ts';
 import { summarizeFailures } from './stats.ts';
 import { abWinRateOf, addTokens, emptyTokens, isTimeoutError, median, percentile, primaryModelKey, totalTokensOf } from './rates.ts';
 import type {
   AbPreference,
-  AgentTrialAssertions,
   DashboardArm,
   DashboardCaseCell,
   DashboardCaseRow,
@@ -14,6 +13,8 @@ import type {
   EvalTrial,
   TokenUsage,
 } from './types.ts';
+
+export { trialScore };
 
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 
@@ -27,12 +28,6 @@ export function subjectLabel(subject: EvalSubject): string {
   const effort = subject.model?.params?.thinkingLevel ? ` [${subject.model.params.thinkingLevel}]` : '';
   const prompt = subject.promptOverride ? ' [prompt]' : '';
   return `${base}${effort}${prompt}`;
-}
-
-export function trialScore(t: EvalTrial): number | null {
-  if (typeof t.verdict?.score === 'number') return t.verdict.score;
-  const a = t.assertions as AgentTrialAssertions | undefined;
-  return typeof a?.finalScore === 'number' ? a.finalScore : null;
 }
 
 function humanTallies(runId: string, prefs: AbPreference[]) {

@@ -8,7 +8,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { Artifacts, latestSealed } from '@quack/sdk';
 import { openSession } from '@quack/session';
 import {
-  A2UI_BASIC_CATALOG_ID,
+  A2UI_DASHBOARD_CATALOG_ID,
   A2UI_SURFACE_KIND,
   buildA2uiSurface,
   googleSessionExtensions,
@@ -60,7 +60,7 @@ const VALID_DASHBOARD = {
 test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurface catches protocol, graph, and URL errors', () => {
   const doc = buildA2uiSurface(VALID_DASHBOARD);
   assert.equal(doc.messages[0]?.version, '1.0');
-  assert.equal((doc.messages[0] as { createSurface?: { catalogId: string } }).createSurface?.catalogId, A2UI_BASIC_CATALOG_ID);
+  assert.equal((doc.messages[0] as { createSurface?: { catalogId: string } }).createSurface?.catalogId, A2UI_DASHBOARD_CATALOG_ID);
   assert.deepEqual(validateA2uiSurface(JSON.stringify(doc)), []);
 
   // Rejects invalid JSON, unknown component, missing root, dangling child ref, and unsafe javascript: URL.
@@ -125,6 +125,17 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
   assert.ok(multiProblems.some((p) => /bad-id/.test(p) && /hyphen/i.test(p)));
   assert.ok(multiProblems.some((p) => /style/.test(p)));
   assert.ok(multiProblems.some((p) => /badCard/.test(p) && /child/.test(p)));
+  // Dedupes STRICT_VALIDATION against checkComponentSchema so one bad component is reported once.
+  assert.equal(multiProblems.filter((p) => /badCard/.test(p)).length, 1);
+
+  const fnCall = buildA2uiSurface({
+    title: 'Function call',
+    components: [
+      { id: 'root', component: 'Button', child: 'lbl', action: { functionCall: { call: 'openUrl', args: { url: 'https://example.com' } } } },
+      { id: 'lbl', component: 'Text', text: 'Open' },
+    ],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(fnCall)).some((p) => /functionCall/.test(p)));
 });
 
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {
