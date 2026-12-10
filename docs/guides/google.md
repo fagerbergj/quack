@@ -6,6 +6,7 @@ This guide explains how to configure the multi-account `@quack/google` extension
 
 - **Credential isolation** - OAuth client secrets and refresh tokens stay inside the distributor process and SQLite store (`google.db`). Sandboxed session containers reach Gmail and Calendar only through `/apps/google/*` and never read raw tokens.
 - **Approval-gated mutations** - Every tool that modifies Gmail or Calendar pauses for human approval showing the resolved target account email before executing.
+- **Read-only automated briefings & person-clicked dashboard actions** - The scheduled `daily-briefing` agent never calls Gmail or Calendar mutation tools directly; it only attaches interactive A2UI buttons. Direct human-clicked dashboard triage routes (`POST /apps/google/gmail/modify` and `POST /apps/google/gmail/trash`) are exposed as UI page routes protected by the same reverse-proxy / forward-auth boundary as `#/google` (matching `@quack/schedules`), while agent-initiated writes stay credentialed and approval-gated.
 - **No outbound send or RSVP tools** - `@quack/google` exposes draft creation, inbox triage, and personal calendar CRUD (`sendUpdates=none` on create, update, and delete). It omits email sending, RSVP, and external calendar attendees.
 - **Prompt-injection fencing** - Email search snippets and full message bodies are wrapped in untrusted-content markers so the model treats external email text as data.
 
@@ -99,6 +100,7 @@ Both the Home assistant (`agents/quack`) and the scheduled briefing agent (`agen
 | `calendar_list` | No | Lists calendars for one or all connected accounts. |
 | `calendar_events` | No | Lists calendar events in a time window, merged chronologically across accounts. |
 | `calendar_freebusy` | No | Checks busy intervals across calendars in a time window. |
+| `render_ui` | No | Validates and seals an interactive A2UI v1.0 dashboard (`a2ui.surface` artifact) rendered in the session and pinned on `#/google` for `briefing:daily`. |
 | `gmail_create_draft` | Yes | Saves a Gmail draft in the target account. |
 | `gmail_modify_labels` | Yes | Adds or removes labels on a message or thread (for example, removing `INBOX` to archive or `UNREAD` to mark read). |
 | `gmail_trash` | Yes | Moves a message or thread to Gmail Trash (recoverable for 30 days). |

@@ -2,7 +2,18 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObjec
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus, updateGoogleAccount, type GoogleAccount } from './api.ts';
+import { A2uiSurfaceCard } from './A2uiSurfaceCard.tsx';
+import {
+  BRIEFING_SESSION_KEY,
+  connectGoogleUrl,
+  disconnectGoogleAccount,
+  getGoogleStatus,
+  getLatestBriefingDashboard,
+  getLatestBriefingVersion,
+  refreshBriefingDashboard,
+  updateGoogleAccount,
+  type GoogleAccount,
+} from './api.ts';
 
 type OAuthNotice = { connected?: string; error?: string };
 
@@ -130,6 +141,88 @@ function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirect
   );
 }
 
+const DASHBOARD_POLL_MS = 3000;
+const DASHBOARD_POLL_MAX = 40;
+
+function BriefingDashboardSection({ onError }: { onError: (m: string) => void }) {
+  const { data: artifact, error: loadError, reload } = useLoad(getLatestBriefingDashboard, [], undefined);
+  const [refreshing, setRefreshing] = useState(false);
+  const prevHashRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!refreshing) return;
+    let cancelled = false;
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const latest = await getLatestBriefingVersion();
+        if (cancelled) return;
+        if (latest?.hash && latest.hash !== prevHashRef.current) {
+          setRefreshing(false);
+          reload();
+          return;
+        }
+        if (attempts >= DASHBOARD_POLL_MAX) {
+          setRefreshing(false);
+          onError('The briefing did not seal a new dashboard.');
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setRefreshing(false);
+        onError(err instanceof Error ? err.message : String(err));
+      }
+    };
+    const id = setInterval(() => void poll(), DASHBOARD_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [refreshing, reload, onError]);
+
+  const triggerRefresh = async () => {
+    onError('');
+    prevHashRef.current = artifact?.hash;
+    setRefreshing(true);
+    try {
+      await refreshBriefingDashboard();
+    } catch (err) {
+      setRefreshing(false);
+      onError((err as Error).message);
+    }
+  };
+
+  return (
+    <Section
+      title="Daily dashboard"
+      action={
+        <div className="flex items-center gap-2">
+          <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="text-xs font-medium text-link no-underline hover:underline">
+            Briefing session
+          </a>
+          <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>
+            {refreshing ? 'Refreshing…' : artifact ? 'Refresh' : 'Generate dashboard'}
+          </Button>
+        </div>
+      }
+    >
+      {loadError && <p role="alert" className="m-0 text-xs text-danger">{loadError}</p>}
+      {artifact ? (
+        <A2uiSurfaceCard artifact={artifact} />
+      ) : (
+        <Card className="flex flex-col items-start gap-2.5">
+          <p className="m-0 text-sm text-ink-2">
+            No A2UI email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.
+          </p>
+          <Button size="sm" variant="primary" disabled={refreshing} onClick={() => void triggerRefresh()}>
+            {refreshing ? 'Generating…' : 'Generate dashboard'}
+          </Button>
+        </Card>
+      )}
+    </Section>
+  );
+}
+
 export function Google() {
   const { data: status, error: loadError, reload } = useLoad(getGoogleStatus, [], undefined);
   const [actionError, setActionError] = useState('');
@@ -184,6 +277,7 @@ export function Google() {
       )}
       {displayError && <p role="alert" className="m-0 text-sm text-danger">{displayError}</p>}
       {status && !status.configured && <SetupCard missingEnv={status.missingEnv} redirectUri={status.redirectUri} />}
+      {status?.configured && status.accounts.length > 0 && <BriefingDashboardSection onError={setActionError} />}
       {status?.configured && (
         <Section title="Connected accounts">
           {status.accounts.length === 0 ? (

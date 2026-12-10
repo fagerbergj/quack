@@ -1,6 +1,7 @@
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { appEndpoint, gated } from '@quack/sdk';
+import { renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
 import type { GmailLabel, MessageDetail, MessageSummary } from './gmail.ts';
@@ -257,6 +258,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
       '/calendar/events/delete',
       (d) => `Deleted event ${String(d.eventId)} from ${String(d.account)}.`,
     ),
+    renderUiTool(),
   ];
 }
 

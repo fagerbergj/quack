@@ -1,8 +1,19 @@
+import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
+import { byVersion, Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
 import { Google } from './Google.tsx';
+
+const surfaceJson = (title: string) =>
+  JSON.stringify({
+    title,
+    surfaceId: 'dashboard',
+    messages: [
+      { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: basicCatalog.id } },
+      { version: '1.0', updateComponents: { surfaceId: 'dashboard', components: [{ id: 'root', component: 'Text', text: title }] } },
+    ],
+  });
 
 const ACCOUNTS = [
   { email: 'me@gmail.com', label: 'personal', scopes: ['gmail', 'calendar'], connectedAt: 1_700_000_000_000, lastError: null, isDefault: true },
@@ -24,6 +35,9 @@ afterEach(() => {
 describe('Google extension page', () => {
   useHarness(() => ({
     'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: 'https://quack.test/apps/google/auth/callback', accounts: ACCOUNTS },
+    'GET /artifacts': { artifacts: [] },
+    'GET /sessions/briefing%3Adaily/artifacts': { artifacts: [] },
+    'POST /sessions/briefing%3Adaily/invocations?agent=daily-briefing': { status: 'accepted' },
     'PATCH /apps/google/accounts/work%40corp.com': { account: { ...ACCOUNTS[1], label: 'Work', isDefault: true } },
     'DELETE /apps/google/accounts/me%40gmail.com': { removed: 'me@gmail.com' },
   }));
@@ -90,6 +104,46 @@ describe('Google extension page', () => {
     vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
     await user.click(screen.getByRole('button', { name: 'Connect account' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start');
+  });
+
+  test('renders the highest sealed dashboard version even when versions arrive ascending, and unblocks Refresh on timeout', async () => {
+    const rows = [
+      { session: 'briefing:daily', kind: 'a2ui.surface', version: 1, hash: 'h1', sealedAt: '2026-12-09T07:00:00Z', content: surfaceJson('Old v1 briefing') },
+      { session: 'briefing:daily', kind: 'a2ui.surface', version: 2, hash: 'h2', sealedAt: '2026-12-10T07:00:00Z', content: surfaceJson('Fresh v2 briefing') },
+    ];
+    routes['GET /artifacts'] = { artifacts: rows.map(({ session, kind, version, hash, sealedAt }) => ({ session, kind, version, hash, sealedAt })) };
+    routes['GET /sessions/briefing%3Adaily/artifacts'] = byVersion(rows);
+
+    render(<Google />);
+    expect(await screen.findByRole('heading', { name: 'Fresh v2 briefing' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Old v1 briefing' })).not.toBeInTheDocument();
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const refreshBtn = screen.getByRole('button', { name: 'Refresh' });
+      fireEvent.click(refreshBtn);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeDisabled());
+      // Polling stops after the bounded attempt limit and surfaces a retryable error.
+      for (let i = 0; i < 40; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+      }
+      expect(await screen.findByRole('alert')).toHaveTextContent('The briefing did not seal a new dashboard.');
+      expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('triggers briefing dashboard generation from the Google page when none exists yet', async () => {
+    const user = userEvent.setup();
+    render(<Google />);
+    expect(await screen.findByText(/No A2UI email & calendar dashboard yet/i)).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Generate dashboard' })[0]!);
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=daily-briefing') && i?.method === 'POST')).toBe(true),
+    );
   });
 
   test('shows a calm message when the Google extension is not mounted', async () => {
