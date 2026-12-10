@@ -125,6 +125,8 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
   assert.ok(multiProblems.some((p) => /bad-id/.test(p) && /hyphen/i.test(p)));
   assert.ok(multiProblems.some((p) => /style/.test(p)));
   assert.ok(multiProblems.some((p) => /badCard/.test(p) && /child/.test(p)));
+  // Dedupes STRICT_VALIDATION against checkComponentSchema so one bad component is reported once.
+  assert.equal(multiProblems.filter((p) => /badCard/.test(p)).length, 1);
 
   const fnCall = buildA2uiSurface({
     title: 'Function call',

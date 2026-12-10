@@ -118,11 +118,17 @@ export function awaitingMockupApproval(kind: ArtifactKind) {
   return hook(GenerationTask, {
     async onYield(_answer, api, ctx) {
       if (api.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(api, ctx)) return undefined;
-      const why = await unsubmitted(api, kind, ctx);
+      const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
+      const written = doc?.kinds[kind.kind]?.written;
+      if (!written) return undefined;
+      const last = latestSealed(doc, kind.kind);
+      const why = (await unsubmitted(api, kind, ctx)) ?? (!last
+        ? `${kind.path} has unsubmitted changes. Call ${kind.tool} so the person sees it in Mockup Studio.`
+        : undefined);
       if (!why) return undefined;
-      const hash = (await api.snapshot(Artifacts, api.conversationId, ctx))?.kinds[kind.kind]?.written?.hash ?? why;
-      if (asked.get(api.conversationId) === hash) return undefined;
-      asked.set(api.conversationId, hash);
+      const key = `${written.input}:${written.hash}`;
+      if (asked.get(api.conversationId) === key) return undefined;
+      asked.set(api.conversationId, key);
       return { kind: 'continue', continue: why };
     },
   });

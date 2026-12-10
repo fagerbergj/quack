@@ -362,17 +362,20 @@ function CommentHintBar({ onGeneralNote }: { onGeneralNote: () => void }) {
 }
 
 function useDraftComments(sessionKey: string, version: number): [ReviewComment[], (next: ReviewComment[]) => void] {
-  const [state, setState] = useState<{ version: number; items: ReviewComment[] }>(() => ({
-    version,
+  const key = `${sessionKey}:${version}`;
+  const [state, setState] = useState<{ key: string; items: ReviewComment[] }>(() => ({
+    key,
     items: version ? loadDraftComments(sessionKey, version) : [],
   }));
-  const comments = state.version === version ? state.items : (version ? loadDraftComments(sessionKey, version) : []);
+  if (state.key !== key) {
+    setState({ key, items: version ? loadDraftComments(sessionKey, version) : [] });
+  }
   const update = (next: ReviewComment[]) => {
     if (!version) return;
     saveDraftComments(sessionKey, version, next);
-    setState({ version, items: next });
+    setState({ key, items: next });
   };
-  return [comments, update];
+  return [state.items, update];
 }
 
 const findProposal = (approvals: Approval[], version: number) =>

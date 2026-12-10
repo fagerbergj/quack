@@ -164,6 +164,12 @@ describe('Mockup Studio extension', () => {
 
     const formatted = formatMockupReview('Good start.', [{ id: '1', anchor: '#nav', label: 'nav', body: 'Use ```ts\nconst x = 1;\n``` style' }]);
     expect(parseMockupReview(formatted).comments[0]?.body).toBe('Use ```ts\nconst x = 1;\n``` style');
+    // Trailing text after the closing fence must still preserve structured comments.
+    const withTrailing = `${formatted}\n\nPlease update before Friday.`;
+    const parsedTrailing = parseMockupReview(withTrailing);
+    expect(parsedTrailing.comments[0]?.body).toBe('Use ```ts\nconst x = 1;\n``` style');
+    expect(parsedTrailing.note).toContain('Good start.');
+    expect(parsedTrailing.note).toContain('Please update before Friday.');
     render(<ChangesRequestedCard content={JSON.stringify({ version: 1, note: formatted })} />);
     expect(screen.getByText('Good start.')).toBeInTheDocument();
     expect(screen.getByText(/Use ```ts/)).toBeInTheDocument();
@@ -189,10 +195,13 @@ describe('Mockup Studio extension', () => {
 
     await user.click(screen.getByRole('button', { name: 'Comment' }));
     expect(screen.getByRole('button', { name: 'Commenting' })).toHaveAttribute('aria-pressed', 'true');
+    await user.click(screen.getByRole('button', { name: 'Add general note' }));
+    expect(screen.getByPlaceholderText(/What should change here/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Version: v2/ }));
     await user.click(screen.getByRole('menuitem', { name: /v1/ }));
-    // Switching to an older version exits comment mode while keeping the approval bar bound to v2.
+    // Switching to an older version closes the composer, exits comment mode, and keeps the approval bar bound to v2.
+    expect(screen.queryByPlaceholderText(/What should change here/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Comment' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByText('v2 waits on you')).toBeInTheDocument();
 

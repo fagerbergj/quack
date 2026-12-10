@@ -133,8 +133,9 @@ const PROPOSE_BACKOFF_MS = 1000;
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new Error('aborted'));
   return new Promise((resolve, reject) => {
+    let t: ReturnType<typeof setTimeout>;
     const onAbort = () => { clearTimeout(t); reject(signal?.reason ?? new Error('aborted')); };
-    const t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    t = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }

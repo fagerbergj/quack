@@ -59,6 +59,8 @@ test('Mockup Studio session lifecycle: write -> submit -> request changes with r
     const faux = fauxProvider({ models: [{ id: 'faux-mockup' }] });
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall('write', { path: MOCKUP_PATH, content: VALID_V1 }), { stopReason: 'toolUse' }),
+      // First reply forgets submit_mockup; awaitingMockupApproval must nudge even before any sealed version exists.
+      fauxAssistantMessage('Draft ready without submitting.'),
       fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
       fauxAssistantMessage(fauxToolCall('edit', {
         path: MOCKUP_PATH,
