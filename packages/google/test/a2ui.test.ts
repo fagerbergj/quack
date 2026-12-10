@@ -110,6 +110,21 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
     data: { acct: 'me@gmail.com', tid: 'th-1' },
   });
   assert.deepEqual(validateA2uiSurface(JSON.stringify(boundCtx)), []);
+
+  // Reports multiple component mistakes in a single pass instead of stopping after the first failure.
+  const multiBad = buildA2uiSurface({
+    title: 'Multi errors',
+    components: [
+      { id: 'root', component: 'Column', gap: 8, children: ['bad-id', 'badCard'] },
+      { id: 'bad-id', component: 'Text', text: 'hi', style: 'bold' },
+      { id: 'badCard', component: 'Card', children: ['bad-id'] },
+    ],
+  });
+  const multiProblems = validateA2uiSurface(JSON.stringify(multiBad));
+  assert.ok(multiProblems.some((p) => /gap/.test(p)));
+  assert.ok(multiProblems.some((p) => /bad-id/.test(p) && /hyphen/i.test(p)));
+  assert.ok(multiProblems.some((p) => /style/.test(p)));
+  assert.ok(multiProblems.some((p) => /badCard/.test(p) && /child/.test(p)));
 });
 
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {

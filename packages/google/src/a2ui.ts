@@ -120,6 +120,30 @@ function checkSingleAction(owner: string, action: Record<string, unknown>, probl
   checkActionContext(owner, name, ctx, problems);
 }
 
+const SAFE_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function checkComponentSchema(c: Record<string, unknown>, idx: number, problems: string[]): void {
+  const id = typeof c.id === 'string' ? c.id : '';
+  const type = typeof c.component === 'string' ? c.component : '';
+  const label = id || `#${idx}`;
+  if (!id || !SAFE_ID_RE.test(id)) {
+    problems.push(`component "${label}": id must match [A-Za-z_][A-Za-z0-9_]* (use underscores or camelCase, no hyphens)`);
+  }
+  const api = type ? quackDashboardCatalog.components.get(type) : undefined;
+  if (!api) {
+    problems.push(`component "${label}": unknown component "${type}"`);
+    return;
+  }
+  const props = { ...c };
+  delete props.id;
+  delete props.component;
+  const res = api.schema.safeParse(props);
+  if (!res.success) {
+    const details = res.error.issues.map((i) => `${i.path.length ? i.path.join('.') : 'root'}: ${i.message}`).join('; ');
+    problems.push(`component "${label}" (${type}): ${details}`);
+  }
+}
+
 function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): void {
   const comps: Array<Record<string, unknown>> = [];
   for (const msg of messages) {
@@ -130,15 +154,16 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): v
   }
   const ids = new Set(comps.map((c) => (typeof c.id === 'string' ? c.id : '')).filter(Boolean));
   if (!ids.has('root')) problems.push('surface must include a component with id "root"');
-  for (const c of comps) {
-    const owner = typeof c.id === 'string' ? c.id : '?';
+  comps.forEach((c, idx) => {
+    const owner = typeof c.id === 'string' ? c.id : `?`;
+    checkComponentSchema(c, idx, problems);
     for (const ref of collectChildRefs(c)) {
       if (!ids.has(ref)) problems.push(`component "${owner}" references missing child "${ref}"`);
     }
     if (c.action && typeof c.action === 'object' && !Array.isArray(c.action)) {
       checkSingleAction(owner, c.action as Record<string, unknown>, problems);
     }
-  }
+  });
 }
 
 /** Validates a serialized A2uiSurfaceDocument with @a2ui/web_core STRICT_VALIDATION, graph checks, and safe URL checks. */
@@ -173,7 +198,7 @@ export function validateA2uiSurface(raw: string): string[] {
   }
   checkComponentGraph(doc.messages, problems);
   checkUnsafeUrls(doc.messages, 'messages', problems);
-  return problems;
+  return [...new Set(problems)];
 }
 
 export const A2UI_SURFACE_KIND: ArtifactKind = {
@@ -187,12 +212,15 @@ export const A2UI_SURFACE_KIND: ArtifactKind = {
 };
 
 const RENDER_UI_DESC = [
-  'Render an interactive A2UI v1.0 dashboard as a sealed artifact using Quack dashboard components',
-  '(Grid, StatTile, Badge, Callout, EventRow, EmailRow, Details, Tabs, List, Column, Row, Card, Text, Button, Divider, Icon).',
-  'Always include a component with id "root". Prefer StatTile, Callout, EventRow, EmailRow, and Details over raw emoji text cards.',
-  'EmailRow includes built-in Archive/Mark read/Trash/Draft reply controls when given account, threadId, and optional replyPrompt.',
-  'Standalone Button actions support: gmail_archive ({account, threadId}), gmail_mark_read ({account, threadId}),',
-  'gmail_trash ({account, threadId}), ask_quack ({prompt}), and open_url ({url}).',
+  'Render an interactive A2UI v1.0 dashboard as a sealed artifact.',
+  'STRICT RULES: (1) Every component needs an "id" matching [A-Za-z_][A-Za-z0-9_]* (NO hyphens; must include id:"root").',
+  '(2) Do NOT pass extra keys like gap, style, or spacing.',
+  '(3) Multi-child containers take "children":[...]: Column, Row, List, Grid (columns: 2|3|4).',
+  '(4) Single-child containers take "child":"id": Card, Details (summary, child), Callout (title, body?, tone?, child?), EventRow (day, time, title, location?, meta?, note?, badge?, tone?, child?), Tabs (tabs:[{title, child}]), Button (child, variant?:"default"|"primary"|"borderless", action:{event:{name, context}}).',
+  '(5) Rich leaf components (no child boilerplate needed): StatTile (label, value, detail?, tone?), Badge (text, tone?), Text (text, variant?:"body"|"caption"), EmailRow (sender, subject, summary?, time?, account, threadId, badge?, tone?, replyPrompt?, replyLabel?, actions?:["archive","mark_read","trash"]).',
+  'Allowed tones: neutral, accent, info, success, warning, danger.',
+  'Button event names & required context: gmail_archive|gmail_mark_read|gmail_trash ({account, threadId}), ask_quack ({prompt}), open_url ({url}).',
+  'Example: [{"id":"root","component":"Column","children":["stats","tabs"]},{"id":"stats","component":"Grid","columns":4,"children":["s1"]},{"id":"s1","component":"StatTile","label":"Today","value":"1","detail":"6:00 PM","tone":"accent"},{"id":"tabs","component":"Tabs","tabs":[{"title":"Agenda","child":"ev1"},{"title":"Inbox","child":"m1"}]},{"id":"ev1","component":"EventRow","day":"Today","time":"6:00 PM","title":"Dinner"},{"id":"m1","component":"EmailRow","sender":"Alex","subject":"Checking in","account":"me@gmail.com","threadId":"t1","replyPrompt":"Draft a reply to Alex"}]',
 ].join(' ');
 
 /** Tool letting an agent validate and seal an interactive A2UI v1.0 surface directly into the session's artifacts. */
