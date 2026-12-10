@@ -64,10 +64,10 @@ const stopped = sse("the engine stopped while this request waited; it was not se
 const outgrew = sse('prompt read (BGEN slot 1): the K/V pool is full with one lane decoding: its conversation outgrew the pool');
 
 test('a full K/V pool or an engine that stopped while waiting is retried until it answers', async () => {
-  for (const transient of [full, stopped]) {
+  for (const [label, transient] of [['kv-full', full], ['engine-stopped', stopped]] as const) {
     const r = rig([transient, transient, answer]);
-    assert.equal((await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT))?.choice, 'yes');
-    assert.deepEqual([r.sent.length, r.slept], [3, [2000, 4000]]);
+    assert.equal((await r.resolver.resolve(point, r.api, BACKGROUND_CONTEXT))?.choice, 'yes', label);
+    assert.deepEqual([r.sent.length, r.slept], [3, [2000, 4000]], label);
   }
 });
 
@@ -77,11 +77,11 @@ test('a lane whose conversation outgrew the pool is not retried', async () => {
 });
 
 test('exhausted retries leave the decision undecided for both HTTP 503 and a full K/V pool', async () => {
-  for (const fail of [refused(503), full]) {
+  for (const [label, fail] of [['http-503', refused(503)], ['kv-full', full]] as const) {
     const r = rig(Array.from({ length: MODEL_RETRY.maxRetries + 2 }, () => fail));
-    assert.equal(await decide(r.api, point, [r.resolver], BACKGROUND_CONTEXT), undefined);
-    assert.equal(r.sent.length, MODEL_RETRY.maxRetries + 1, 'bounded: the first call and nine retries');
-    assert.ok(r.slept.every((ms) => ms <= MODEL_RETRY.maxAgentDelayMs));
+    assert.equal(await decide(r.api, point, [r.resolver], BACKGROUND_CONTEXT), undefined, label);
+    assert.equal(r.sent.length, MODEL_RETRY.maxRetries + 1, `${label}: bounded to first call and nine retries`);
+    assert.ok(r.slept.every((ms) => ms <= MODEL_RETRY.maxAgentDelayMs), label);
   }
 });
 

@@ -67,7 +67,7 @@ The root object is closed; unknown keys fail validation (`packages/runtime/src/v
 
 ### Public listener (`PORT`)
 
-- **Auth boundary** - Browser requests through forward-auth verify `X-Quack-Proxy-Secret` before trusting `X-Authentik-Username`; direct tailnet requests are trusted at the network perimeter; session launch tokens cannot write to the catalog.
+- **Auth boundary** - Browser requests through forward-auth verify `X-Quack-Proxy-Secret` before trusting `X-Authentik-Username`; direct tailnet requests are trusted at the network perimeter.
 - **Metadata and config** - `GET /version`, `GET /agents`, `GET /agents/{name}[?version=N]`, `POST /agents/{name}/promote`, `GET /models`, `GET /settings`, `PATCH /settings`.
 - **Sessions catalog** - `GET /sessions`, `GET /sessions:watch`, `GET /sessions/{key}`, `PATCH /sessions/{key}`, `DELETE /sessions/{key}`.
 - **Asks and artifacts** - `GET /asks`, `GET /sessions/{key}/asks`, `GET /sessions/{key}/asks/{id}`, `PATCH /sessions/{key}/asks/{id}`, `GET /artifacts`, `GET /sessions/{key}/artifacts`.
@@ -85,7 +85,7 @@ The root object is closed; unknown keys fail validation (`packages/runtime/src/v
 
 ### Session listener (`QUACK_SESSION_PORT`)
 
-Requires a per-session launch bearer token injected by the driver:
+Requires a per-session launch bearer token injected by the driver (session launch tokens cannot write to the catalog directly):
 
 - `POST /sessions/{key}/events` - Lifecycle event stream into the catalog, extension listeners, and Web Push.
 - `/proxy/{service}[/...]` - Credential broker injecting provider, Exa, or Langfuse secrets outside the container.

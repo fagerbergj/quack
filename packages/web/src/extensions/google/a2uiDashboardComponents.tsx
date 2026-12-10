@@ -10,16 +10,7 @@ type CalloutTone = 'info' | 'success' | 'warning' | 'danger';
 type EmailAction = 'archive' | 'mark_read' | 'trash';
 type TriageState = 'idle' | 'archived' | 'read' | 'trashed';
 
-const DOT_TONES: Record<Tone, string> = {
-  neutral: 'bg-line-strong',
-  accent: 'bg-accent',
-  info: 'bg-info',
-  success: 'bg-success',
-  warning: 'bg-warning',
-  danger: 'bg-danger',
-};
-
-const BAR_TONES: Record<Tone, string> = {
+const TONE_BG: Record<Tone, string> = {
   neutral: 'bg-line-strong',
   accent: 'bg-accent',
   info: 'bg-info',
@@ -150,7 +141,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
     setErr('');
     setBusy(key);
     try {
-      await dispatch(actionName, ctx);
+      await dispatch(actionName, ctx, { inlineError: true });
       if (nextState) setTriage(nextState);
       if (key === 'reply') setSentReply(true);
       setConfirmTrash(false);
@@ -229,7 +220,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
     return (
       <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
         <div className="flex items-center gap-1.5">
-          <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${DOT_TONES[tone]}`} />
+          <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${TONE_BG[tone]}`} />
           <span className="truncate text-[11px] font-semibold tracking-wider text-muted uppercase">{strProp(props.label)}</span>
         </div>
         <div className="truncate text-[20px] leading-tight font-bold tracking-[-0.02em] text-ink tabular-nums">{strProp(props.value)}</div>
@@ -275,7 +266,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
           </span>
           <span className="text-xs text-muted tabular-nums">{strProp(props.time)}</span>
         </div>
-        <span aria-hidden="true" className={`hidden w-[3px] self-stretch rounded-full sm:block ${BAR_TONES[tone]}`} />
+        <span aria-hidden="true" className={`hidden w-[3px] self-stretch rounded-full sm:block ${TONE_BG[tone]}`} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <h3 className="m-0 text-sm font-semibold text-ink">{strProp(props.title)}</h3>

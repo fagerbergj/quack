@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { defineTool, GenerationTask, hook, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { Approvals, Artifacts, gated, hasPendingWork, latestSealed, withdrawApprovals, type Approval, type SealedArtifact } from '@quack/sdk';
+import { Approvals, Artifacts, gated, hasPendingWork, latestSealed, unsubmitted, withdrawApprovals, type Approval, type ArtifactKind, type SealedArtifact } from '@quack/sdk';
 import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta } from './spec.ts';
 
 export const MOCKUP_APPROVED_KIND = 'mockup.approved';
@@ -113,21 +113,17 @@ export async function proposeMockupVersion(sealed: SealedArtifact, api: ToolExec
 }
 
 /** Keeps the agent from ending a run while a mockup file edit is unsubmitted. */
-export function awaitingMockupApproval() {
+export function awaitingMockupApproval(kind: ArtifactKind) {
   const asked = new Map<ConversationId, string>();
   return hook(GenerationTask, {
     async onYield(_answer, api, ctx) {
       if (api.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(api, ctx)) return undefined;
-      const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
-      const written = doc?.kinds[MOCKUP_KIND]?.written;
-      const last = latestSealed(doc, MOCKUP_KIND);
-      if (!written || (last && written.hash === last.hash)) return undefined;
-      if (asked.get(api.conversationId) === written.hash) return undefined;
-      asked.set(api.conversationId, written.hash);
-      return {
-        kind: 'continue',
-        continue: `${MOCKUP_PATH} has unsubmitted changes. Call submit_mockup so the person sees it in Mockup Studio.`,
-      };
+      const why = await unsubmitted(api, kind, ctx);
+      if (!why) return undefined;
+      const hash = (await api.snapshot(Artifacts, api.conversationId, ctx))?.kinds[kind.kind]?.written?.hash ?? why;
+      if (asked.get(api.conversationId) === hash) return undefined;
+      asked.set(api.conversationId, hash);
+      return { kind: 'continue', continue: why };
     },
   });
 }

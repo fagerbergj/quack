@@ -21,7 +21,7 @@ import type {
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 const avg = (xs: number[]): number | null => (xs.length ? round(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
 
-function trialScore(t: EvalTrial): number | null {
+export function trialScore(t: EvalTrial): number | null {
   if (typeof t.verdict?.score === 'number') return t.verdict.score;
   const a = t.assertions as AgentTrialAssertions | undefined;
   return typeof a?.finalScore === 'number' ? a.finalScore : null;

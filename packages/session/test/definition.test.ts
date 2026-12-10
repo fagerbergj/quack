@@ -55,7 +55,7 @@ test('a pinned snapshot that still has maxTurns loads, with one warning', () => 
   }
 });
 
-test('a pinned snapshot that selects a removed extension loads without it, with one warning', () => {
+test('a pinned snapshot that selects removed extensions loads without them, with one warning each', () => {
   const warn = mock.method(console, 'error', () => {});
   try {
     const def = parseDefinition({ name: 'reviewer', version: 6, status: 'promoted', model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: { coding: {}, lsp: { servers: [] }, messages: {} } }, parseDeployment(deployment), catalog);

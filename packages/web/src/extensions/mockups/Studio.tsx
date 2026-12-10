@@ -361,6 +361,23 @@ function CommentHintBar({ onGeneralNote }: { onGeneralNote: () => void }) {
   );
 }
 
+function useDraftComments(sessionKey: string, version: number): [ReviewComment[], (next: ReviewComment[]) => void] {
+  const [state, setState] = useState<{ version: number; items: ReviewComment[] }>(() => ({
+    version,
+    items: version ? loadDraftComments(sessionKey, version) : [],
+  }));
+  const comments = state.version === version ? state.items : (version ? loadDraftComments(sessionKey, version) : []);
+  const update = (next: ReviewComment[]) => {
+    if (!version) return;
+    saveDraftComments(sessionKey, version, next);
+    setState({ version, items: next });
+  };
+  return [comments, update];
+}
+
+const findProposal = (approvals: Approval[], version: number) =>
+  approvals.find((a) => a.tool === 'propose_mockup' && Number((a.args as { version?: unknown })?.version) === version);
+
 /** Interactive split-pane Mockup Studio rendered beside the chat transcript for mockups:* sessions. */
 export function MockupStudio({ sessionKey, artifacts, approvals, running, decided, activity, stand }: StudioProps) {
   const versions = useMemo(() => artifacts.filter((a) => a.kind === MOCKUP_KIND).sort((a, b) => a.version - b.version), [artifacts]);
@@ -374,23 +391,18 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
   const [showSource, setShowSource] = useState(false);
   const [copied, setCopied] = useState(false);
   const [picked, setPicked] = useState<PickedElement | null>(null);
-  const [commentsMap, setCommentsMap] = useState<Record<number, ReviewComment[]>>({});
 
-  const activeNum = active?.version ?? 0;
-  const comments = commentsMap[activeNum] ?? (activeNum ? loadDraftComments(sessionKey, activeNum) : []);
-  const updateComments = (next: ReviewComment[]) => {
-    if (!activeNum) return;
-    saveDraftComments(sessionKey, activeNum, next);
-    setCommentsMap((m) => ({ ...m, [activeNum]: next }));
-  };
+  const viewingNewest = active !== undefined && active.version === newest?.version;
+  const [comments, updateComments] = useDraftComments(sessionKey, newest?.version ?? 0);
 
-  const ownContent = active && active.version === newest?.version ? active.content : undefined;
+  const ownContent = viewingNewest ? active.content : undefined;
   const loaded = useContent(sessionKey, ownContent !== undefined ? undefined : active);
   const html = ownContent ?? loaded.content;
 
   if (!active || !newest) return <EmptyStudio running={running} activity={activity} />;
 
-  const proposal = approvals.find((a) => a.tool === 'propose_mockup' && Number((a.args as { version?: unknown })?.version) === newest.version);
+  const activeCommentMode = viewingNewest && commentMode;
+  const proposal = findProposal(approvals, newest.version);
   const items: VersionItem[] = versions.map((v) => {
     const s = stand(v);
     return { id: v.version, short: `v${v.version}`, mark: s?.mark ?? 'draft', status: s?.status ?? 'Draft' };
@@ -411,22 +423,32 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
         newestVersion={newest.version}
         viewport={viewport}
         theme={theme}
-        commentMode={commentMode}
+        commentMode={activeCommentMode}
         showSource={showSource}
         copied={copied}
-        onPickVersion={(n) => setSelectedVer(n === newest.version ? undefined : n)}
-        onFollowNewest={() => setSelectedVer(undefined)}
+        onPickVersion={(n) => {
+          setPicked(null);
+          setSelectedVer(n === newest.version ? undefined : n);
+        }}
+        onFollowNewest={() => {
+          setPicked(null);
+          setSelectedVer(undefined);
+        }}
         onViewport={setViewport}
         onTheme={setTheme}
-        onToggleComment={() => { setShowSource(false); setCommentMode((v) => !v); }}
+        onToggleComment={() => {
+          if (!viewingNewest) setSelectedVer(undefined);
+          setShowSource(false);
+          setCommentMode(!activeCommentMode);
+        }}
         onToggleSource={() => { setCommentMode(false); setShowSource((v) => !v); }}
         onCopy={() => void handleCopy()}
         onDownload={() => html && downloadHtmlFile(html, active.version)}
       />
 
-      {commentMode && !picked && <CommentHintBar onGeneralNote={() => setPicked({ anchor: 'page', label: 'Whole page' })} />}
+      {activeCommentMode && !picked && <CommentHintBar onGeneralNote={() => setPicked({ anchor: 'page', label: 'Whole page' })} />}
 
-      {picked && (
+      {viewingNewest && picked && (
         <CommentComposer
           picked={picked}
           onCancel={() => setPicked(null)}
@@ -440,7 +462,7 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
       <DraftCommentPills comments={comments} onRemove={(id) => updateComments(comments.filter((x) => x.id !== id))} />
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <StudioCanvas html={html} version={active.version} loaded={loaded} showSource={showSource} viewport={viewport} theme={theme} commentMode={commentMode} onPick={setPicked} />
+        <StudioCanvas html={html} version={active.version} loaded={loaded} showSource={showSource} viewport={viewport} theme={theme} commentMode={activeCommentMode} onPick={setPicked} />
       </div>
 
       <ApprovalBar

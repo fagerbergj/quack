@@ -6,7 +6,7 @@ import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import { sealContent, type ArtifactKind } from '@quack/sdk';
 import { extendA2uiBasicCatalog, QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
 
-export const A2UI_BASIC_CATALOG_ID = QUACK_A2UI_CATALOG_ID;
+export const A2UI_DASHBOARD_CATALOG_ID = QUACK_A2UI_CATALOG_ID;
 export const DEFAULT_SURFACE_ID = 'dashboard';
 
 const quackDashboardCatalog = Catalog.fromJson(extendA2uiBasicCatalog(basicCatalog.toJson()) as never, '1.0');
@@ -32,7 +32,7 @@ const SAFE_URL_RE = /^(?:https?:\/\/|#\/)/i;
 export function buildA2uiSurface(input: BuildA2uiSurfaceInput): A2uiSurfaceDocument {
   const surfaceId = input.surfaceId?.trim() || DEFAULT_SURFACE_ID;
   const messages: A2uiWireMessage[] = [
-    { version: '1.0', createSurface: { surfaceId, catalogId: A2UI_BASIC_CATALOG_ID } },
+    { version: '1.0', createSurface: { surfaceId, catalogId: A2UI_DASHBOARD_CATALOG_ID } },
     { version: '1.0', updateComponents: { surfaceId, components: input.components } },
   ];
   if (input.data !== undefined) {
@@ -106,6 +106,10 @@ function checkActionContext(owner: string, name: string, ctx: Record<string, unk
 }
 
 function checkSingleAction(owner: string, action: Record<string, unknown>, problems: string[]): void {
+  if ('functionCall' in action && action.functionCall !== undefined) {
+    problems.push(`component "${owner}" must use an allowlisted action.event (not action.functionCall)`);
+    return;
+  }
   const ev = action.event;
   if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return;
   const event = ev as { name?: unknown; context?: unknown };
@@ -144,7 +148,7 @@ function checkComponentSchema(c: Record<string, unknown>, idx: number, problems:
   }
 }
 
-function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): void {
+function checkComponentGraph(messages: A2uiWireMessage[], problems: string[], alreadyReported: ReadonlySet<string>): void {
   const comps: Array<Record<string, unknown>> = [];
   for (const msg of messages) {
     const upd = msg.updateComponents as { components?: unknown } | undefined;
@@ -155,8 +159,8 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): v
   const ids = new Set(comps.map((c) => (typeof c.id === 'string' ? c.id : '')).filter(Boolean));
   if (!ids.has('root')) problems.push('surface must include a component with id "root"');
   comps.forEach((c, idx) => {
-    const owner = typeof c.id === 'string' ? c.id : `?`;
-    checkComponentSchema(c, idx, problems);
+    const owner = typeof c.id === 'string' ? c.id : '?';
+    if (!alreadyReported.has(owner)) checkComponentSchema(c, idx, problems);
     for (const ref of collectChildRefs(c)) {
       if (!ids.has(ref)) problems.push(`component "${owner}" references missing child "${ref}"`);
     }
@@ -165,6 +169,8 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): v
     }
   });
 }
+
+const REPORTED_COMP_RE = /Validation failed for component '[^']+' \(([^)]+)\)/;
 
 /** Validates a serialized A2uiSurfaceDocument with @a2ui/web_core STRICT_VALIDATION, graph checks, and safe URL checks. */
 export function validateA2uiSurface(raw: string): string[] {
@@ -180,12 +186,16 @@ export function validateA2uiSurface(raw: string): string[] {
   if (!Array.isArray(doc.messages) || doc.messages.length === 0) return ['messages must be a non-empty A2UI v1.0 message array'];
 
   const problems: string[] = [];
+  const alreadyReported = new Set<string>();
   const processor = new MessageProcessor([quackDashboardCatalog, basicCatalog], undefined, {
     validationConfig: STRICT_VALIDATION,
     reportErrorsOnly: true,
     errorHandler: (err) => {
       const e = err as { error?: { path?: string; message?: string } };
-      problems.push(e.error?.path ? `${e.error.path}: ${e.error.message ?? 'validation failed'}` : (e.error?.message ?? 'A2UI validation failed'));
+      const msg = e.error?.message ?? 'A2UI validation failed';
+      const idMatch = REPORTED_COMP_RE.exec(msg);
+      if (idMatch?.[1]) alreadyReported.add(idMatch[1]);
+      problems.push(e.error?.path ? `${e.error.path}: ${msg}` : msg);
     },
   });
   try {
@@ -196,7 +206,7 @@ export function validateA2uiSurface(raw: string): string[] {
   } finally {
     processor.dispose();
   }
-  checkComponentGraph(doc.messages, problems);
+  checkComponentGraph(doc.messages, problems, alreadyReported);
   checkUnsafeUrls(doc.messages, 'messages', problems);
   return [...new Set(problems)];
 }

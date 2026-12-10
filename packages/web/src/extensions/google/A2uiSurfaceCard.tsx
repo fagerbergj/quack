@@ -40,7 +40,7 @@ export function A2uiSurfaceCard({
 
   const parsed = useMemo(() => parseA2uiArtifact(artifact), [artifact]);
 
-  const runAction = useCallback(async (name: string, context: Record<string, unknown>) => {
+  const runAction = useCallback(async (name: string, context: Record<string, unknown>, opts?: { inlineError?: boolean }) => {
     setActionError('');
     setStatusMsg('');
     try {
@@ -48,8 +48,7 @@ export function A2uiSurfaceCard({
       setStatusMsg(msg);
       return msg;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setActionError(msg);
+      if (!opts?.inlineError) setActionError(err instanceof Error ? err.message : String(err));
       throw err;
     }
   }, []);

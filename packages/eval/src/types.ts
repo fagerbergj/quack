@@ -144,7 +144,7 @@ export type DatasetVersion = {
 
 export type EnvironmentProfile = {
   networkMode: 'strict-offline' | 'record' | 'live';
-  sleeperMode?: 'full-vcr' | 'pinned-facts';
+  sleeperMode?: 'pinned-facts';
   timeoutMs?: number;
   retainSessionDays?: number;
 };

@@ -2,7 +2,7 @@ import { createContext } from 'react';
 import { startSession } from '../../api.ts';
 import { modifyGmailLabels, trashGmail } from './api.ts';
 
-export type A2uiDispatchFn = (name: string, context: Record<string, unknown>) => Promise<string>;
+export type A2uiDispatchFn = (name: string, context: Record<string, unknown>, opts?: { inlineError?: boolean }) => Promise<string>;
 
 const SAFE_URL_RE = /^(?:https?:\/\/|#\/)/i;
 const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);

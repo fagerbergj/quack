@@ -6,7 +6,7 @@ export type ReviewComment = {
   body: string;
 };
 
-const BLOCK_RE = /```mockup-review\s*([\s\S]*?)```/;
+const BLOCK_RE = /(?:^|\n)```mockup-review\r?\n([\s\S]*)\r?\n```\s*$/;
 
 /** Formats an optional overall note and pinned element comments into the rejection reason delivered to the agent. */
 export function formatMockupReview(note: string, comments: ReviewComment[]): string {

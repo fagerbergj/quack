@@ -362,14 +362,15 @@ test('propose retries transient errors and verbose replies with a repair turn, f
     const models = createModels();
     models.setProvider(faux.provider);
     const m = faux.getModel();
+    const slept: number[] = [];
     const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
-    const workflow = ingestWorkflow({ service: fakeService() });
+    const workflow = ingestWorkflow({ service: fakeService(), sleep: async (ms) => { slept.push(ms); } });
     const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([workflow])] } });
     try {
       const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
       const doc = (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!;
       const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript']?.versions ?? [];
-      return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed, seenMessages };
+      return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed, seenMessages, slept };
     } finally {
       await s.close();
       await rm(dir, { recursive: true, force: true });
@@ -385,6 +386,7 @@ test('propose retries transient errors and verbose replies with a repair turn, f
   assert.equal((JSON.parse(recovered.sealed[0].content) as Transcript).topic, 'shop layout');
   assert.equal(recovered.nameStep?.turns, 2, 'only completed replies report turns, not stopReason error');
   assert.equal(recovered.seenMessages.length, 3);
+  assert.deepEqual(recovered.slept, [1000], 'backs off after a transient model error, not after a format repair');
   assert.equal(recovered.seenMessages[2].length, 3, 'third call carries the failed assistant reply and repair follow-up');
   assert.match(String(recovered.seenMessages[2][2].content), /2 to 4 word topic name/);
 

@@ -4,7 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, test } from 'vitest';
 import type { SealedArtifact } from '../../api.ts';
-import { fetchMock, useHarness } from '../../test-harness.ts';
+import { fetchMock, Fail, routes, useHarness } from '../../test-harness.ts';
 import { A2uiSurfaceCard } from './A2uiSurfaceCard.tsx';
 
 function makeSurfaceArtifact(overrides: Partial<SealedArtifact> = {}): SealedArtifact {
@@ -207,6 +207,50 @@ describe('A2uiSurfaceCard', () => {
     await user.click(screen.getByRole('button', { name: 'Confirm trash' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/gmail/trash')).toBe(true));
     expect(await screen.findByText('Trashed')).toBeInTheDocument();
+  });
+
+  test('honours EmailRow actions allowlist, renders standalone Badge and open Details, and shows a single inline error on failure', async () => {
+    const user = userEvent.setup();
+    routes['POST /apps/google/gmail/modify'] = new Fail(503, { detail: 'Gmail temporarily unavailable' });
+    const content = JSON.stringify({
+      title: 'Scoped Actions',
+      surfaceId: 'dashboard',
+      messages: [
+        { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: QUACK_A2UI_CATALOG_ID } },
+        {
+          version: '1.0',
+          updateComponents: {
+            surfaceId: 'dashboard',
+            components: [
+              { id: 'root', component: 'Column', children: ['pill', 'em', 'det'] },
+              { id: 'pill', component: 'Badge', text: 'Priority', tone: 'merged' },
+              {
+                id: 'em',
+                component: 'EmailRow',
+                sender: 'Billing',
+                subject: 'Invoice ready',
+                account: 'me@gmail.com',
+                threadId: 'th-9',
+                actions: ['archive'],
+              },
+              { id: 'det', component: 'Details', summary: 'Open notes', open: true, child: 'det_body' },
+              { id: 'det_body', component: 'Text', text: 'Already expanded details', variant: 'caption' },
+            ],
+          },
+        },
+      ],
+    });
+    render(<A2uiSurfaceCard artifact={makeSurfaceArtifact({ content })} />);
+    expect(await screen.findByText('Priority')).toBeInTheDocument();
+    expect(screen.getByText('Already expanded details')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Mark read' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Trash' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Archive' }));
+    const alerts = await screen.findAllByRole('alert');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent('Gmail temporarily unavailable');
   });
 
   test('rejects unsupported button actions without starting a session', async () => {
