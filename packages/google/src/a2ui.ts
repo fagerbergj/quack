@@ -72,6 +72,51 @@ function checkUnsafeUrls(value: unknown, path: string, problems: string[]): void
   }
 }
 
+const ALLOWED_ACTIONS = new Set(['gmail_archive', 'gmail_mark_read', 'gmail_trash', 'ask_quack', 'open_url']);
+
+function hasContextValue(ctx: Record<string, unknown>, key: string): boolean {
+  const v = ctx[key];
+  if (typeof v === 'string') return v.trim().length > 0;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const objVal = v as Record<string, unknown>;
+  return (
+    (typeof objVal['@path'] === 'string' && objVal['@path'].trim().length > 0) ||
+    (typeof objVal.path === 'string' && objVal.path.trim().length > 0) ||
+    (typeof objVal.call === 'string' && objVal.call.trim().length > 0)
+  );
+}
+
+const GMAIL_ACTIONS = new Set(['gmail_archive', 'gmail_mark_read', 'gmail_trash']);
+
+function checkActionContext(owner: string, name: string, ctx: Record<string, unknown>, problems: string[]): void {
+  if (GMAIL_ACTIONS.has(name)) {
+    if (!hasContextValue(ctx, 'account') || (!hasContextValue(ctx, 'threadId') && !hasContextValue(ctx, 'messageId'))) {
+      problems.push(`component "${owner}" action "${name}" requires context.account and context.threadId or context.messageId`);
+    }
+    return;
+  }
+  if (name === 'ask_quack' && !hasContextValue(ctx, 'prompt')) {
+    problems.push(`component "${owner}" action "ask_quack" requires context.prompt`);
+  } else if (name === 'open_url' && !hasContextValue(ctx, 'url')) {
+    problems.push(`component "${owner}" action "open_url" requires context.url`);
+  }
+}
+
+function checkSingleAction(owner: string, action: Record<string, unknown>, problems: string[]): void {
+  const ev = action.event;
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return;
+  const event = ev as { name?: unknown; context?: unknown };
+  const name = typeof event.name === 'string' ? event.name.trim() : '';
+  if (!ALLOWED_ACTIONS.has(name)) {
+    problems.push(`component "${owner}" uses unsupported action "${name}" (allowed: ${[...ALLOWED_ACTIONS].join(', ')})`);
+    return;
+  }
+  const ctx = event.context && typeof event.context === 'object' && !Array.isArray(event.context)
+    ? (event.context as Record<string, unknown>)
+    : {};
+  checkActionContext(owner, name, ctx, problems);
+}
+
 function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): void {
   const comps: Array<Record<string, unknown>> = [];
   for (const msg of messages) {
@@ -86,6 +131,9 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[]): v
     const owner = typeof c.id === 'string' ? c.id : '?';
     for (const ref of collectChildRefs(c)) {
       if (!ids.has(ref)) problems.push(`component "${owner}" references missing child "${ref}"`);
+    }
+    if (c.action && typeof c.action === 'object' && !Array.isArray(c.action)) {
+      checkSingleAction(owner, c.action as Record<string, unknown>, problems);
     }
   }
 }
@@ -127,7 +175,7 @@ export function validateA2uiSurface(raw: string): string[] {
 
 export const A2UI_SURFACE_KIND: ArtifactKind = {
   kind: 'a2ui.surface',
-  path: 'artifacts/surface.a2ui.json',
+  path: 'render_ui payload',
   validate: validateA2uiSurface,
   summarize(raw) {
     const doc = JSON.parse(raw) as { title?: string };

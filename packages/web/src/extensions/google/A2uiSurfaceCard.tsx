@@ -1,8 +1,7 @@
 import { A2uiSurface, type ReactCatalogComponent } from '@a2ui/react';
 import { MessageProcessor, type ActionListener, type SurfaceModel } from '@a2ui/web_core';
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { startSession, type SealedArtifact } from '../../api.ts';
-import { SessionKeyContext } from '../../extension.ts';
 import { Card } from '../../ui/index.ts';
 import { quackA2uiCatalog } from './a2uiCatalog.tsx';
 import { modifyGmailLabels, trashGmail } from './api.ts';
@@ -57,24 +56,23 @@ function runOpenUrl(ctx: Record<string, unknown>): string {
   return 'Opened link.';
 }
 
-async function dispatchA2uiAction(action: A2uiAction, sessionKey: string | undefined): Promise<string> {
+async function dispatchA2uiAction(action: A2uiAction): Promise<string> {
   const ctx = (action.context ?? {}) as Record<string, unknown>;
   if (action.name === 'gmail_archive' || action.name === 'gmail_mark_read' || action.name === 'gmail_trash') {
     return runGmailAction(action.name, ctx);
   }
   if (action.name === 'open_url') return runOpenUrl(ctx);
-  const prompt = action.name === 'ask_quack'
-    ? optStr(ctx.prompt) ?? 'Follow up on this dashboard item.'
-    : `Handle A2UI action "${action.name}" with context: ${JSON.stringify(ctx)}`;
-  const targetKey = optStr(ctx.sessionKey) ?? sessionKey ?? 'home:main';
-  const targetAgent = targetKey === 'briefing:daily' ? 'daily-briefing' : 'quack';
-  await startSession(targetKey, targetAgent, prompt);
-  return targetKey === 'home:main' ? 'Sent to Home.' : `Sent to ${targetKey}.`;
+  if (action.name === 'ask_quack') {
+    const prompt = optStr(ctx.prompt);
+    if (!prompt) throw new Error('ask_quack requires a prompt.');
+    await startSession('home:main', 'quack', prompt);
+    return 'Sent to Home.';
+  }
+  throw new Error(`Unsupported A2UI action "${action.name}".`);
 }
 
 /** Renders a sealed A2UI v1.0 surface artifact using @a2ui/react mapped to Quack's design system. */
 export function A2uiSurfaceCard({ artifact, headerAction }: { artifact: SealedArtifact; headerAction?: React.ReactNode }) {
-  const sessionKey = useContext(SessionKeyContext);
   const [statusMsg, setStatusMsg] = useState('');
   const [actionError, setActionError] = useState('');
 
@@ -84,11 +82,11 @@ export function A2uiSurfaceCard({ artifact, headerAction }: { artifact: SealedAr
     setActionError('');
     setStatusMsg('');
     try {
-      setStatusMsg(await dispatchA2uiAction(action, sessionKey));
+      setStatusMsg(await dispatchA2uiAction(action));
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
     }
-  }, [sessionKey]);
+  }, []);
 
   const built = useMemo(() => {
     if (!parsed) return { error: 'Could not render A2UI surface: invalid artifact payload.' as string | undefined };

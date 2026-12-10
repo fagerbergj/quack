@@ -2345,7 +2345,7 @@ test('a failed composer stop is reported', async () => {
 });
 
 test('nav routes accept query strings and Google shows and clears the OAuth callback notice', async () => {
-  routes['GET /sessions/briefing%3Adaily/artifacts'] = { artifacts: [] };
+  routes['GET /artifacts'] = { artifacts: [] };
   routes['GET /apps/google/status'] = {
     configured: true,
     missingEnv: [],

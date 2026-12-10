@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
-import { SessionKeyContext } from '../../extension.ts';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
@@ -10,6 +9,7 @@ import {
   disconnectGoogleAccount,
   getGoogleStatus,
   getLatestBriefingDashboard,
+  getLatestBriefingVersion,
   refreshBriefingDashboard,
   updateGoogleAccount,
   type GoogleAccount,
@@ -141,20 +141,44 @@ function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirect
   );
 }
 
+const DASHBOARD_POLL_MS = 3000;
+const DASHBOARD_POLL_MAX = 40;
+
 function BriefingDashboardSection({ onError }: { onError: (m: string) => void }) {
-  const { data: artifact, reload } = useLoad(getLatestBriefingDashboard, [], undefined);
+  const { data: artifact, error: loadError, reload } = useLoad(getLatestBriefingDashboard, [], undefined);
   const [refreshing, setRefreshing] = useState(false);
   const prevHashRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!refreshing) return;
-    if (artifact?.hash && artifact.hash !== prevHashRef.current) {
-      setRefreshing(false);
-      return;
-    }
-    const id = setInterval(reload, 3000);
-    return () => clearInterval(id);
-  }, [refreshing, artifact?.hash, reload]);
+    let cancelled = false;
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const latest = await getLatestBriefingVersion();
+        if (cancelled) return;
+        if (latest?.hash && latest.hash !== prevHashRef.current) {
+          setRefreshing(false);
+          reload();
+          return;
+        }
+        if (attempts >= DASHBOARD_POLL_MAX) {
+          setRefreshing(false);
+          onError('The briefing did not seal a new dashboard.');
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setRefreshing(false);
+        onError(err instanceof Error ? err.message : String(err));
+      }
+    };
+    const id = setInterval(() => void poll(), DASHBOARD_POLL_MS);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [refreshing, reload, onError]);
 
   const triggerRefresh = async () => {
     onError('');
@@ -162,7 +186,6 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
     setRefreshing(true);
     try {
       await refreshBriefingDashboard();
-      reload();
     } catch (err) {
       setRefreshing(false);
       onError((err as Error).message);
@@ -183,10 +206,9 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
         </div>
       }
     >
+      {loadError && <p role="alert" className="m-0 text-xs text-danger">{loadError}</p>}
       {artifact ? (
-        <SessionKeyContext value={BRIEFING_SESSION_KEY}>
-          <A2uiSurfaceCard artifact={artifact} />
-        </SessionKeyContext>
+        <A2uiSurfaceCard artifact={artifact} />
       ) : (
         <Card className="flex flex-col items-start gap-2.5">
           <p className="m-0 text-sm text-ink-2">

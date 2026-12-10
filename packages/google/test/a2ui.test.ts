@@ -78,6 +78,34 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
     ],
   });
   assert.ok(validateA2uiSurface(JSON.stringify(unsafeUrl)).some((p) => /URL|scheme|javascript/i.test(p)));
+
+  const badAction = buildA2uiSurface({
+    title: 'Bad action',
+    components: [
+      { id: 'root', component: 'Button', child: 'lbl', action: { event: { name: 'delete_everything', context: {} } } },
+      { id: 'lbl', component: 'Text', text: 'Oops' },
+    ],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(badAction)).some((p) => /unsupported action/i.test(p)));
+
+  const missingCtx = buildA2uiSurface({
+    title: 'Missing context',
+    components: [
+      { id: 'root', component: 'Button', child: 'lbl', action: { event: { name: 'gmail_archive', context: { account: 'me@gmail.com' } } } },
+      { id: 'lbl', component: 'Text', text: 'Archive' },
+    ],
+  });
+  assert.ok(validateA2uiSurface(JSON.stringify(missingCtx)).some((p) => /threadId or context\.messageId/.test(p)));
+
+  const boundCtx = buildA2uiSurface({
+    title: 'Bound context',
+    components: [
+      { id: 'root', component: 'Button', child: 'lbl', action: { event: { name: 'gmail_archive', context: { account: { '@path': '/acct' }, threadId: { '@path': '/tid' } } } } },
+      { id: 'lbl', component: 'Text', text: 'Archive' },
+    ],
+    data: { acct: 'me@gmail.com', tid: 'th-1' },
+  });
+  assert.deepEqual(validateA2uiSurface(JSON.stringify(boundCtx)), []);
 });
 
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {

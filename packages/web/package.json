@@ -21,8 +21,7 @@
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
-    "unist-util-visit": "^5.2.0",
-    "zod": "^3.25.76"
+    "unist-util-visit": "^5.2.0"
   },
   "devDependencies": {
     "@babel/types": "^8.1.5",

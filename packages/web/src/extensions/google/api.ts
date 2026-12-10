@@ -1,4 +1,4 @@
-import { apiFetch, json, listArtifacts, startSession, type SealedArtifact } from '../../api.ts';
+import { apiFetch, json, listVersions, startSession, versionContent, type SealedArtifact } from '../../api.ts';
 
 export const BRIEFING_SESSION_KEY = 'briefing:daily';
 
@@ -44,13 +44,16 @@ export const trashGmail = (body: { account: string; messageId?: string; threadId
     body: JSON.stringify(body),
   }).then((r) => json<{ account: string; threadId?: string; messageId?: string; trashed: boolean }>(r));
 
+export async function getLatestBriefingVersion(): Promise<SealedArtifact | undefined> {
+  const versions = await listVersions(BRIEFING_SESSION_KEY, 'a2ui.surface');
+  return versions.sort((a, b) => b.version - a.version)[0];
+}
+
 export async function getLatestBriefingDashboard(): Promise<SealedArtifact | undefined> {
-  try {
-    const items = await listArtifacts(BRIEFING_SESSION_KEY);
-    return items.find((a) => a.kind === 'a2ui.surface');
-  } catch {
-    return undefined;
-  }
+  const latest = await getLatestBriefingVersion();
+  if (!latest) return undefined;
+  const content = await versionContent(BRIEFING_SESSION_KEY, 'a2ui.surface', latest.version);
+  return { ...latest, content };
 }
 
 export const refreshBriefingDashboard = () =>

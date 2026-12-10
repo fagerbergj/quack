@@ -133,6 +133,31 @@ describe('A2uiSurfaceCard', () => {
     });
   });
 
+  test('rejects unsupported button actions without starting a session', async () => {
+    const user = userEvent.setup();
+    const content = JSON.stringify({
+      title: 'Action guard',
+      surfaceId: 'dashboard',
+      messages: [
+        { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: basicCatalog.id } },
+        {
+          version: '1.0',
+          updateComponents: {
+            surfaceId: 'dashboard',
+            components: [
+              { id: 'root', component: 'Button', child: 'lbl', action: { event: { name: 'rogue_action', context: { sessionKey: 'other:1' } } } },
+              { id: 'lbl', component: 'Text', text: 'Run rogue' },
+            ],
+          },
+        },
+      ],
+    });
+    render(<A2uiSurfaceCard artifact={makeSurfaceArtifact({ content })} />);
+    await user.click(await screen.findByRole('button', { name: 'Run rogue' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Unsupported A2UI action "rogue_action"/);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   test('falls back calmly when artifact content is malformed', () => {
     render(<A2uiSurfaceCard artifact={makeSurfaceArtifact({ content: '{not-valid-json' })} />);
     expect(screen.getByRole('alert')).toHaveTextContent(/Could not render A2UI surface/i);
