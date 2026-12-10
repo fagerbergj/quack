@@ -1,0 +1,13 @@
+{
+  "name": "mockups",
+  "version": 1,
+  "status": "draft",
+  "prompt": "prompt.md",
+  "extensions": {
+    "coding": {},
+    "mockups": {}
+  },
+  "retention": {
+    "idleDays": 30
+  }
+}

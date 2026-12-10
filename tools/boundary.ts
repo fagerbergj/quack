@@ -6,7 +6,7 @@ import ts from 'typescript-compiler';
 export const LAYERS: Record<string, 'core' | 'foundation' | 'feature' | 'leaf'> = {
   sdk: 'core', session: 'core', catalog: 'core', distributor: 'core', runtime: 'core', web: 'core',
   judge: 'foundation', workflows: 'foundation', capacity: 'foundation', traces: 'foundation', subagent: 'foundation',
-  github: 'feature', google: 'feature', home: 'feature', sleeper: 'feature', remarkable: 'feature', research: 'feature', contracts: 'feature', memory: 'feature',
+  github: 'feature', google: 'feature', home: 'feature', mockups: 'feature', sleeper: 'feature', remarkable: 'feature', research: 'feature', contracts: 'feature', memory: 'feature',
   schedules: 'leaf', eval: 'leaf', cli: 'leaf',
 };
 

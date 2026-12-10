@@ -39,6 +39,7 @@
         "@quack/home",
         "@quack/judge",
         "@quack/memory",
+        "@quack/mockups",
         "@quack/remarkable",
         "@quack/research",
         "@quack/schedules",

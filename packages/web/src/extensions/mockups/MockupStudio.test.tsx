@@ -1,0 +1,170 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { Approval, SealedArtifact } from '../../api.ts';
+import type { Row } from '../../sessions.ts';
+import { fetchMock, routes, useHarness } from '../../test-harness.ts';
+import { buildPreviewDoc } from './MockupFrame.tsx';
+import { Mockups } from './Mockups.tsx';
+import { formatMockupReview, parseMockupReview } from './review.ts';
+import { ChangesRequestedCard, MockupStudio } from './Studio.tsx';
+
+const SAMPLE_HTML = `<!doctype html>
+<html lang="en">
+<head><title>Settings Redesign</title></head>
+<body><main data-mockup-id="hero"><h1>Settings</h1></main></body>
+</html>`;
+
+const ARTIFACT_V1: SealedArtifact = {
+  kind: 'mockup.html',
+  version: 1,
+  hash: 'h1',
+  content: SAMPLE_HTML,
+  sealedAt: 1_700_000_000_000,
+  verdict: null,
+};
+
+const PROPOSAL_V1: Approval = {
+  id: 'app-1',
+  tool: 'propose_mockup',
+  args: { version: 1, title: 'Settings Redesign', hash: 'h1' },
+  requestedAt: 1_700_000_001_000,
+};
+
+afterEach(() => {
+  sessionStorage.clear();
+  location.hash = '';
+  vi.restoreAllMocks();
+});
+
+describe('Mockup Studio extension', () => {
+  useHarness(() => ({
+    'GET /apps/mockups/mockups': {
+      mockups: [
+        { key: 'mockups:m1', title: 'Settings Redesign', draft: 1, proposed: 1, pendingApproval: true },
+        { key: 'mockups:m2', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, pendingApproval: false },
+      ],
+    },
+    'PATCH /sessions/mockups%3Am1/asks/app-1': { ok: true },
+  }));
+
+  test('buildPreviewDoc injects strict CSP, Mallard theme tokens, and the Studio bridge script', () => {
+    const doc = buildPreviewDoc(SAMPLE_HTML, 'dark');
+    expect(doc).toContain("Content-Security-Policy");
+    expect(doc).toContain("default-src 'none'");
+    expect(doc).toContain('--color-canvas');
+    expect(doc).toContain('data-theme="dark"');
+    expect(doc).toContain('quack-mockup-pick');
+  });
+
+  test('Mockups page separates In progress and Approved mockups and launches a new session from the modal', async () => {
+    const user = userEvent.setup();
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const base = {
+      agent: 'mockups',
+      state: 'idle' as const,
+      createdAt: '2026-12-10T00:00:00Z',
+      lastActivity: '2026-12-10T00:00:00Z',
+      cost: { currencyCode: 'USD', amountMicros: '0' },
+      tokens,
+      failures: [],
+      multiRepo: false,
+      spend: { cost: 0, tokens },
+    };
+    const rows: Row[] = [
+      { ...base, key: 'mockups:m1', title: 'Settings Redesign', pendingAsks: 1 },
+      { ...base, key: 'mockups:m2', title: 'Budget Tracker', pendingAsks: 0 },
+    ];
+    render(<Mockups rows={rows} />);
+    expect(await screen.findByRole('link', { name: /Settings Redesign/ })).toHaveAttribute('href', '#/s/mockups%3Am1');
+    expect(screen.getByRole('link', { name: /Budget Tracker/ })).toHaveAttribute('href', '#/s/mockups%3Am2');
+
+    // Intercept the generated UUID session POST regardless of UUID suffix.
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-0000-0000-000000000001');
+    routes['POST /sessions/mockups%3A00000000-0000-0000-0000-000000000001/invocations?agent=mockups'] = { status: 'accepted' };
+
+    await user.click(screen.getByRole('button', { name: 'New mockup' }));
+    await user.type(screen.getByLabelText(/What screen or flow/i), 'A calendar timeline screen');
+    await user.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(location.hash).toBe('#/s/mockups%3A00000000-0000-0000-0000-000000000001'));
+  });
+
+  test('MockupStudio previews inside a sandboxed iframe, pins click-to-comment notes, and sends structured review feedback', async () => {
+    const user = userEvent.setup();
+    const decided = vi.fn();
+    render(
+      <MockupStudio
+        sessionKey="mockups:m1"
+        artifacts={[ARTIFACT_V1]}
+        approvals={[PROPOSAL_V1]}
+        running={false}
+        decided={decided}
+        questions={[]}
+        activity=""
+        stand={() => ({ mark: 'you', status: 'Waiting on you', state: 'proposed' })}
+      />,
+    );
+
+    const frame = screen.getByTitle('Settings Redesign') as HTMLIFrameElement;
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+
+    // Switch viewport & theme and inspect raw HTML source.
+    await user.click(screen.getByRole('button', { name: 'Mobile' }));
+    await user.click(screen.getByRole('button', { name: 'Dark' }));
+    await user.click(screen.getByRole('button', { name: 'HTML' }));
+    expect(screen.getByText(/<title>Settings Redesign<\/title>/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'HTML' }));
+
+    // Enable Comment mode and simulate a pick event from the sandboxed iframe.
+    await user.click(screen.getByRole('button', { name: 'Comment' }));
+    const liveFrame = screen.getByTitle('Settings Redesign') as HTMLIFrameElement;
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: liveFrame.contentWindow,
+        data: { type: 'quack-mockup-pick', anchor: '[data-mockup-id="hero"]', label: 'hero', snippet: 'Settings' },
+      }));
+    });
+    expect(await screen.findByText('Pin on hero')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText(/What should change here/i), 'Make the header more compact');
+    await user.click(screen.getByRole('button', { name: 'Add comment' }));
+    expect(screen.getByText('Make the header more compact')).toBeInTheDocument();
+
+    // Send Request changes with the pinned comment + an overall note.
+    await user.click(screen.getByRole('button', { name: 'Request changes (1)' }));
+    await user.type(screen.getByPlaceholderText(/Optional overall note/i), 'Tighter spacing overall.');
+    await user.click(screen.getByRole('button', { name: 'Send 1 comment' }));
+
+    await waitFor(() => expect(decided).toHaveBeenCalledWith('app-1'));
+    const call = fetchMock.mock.calls.find(([u, i]) => String(u) === 'sessions/mockups%3Am1/asks/app-1' && i?.method === 'PATCH');
+    const body = typeof call?.[1]?.body === 'string' ? JSON.parse(call[1].body) : null;
+    expect(body?.resolution?.choice).toBe('reject');
+    const parsed = parseMockupReview(body?.resolution?.reason ?? '');
+    expect(parsed.note).toBe('Tighter spacing overall.');
+    expect(parsed.comments).toEqual([{ anchor: '[data-mockup-id="hero"]', label: 'hero', snippet: 'Settings', body: 'Make the header more compact' }]);
+  });
+
+  test('MockupStudio approves pending proposal and ChangesRequestedCard renders formatted review blocks', async () => {
+    const user = userEvent.setup();
+    const decided = vi.fn();
+    render(
+      <MockupStudio
+        sessionKey="mockups:m1"
+        artifacts={[ARTIFACT_V1]}
+        approvals={[PROPOSAL_V1]}
+        running={false}
+        decided={decided}
+        questions={[]}
+        activity=""
+        stand={() => ({ mark: 'you', status: 'Waiting on you', state: 'proposed' })}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(decided).toHaveBeenCalledWith('app-1'));
+
+    const formatted = formatMockupReview('Good start.', [{ id: '1', anchor: '#nav', label: 'nav', body: 'Pin to left rail' }]);
+    render(<ChangesRequestedCard content={JSON.stringify({ version: 1, note: formatted })} />);
+    expect(screen.getByText('Good start.')).toBeInTheDocument();
+    expect(screen.getByText('Pin to left rail')).toBeInTheDocument();
+  });
+});
