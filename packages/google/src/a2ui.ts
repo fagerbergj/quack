@@ -170,6 +170,7 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[], al
   });
 }
 
+// Coupled to @a2ui/web_core's strict component validation message; a2ui.test.ts asserts single reporting if upstream rewords it.
 const REPORTED_COMP_RE = /Validation failed for component '[^']+' \(([^)]+)\)/;
 
 /** Validates a serialized A2uiSurfaceDocument with @a2ui/web_core STRICT_VALIDATION, graph checks, and safe URL checks. */

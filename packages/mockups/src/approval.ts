@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
-import { defineTool, GenerationTask, hook, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineTool, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { Approvals, Artifacts, gated, hasPendingWork, latestSealed, unsubmitted, withdrawApprovals, type Approval, type ArtifactKind, type SealedArtifact } from '@quack/sdk';
 import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta } from './spec.ts';
@@ -112,12 +112,17 @@ export async function proposeMockupVersion(sealed: SealedArtifact, api: ToolExec
   return { text: `${reason}\n\n${next}`, isError: true };
 }
 
+const MAX_UNSUBMITTED_RETRIES = 2;
+
 /** Keeps the agent from ending a run while a mockup file edit is unsubmitted. */
 export function awaitingMockupApproval(kind: ArtifactKind) {
-  const asked = new Map<ConversationId, string>();
+  const retries = new Map<ConversationId, { run: string; count: number }>();
   return hook(GenerationTask, {
     async onYield(_answer, api, ctx) {
       if (api.conversationId !== ROOT_CONVERSATION_ID || await hasPendingWork(api, ctx)) return undefined;
+      const run = String((await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs[0] ?? '');
+      const state = retries.get(api.conversationId);
+      const count = state?.run === run ? state.count : 0;
       const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
       const written = doc?.kinds[kind.kind]?.written;
       if (!written) return undefined;
@@ -125,10 +130,8 @@ export function awaitingMockupApproval(kind: ArtifactKind) {
       const why = (await unsubmitted(api, kind, ctx)) ?? (!last
         ? `${kind.path} has unsubmitted changes. Call ${kind.tool} so the person sees it in Mockup Studio.`
         : undefined);
-      if (!why) return undefined;
-      const key = `${written.input}:${written.hash}`;
-      if (asked.get(api.conversationId) === key) return undefined;
-      asked.set(api.conversationId, key);
+      if (!why || count >= MAX_UNSUBMITTED_RETRIES) return undefined;
+      retries.set(api.conversationId, { run, count: count + 1 });
       return { kind: 'continue', continue: why };
     },
   });

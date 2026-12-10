@@ -367,15 +367,17 @@ function useDraftComments(sessionKey: string, version: number): [ReviewComment[]
     key,
     items: version ? loadDraftComments(sessionKey, version) : [],
   }));
+  let items = state.items;
   if (state.key !== key) {
-    setState({ key, items: version ? loadDraftComments(sessionKey, version) : [] });
+    items = version ? loadDraftComments(sessionKey, version) : [];
+    setState({ key, items });
   }
   const update = (next: ReviewComment[]) => {
     if (!version) return;
     saveDraftComments(sessionKey, version, next);
     setState({ key, items: next });
   };
-  return [state.items, update];
+  return [items, update];
 }
 
 const findProposal = (approvals: Approval[], version: number) =>
