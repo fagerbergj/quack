@@ -1,12 +1,15 @@
-import { MessageProcessor } from '@a2ui/web_core';
+import { Catalog, MessageProcessor } from '@a2ui/web_core';
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { STRICT_VALIDATION } from '@a2ui/web_core/validation';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import { sealContent, type ArtifactKind } from '@quack/sdk';
+import { extendA2uiBasicCatalog, QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
 
-export const A2UI_BASIC_CATALOG_ID = basicCatalog.id;
+export const A2UI_BASIC_CATALOG_ID = QUACK_A2UI_CATALOG_ID;
 export const DEFAULT_SURFACE_ID = 'dashboard';
+
+const quackDashboardCatalog = Catalog.fromJson(extendA2uiBasicCatalog(basicCatalog.toJson()) as never, '1.0');
 
 export type A2uiWireMessage = Record<string, unknown> & { version: '1.0' };
 
@@ -152,7 +155,7 @@ export function validateA2uiSurface(raw: string): string[] {
   if (!Array.isArray(doc.messages) || doc.messages.length === 0) return ['messages must be a non-empty A2UI v1.0 message array'];
 
   const problems: string[] = [];
-  const processor = new MessageProcessor([basicCatalog], undefined, {
+  const processor = new MessageProcessor([quackDashboardCatalog, basicCatalog], undefined, {
     validationConfig: STRICT_VALIDATION,
     reportErrorsOnly: true,
     errorHandler: (err) => {
@@ -184,11 +187,12 @@ export const A2UI_SURFACE_KIND: ArtifactKind = {
 };
 
 const RENDER_UI_DESC = [
-  'Render an interactive A2UI v1.0 dashboard or card as a sealed artifact using basicCatalog components',
-  '(Column, Row, Card, Tabs, List, Text, Button, Divider, Icon, CheckBox, TextField).',
-  'Always include a component with id "root". Button actions support:',
-  'gmail_archive ({account, threadId}), gmail_mark_read ({account, threadId}), gmail_trash ({account, threadId}),',
-  'ask_quack ({prompt}), and open_url ({url}).',
+  'Render an interactive A2UI v1.0 dashboard as a sealed artifact using Quack dashboard components',
+  '(Grid, StatTile, Badge, Callout, EventRow, EmailRow, Details, Tabs, List, Column, Row, Card, Text, Button, Divider, Icon).',
+  'Always include a component with id "root". Prefer StatTile, Callout, EventRow, EmailRow, and Details over raw emoji text cards.',
+  'EmailRow includes built-in Archive/Mark read/Trash/Draft reply controls when given account, threadId, and optional replyPrompt.',
+  'Standalone Button actions support: gmail_archive ({account, threadId}), gmail_mark_read ({account, threadId}),',
+  'gmail_trash ({account, threadId}), ask_quack ({prompt}), and open_url ({url}).',
 ].join(' ');
 
 /** Tool letting an agent validate and seal an interactive A2UI v1.0 surface directly into the session's artifacts. */

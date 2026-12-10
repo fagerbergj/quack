@@ -1,4 +1,5 @@
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
+import { QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, test } from 'vitest';
@@ -131,6 +132,81 @@ describe('A2uiSurfaceCard', () => {
       expect(hit).toBeDefined();
       expect(bodyOf(hit)?.input).toBe('Draft a reply to thread th-1');
     });
+  });
+
+  test('renders rich Quack dashboard components (StatTile, Callout, EventRow, EmailRow, Details) with optimistic triage and 2-tap Trash confirm', async () => {
+    const user = userEvent.setup();
+    const content = JSON.stringify({
+      title: 'Daily Briefing',
+      surfaceId: 'dashboard',
+      messages: [
+        { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: QUACK_A2UI_CATALOG_ID } },
+        {
+          version: '1.0',
+          updateComponents: {
+            surfaceId: 'dashboard',
+            components: [
+              { id: 'root', component: 'Column', children: ['stats', 'callout', 'tabs'] },
+              { id: 'stats', component: 'Grid', columns: 4, children: ['s1', 's2'] },
+              { id: 's1', component: 'StatTile', label: 'Today', value: '1', detail: '6:00 PM Birth class', tone: 'accent' },
+              { id: 's2', component: 'StatTile', label: 'Conflicts', value: '1', detail: 'Dec 8 vs Dec 9', tone: 'warning' },
+              { id: 'callout', component: 'Callout', title: 'Schedule mismatch', body: 'Email says Tue Dec 8; calendar shows Wed Dec 9.', tone: 'warning' },
+              {
+                id: 'tabs',
+                component: 'Tabs',
+                tabs: [
+                  { title: 'Agenda (1)', child: 'ev1' },
+                  { title: 'Inbox (2)', child: 'inbox_col' },
+                ],
+              },
+              { id: 'ev1', component: 'EventRow', day: 'Today', time: '6:00–9:00 PM', title: 'Birth class 1', location: 'South Shore Health', badge: 'Conflict', tone: 'warning' },
+              { id: 'inbox_col', component: 'Column', children: ['em1', 'em2', 'det1'] },
+              {
+                id: 'em1',
+                component: 'EmailRow',
+                sender: 'Mara Callahan',
+                subject: 'Childbirth Preparation Class Link',
+                summary: 'WebEx details for Dec 15.',
+                account: 'me@gmail.com',
+                threadId: 'th-1',
+                badge: 'Class link',
+                tone: 'info',
+                replyPrompt: 'Draft a reply to Mara about Dec 15',
+              },
+              {
+                id: 'em2',
+                component: 'EmailRow',
+                sender: 'GitHub',
+                subject: 'CI failed on quack',
+                account: 'me@gmail.com',
+                threadId: 'th-2',
+              },
+              { id: 'det1', component: 'Details', summary: 'Skipped 5 newsletters', child: 'det_txt' },
+              { id: 'det_txt', component: 'Text', text: 'Medium, Chewy, Staples', variant: 'caption' },
+            ],
+          },
+        },
+      ],
+    });
+    render(<A2uiSurfaceCard artifact={makeSurfaceArtifact({ content })} bare />);
+    expect(await screen.findByText('Schedule mismatch')).toBeInTheDocument();
+    expect(screen.getByText('6:00 PM Birth class')).toBeInTheDocument();
+    expect(screen.getByText('South Shore Health')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Inbox (2)' }));
+    expect(screen.getByText('Mara Callahan')).toBeInTheDocument();
+    expect(screen.getByText('Skipped 5 newsletters')).toBeInTheDocument();
+
+    // Archive settles the first row immediately into an Archived pill.
+    await user.click(screen.getAllByRole('button', { name: 'Archive' })[0]!);
+    expect(await screen.findByText('Archived')).toBeInTheDocument();
+
+    // Trash requires a second confirmation tap before calling the API.
+    await user.click(screen.getByRole('button', { name: 'Trash' }));
+    expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/gmail/trash')).toBe(false);
+    await user.click(screen.getByRole('button', { name: 'Confirm trash' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/gmail/trash')).toBe(true));
+    expect(await screen.findByText('Trashed')).toBeInTheDocument();
   });
 
   test('rejects unsupported button actions without starting a session', async () => {

@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 11,
+  "version": 12,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {

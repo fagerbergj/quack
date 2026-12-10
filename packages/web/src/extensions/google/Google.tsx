@@ -208,7 +208,7 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
     >
       {loadError && <p role="alert" className="m-0 text-xs text-danger">{loadError}</p>}
       {artifact ? (
-        <A2uiSurfaceCard artifact={artifact} />
+        <A2uiSurfaceCard artifact={artifact} bare />
       ) : (
         <Card className="flex flex-col items-start gap-2.5">
           <p className="m-0 text-sm text-ink-2">

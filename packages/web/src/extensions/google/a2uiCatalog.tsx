@@ -16,9 +16,11 @@ import {
   TextApi,
   TextFieldApi,
 } from '@a2ui/web_core/catalogs/basic/v1';
+import { extendA2uiBasicCatalog, QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
 import { useState, type ReactNode } from 'react';
 import { Markdown } from '../../Markdown.tsx';
 import { Button, Card } from '../../ui/index.ts';
+import { buildQuackDashboardComponents } from './a2uiDashboardComponents.tsx';
 
 const JUSTIFY: Record<string, string> = {
   start: 'justify-start',
@@ -114,7 +116,7 @@ const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
   const current = tabs[active] ?? tabs[0];
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div role="tablist" className="flex flex-wrap gap-1.5 border-b border-line pb-2">
+      <div role="tablist" className="inline-flex max-w-full self-start items-center gap-0.5 overflow-x-auto rounded-[11px] border border-line bg-soft p-[3px]">
         {tabs.map((tab, i) => {
           const selected = i === active;
           return (
@@ -124,8 +126,8 @@ const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
               role="tab"
               aria-selected={selected}
               onClick={() => setActive(i)}
-              className={`focus-ring cursor-pointer rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                selected ? 'border-ink bg-ink text-on-ink' : 'border-line bg-soft text-ink-2 hover:bg-surface'
+              className={`focus-ring min-h-9 flex-none cursor-pointer rounded-[8px] border-0 px-3 py-1.5 text-[13px] transition sm:min-h-[30px] ${
+                selected ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink'
               }`}
             >
               {tab.title}
@@ -204,10 +206,24 @@ const QUACK_COMPONENTS: ReactCatalogComponent[] = [
   A2uiImage,
 ];
 
+const schemaCatalog = Catalog.fromJson(extendA2uiBasicCatalog(basicCatalog.toJson()) as never, '1.0');
+const DASHBOARD_COMPONENTS: ReactCatalogComponent[] = [
+  ...QUACK_COMPONENTS,
+  ...buildQuackDashboardComponents(schemaCatalog, renderChildren),
+];
+
 /** Official A2UI v1.0 basicCatalog mapped directly onto Quack's React UI primitives. */
 export const quackA2uiCatalog = new Catalog<ComponentApi>(
   basicCatalog.id,
   '1.0',
   QUACK_COMPONENTS as unknown as ComponentApi[],
+  BASIC_FUNCTIONS,
+);
+
+/** Extended Quack A2UI v1.0 dashboard catalog with rich KPI, Callout, EventRow, EmailRow, and Details primitives. */
+export const quackDashboardCatalog = new Catalog<ComponentApi>(
+  QUACK_A2UI_CATALOG_ID,
+  '1.0',
+  DASHBOARD_COMPONENTS as unknown as ComponentApi[],
   BASIC_FUNCTIONS,
 );

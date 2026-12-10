@@ -1,18 +1,16 @@
 import { A2uiSurface, type ReactCatalogComponent } from '@a2ui/react';
 import { MessageProcessor, type ActionListener, type SurfaceModel } from '@a2ui/web_core';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { startSession, type SealedArtifact } from '../../api.ts';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { SealedArtifact } from '../../api.ts';
 import { Card } from '../../ui/index.ts';
-import { quackA2uiCatalog } from './a2uiCatalog.tsx';
-import { modifyGmailLabels, trashGmail } from './api.ts';
+import { A2uiActionContext, dispatchA2uiAction } from './a2uiActions.ts';
+import { quackA2uiCatalog, quackDashboardCatalog } from './a2uiCatalog.tsx';
 
 export type A2uiArtifactPayload = {
   title: string;
   surfaceId: string;
   messages: unknown[];
 };
-
-const SAFE_URL_RE = /^(?:https?:\/\/|#\/)/i;
 
 export function parseA2uiArtifact(a: SealedArtifact): A2uiArtifactPayload | undefined {
   if (a.kind !== 'a2ui.surface' || !a.content) return undefined;
@@ -25,73 +23,49 @@ export function parseA2uiArtifact(a: SealedArtifact): A2uiArtifactPayload | unde
   }
 }
 
-const optStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-
 type A2uiAction = Parameters<ActionListener>[0];
 
-function requireGmailTarget(name: string, ctx: Record<string, unknown>) {
-  const account = optStr(ctx.account);
-  const threadId = optStr(ctx.threadId);
-  const messageId = optStr(ctx.messageId);
-  if (!account || (!threadId && !messageId)) throw new Error(`${name} requires account and threadId or messageId.`);
-  return { account, threadId, messageId };
-}
-
-async function runGmailAction(name: 'gmail_archive' | 'gmail_mark_read' | 'gmail_trash', ctx: Record<string, unknown>): Promise<string> {
-  const target = requireGmailTarget(name, ctx);
-  if (name === 'gmail_trash') {
-    await trashGmail(target);
-    return `Moved to Trash in ${target.account}.`;
-  }
-  const label = name === 'gmail_archive' ? 'INBOX' : 'UNREAD';
-  await modifyGmailLabels({ ...target, removeLabels: [label] });
-  return name === 'gmail_archive' ? `Archived in ${target.account}.` : `Marked read in ${target.account}.`;
-}
-
-function runOpenUrl(ctx: Record<string, unknown>): string {
-  const url = optStr(ctx.url);
-  if (!url || !SAFE_URL_RE.test(url)) throw new Error('Blocked unsafe URL.');
-  if (url.startsWith('#/')) location.hash = url;
-  else window.open(url, '_blank', 'noopener,noreferrer');
-  return 'Opened link.';
-}
-
-async function dispatchA2uiAction(action: A2uiAction): Promise<string> {
-  const ctx = (action.context ?? {}) as Record<string, unknown>;
-  if (action.name === 'gmail_archive' || action.name === 'gmail_mark_read' || action.name === 'gmail_trash') {
-    return runGmailAction(action.name, ctx);
-  }
-  if (action.name === 'open_url') return runOpenUrl(ctx);
-  if (action.name === 'ask_quack') {
-    const prompt = optStr(ctx.prompt);
-    if (!prompt) throw new Error('ask_quack requires a prompt.');
-    await startSession('home:main', 'quack', prompt);
-    return 'Sent to Home.';
-  }
-  throw new Error(`Unsupported A2UI action "${action.name}".`);
-}
-
 /** Renders a sealed A2UI v1.0 surface artifact using @a2ui/react mapped to Quack's design system. */
-export function A2uiSurfaceCard({ artifact, headerAction }: { artifact: SealedArtifact; headerAction?: React.ReactNode }) {
+export function A2uiSurfaceCard({
+  artifact,
+  headerAction,
+  bare = false,
+}: {
+  artifact: SealedArtifact;
+  headerAction?: ReactNode;
+  bare?: boolean;
+}) {
   const [statusMsg, setStatusMsg] = useState('');
   const [actionError, setActionError] = useState('');
 
   const parsed = useMemo(() => parseA2uiArtifact(artifact), [artifact]);
 
-  const handleAction = useCallback(async (action: A2uiAction) => {
+  const runAction = useCallback(async (name: string, context: Record<string, unknown>) => {
     setActionError('');
     setStatusMsg('');
     try {
-      setStatusMsg(await dispatchA2uiAction(action));
+      const msg = await dispatchA2uiAction(name, context);
+      setStatusMsg(msg);
+      return msg;
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setActionError(msg);
+      throw err;
     }
   }, []);
+
+  const handleAction = useCallback(async (action: A2uiAction) => {
+    try {
+      await runAction(action.name, (action.context ?? {}) as Record<string, unknown>);
+    } catch {
+      // Action error is already surfaced in `actionError`.
+    }
+  }, [runAction]);
 
   const built = useMemo(() => {
     if (!parsed) return { error: 'Could not render A2UI surface: invalid artifact payload.' as string | undefined };
     const errors: string[] = [];
-    const processor = new MessageProcessor([quackA2uiCatalog], handleAction, {
+    const processor = new MessageProcessor([quackDashboardCatalog, quackA2uiCatalog], handleAction, {
       reportErrorsOnly: true,
       errorHandler: (e) => {
         const msg = (e as { error?: { message?: string } }).error?.message;
@@ -118,22 +92,29 @@ export function A2uiSurfaceCard({ artifact, headerAction }: { artifact: SealedAr
     );
   }
 
-  return (
-    <Card className="flex flex-col gap-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
-        <div className="min-w-0">
-          <h2 className="m-0 truncate text-[15px] font-semibold text-ink">{parsed.title}</h2>
-          <p className="m-0 text-xs text-muted">
-            Updated {new Date(artifact.sealedAt).toLocaleString()} · v{artifact.version}
-          </p>
-        </div>
-        {headerAction}
+  const header = (
+    <div className={bare ? 'flex flex-wrap items-baseline justify-between gap-2 px-1' : 'flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5'}>
+      <div className="min-w-0">
+        <h2 className="m-0 truncate text-[16px] font-semibold tracking-[-0.015em] text-ink">{parsed.title}</h2>
+        <p className="m-0 text-xs text-muted">
+          Updated {new Date(artifact.sealedAt).toLocaleString()} · v{artifact.version}
+        </p>
       </div>
-      {statusMsg && <p role="status" className="m-0 rounded-lg bg-success-bg/50 px-3 py-1.5 text-xs text-success">{statusMsg}</p>}
+      {headerAction}
+    </div>
+  );
+
+  const body = (
+    <A2uiActionContext value={runAction}>
+      {header}
+      {statusMsg && <p role="status" className="m-0 rounded-lg bg-success-bg/60 px-3 py-1.5 text-xs text-success">{statusMsg}</p>}
       {actionError && <p role="alert" className="m-0 text-xs text-danger">{actionError}</p>}
       <div className="min-w-0">
         <A2uiSurface surface={built.surface} />
       </div>
-    </Card>
+    </A2uiActionContext>
   );
+
+  if (bare) return <div className="flex flex-col gap-3">{body}</div>;
+  return <Card className="flex flex-col gap-3.5">{body}</Card>;
 }
