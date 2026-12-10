@@ -1,0 +1,144 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { escapeTerm, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
+import { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
+import { MOCKUP_KIND, parseMockupMeta } from './spec.ts';
+
+export type MockupVersionStatus = 'draft' | 'proposed' | 'approved' | 'changes_requested';
+
+export type MockupVersion = {
+  version: number;
+  status: MockupVersionStatus;
+};
+
+export type MockupRecord = {
+  key: string;
+  title: string;
+  draft?: number;
+  proposed?: number;
+  approved?: number;
+  changesRequested?: number;
+  pendingApproval: boolean;
+};
+
+type CatalogArtifact = { kind: string; version: number; content?: string };
+type CatalogAsk = { state: string; resolution?: { choice: string }; toolCall?: { tool: string; args: unknown } };
+
+export const MOCKUP_PAGE_ROUTE = /^\/mockups(?:\/[^/]+)?$/;
+const ONE_ROUTE = /^\/mockups\/([^/]+)$/;
+const { send } = serviceHttp();
+
+const parseJson = (content: string | undefined): Record<string, unknown> => {
+  try { return (JSON.parse(content ?? '') ?? {}) as Record<string, unknown>; } catch { return {}; }
+};
+
+const newestOf = (items: CatalogArtifact[], kind: string) =>
+  items.filter((a) => a.kind === kind).sort((a, b) => a.version - b.version).at(-1);
+
+const targetVersion = (a: CatalogArtifact | undefined): number | undefined => {
+  const n = parseJson(a?.content).version;
+  return typeof n === 'number' ? n : undefined;
+};
+
+const askedVersion = (a: CatalogAsk): number | undefined => {
+  const n = Number((a.toolCall?.args as { version?: unknown } | null)?.version);
+  return Number.isFinite(n) && n > 0 ? n : undefined;
+};
+
+/** Computes per-version approval standing from sealed mockup artifacts and propose_mockup asks. */
+export function mockupVersionsOf(artifacts: CatalogArtifact[], allAsks: CatalogAsk[]): MockupVersion[] {
+  const asks = allAsks.filter((a) => a.toolCall?.tool === 'propose_mockup');
+  const htmls = artifacts.filter((a) => a.kind === MOCKUP_KIND).sort((a, b) => a.version - b.version);
+  const approved = new Set<number>([
+    ...artifacts.filter((a) => a.kind === MOCKUP_APPROVED_KIND).map(targetVersion),
+    ...asks.filter((a) => a.state === 'resolved' && a.resolution?.choice === 'approve').map(askedVersion),
+  ].filter((n): n is number => n !== undefined));
+  const changes = new Set<number>([
+    ...artifacts.filter((a) => a.kind === MOCKUP_CHANGES_KIND).map(targetVersion),
+    ...asks.filter((a) => a.state === 'resolved' && a.resolution?.choice === 'reject').map(askedVersion),
+  ].filter((n): n is number => n !== undefined));
+  const proposed = new Set<number>(asks.map(askedVersion).filter((n): n is number => n !== undefined));
+
+  return htmls.map((a) => ({
+    version: a.version,
+    status: approved.has(a.version) ? 'approved' : changes.has(a.version) ? 'changes_requested' : proposed.has(a.version) ? 'proposed' : 'draft',
+  }));
+}
+
+/** Summarizes one Mockup Studio session for the #/mockups index page. */
+export function mockupRecordOf(key: string, fallbackTitle: string | undefined, artifacts: CatalogArtifact[], allAsks: CatalogAsk[]): MockupRecord {
+  const latest = newestOf(artifacts, MOCKUP_KIND);
+  const meta = latest?.content ? parseMockupMeta(latest.content) : undefined;
+  const asks = allAsks.filter((a) => a.toolCall?.tool === 'propose_mockup');
+  const proposed = Math.max(0, ...asks.map((a) => askedVersion(a) ?? 0));
+  const approved = targetVersion(newestOf(artifacts, MOCKUP_APPROVED_KIND));
+  const changesRequested = targetVersion(newestOf(artifacts, MOCKUP_CHANGES_KIND));
+  return {
+    key,
+    title: meta?.title || fallbackTitle || 'New mockup',
+    ...(latest && { draft: latest.version }),
+    ...(proposed > 0 && { proposed }),
+    ...(approved !== undefined && { approved }),
+    ...(changesRequested !== undefined && { changesRequested }),
+    pendingApproval: asks.some((a) => a.state === 'pending'),
+  };
+}
+
+/** Read-only catalog app serving Mockup Studio session summaries and per-version standing. */
+export function mockupsApp(ctx: AppContext): App {
+  async function fetchPages<T>(endpoint: string, query: Record<string, string>, listKey: string): Promise<T[]> {
+    const collected: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const target = new URL(`${ctx.distributorUrl}${endpoint}`);
+      for (const [k, v] of Object.entries(query)) target.searchParams.set(k, v);
+      target.searchParams.set('pageSize', '1000');
+      if (cursor) target.searchParams.set('pageToken', cursor);
+      const reply = await ctx.fetch(target.toString());
+      if (!reply.ok) throw new Error(`${endpoint} returned HTTP ${reply.status}`);
+      const payload = (await reply.json()) as Record<string, T[]> & { nextPageToken?: string };
+      collected.push(...(payload[listKey] ?? []));
+      cursor = payload.nextPageToken;
+    } while (cursor);
+    return collected;
+  }
+
+  async function readSessionData(key: string) {
+    const prefix = `/sessions/${encodeURIComponent(key)}`;
+    const [artifacts, asks] = await Promise.all([
+      fetchPages<CatalogArtifact>(`${prefix}/artifacts`, { q: 'kind:mockup.*' }, 'artifacts'),
+      fetchPages<CatalogAsk>(`${prefix}/asks`, { q: 'tool:propose_mockup' }, 'asks'),
+    ]);
+    return { artifacts, asks };
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const path = new URL(req.url ?? '', 'http://x').pathname;
+    if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
+    if (path === '/mockups') {
+      const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
+      const listRes = await ctx.fetch(`${ctx.distributorUrl}/sessions?q=${encodeURIComponent(q)}&orderBy=createdAt&pageSize=200`);
+      if (!listRes.ok) return sendProblem(res, 502, `/sessions answered ${listRes.status}`);
+      const body = (await listRes.json()) as { sessions?: Array<{ key: string; title?: string }> };
+      const mockups = await Promise.all((body.sessions ?? []).map(async (s) => {
+        const data = await readSessionData(s.key);
+        return mockupRecordOf(s.key, s.title, data.artifacts, data.asks);
+      }));
+      return send(res, 200, { mockups });
+    }
+    const match = ONE_ROUTE.exec(path);
+    if (!match) return sendProblem(res, 404, 'unknown mockup route');
+    const key = decodeURIComponent(match[1]!);
+    if (!key.startsWith('mockups:')) return sendProblem(res, 404, 'no such mockup');
+    const sessRes = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
+    if (sessRes.status === 404) return sendProblem(res, 404, 'no such mockup');
+    if (!sessRes.ok) return sendProblem(res, 502, `/sessions answered ${sessRes.status}`);
+    const sess = (await sessRes.json()) as { title?: string };
+    const data = await readSessionData(key);
+    return send(res, 200, {
+      mockup: mockupRecordOf(key, sess.title, data.artifacts, data.asks),
+      versions: mockupVersionsOf(data.artifacts, data.asks),
+    });
+  }
+
+  return { handle };
+}

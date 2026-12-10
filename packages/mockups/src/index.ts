@@ -1,0 +1,42 @@
+import type { Context } from '@earendil-works/chord/context';
+import { defineExtension, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { artifactsExtension, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { awaitingMockupApproval, proposeMockupVersion, supersedeMockupProposals } from './approval.ts';
+import { askDesignQuestionTool } from './ask.ts';
+import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml } from './spec.ts';
+
+export { designMockup } from './action.ts';
+export { MOCKUP_PAGE_ROUTE, mockupRecordOf, mockupsApp, mockupVersionsOf, type MockupRecord, type MockupVersion, type MockupVersionStatus } from './app.ts';
+export { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
+export { askDesignQuestionTool } from './ask.ts';
+export { manifest } from './manifest.ts';
+export { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml, type MockupMeta } from './spec.ts';
+
+export const mockupKind: ArtifactKind = {
+  kind: MOCKUP_KIND,
+  path: MOCKUP_PATH,
+  tool: 'submit_mockup',
+  validate: validateMockupHtml,
+  summarize: summarizeMockup,
+};
+
+let stopGate: (() => void) | undefined;
+
+/** Session-side extension for Mockup Studio: design questions, workspace HTML sealing, and approval gate. */
+export function mockupsSessionExtensions(): Extension[] {
+  stopGate?.();
+  stopGate = gate('artifact.sealed', async (event: { data: SealedArtifact }, host: { api?: ToolExecutionApi; ctx?: Context }): Promise<GateVerdict | undefined> => {
+    if (event.data.kind !== MOCKUP_KIND || !host.api || !host.ctx) return undefined;
+    await supersedeMockupProposals(event.data.version, host.api, host.ctx);
+    const artifact = await sealedVersion(host.api, MOCKUP_KIND, event.data.version, host.ctx);
+    if (!artifact) return undefined;
+    const meta = parseMockupMeta(artifact.content);
+    if (meta.title) await setDefaultSessionTitle(host.api, meta.title, host.ctx);
+    const outcome = await proposeMockupVersion(artifact, host.api, host.ctx);
+    return outcome.isError ? { kind: 'continue', feedback: outcome.text } : { kind: 'pass', note: outcome.text };
+  }, { timeoutMs: 60 * 60_000 });
+  return [
+    defineExtension({ name: 'mockups', tools: [askDesignQuestionTool], hooks: [awaitingMockupApproval()] }),
+    artifactsExtension([mockupKind]),
+  ];
+}
