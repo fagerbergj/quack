@@ -24,6 +24,8 @@ afterEach(() => {
 describe('Google extension page', () => {
   useHarness(() => ({
     'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: 'https://quack.test/apps/google/auth/callback', accounts: ACCOUNTS },
+    'GET /sessions/briefing%3Adaily/artifacts': { artifacts: [] },
+    'POST /sessions/briefing%3Adaily/invocations?agent=daily-briefing': { status: 'accepted' },
     'PATCH /apps/google/accounts/work%40corp.com': { account: { ...ACCOUNTS[1], label: 'Work', isDefault: true } },
     'DELETE /apps/google/accounts/me%40gmail.com': { removed: 'me@gmail.com' },
   }));
@@ -90,6 +92,16 @@ describe('Google extension page', () => {
     vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
     await user.click(screen.getByRole('button', { name: 'Connect account' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start');
+  });
+
+  test('triggers briefing dashboard generation from the Google page when none exists yet', async () => {
+    const user = userEvent.setup();
+    render(<Google />);
+    expect(await screen.findByText(/No A2UI email & calendar dashboard yet/i)).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Generate dashboard' })[0]!);
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=daily-briefing') && i?.method === 'POST')).toBe(true),
+    );
   });
 
   test('shows a calm message when the Google extension is not mounted', async () => {

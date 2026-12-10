@@ -1,5 +1,7 @@
+import { createElement } from 'react';
 import { textArg, type Extension } from '../../extension.ts';
 import { useLoad } from '../../useLoad.ts';
+import { A2uiSurfaceCard, parseA2uiArtifact } from './A2uiSurfaceCard.tsx';
 import { getGoogleStatus } from './api.ts';
 import { Google } from './Google.tsx';
 
@@ -16,6 +18,14 @@ function useStatus() {
 
 export const googleExtension: Extension = {
   nav: { route: 'google', label: 'Google', icon: ICON, tint: 'bg-soft text-ink-2', page: Google, status: useStatus },
+  artifact: (a) => {
+    const doc = parseA2uiArtifact(a);
+    return doc ? { name: doc.title } : undefined;
+  },
+  card: (a) => {
+    const doc = parseA2uiArtifact(a);
+    return doc ? createElement(A2uiSurfaceCard, { key: a.hash, artifact: a }) : undefined;
+  },
   steps: {
     google_accounts: () => 'Listing Google accounts',
     gmail_search: (a) => (textArg(a, 'query') ? `Searching Gmail for "${textArg(a, 'query')}"` : 'Searching Gmail'),
@@ -30,5 +40,6 @@ export const googleExtension: Extension = {
     calendar_create_event: (a) => (textArg(a, 'summary') ? `Creating event "${textArg(a, 'summary')}"` : 'Creating calendar event'),
     calendar_update_event: () => 'Updating calendar event',
     calendar_delete_event: () => 'Deleting calendar event',
+    render_ui: (a) => (textArg(a, 'title') ? `Rendering "${textArg(a, 'title')}"` : 'Rendering A2UI dashboard'),
   },
 };

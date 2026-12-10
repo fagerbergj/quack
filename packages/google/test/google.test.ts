@@ -324,6 +324,7 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       'calendar_list', 'calendar_events', 'calendar_freebusy',
       'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash',
       'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
+      'render_ui',
     ]);
     assert.equal((await appFetch('http://g.test/gmail/search', { method: 'POST', body: '{bad-json' })).status, 400);
     const ambiguous = await byName('gmail_modify_labels').execute({ messageId: 'm-p1', removeLabels: ['INBOX'] } as never, {} as never, {} as never);

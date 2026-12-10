@@ -99,6 +99,7 @@ Both the Home assistant (`agents/quack`) and the scheduled briefing agent (`agen
 | `calendar_list` | No | Lists calendars for one or all connected accounts. |
 | `calendar_events` | No | Lists calendar events in a time window, merged chronologically across accounts. |
 | `calendar_freebusy` | No | Checks busy intervals across calendars in a time window. |
+| `render_ui` | No | Validates and seals an interactive A2UI v1.0 dashboard (`a2ui.surface` artifact) rendered in the session and pinned on `#/google` for `briefing:daily`. |
 | `gmail_create_draft` | Yes | Saves a Gmail draft in the target account. |
 | `gmail_modify_labels` | Yes | Adds or removes labels on a message or thread (for example, removing `INBOX` to archive or `UNREAD` to mark read). |
 | `gmail_trash` | Yes | Moves a message or thread to Gmail Trash (recoverable for 30 days). |

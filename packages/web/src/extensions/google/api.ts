@@ -1,4 +1,6 @@
-import { apiFetch, json } from '../../api.ts';
+import { apiFetch, json, listArtifacts, startSession, type SealedArtifact } from '../../api.ts';
+
+export const BRIEFING_SESSION_KEY = 'briefing:daily';
 
 export type GoogleAccount = {
   email: string;
@@ -27,6 +29,32 @@ export const updateGoogleAccount = (email: string, patch: { label?: string; isDe
 
 export const disconnectGoogleAccount = (email: string) =>
   apiFetch(`apps/google/accounts/${encodeURIComponent(email)}`, { method: 'DELETE' }).then((r) => json<{ removed: string }>(r));
+
+export const modifyGmailLabels = (body: { account: string; messageId?: string; threadId?: string; addLabels?: string[]; removeLabels?: string[] }) =>
+  apiFetch('apps/google/gmail/modify', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => json<{ account: string; threadId?: string; messageId?: string }>(r));
+
+export const trashGmail = (body: { account: string; messageId?: string; threadId?: string }) =>
+  apiFetch('apps/google/gmail/trash', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  }).then((r) => json<{ account: string; threadId?: string; messageId?: string; trashed: boolean }>(r));
+
+export async function getLatestBriefingDashboard(): Promise<SealedArtifact | undefined> {
+  try {
+    const items = await listArtifacts(BRIEFING_SESSION_KEY);
+    return items.find((a) => a.kind === 'a2ui.surface');
+  } catch {
+    return undefined;
+  }
+}
+
+export const refreshBriefingDashboard = () =>
+  startSession(BRIEFING_SESSION_KEY, 'daily-briefing', "Prepare today's interactive A2UI email and calendar dashboard.");
 
 export function connectGoogleUrl(account?: string, opts?: { popup?: boolean }): string {
   const params = new URLSearchParams();

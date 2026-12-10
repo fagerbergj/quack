@@ -105,11 +105,9 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
   throw new SealRefused(again ? { kind: 'deny', reason: said } : { kind: 'continue', feedback: said }, said);
 }
 
-// An unchanged file keeps its version but reruns the gates, so a failed delivery is retried; a deny or continue rejects with SealRefused,
-// as does a change after a final version. Throws with every schema problem when the file does not validate.
-export async function seal(api: ToolExecutionApi, kind: ArtifactKind, ctx: Context): Promise<{ artifact: SealedArtifact; notes: string[] }> {
+/** Validates and seals literal artifact content directly, for tools that do not write through a workspace file. */
+export async function sealContent(api: ToolExecutionApi, kind: ArtifactKind, content: string, ctx: Context): Promise<{ artifact: SealedArtifact; notes: string[] }> {
   if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error(`Only the root conversation may seal ${kind.kind}.`);
-  const content = await readWorkspace(api, kind.path, ctx);
   const problems = kind.validate?.(content) ?? [];
   if (problems.length) throw new Error(`${kind.path} does not match ${kind.kind}:\n- ${problems.join('\n- ')}`);
   const hash = sha256(content);
@@ -134,6 +132,13 @@ export async function seal(api: ToolExecutionApi, kind: ArtifactKind, ctx: Conte
     return plain(sealed);
   }, ctx);
   return { artifact, notes: await runSealGates(api, artifact, ctx) };
+}
+
+// An unchanged file keeps its version but reruns the gates, so a failed delivery is retried; a deny or continue rejects with SealRefused,
+// as does a change after a final version. Throws with every schema problem when the file does not validate.
+export async function seal(api: ToolExecutionApi, kind: ArtifactKind, ctx: Context): Promise<{ artifact: SealedArtifact; notes: string[] }> {
+  if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error(`Only the root conversation may seal ${kind.kind}.`);
+  return sealContent(api, kind, await readWorkspace(api, kind.path, ctx), ctx);
 }
 
 // Changes one sealed version in place; throws when the version is not sealed.

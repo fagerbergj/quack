@@ -1,3 +1,13 @@
+export {
+  A2UI_BASIC_CATALOG_ID,
+  A2UI_SURFACE_KIND,
+  buildA2uiSurface,
+  renderUiTool,
+  validateA2uiSurface,
+  type A2uiSurfaceDocument,
+  type A2uiWireMessage,
+  type BuildA2uiSurfaceInput,
+} from './a2ui.ts';
 export { createGoogleApp, type GoogleAppDeps } from './app.ts';
 export { createCalendarClient, type CalendarClient, type CalendarEvent, type CalendarInfo, type EventAttendee } from './calendar.ts';
 export { openGoogleDb, toPublicAccount, type AccountRecord, type GoogleDb, type PublicAccount } from './db.ts';
