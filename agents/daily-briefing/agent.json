@@ -1,6 +1,6 @@
 {
   "name": "daily-briefing",
-  "version": 3,
+  "version": 4,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {

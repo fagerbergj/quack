@@ -19,37 +19,41 @@ import {
 const VALID_DASHBOARD = {
   title: 'Morning Email & Calendar',
   components: [
-    { id: 'root', component: 'Column', children: ['hdr', 'tabs'] },
-    { id: 'hdr', component: 'Text', text: { '@path': '/heading' }, variant: 'body' },
+    { id: 'root', component: 'Column', children: ['stats', 'alert', 'tabs'] },
+    { id: 'stats', component: 'Grid', columns: 4, children: ['stat_today', 'stat_inbox'] },
+    { id: 'stat_today', component: 'StatTile', label: 'Today', value: '1', detail: '6:00 PM Birth class', tone: 'accent' },
+    { id: 'stat_inbox', component: 'StatTile', label: 'Inbox', value: '3', detail: '1 needs reply', tone: 'info' },
+    { id: 'alert', component: 'Callout', title: 'Date discrepancy', body: 'Email says Tue, calendar says Wed.', tone: 'warning', child: 'alert_btn' },
+    { id: 'alert_btn', component: 'Button', child: 'alert_lbl', variant: 'primary', action: { event: { name: 'ask_quack', context: { prompt: 'Check the birth class email thread' } } } },
+    { id: 'alert_lbl', component: 'Text', text: 'Investigate' },
     {
       id: 'tabs',
       component: 'Tabs',
       tabs: [
-        { title: 'Calendar', child: 'cal_list' },
-        { title: 'Inbox', child: 'mail_list' },
+        { title: 'Agenda (1)', child: 'cal_list' },
+        { title: 'Inbox (1)', child: 'mail_col' },
       ],
     },
-    { id: 'cal_list', component: 'List', children: { path: '/events', componentId: 'event_card' } },
-    { id: 'event_card', component: 'Card', child: 'event_row' },
-    { id: 'event_row', component: 'Row', children: ['event_time', 'event_title'] },
-    { id: 'event_time', component: 'Text', text: { '@path': 'time' }, variant: 'caption' },
-    { id: 'event_title', component: 'Text', text: { '@path': 'title' }, variant: 'body' },
-    { id: 'mail_list', component: 'Column', children: ['mail_card'] },
-    { id: 'mail_card', component: 'Card', child: 'mail_col' },
-    { id: 'mail_col', component: 'Column', children: ['mail_subj', 'mail_actions'] },
-    { id: 'mail_subj', component: 'Text', text: 'Flight check-in opens at 4pm' },
-    { id: 'mail_actions', component: 'Row', children: ['arch_btn'] },
+    { id: 'cal_list', component: 'List', children: { path: '/events', componentId: 'event_item' } },
+    { id: 'event_item', component: 'EventRow', day: { '@path': 'day' }, time: { '@path': 'time' }, title: { '@path': 'title' }, location: 'Main St', badge: 'Today', tone: 'accent' },
+    { id: 'mail_col', component: 'Column', children: ['mail_row', 'skipped'] },
     {
-      id: 'arch_btn',
-      component: 'Button',
-      child: 'arch_lbl',
-      action: { event: { name: 'gmail_archive', context: { account: 'me@gmail.com', threadId: 'th-1' } } },
+      id: 'mail_row',
+      component: 'EmailRow',
+      sender: 'Delta Air Lines',
+      subject: 'Flight check-in opens at 4pm',
+      summary: 'Check in 24 hours before departure.',
+      account: 'me@gmail.com',
+      threadId: 'th-1',
+      badge: 'Travel',
+      tone: 'info',
+      replyPrompt: 'Draft a follow-up for thread th-1',
     },
-    { id: 'arch_lbl', component: 'Text', text: 'Archive' },
+    { id: 'skipped', component: 'Details', summary: 'Skipped 4 newsletters', child: 'skipped_txt' },
+    { id: 'skipped_txt', component: 'Text', text: 'Medium, Substack, Staples, Chewy', variant: 'caption' },
   ],
   data: {
-    heading: '## Thursday, Dec 10',
-    events: [{ time: '9:30 AM', title: 'Dentist' }],
+    events: [{ day: 'Today', time: '9:30 AM', title: 'Dentist' }],
   },
 };
 
@@ -106,6 +110,21 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
     data: { acct: 'me@gmail.com', tid: 'th-1' },
   });
   assert.deepEqual(validateA2uiSurface(JSON.stringify(boundCtx)), []);
+
+  // Reports multiple component mistakes in a single pass instead of stopping after the first failure.
+  const multiBad = buildA2uiSurface({
+    title: 'Multi errors',
+    components: [
+      { id: 'root', component: 'Column', gap: 8, children: ['bad-id', 'badCard'] },
+      { id: 'bad-id', component: 'Text', text: 'hi', style: 'bold' },
+      { id: 'badCard', component: 'Card', children: ['bad-id'] },
+    ],
+  });
+  const multiProblems = validateA2uiSurface(JSON.stringify(multiBad));
+  assert.ok(multiProblems.some((p) => /gap/.test(p)));
+  assert.ok(multiProblems.some((p) => /bad-id/.test(p) && /hyphen/i.test(p)));
+  assert.ok(multiProblems.some((p) => /style/.test(p)));
+  assert.ok(multiProblems.some((p) => /badCard/.test(p) && /child/.test(p)));
 });
 
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {

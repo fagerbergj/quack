@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./a2ui": "./src/a2ui-catalog.ts",
     "./query": "./src/query.ts",
     "./report": "./src/report.ts",
     "./review": "./src/review.ts"
