@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { createRmClient } from './client.ts';
 import { INGEST_WORKFLOW, ingestFromEnv } from './ingest/index.ts';
 import { transcriptKind } from './ingest/transcript.ts';
@@ -16,10 +16,7 @@ export const manifest: ExtensionManifest = {
   optional: ['workflows'],
   artifactNotifications: [{ kind: transcriptKind.kind, label: 'Transcribed' }],
   workflows: { [INGEST_WORKFLOW]: { build: (config) => ingestFromEnv(config as Parameters<typeof ingestFromEnv>[0]), env: [] } },
-  session: (config) => {
-    const deferred = (config as { deferred?: boolean } | undefined)?.deferred;
-    return remarkableSessionExtensions({ deferred: deferred ?? true });
-  },
+  session: (config) => remarkableSessionExtensions({ deferred: deferredFromConfig(config) }),
   // The rmfakecloud login is read from the environment by name, never the deployment file.
   pages: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/ingest' }],
   app: ({ dbPath, distributorUrl, fetch, env }) => createRemarkableService({

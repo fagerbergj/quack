@@ -26,6 +26,7 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
         cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times)' },
         tz: { type: 'string', description: 'Optional IANA timezone for cron (e.g. "America/Chicago")' },
         times: { type: 'array', items: { type: 'string' }, description: 'Explicit ISO-8601 fire times (mutually exclusive with cron)' },
+        deadline: { type: 'string', description: 'Optional ISO-8601 timestamp after which delayed occurrences are skipped as missed' },
       },
       required: ['id', 'agent', 'sessionKey', 'input'],
       additionalProperties: true,

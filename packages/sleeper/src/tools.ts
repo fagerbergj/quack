@@ -34,7 +34,7 @@ export const SLEEPER_MCP_INFO: readonly McpToolInfo[] = [
       required: ['job'],
       additionalProperties: true,
     },
-    annotations: { readOnlyHint: false },
+    annotations: { destructiveHint: true },
   },
 ];
 

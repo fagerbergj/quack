@@ -106,7 +106,7 @@ test('the gate is on for a session that was handed the distributor and its launc
 
 test('the shipped quack definition loads with the home tools, offering every extension\'s actions', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are quack's front door/);
+  assert.match(agent.instructions!, /^You are Quack, a generalist assistant/);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'artifact_schema', 'ask_design_question', 'ask_question',

@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { designMockup } from './action.ts';
 import { MOCKUP_PAGE_ROUTE, mockupsApp } from './app.ts';
 import { mockupsSessionExtensions } from './index.ts';
@@ -8,7 +8,7 @@ export const manifest: ExtensionManifest = {
   name: 'mockups',
   actions: [designMockup],
   artifactNotifications: [{ kind: MOCKUP_KIND, label: 'Mockup ready' }],
-  session: (config) => mockupsSessionExtensions({ deferred: Boolean((config as { deferred?: boolean } | undefined)?.deferred) }),
+  session: (config) => mockupsSessionExtensions({ deferred: deferredFromConfig(config) }),
   app: (ctx) => mockupsApp(ctx),
   pages: [{ method: 'GET', path: MOCKUP_PAGE_ROUTE }],
 };

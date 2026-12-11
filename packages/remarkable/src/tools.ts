@@ -21,7 +21,7 @@ export const REMARKABLE_MCP_INFO: readonly McpToolInfo[] = [
       required: ['ids'],
       additionalProperties: true,
     },
-    annotations: { readOnlyHint: false },
+    annotations: { destructiveHint: true },
   },
 ];
 

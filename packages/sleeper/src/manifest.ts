@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import type { Workflow } from '@quack/workflows';
 import { sleeperApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
@@ -40,10 +40,7 @@ export const manifest: ExtensionManifest = {
   settings: settingsProblems,
   app: sleeperApp,
   peers: ['schedules'],
-  session: (config) => {
-    const deferred = (config as { deferred?: boolean } | undefined)?.deferred;
-    return sleeperSessionExtensions({ deferred: deferred ?? true });
-  },
+  session: (config) => sleeperSessionExtensions({ deferred: deferredFromConfig(config) }),
   // Keep retired `retro` in the allowlist so POST /jobs/retro/runs answers 404 from PAGE_JOBS rather than 401.
   pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
   evalAdapters: cardAdapters,

@@ -27,17 +27,21 @@ test('remarkable service exposes /mcp for listing notebooks and queueing determi
     const listed = await mcp.listTools();
     assert.deepEqual(listed.map((t) => t.name), ['remarkable_list', 'remarkable_ingest']);
     assert.equal(listed[0]!.annotations?.readOnlyHint, true);
+    assert.equal(listed[1]!.annotations?.destructiveHint, true);
 
     const [ext] = remarkableSessionExtensions({ endpoint: { url: 'http://rm.test', token: 'tok-rm' }, fetch: appFetch });
     const tools = ext!.tools ?? [];
     assert.ok(tools.every((t) => t.deferred === true));
+    assert.match(tools.find((t) => t.name === 'remarkable_ingest')!.description, /Requires person approval/);
+    assert.doesNotMatch(tools.find((t) => t.name === 'remarkable_list')!.description, /Requires person approval/);
 
     const tree = await tools.find((t) => t.name === 'remarkable_list')!.execute({} as never, {} as never, {} as never);
     assert.match(JSON.stringify(tree.output), /\[folder\] Work/);
     assert.match(JSON.stringify(tree.output), /Standup \| id=doc-1 \| state=new/);
 
-    const queued = await tools.find((t) => t.name === 'remarkable_ingest')!.execute({ ids: ['doc-1'], requestId: 'req-1' } as never, {} as never, {} as never);
-    assert.match(JSON.stringify(queued.output), /Queued reMarkable ingest batch/);
+    const queued = await mcp.callTool('remarkable_ingest', { ids: ['doc-1'], requestId: 'req-1' });
+    assert.equal(queued.isError, false);
+    assert.match(queued.text, /Queued reMarkable ingest batch/);
     await svc.settled();
     assert.equal(submitted.length, 1);
   } finally {

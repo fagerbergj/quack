@@ -207,6 +207,11 @@ export function mcpToolsToRegistrations(
   });
 }
 
+/** Reads an extension config's opt-in `deferred` flag consistently (defaults to `false` so eager callers are never surprised). */
+export function deferredFromConfig(config: unknown): boolean {
+  return Boolean((config as { deferred?: boolean } | undefined)?.deferred);
+}
+
 /** Marks a list of tools deferred when `deferred` is true so `tool_search` / `load_skill` activate them on demand. */
 export function deferTools(tools: readonly ToolRegistration[], deferred?: boolean): ToolRegistration[] {
   return deferred ? tools.map((t) => ({ ...t, deferred: true as const })) : [...tools];

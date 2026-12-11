@@ -40,10 +40,13 @@ test('sleeper service exposes /mcp for league info, snapshots, and on-demand job
     const mcp = createMcpClient({ url: 'http://sleeper.test/mcp', fetch: appFetch });
     const listed = await mcp.listTools();
     assert.deepEqual(listed.map((t) => t.name), ['sleeper_info', 'sleeper_snapshots', 'sleeper_run_job']);
+    assert.equal(listed[2]!.annotations?.destructiveHint, true);
 
     const [ext] = sleeperSessionExtensions({ endpoint: { url: 'http://sleeper.test', token: 'tok-slp' }, fetch: appFetch });
     const tools = ext!.tools ?? [];
     assert.ok(tools.every((t) => t.deferred === true));
+    assert.match(tools.find((t) => t.name === 'sleeper_run_job')!.description, /Requires person approval/);
+    assert.doesNotMatch(tools.find((t) => t.name === 'sleeper_info')!.description, /Requires person approval/);
 
     const info = await tools.find((t) => t.name === 'sleeper_info')!.execute({} as never, {} as never, {} as never);
     assert.match(JSON.stringify(info.output), /lg-1.*week=14/);
@@ -52,8 +55,9 @@ test('sleeper service exposes /mcp for league info, snapshots, and on-demand job
     const snaps = await tools.find((t) => t.name === 'sleeper_snapshots')!.execute({} as never, {} as never, {} as never);
     assert.match(JSON.stringify(snaps.output), /No snapshots recorded yet/);
 
-    const run = await tools.find((t) => t.name === 'sleeper_run_job')!.execute({ job: 'lineup', week: 14 } as never, {} as never, {} as never);
-    assert.match(JSON.stringify(run.output), /Started Sleeper lineup job/);
+    const run = await mcp.callTool('sleeper_run_job', { job: 'lineup', week: 14 });
+    assert.equal(run.isError, false);
+    assert.match(run.text, /Started Sleeper lineup job/);
     assert.equal(submitted.length, 1);
   } finally {
     await svc.stop();
