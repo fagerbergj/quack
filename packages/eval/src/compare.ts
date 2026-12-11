@@ -5,9 +5,11 @@ import { classifyTrialFailure, computePassRateStats, repeatReliability, summariz
 import type {
   AbPreference,
   AbTally,
+  AgentCriteria,
   AgentTrialAssertions,
   CaseComparison,
   CheckComparison,
+  CheckOutcome,
   CompatibilityWarning,
   ComparisonReport,
   EvalCase,
@@ -127,28 +129,59 @@ function groupByCase(trials: EvalTrial[]): Map<string, EvalTrial[]> {
   return m;
 }
 
-function checkStats(trials: EvalTrial[], decisionModelId?: string): Map<string, { met: number[]; esc: number; asked: number }> {
+type CheckContext = { decisionModelId?: string; inherited?: boolean; judgeModelId?: string };
+
+function checkContextFor(run: EvalRun, trial: EvalTrial): CheckContext {
+  if (trial.verdict?.decisionModel) return { decisionModelId: trial.verdict.decisionModel };
+  if (run.subject.track === 'judge') return { decisionModelId: run.subject.decisionModel?.modelId };
+  if ((trial.assertions as AgentTrialAssertions | undefined)?.regraded) {
+    return { decisionModelId: (run.criteria as AgentCriteria).evaluatorModels?.decisionModel?.modelId };
+  }
+  if (run.subject.inLoopJudge?.enabled === false) return {};
+  if (run.subject.inLoopJudge?.decisionModel) return { decisionModelId: run.subject.inLoopJudge.decisionModel.modelId };
+  return { inherited: true, judgeModelId: run.subject.inLoopJudge?.judgeModel?.modelId ?? run.subject.model?.modelId };
+}
+
+function checkEscalations(c: CheckOutcome, ctx: CheckContext): { esc: number; asked: number } {
+  const entries = Object.entries(c.resolvers ?? {}).filter(([r]) => r !== 'code');
+  const asked = entries.reduce((s, [, n]) => s + n, 0);
+  if (!asked) return { esc: 0, asked: 0 };
+  if (ctx.decisionModelId) {
+    return { esc: entries.filter(([r]) => r !== ctx.decisionModelId).reduce((s, [, n]) => s + n, 0), asked };
+  }
+  // Legacy agent verdicts omit decisionModel; use recorded causes or the judge model to separate Clef settlements.
+  if (ctx.inherited && c.escalated) {
+    const raw = Object.entries(c.escalated).filter(([cause]) => cause !== 'outage').reduce((s, [, n]) => s + (n ?? 0), 0);
+    return { esc: Math.min(raw, asked), asked };
+  }
+  if (ctx.inherited && ctx.judgeModelId) {
+    const esc = entries
+      .filter(([r]) => r === ctx.judgeModelId || r === 'judge-model' || r === 'agent-model')
+      .reduce((s, [, n]) => s + n, 0);
+    return { esc, asked };
+  }
+  return { esc: asked, asked };
+}
+
+function checkStats(run: EvalRun, trials: EvalTrial[]): Map<string, { met: number[]; esc: number; asked: number }> {
   const m = new Map<string, { met: number[]; esc: number; asked: number }>();
   for (const t of trials) {
+    const ctx = checkContextFor(run, t);
     for (const c of t.verdict?.checks ?? []) {
       const key = `${c.criterion}.${c.id}`;
       const entry = m.get(key) ?? { met: [], esc: 0, asked: 0 };
       if (c.met !== null) entry.met.push(Number(c.met));
-      const modelAsked = Object.entries(c.resolvers ?? {}).filter(([r]) => r !== 'code').reduce((s, [, n]) => s + n, 0);
-      const modelEsc = Object.entries(c.resolvers ?? {}).filter(([r]) => r !== 'code' && r !== decisionModelId).reduce((s, [, n]) => s + n, 0);
-      entry.esc += modelEsc;
-      entry.asked += modelAsked;
+      const { esc, asked } = checkEscalations(c, ctx);
+      entry.esc += esc;
+      entry.asked += asked;
       m.set(key, entry);
     }
   }
   return m;
 }
 
-const decisionIdOf = (r: EvalRun): string | undefined =>
-  r.subject.track === 'judge' ? r.subject.decisionModel?.modelId : r.subject.inLoopJudge?.decisionModel?.modelId;
-
 function compareChecks(base: EvalRun, baseTrials: EvalTrial[], cand: EvalRun, candTrials: EvalTrial[]): CheckComparison[] {
-  const [b, c] = [checkStats(baseTrials, decisionIdOf(base)), checkStats(candTrials, decisionIdOf(cand))];
+  const [b, c] = [checkStats(base, baseTrials), checkStats(cand, candTrials)];
   const keys = [...new Set([...b.keys(), ...c.keys()])].sort();
   return keys.map((check) => {
     const [bs, cs] = [b.get(check), c.get(check)];

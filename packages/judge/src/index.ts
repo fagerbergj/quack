@@ -40,7 +40,7 @@ export type JudgeOptions = {
 /** Which cap released a failing version: `revisions`, maxRevisions rounds whose model checks ran; `gates`, MAX_GATE_ROUNDS rounds in a row stopped at a failed code gate. */
 export type Cap = 'revisions' | 'gates';
 
-export type Verdict = { /** The run that judged it, so a run's submits can be counted. */ run?: string; passed: boolean; limitReached: boolean; /** Set when limitReached. */ cap?: Cap; score: number; gatesFailed: string[]; rubric: string; checks: CheckResult[]; undecided: string[] };
+export type Verdict = { /** The run that judged it, so a run's submits can be counted. */ run?: string; passed: boolean; limitReached: boolean; /** Set when limitReached. */ cap?: Cap; score: number; gatesFailed: string[]; rubric: string; /** Decision modelId configured for this round, when one was used. */ decisionModel?: string; checks: CheckResult[]; undecided: string[] };
 
 /** Rounds in a row a run may stop at a failed code gate; they spend no revision, so this alone ends a writer stuck on a gate. */
 export const MAX_GATE_ROUNDS = 5;
@@ -345,7 +345,7 @@ async function judgeVersion(api: ToolExecutionApi, opts: JudgeOptions, sealed: S
   // The same budget the submit tool enforces: failures in this run since its last pass, not the session's. A person's approve has none.
   const cap = stage === 'seal' && !s.passed ? capOf(await budgetInRun(api, sealed.kind, ctx), gateOnly({ checks }), opts.maxRevisions) : undefined;
   const undecided = checks.filter((k) => k.undecided).map((k) => `${k.criterion}.${k.id}`);
-  return { run: await runOf(api, ctx), passed: s.passed, limitReached: !!cap, ...(cap && { cap }), score: s.score, gatesFailed: s.gatesFailed, rubric, checks, undecided };
+  return { run: await runOf(api, ctx), passed: s.passed, limitReached: !!cap, ...(cap && { cap }), score: s.score, gatesFailed: s.gatesFailed, rubric, ...(opts.decisionModel && { decisionModel: opts.decisionModel.modelId }), checks, undecided };
 }
 
 /** Judges a sealed version again under opts, without attaching the verdict; memo keys the per-call memoization only, and item reuse follows opts.reuse. */
