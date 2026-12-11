@@ -4,7 +4,7 @@ import { kickoffTimes } from '../games.ts';
 import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
 import type { LineupInput } from './facts.ts';
 
-export const LINEUP_AGENT = 'sleeper-lineup';
+const LINEUP_WORKFLOW = 'sleeper.lineup';
 /** A scheduled lineup finishes this long before the kickoff it serves. */
 export const MARGIN_MS = 60 * 60_000;
 export const ET = 'America/New_York';
@@ -45,10 +45,10 @@ export async function registerLineupSchedules(config: ScheduleConfig, client: Sl
   const input: LineupInput = { league, week: state.week, owner };
   const ids: string[] = [];
   for (const run of lineupRuns(kickoffTimes(await client.scores(state.season, state.week)))) {
-    ids.push(await registerSchedule(config, { id: `sleeper/lineup/${league}/${state.week}/${run.id}`, agent: LINEUP_AGENT, at: run.at, deadline: run.deadline, sessionKey: lineupKey(league, state.week), input }));
+    ids.push(await registerSchedule(config, { id: `sleeper/lineup/${league}/${state.week}/${run.id}`, workflow: LINEUP_WORKFLOW, at: run.at, deadline: run.deadline, sessionKey: lineupKey(league, state.week), input }));
   }
   return ids;
 }
 
 /** On-demand start: submits the job to the distributor under the week's session key; each call is its own submission. */
-export const startLineup = (config: StartConfig, input: LineupInput) => startJob(config, LINEUP_AGENT, lineupKey(input.league, input.week), input);
+export const startLineup = (config: StartConfig, input: LineupInput) => startJob(config, LINEUP_WORKFLOW, lineupKey(input.league, input.week), input);

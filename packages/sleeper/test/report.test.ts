@@ -234,9 +234,9 @@ test('the report runs are a preview an hour before the first kickoff and a recap
   const first = Date.parse('2026-11-06T01:15:00Z');
   const last = Date.parse('2026-11-10T01:15:00Z');
   const runs = reportRuns([last, first, Date.parse('2026-11-08T18:00:00Z')], 'L1', 9);
-  assert.deepEqual(runs.map((r) => [r.id, r.agent, r.sessionKey, new Date(r.at).toISOString(), new Date(r.deadline).toISOString()]), [
-    ['sleeper/digest/L1/9/preview', 'sleeper-digest', 'sleeper:L1:9:digest', '2026-11-05T19:15:00.000Z', '2026-11-06T00:15:00.000Z'],
-    ['sleeper/digest/L1/9/recap', 'sleeper-digest', 'sleeper:L1:9:digest', '2026-11-10T06:15:00.000Z', '2026-11-13T06:15:00.000Z'],
+  assert.deepEqual(runs.map((r) => [r.id, r.workflow, r.sessionKey, new Date(r.at).toISOString(), new Date(r.deadline).toISOString()]), [
+    ['sleeper/digest/L1/9/preview', 'sleeper.digest', 'sleeper:L1:9:digest', '2026-11-05T19:15:00.000Z', '2026-11-06T00:15:00.000Z'],
+    ['sleeper/digest/L1/9/recap', 'sleeper.digest', 'sleeper:L1:9:digest', '2026-11-10T06:15:00.000Z', '2026-11-13T06:15:00.000Z'],
   ]);
   assert.deepEqual([digestKey('L1', 9), retroKey('L1', 9)], ['sleeper:L1:9:digest', 'sleeper:L1:9:retro']);
 });
@@ -255,7 +255,7 @@ test('the schedules service lists the two digest runs with their session keys an
     assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap']);
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 2);
-    assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { agent: 'sleeper-digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
+    assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
     const off = { ...week9, '/v1/state/nfl': { ...week9['/v1/state/nfl'], season_type: 'post' } };
     assert.deepEqual(await registerReportSchedules({ url }, clientOf(off), 'L1', 'mallard'), []);
   } finally {
@@ -273,7 +273,7 @@ test('the digest starts on demand under its week session key and retired retro r
   try {
     assert.deepEqual(await (await post('/jobs/digest/runs?week=9')).json(), { sessionKey: 'sleeper:L1:9:digest' });
     assert.equal((await post('/jobs/retro/runs')).status, 404);
-    assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?agent=sleeper-digest']);
+    assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?workflow=sleeper.digest']);
     assert.deepEqual(JSON.parse(calls[0].body.input), RECAP);
   } finally {
     service.stop();

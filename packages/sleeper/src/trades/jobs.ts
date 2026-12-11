@@ -5,7 +5,7 @@ import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
 import { nextProcessing } from '../waivers/jobs.ts';
 import type { FinderInput } from './facts.ts';
 
-export const FINDER_AGENT = 'sleeper-trade-finder';
+const FINDER_WORKFLOW = 'sleeper.trade-finder';
 /** Waivers settle by now after they process, so the finder sees the rosters the claims produced. */
 const SETTLE_MS = 2 * 60 * 60_000;
 const WEEK_MS = 7 * 24 * 60 * 60_000;
@@ -32,8 +32,8 @@ export async function registerFinderSchedules(config: ScheduleConfig, client: Sl
   const run = pastTradeDeadline(settings, week) ? null : finderRun(now(), settings);
   if (!run) return [];
   const id = `sleeper/trade-finder/${league}/${etDate(run.at)}`;
-  return [await registerSchedule(config, { id, agent: FINDER_AGENT, ...run, sessionKey: finderKey(league, week), input: { league, week, owner } satisfies FinderInput })];
+  return [await registerSchedule(config, { id, workflow: FINDER_WORKFLOW, ...run, sessionKey: finderKey(league, week), input: { league, week, owner } satisfies FinderInput })];
 }
 
 /** On-demand start: each call is its own submission under the week's session key. */
-export const startFinder = (config: StartConfig, input: FinderInput) => startJob(config, FINDER_AGENT, finderKey(input.league, input.week), input);
+export const startFinder = (config: StartConfig, input: FinderInput) => startJob(config, FINDER_WORKFLOW, finderKey(input.league, input.week), input);

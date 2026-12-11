@@ -220,7 +220,7 @@ test('the schedules service lists one daily run after the snapshot, replaced by 
     await registerTrendsSchedules({ url }, regular(10), 'L1', 'mallard');
     const listed = await list();
     assert.equal(listed.length, 1);
-    assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/trends/L1', agent: 'sleeper-trends', cron: '30 4 * * *', tz: 'America/New_York', sessionKey: 'sleeper:L1:10:trends', input: JSON.stringify({ league: 'L1', week: 10, owner: 'mallard' }) });
+    assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/trends/L1', workflow: 'sleeper.trends', cron: '30 4 * * *', tz: 'America/New_York', sessionKey: 'sleeper:L1:10:trends', input: JSON.stringify({ league: 'L1', week: 10, owner: 'mallard' }) });
     assert.deepEqual(await registerTrendsSchedules({ url }, stateOf({ week: 1, season_type: 'off' }), 'L1', 'mallard'), []);
     assert.deepEqual(await list(), []);
     assert.deepEqual(await registerTrendsSchedules({ url }, stateOf({ week: 1, season_type: 'off' }), 'L1', 'mallard'), [], 'nothing to remove is fine');
@@ -240,7 +240,7 @@ test('the trends job starts on demand under the week session key, and a snapshot
   try {
     const started = await call('/jobs/trends/runs', 'POST');
     assert.deepEqual([started.status, await started.json()], [202, { sessionKey: 'sleeper:L1:9:trends' }]);
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrends/invocations?agent=sleeper-trends');
+    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrends/invocations?workflow=sleeper.trends');
     assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
     assert.equal((await call('/jobs/trends/runs')).status, 405);
     await call('/leagues/L1/snapshots', 'POST');

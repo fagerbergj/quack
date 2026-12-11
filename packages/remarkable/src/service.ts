@@ -11,8 +11,9 @@ export type ServiceConfig = {
   distributorUrl: string;
   /** Reaches the distributor; in the distributor's process it is an in-process call. */
   fetch?: typeof fetch;
-  /** The promoted agent that runs `remarkable.ingest`. */
-  agent: string;
+  /** Workflow id (e.g. `remarkable.ingest`) or legacy agent name that runs ingest. */
+  workflow?: string;
+  agent?: string;
   client: Pick<RmClient, 'tree' | 'documents' | 'downloadPdf' | 'downloadRmdoc'>;
   now?: () => Date;
   /** Called after each document's answer is recorded; lets tests wait on it instead of polling. */
@@ -107,7 +108,8 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
 
   // The version is the request id, so a replay (a later batch, or a resubmit after restart) joins the existing run.
   async function submit({ batch, document: id, name, version, attempt }: QueuedItem): Promise<void> {
-    const { url, body } = invocationRequest(config.distributorUrl, { key: `remarkable:${id}`, agent: config.agent, input: JSON.stringify({ id, name, version }), requestId: attempt ? `${version}#${attempt}` : version, title: name, wait: true });
+    const target = config.workflow ? { workflow: config.workflow } : { agent: config.agent! };
+    const { url, body } = invocationRequest(config.distributorUrl, { key: `remarkable:${id}`, ...target, input: JSON.stringify({ id, name, version }), requestId: attempt ? `${version}#${attempt}` : version, title: name, wait: true });
     try {
       for (let n = 0; ; n++) {
         if (stopped) return;

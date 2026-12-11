@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import type { Workflow } from '@quack/workflows';
 import { sleeperApp } from './app.ts';
@@ -15,8 +16,24 @@ import { cardAdapters } from './adapters.ts';
 import { sleeperSessionExtensions } from './tools.ts';
 
 const env = ['QUACK_EXA_API_KEY'];
-/** A card job built from the environment, judged with the decision model its agent's workflows config names. */
-const job = (fromEnv: (env: NodeJS.ProcessEnv, config: never) => Workflow) => ({ build: (config: unknown) => withChat(fromEnv(process.env, config as never)), env });
+const CLEF = { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 };
+const readPrompt = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+/** A card job built from the environment, judged with the decision model its workflow spec names. */
+const job = (fromEnv: (env: NodeJS.ProcessEnv, config: never) => Workflow, promptRel: string, alias: string, memory = true) => ({
+  build: (config: unknown) => withChat(fromEnv(process.env, config as never)),
+  env,
+  spec: {
+    prompt: readPrompt(promptRel),
+    aliases: [alias],
+    retention: { idleDays: 30 },
+    extensions: {
+      judge: { maxRevisions: 1, decisionModel: CLEF },
+      workflows: { decisionModel: CLEF },
+      subagent: {},
+      ...(memory && { memory: {} }),
+    },
+  },
+});
 
 const SLEEPER_LABELS: Record<string, string> = {
   lineup: 'Lineup ready',
@@ -47,12 +64,12 @@ export const manifest: ExtensionManifest = {
   artifactNotifications: [{ kind: cardsKind.kind, label: sleeperNotificationLabel }],
   actions: [runJob],
   workflows: {
-    [LINEUP_WORKFLOW]: job(lineupFromEnv),
-    [WAIVERS_WORKFLOW]: job(waiversFromEnv),
-    [FINDER_WORKFLOW]: job(finderFromEnv),
-    [TRENDS_WORKFLOW]: job(trendsFromEnv),
-    [HISTORY_WORKFLOW]: job(historyFromEnv),
-    [DIGEST_WORKFLOW]: job(digestFromEnv),
-    [RETRO_WORKFLOW]: job(retroFromEnv),
+    [LINEUP_WORKFLOW]: job(lineupFromEnv, './lineup/prompt.md', 'sleeper-lineup'),
+    [WAIVERS_WORKFLOW]: job(waiversFromEnv, './waivers/prompt.md', 'sleeper-waivers'),
+    [FINDER_WORKFLOW]: job(finderFromEnv, './trades/prompt.md', 'sleeper-trade-finder'),
+    [TRENDS_WORKFLOW]: job(trendsFromEnv, './trends/prompt.md', 'sleeper-trends'),
+    [HISTORY_WORKFLOW]: job(historyFromEnv, './history/prompt.md', 'sleeper-history'),
+    [DIGEST_WORKFLOW]: job(digestFromEnv, './report/digest-prompt.md', 'sleeper-digest'),
+    [RETRO_WORKFLOW]: job(retroFromEnv, './report/retro-prompt.md', 'sleeper-retro', false),
   },
 };

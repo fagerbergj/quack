@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { loadAgent, parseDeployment } from '@quack/session';
-import { catalog } from '../src/catalog.ts';
+import { agentSpec, loadAgent, parseDefinition, parseDeployment } from '@quack/session';
+import { catalog, manifests } from '../src/catalog.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
-import { Artifacts, latestSealed, loadSkillsDir, primeSessionEndpoint } from '@quack/sdk';
+import { Artifacts, latestSealed, loadSkillsDir, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
 
@@ -32,46 +32,25 @@ test('the shipped reviewer definition loads with its prompt, the GitHub tools, a
   assert.ok(!tools.includes('submit_report'), 'reviewer enables research in tools-only mode without submit_report');
 });
 
-test('the shipped sleeper-lineup definition loads its prompt and binds the lineup workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-lineup/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the lineup analyst/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-trade-finder definition loads its prompt and binds its workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-trade-finder/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the trade finder/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-history definition loads its prompt and binds the history workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-history/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the history analyst/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-waivers definition loads its prompt and binds the waivers workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-waivers/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the waiver scout/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-digest definition loads its prompt and binds the digest workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-digest/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the league reporter/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-retro definition loads its prompt and binds the retro workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-retro/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the league reporter/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
-});
-
-test('the shipped sleeper-trends definition loads its prompt and binds the trends workflow', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-trends/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are the daily fantasy scout/);
-  assert.ok(agent.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch));
+test('contributed workflow specs load their prompts, bind their workflows, and keep legacy aliases', async () => {
+  const bundles = workflowBundles(manifests);
+  const expected: Array<[string, string, RegExp]> = [
+    ['sleeper.lineup', 'sleeper-lineup', /^You are the lineup analyst/],
+    ['sleeper.trade-finder', 'sleeper-trade-finder', /^You are the trade finder/],
+    ['sleeper.history', 'sleeper-history', /^You are the history analyst/],
+    ['sleeper.waivers', 'sleeper-waivers', /^You are the waiver scout/],
+    ['sleeper.digest', 'sleeper-digest', /^You are the league reporter/],
+    ['sleeper.retro', 'sleeper-retro', /^You are the league reporter/],
+    ['sleeper.trends', 'sleeper-trends', /^You are the daily fantasy scout/],
+    ['remarkable.ingest', 'remarkable-ingest', /^You transcribe one page/],
+  ];
+  for (const [id, alias, promptMatch] of expected) {
+    const wf = resolveWorkflowBundle(bundles, alias);
+    assert.ok(wf && wf.name === id, `expected alias ${alias} to resolve to ${id}`);
+    assert.match(wf.prompt, promptMatch);
+    const spec = await agentSpec(parseDefinition(wf.definition, deployment, catalog), catalog);
+    assert.ok(spec.extensions!.some((e) => e.name === 'quack.workflows' && (e as { dispatch?: unknown }).dispatch), `${id} binds quack.workflows`);
+  }
 });
 
 test('a session process inherits the deployment-level Langfuse variables whatever its agent selects', () => {

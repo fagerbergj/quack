@@ -4,7 +4,7 @@ import { etDate, etParts, etWall, MARGIN_MS, WEEKDAYS } from '../lineup/jobs.ts'
 import type { LineupInput } from '../lineup/facts.ts';
 import { registerSchedule, type ScheduleConfig } from '../schedules.ts';
 
-export const WAIVERS_AGENT = 'sleeper-waivers';
+const WAIVERS_WORKFLOW = 'sleeper.waivers';
 /** How long before processing the scheduled run starts, so the owner can still act on it. */
 const LEAD_MS = 12 * 60 * 60_000;
 
@@ -51,8 +51,8 @@ export async function registerWaiversSchedules(config: ScheduleConfig, client: S
   if (!run) return [];
   // One pending run per league: re-registering replaces its time and input, even after the processing day or the NFL week changes.
   const input: LineupInput = { league, week: state.week, owner };
-  return [await registerSchedule(config, { id: `sleeper/waivers/${league}`, agent: WAIVERS_AGENT, at: run.at, deadline: run.deadline, sessionKey: waiversKey(league, state.week), input })];
+  return [await registerSchedule(config, { id: `sleeper/waivers/${league}`, workflow: WAIVERS_WORKFLOW, at: run.at, deadline: run.deadline, sessionKey: waiversKey(league, state.week), input })];
 }
 
 /** On-demand start: the "Run now" path; each call is its own submission under the week's session key. */
-export const startWaivers = (config: StartConfig, input: LineupInput) => startJob(config, WAIVERS_AGENT, waiversKey(input.league, input.week), input);
+export const startWaivers = (config: StartConfig, input: LineupInput) => startJob(config, WAIVERS_WORKFLOW, waiversKey(input.league, input.week), input);

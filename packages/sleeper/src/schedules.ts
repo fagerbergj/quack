@@ -2,15 +2,15 @@
 export type ScheduleConfig = { url: string; fetch?: typeof fetch };
 
 /** One job's registration: a single run at `at`, useful until `deadline`, or a cron in `tz`. */
-export type ScheduleDef = { id: string; agent: string; sessionKey: string; input: object } & ({ at: number; deadline: number } | { cron: string; tz: string });
+export type ScheduleDef = { id: string; workflow: string; sessionKey: string; input: object } & ({ at: number; deadline: number } | { cron: string; tz: string });
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** Registers a run with the schedules service; re-registering an id replaces it, so it is safe to repeat. Returns the id. */
 export async function registerSchedule(config: ScheduleConfig, def: ScheduleDef): Promise<string> {
-  const { id, agent, sessionKey, input } = def;
+  const { id, workflow, sessionKey, input } = def;
   const when = 'at' in def ? { times: [iso(def.at)], deadline: iso(def.deadline) } : { cron: def.cron, tz: def.tz };
-  const res = await (config.fetch ?? fetch)(`${config.url}/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ agent, sessionKey, input: JSON.stringify(input), ...when }) });
+  const res = await (config.fetch ?? fetch)(`${config.url}/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ workflow, sessionKey, input: JSON.stringify(input), ...when }) });
   if (!res.ok) throw new Error(`schedules: registering ${id} returned ${res.status}`);
   return id;
 }

@@ -465,7 +465,7 @@ test('the schedules service lists the waivers run with its session key and deadl
     assert.deepEqual(ids, ['sleeper/waivers/L1']);
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
-    assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/waivers/L1', agent: 'sleeper-waivers', times: ['2026-11-10T20:00:00.000Z'], deadline: '2026-11-11T07:00:00.000Z', sessionKey: 'sleeper:L1:9:waivers', input: JSON.stringify(INPUT) });
+    assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/waivers/L1', workflow: 'sleeper.waivers', times: ['2026-11-10T20:00:00.000Z'], deadline: '2026-11-11T07:00:00.000Z', sessionKey: 'sleeper:L1:9:waivers', input: JSON.stringify(INPUT) });
     const noDay = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { waiver_type: 0 } } };
     assert.deepEqual(await registerWaiversSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
     const unknown = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { waiver_type: 0, daily_waivers: 1 } } };
@@ -496,7 +496,7 @@ test('the waivers job starts on demand under the week session key, beside the li
     assert.equal(first.status, 202);
     assert.deepEqual(await first.json(), { sessionKey: 'sleeper:L1:9:waivers' });
     await post('/jobs/waivers/runs?week=9');
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Awaivers/invocations?agent=sleeper-waivers');
+    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Awaivers/invocations?workflow=sleeper.waivers');
     assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
     assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
     assert.equal((await post('/jobs/waivers/runs?week=x')).status, 400);
