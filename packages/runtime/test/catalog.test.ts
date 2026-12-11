@@ -81,6 +81,14 @@ test('an agent declares the apps it selects by name or by workflow, every sessio
   assert.deepEqual([...declaredApps(null, manifests)], ['capacity']);
   assert.equal(crossSession({ extensions: { home: {} } }), true);
   assert.equal(crossSession({ extensions: { coding: {} } }), false);
+  // Unattended GitHub agents never receive personal service grants (google, home, memory, schedules, sleeper, remarkable).
+  for (const name of ['reviewer', 'implementer']) {
+    const def = JSON.parse(readFileSync(fileURLToPath(new URL(`${name}/agent.json`, agentsDir)), 'utf8'));
+    const apps = declaredApps(def, manifests);
+    for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable']) {
+      assert.equal(apps.has(personal), false, `${name} must not have grant for ${personal}`);
+    }
+  }
 });
 
 test('crossSession and declaredApps follow manifest declarations rather than hardcoded names or prefixes', () => {

@@ -22,7 +22,7 @@ export const designMockup: Action<typeof params> = {
     const title = draftTitle(description);
     const res = await submitToSession(
       ctx.distributorUrl,
-      { key: session, agent: 'mockups', title, requestId: `home-mockup:${id}`, input: description },
+      { key: session, agent: 'quack', title, requestId: `home-mockup:${id}`, input: description },
       ctx.fetch,
     );
     if (!res.ok) throw new Error(`the distributor refused the mockup session: HTTP ${res.status}`);

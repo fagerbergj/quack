@@ -37,7 +37,7 @@ describe('Google extension page', () => {
     'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: 'https://quack.test/apps/google/auth/callback', accounts: ACCOUNTS },
     'GET /artifacts': { artifacts: [] },
     'GET /sessions/briefing%3Adaily/artifacts': { artifacts: [] },
-    'POST /sessions/briefing%3Adaily/invocations?agent=daily-briefing': { status: 'accepted' },
+    'POST /sessions/briefing%3Adaily/invocations?agent=quack': { status: 'accepted' },
     'PATCH /apps/google/accounts/work%40corp.com': { account: { ...ACCOUNTS[1], label: 'Work', isDefault: true } },
     'DELETE /apps/google/accounts/me%40gmail.com': { removed: 'me@gmail.com' },
   }));
@@ -142,7 +142,7 @@ describe('Google extension page', () => {
     expect(await screen.findByText(/No A2UI email & calendar dashboard yet/i)).toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: 'Generate dashboard' })[0]!);
     await waitFor(() =>
-      expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=daily-briefing') && i?.method === 'POST')).toBe(true),
+      expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=quack') && i?.method === 'POST')).toBe(true),
     );
   });
 

@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { after, mock, test } from 'node:test';
 import type { ExtensionManifest } from '@quack/sdk';
 import { createDistributor, processDriver, sessionDirName } from '../src/index.ts';
+import { sessionHost } from '../src/process-driver.ts';
 import { rubricFrom } from '../src/rubrics.ts';
 
 const cleanups: Array<() => void> = [];
@@ -105,4 +106,39 @@ test('an agent gets the rubric of the first selected extension whose eval adapte
   const manifest = (name: string, rubric?: unknown): ExtensionManifest => ({ name, evalAdapters: [{ kind: 'k', judge: rubric ? { rubric, declaration: {}, inputs: async () => ({}) } : undefined }] });
   const pick = rubricFrom([manifest('github', rubric), manifest('research')]);
   assert.deepEqual([pick(['coding', 'github']), pick(['research']), pick([])], [rubric, undefined, undefined]);
+});
+
+test('agent aliases resolve on bind, existing legacy sessions, GET /agents/<alias>, and retention without cluttering GET /agents', async () => {
+  const [dataDir, agentsDir] = [await tmp(), join(await tmp(), 'agents')];
+  const quackDef = { name: 'quack', version: 17, aliases: ['daily-briefing', 'mockups'], prompt: 'prompt.md', extensions: { home: {} }, retention: { idleDays: 30 } };
+  await write(join(agentsDir, 'quack'), quackDef, 'unified prompt');
+  await write(join(agentsDir, 'reviewer'), bundle(3), 'review prompt');
+
+  const { get } = await start(dataDir, agentsDir);
+  assert.deepEqual((await get('/agents')).agents.map((a: { name: string }) => a.name).sort(), ['quack', 'reviewer']);
+  assert.equal((await get('/agents/daily-briefing')).name, 'quack');
+
+  const launched: Array<{ key: string; agentPath?: string }> = [];
+  const host = sessionHost({ dataDir, agentsDir }, async (spec) => {
+    launched.push({ key: spec.key, agentPath: spec.agentPath });
+    return { url: `http://127.0.0.1:9999/${spec.key}`, pid: 1, token: 't', stop: async () => {}, onExit: () => {} };
+  });
+
+  // Brand-new session started by alias binds to canonical `quack`.
+  await host.ensure('briefing:new', 'daily-briefing');
+  assert.equal(await host.agentOf('briefing:new'), 'quack');
+
+  // Legacy session pinned on disk under retired name `daily-briefing` accepts `quack`, resolves retention, and refuses unrelated `reviewer`.
+  const legacyDir = join(dataDir, sessionDirName('briefing:legacy'));
+  await write(join(legacyDir, 'agent-def'), { name: 'daily-briefing', version: 1, prompt: 'prompt.md', extensions: {} }, 'old prompt');
+  await writeFile(join(legacyDir, 'session-key'), 'briefing:legacy');
+  await writeFile(join(legacyDir, 'agent'), 'daily-briefing');
+
+  await host.ensure('briefing:legacy', 'quack');
+  assert.equal((await host.pinned('briefing:legacy')).retention?.idleDays, 30);
+  // Even after a legacy copy exists on disk under the retired name, unversioned GET /agents/<alias> resolves to canonical quack.
+  assert.equal((await get('/agents/daily-briefing')).name, 'quack');
+  assert.equal((await get('/agents/daily-briefing?version=1')).name, 'daily-briefing');
+  await assert.rejects(() => host.ensure('briefing:legacy', 'reviewer'), /session runs agent daily-briefing, not reviewer/);
+  assert.equal(launched.length, 2);
 });
