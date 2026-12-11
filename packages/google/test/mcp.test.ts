@@ -19,7 +19,28 @@ import {
   skillsExtension,
 } from '@quack/sdk';
 import { openSession } from '@quack/session';
-import { A2UI_SURFACE_KIND, createGoogleApp, openGoogleDb, validateA2uiSurface } from '../src/index.ts';
+import { A2UI_SURFACE_KIND, createGoogleApp, googleSessionExtensions, openGoogleDb, validateA2uiSurface } from '../src/index.ts';
+
+async function waitForPendingApproval(
+  sess: Awaited<ReturnType<typeof openSession>>,
+  tool: string,
+): Promise<[string, { args: Record<string, unknown> }]> {
+  const watch = (await sess.harness.watchDoc(Approvals, sess.root.id, ctx))!;
+  const pick = () => Object.entries(watch.value?.items ?? {}).find(([, a]) => a.tool === tool && !a.verdict && !a.withdrawn);
+  try {
+    return await new Promise<[string, { args: Record<string, unknown> }]>((resolve) => {
+      const hit = pick();
+      if (hit) return resolve([hit[0], hit[1] as unknown as { args: Record<string, unknown> }]);
+      watch.start(() => {
+        const found = pick();
+        if (found) resolve([found[0], found[1] as unknown as { args: Record<string, unknown> }]);
+        return Promise.resolve();
+      });
+    });
+  } finally {
+    await watch.stop();
+  }
+}
 
 test('Google app exposes /mcp and drives deferred MCP + load_skill + gated approval + deliver_artifact end-to-end', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'quack-google-mcp-'));
@@ -113,22 +134,8 @@ test('Google app exposes /mcp and drives deferred MCP + load_skill + gated appro
       });
       try {
         await sess.root.commit(async (tx) => { await tx.doc(Approvals, sess.root.id); }, ctx);
-        const waitTrashApproval = async () => {
-          const watch = (await sess.harness.watchDoc(Approvals, sess.root.id, ctx))!;
-          const pick = () => Object.entries(watch.value?.items ?? {}).find(([, a]) => a.tool === 'gmail_trash' && !a.verdict && !a.withdrawn)?.[0];
-          try {
-            return await new Promise<string>((resolve) => {
-              const hit = pick();
-              if (hit) return resolve(hit);
-              watch.start(() => { const id = pick(); if (id) resolve(id); return Promise.resolve(); });
-            });
-          } finally {
-            await watch.stop();
-          }
-        };
-
         const run = sess.submit('Run my morning briefing and trash m-1', 'r-1', true);
-        const approvalId = await waitTrashApproval();
+        const [approvalId] = await waitForPendingApproval(sess, 'gmail_trash');
         assert.equal(trashed, false, 'gmail_trash must not run before approval');
         assert.equal(await resolveApproval(sess.root, approvalId, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx), true);
 
@@ -142,6 +149,51 @@ test('Google app exposes /mcp and drives deferred MCP + load_skill + gated appro
         assert.deepEqual(validateA2uiSurface(sealed.content), []);
       } finally {
         await sess.close();
+      }
+
+      // Exercise googleSessionExtensions({ deferred: true }) directly (the shipped quack v15 path).
+      trashed = false;
+      const authHeaders: string[] = [];
+      const authFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const h = new Headers(init?.headers);
+        if (h.has('authorization')) authHeaders.push(h.get('authorization')!);
+        return appFetch(input, init);
+      }) as typeof fetch;
+
+      const faux2 = fauxProvider({ models: [{ id: 'faux-quack-google' }] });
+      faux2.setResponses([
+        fauxAssistantMessage(fauxToolCall('tool_search', { query: 'gmail search trash' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_search', { query: 'is:unread' }), { stopReason: 'toolUse' }),
+        // Omit account so resolveWriteAccount resolves the single connected account before opening the approval.
+        fauxAssistantMessage(fauxToolCall('gmail_trash', { messageId: 'm-1' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage('Trashed via deferred googleTools.'),
+      ]);
+      const models2 = createModels();
+      models2.setProvider(faux2.provider);
+      const m2 = faux2.getModel();
+
+      const sess2 = await openSession({
+        dir: join(dir, 'sess-deferred'),
+        models: models2,
+        agent: {
+          model: { provider: m2.provider, modelId: m2.id },
+          extensions: [
+            ...googleSessionExtensions({ deferred: true, endpoint: { url: 'http://g.test', token: 'tok-quack' }, fetch: authFetch }),
+            createToolSearchExtension(),
+          ],
+        },
+      });
+      try {
+        await sess2.root.commit(async (tx) => { await tx.doc(Approvals, sess2.root.id); }, ctx);
+        const run2 = sess2.submit('Search unread and trash m-1', 'r-2', true);
+        const [approvalId2, ask2] = await waitForPendingApproval(sess2, 'gmail_trash');
+        assert.equal(ask2.args.account, 'me@gmail.com', 'resolveWriteAccount must fill concrete account before approval');
+        assert.equal(await resolveApproval(sess2.root, approvalId2, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx), true);
+        assert.equal((await run2).status, 'done');
+        assert.equal(trashed, true);
+        assert.ok(authHeaders.includes('Bearer tok-quack'));
+      } finally {
+        await sess2.close();
       }
     } finally {
       await app.stop?.();

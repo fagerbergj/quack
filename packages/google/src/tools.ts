@@ -1,6 +1,6 @@
-import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { appEndpoint, createMcpClient, gated, registerArtifactKind, type McpToolDef } from '@quack/sdk';
+import { appEndpoint, createMcpClient, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
@@ -10,7 +10,6 @@ export type GoogleToolsOptions = { endpoint?: { url: string; token: string }; fe
 export type GoogleRequester = <T>(path: string, body?: unknown) => Promise<{ ok: true; data: T } | { ok: false; message: string }>;
 
 const reply = (text: string, isError = false) => ({ output: [{ type: 'text' as const, text }], ...(isError && { isError: true }) });
-const ok = (text: string) => reply(text);
 const fail = (text: string) => reply(text, true);
 
 export function googleClient(opts: GoogleToolsOptions): GoogleRequester {
@@ -278,36 +277,25 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   };
 
   const defer = Boolean(opts.deferred);
-  const wrapMcpDef = (def: McpToolDef): ToolRegistration => {
-    const run = (args: Record<string, unknown>) => (defer ? mcpCall(def.name, args) : def.execute(args));
-    const base = defineTool({
-      name: def.name,
-      description: def.description,
-      parameters: def.inputSchema as never,
-      ...(defer && { deferred: true as const }),
-      replay: 'safe',
-      async execute(args) {
-        const res = await run((args ?? {}) as Record<string, unknown>);
-        return res.isError ? fail(res.text) : ok(res.text);
-      },
-    }) as ToolRegistration;
-    if (!def.annotations?.destructiveHint) return base;
-    const inner = gated(base);
-    return defineTool({
-      name: def.name,
-      description: `${def.description} Requires person approval before executing.`,
-      parameters: def.inputSchema as never,
-      ...(defer && { deferred: true as const }),
-      replay: 'safe',
-      async execute(args: { account?: string }, api, c) {
-        const target = await resolveWriteAccount(args.account);
-        if (!target.ok) return fail(target.message);
-        return inner.execute({ ...args, account: target.email } as never, api, c);
-      },
-    }) as ToolRegistration;
-  };
+  const defs = googleMcpTools(req);
+  const byName = new Map(defs.map((d) => [d.name, d]));
+  const callTool = (name: string, args: Record<string, unknown>) => (defer ? mcpCall(name, args) : byName.get(name)!.execute(args));
+  const regs = mcpToolsToRegistrations(defs, callTool, {
+    deferred: defer,
+    wrap: (reg, _info, isGated) => {
+      if (!isGated) return reg;
+      return {
+        ...reg,
+        async execute(args, api, c) {
+          const target = await resolveWriteAccount((args as { account?: string }).account);
+          if (!target.ok) return fail(target.message);
+          return reg.execute({ ...(args as Record<string, unknown>), account: target.email } as never, api, c);
+        },
+      };
+    },
+  });
 
-  return [...googleMcpTools(req).map(wrapMcpDef), renderUiTool()];
+  return [...regs, renderUiTool()];
 }
 
 export function googleSessionExtensions(opts?: GoogleToolsOptions): Extension[] {

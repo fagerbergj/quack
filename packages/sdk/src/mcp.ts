@@ -55,20 +55,24 @@ const writeJsonRpc = (res: ServerResponse, status: number, payload: unknown) => 
 
 const rpcError = (id: JsonRpcId, code: number, message: string) => ({ jsonrpc: '2.0', id, error: { code, message } });
 
-async function readRpcBody(req: IncomingMessage): Promise<{ ok: true; body: JsonRpcRequest } | { ok: false; code: number; message: string }> {
+async function readRpcBody(req: IncomingMessage): Promise<{ ok: true; body: JsonRpcRequest } | { ok: false; status: number; code: number; message: string }> {
   const chunks: Buffer[] = [];
   let bytes = 0;
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > MAX_MCP_BODY_BYTES) return { ok: false, code: -32600, message: 'request body too large' };
+    if (bytes > MAX_MCP_BODY_BYTES) {
+      // Drain the rest of the request so keep-alive sockets are not stranded.
+      req.resume();
+      return { ok: false, status: 413, code: -32600, message: 'request body too large' };
+    }
     chunks.push(chunk);
   }
   try {
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, code: -32600, message: 'invalid JSON-RPC request' };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, status: 200, code: -32600, message: 'invalid JSON-RPC request' };
     return { ok: true, body: parsed as JsonRpcRequest };
   } catch {
-    return { ok: false, code: -32700, message: 'parse error' };
+    return { ok: false, status: 200, code: -32700, message: 'parse error' };
   }
 }
 
@@ -100,7 +104,7 @@ export function createMcpHandler(opts: McpServerOptions): (req: IncomingMessage,
   return async (req, res) => {
     if (req.method !== 'POST') { methodNotAllowed(res, 'POST'); return; }
     const read = await readRpcBody(req);
-    if (!read.ok) { writeJsonRpc(res, 200, rpcError(null, read.code, read.message)); return; }
+    if (!read.ok) { writeJsonRpc(res, read.status, rpcError(null, read.code, read.message)); return; }
     const { id, method, params } = read.body;
     if (typeof method !== 'string') { writeJsonRpc(res, 200, rpcError(id ?? null, -32600, 'method must be a string')); return; }
     // JSON-RPC notifications omit `id` and answer 202 Accepted per MCP Streamable HTTP.
@@ -128,13 +132,25 @@ function extractText(content: unknown): string {
     .join('\n');
 }
 
+async function parseMcpResponse<T>(res: Response): Promise<{ result?: T; error?: { code: number; message: string } }> {
+  const ct = res.headers.get('content-type') ?? '';
+  if (!ct.includes('text/event-stream')) {
+    return (await res.json()) as { result?: T; error?: { code: number; message: string } };
+  }
+  const raw = await res.text();
+  const dataLines = raw.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).filter(Boolean);
+  const last = dataLines.at(-1);
+  if (!last) throw new Error('MCP SSE response contained no JSON-RPC payload');
+  return JSON.parse(last) as { result?: T; error?: { code: number; message: string } };
+}
+
 /** Stateless Streamable HTTP MCP client supporting `initialize`, `listTools`, and `callTool`. */
 export function createMcpClient(opts: McpClientOptions) {
   const doFetch = opts.fetch ?? fetch;
   let seq = 0;
 
   async function rpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {
-    const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json' };
+    const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
     if (opts.token) headers.authorization = `Bearer ${opts.token}`;
     const res = await doFetch(opts.url, {
       method: 'POST',
@@ -142,7 +158,7 @@ export function createMcpClient(opts: McpClientOptions) {
       body: JSON.stringify({ jsonrpc: '2.0', id: ++seq, method, ...(params && { params }) }),
     });
     if (!res.ok) throw new Error(`MCP ${method} failed: HTTP ${res.status}`);
-    const payload = (await res.json()) as { result?: T; error?: { code: number; message: string } };
+    const payload = await parseMcpResponse<T>(res);
     if (payload.error) throw new Error(payload.error.message);
     return payload.result as T;
   }
@@ -165,8 +181,8 @@ export function createMcpClient(opts: McpClientOptions) {
 /** Converts discovered MCP tool descriptors into `pi-durable` tools, defaulting to `deferred: true` and gating destructive tools. */
 export function mcpToolsToRegistrations(
   tools: readonly McpToolInfo[],
-  callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError: boolean }>,
-  opts: { deferred?: boolean; gate?: (tool: McpToolInfo) => boolean } = {},
+  callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>,
+  opts: { deferred?: boolean; gate?: (tool: McpToolInfo) => boolean; wrap?: (tool: ToolRegistration, info: McpToolInfo, isGated: boolean) => ToolRegistration } = {},
 ): ToolRegistration[] {
   const defer = opts.deferred ?? true;
   const shouldGate = opts.gate ?? ((t: McpToolInfo) => Boolean(t.annotations?.destructiveHint));
@@ -186,14 +202,19 @@ export function mcpToolsToRegistrations(
         return { output: [{ type: 'text' as const, text: res.text }], ...(res.isError && { isError: true }) };
       },
     }) as ToolRegistration;
-    return isGated ? gated(base) : base;
+    const reg = isGated ? gated(base) : base;
+    return opts.wrap ? opts.wrap(reg, t, isGated) : reg;
   });
 }
 
 /** Session extension bridging a Streamable HTTP MCP server into `pi-durable` as deferred, centrally-gated tools. */
 export async function mcpExtension(opts: McpExtensionOptions): Promise<Extension> {
   const client = createMcpClient(opts);
-  const discovered = opts.tools ?? (await client.listTools());
+  let discovered = opts.tools;
+  if (!discovered) {
+    await client.initialize();
+    discovered = await client.listTools();
+  }
   return defineExtension({
     name: `mcp.${opts.name}`,
     tools: mcpToolsToRegistrations(discovered, client.callTool, { deferred: opts.deferred, gate: opts.gate }),

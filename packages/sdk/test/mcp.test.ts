@@ -74,6 +74,34 @@ test('createMcpHandler serves stateless Streamable HTTP MCP (initialize, ping, n
   assert.deepEqual(await client.callTool('echo_text', { text: 'hi' }), { text: 'echo:hi', isError: false });
   assert.deepEqual(await client.callTool('boom_tool', {}), { text: 'kaboom', isError: true });
   await assert.rejects(() => client.callTool('missing_tool', {}), /Unknown tool/);
+
+  // Oversize body rejected with HTTP 413.
+  const huge = await fakeFetch('http://mcp.test/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'x'.repeat(1024 * 1024 + 16),
+  });
+  assert.equal(huge.status, 413);
+});
+
+test('createMcpClient sends MCP Accept header and parses text/event-stream SSE responses', async () => {
+  const seenMethods: string[] = [];
+  const sseFetch: typeof fetch = async (_input, init) => {
+    const accept = new Headers(init?.headers).get('accept') ?? '';
+    assert.match(accept, /application\/json/);
+    assert.match(accept, /text\/event-stream/);
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { id: number; method: string };
+    seenMethods.push(body.method);
+    const result = body.method === 'initialize'
+      ? { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'sse', version: '1.0.0' } }
+      : { tools: [{ name: 'sse_echo', description: 'Echo over SSE.', inputSchema: { type: 'object', properties: {} } }] };
+    const sse = `event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: body.id, result })}\n\n`;
+    return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+
+  const ext = await mcpExtension({ name: 'sse', url: 'http://sse.test/mcp', fetch: sseFetch });
+  assert.deepEqual(seenMethods, ['initialize', 'tools/list']);
+  assert.deepEqual((ext.tools ?? []).map((t) => t.name), ['sse_echo']);
 });
 
 test('mcpExtension registers discovered MCP tools as deferred and gates destructive tools', async () => {
