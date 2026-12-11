@@ -35,7 +35,17 @@ export function summarizeReview(text: string): string {
   return [VERDICT_NAMES[r.verdict ?? ''] ?? 'Review', countFindings(r.findings) || 'no findings'].join(' · ');
 }
 
-export const reviewKind: ArtifactKind = { kind: 'github.review', path: 'artifacts/review.md', tool: 'submit_review', validate: validateReview, outcome: (text) => parseReview(text).verdict, summarize: summarizeReview, basis: async (api, ctx) => (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr?.headSha };
+export const reviewKind: ArtifactKind = {
+  kind: 'github.review',
+  path: 'artifacts/review.md',
+  description: 'Structured pull request review with takeaway, verdict, and anchored findings.',
+  schema: 'Write Markdown to artifacts/review.md with "## Takeaway", "## Verdict" (approve | comment | request_changes), and "## Findings" using "- label (anchor): path:line — text".',
+  tool: 'submit_review',
+  validate: validateReview,
+  outcome: (text) => parseReview(text).verdict,
+  summarize: summarizeReview,
+  basis: async (api, ctx) => (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr?.headSha,
+};
 
 const EXCERPT_LINES = 20;
 

@@ -1,7 +1,7 @@
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { appEndpoint, gated } from '@quack/sdk';
-import { renderUiTool } from './a2ui.ts';
+import { appEndpoint, gated, registerArtifactKind } from '@quack/sdk';
+import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
 import type { GmailLabel, MessageDetail, MessageSummary } from './gmail.ts';
@@ -262,6 +262,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   ];
 }
 
-export const googleSessionExtensions = (opts?: GoogleToolsOptions): Extension[] => [
-  defineExtension({ name: 'google', tools: googleTools(opts) as never }),
-];
+export function googleSessionExtensions(opts?: GoogleToolsOptions): Extension[] {
+  registerArtifactKind(A2UI_SURFACE_KIND);
+  return [defineExtension({ name: 'google', tools: googleTools(opts) as never })];
+}

@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
+import type { SealedArtifact } from './api.ts';
 import { EXTENSIONS } from './extensions/index.ts';
 import type { Row } from './sessions.ts';
 
@@ -8,8 +9,18 @@ const notices = EXTENSIONS.flatMap((e) => e.notice ?? []);
 const rails = EXTENSIONS.flatMap((e) => e.rail ?? []);
 const toolCalls = EXTENSIONS.flatMap((e) => e.toolCall ?? []);
 
-/** The studio pane of the first extension that claims the session, if any. */
-export const studioFor = (key: string) => EXTENSIONS.map((e) => e.studio).find((s) => s?.match(key));
+/** The studio pane claiming the session: first by key prefix, then by the most recently sealed studio-backed artifact kind. */
+export function studioFor(key: string, artifacts: readonly SealedArtifact[] = []) {
+  const studios = EXTENSIONS.map((e) => e.studio).filter((s): s is NonNullable<typeof s> => Boolean(s));
+  const byKey = studios.find((s) => s.match(key));
+  if (byKey) return byKey;
+  const newest = [...artifacts].sort((a, b) => b.sealedAt - a.sealedAt);
+  for (const a of newest) {
+    const hit = studios.find((s) => s.kinds?.includes(a.kind));
+    if (hit) return hit;
+  }
+  return undefined;
+}
 
 /** Every extension's shared state around the shell, outermost first in registry order. */
 export function ExtensionProviders({ rows, children }: { rows: Row[] | undefined; children: ReactNode }) {

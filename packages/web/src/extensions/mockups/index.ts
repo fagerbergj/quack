@@ -54,6 +54,7 @@ export const mockupsExtension: Extension = {
   standing: (key, kind) => (kind === KIND ? mockupVersions(key).then((m) => m && standOf(m)) : undefined),
   studio: {
     match: (key) => key.startsWith('mockups:'),
+    kinds: [KIND],
     label: 'Mockup',
     owns: (a) => a.tool === 'propose_mockup',
     Pane: MockupStudio,

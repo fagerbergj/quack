@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Approval, SealedArtifact } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
+import { studioFor } from '../../slots.tsx';
 import { fetchMock, routes, useHarness } from '../../test-harness.ts';
 import { buildPreviewDoc } from './MockupFrame.tsx';
 import { Mockups } from './Mockups.tsx';
@@ -209,5 +210,14 @@ describe('Mockup Studio extension', () => {
     await user.click(screen.getByRole('button', { name: 'Comment' }));
     expect(screen.getByRole('button', { name: 'Commenting' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: /Version: v2/ })).toBeInTheDocument();
+  });
+
+  test('studioFor opens Mockup or Contract studio for any generalist session that sealed that artifact kind', () => {
+    expect(studioFor('home:main', [])).toBeUndefined();
+    expect(studioFor('home:main', [ARTIFACT_V1])?.label).toBe('Mockup');
+
+    const newerContract: SealedArtifact = { kind: 'contract.spec', version: 1, hash: 'c1', content: '{}', sealedAt: ARTIFACT_V1.sealedAt + 5000, verdict: null };
+    expect(studioFor('s:feature-1', [ARTIFACT_V1, newerContract])?.label).toBe('Contract');
+    expect(studioFor('mockups:empty', [])?.label).toBe('Mockup');
   });
 });

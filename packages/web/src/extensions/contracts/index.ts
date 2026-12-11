@@ -55,7 +55,7 @@ export const contracts: Extension = {
     return numbers ? rows.map((a) => (numbers.has(a.version) ? { ...a, outcome: `v${numbers.get(a.version)}` } : a)) : rows;
   },
   // The contract is drawn beside its conversation, and approved there.
-  studio: { match: (key) => key.startsWith('contracts:'), label: 'Contract', owns: (a) => a.tool === 'propose_contract', Pane: ContractStudio },
+  studio: { match: (key) => key.startsWith('contracts:'), kinds: [KIND], label: 'Contract', owns: (a) => a.tool === 'propose_contract', Pane: ContractStudio },
   nav: { route: 'contracts', label: 'Contracts', icon: ICON, page: Contracts },
   session: {
     label: 'contract', match: (r) => r.key.startsWith('contracts:'), icon: ICON, tint: BLUE,

@@ -118,12 +118,28 @@ export function mockupsApp(ctx: AppContext): App {
     return { artifacts, asks };
   }
 
+  async function listMockupSessions(): Promise<Array<{ key: string; title?: string }>> {
+    const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
+    const [prefixed, artifacts] = await Promise.all([
+      fetchPages<{ key: string; title?: string }>('/sessions', { q, orderBy: 'createdAt' }, 'sessions', '200'),
+      fetchPages<{ session?: string }>('/artifacts', { q: `kind:${MOCKUP_KIND}` }, 'artifacts', '200').catch(() => []),
+    ]);
+    const seen = new Set(prefixed.map((s) => s.key));
+    const extraKeys = [...new Set(artifacts.map((a) => a.session).filter((k): k is string => typeof k === 'string' && k.length > 0 && !seen.has(k)))];
+    const extras = (await Promise.all(extraKeys.map(async (key): Promise<{ key: string; title?: string } | undefined> => {
+      const r = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
+      if (!r.ok) return undefined;
+      const sess = (await r.json()) as { key?: string; title?: string; state?: string };
+      return sess.state === 'archived' ? undefined : { key: sess.key ?? key, ...(sess.title !== undefined && { title: sess.title }) };
+    }))).filter((s): s is { key: string; title?: string } => s !== undefined);
+    return [...prefixed, ...extras];
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? '', 'http://x').pathname;
     if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
     if (path === '/mockups') {
-      const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
-      const sessions = await fetchPages<{ key: string; title?: string }>('/sessions', { q, orderBy: 'createdAt' }, 'sessions', '200');
+      const sessions = await listMockupSessions();
       const mockups = await Promise.all(sessions.map(async (s) => {
         const data = await readSessionData(s.key);
         return mockupRecordOf(s.key, s.title, data.artifacts, data.asks);
@@ -133,12 +149,13 @@ export function mockupsApp(ctx: AppContext): App {
     const match = ONE_ROUTE.exec(path);
     if (!match) return sendProblem(res, 404, 'unknown mockup route');
     const key = safeDecodeKey(match[1]!);
-    if (!key.startsWith('mockups:')) return sendProblem(res, 404, 'no such mockup');
+    if (!key) return sendProblem(res, 404, 'no such mockup');
     const sessRes = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
     if (sessRes.status === 404) return sendProblem(res, 404, 'no such mockup');
     if (!sessRes.ok) return sendProblem(res, 502, `/sessions answered ${sessRes.status}`);
     const sess = (await sessRes.json()) as { title?: string };
     const data = await readSessionData(key);
+    if (!key.startsWith('mockups:') && data.artifacts.length === 0) return sendProblem(res, 404, 'no such mockup');
     return send(res, 200, {
       mockup: mockupRecordOf(key, sess.title, data.artifacts, data.asks),
       versions: mockupVersionsOf(data.artifacts, data.asks),

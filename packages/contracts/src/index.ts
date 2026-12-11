@@ -27,7 +27,16 @@ export { manifest } from './manifest.ts';
 // The version is data on the artifact: the summary is cut at 80 characters, which a long title would take it with.
 const specOutcome = (content: string) => { const s = parseSpec(content); return typeof s === 'string' ? undefined : s.kind === 'rest' ? `v${s.version}` : `v${s.version} ${s.kind}`; };
 
-export const specKind: ArtifactKind = { kind: CONTRACT_KIND, path: CONTRACT_PATH, tool: 'submit_contract', validate: validateSpec, summarize: summarizeSpec, outcome: specOutcome };
+export const specKind: ArtifactKind = {
+  kind: CONTRACT_KIND,
+  path: CONTRACT_PATH,
+  description: 'REST OpenAPI, JSON Schema, or TypeScript interface contract rendered in Contract Studio.',
+  schema: 'Write a ContractSpec JSON document to artifacts/spec.json with kind ("rest" | "json-schema" | "typescript"), version, title, spec, intent, and choices.',
+  tool: 'submit_contract',
+  validate: validateSpec,
+  summarize: summarizeSpec,
+  outcome: specOutcome,
+};
 
 // A pass puts that version to the person at once and waits for them, so no separate proposal round is needed; one released unpassed at the limit is never put up.
 // The gate runs after the judge's and reads the version back with its verdict; an unjudged version is not proposed.

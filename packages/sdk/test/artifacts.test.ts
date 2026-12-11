@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { Artifacts, artifactsExtension, latestSealed, sealedVersions, type ArtifactKind, type SealedArtifact } from '../src/index.ts';
+import { artifactDeliveryExtension, Artifacts, artifactsExtension, latestSealed, sealedVersions, type ArtifactKind, type SealedArtifact } from '../src/index.ts';
 
 const note: ArtifactKind = { kind: 'test.note', path: 'artifacts/note.md', tool: 'submit_note' };
 const delivered = (): SealedArtifact => ({ kind: note.kind, version: 1, hash: 'h1', content: 'ok', sealedAt: 0, verdict: { passed: true }, final: { input: 'in-1', refused: 0 } });
@@ -56,4 +56,87 @@ test('a non-root conversation is refused from sealing artifacts', async () => {
   assert.equal(res.isError, true);
   assert.match(JSON.stringify(res.output), /Only the root conversation may seal/);
   assert.equal(doc.kinds[note.kind]?.versions.length ?? 0, 0);
+});
+
+test('artifact_schema lists kinds and returns schemas; deliver_artifact seals workspace files, literal content, and structured payloads', async () => {
+  const docKind: ArtifactKind = {
+    kind: 'test.doc',
+    path: 'artifacts/doc.md',
+    description: 'Markdown note',
+    schema: 'Start with a # heading.',
+    validate: (text) => (text.startsWith('# ') ? [] : ['must start with "# "']),
+  };
+  const cardKind: ArtifactKind = {
+    kind: 'test.card',
+    path: '',
+    description: 'Structured JSON card',
+    schema: 'Pass { title: string }.',
+    serialize: (input) => {
+      const obj = input as { title?: unknown };
+      if (typeof obj?.title !== 'string') throw new Error('title must be a string');
+      return JSON.stringify({ title: obj.title });
+    },
+    validate: (text) => {
+      const parsed = JSON.parse(text) as { title?: string };
+      return parsed.title?.trim() ? [] : ['title must be non-empty'];
+    },
+  };
+
+  const ext = artifactDeliveryExtension([docKind, cardKind]) as unknown as { tools: ToolRegistration[] };
+  const schemaTool = ext.tools.find((t) => t.name === 'artifact_schema')!;
+  const deliverTool = ext.tools.find((t) => t.name === 'deliver_artifact')!;
+  assert.ok(schemaTool && deliverTool);
+
+  const files: Record<string, string> = { 'artifacts/doc.md': '# Hello', 'custom/other.md': '# Custom' };
+  const doc = { kinds: {} as Record<string, { versions: SealedArtifact[] }> };
+  const base = callApi(doc).api;
+  const api = {
+    ...base,
+    env: {
+      readTextFile: async (p: string) => (p in files ? { ok: true, value: files[p] } : { ok: false, error: { message: 'ENOENT' } }),
+    },
+  } as unknown as ToolExecutionApi;
+
+  const textOf = (r: { output?: Array<{ text?: string }> }) => r.output?.map((p) => p.text ?? '').join('') ?? '';
+
+  // Listing all kinds and reading one schema.
+  const listRes = await schemaTool.execute({}, api, BACKGROUND_CONTEXT);
+  assert.equal(listRes.isError, undefined);
+  assert.match(textOf(listRes as never), /test\.doc/);
+  assert.match(textOf(listRes as never), /test\.card/);
+
+  const oneRes = await schemaTool.execute({ type: 'test.doc' }, api, BACKGROUND_CONTEXT);
+  assert.match(textOf(oneRes as never), /Start with a # heading\./);
+  assert.match(textOf(oneRes as never), /artifacts\/doc\.md/);
+
+  const badType = await schemaTool.execute({ type: 'nope' }, api, BACKGROUND_CONTEXT);
+  assert.equal(badType.isError, true);
+  assert.match(textOf(badType as never), /test\.doc/);
+
+  // Deliver from default workspace path, custom path, and inline content.
+  const fromDefault = await deliverTool.execute({ type: 'test.doc' }, api, BACKGROUND_CONTEXT);
+  assert.equal(fromDefault.isError, undefined);
+  assert.equal(latestSealed(doc, 'test.doc')?.content, '# Hello');
+
+  const fromCustom = await deliverTool.execute({ type: 'test.doc', path: 'custom/other.md' }, api, BACKGROUND_CONTEXT);
+  assert.equal(fromCustom.isError, undefined);
+  assert.equal(latestSealed(doc, 'test.doc')?.content, '# Custom');
+
+  const badContent = await deliverTool.execute({ type: 'test.doc', content: 'no heading' }, api, BACKGROUND_CONTEXT);
+  assert.equal(badContent.isError, true);
+  assert.match(textOf(badContent as never), /must start with "# "/);
+
+  // Deliver structured payload via serialize + error handling on bad payload.
+  const badStructured = await deliverTool.execute({ type: 'test.card', content: { title: 42 } }, api, BACKGROUND_CONTEXT);
+  assert.equal(badStructured.isError, true);
+  assert.match(textOf(badStructured as never), /title must be a string/);
+
+  const okStructured = await deliverTool.execute({ type: 'test.card', content: { title: 'Daily' } }, api, BACKGROUND_CONTEXT);
+  assert.equal(okStructured.isError, undefined);
+  assert.equal(latestSealed(doc, 'test.card')?.content, '{"title":"Daily"}');
+
+  // Unknown artifact type fails clearly.
+  const unknownDeliver = await deliverTool.execute({ type: 'unknown.kind', content: 'x' }, api, BACKGROUND_CONTEXT);
+  assert.equal(unknownDeliver.isError, true);
+  assert.match(textOf(unknownDeliver as never), /artifact_schema/);
 });

@@ -1,16 +1,23 @@
 import { createHash } from 'node:crypto';
 import type { JsonObject } from '@earendil-works/pi-durable';
 import type { Context } from '@earendil-works/chord/context';
-import { obj } from '@earendil-works/pi-schema';
+import { obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import { defineDoc, defineExtension, defineTool, LiveDoc, ROOT_CONVERSATION_ID, wrapTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable';
 import { createBashTool, createEditTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { assertSealFits } from './channel.ts';
 import { runSealGates, SealRefused } from './gates.ts';
 import { rootOnlyExtension } from './root-only.ts';
 
-/** An extension-declared artifact: a finished product at a workspace path, validated by its schema. */
+/** An extension-declared artifact: a finished product sealed from a workspace file or inline payload, validated by its schema. */
 export type ArtifactKind = {
-  kind: string; path: string; validate?: (text: string) => string[];
+  kind: string; path: string;
+  /** Short summary shown when listing available artifact types via `artifact_schema`. */
+  description?: string;
+  /** Schema rules and concrete example returned by `artifact_schema(type)`. */
+  schema?: string;
+  /** Converts structured JSON input passed to `deliver_artifact` into the serialized string that gets validated and sealed. */
+  serialize?: (input: unknown) => string;
+  validate?: (text: string) => string[];
   /** A one-word reading of the sealed content (a review's verdict), stored on the version so lists need not fetch content. */
   outcome?: (text: string) => string | undefined;
   /** One line saying what the content concluded, stored with the version so lists can show it without reading content; cut to SUMMARY_MAX. */
@@ -101,7 +108,7 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
   }
   const said = again
     ? `${outcomeOf(kind, last)}. A second change after it was not sealed either, so this run is over.`
-    : `${outcomeOf(kind, last)}, so it is final for this run and this change to ${kind.path} was not sealed. Finish with your reply and seal nothing more; only a person's change request reopens it.`;
+    : `${outcomeOf(kind, last)}, so it is final for this run and this change to ${kind.path || kind.kind} was not sealed. Finish with your reply and seal nothing more; only a person's change request reopens it.`;
   throw new SealRefused(again ? { kind: 'deny', reason: said } : { kind: 'continue', feedback: said }, said);
 }
 
@@ -109,7 +116,7 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
 export async function sealContent(api: ToolExecutionApi, kind: ArtifactKind, content: string, ctx: Context): Promise<{ artifact: SealedArtifact; notes: string[] }> {
   if (api.conversationId !== ROOT_CONVERSATION_ID) throw new Error(`Only the root conversation may seal ${kind.kind}.`);
   const problems = kind.validate?.(content) ?? [];
-  if (problems.length) throw new Error(`${kind.path} does not match ${kind.kind}:\n- ${problems.join('\n- ')}`);
+  if (problems.length) throw new Error(`${kind.path || kind.kind} does not match ${kind.kind}:\n- ${problems.join('\n- ')}`);
   const hash = sha256(content);
   const [basis, input] = [await kind.basis?.(api, ctx), await newestInput(api, ctx)];
   const newest = latestSealed(await api.snapshot(Artifacts, api.conversationId, ctx), kind.kind);
@@ -205,6 +212,17 @@ async function markFinal(api: ToolExecutionApi, kind: ArtifactKind, version: num
 
 const text = (t: string, isError = false): ToolExecutionResult => ({ output: [{ type: 'text', text: t }], ...(isError && { isError }) });
 
+async function sealAndReport(api: ToolExecutionApi, kind: ArtifactKind, content: string, ctx: Context): Promise<ToolExecutionResult> {
+  try {
+    const { artifact, notes } = await sealContent(api, kind, content, ctx);
+    await markFinal(api, kind, artifact.version, ctx);
+    return text(notes.length ? notes.join('\n') : `${kind.kind} v${artifact.version} sealed.`);
+  } catch (err) {
+    if (err instanceof SealRefused && err.verdict.kind === 'deny') return { ...text(err.message, true), control: { terminate: true } };
+    return text((err as Error).message, true);
+  }
+}
+
 // A deny ends the run after this round; a continue or an invalid file is an error the model acts on.
 function sealTool(kind: ArtifactKind & { tool: string }): ToolRegistration {
   return defineTool({
@@ -213,12 +231,10 @@ function sealTool(kind: ArtifactKind & { tool: string }): ToolRegistration {
     parameters: obj({}, { open: true }),
     replay: 'safe',
     async execute(_args, api, ctx) {
+      if (api.conversationId !== ROOT_CONVERSATION_ID) return text(`Only the root conversation may seal ${kind.kind}.`, true);
       try {
-        const { artifact, notes } = await seal(api, kind, ctx);
-        await markFinal(api, kind, artifact.version, ctx);
-        return text(notes.length ? notes.join('\n') : `${kind.kind} v${artifact.version} sealed.`);
+        return await sealAndReport(api, kind, await readWorkspace(api, kind.path, ctx), ctx);
       } catch (err) {
-        if (err instanceof SealRefused && err.verdict.kind === 'deny') return { ...text(err.message, true), control: { terminate: true } };
         return text((err as Error).message, true);
       }
     },
@@ -228,8 +244,106 @@ function sealTool(kind: ArtifactKind & { tool: string }): ToolRegistration {
 // One process owns one session (see signals.ts), so the kinds its extensions declare are module state; a later declaration wins.
 const declared = new Map<string, ArtifactKind>();
 
-/** The kind a session's artifactsExtension declared under this name, so other extensions (the judge) can read its path and tool. */
+/** Registers an artifact kind for `artifact_schema` / `deliver_artifact` lookup without installing workspace wrappers. */
+export const registerArtifactKind = (kind: ArtifactKind): void => { declared.set(kind.kind, kind); };
+
+/** The kind a session's extensions declared under this name, so other extensions (the judge, delivery tools) can read it. */
 export const artifactKind = (name: string): ArtifactKind | undefined => declared.get(name);
+
+/** Every artifact kind currently registered in this session process. */
+export const declaredArtifactKinds = (): ArtifactKind[] => [...declared.values()];
+
+const resolveKinds = (kinds?: ArtifactKind[]): ArtifactKind[] => kinds ?? declaredArtifactKinds();
+
+function formatKindList(kinds: ArtifactKind[]): string {
+  if (!kinds.length) return 'No artifact types are registered in this session.';
+  return kinds.map((k) => {
+    const mode = k.path ? `file: ${k.path}` : 'inline content';
+    return `- ${k.kind} (${mode})${k.description ? ` — ${k.description}` : ''}`;
+  }).join('\n');
+}
+
+function formatKindSchema(kind: ArtifactKind): string {
+  const header = `${kind.kind}${kind.path ? ` (default path: ${kind.path})` : ' (inline content)'}`;
+  const summary = kind.description ? `${kind.description}\n\n` : '';
+  const body = kind.schema ?? 'No additional schema notes registered; write valid content and call deliver_artifact.';
+  return `${header}\n${summary}${body}`;
+}
+
+async function resolveDeliveryContent(kind: ArtifactKind, args: { path?: string; content?: unknown }, api: ToolExecutionApi, ctx: Context): Promise<string> {
+  if (args.content !== undefined) {
+    if (typeof args.content === 'string') return args.content;
+    if (kind.serialize) return kind.serialize(args.content);
+    return JSON.stringify(args.content);
+  }
+  const target = args.path || kind.path;
+  if (!target) throw new Error(`${kind.kind} requires inline "content" (no default workspace path).`);
+  return readWorkspace(api, target, ctx);
+}
+
+/** Tool returning registered artifact types or the full schema/rules for one type on demand. */
+export function createArtifactSchemaTool(kinds?: ArtifactKind[]): ToolRegistration {
+  return defineTool({
+    name: 'artifact_schema',
+    description: 'List available deliverable artifact types or return the schema, rules, and example for a specific type before calling deliver_artifact.',
+    parameters: obj({ type: opt(str({ description: 'Artifact type (e.g. mockup.html, a2ui.surface); omit to list all available types.' })) }, { open: true }),
+    replay: 'safe',
+    async execute(args) {
+      const list = resolveKinds(kinds);
+      const name = args.type?.trim();
+      if (!name) return text(formatKindList(list));
+      const found = list.find((k) => k.kind === name);
+      if (!found) return text(`Unknown artifact type "${name}". Available types: ${list.map((k) => k.kind).join(', ') || 'none'}.`, true);
+      return text(formatKindSchema(found));
+    },
+  }) as ToolRegistration;
+}
+
+/** Universal artifact delivery tool: validates, seals, and runs any registered gates/approvals for the requested artifact type. */
+export function createDeliverArtifactTool(kinds?: ArtifactKind[]): ToolRegistration {
+  return defineTool({
+    name: 'deliver_artifact',
+    description: 'Validate, seal, and deliver a finished artifact of a registered type (from a workspace file or inline content). Call artifact_schema first if unsure of a type\'s rules.',
+    parameters: obj({
+      type: str({ description: 'Registered artifact type (e.g. mockup.html, a2ui.surface, contract.spec, research.report).' }),
+      path: opt(str({ description: 'Optional workspace file path to read (defaults to the artifact type\'s standard path).' })),
+      content: opt(unknown({ description: 'Optional inline string or structured JSON payload instead of reading a workspace file.' })),
+    }, { open: true }),
+    replay: 'safe',
+    async execute(args, api, ctx) {
+      const list = resolveKinds(kinds);
+      const kind = list.find((k) => k.kind === args.type.trim());
+      if (!kind) {
+        const known = list.map((k) => k.kind).join(', ') || 'none';
+        return text(`Unknown artifact type "${args.type}". Call artifact_schema to inspect available types (${known}).`, true);
+      }
+      if (api.conversationId !== ROOT_CONVERSATION_ID) return text(`Only the root conversation may seal ${kind.kind}.`, true);
+      try {
+        const content = await resolveDeliveryContent(kind, args, api, ctx);
+        return await sealAndReport(api, kind, content, ctx);
+      } catch (err) {
+        return text((err as Error).message, true);
+      }
+    },
+  }) as ToolRegistration;
+}
+
+/** Root-only delivery extension exposing `artifact_schema` and `deliver_artifact` (plus file write/edit/bash validation wrappers for file-backed kinds). */
+export function artifactDeliveryExtension(kinds?: ArtifactKind[]) {
+  if (kinds) for (const k of kinds) declared.set(k.kind, k);
+  const fileKinds = (kinds ?? []).filter((k) => k.path);
+  return rootOnlyExtension(defineExtension({
+    name: 'quack.delivery',
+    tools: [createArtifactSchemaTool(kinds), createDeliverArtifactTool(kinds)],
+    ...(fileKinds.length && {
+      wraps: [
+        wrapTool(createWriteTool() as ToolRegistration, (t) => validateAfter(t, fileKinds)),
+        wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, fileKinds)),
+        wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, fileKinds)),
+      ],
+    }),
+  }));
+}
 
 // Shell commands can edit an artifact file without write/edit; record the new hash so unsubmitted() catches it.
 function trackBashWrites(tool: ToolRegistration, kinds: ArtifactKind[]): ToolRegistration {
