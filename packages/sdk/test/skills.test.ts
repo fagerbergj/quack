@@ -138,7 +138,7 @@ test('skillsExtension supports only, exclude, and preload options without leakin
     sections: Array<{ key: string; render: () => string }>;
   };
   assert.deepEqual(preloaded.tools, []);
-  assert.deepEqual(preloaded.sections.map((s) => s.key), ['skill:ui-mockup']);
+  assert.deepEqual(preloaded.sections.map((s) => s.key), ['skill_ui-mockup']);
   assert.match(preloaded.sections[0]!.render(), /Write self-contained HTML/);
   assert.doesNotMatch(preloaded.sections[0]!.render(), /Available skills/);
 
@@ -147,7 +147,7 @@ test('skillsExtension supports only, exclude, and preload options without leakin
     tools: ToolRegistration[];
     sections: Array<{ key: string; render: () => string }>;
   };
-  assert.deepEqual(mixed.sections.map((s) => s.key), ['skill:daily-briefing', 'skills']);
+  assert.deepEqual(mixed.sections.map((s) => s.key), ['skill_daily-briefing', 'skills']);
   assert.match(mixed.sections[0]!.render(), /Check today's calendar events/);
   assert.match(mixed.sections[1]!.render(), /ui-mockup/);
   assert.doesNotMatch(mixed.sections[1]!.render(), /daily-briefing/);

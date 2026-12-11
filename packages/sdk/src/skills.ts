@@ -141,12 +141,14 @@ function selectSkills(skills: readonly SkillDef[], opts?: SkillsExtensionOptions
   };
 }
 
+const skillSectionKey = (name: string) => `skill_${name.toLowerCase().replace(/[^a-z0-9_-]+/g, '_')}`;
+
 /** Session extension exposing preloaded skill sections, a compact skill index, and `load_skill` for remaining skills. */
 export function skillsExtension(skills: SkillDef[], opts?: SkillsExtensionOptions): Extension {
   const { preloaded, indexed } = selectSkills(skills, opts);
   const index = renderSkillIndex(indexed);
   const sections = [
-    ...preloaded.map((s) => section(`skill:${s.name}`, () => s.body)),
+    ...preloaded.map((s) => section(skillSectionKey(s.name), () => s.body)),
     ...(index ? [section('skills', () => index)] : []),
   ];
   return defineExtension({
