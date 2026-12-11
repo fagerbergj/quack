@@ -336,19 +336,21 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   const agents = async () => (await registry()).map(({ name, version, status, model, description }) => ({ name, version, status, ...(model && { model }), ...(description && { description }) }));
 
   // Stored versions come first (they carry the rubric); a version only a session pinned fills in beneath.
+  // An unversioned lookup of a retired alias resolves to its canonical agent so retention sweeps follow the current bundle.
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
     const exact = (await registry()).find((a) => a.name === name);
+    if (!exact && version === undefined) {
+      const aliased = await resolveBundle(name);
+      if (aliased && aliased.name !== name) return agent(aliased.name);
+    }
     const stored = await readdir(join(opts.dataDir, STORE, name)).catch(() => []);
     const pinned = (await readdir(opts.dataDir).catch(() => [])).filter((d) => d !== STORE).map((d) => join(opts.dataDir, d, SNAPSHOT));
     const dirs = [...stored.map((v) => join(opts.dataDir, STORE, name, v)), ...pinned];
     const held = (await Promise.all(dirs.map((d) => readBundle(d).catch(() => undefined)))).filter((b) => b?.name === name) as AgentDetail[];
     const versions = [...new Map(held.reverse().map((b) => [b.version, b])).values()].sort((a, b) => b.version - a.version);
     const want = versions.find((b) => b.version === (version ?? exact?.version ?? versions[0]?.version));
-    if (want) return { ...want, versions: versions.map((b) => ({ version: b.version, status: b.status })) };
-    if (version !== undefined) return undefined;
-    const aliased = await resolveBundle(name);
-    return aliased && aliased.name !== name ? agent(aliased.name) : undefined;
+    return want && { ...want, versions: versions.map((b) => ({ version: b.version, status: b.status })) };
   }
 
   // The image's agents dir is replaced on deploy, so promotion is a marker in the version store, which the registry overlays.

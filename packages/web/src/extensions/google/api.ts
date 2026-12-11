@@ -57,7 +57,7 @@ export async function getLatestBriefingDashboard(): Promise<SealedArtifact | und
 }
 
 export const refreshBriefingDashboard = () =>
-  startSession(BRIEFING_SESSION_KEY, 'daily-briefing', "Prepare today's interactive A2UI email and calendar dashboard.");
+  startSession(BRIEFING_SESSION_KEY, 'quack', "Prepare today's interactive A2UI email and calendar dashboard.");
 
 export function connectGoogleUrl(account?: string, opts?: { popup?: boolean }): string {
   const params = new URLSearchParams();

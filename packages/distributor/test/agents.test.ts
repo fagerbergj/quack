@@ -136,6 +136,9 @@ test('agent aliases resolve on bind, existing legacy sessions, GET /agents/<alia
 
   await host.ensure('briefing:legacy', 'quack');
   assert.equal((await host.pinned('briefing:legacy')).retention?.idleDays, 30);
+  // Even after a legacy copy exists on disk under the retired name, unversioned GET /agents/<alias> resolves to canonical quack.
+  assert.equal((await get('/agents/daily-briefing')).name, 'quack');
+  assert.equal((await get('/agents/daily-briefing?version=1')).name, 'daily-briefing');
   await assert.rejects(() => host.ensure('briefing:legacy', 'reviewer'), /session runs agent daily-briefing, not reviewer/);
   assert.equal(launched.length, 2);
 });
