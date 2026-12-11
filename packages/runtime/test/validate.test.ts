@@ -30,14 +30,14 @@ function layout(files: Record<string, unknown>) {
 test('a pinned snapshot whose model left the deployment loads against its agent\'s current bundle', async () => {
   const gone = { ...agent, model: 'local/gone' };
   const o = layout({ 'deployment.json': config, 'agents/a/agent.json': agent, 'data/s1/agent-def/agent.json': gone });
-  assert.deepEqual(await validate({ ...o, fetch: noList }), { loaded: 2, failures: [] });
+  assert.deepEqual(await validate({ ...o, fetch: noList, workflows: [] }), { loaded: 2, failures: [] });
   const orphan = layout({ 'deployment.json': config, 'data/s1/agent-def/agent.json': gone });
-  assert.equal((await validate({ ...orphan, fetch: noList })).failures.length, 1, 'with no current bundle the pinned model is what runs');
+  assert.equal((await validate({ ...orphan, fetch: noList, workflows: [] })).failures.length, 1, 'with no current bundle the pinned model is what runs');
 });
 
 test('a bundle parse error and a snapshot with an unknown extension fail with their paths', async () => {
   const o = layout({ 'deployment.json': config, 'agents/bad/agent.json': '{', 'data/s1/agent-def/agent.json': { ...agent, extensions: { bogus: {} } }, 'data/s2/agent-def/agent.json': agent });
-  const r = await validate({ ...o, fetch: noList });
+  const r = await validate({ ...o, fetch: noList, workflows: [] });
   assert.equal(r.loaded, 1);
   assert.equal(r.failures.length, 2);
   assert.match(r.failures[0], /agents\/bad\/agent\.json/);
@@ -47,7 +47,7 @@ test('a bundle parse error and a snapshot with an unknown extension fail with th
 test('the validator holds a repo bundle to the bundle contract but loads an old-shaped pinned snapshot', async () => {
   const old = { ...agent, maxTurns: 80, status: 'retired', prompt: 'prompts/p.md' };
   const o = layout({ 'deployment.json': config, 'agents/a/agent.json': old, 'agents/a/prompts/p.md': 'x', 'data/s1/agent-def/agent.json': old, 'data/s1/agent-def/prompts/p.md': 'x' });
-  const r = await validate({ ...o, fetch: noList });
+  const r = await validate({ ...o, fetch: noList, workflows: [] });
   assert.equal(r.loaded, 1);
   assert.equal(r.failures.length, 1);
   assert.match(r.failures[0], /agents\/a\/agent\.json.*unknown key maxTurns/s);
@@ -57,7 +57,7 @@ test('the repo agents load without their service env set', async () => {
   const agentsDir = fileURLToPath(new URL('../../../agents', import.meta.url));
   const r = await validate({ ...layout({ 'deployment.json': config }), agentsDir, fetch: noList });
   assert.deepEqual(r.failures, []);
-  assert.ok(r.loaded > 0);
+  assert.equal(r.loaded, 12, '4 repo agents + 8 contributed workflow specs');
 });
 
 test('a placeholder session endpoint is primed, so the capacity gate is built', async () => {

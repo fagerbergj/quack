@@ -4,7 +4,7 @@ import { trendsWorkflow, TRENDS_WORKFLOW, type TrendsDeps } from './workflow.ts'
 
 export { buildTrendsCard, type TrendsCard } from './card.ts';
 export { buildTrendsFacts, diffSnapshots, type TrendsFacts } from './facts.ts';
-export { registerTrendsSchedules, startTrends, trendsKey, TRENDS_AGENT } from './jobs.ts';
+export { registerTrendsSchedules, startTrends, trendsKey } from './jobs.ts';
 export { trendsDeclaration, trendsInputs, trendsInputsOf, trendsRubric } from './rubric.ts';
 export { trendsWorkflow, TRENDS_WORKFLOW, type TrendsDeps } from './workflow.ts';
 

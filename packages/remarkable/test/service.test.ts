@@ -99,7 +99,7 @@ const distributor = await listen(
     for await (const c of req) raw += c;
     const url = new URL(req.url!, 'http://x');
     const key = decodeURIComponent(url.pathname.split('/')[2]);
-    seen.push({ key, agent: url.searchParams.get('agent'), body: JSON.parse(raw) });
+    seen.push({ key, agent: url.searchParams.get('workflow') ?? url.searchParams.get('agent'), body: JSON.parse(raw) });
     const answer = autoAnswer === undefined ? new Promise<number>((release) => gates.set(key, release)) : autoAnswer;
     arrived.forEach((f) => f());
     const status = await answer;
@@ -110,7 +110,7 @@ const distributor = await listen(
 const service = createRemarkableService({
   dbPath: ':memory:',
   distributorUrl: distributor,
-  agent: 'remarkable-ingest',
+  workflow: 'remarkable.ingest',
   client: createRmClient({ url: rm, email: EMAIL, password: PASSWORD }),
   onSettle: () => settledDocs.shift()?.(),
 });
@@ -131,7 +131,7 @@ test('ingest submits one request per document at remarkable:<id>, and an unchang
   seen.length = 0;
   await call('POST', '/ingest', { ids: ['n1', 'n2', 'n1'] });
   await service.settled();
-  assert.deepEqual(seen.map((s) => [s.key, s.agent, s.body.requestId, s.body.wait]), [['remarkable:n1', 'remarkable-ingest', '3', true], ['remarkable:n2', 'remarkable-ingest', '1', true]]);
+  assert.deepEqual(seen.map((s) => [s.key, s.agent, s.body.requestId, s.body.wait]), [['remarkable:n1', 'remarkable.ingest', '3', true], ['remarkable:n2', 'remarkable.ingest', '1', true]]);
   assert.ok(seen.every((s) => s.body.title && s.body.title === JSON.parse(s.body.input).name), 'the session title is the document name');
   assert.deepEqual((await docs()).map((d) => d.state), ['current', 'current']);
 

@@ -186,7 +186,7 @@ test('the schedules service lists the finder run once however often it registers
     assert.deepEqual(ids, ['sleeper/trade-finder/L1/2026-11-11']);
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
-    assert.partialDeepStrictEqual(listed[0], { id: ids[0], agent: 'sleeper-trade-finder', times: ['2026-11-11T10:00:00.000Z'], deadline: '2026-11-18T10:00:00.000Z', sessionKey: 'sleeper:L1:9:trade-finder', input: JSON.stringify(FINDER) });
+    assert.partialDeepStrictEqual(listed[0], { id: ids[0], workflow: 'sleeper.trade-finder', times: ['2026-11-11T10:00:00.000Z'], deadline: '2026-11-18T10:00:00.000Z', sessionKey: 'sleeper:L1:9:trade-finder', input: JSON.stringify(FINDER) });
     const noDay = { ...fixtures, '/v1/league/L1': { ...fixtures['/v1/league/L1'], settings: { waiver_type: 0 } } };
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
     const offseason = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], season_type: 'off' } };
@@ -208,7 +208,7 @@ test('the finder starts on demand under the week key', async () => {
   try {
     const finder = await post('/jobs/trade-finder/runs');
     assert.deepEqual([finder.status, await finder.json()], [202, { sessionKey: 'sleeper:L1:9:trade-finder' }]);
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrade-finder/invocations?agent=sleeper-trade-finder');
+    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrade-finder/invocations?workflow=sleeper.trade-finder');
     assert.deepEqual(JSON.parse(calls[0].body.input), FINDER);
     assert.equal((await post('/jobs/trade-finder/runs?week=x')).status, 400);
     assert.equal((await post('/jobs/trade-finder/runs', 'GET')).status, 405);

@@ -277,7 +277,7 @@ test('the schedules service lists the week with the lineup session key and deadl
     assert.equal(listed.length, 2);
     assert.equal(lineupKey('L1', 9), 'sleeper:L1:9:lineup');
     assert.partialDeepStrictEqual(listed[1], {
-      id: 'sleeper/lineup/L1/9/wed', agent: 'sleeper-lineup', times: ['2026-11-04T22:00:00.000Z'], deadline: '2026-11-06T00:15:00.000Z', sessionKey: 'sleeper:L1:9:lineup', input: JSON.stringify(INPUT),
+      id: 'sleeper/lineup/L1/9/wed', workflow: 'sleeper.lineup', times: ['2026-11-04T22:00:00.000Z'], deadline: '2026-11-06T00:15:00.000Z', sessionKey: 'sleeper:L1:9:lineup', input: JSON.stringify(INPUT),
     });
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/lineup/L1/9/sun', times: ['2026-11-08T14:00:00.000Z'], deadline: '2026-11-08T17:00:00.000Z', sessionKey: 'sleeper:L1:9:lineup' });
   } finally {
@@ -299,7 +299,7 @@ test('a lineup registered after its Wednesday run time but before the deadline s
     await schedules.tick();
     await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
     await schedules.tick();
-    assert.deepEqual(fired, ['http://d/sessions/sleeper:L1:9:lineup/invocations?agent=sleeper-lineup']);
+    assert.deepEqual(fired, ['http://d/sessions/sleeper:L1:9:lineup/invocations?workflow=sleeper.lineup']);
   } finally {
     schedulesServer.close();
     schedules.stop();
@@ -319,7 +319,7 @@ test('the lineup job starts on demand under the week session key, each click its
     assert.equal(first.status, 202);
     assert.deepEqual(await first.json(), { sessionKey: 'sleeper:L1:9:lineup' });
     await post(service, '/jobs/lineup/runs?week=9');
-    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?agent=sleeper-lineup');
+    assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
     assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
     assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
     assert.equal((await post(service, '/jobs/lineup/runs?week=x')).status, 400);

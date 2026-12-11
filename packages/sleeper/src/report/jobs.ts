@@ -5,7 +5,7 @@ import type { LineupInput } from '../lineup/facts.ts';
 import { kickoffTimes } from '../games.ts';
 import { registerSchedule, removeSchedule, type ScheduleConfig } from '../schedules.ts';
 
-export const DIGEST_AGENT = 'sleeper-digest';
+const DIGEST_WORKFLOW = 'sleeper.digest';
 /** The preview runs this long before the week's first kickoff, the recap this long after its last (games run about three and a half hours). */
 const PREVIEW_LEAD_MS = 6 * 60 * 60_000;
 export const RECAP_LAG_MS = 5 * 60 * 60_000;
@@ -23,8 +23,8 @@ export function reportRuns(kickoffs: number[], league: string, week: number) {
   const recap = { at: last + RECAP_LAG_MS, deadline: last + RECAP_LAG_MS + RECAP_STALE_MS };
   const id = (job: string) => `sleeper/${job}/${league}/${week}`;
   return [
-    { id: `${id('digest')}/preview`, agent: DIGEST_AGENT, sessionKey: digestKey(league, week), at: first - PREVIEW_LEAD_MS, deadline: first - MARGIN_MS },
-    { id: `${id('digest')}/recap`, agent: DIGEST_AGENT, sessionKey: digestKey(league, week), ...recap },
+    { id: `${id('digest')}/preview`, workflow: DIGEST_WORKFLOW, sessionKey: digestKey(league, week), at: first - PREVIEW_LEAD_MS, deadline: first - MARGIN_MS },
+    { id: `${id('digest')}/recap`, workflow: DIGEST_WORKFLOW, sessionKey: digestKey(league, week), ...recap },
   ];
 }
 
@@ -40,4 +40,4 @@ export async function registerReportSchedules(config: ScheduleConfig, client: Sl
 }
 
 /** On-demand start: each call is its own submission under the week's session key. */
-export const startDigest = (config: StartConfig, input: LineupInput) => startJob(config, DIGEST_AGENT, digestKey(input.league, input.week), input);
+export const startDigest = (config: StartConfig, input: LineupInput) => startJob(config, DIGEST_WORKFLOW, digestKey(input.league, input.week), input);

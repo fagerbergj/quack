@@ -3,7 +3,7 @@ import { digestWorkflow, DIGEST_WORKFLOW, retroWorkflow, RETRO_WORKFLOW, type Re
 
 export { buildDigestCard, buildDigestFacts, type DigestCard, type DigestFacts } from './digest.ts';
 export { buildRetroCard, buildRetroFacts, type RetroCard, type RetroFacts } from './retro.ts';
-export { DIGEST_AGENT, digestKey, registerReportSchedules, reportRuns, retroKey, startDigest } from './jobs.ts';
+export { digestKey, registerReportSchedules, reportRuns, retroKey, startDigest } from './jobs.ts';
 export { digestDeclaration, digestInputs, digestInputsOf, digestRubric, retroDeclaration, retroInputs, retroInputsOf, retroRubric } from './rubric.ts';
 export { digestWorkflow, DIGEST_WORKFLOW, retroWorkflow, RETRO_WORKFLOW, type ReportDeps } from './workflow.ts';
 
