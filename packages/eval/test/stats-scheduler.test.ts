@@ -107,6 +107,105 @@ test('summarizeRun computes pass@k, pass^k, and failureCounts; compareRuns inclu
   assert.match(md, /timeout/);
 });
 
+test('compareRuns computes per-check escalation rates accurately when agent runs inherit decisionModel from agent.json', () => {
+  const mkCheck = (criterion: string, id: string, resolvers: Record<string, number>, escalated?: Record<string, number>) => ({
+    criterion, id, label: id, weight: 1 as const, met: true, units: Object.values(resolvers).reduce((a, b) => a + b, 0),
+    resolvers, ...(escalated && { escalated }), notes: [],
+  });
+  // Legacy agent runs (no subject.inLoopJudge, no verdict.decisionModel): Clef settled vs escalated vs no-clef vs outage vs code-only.
+  const baseRun = mkRun('base');
+  const candRun = mkRun('cand');
+  const baseTrial = mkTrial({
+    runId: 'base', passed: true,
+    verdict: {
+      passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [],
+      checks: [
+        mkCheck('style', 'clef_only', { 'qwen4-35b': 5 }),
+        mkCheck('ground', 'partial', { clef: 2, 'qwen4-35b': 2 }, { unsure: 2 }),
+        mkCheck('reason', 'declared_esc', { 'qwen4-35b': 4 }, { declared: 4 }),
+        mkCheck('outage', 'clef_outage', { clef: 3 }, { outage: 1 }),
+        mkCheck('fmt', 'code_only', { code: 1 }),
+      ],
+    },
+  });
+  const candTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: {
+      passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [],
+      checks: [
+        mkCheck('style', 'clef_only', { clef: 13 }),
+        mkCheck('ground', 'partial', { clef: 3, 'qwen4-35b': 1 }, { 'pass-only-no': 1 }),
+        mkCheck('reason', 'declared_esc', { 'qwen4-35b': 6 }, { declared: 6 }),
+        mkCheck('outage', 'clef_outage', { clef: 3 }, { outage: 1 }),
+        mkCheck('unsettled', 'judge_unanswered', { clef: 5 }, { unsure: 2 }),
+        mkCheck('fmt', 'code_only', { code: 1 }),
+      ],
+    },
+  });
+  const cmp = compareRuns(baseRun, [baseTrial], candRun, [candTrial], new Map());
+  const byKey = new Map(cmp.checks.map((c) => [c.check, c]));
+  assert.equal(byKey.get('style.clef_only')?.baselineEscalationRate, 1, 'no-clef agent run settled by judge model is 100%');
+  assert.equal(byKey.get('style.clef_only')?.candidateEscalationRate, 0, 'all Clef-settled items report 0% escalation');
+  assert.equal(byKey.get('ground.partial')?.baselineEscalationRate, 0.5);
+  assert.equal(byKey.get('ground.partial')?.candidateEscalationRate, 0.25);
+  assert.equal(byKey.get('reason.declared_esc')?.candidateEscalationRate, 1);
+  assert.equal(byKey.get('outage.clef_outage')?.candidateEscalationRate, 0, 'outage is undecided, not a settled escalation');
+  assert.equal(byKey.get('unsettled.judge_unanswered')?.candidateEscalationRate, 0, 'unsettled escalations do not inflate settled resolver rate');
+  assert.equal(byKey.get('fmt.code_only')?.candidateEscalationRate, null);
+
+  // Explicit CLI inLoopJudge.decisionModel override and inLoopJudge.enabled === false branches.
+  const overrideRun: EvalRun = {
+    ...candRun,
+    subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId: 'qwen4-35b' }, inLoopJudge: { decisionModel: { provider: 'custom', modelId: 'mini-decider' } } },
+  };
+  const disabledJudgeRun: EvalRun = {
+    ...candRun,
+    subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId: 'qwen4-35b' }, inLoopJudge: { enabled: false } },
+  };
+  const overrideTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: { passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [], checks: [mkCheck('s', 'k', { 'mini-decider': 3, 'qwen4-35b': 1 })] },
+  });
+  const disabledTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: { passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [], checks: [mkCheck('s', 'k', { clef: 3 })] },
+  });
+  const overrideCmp = compareRuns(disabledJudgeRun, [disabledTrial], overrideRun, [overrideTrial], new Map());
+  assert.equal(overrideCmp.checks[0]?.baselineEscalationRate, 1, 'disabled inLoopJudge does not infer Clef');
+  assert.equal(overrideCmp.checks[0]?.candidateEscalationRate, 0.25, 'explicit inLoopJudge.decisionModel counts non-matching resolvers');
+
+  // Self-describing verdict.decisionModel works even without subject.model or inLoopJudge.
+  const noModelRun: EvalRun = { ...candRun, subject: { track: 'agent', agent: 'quack' } };
+  const selfDescTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: {
+      passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [],
+      decisionModel: 'custom-clef',
+      checks: [mkCheck('style', 'clef_only', { 'custom-clef': 4, 'other-judge': 1 })],
+    },
+  });
+  const selfCmp = compareRuns(noModelRun, [selfDescTrial], noModelRun, [selfDescTrial], new Map());
+  assert.equal(selfCmp.checks[0]?.candidateEscalationRate, 0.2);
+
+  // Regraded agent trials follow criteria.evaluatorModels.decisionModel (including when unset).
+  const regradedWithClef: EvalRun = {
+    ...candRun,
+    criteria: { track: 'agent', evaluatorModels: { judgeModel: { provider: 'local', modelId: 'qwen4-35b' }, decisionModel: { provider: 'clef', modelId: 'clef' } } },
+  };
+  const regradedNoClef: EvalRun = {
+    ...candRun,
+    criteria: { track: 'agent', evaluatorModels: { judgeModel: { provider: 'local', modelId: 'qwen4-35b' } } },
+  };
+  const mkRegraded = (resolvers: Record<string, number>) => mkTrial({
+    runId: 'cand', passed: true,
+    assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: true },
+    verdict: { passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [], checks: [mkCheck('s', 'k', resolvers)] },
+  });
+  const regCmp = compareRuns(regradedNoClef, [mkRegraded({ 'other-judge': 3 })], regradedWithClef, [mkRegraded({ clef: 3, 'qwen4-35b': 1 })], new Map());
+  assert.equal(regCmp.checks[0]?.baselineEscalationRate, 1);
+  assert.equal(regCmp.checks[0]?.candidateEscalationRate, 0.25);
+});
+
 test('scheduler drains all queued runs of the currently hot model across interleaved runs before swapping GPUs', async () => {
   const store = openEvalStore(':memory:');
   try {

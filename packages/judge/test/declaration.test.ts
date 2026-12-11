@@ -173,6 +173,7 @@ test('while the fold can go either way the unsure item escalates; when nobody ca
   const answered = fakeApi((q) => ({ type: 'bool', probability: p[q] }), () => yes);
   const v = await rejudge(answered.api, opts(rubricOf('kept', 2), decl), sealed, 'm', BACKGROUND_CONTEXT);
   assert.deepEqual(answered.escalated, ['Does it keep the rule?']);
+  assert.equal(v.decisionModel, 'clef');
   assert.deepEqual([v.checks[0].met, v.checks[0].resolvers, v.passed], [true, { clef: 2, j: 1 }, true]);
   const silent = fakeApi((q) => ({ type: 'bool', probability: p[q] }), () => 'no idea');
   const u = await rejudge(silent.api, opts(rubricOf('kept', 2), decl), sealed, 'm', BACKGROUND_CONTEXT);
