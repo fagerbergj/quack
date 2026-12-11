@@ -23,7 +23,7 @@
     "@types/node": "^24.19.2",
     "@types/ws": "^8.18.2",
     "ajv": "8.20.0",
-    "knip": "^6.51.0",
+    "knip": "^6.53.0",
     "oxlint": "^1.97.0",
     "oxlint-tsgolint": "^7.0.2009",
     "playwright": "1.65.2",
