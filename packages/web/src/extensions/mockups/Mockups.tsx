@@ -65,6 +65,7 @@ export function Mockups({ rows }: { rows: Row[] | undefined }) {
     () => (rows ?? [])
       .filter((r) => r.state !== 'archived')
       .map((r) => (r.key.startsWith('mockups:') ? `${r.key}|${r.state}|${r.pendingAsks}` : r.key))
+      .sort()
       .join(';'),
     [rows],
   );
