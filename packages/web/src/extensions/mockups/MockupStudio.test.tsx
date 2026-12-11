@@ -44,6 +44,7 @@ describe('Mockup Studio extension', () => {
       mockups: [
         { key: 'mockups:m1', title: 'Settings Redesign', draft: 1, proposed: 1, pendingApproval: true },
         { key: 'mockups:m2', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, pendingApproval: false },
+        { key: 'home:main', title: 'Inline Prototype', draft: 1, pendingApproval: false },
       ],
     },
     'PATCH /sessions/mockups%3Am1/asks/app-1': { ok: true },
@@ -75,10 +76,12 @@ describe('Mockup Studio extension', () => {
     const rows: Row[] = [
       { ...base, key: 'mockups:m1', title: 'Settings Redesign', pendingAsks: 1 },
       { ...base, key: 'mockups:m2', title: 'Budget Tracker', pendingAsks: 0 },
+      { ...base, key: 'home:main', agent: 'quack', title: 'Home', pendingAsks: 0 },
     ];
     render(<Mockups rows={rows} />);
     expect(await screen.findByRole('link', { name: /Settings Redesign/ })).toHaveAttribute('href', '#/s/mockups%3Am1');
     expect(screen.getByRole('link', { name: /Budget Tracker/ })).toHaveAttribute('href', '#/s/mockups%3Am2');
+    expect(screen.getByRole('link', { name: /Inline Prototype/ })).toHaveAttribute('href', '#/s/home%3Amain');
 
     // Intercept the generated UUID session POST regardless of UUID suffix.
     vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-0000-0000-000000000001');

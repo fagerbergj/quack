@@ -140,7 +140,12 @@ test('artifact_schema lists kinds and returns schemas; deliver_artifact seals wo
   assert.equal(unknownDeliver.isError, true);
   assert.match(textOf(unknownDeliver as never), /artifact_schema/);
 
-  // No-arg artifactDeliveryExtension() still installs write/edit/bash wrappers for session-registered kinds.
-  const dynamicExt = artifactDeliveryExtension() as unknown as { wraps?: unknown[] };
+  // No-arg artifactDeliveryExtension() wraps write/edit/bash dynamically and records written hashes for registered file-backed kinds.
+  const dynamicExt = artifactDeliveryExtension() as unknown as { wraps?: Array<{ wrap: (t: ToolRegistration) => ToolRegistration }> };
   assert.equal(dynamicExt.wraps?.length, 3);
+  const trackDoc = { kinds: {} as Record<string, { versions: SealedArtifact[]; written?: { hash: string; input: string } }> };
+  const trackApi = { ...callApi(trackDoc).api, env: api.env } as unknown as ToolExecutionApi;
+  const wrappedWrite = dynamicExt.wraps![0]!.wrap({ name: 'write', execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }) } as unknown as ToolRegistration);
+  await wrappedWrite.execute({ path: 'artifacts/doc.md' }, trackApi, BACKGROUND_CONTEXT);
+  assert.ok(trackDoc.kinds['test.doc']?.written?.hash, 'expected no-arg delivery wrapper to record written hash');
 });

@@ -29,7 +29,8 @@
     "packages/runtime": {
       "entry": [
         "src/extensions/coding.ts",
-        "src/extensions/codemode.ts"
+        "src/extensions/codemode.ts",
+        "src/extensions/delivery.ts"
       ],
       "ignoreDependencies": [
         "@quack/contracts",
