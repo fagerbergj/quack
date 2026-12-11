@@ -401,12 +401,34 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   return { ...raw, model, ...(reasoningEffort && { reasoningEffort }) } as AgentDefinition;
 }
 
-const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'aliases', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention', 'compaction'];
+const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'aliases', 'model', 'reasoningEffort', 'prompt', 'extensions', 'profiles', 'exec', 'retention', 'compaction'];
+const PROFILE_KEYS = ['extensions', 'inheritPrompt', 'retention', 'description', 'aliases'];
 const NAME = /^[\w-][\w.-]*$/;
+const validExtensionsMap = (ext: unknown) => isObject(ext) && Object.entries(ext).every(([k, v]) => NAME.test(k) && isObject(v));
+const validAliases = (v: unknown) => Array.isArray(v) && v.every((a) => typeof a === 'string' && NAME.test(a));
+
+function oneProfileProblems(name: string, raw: unknown): string[] {
+  const at = `profiles.${name}`;
+  if (!NAME.test(name)) return [`${at} name must match ^[\\w-][\\w.-]*$`];
+  if (!isObject(raw)) return [`${at} must be an object`];
+  const problems = Object.keys(raw).filter((k) => !PROFILE_KEYS.includes(k)).map((k) => `${at}.${k} is not a profile key`);
+  if (!validExtensionsMap(raw.extensions)) problems.push(`${at}.extensions must be an object of name to config object`);
+  if (raw.inheritPrompt !== undefined && typeof raw.inheritPrompt !== 'boolean') problems.push(`${at}.inheritPrompt must be a boolean`);
+  if (raw.description !== undefined && typeof raw.description !== 'string') problems.push(`${at}.description must be a string`);
+  if (raw.aliases !== undefined && !validAliases(raw.aliases)) problems.push(`${at}.aliases must be a list of valid agent names`);
+  return [...problems, ...retentionProblems(raw.retention).map((p) => `${at}.${p}`)];
+}
+
+function profilesProblems(profiles: unknown): string[] {
+  if (profiles === undefined) return [];
+  if (!isObject(profiles)) return ['profiles must be an object of name to profile'];
+  return Object.entries(profiles).flatMap(([name, raw]) => oneProfileProblems(name, raw));
+}
+
 const BUNDLE_FIELDS: Array<[string, (v: unknown) => boolean, string]> = [
   ['status', (v) => v === 'draft' || v === 'promoted', 'status must be draft or promoted'],
   ['description', (v) => typeof v === 'string', 'description must be a string'],
-  ['aliases', (v) => Array.isArray(v) && v.every((a) => typeof a === 'string' && NAME.test(a)), 'aliases must be a list of valid agent names'],
+  ['aliases', validAliases, 'aliases must be a list of valid agent names'],
   ['model', (v) => typeof v === 'string' && /^[^/]+\/.+$/.test(v), 'model must be "provider/model"'],
   ['reasoningEffort', validEffort, EFFORT_MESSAGE],
   ['prompt', (v) => typeof v === 'string' && /^[^/\\]+$/.test(v), 'prompt must be a bare file name'],
@@ -419,9 +441,8 @@ export function bundleProblems(raw: unknown): string[] {
   if (typeof raw.name !== 'string' || !NAME.test(raw.name)) problems.push('name must match ^[\\w-][\\w.-]*$');
   if (!positive(raw.version)) problems.push('version must be a positive integer');
   for (const [key, ok, message] of BUNDLE_FIELDS) if (raw[key] !== undefined && !ok(raw[key])) problems.push(message);
-  const ext = raw.extensions;
-  if (!isObject(ext) || !Object.entries(ext).every(([k, v]) => NAME.test(k) && isObject(v))) problems.push('extensions must be an object of name to config object');
-  return [...problems, ...(raw.exec === undefined ? [] : execProblems('exec', raw.exec, false)), ...retentionProblems(raw.retention), ...compactionProblems(raw.compaction)];
+  if (!validExtensionsMap(raw.extensions)) problems.push('extensions must be an object of name to config object');
+  return [...problems, ...profilesProblems(raw.profiles), ...(raw.exec === undefined ? [] : execProblems('exec', raw.exec, false)), ...retentionProblems(raw.retention), ...compactionProblems(raw.compaction)];
 }
 
 /** The variables the extensions an agent definition selects declare, for the session process to receive (and drop once read). */

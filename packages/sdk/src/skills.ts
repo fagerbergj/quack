@@ -123,12 +123,35 @@ export function createLoadSkillTool(skills: SkillDef[]): ToolRegistration {
   }) as ToolRegistration;
 }
 
-/** Session extension exposing a compact skill index in the system prompt and the `load_skill` tool. */
-export function skillsExtension(skills: SkillDef[]): Extension {
-  const index = renderSkillIndex(skills);
+/** Scoping options for `skillsExtension`: allowlist (`only`), denylist (`exclude`), and eagerly injected system-prompt bodies (`preload`). */
+export type SkillsExtensionOptions = {
+  only?: readonly string[];
+  exclude?: readonly string[];
+  preload?: readonly string[];
+};
+
+function selectSkills(skills: readonly SkillDef[], opts?: SkillsExtensionOptions): { preloaded: SkillDef[]; indexed: SkillDef[] } {
+  const only = opts?.only !== undefined ? new Set(opts.only) : undefined;
+  const exclude = opts?.exclude?.length ? new Set(opts.exclude) : undefined;
+  const preload = opts?.preload?.length ? new Set(opts.preload) : undefined;
+  const active = skills.filter((s) => (!only || only.has(s.name)) && !exclude?.has(s.name));
+  return {
+    preloaded: preload ? active.filter((s) => preload.has(s.name)) : [],
+    indexed: preload ? active.filter((s) => !preload.has(s.name)) : active,
+  };
+}
+
+/** Session extension exposing preloaded skill sections, a compact skill index, and `load_skill` for remaining skills. */
+export function skillsExtension(skills: SkillDef[], opts?: SkillsExtensionOptions): Extension {
+  const { preloaded, indexed } = selectSkills(skills, opts);
+  const index = renderSkillIndex(indexed);
+  const sections = [
+    ...preloaded.map((s) => section(`skill:${s.name}`, () => s.body)),
+    ...(index ? [section('skills', () => index)] : []),
+  ];
   return defineExtension({
     name: 'quack.skills',
-    tools: [createLoadSkillTool(skills)],
-    ...(index ? { sections: [section('skills', () => index)] } : {}),
+    tools: indexed.length ? [createLoadSkillTool(indexed)] : [],
+    ...(sections.length ? { sections } : {}),
   });
 }

@@ -11,7 +11,7 @@ test('define_contract starts the contracts agent on the description in a session
   const started = await defineContract.start({ description: 'Define GET /x   for the page' }, { distributorUrl: 'http://d', fetch: fakeFetch, env: {} });
   assert.match(started.session, /^contracts:[0-9a-f-]{36}$/);
   assert.equal(started.title, 'Define GET /x for the page');
-  assert.equal(sent[0].url, `http://d/sessions/${encodeURIComponent(started.session)}/invocations?agent=contracts`);
+  assert.equal(sent[0].url, `http://d/sessions/${encodeURIComponent(started.session)}/invocations?agent=quack`);
   assert.equal(sent[0].body.input, 'Define GET /x   for the page');
   await assert.rejects(defineContract.start({ description: 'q' }, { distributorUrl: 'http://d', fetch: (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch, env: {} }), /HTTP 500/);
 });

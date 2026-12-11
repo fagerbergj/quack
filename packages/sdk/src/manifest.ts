@@ -4,6 +4,17 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SealedArtifact } from './artifacts.ts';
 import type { DeploymentFile } from './extensions.ts';
 
+/** Isolated session profile declared under an agent bundle's `profiles` map. */
+export type AgentProfileSpec = {
+  extensions: Record<string, Record<string, unknown>>;
+  /** When true, inherits the parent agent's `prompt` file; otherwise runs with only its own extension/preloaded-skill sections. */
+  inheritPrompt?: boolean;
+  retention?: { idleDays: number };
+  description?: string;
+  /** Legacy agent bundle names (e.g. 'reviewer') that resolve to this profile. */
+  aliases?: readonly string[];
+};
+
 /** Self-contained bundle metadata for a contributed workflow so it runs without a stub directory under agents/. */
 export type WorkflowSpec = {
   /** System prompt text for LLM steps in this workflow. */
@@ -174,4 +185,41 @@ export function workflowBundles(manifests: readonly ExtensionManifest[]): Workfl
 /** Resolves a contributed workflow bundle by canonical workflow id or legacy alias. */
 export function resolveWorkflowBundle(bundles: readonly WorkflowBundle[], name: string): WorkflowBundle | undefined {
   return bundles.find((b) => b.name === name) ?? bundles.find((b) => b.aliases?.includes(name));
+}
+
+function inheritedParentFields(parent: Record<string, unknown>, inheritPrompt?: boolean): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (inheritPrompt && typeof parent.prompt === 'string') out.prompt = parent.prompt;
+  if (typeof parent.model === 'string') out.model = parent.model;
+  if (typeof parent.reasoningEffort === 'string') out.reasoningEffort = parent.reasoningEffort;
+  if (parent.exec !== undefined) out.exec = parent.exec;
+  if (parent.compaction !== undefined) out.compaction = parent.compaction;
+  return out;
+}
+
+function buildProfileBundle(parent: Record<string, unknown>, profileName: string, spec: AgentProfileSpec, basePrompt: string): WorkflowBundle {
+  const canonical = `${String(parent.name)}.${profileName}`;
+  const inherited = inheritedParentFields(parent, spec.inheritPrompt);
+  const meta = {
+    ...(spec.retention && { retention: spec.retention }),
+    ...(spec.description && { description: spec.description }),
+    ...(spec.aliases?.length && { aliases: [...spec.aliases] }),
+  };
+  const definition: Record<string, unknown> = {
+    name: canonical,
+    version: typeof parent.version === 'number' ? parent.version : 1,
+    status: parent.status === 'promoted' ? 'promoted' : 'draft',
+    ...inherited,
+    extensions: structuredClone(spec.extensions),
+    ...meta,
+  };
+  return { name: canonical, prompt: inherited.prompt ? basePrompt : '', definition, ...meta };
+}
+
+/** Expands `profiles` declared inside an agent bundle into isolated synthesized bundles keyed as `<agent>.<profile>`. */
+export function expandProfiles(def: Record<string, unknown>, basePrompt = ''): WorkflowBundle[] {
+  if (typeof def.name !== 'string' || !def.profiles || typeof def.profiles !== 'object' || Array.isArray(def.profiles)) return [];
+  return Object.entries(def.profiles as Record<string, unknown>)
+    .filter((entry): entry is [string, AgentProfileSpec] => Boolean(entry[1]) && typeof entry[1] === 'object' && !Array.isArray(entry[1]))
+    .map(([profileName, spec]) => buildProfileBundle(def, profileName, spec, basePrompt));
 }

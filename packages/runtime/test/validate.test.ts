@@ -57,7 +57,7 @@ test('the repo agents load without their service env set', async () => {
   const agentsDir = fileURLToPath(new URL('../../../agents', import.meta.url));
   const r = await validate({ ...layout({ 'deployment.json': config }), agentsDir, fetch: noList });
   assert.deepEqual(r.failures, []);
-  assert.equal(r.loaded, 12, '4 repo agents + 8 contributed workflow specs');
+  assert.equal(r.loaded, 11, '3 repo agents + 8 contributed workflow specs');
 });
 
 test('a placeholder session endpoint is primed, so the capacity gate is built', async () => {
@@ -106,4 +106,30 @@ test('validate checks contributed workflow specs and resolves legacy workflow sn
   const bad = await validate({ ...layout({ 'deployment.json': config }), fetch: noList, workflows: badWf });
   assert.equal(bad.failures.length, 1);
   assert.match(bad.failures[0]!, /workflow:bad\.wf.*unknown extension bogus/s);
+});
+
+test('validate checks agent profiles and resolves legacy pinned snapshots against profile aliases', async () => {
+  const parent = {
+    name: 'quack', version: 20, status: 'promoted', prompt: 'prompt.md',
+    extensions: { coding: {} },
+    profiles: {
+      reviewer: { aliases: ['reviewer'], extensions: { coding: {}, skills: { only: ['research'], preload: ['research'] } } },
+    },
+  };
+  const legacyReviewer = { name: 'reviewer', version: 10, model: 'local/gone', prompt: 'prompt.md', extensions: { coding: {} } };
+  const o = layout({
+    'deployment.json': config,
+    'agents/quack/agent.json': parent,
+    'agents/quack/prompt.md': 'Generalist.',
+    'data/s1/agent-def/agent.json': legacyReviewer,
+    'data/s1/agent-def/prompt.md': 'Old reviewer.',
+  });
+  const r = await validate({ ...o, fetch: noList, workflows: [] });
+  assert.deepEqual(r.failures, []);
+  assert.equal(r.loaded, 3, 'validates parent agent, its profile, and the legacy pinned snapshot');
+
+  const badParent = { ...parent, profiles: { broken: { extensions: { bogus: {} } } } };
+  const bad = await validate({ ...layout({ 'deployment.json': config, 'agents/quack/agent.json': badParent, 'agents/quack/prompt.md': 'x' }), fetch: noList, workflows: [] });
+  assert.equal(bad.failures.length, 1);
+  assert.match(bad.failures[0]!, /profile:quack\.broken.*unknown extension bogus/s);
 });

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { agentSpec, bundleProblems, declaredEnv, deploymentEnv, loadAgent, parseDefinition, parseDeployment, resolveDeployment, type DeploymentConfig } from '@quack/session';
-import { primeSessionEndpoint, resolveWorkflowBundle, workflowBundles, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
+import { expandProfiles, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
 import { catalog, deploymentExtensions, manifests } from './catalog.ts';
 
 export interface Validation { loaded: number; failures: string[] }
@@ -17,32 +17,52 @@ export function extensionProblems(extensions: DeploymentConfig['extensions'], li
   });
 }
 
-type RepoDef = { path: string; name: string; def: { aliases?: string[] } };
+type RepoDef = { path: string; name: string; def: Record<string, unknown> & { aliases?: string[] } };
 
-async function checkWorkflow(wf: WorkflowBundle, deployment: DeploymentConfig) {
-  const bad = bundleProblems(wf.definition);
+async function checkSynthesized(bundle: WorkflowBundle, deployment: DeploymentConfig) {
+  const bad = bundleProblems(bundle.definition);
   if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
-  const extensions = (wf.definition.extensions as Record<string, unknown>) ?? {};
+  const extensions = (bundle.definition.extensions as Record<string, unknown>) ?? {};
   for (const name of declaredEnv(extensions, catalog)) process.env[name] ??= 'placeholder';
-  await agentSpec(parseDefinition(wf.definition, deployment, catalog), catalog, deploymentExtensions);
+  await agentSpec(parseDefinition(bundle.definition, deployment, catalog), catalog, deploymentExtensions);
 }
 
-async function checkBundlePath(path: string, isRepo: boolean, repoDefs: RepoDef[], wfs: readonly WorkflowBundle[], deployment: DeploymentConfig) {
+function readRepoProfiles(repoDefs: readonly RepoDef[]): WorkflowBundle[] {
+  return repoDefs.flatMap((r) => {
+    if (bundleProblems(r.def).length) return [];
+    const promptPath = typeof r.def.prompt === 'string' ? join(dirname(r.path), r.def.prompt) : undefined;
+    const basePrompt = promptPath && existsSync(promptPath) ? readFileSync(promptPath, 'utf8') : '';
+    return expandProfiles(r.def, basePrompt);
+  });
+}
+
+async function checkSynthesizedList(list: readonly WorkflowBundle[], kind: 'workflow' | 'profile', deployment: DeploymentConfig, result: Validation) {
+  for (const item of list) {
+    try {
+      await checkSynthesized(item, deployment);
+      result.loaded++;
+    } catch (err) {
+      result.failures.push(`${kind}:${item.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+}
+
+async function checkBundlePath(path: string, isRepo: boolean, repoDefs: RepoDef[], synthesized: readonly WorkflowBundle[], deployment: DeploymentConfig) {
   // Factories throw on unset service env; a placeholder lets them build without contacting anything.
   const def = JSON.parse(readFileSync(path, 'utf8'));
   // Only repo bundles meet the strict contract; a session's pinned copy is history and loads through the shims.
   const bad = isRepo ? bundleProblems(def) : [];
   if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
   for (const name of declaredEnv(def.extensions ?? {}, catalog)) process.env[name] ??= 'placeholder';
-  // A session runs on its agent's current bundle (including aliases and contributed workflows) for model and judge, so that is what is checked.
+  // A session runs on its agent's current bundle (including aliases, profiles, and contributed workflows) for model and judge, so that is what is checked.
   const current = isRepo
     ? undefined
     : (repoDefs.find((r) => r.name === def.name) ?? repoDefs.find((r) => r.def.aliases?.includes(def.name)))?.def
-      ?? resolveWorkflowBundle(wfs, def.name)?.definition;
+      ?? resolveWorkflowBundle(synthesized, def.name)?.definition;
   await loadAgent(path, deployment, catalog, deploymentExtensions, current);
 }
 
-/** Loads every bundle under agentsDir, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
+/** Loads every bundle under agentsDir, its profiles, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
 export async function validate(opts: { config: string; agentsDir: string; dataDir: string; fetch?: typeof fetch; workflows?: readonly WorkflowBundle[] }): Promise<Validation> {
   // Models are listed from the providers; a provider that cannot be reached falls back to its hand-written entries.
   const deployment = await resolveDeployment(parseDeployment(JSON.parse(readFileSync(opts.config, 'utf8'))), opts.fetch);
@@ -50,26 +70,22 @@ export async function validate(opts: { config: string; agentsDir: string; dataDi
   if (settingsProblems.length) throw new Error(`invalid deployment config:\n- ${settingsProblems.join('\n- ')}`);
   const repo = subdirs(opts.agentsDir).map((d) => join(d, 'agent.json'));
   const repoDefs: RepoDef[] = repo.filter(existsSync).flatMap((p) => {
-    try { return [{ path: p, name: basename(dirname(p)), def: JSON.parse(readFileSync(p, 'utf8')) as { aliases?: string[] } }]; }
+    try { return [{ path: p, name: basename(dirname(p)), def: JSON.parse(readFileSync(p, 'utf8')) as RepoDef['def'] }]; }
     catch { return []; }
   });
   const wfs = opts.workflows ?? workflowBundles(manifests);
+  const profiles = readRepoProfiles(repoDefs);
   const paths = [...repo, ...subdirs(opts.dataDir).map((d) => join(d, 'agent-def', 'agent.json'))].filter(existsSync);
   const result: Validation = { loaded: 0, failures: [] };
   for (const name of deploymentEnv(deploymentExtensions)) process.env[name] ??= 'placeholder';
   // Extensions reach their apps through the endpoint a launch primes; a placeholder one is never called here.
   primeSessionEndpoint({ url: 'http://placeholder', token: 'placeholder' });
-  for (const wf of wfs) {
-    try {
-      await checkWorkflow(wf, deployment);
-      result.loaded++;
-    } catch (err) {
-      result.failures.push(`workflow:${wf.name}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
+  await checkSynthesizedList(wfs, 'workflow', deployment, result);
+  await checkSynthesizedList(profiles, 'profile', deployment, result);
+  const synthesized = [...profiles, ...wfs];
   for (const path of paths) {
     try {
-      await checkBundlePath(path, repo.includes(path), repoDefs, wfs, deployment);
+      await checkBundlePath(path, repo.includes(path), repoDefs, synthesized, deployment);
       result.loaded++;
     } catch (err) {
       result.failures.push(`${path}: ${err instanceof Error ? err.message : String(err)}`);

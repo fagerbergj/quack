@@ -8,7 +8,7 @@ export { gate, SealRefused, type ApprovalChecks, type GateEvent, type GatePoint,
 export { inputTooLarge, MODEL_RETRY, retryModelCall, retryEngineBusy, transientModelError, type RetrySeams } from './model-retry.ts';
 export { gateGenerations, hasPendingWork, inSessionSlot, observeGeneration, onGeneration, onRunEnded, onWaiting, registerPendingWork, runEnded, modelWait, whileWaiting, type Generation, type GenerationGate, type GenerationRequest, type ModelWait, type PendingWorkCheck } from './signals.ts';
 export { isRootOnlyExtension, isRootOnlyTool, rootOnlyExtension, rootOnlyTool } from './root-only.ts';
-export { resolveWorkflowBundle, workflowBundles, type App, type AppContext, type ArtifactNotification, type PageRoute, type Action, type ActionContext, type ContributedWorkflow, type ContributedWorkflows, type DeploymentView, type Dispatch, type DispatchingExtension, type Resume, type SubmitResult, type EvalAdapter, type EvalService, type ExtensionManifest, type LoopEvent, type ProxiedService, type RecordedSession, type RunEnded, type WorkflowBundle, type WorkflowSpec } from './manifest.ts';
+export { expandProfiles, resolveWorkflowBundle, workflowBundles, type AgentProfileSpec, type App, type AppContext, type ArtifactNotification, type PageRoute, type Action, type ActionContext, type ContributedWorkflow, type ContributedWorkflows, type DeploymentView, type Dispatch, type DispatchingExtension, type Resume, type SubmitResult, type EvalAdapter, type EvalService, type ExtensionManifest, type LoopEvent, type ProxiedService, type RecordedSession, type RunEnded, type WorkflowBundle, type WorkflowSpec } from './manifest.ts';
 export { appEndpoint, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, type SessionSubmission } from './http.ts';
 export { checkedSettings, extensionDbPath, extensionEntry, readDeploymentFile, storeFor, type DeploymentFile, type ExtensionEntry, type StoreChoice, type StoreEntry } from './extensions.ts';
 export { PageError, pageCursor } from './page.ts';
@@ -17,5 +17,5 @@ export { escapeTerm, unescapeTerm } from './query.ts';
 export { approvalOpenedData, artifactDeliveredData, artifactSealedData, assertSealFits, eventBytes, EVENT_MAX_BYTES } from './channel.ts';
 export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './title.ts';
 export { appMcpCaller, appMcpExtension, createMcpClient, createMcpHandler, deferredFromConfig, deferTools, MCP_PROTOCOL_VERSION, mcpExtension, mcpToolsToRegistrations, type McpClientOptions, type McpExtensionOptions, type McpServerOptions, type McpToolAnnotations, type McpToolDef, type McpToolInfo } from './mcp.ts';
-export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, type SkillDef } from './skills.ts';
+export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, type SkillDef, type SkillsExtensionOptions } from './skills.ts';
 export { evalNow, evalNowMs } from './clock.ts';

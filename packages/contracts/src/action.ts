@@ -13,7 +13,7 @@ export const defineContract: Action<typeof params> = {
     const id = randomUUID();
     const session = `contracts:${id}`;
     const title = draftTitle(description);
-    const res = await submitToSession(ctx.distributorUrl, { key: session, agent: 'contracts', title, requestId: `home-contract:${id}`, input: description }, ctx.fetch);
+    const res = await submitToSession(ctx.distributorUrl, { key: session, agent: 'quack', title, requestId: `home-contract:${id}`, input: description }, ctx.fetch);
     if (!res.ok) throw new Error(`the distributor refused the contract: HTTP ${res.status}`);
     return { session, title };
   },

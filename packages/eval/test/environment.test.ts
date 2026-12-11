@@ -545,6 +545,33 @@ test('mergeAgentBundle resolves contributed workflow bundles by canonical name o
     );
     assert.equal(JSON.parse(readFileSync(patchedPath, 'utf8')).prompt, 'custom.md');
     assert.equal(readFileSync(join(patchedOut, 'custom.md'), 'utf8'), 'Patched prompt.');
+
+    // Agent aliases and profiles resolve from agents/*/agent.json.
+    const quackDir = join(emptyAgents, 'quack');
+    mkdirSync(quackDir, { recursive: true });
+    writeFileSync(join(quackDir, 'prompt.md'), 'Generalist prompt.');
+    writeFileSync(join(quackDir, 'agent.json'), JSON.stringify({
+      name: 'quack', version: 20, status: 'promoted', prompt: 'prompt.md',
+      aliases: ['contracts'],
+      extensions: { coding: {}, home: {} },
+      profiles: {
+        reviewer: { aliases: ['reviewer'], extensions: { coding: {}, github: {}, skills: { only: ['pr-review'], preload: ['pr-review'] } } },
+      },
+    }));
+    const aliasOut = join(dir, 'alias-out');
+    const aliasPath = mergeAgentBundle(emptyAgents, { track: 'agent', agent: 'contracts' }, aliasOut, wfs);
+    const aliasDef = JSON.parse(readFileSync(aliasPath, 'utf8'));
+    assert.equal(aliasDef.name, 'quack');
+    assert.equal(aliasDef.extensions.home, undefined, 'home is still stripped for offline eval');
+    assert.equal(readFileSync(join(aliasOut, 'prompt.md'), 'utf8'), 'Generalist prompt.');
+
+    const profileOut = join(dir, 'profile-out');
+    const profilePath = mergeAgentBundle(emptyAgents, { track: 'agent', agent: 'reviewer' }, profileOut, wfs);
+    const profileDef = JSON.parse(readFileSync(profilePath, 'utf8'));
+    assert.equal(profileDef.name, 'quack.reviewer');
+    assert.equal(profileDef.prompt, undefined);
+    assert.equal(existsSync(join(profileOut, 'prompt.md')), false, 'isolated profile writes no parent prompt.md');
+    assert.deepEqual(profileDef.extensions.skills, { only: ['pr-review'], preload: ['pr-review'] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

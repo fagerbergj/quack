@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi, ToolRegistration } from '@earendil-works/pi-durable';
-import { loadSkillsDir, parseSkillMarkdown, skillsExtension } from '../src/index.ts';
+import { expandProfiles, loadSkillsDir, parseSkillMarkdown, resolveWorkflowBundle, skillsExtension } from '../src/index.ts';
 
 const BRIEFING_MD = `---
 name: daily-briefing
@@ -114,4 +114,80 @@ test('skillsExtension renders a compact index and load_skill returns body + addT
   const missing = await loadTool.execute({ name: 'nope' }, api, BACKGROUND_CONTEXT);
   assert.equal(missing.isError, true);
   assert.match(JSON.stringify(missing.output), /daily-briefing/);
+});
+
+test('skillsExtension supports only, exclude, and preload options without leaking excluded skills or extra load_skill tools', () => {
+  const skills = [
+    parseSkillMarkdown(BRIEFING_MD, 'daily-briefing/SKILL.md'),
+    parseSkillMarkdown(MOCKUP_MD, 'ui-mockup/SKILL.md'),
+  ];
+
+  // Exclude hides a skill from the index and from load_skill.
+  const excluded = skillsExtension(skills, { exclude: ['ui-mockup'] }) as unknown as {
+    tools: ToolRegistration[];
+    sections: Array<{ name: string; render: () => string }>;
+  };
+  assert.equal(excluded.sections.length, 1);
+  assert.match(excluded.sections[0]!.render(), /daily-briefing/);
+  assert.doesNotMatch(excluded.sections[0]!.render(), /ui-mockup/);
+  assert.equal(excluded.tools.length, 1);
+
+  // Preloading the sole allowed skill injects its body directly and omits the index + load_skill tool.
+  const preloaded = skillsExtension(skills, { only: ['ui-mockup'], preload: ['ui-mockup'] }) as unknown as {
+    tools: ToolRegistration[];
+    sections: Array<{ key: string; render: () => string }>;
+  };
+  assert.deepEqual(preloaded.tools, []);
+  assert.deepEqual(preloaded.sections.map((s) => s.key), ['skill:ui-mockup']);
+  assert.match(preloaded.sections[0]!.render(), /Write self-contained HTML/);
+  assert.doesNotMatch(preloaded.sections[0]!.render(), /Available skills/);
+
+  // Preloading one skill while leaving another indexed renders both sections and only indexes the non-preloaded skill.
+  const mixed = skillsExtension(skills, { preload: ['daily-briefing'] }) as unknown as {
+    tools: ToolRegistration[];
+    sections: Array<{ key: string; render: () => string }>;
+  };
+  assert.deepEqual(mixed.sections.map((s) => s.key), ['skill:daily-briefing', 'skills']);
+  assert.match(mixed.sections[0]!.render(), /Check today's calendar events/);
+  assert.match(mixed.sections[1]!.render(), /ui-mockup/);
+  assert.doesNotMatch(mixed.sections[1]!.render(), /daily-briefing/);
+  assert.equal(mixed.tools.length, 1);
+});
+
+test('expandProfiles synthesizes isolated profile bundles with canonical names, aliases, and prompt isolation', () => {
+  const def = {
+    name: 'quack',
+    version: 20,
+    status: 'promoted',
+    prompt: 'prompt.md',
+    extensions: { home: {}, google: {} },
+    profiles: {
+      reviewer: {
+        aliases: ['reviewer'],
+        retention: { idleDays: 14 },
+        description: 'Isolated PR reviewer',
+        extensions: { coding: {}, github: {}, skills: { only: ['pr-review'], preload: ['pr-review'] } },
+      },
+      helper: {
+        inheritPrompt: true,
+        extensions: { coding: {} },
+      },
+    },
+  };
+  const profiles = expandProfiles(def, 'Base quack instructions.');
+  assert.deepEqual(profiles.map((p) => p.name), ['quack.reviewer', 'quack.helper']);
+
+  const rev = resolveWorkflowBundle(profiles, 'reviewer');
+  assert.ok(rev && rev.name === 'quack.reviewer');
+  assert.equal(rev.definition.version, 20);
+  assert.equal(rev.definition.status, 'promoted');
+  assert.equal(rev.definition.prompt, undefined, 'isolated profile omits parent prompt unless inheritPrompt is true');
+  assert.equal(rev.prompt, '');
+  assert.deepEqual(rev.definition.extensions, { coding: {}, github: {}, skills: { only: ['pr-review'], preload: ['pr-review'] } });
+  assert.deepEqual(rev.retention, { idleDays: 14 });
+
+  const helper = resolveWorkflowBundle(profiles, 'quack.helper');
+  assert.ok(helper);
+  assert.equal(helper.definition.prompt, 'prompt.md');
+  assert.equal(helper.prompt, 'Base quack instructions.');
 });
