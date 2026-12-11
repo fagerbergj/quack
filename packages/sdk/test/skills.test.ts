@@ -20,7 +20,9 @@ tools: [gmail_search, calendar_events, deliver_artifact]
 
 const MOCKUP_MD = `---
 name: ui-mockup
-description: Design interactive HTML/CSS prototypes.
+description: >
+  Design interactive HTML/CSS prototypes
+  for live review.
 tools:
   - artifact_schema
   - deliver_artifact
@@ -30,7 +32,7 @@ tools:
 Write self-contained HTML to artifacts/mockup.html.
 `;
 
-test('parseSkillMarkdown parses inline and block tool lists, hashes content, and rejects invalid frontmatter', () => {
+test('parseSkillMarkdown parses inline, block, and multi-line fields, hashes content, and rejects invalid frontmatter', () => {
   const briefing = parseSkillMarkdown(BRIEFING_MD, 'daily-briefing/SKILL.md');
   assert.equal(briefing.name, 'daily-briefing');
   assert.equal(briefing.description, 'Build a morning dashboard from Gmail and Calendar.');
@@ -39,6 +41,7 @@ test('parseSkillMarkdown parses inline and block tool lists, hashes content, and
   assert.match(briefing.hash, /^[a-f0-9]{64}$/);
 
   const mockup = parseSkillMarkdown(MOCKUP_MD, 'ui-mockup/SKILL.md');
+  assert.equal(mockup.description, 'Design interactive HTML/CSS prototypes for live review.');
   assert.deepEqual(mockup.tools, ['artifact_schema', 'deliver_artifact']);
 
   assert.throws(() => parseSkillMarkdown('# No frontmatter', 'bad/SKILL.md'), /frontmatter/i);
@@ -85,6 +88,7 @@ test('skillsExtension renders a compact index and load_skill returns body + addT
   const loadTool = ext.tools.find((t) => t.name === 'load_skill')!;
   const api = {
     agent: async () => ({
+      tools: [{ name: 'deliver_artifact' }],
       deferred: [
         { name: 'gmail_search' },
         { name: 'calendar_events' },
@@ -96,8 +100,13 @@ test('skillsExtension renders a compact index and load_skill returns body + addT
   const ok = await loadTool.execute({ name: 'daily-briefing' }, api, BACKGROUND_CONTEXT);
   assert.equal(ok.isError, undefined);
   assert.match(JSON.stringify(ok.output), /Check today's calendar events/);
-  // deliver_artifact is not in deferred, so only gmail_search and calendar_events are added.
+  // deliver_artifact is already offered, so only gmail_search and calendar_events are added and nothing is missing.
   assert.deepEqual((ok as { control?: { addTools?: string[] } }).control?.addTools, ['gmail_search', 'calendar_events']);
+  assert.doesNotMatch(JSON.stringify(ok.output), /Unavailable tools/);
+
+  // Declared tools absent from both offered and deferred are reported explicitly rather than dropped silently.
+  const partial = await loadTool.execute({ name: 'ui-mockup' }, api, BACKGROUND_CONTEXT);
+  assert.match(JSON.stringify(partial.output), /Unavailable tools in this session: artifact_schema/);
 
   const missing = await loadTool.execute({ name: 'nope' }, api, BACKGROUND_CONTEXT);
   assert.equal(missing.isError, true);

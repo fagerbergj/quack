@@ -6,7 +6,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadAgent, parseDeployment } from '@quack/session';
 import { catalog } from '../src/catalog.ts';
-import { primeSessionEndpoint } from '@quack/sdk';
+import { loadSkillsDir, primeSessionEndpoint } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
 
@@ -113,6 +113,13 @@ test('the shipped quack definition loads with the home tools, offering every ext
     'read_archive', 'read_session', 'render_ui', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent', 'tool_search',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
+  // Every tool declared by a shipped skill in skills/ must exist on the shipped quack bundle.
+  const available = new Set(tools.map((t) => t.name));
+  const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));
+  assert.ok(skills.length > 0, 'expected at least one shipped skill');
+  for (const skill of skills) {
+    for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
+  }
 });
 
 test('the shipped daily-briefing definition loads with google and memory tools', async () => {

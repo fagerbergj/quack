@@ -25,28 +25,35 @@ function parseToolsValue(raw: string): string[] {
 
 function parseFrontmatter(block: string): { name: string; description: string; tools: string[] } {
   let name = '';
-  let description = '';
+  const descLines: string[] = [];
   const tools: string[] = [];
-  let inToolsList = false;
+  let mode: 'none' | 'tools' | 'description' = 'none';
   for (const line of block.split(/\r?\n/)) {
-    const item = /^\s*-\s+(.+)$/.exec(line);
-    if (inToolsList && item) {
+    const item = /^\s+-\s+(.+)$/.exec(line);
+    if (mode === 'tools' && item) {
       const val = unquote(item[1]!);
       if (val) tools.push(val);
       continue;
     }
-    inToolsList = false;
+    if (mode === 'description' && /^\s+\S/.test(line)) {
+      descLines.push(line.trim());
+      continue;
+    }
+    mode = 'none';
     const kv = /^([a-zA-Z0-9_-]+):\s*(.*)$/.exec(line);
     if (!kv) continue;
     const [, key, val] = kv;
-    if (key === 'name') name = unquote(val!);
-    else if (key === 'description') description = unquote(val!);
-    else if (key === 'tools') {
-      if (val!.trim()) tools.push(...parseToolsValue(val!));
-      else inToolsList = true;
+    const clean = val!.trim();
+    if (key === 'name') name = unquote(clean);
+    else if (key === 'description') {
+      if (clean && clean !== '>' && clean !== '|') descLines.push(unquote(clean));
+      mode = 'description';
+    } else if (key === 'tools') {
+      if (clean) tools.push(...parseToolsValue(clean));
+      else mode = 'tools';
     }
   }
-  return { name, description, tools };
+  return { name, description: descLines.join(' ').trim(), tools };
 }
 
 /** Parses one SKILL.md document, validating required `name` and `description` frontmatter and hashing its contents. */
@@ -97,12 +104,19 @@ export function createLoadSkillTool(skills: SkillDef[]): ToolRegistration {
         const names = skills.map((s) => s.name).join(', ') || 'none';
         return { output: [{ type: 'text', text: `Unknown skill "${args.name}". Available skills: ${names}.` }], isError: true };
       }
-      const deferred = new Set((await api.agent(ctx)).deferred.map((t) => t.name));
+      const agent = await api.agent(ctx);
+      const deferred = new Set(agent.deferred.map((t) => t.name));
+      const offered = new Set(agent.tools.map((t) => t.name));
       const addTools = skill.tools.filter((t) => deferred.has(t));
-      const note = addTools.length ? `\n\nActivated deferred tools for your next call: ${addTools.join(', ')}.` : '';
+      const missing = skill.tools.filter((t) => !deferred.has(t) && !offered.has(t));
+      const notes = [
+        ...(addTools.length ? [`Activated deferred tools for your next call: ${addTools.join(', ')}.`] : []),
+        ...(missing.length ? [`Unavailable tools in this session: ${missing.join(', ')}.`] : []),
+      ];
+      const suffix = notes.length ? `\n\n${notes.join('\n')}` : '';
       return {
-        output: [{ type: 'text', text: `${skill.body}${note}` }],
-        details: { name: skill.name, hash: skill.hash, activated: addTools },
+        output: [{ type: 'text', text: `${skill.body}${suffix}` }],
+        details: { name: skill.name, hash: skill.hash, activated: addTools, ...(missing.length ? { missing } : {}) },
         ...(addTools.length ? { control: { addTools } } : {}),
       };
     },
@@ -115,6 +129,6 @@ export function skillsExtension(skills: SkillDef[]): Extension {
   return defineExtension({
     name: 'quack.skills',
     tools: [createLoadSkillTool(skills)],
-    ...(index ? { sections: [section('skills', () => index, { tag: false })] } : {}),
+    ...(index ? { sections: [section('skills', () => index)] } : {}),
   });
 }
