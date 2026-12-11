@@ -263,6 +263,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
 }
 
 export function googleSessionExtensions(opts?: GoogleToolsOptions): Extension[] {
+  // Registers a2ui.surface in the session-wide registry so Phase 2/5 artifactDeliveryExtension() discovers it.
   registerArtifactKind(A2UI_SURFACE_KIND);
   return [defineExtension({ name: 'google', tools: googleTools(opts) as never })];
 }

@@ -180,13 +180,13 @@ export async function sealedVersion(api: Pick<ToolExecutionApi, 'snapshot' | 'co
   return doc?.kinds[kind]?.versions[version - 1];
 }
 
-function validateAfter(tool: ToolRegistration, kinds: ArtifactKind[]): ToolRegistration {
+function validateAfter(tool: ToolRegistration, getKinds: () => ArtifactKind[]): ToolRegistration {
   return {
     ...tool,
     async execute(args, api, ctx) {
       const result = await tool.execute(args, api, ctx);
       if (api.conversationId !== ROOT_CONVERSATION_ID) return result;
-      const kind = kinds.find((k) => k.path === (args as { path?: string }).path);
+      const kind = getKinds().find((k) => k.path && k.path === (args as { path?: string }).path);
       if (!kind || 'kind' in result || result.isError) return result;
       const content = await readWorkspace(api, kind.path, ctx);
       const written = { hash: sha256(content), input: (await newestInput(api, ctx)) ?? '' };
@@ -328,25 +328,27 @@ export function createDeliverArtifactTool(kinds?: ArtifactKind[]): ToolRegistrat
   }) as ToolRegistration;
 }
 
+const fileWraps = (getKinds: () => ArtifactKind[]) => [
+  wrapTool(createWriteTool() as ToolRegistration, (t) => validateAfter(t, getKinds)),
+  wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, getKinds)),
+  wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, getKinds)),
+];
+
 /** Root-only delivery extension exposing `artifact_schema` and `deliver_artifact` (plus file write/edit/bash validation wrappers for file-backed kinds). */
 export function artifactDeliveryExtension(kinds?: ArtifactKind[]) {
   if (kinds) for (const k of kinds) declared.set(k.kind, k);
-  const fileKinds = (kinds ?? []).filter((k) => k.path);
+  const fileKinds = () => resolveKinds(kinds).filter((k) => k.path);
+  // No-arg form tracks every kind registered in this session dynamically, even kinds registered after this extension.
+  const needsWraps = kinds === undefined || fileKinds().length > 0;
   return rootOnlyExtension(defineExtension({
     name: 'quack.delivery',
     tools: [createArtifactSchemaTool(kinds), createDeliverArtifactTool(kinds)],
-    ...(fileKinds.length && {
-      wraps: [
-        wrapTool(createWriteTool() as ToolRegistration, (t) => validateAfter(t, fileKinds)),
-        wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, fileKinds)),
-        wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, fileKinds)),
-      ],
-    }),
+    ...(needsWraps && { wraps: fileWraps(fileKinds) }),
   }));
 }
 
 // Shell commands can edit an artifact file without write/edit; record the new hash so unsubmitted() catches it.
-function trackBashWrites(tool: ToolRegistration, kinds: ArtifactKind[]): ToolRegistration {
+function trackBashWrites(tool: ToolRegistration, getKinds: () => ArtifactKind[]): ToolRegistration {
   return {
     ...tool,
     async execute(args, api, ctx) {
@@ -355,7 +357,8 @@ function trackBashWrites(tool: ToolRegistration, kinds: ArtifactKind[]): ToolReg
       const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
       const input = (await newestInput(api, ctx)) ?? '';
       const changed: Array<{ kind: string; hash: string }> = [];
-      for (const k of kinds) {
+      for (const k of getKinds()) {
+        if (!k.path) continue;
         const read = await api.env.readTextFile(k.path, ctx);
         if (!read.ok) continue;
         const hash = sha256(read.value);
@@ -382,10 +385,6 @@ export function artifactsExtension(kinds: ArtifactKind[]) {
   return rootOnlyExtension(defineExtension({
     name: 'quack.artifacts',
     tools: kinds.filter((k): k is ArtifactKind & { tool: string } => !!k.tool).map(sealTool),
-    wraps: [
-      wrapTool(createWriteTool() as ToolRegistration, (t) => validateAfter(t, kinds)),
-      wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, kinds)),
-      wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, kinds)),
-    ],
+    wraps: fileWraps(() => kinds),
   }));
 }

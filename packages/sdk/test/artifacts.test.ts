@@ -139,4 +139,8 @@ test('artifact_schema lists kinds and returns schemas; deliver_artifact seals wo
   const unknownDeliver = await deliverTool.execute({ type: 'unknown.kind', content: 'x' }, api, BACKGROUND_CONTEXT);
   assert.equal(unknownDeliver.isError, true);
   assert.match(textOf(unknownDeliver as never), /artifact_schema/);
+
+  // No-arg artifactDeliveryExtension() still installs write/edit/bash wrappers for session-registered kinds.
+  const dynamicExt = artifactDeliveryExtension() as unknown as { wraps?: unknown[] };
+  assert.equal(dynamicExt.wraps?.length, 3);
 });

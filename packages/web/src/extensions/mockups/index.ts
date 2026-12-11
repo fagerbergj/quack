@@ -44,7 +44,7 @@ export const mockupsExtension: Extension = {
     const records = await mockupRecords();
     return new Map(
       rows
-        .filter((r) => r.key.startsWith('mockups:'))
+        .filter((r) => r.key.startsWith('mockups:') || records.has(r.key))
         .map((r) => {
           const item = mockupRowOf(r, records.get(r.key));
           return [r.key, { line: 'UI mockup', end: createElement(VersionMark, { version: item.version, mark: item.mark, label: item.status }) }];

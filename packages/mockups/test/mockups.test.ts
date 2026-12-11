@@ -129,7 +129,7 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
     '/sessions?q=key%3Amockups%5C%3A*+AND+-state%3Aarchived&orderBy=createdAt&pageSize=200&pageToken=p2': {
       sessions: [{ key: 'mockups:m2', title: 'Page Two' }],
     },
-    '/artifacts?q=kind%3Amockup.html&pageSize=200': {
+    '/artifacts?q=kind%3Amockup%5C.html&pageSize=200': {
       artifacts: [
         { session: 'mockups:m1', kind: MOCKUP_KIND, version: 2 },
         { session: 's:chat-1', kind: MOCKUP_KIND, version: 1 },

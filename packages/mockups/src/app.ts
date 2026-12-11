@@ -84,6 +84,7 @@ export function mockupRecordOf(key: string, fallbackTitle: string | undefined, a
 }
 
 const MAX_CATALOG_PAGES = 10;
+const MAX_EXTRA_SESSIONS = 100;
 
 const safeDecodeKey = (raw: string): string => {
   try { return decodeURIComponent(raw); } catch { return ''; }
@@ -122,10 +123,10 @@ export function mockupsApp(ctx: AppContext): App {
     const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
     const [prefixed, artifacts] = await Promise.all([
       fetchPages<{ key: string; title?: string }>('/sessions', { q, orderBy: 'createdAt' }, 'sessions', '200'),
-      fetchPages<{ session?: string }>('/artifacts', { q: `kind:${MOCKUP_KIND}` }, 'artifacts', '200').catch(() => []),
+      fetchPages<{ session?: string }>('/artifacts', { q: `kind:${escapeTerm(MOCKUP_KIND)}` }, 'artifacts', '200'),
     ]);
     const seen = new Set(prefixed.map((s) => s.key));
-    const extraKeys = [...new Set(artifacts.map((a) => a.session).filter((k): k is string => typeof k === 'string' && k.length > 0 && !seen.has(k)))];
+    const extraKeys = [...new Set(artifacts.map((a) => a.session).filter((k): k is string => typeof k === 'string' && k.length > 0 && !seen.has(k)))].slice(0, MAX_EXTRA_SESSIONS);
     const extras = (await Promise.all(extraKeys.map(async (key): Promise<{ key: string; title?: string } | undefined> => {
       const r = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
       if (!r.ok) return undefined;

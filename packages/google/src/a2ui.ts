@@ -274,7 +274,7 @@ export function renderUiTool(): ToolRegistration {
         };
       }
       const { artifact } = await sealContent(api, A2UI_SURFACE_KIND, content, ctx);
-      return { output: [{ type: 'text' as const, text: `Rendered A2UI surface "${args.title}" (${A2UI_SURFACE_KIND.kind} v${artifact.version}).` }] };
+      return { output: [{ type: 'text' as const, text: `Rendered A2UI surface "${artifact.summary ?? 'A2UI dashboard'}" (${A2UI_SURFACE_KIND.kind} v${artifact.version}).` }] };
     },
   }) as ToolRegistration;
 }

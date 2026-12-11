@@ -31,7 +31,7 @@ export const specKind: ArtifactKind = {
   kind: CONTRACT_KIND,
   path: CONTRACT_PATH,
   description: 'REST OpenAPI, JSON Schema, or TypeScript interface contract rendered in Contract Studio.',
-  schema: 'Write a ContractSpec JSON document to artifacts/spec.json with kind ("rest" | "json-schema" | "typescript"), version, title, spec, intent, and choices.',
+  schema: 'Write a ContractSpec JSON object to artifacts/spec.json: kind ("rest" | "json-schema" | "typescript"), version, title, intent (purpose, audience, consumers, nonGoals, guarantees), document (the OpenAPI 3.1 object, JSON Schema 2020-12 schema, or .d.ts source string), and choices (each with id, pointer, decision, why). Add baseline, changes, and compatibility only against an approved version or "shipped".',
   tool: 'submit_contract',
   validate: validateSpec,
   summarize: summarizeSpec,

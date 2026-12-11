@@ -84,5 +84,5 @@ export function mockupRowOf(row: Row, rec: MockupRecord | undefined): MockupRowI
 }
 
 export function mockupRows(rows: Row[], records: ReadonlyMap<string, MockupRecord>): MockupRowItem[] {
-  return rows.filter((r) => r.key.startsWith('mockups:')).map((r) => mockupRowOf(r, records.get(r.key)));
+  return rows.filter((r) => r.key.startsWith('mockups:') || records.has(r.key)).map((r) => mockupRowOf(r, records.get(r.key)));
 }
