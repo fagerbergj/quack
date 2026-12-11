@@ -32,6 +32,8 @@
       "./src/extensions/coding.ts",
       "./src/extensions/codemode.ts",
       "./src/extensions/delivery.ts",
+      "./src/extensions/skills.ts",
+      "./src/extensions/tool-search.ts",
       "@quack/contracts",
       "@quack/eval",
       "@quack/judge",

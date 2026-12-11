@@ -6,7 +6,9 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadAgent, parseDeployment } from '@quack/session';
 import { catalog } from '../src/catalog.ts';
-import { primeSessionEndpoint } from '@quack/sdk';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { Artifacts, latestSealed, loadSkillsDir, primeSessionEndpoint } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
 
@@ -109,10 +111,38 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'artifact_schema', 'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
     'deliver_artifact', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
-    'google_accounts', 'list_sessions',
-    'read_archive', 'read_session', 'render_ui', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent',
+    'google_accounts', 'list_sessions', 'load_skill',
+    'read_archive', 'read_session', 'render_ui', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent', 'tool_search',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
+  // Every tool declared by a shipped skill in skills/ must exist on the shipped quack bundle.
+  const available = new Set(tools.map((t) => t.name));
+  const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));
+  assert.ok(skills.length > 0, 'expected at least one shipped skill');
+  for (const skill of skills) {
+    for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
+  }
+  // Confirm `delivery` on the shipped quack bundle resolves and seals a2ui.surface registered by `google`.
+  const schemaTool = tools.find((t) => t.name === 'artifact_schema')!;
+  const schemaRes = await schemaTool.execute({ type: 'a2ui.surface' } as never, {} as never, BACKGROUND_CONTEXT);
+  assert.equal(schemaRes.isError, undefined);
+  assert.match(JSON.stringify(schemaRes.output), /EmailRow/);
+  const deliverTool = tools.find((t) => t.name === 'deliver_artifact')!;
+  const doc = { kinds: {} as Record<string, { versions: Array<{ kind: string; version: number; hash: string; content: string; sealedAt: number; verdict: null; summary?: string }> }> };
+  const memo = new Map<string, unknown>();
+  const deliverApi = {
+    conversationId: ROOT_CONVERSATION_ID,
+    now: () => 0,
+    snapshot: async (token: unknown) => (token === LiveDoc ? { run: { inputs: ['in-1'] } } : token === Artifacts ? structuredClone(doc) : undefined),
+    commit: async (change: (tx: unknown) => unknown) => change({ doc: async () => doc }),
+    memo: async (key: string, ...rest: unknown[]) => {
+      if (rest.length === 2 && !memo.has(key)) memo.set(key, rest[0]);
+      return memo.get(key);
+    },
+  };
+  const deliverRes = await deliverTool.execute({ type: 'a2ui.surface', content: { title: 'Morning', components: [{ id: 'root', component: 'Text', text: 'Ready' }] } } as never, deliverApi as never, BACKGROUND_CONTEXT);
+  assert.equal(deliverRes.isError, undefined);
+  assert.equal(latestSealed(doc, 'a2ui.surface')?.summary, 'Morning');
 });
 
 test('the shipped daily-briefing definition loads with google and memory tools', async () => {
