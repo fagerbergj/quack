@@ -286,7 +286,7 @@ export function createArtifactSchemaTool(kinds?: ArtifactKind[]): ToolRegistrati
   return defineTool({
     name: 'artifact_schema',
     description: 'List available deliverable artifact types or return the schema, rules, and example for a specific type before calling deliver_artifact.',
-    parameters: obj({ type: opt(str({ description: 'Artifact type (e.g. mockup.html, a2ui.surface); omit to list all available types.' })) }, { open: true }),
+    parameters: obj({ type: opt(str({ description: 'Registered artifact type to inspect; omit to list every type registered in this session.' })) }, { open: true }),
     replay: 'safe',
     async execute(args) {
       const list = resolveKinds(kinds);
@@ -305,7 +305,7 @@ export function createDeliverArtifactTool(kinds?: ArtifactKind[]): ToolRegistrat
     name: 'deliver_artifact',
     description: 'Validate, seal, and deliver a finished artifact of a registered type (from a workspace file or inline content). Call artifact_schema first if unsure of a type\'s rules.',
     parameters: obj({
-      type: str({ description: 'Registered artifact type (e.g. mockup.html, a2ui.surface, contract.spec, research.report).' }),
+      type: str({ description: 'Registered artifact type (call artifact_schema with no arguments to list the types registered in this session).' }),
       path: opt(str({ description: 'Optional workspace file path to read (defaults to the artifact type\'s standard path).' })),
       content: opt(unknown({ description: 'Optional inline string or structured JSON payload instead of reading a workspace file.' })),
     }, { open: true }),

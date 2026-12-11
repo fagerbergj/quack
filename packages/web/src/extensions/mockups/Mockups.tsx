@@ -62,7 +62,10 @@ function MockupList({ title, entries }: { title: string; entries: MockupRowItem[
 export function Mockups({ rows }: { rows: Row[] | undefined }) {
   const [creating, setCreating] = useState(false);
   const digest = useMemo(
-    () => (rows ?? []).filter((r) => r.state !== 'archived').map((r) => `${r.key}|${r.state}|${r.pendingAsks}|${r.lastActivity}`).join(';'),
+    () => (rows ?? [])
+      .filter((r) => r.state !== 'archived')
+      .map((r) => (r.key.startsWith('mockups:') ? `${r.key}|${r.state}|${r.pendingAsks}` : r.key))
+      .join(';'),
     [rows],
   );
   const { data: records } = useLoad(mockupRecords, [digest], EMPTY_MAP);
