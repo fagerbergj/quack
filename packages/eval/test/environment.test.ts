@@ -357,6 +357,23 @@ test('mergeAgentBundle forwards subject.model.params.thinkingLevel into reasonin
   }
 });
 
+test('mergeAgentBundle strips home from offline eval bundles so crossSession grant and tools stay aligned', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-merge-home-'));
+  try {
+    mkdirSync(join(dir, 'agents', 'quack'), { recursive: true });
+    writeFileSync(join(dir, 'agents', 'quack', 'agent.json'), JSON.stringify({
+      name: 'quack', version: 17, prompt: 'prompt.md', extensions: { home: {}, research: { deferred: true }, skills: {}, delivery: {} },
+    }));
+    writeFileSync(join(dir, 'agents', 'quack', 'prompt.md'), 'Generalist.');
+    const out = mergeAgentBundle(join(dir, 'agents'), { track: 'agent', agent: 'quack' }, join(dir, 'out'));
+    const merged = JSON.parse(readFileSync(out, 'utf8')) as { extensions: Record<string, unknown> };
+    assert.equal('home' in merged.extensions, false);
+    assert.ok('research' in merged.extensions && 'skills' in merged.extensions && 'delivery' in merged.extensions);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function makeTestGitRepo(root: string): { baseSha: string; headSha: string } {
   mkdirSync(root, { recursive: true });
   const env = { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
