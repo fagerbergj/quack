@@ -1,7 +1,7 @@
 ---
 name: api-contract
 description: Design, lint, diff, and iterate on REST OpenAPI, JSON Schema, or TypeScript interface contracts in Contract Studio.
-tools: [ask_question, read_guide, extract_contract, propose_contract, discard_draft, reply_comment, artifact_schema, deliver_artifact]
+tools: [ask_question, read_guide, extract_contract, propose_contract, discard_draft, reply_comment, submit_contract, artifact_schema, deliver_artifact]
 ---
 # API Contract
 
