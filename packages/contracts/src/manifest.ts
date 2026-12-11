@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { defineContract } from './action.ts';
 import { contractsApp, PAGE } from './app.ts';
 import { COMMENT_PAGES } from './comments.ts';
@@ -13,7 +13,7 @@ export const manifest: ExtensionManifest = {
   actions: [defineContract],
   evalAdapters: [{ kind: CONTRACT_KIND, judge: { rubric: contractRubric, declaration: contractDeclaration, inputs: recordedSpecInputs } }],
   artifactNotifications: [{ kind: CONTRACT_KIND, label: 'Contract ready' }],
-  session: () => contractsSessionExtensions(),
+  session: (config) => contractsSessionExtensions(undefined, { deferred: deferredFromConfig(config) }),
   // The page reaches it through the proxy like any page route: it reads the catalog, and writes only review comments to its own database.
   app: (ctx) => contractsApp(ctx),
   pages: [{ method: 'GET', path: PAGE }, ...COMMENT_PAGES],

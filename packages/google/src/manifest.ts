@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { createGoogleApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
 import { googleSessionExtensions } from './tools.ts';
@@ -25,5 +25,5 @@ export const manifest: ExtensionManifest = {
     if (rec.deferred !== undefined && typeof rec.deferred !== 'boolean') problems.push('google.deferred must be a boolean');
     return problems;
   },
-  session: (config) => googleSessionExtensions({ deferred: Boolean((config as { deferred?: boolean } | undefined)?.deferred) }),
+  session: (config) => googleSessionExtensions({ deferred: deferredFromConfig(config) }),
 };

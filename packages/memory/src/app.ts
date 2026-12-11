@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, isSessionKey, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, inProcessFetch, isSessionKey, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
 import { openMemoryDb, type SourceKind } from './db.ts';
 import { createEmbedder, resolveEmbedEndpoint, type Embedder } from './embed.ts';
 import { createIndexer, type MemoryIndexer } from './indexer.ts';
 import { readChunkWindow, searchArchive, type SearchMode } from './search.ts';
 import { resolveSettings, settingsProblems, type MemorySettings } from './settings.ts';
+import { memoryClient, memoryMcpTools } from './tools.ts';
 
 const http = serviceHttp();
 const MODES = new Set<SearchMode>(['rrf', 'fts', 'vector']);
@@ -193,9 +194,20 @@ export function createMemoryApp(
     sendProblem(res, 404, 'not found');
   }
 
+  const mcpHandler = createMcpHandler({
+    name: 'quack-memory',
+    version: '1.0.0',
+    tools: memoryMcpTools(memoryClient({ endpoint: { url: 'http://memory.local', token: '' }, fetch: inProcessFetch(handle) })),
+  });
+
+  async function dispatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (new URL(req.url ?? '/', 'http://memory.local').pathname === '/mcp') return mcpHandler(req, res);
+    return handle(req, res);
+  }
+
   return {
     indexer,
-    handle,
+    handle: dispatch,
     async stop() {
       unsubscribe();
       await indexer.stop();

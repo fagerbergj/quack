@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineExtension, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { artifactsExtension, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { defineExtension, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { artifactsExtension, deferTools, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { awaitingMockupApproval, proposeMockupVersion, supersedeMockupProposals } from './approval.ts';
 import { askDesignQuestionTool } from './ask.ts';
 import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml } from './spec.ts';
@@ -31,7 +31,7 @@ export const mockupKind: ArtifactKind = {
 let stopGate: (() => void) | undefined;
 
 /** Session-side extension for Mockup Studio: design questions, workspace HTML sealing, and approval gate. */
-export function mockupsSessionExtensions(): Extension[] {
+export function mockupsSessionExtensions(opts: { deferred?: boolean } = {}): Extension[] {
   stopGate?.();
   stopGate = gate('artifact.sealed', async (event: { data: SealedArtifact }, host: { api?: ToolExecutionApi; ctx?: Context }): Promise<GateVerdict | undefined> => {
     if (event.data.kind !== MOCKUP_KIND || !host.api || !host.ctx) return undefined;
@@ -44,7 +44,7 @@ export function mockupsSessionExtensions(): Extension[] {
     return outcome.isError ? { kind: 'continue', feedback: outcome.text } : { kind: 'pass', note: outcome.text };
   }, { timeoutMs: 60 * 60_000 });
   return [
-    defineExtension({ name: 'mockups', tools: [askDesignQuestionTool], hooks: [awaitingMockupApproval(mockupKind)] }),
-    artifactsExtension([mockupKind]),
+    defineExtension({ name: 'mockups', tools: deferTools([askDesignQuestionTool as unknown as ToolRegistration], opts.deferred), hooks: [awaitingMockupApproval(mockupKind)] }),
+    artifactsExtension([mockupKind], { deferred: opts.deferred }),
   ];
 }

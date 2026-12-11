@@ -1,8 +1,9 @@
 import { type IncomingMessage, type ServerResponse } from 'node:http';
-import { invocationRequest, PageError, pageCursor, sendProblem, serviceHttp, tooLarge, type App } from '@quack/sdk';
+import { createMcpHandler, invocationRequest, PageError, pageCursor, sendProblem, serviceHttp, tooLarge, type App } from '@quack/sdk';
 import type { RmClient, RmEntry } from './client.ts';
 import { createIngestQueue, INGEST_CONCURRENCY, type QueuedItem } from './queue.ts';
 import { openStore } from './store.ts';
+import { remarkableMcpTools } from './tools.ts';
 
 export type ServiceConfig = {
   /** SQLite file on the service's volume; ':memory:' for tests. */
@@ -137,13 +138,10 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
   }
   const withState = (es: RmEntry[]): unknown[] => es.map((e) => (e.folder ? { ...e, children: withState(e.children ?? []) } : { ...e, ...stateOf(e) }));
 
-  async function ingest(req: IncomingMessage): Promise<[number, unknown]> {
-    const { ids, requestId } = await closedBody(req, ['ids', 'requestId']);
-    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string' && i.length > 0)) throw new Reject(400, 'ids must be a non-empty array of document ids');
-    if (requestId !== undefined && (typeof requestId !== 'string' || !requestId)) throw new Reject(400, 'requestId must be a non-empty string');
+  async function queueIngest(ids: string[], requestId?: string): Promise<{ batch: string }> {
     const original = requestId === undefined ? undefined : store.batchFor(requestId);
-    if (original) return [202, { batch: original }];
-    const wanted = [...new Set(ids as string[])];
+    if (original) return { batch: original };
+    const wanted = [...new Set(ids)];
     const listed = new Map((await config.client.documents()).map((d) => [d.id, d]));
     const missing = wanted.filter((id) => !listed.has(id));
     if (missing.length) throw new Reject(404, 'unknown document ids', { ids: missing });
@@ -153,9 +151,16 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
       const last = store.last(d.id, d.version);
       return { id: d.id, name: d.name, version: d.version, attempt: last?.status === 'failed' ? last.attempt + 1 : (last?.attempt ?? 0) };
     });
-    const batch = store.create(jobs.map((j) => ({ document: j.id, name: j.name, version: j.version, attempt: j.attempt })), requestId as string | undefined);
+    const batch = store.create(jobs.map((j) => ({ document: j.id, name: j.name, version: j.version, attempt: j.attempt })), requestId);
     queue.pump();
-    return [202, { batch }];
+    return { batch };
+  }
+
+  async function ingest(req: IncomingMessage): Promise<[number, unknown]> {
+    const { ids, requestId } = await closedBody(req, ['ids', 'requestId']);
+    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string' && i.length > 0)) throw new Reject(400, 'ids must be a non-empty array of document ids');
+    if (requestId !== undefined && (typeof requestId !== 'string' || !requestId)) throw new Reject(400, 'requestId must be a non-empty string');
+    return [202, await queueIngest(ids as string[], requestId as string | undefined)];
   }
 
   async function addTopic(req: IncomingMessage): Promise<[number, unknown]> {
@@ -193,9 +198,20 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
     res.writeHead(200, { 'content-type': kind === 'pdf' ? 'application/pdf' : 'application/zip' }).end(body);
   }
 
+  const mcpHandler = createMcpHandler({
+    name: 'quack-remarkable',
+    version: '1.0.0',
+    tools: remarkableMcpTools({
+      listTree: async () => withState(await config.client.tree()) as never,
+      ingestIds: (ids, requestId) => queueIngest(ids, requestId),
+    }),
+  });
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
-      const file = req.method === 'GET' ? /^\/documents\/([^/]+)\/(pdf|rmdoc)$/.exec(new URL(req.url ?? '', 'http://x').pathname) : null;
+      const pathname = new URL(req.url ?? '', 'http://x').pathname;
+      if (pathname === '/mcp') return await mcpHandler(req, res);
+      const file = req.method === 'GET' ? /^\/documents\/([^/]+)\/(pdf|rmdoc)$/.exec(pathname) : null;
       if (file) return await download(res, decodeURIComponent(file[1]), file[2]);
       send(res, ...(await route(req)));
     } catch (err) {

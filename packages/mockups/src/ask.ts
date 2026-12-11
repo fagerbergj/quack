@@ -11,7 +11,7 @@ const params = obj({
 
 /** Asks one focused UI design question with the recommended choice listed first. */
 export const askDesignQuestionTool = defineTool({
-  name: 'ask_question',
+  name: 'ask_design_question',
   description: 'Ask the person one focused UX or layout question when the brief leaves an important design choice open. Put your recommended choice first in options.',
   parameters: params,
   replay: 'safe',

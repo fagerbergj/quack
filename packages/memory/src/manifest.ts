@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { createMemoryApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
 import { memorySessionExtensions } from './tools.ts';
@@ -18,5 +18,5 @@ export const manifest: ExtensionManifest = {
     { method: 'POST', path: '/backfill' },
   ],
   app: (ctx) => createMemoryApp(ctx),
-  session: () => memorySessionExtensions(),
+  session: (config) => memorySessionExtensions({ deferred: deferredFromConfig(config) }),
 };

@@ -11,6 +11,8 @@ export type ResearchConfig = {
   maxFetchBytes?: number;
   /** Install the `submit_report` artifact and judge rubric; default true. Set false for agents that only need the web tools. */
   report?: boolean;
+  /** Hide research tools from the initial prompt so `load_skill` / `tool_search` activate them on demand. */
+  deferred?: boolean;
 };
 
 /** `url` is where the page was read, after redirects, and `asked` the URL requested when it differs; `chars` is the extracted text's full length,

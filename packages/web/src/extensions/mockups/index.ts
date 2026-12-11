@@ -70,6 +70,6 @@ export const mockupsExtension: Extension = {
   },
   steps: {
     submit_mockup: () => 'Submitting mockup for preview',
-    ask_question: () => 'Asking a design question',
+    ask_design_question: () => 'Asking a design question',
   },
 };

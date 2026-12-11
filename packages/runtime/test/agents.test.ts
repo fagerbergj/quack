@@ -106,28 +106,41 @@ test('the gate is on for a session that was handed the distributor and its launc
 
 test('the shipped quack definition loads with the home tools, offering every extension\'s actions', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You are quack's front door/);
+  assert.match(agent.instructions!, /^You are Quack, a generalist assistant/);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'artifact_schema', 'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
-    'deliver_artifact', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
-    'google_accounts', 'list_sessions', 'load_skill',
-    'read_archive', 'read_session', 'render_ui', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent', 'tool_search',
+    'artifact_schema', 'ask_design_question', 'ask_question',
+    'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
+    'deliver_artifact', 'discard_draft', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
+    'google_accounts', 'list_sessions', 'load_skill', 'propose_contract',
+    'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
+    'schedules_delete', 'schedules_list', 'schedules_upsert', 'search_artifacts', 'search_sessions', 'send_message',
+    'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_report', 'tool_search',
+    'web_fetch', 'web_search',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
-  // Google tools are deferred on quack so they load on demand via load_skill or tool_search.
-  assert.equal(tools.find((t) => t.name === 'gmail_search')?.deferred, true);
-  assert.equal(tools.find((t) => t.name === 'gmail_trash')?.deferred, true);
+  // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
+  for (const name of [
+    'gmail_search', 'gmail_trash', 'list_sessions', 'search_sessions', 'schedules_list', 'schedules_upsert',
+    'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest',
+    'web_search', 'ask_design_question', 'ask_question', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
+  ]) {
+    assert.equal(tools.find((t) => t.name === name)?.deferred, true, `expected ${name} to be deferred on quack`);
+  }
   assert.equal(tools.find((t) => t.name === 'tool_search')?.deferred, undefined);
   // Every tool declared by a shipped skill in skills/ must exist on the shipped quack bundle.
   const available = new Set(tools.map((t) => t.name));
   const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));
-  assert.ok(skills.length > 0, 'expected at least one shipped skill');
+  assert.ok(skills.length >= 7, `expected at least 7 shipped skills, got ${skills.length}`);
   for (const skill of skills) {
     for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
   }
-  // Confirm `delivery` on the shipped quack bundle resolves and seals a2ui.surface registered by `google`.
+  // Confirm `delivery` on the shipped quack bundle lists every registered artifact kind and seals a2ui.surface.
   const schemaTool = tools.find((t) => t.name === 'artifact_schema')!;
+  const listRes = await schemaTool.execute({} as never, {} as never, BACKGROUND_CONTEXT);
+  for (const k of ['a2ui.surface', 'mockup.html', 'contract.spec', 'research.report']) {
+    assert.match(JSON.stringify(listRes.output), new RegExp(k));
+  }
   const schemaRes = await schemaTool.execute({ type: 'a2ui.surface' } as never, {} as never, BACKGROUND_CONTEXT);
   assert.equal(schemaRes.isError, undefined);
   assert.match(JSON.stringify(schemaRes.output), /EmailRow/);

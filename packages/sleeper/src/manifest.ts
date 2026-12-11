@@ -1,4 +1,4 @@
-import type { ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import type { Workflow } from '@quack/workflows';
 import { sleeperApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
@@ -12,6 +12,7 @@ import { FINDER_WORKFLOW, finderFromEnv } from './trades/index.ts';
 import { TRENDS_WORKFLOW, trendsFromEnv } from './trends/index.ts';
 import { WAIVERS_WORKFLOW, waiversFromEnv } from './waivers/index.ts';
 import { cardAdapters } from './adapters.ts';
+import { sleeperSessionExtensions } from './tools.ts';
 
 const env = ['QUACK_EXA_API_KEY'];
 /** A card job built from the environment, judged with the decision model its agent's workflows config names. */
@@ -35,10 +36,11 @@ function sleeperNotificationLabel({ session }: { session: string }): string {
 /** Sleeper contributes workflows and an eval adapter per judged card; an agent binds one through the workflows extension. */
 export const manifest: ExtensionManifest = {
   name: 'sleeper',
-  requires: ['workflows'],
+  optional: ['workflows'],
   settings: settingsProblems,
   app: sleeperApp,
   peers: ['schedules'],
+  session: (config) => sleeperSessionExtensions({ deferred: deferredFromConfig(config) }),
   // Keep retired `retro` in the allowlist so POST /jobs/retro/runs answers 404 from PAGE_JOBS rather than 401.
   pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
   evalAdapters: cardAdapters,

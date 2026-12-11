@@ -380,11 +380,15 @@ function trackBashWrites(tool: ToolRegistration, getKinds: () => ArtifactKind[])
 }
 
 // Writes to a declared artifact path report every schema problem at once, without blocking the write; a kind naming a tool gets its seal tool.
-export function artifactsExtension(kinds: ArtifactKind[]) {
+export function artifactsExtension(kinds: ArtifactKind[], opts: { deferred?: boolean } = {}) {
   for (const k of kinds) declared.set(k.kind, k);
+  const tools = kinds.filter((k): k is ArtifactKind & { tool: string } => !!k.tool).map((k) => {
+    const tool = sealTool(k);
+    return opts.deferred ? { ...tool, deferred: true as const } : tool;
+  });
   return rootOnlyExtension(defineExtension({
     name: 'quack.artifacts',
-    tools: kinds.filter((k): k is ArtifactKind & { tool: string } => !!k.tool).map(sealTool),
+    tools,
     wraps: fileWraps(() => kinds),
   }));
 }
