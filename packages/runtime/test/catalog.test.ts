@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { expandProfiles, resolveWorkflowBundle } from '@quack/sdk';
 import { declaredEnv, deploymentEnv, resolveExtensions } from '@quack/session';
 import { catalog, crossSession, declaredApps, deploymentExtensions, loadManifests, buildCatalog, manifests } from '../src/catalog.ts';
 
@@ -28,27 +29,33 @@ test('the manifest-built catalog has the old entry names and deployment env', ()
   assert.deepEqual(deploymentEnv(deploymentExtensions), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']);
 });
 
+const shippedDefs = () => readdirSync(agentsDir).flatMap((dir) => {
+  const def = JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')) as Record<string, unknown>;
+  return [{ name: dir, def }, ...expandProfiles(def).map((p) => ({ name: p.name, def: p.definition }))];
+});
+
 // Gates run in install order, so an agent whose judged work a later gate delivers must install the judge first.
-test('every shipped agent that enables the judge installs it before the extensions that deliver what it judges', () => {
-  const judged = readdirSync(agentsDir).filter((dir) => 'judge' in (JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')).extensions ?? {}));
-  assert.ok(judged.includes('reviewer') && judged.includes('quack'), `judged agents: ${judged.join(', ')}`);
-  for (const dir of judged) {
+test('every shipped agent and profile that enables the judge installs it before the extensions that deliver what it judges', () => {
+  const judged = shippedDefs().filter(({ def }) => 'judge' in ((def.extensions as Record<string, unknown>) ?? {}));
+  const names = judged.map((j) => j.name);
+  assert.ok(names.includes('quack') && names.includes('quack.reviewer'), `judged agents: ${names.join(', ')}`);
+  for (const { name, def } of judged) {
     // Selected with the judge last, so only the manifests' optional entries can put it first.
-    const names = Object.keys(JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')).extensions);
-    const selected = [...names.filter((n) => n !== 'judge'), 'judge'];
+    const extNames = Object.keys(def.extensions as Record<string, unknown>);
+    const selected = [...extNames.filter((n) => n !== 'judge'), 'judge'];
     const order = resolveExtensions(selected, catalog).order;
-    for (const feature of ['github', 'contracts', 'research', 'workflows'].filter((f) => order.includes(f))) assert.ok(order.indexOf('judge') < order.indexOf(feature), `${dir}: ${order.join(' -> ')}`);
+    for (const feature of ['github', 'contracts', 'research', 'workflows'].filter((f) => order.includes(f))) assert.ok(order.indexOf('judge') < order.indexOf(feature), `${name}: ${order.join(' -> ')}`);
   }
 });
 
-for (const dir of readdirSync(agentsDir)) {
-  test(`${dir}: the manifest-built catalog declares the env a session reaches an app with`, () => {
-    const extensions = JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')).extensions ?? {};
-    const expected = Object.entries(extensions).flatMap(([name, config]) => {
-      const env = OLD_ENV[name];
+for (const { name, def } of shippedDefs()) {
+  test(`${name}: the manifest-built catalog declares the env a session reaches an app with`, () => {
+    const extensions = (def.extensions as Record<string, unknown>) ?? {};
+    const expected = Object.entries(extensions).flatMap(([extName, config]) => {
+      const env = OLD_ENV[extName];
       return typeof env === 'function' ? env(config) : env ?? [];
     });
-    for (const name of Object.keys(extensions)) assert.ok(name in catalog, `${name} in catalog`);
+    for (const extName of Object.keys(extensions)) assert.ok(extName in catalog, `${extName} in catalog`);
     assert.deepEqual(declaredEnv(extensions, catalog), expected);
   });
 }
@@ -81,12 +88,15 @@ test('an agent declares the apps it selects by name or by workflow, every sessio
   assert.deepEqual([...declaredApps(null, manifests)], ['capacity']);
   assert.equal(crossSession({ extensions: { home: {} } }), true);
   assert.equal(crossSession({ extensions: { coding: {} } }), false);
-  // Unattended GitHub agents never receive personal service grants (google, home, memory, schedules, sleeper, remarkable).
-  for (const name of ['reviewer', 'implementer']) {
-    const def = JSON.parse(readFileSync(fileURLToPath(new URL(`${name}/agent.json`, agentsDir)), 'utf8'));
-    const apps = declaredApps(def, manifests);
-    for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable']) {
-      assert.equal(apps.has(personal), false, `${name} must not have grant for ${personal}`);
+  // Unattended GitHub profiles never receive personal service grants (google, home, memory, schedules, sleeper, remarkable, contracts, mockups).
+  const quackDef = JSON.parse(readFileSync(fileURLToPath(new URL('quack/agent.json', agentsDir)), 'utf8')) as Record<string, unknown>;
+  const profiles = expandProfiles(quackDef);
+  for (const alias of ['reviewer', 'implementer']) {
+    const profile = resolveWorkflowBundle(profiles, alias)!;
+    const apps = declaredApps(profile.definition, manifests);
+    assert.equal(crossSession(profile.definition, manifests), false, `${profile.name} must never be crossSession`);
+    for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable', 'contracts', 'mockups']) {
+      assert.equal(apps.has(personal), false, `${profile.name} must not have grant for ${personal}`);
     }
   }
 });

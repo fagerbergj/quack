@@ -4,7 +4,7 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
 
 ## GitHub (`@quack/github`)
 
-`@quack/github` receives GitHub webhooks, triggers `reviewer` and `implementer` sessions, mirrors pull request status into the web UI, and posts approved reviews or pull requests.
+`@quack/github` receives GitHub webhooks, triggers isolated `quack.reviewer` (alias `reviewer`) and `quack.implementer` (alias `implementer`) profile sessions, mirrors pull request status into the web UI, and posts approved reviews or pull requests.
 
 ### Configuration
 
@@ -43,7 +43,7 @@ curl -s -w " HTTP=%{http_code}\n" -X POST https://<your-quack-host>/github/webho
 
 ## reMarkable (`@quack/remarkable`)
 
-`@quack/remarkable` browses notebooks on an `rmfakecloud` server, renders handwritten pages with Python `rmc`, transcribes them via a vision model (`remarkable-ingest`), and archives the resulting Markdown transcripts.
+`@quack/remarkable` browses notebooks on an `rmfakecloud` server, renders handwritten pages with Python `rmc`, transcribes them via a vision model (`remarkable.ingest` workflow, alias `remarkable-ingest`), and archives the resulting Markdown transcripts.
 
 ### Configuration
 
@@ -60,7 +60,7 @@ Run `quack app remarkable /` or open **reMarkable** (`#/remarkable`) and confirm
 
 ## Sleeper (`@quack/sleeper`)
 
-`@quack/sleeper` runs the seven `sleeper-*` fantasy football workflows (see [Agent bundles reference](../reference/agent-bundles.md#shipped-agents)) and registers automatic weekly runs with `@quack/schedules` when an owner username is configured.
+`@quack/sleeper` runs the seven `sleeper.*` fantasy football workflows (see [Agent bundles reference](../reference/agent-bundles.md#contributed-workflows)) and registers automatic weekly runs with `@quack/schedules` when an owner username is configured.
 
 ### Configuration
 
@@ -89,7 +89,7 @@ Run `quack app sleeper /schedule` or open **Sleeper** (`#/sleeper`) and confirm 
 
 ## Memory (`@quack/memory`)
 
-`@quack/memory` indexes sealed artifacts and finished session transcripts into local SQLite + vector embeddings so agents can search past decisions, reports, and notes via `search_sessions`, `search_artifacts`, `list_sessions`, and `read_archive`. By default it archives `quack`, `researcher`, `remarkable-ingest`, and the seven `sleeper-*` agents; include additional agents (such as `daily-briefing`) via `settings.agents`.
+`@quack/memory` indexes sealed artifacts and finished session transcripts into local SQLite + vector embeddings so agents can search past decisions, reports, and notes via `search_sessions`, `search_artifacts`, `list_sessions`, and `read_archive`. By default it archives `quack`, `researcher`, `remarkable.ingest` (and legacy `remarkable-ingest`), and the `sleeper.*` workflows (and legacy `sleeper-*` aliases); include additional targets via `settings.agents`.
 
 ### Configuration
 
@@ -113,7 +113,7 @@ Available settings in `extensions.memory.settings` (validated by `packages/memor
 
 - `embedProvider` - Provider ID from `deployment.json` (default `"local"`).
 - `embedModel` - Embedding model ID served by `embedProvider` (default `"qwen3-embed"`).
-- `agents` - Optional allowlist of agent names to archive (defaults to `quack`, `researcher`, `remarkable-ingest`, and the seven `sleeper-*` agents).
+- `agents` - Optional allowlist of agent or workflow names to archive (defaults to `quack`, `researcher`, `remarkable.ingest`, `sleeper.*`, and their legacy aliases).
 - `maxConcurrency` - Integer `1` or `2` (default `2`) bounding concurrent embedding requests.
 
 ### Verification

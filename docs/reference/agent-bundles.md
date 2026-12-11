@@ -34,18 +34,27 @@ How the distributor applies bundle updates:
 - **Pinned sessions** - Existing sessions stay on the prompt snapshot pinned when they started, while picking up current `model` and `extensions.judge` settings on each restart.
 - **Standing Home sessions** - `home:` sessions refresh their full bundle snapshot on restart so prompt, extension, and compaction updates take effect immediately.
 
-## Shipped agents
+## Shipped agent and profiles
 
-| Agent | Extensions | Purpose | Retention |
+Quack ships a single top-level agent bundle (`agents/quack/`) with isolated session profiles for unattended GitHub triggers:
+
+| Target | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
-| `reviewer` | `judge`, `coding`, `github`, `research` (`report: false`), `subagent` | Reviews GitHub pull requests (`checkout_pr`) and posts judged reviews (`submit_review`). | 14 days |
-| `implementer` | `coding`, `github` (`role: "implementer"`), `subagent` | Checks out issues or PRs (`checkout_task`), edits code, and delivers commits/PRs (`deliver`). | 14 days |
-| `remarkable-ingest` | `workflows` (`remarkable.ingest`), `subagent` | Transcribes handwritten reMarkable notebooks into Markdown for archival. | *(none)* |
-| `sleeper-lineup` | `judge`, `workflows` (`sleeper.lineup`), `subagent`, `memory` | Weekly start/sit fantasy lineup recommendations. | 30 days |
-| `sleeper-waivers` | `judge`, `workflows` (`sleeper.waivers`), `subagent`, `memory` | Weekly waiver wire add/drop rankings sized in FAAB or priority. | 30 days |
-| `sleeper-trade-finder` | `judge`, `workflows` (`sleeper.trade-finder`), `subagent`, `memory` | Identifies actionable fantasy trade proposals from roster needs and market ranks. | 30 days |
-| `sleeper-trends` | `judge`, `workflows` (`sleeper.trends`), `subagent`, `memory` | Daily fantasy scout highlighting snap/target shifts and breakouts. | 30 days |
-| `sleeper-digest` | `judge`, `workflows` (`sleeper.digest`), `subagent`, `memory` | Weekly league recap and preview story with per-game notes. | 30 days |
-| `sleeper-history` | `judge`, `workflows` (`sleeper.history`), `subagent`, `memory` | Multi-season league history and draft report card narrative. | 30 days |
-| `sleeper-retro` | `judge`, `workflows` (`sleeper.retro`), `subagent` | Post-week lineup and waiver retrospective. | 30 days |
+| `quack` | `coding`, `delivery`, `home`, `judge`, `skills` (`exclude: ["implementer", "pr-review"]`), `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
+| `quack.reviewer` (alias: `reviewer`) | `judge`, `coding`, `github`, `research` (`report: false`), `skills` (`only`/`preload`: `pr-review`), `subagent` | Isolated PR reviewer: checks out one PR (`checkout_pr`), posts judged reviews (`submit_review`), and holds zero personal service grants. | 14 days |
+| `quack.implementer` (alias: `implementer`) | `coding`, `github` (`role: "implementer"`), `skills` (`only`/`preload`: `implementer`), `subagent` | Isolated GitHub implementer: checks out issues or PRs (`checkout_task`), edits code, delivers commits/PRs (`deliver`), and holds zero personal service grants. | 14 days |
+
+## Contributed workflows
+
+Extension manifests declare self-contained workflow specs runnable directly via `?workflow=<id>` (and legacy aliases) without stub bundles under `agents/`:
+
+| Workflow (legacy alias) | Extensions | Purpose | Retention |
+| --- | --- | --- | --- |
+| `remarkable.ingest` (`remarkable-ingest`) | `workflows`, `subagent` | Transcribes handwritten reMarkable notebooks into Markdown for archival. | *(none)* |
+| `sleeper.lineup` (`sleeper-lineup`) | `judge`, `workflows`, `subagent`, `memory` | Weekly start/sit fantasy lineup recommendations. | 30 days |
+| `sleeper.waivers` (`sleeper-waivers`) | `judge`, `workflows`, `subagent`, `memory` | Weekly waiver wire add/drop rankings sized in FAAB or priority. | 30 days |
+| `sleeper.trade-finder` (`sleeper-trade-finder`) | `judge`, `workflows`, `subagent`, `memory` | Identifies actionable fantasy trade proposals from roster needs and market ranks. | 30 days |
+| `sleeper.trends` (`sleeper-trends`) | `judge`, `workflows`, `subagent`, `memory` | Daily fantasy scout highlighting snap/target shifts and breakouts. | 30 days |
+| `sleeper.digest` (`sleeper-digest`) | `judge`, `workflows`, `subagent`, `memory` | Weekly league recap and preview story with per-game notes. | 30 days |
+| `sleeper.history` (`sleeper-history`) | `judge`, `workflows`, `subagent`, `memory` | Multi-season league history and draft report card narrative. | 30 days |
+| `sleeper.retro` (`sleeper-retro`) | `judge`, `workflows`, `subagent` | Post-week lineup and waiver retrospective. | 30 days |

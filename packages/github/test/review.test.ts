@@ -344,7 +344,7 @@ test('every model check is declared; a pitfall is asked as the defect and costs 
 });
 
 test('blocks_without_consequence names every anchor the reviewer prompt lets a blocking finding take', () => {
-  const prompt = readFileSync(new URL('../../../agents/reviewer/prompt.md', import.meta.url), 'utf8');
+  const prompt = readFileSync(new URL('../../../skills/pr-review/SKILL.md', import.meta.url), 'utf8');
   const anchors = [.../names its anchor in parentheses: (.*)/.exec(prompt)![1].matchAll(/`(\w+)`/g)].map((m) => m[1]);
   assert.deepEqual(anchors, ['defect', 'delivery', 'security', 'design', 'scope', 'tests']);
   const asked = reviewDeclaration.checks.blocks_without_consequence.question.instructions;
