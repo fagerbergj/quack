@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, type App, type AppContext } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, inProcessFetch, methodNotAllowed, safeDecode, sendProblem, type App, type AppContext } from '@quack/sdk';
 import { createCalendarClient } from './calendar.ts';
 import { openGoogleDb, toPublicAccount, type AccountRecord } from './db.ts';
 import { createGmailClient, type AuthFetcher } from './gmail.ts';
 import { buildAuthUrl, createTokenManager, exchangeCode } from './oauth.ts';
 import { settingsProblems, type GoogleSettings } from './settings.ts';
+import { googleClient, googleMcpTools } from './tools.ts';
 
 const STATE_TTL_MS = 10 * 60_000;
 const MAX_BODY_BYTES = 512 * 1024;
@@ -342,23 +343,30 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     }],
   ];
 
-  return {
-    async handle(req, res) {
-      const url = new URL(req.url ?? '/', 'http://x');
-      const method = req.method ?? 'GET';
-      try {
-        for (const [m, pattern, fn] of routes) {
-          const match = pattern.exec(url.pathname);
-          if (!match) continue;
-          if (m !== '*' && m !== method) return void methodNotAllowed(res, m);
-          return void (await fn(req, res, url, match));
-        }
-        sendProblem(res, 404, 'not found');
-      } catch (err) {
-        const status = (err as HttpError).status ?? 500;
-        sendProblem(res, status, err instanceof Error ? err.message : String(err));
+  const handle: App['handle'] = async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const method = req.method ?? 'GET';
+    try {
+      if (url.pathname === '/mcp') { await mcpHandler(req, res); return; }
+      for (const [m, pattern, fn] of routes) {
+        const match = pattern.exec(url.pathname);
+        if (!match) continue;
+        if (m !== '*' && m !== method) { methodNotAllowed(res, m); return; }
+        await fn(req, res, url, match);
+        return;
       }
-    },
+      sendProblem(res, 404, 'not found');
+    } catch (err) {
+      const status = (err as HttpError).status ?? 500;
+      sendProblem(res, status, err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const selfReq = googleClient({ endpoint: { url: 'http://google.local', token: '' }, fetch: inProcessFetch(handle) });
+  const mcpHandler = createMcpHandler({ name: 'quack-google', version: '1.0.0', tools: googleMcpTools(selfReq) });
+
+  return {
+    handle,
     stop() {
       db.close();
     },

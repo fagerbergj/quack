@@ -1,11 +1,13 @@
 {
   "name": "quack",
-  "version": 14,
+  "version": 15,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
     "delivery": {},
-    "google": {},
+    "google": {
+      "deferred": true
+    },
     "home": {},
     "memory": {},
     "skills": {},

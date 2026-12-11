@@ -15,4 +15,4 @@ export { buildRawMessage, createGmailClient, extractBody, stripHtml, type AuthFe
 export { manifest } from './manifest.ts';
 export { buildAuthUrl, createTokenManager, exchangeCode, GOOGLE_SCOPES, type OAuthClientConfig, type TokenManager } from './oauth.ts';
 export { settingsProblems, type GoogleSettings } from './settings.ts';
-export { googleSessionExtensions, googleTools, type GoogleToolsOptions } from './tools.ts';
+export { googleMcpTools, googleSessionExtensions, googleTools, type GoogleRequester, type GoogleToolsOptions } from './tools.ts';
