@@ -1,7 +1,7 @@
 {
   "name": "quack",
-  "version": 19,
-  "status": "draft",
+  "version": 20,
+  "status": "promoted",
   "aliases": [
     "contracts",
     "daily-briefing",
@@ -42,12 +42,76 @@
     "schedules": {
       "deferred": true
     },
-    "skills": {},
+    "skills": {
+      "exclude": [
+        "implementer",
+        "pr-review"
+      ]
+    },
     "sleeper": {
       "deferred": true
     },
     "subagent": {},
     "tool-search": {}
+  },
+  "profiles": {
+    "reviewer": {
+      "aliases": [
+        "reviewer"
+      ],
+      "description": "Isolated PR reviewer: checks out one PR and posts a judged review.",
+      "retention": {
+        "idleDays": 14
+      },
+      "extensions": {
+        "judge": {
+          "maxRevisions": 2,
+          "decisionModel": {
+            "provider": "clef",
+            "modelId": "clef",
+            "maxInputTokens": 8192
+          }
+        },
+        "coding": {},
+        "github": {},
+        "research": {
+          "report": false
+        },
+        "skills": {
+          "only": [
+            "pr-review"
+          ],
+          "preload": [
+            "pr-review"
+          ]
+        },
+        "subagent": {}
+      }
+    },
+    "implementer": {
+      "aliases": [
+        "implementer"
+      ],
+      "description": "Isolated GitHub implementer: checks out a PR or issue and delivers commits.",
+      "retention": {
+        "idleDays": 14
+      },
+      "extensions": {
+        "coding": {},
+        "github": {
+          "role": "implementer"
+        },
+        "skills": {
+          "only": [
+            "implementer"
+          ],
+          "preload": [
+            "implementer"
+          ]
+        },
+        "subagent": {}
+      }
+    }
   },
   "compaction": {
     "idle": {
