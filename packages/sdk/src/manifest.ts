@@ -4,8 +4,30 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SealedArtifact } from './artifacts.ts';
 import type { DeploymentFile } from './extensions.ts';
 
+/** Self-contained bundle metadata for a contributed workflow so it runs without a stub directory under agents/. */
+export type WorkflowSpec = {
+  /** System prompt text for LLM steps in this workflow. */
+  prompt?: string;
+  /** Default extensions merged into the synthesized session definition (judge, memory, subagent, workflows options). */
+  extensions?: Record<string, Record<string, unknown>>;
+  retention?: { idleDays: number };
+  description?: string;
+  /** Legacy agent bundle names (e.g. 'sleeper-lineup') that resolve to this workflow. */
+  aliases?: readonly string[];
+};
+
+/** Synthesized session definition and prompt built from a contributed workflow's spec. */
+export type WorkflowBundle = {
+  name: string;
+  description?: string;
+  retention?: { idleDays: number };
+  aliases?: readonly string[];
+  definition: Record<string, unknown>;
+  prompt: string;
+};
+
 /** A workflow an extension contributes: how to build it from an agent's binding, and the variables it reads from the session process. */
-export type ContributedWorkflow = { build: (config: unknown) => unknown; env: readonly string[] };
+export type ContributedWorkflow = { build: (config: unknown) => unknown; env: readonly string[]; spec?: WorkflowSpec };
 export type ContributedWorkflows = Record<string, ContributedWorkflow>;
 
 /** A submission's result: queued behind the run in hand, placed to start one, answered (the submitter waited), or unanswered with the reason. */
@@ -125,3 +147,31 @@ export type EvalAdapter = {
    * from a recording; `inputs` throws when the recording lacks what it needs. */
   judge?: { rubric: unknown; declaration: unknown; inputs: (session: RecordedSession, content: string) => Promise<Record<string, string>> };
 };
+
+/** Synthesizes session definitions for every contributed workflow declaring `spec`. */
+export function workflowBundles(manifests: readonly ExtensionManifest[]): WorkflowBundle[] {
+  const out: WorkflowBundle[] = [];
+  for (const m of manifests) {
+    for (const [name, wf] of Object.entries(m.workflows ?? {})) {
+      if (!wf.spec) continue;
+      const { prompt = '', extensions = {}, retention, description, aliases } = wf.spec;
+      const definition: Record<string, unknown> = {
+        name,
+        version: 1,
+        status: 'promoted',
+        prompt: 'prompt.md',
+        extensions: { ...extensions, workflows: { ...extensions.workflows, workflow: name } },
+        ...(retention && { retention }),
+        ...(description && { description }),
+        ...(aliases?.length && { aliases: [...aliases] }),
+      };
+      out.push({ name, prompt, definition, ...(description && { description }), ...(retention && { retention }), ...(aliases?.length && { aliases: [...aliases] }) });
+    }
+  }
+  return out;
+}
+
+/** Resolves a contributed workflow bundle by canonical workflow id or legacy alias. */
+export function resolveWorkflowBundle(bundles: readonly WorkflowBundle[], name: string): WorkflowBundle | undefined {
+  return bundles.find((b) => b.name === name) ?? bundles.find((b) => b.aliases?.includes(name));
+}

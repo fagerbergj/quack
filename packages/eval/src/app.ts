@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import { sessionDirName } from '@quack/distributor/containers';
-import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, workflowBundles, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
 import { runBlindAbJudge, summarizeAbBySource } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
@@ -209,7 +209,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const blobs = deps.blobs ?? openBlobStore(blobDirFor(ctx.dbPath));
   const localSessionDir = localSessionLookup(ctx.dbPath);
   const sessionsDir = settings.sessionsDir ?? (ctx.dbPath === ':memory:' ? undefined : join(blobDirFor(ctx.dbPath)!, '..', 'eval-sessions'));
-  const adapters = deps.adapters ?? adaptersOf([...(ctx.manifests ?? [])]);
+  const manifestList = [...(ctx.manifests ?? [])];
+  const adapters = deps.adapters ?? adaptersOf(manifestList);
+  const workflows = workflowBundles(manifestList);
   let cachedModels = deps.models;
   const modelsOf = async () => (cachedModels ??= buildModels(await resolveDeployment(parseDeployment(ctx.deployment))));
   let resolvedProviders: { at: number; providers: ProviderMap } | undefined;
@@ -237,7 +239,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`, signal);
     }
     return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
-      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), hostEnv: ctx.env, executeTrial: deps.executeAgentTrial,
+      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, workflows, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), hostEnv: ctx.env, executeTrial: deps.executeAgentTrial,
     }, { runId: run.id, repeatIndex: trial.repeatIndex }, signal);
   });
 

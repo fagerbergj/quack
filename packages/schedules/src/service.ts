@@ -22,7 +22,7 @@ export type ServiceConfig = {
 const DAY_MS = 86_400_000;
 
 // The ScheduleBody fields: id comes from the path, so a body id is unknown.
-const FIELDS = new Set(['agent', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
+const FIELDS = new Set(['agent', 'workflow', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
 
 class BadRequest extends Error {}
 class TooLarge extends Error {}
@@ -81,7 +81,8 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   async function submit(s: Schedule, occurrence: Date): Promise<boolean> {
     // The request id makes a retry or duplicate firing one submission.
     const requestId = `schedule:${s.id}:${occurrence.toISOString()}`;
-    return (await submitToSession(config.distributorUrl, { key: s.sessionKey, agent: s.agent, input: s.input, requestId }, doFetch)).ok;
+    const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
+    return (await submitToSession(config.distributorUrl, { key: s.sessionKey, ...target, input: s.input, requestId }, doFetch)).ok;
   }
 
   // Handles every occurrence since the last recorded one: the newest useful one fires, the rest are recorded missed.

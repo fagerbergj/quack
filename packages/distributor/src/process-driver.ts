@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
+import { resolveWorkflowBundle, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
@@ -12,6 +13,7 @@ import { keepVersion, readBundle, SAFE_NAME, STORE, versionDir, type AgentDetail
 
 export type AgentStatus = 'draft' | 'promoted';
 export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string };
+export type WorkflowInfo = { name: string; description?: string; retention?: { idleDays: number }; aliases?: readonly string[] };
 export type AgentView = AgentDetail & { /** Every version the host holds a copy of, newest first: those it has loaded since the version store began, and those sessions pinned. */ versions: Array<{ version: number; status: AgentStatus }> };
 
 /** A request the agent registry refuses: 404 for an unknown agent, 409 for a switch while a run is active or an agent named on a non-submission request. */
@@ -30,7 +32,11 @@ export type HostDriver = {
   agentOf(key: string): Promise<string | undefined>;
   /** Binds an existing session to `agent` from its next start; the caller has checked no run is active and stops the process. 404 for an unknown agent. */
   rebind(key: string, agent: string): Promise<void>;
+  /** Whether two agent or workflow names (including legacy aliases) resolve to the same canonical target. */
+  sameAgent(a: string, b: string): Promise<boolean>;
   agents(): Promise<AgentInfo[]>;
+  /** Contributed workflows runnable directly without a bundle under agents/. */
+  workflows(): Promise<WorkflowInfo[]>;
   /** One agent's definition, prompt and rubric at `version` (default: current); undefined when the host holds no such copy. */
   agent(name: string, version?: number): Promise<AgentView | undefined>;
   /** Marks the agent's current definition promoted; refused (409) when `version` is not the current one. */
@@ -153,7 +159,8 @@ const CRASH_BUDGET = 3;
 const CRASH_WINDOW_MS = 60_000;
 
 // Shared host-driver logic: the session registry, directories and lifecycle bookkeeping; `launch` is the part that differs per host.
-export function sessionHost(opts: { dataDir: string; agentsDir?: string; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
+export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
+  const workflowList = opts.workflows ?? [];
   const children = new Map<string, Child>();
   const starting = new Map<string, Promise<string>>();
   const crashes = new Map<string, number[]>();
@@ -225,22 +232,43 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     await cp(dirname(source), join(dir, SNAPSHOT), { recursive: true });
   }
 
-  async function resolveBundle(name: string) {
-    const all = await registry();
-    return all.find((a) => a.name === name) ?? all.find((a) => a.aliases?.includes(name));
+  async function writeWorkflowSnapshot(wf: WorkflowBundle, dir: string) {
+    const dest = join(dir, SNAPSHOT);
+    const promptFile = typeof wf.definition.prompt === 'string' ? wf.definition.prompt : 'prompt.md';
+    await rm(dest, { recursive: true, force: true });
+    await mkdir(dest, { recursive: true });
+    await writeFile(join(dest, promptFile), wf.prompt);
+    await writeFile(join(dest, 'agent.json'), JSON.stringify(wf.definition, null, 2));
   }
 
-  async function source(name: string, fallback: string): Promise<{ name: string; path: string | undefined }> {
-    const entry = name ? await resolveBundle(name) : undefined;
-    const path = entry?.path ?? (name === fallback ? defaultPath : undefined);
-    if (!path && name) throw new AgentError(404, `unknown agent ${name}`);
-    return { name: entry?.name ?? name, path };
+  type ResolvedTarget = { name: string; path?: string; workflow?: WorkflowBundle; retention?: number };
+
+  async function resolveTarget(name: string): Promise<ResolvedTarget | undefined> {
+    const all = await registry();
+    const bundle = all.find((a) => a.name === name) ?? all.find((a) => a.aliases?.includes(name));
+    if (bundle) return { name: bundle.name, path: bundle.path, retention: typeof bundle.retention === 'number' ? bundle.retention : undefined };
+    const wf = resolveWorkflowBundle(workflowList, name);
+    return wf && { name: wf.name, workflow: wf, retention: wf.retention?.idleDays };
+  }
+
+  async function source(name: string, fallback: string): Promise<ResolvedTarget> {
+    const entry = name ? await resolveTarget(name) : undefined;
+    if (entry) return entry;
+    if (name === fallback && defaultPath) return { name, path: defaultPath };
+    if (name) throw new AgentError(404, `unknown agent ${name}`);
+    return { name: '', path: defaultPath };
   }
 
   async function sameAgent(a: string, b: string): Promise<boolean> {
     if (a === b) return true;
-    const [ra, rb] = await Promise.all([resolveBundle(a), resolveBundle(b)]);
+    const [ra, rb] = await Promise.all([resolveTarget(a), resolveTarget(b)]);
     return Boolean(ra && rb && ra.name === rb.name);
+  }
+
+  async function pinTarget(resolved: ResolvedTarget, dir: string, isNew: boolean): Promise<boolean> {
+    if (resolved.workflow) return (await writeWorkflowSnapshot(resolved.workflow, dir)), true;
+    if (resolved.path) return (await snapshot(resolved.name, resolved.path, dir, isNew)), true;
+    return false;
   }
 
   // Only a submission that starts a run may change the role (see rebind); any other request must agree with the record.
@@ -258,7 +286,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     const fallback = await defaultName();
     const rawName = recorded ?? requested ?? fallback;
     const resolved = await source(rawName, fallback);
-    if (resolved.path) await snapshot(resolved.name, resolved.path, dir, recorded === undefined);
+    const pinned = await pinTarget(resolved, dir, recorded === undefined);
     if (recorded === undefined) {
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'session-key'), key);
@@ -266,7 +294,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
       const born = String(Date.now());
       await writeFile(join(dir, 'created'), born);
     }
-    return { name: recorded ?? resolved.name, path: resolved.path && join(snapshotDir, 'agent.json') };
+    return { name: recorded ?? resolved.name, path: pinned ? join(snapshotDir, 'agent.json') : undefined };
   }
 
   const agentOf = (key: string) => readText(join(sessionDir(key), 'agent'));
@@ -278,9 +306,15 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     const name = await agentOf(key);
     if (!name || !(await exists(join(dir, SNAPSHOT)))) return;
     const resolved = await source(name, await defaultName()).catch(() => undefined);
-    if (!resolved?.path) throw new AgentError(409, `session ${key} runs agent ${name}, which is no longer installed, so it has no current bundle to read live extension config from`);
-    if (key.startsWith('home:')) await snapshot(resolved.name, resolved.path, dir, true);
-    await cp(resolved.path, join(dir, CURRENT_AGENT_FILE));
+    if (!resolved?.path && !resolved?.workflow) {
+      throw new AgentError(409, `session ${key} runs agent ${name}, which is no longer installed, so it has no current bundle to read live extension config from`);
+    }
+    if (resolved.workflow) {
+      await writeFile(join(dir, CURRENT_AGENT_FILE), JSON.stringify(resolved.workflow.definition, null, 2));
+      return;
+    }
+    if (key.startsWith('home:')) await snapshot(resolved.name, resolved.path!, dir, true);
+    await cp(resolved.path!, join(dir, CURRENT_AGENT_FILE));
   }
 
   // A Settings default changed later reaches a running session at its next start.
@@ -293,7 +327,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   // Rewrites the snapshot and record the next start reads, so a restart resumes with the role of the latest run.
   const rebind = (key: string, name: string) => inTurn(lifecycle, key, async () => {
     const resolved = await source(name, await defaultName());
-    if (resolved.path) await snapshot(resolved.name, resolved.path, sessionDir(key), true);
+    await pinTarget(resolved, sessionDir(key), true);
     await writeFile(join(sessionDir(key), 'agent'), resolved.name);
   });
 
@@ -334,15 +368,21 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   }
 
   const agents = async () => (await registry()).map(({ name, version, status, model, description }) => ({ name, version, status, ...(model && { model }), ...(description && { description }) }));
+  const workflows = async (): Promise<WorkflowInfo[]> => workflowList.map(({ name, description, retention, aliases }) => ({ name, ...(description && { description }), ...(retention && { retention }), ...(aliases?.length && { aliases: [...aliases] }) }));
 
   // Stored versions come first (they carry the rubric); a version only a session pinned fills in beneath.
-  // An unversioned lookup of a retired alias resolves to its canonical agent so retention sweeps follow the current bundle.
+  // An unversioned lookup of a retired alias or workflow resolves to its canonical target so retention sweeps follow it.
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
     const exact = (await registry()).find((a) => a.name === name);
-    if (!exact && version === undefined) {
-      const aliased = await resolveBundle(name);
-      if (aliased && aliased.name !== name) return agent(aliased.name);
+    if (!exact && (version === undefined || version === 1)) {
+      const target = await resolveTarget(name);
+      if (target?.workflow) {
+        const wf = target.workflow;
+        const rubric = opts.rubricFor?.(Object.keys((wf.definition.extensions as object | undefined) ?? {}));
+        return { name: wf.name, version: 1, status: 'promoted', definition: wf.definition, prompt: wf.prompt, ...(rubric ? { rubric } : {}), versions: [{ version: 1, status: 'promoted' }] };
+      }
+      if (version === undefined && target && target.name !== name) return agent(target.name);
     }
     const stored = await readdir(join(opts.dataDir, STORE, name)).catch(() => []);
     const pinned = (await readdir(opts.dataDir).catch(() => [])).filter((d) => d !== STORE).map((d) => join(opts.dataDir, d, SNAPSHOT));
@@ -366,7 +406,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   async function pinned(key: string) {
     const def = await readJson(join(sessionDir(key), SNAPSHOT, 'agent.json')).catch(() => null);
     const name = await agentOf(key);
-    const idleDays = def?.retention?.idleDays ?? (name ? (await resolveBundle(name))?.retention : undefined);
+    const idleDays = def?.retention?.idleDays ?? (name ? (await resolveTarget(name))?.retention : undefined);
     return { ...(typeof def?.version === 'number' && { version: def.version }), ...(typeof idleDays === 'number' && { retention: { idleDays } }) };
   }
 
@@ -420,11 +460,11 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   }
   const stop = (key: string) => inTurn(lifecycle, key, () => stopNow(key));
 
-  return { ensure, agentOf, rebind, agents, agent, promote, pinned, exported: (key) => readExport(sessionDir(key)), snapshot: pageFrames, stop, remove, setWake, wakes, running: () => [...children.keys()], pid: (key) => children.get(key)?.launched.pid, credential: (key) => children.get(key)?.launched.token };
+  return { ensure, agentOf, rebind, sameAgent, agents, workflows, agent, promote, pinned, exported: (key) => readExport(sessionDir(key)), snapshot: pageFrames, stop, remove, setWake, wakes, running: () => [...children.keys()], pid: (key) => children.get(key)?.launched.pid, credential: (key) => children.get(key)?.launched.token };
 }
 
 /** Development host driver: one child process per session on this machine. Container drivers replace it in deployment. */
-export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; onExit?: (key: string) => void }): HostDriver {
+export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; onExit?: (key: string) => void }): HostDriver {
   return sessionHost(opts, processLauncher(opts));
 }
 

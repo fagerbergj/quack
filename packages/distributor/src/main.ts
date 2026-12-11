@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { readDeploymentFile } from '@quack/sdk';
+import { readDeploymentFile, workflowBundles } from '@quack/sdk';
 import { fileURLToPath } from 'node:url';
 import { catalogStore, eventsRoute, openCatalog } from '@quack/catalog';
 import { parseDeployment, priceOf } from '@quack/session';
@@ -39,7 +39,7 @@ const manifests = await loadManifests();
 
 // A process that exits, stopped or crashed, is the catalog's stopped; the session cannot report its own end.
 const stopped = (key: string) => void catalog.stopped(key).catch((err) => console.error(`catalog: ${key} stop not recorded:`, err.message));
-const { driver, refuse, listenAddress, ready } = await sessionDriver(process.env, { dataDir, agentsDir: process.env.QUACK_AGENTS_DIR, rubricFor: rubricFrom(manifests), defaultModel: async () => (await models.settings()).defaultModel, runtime, sessionPort, broker, proxiedServices: defaultServices, onExit: stopped });
+const { driver, refuse, listenAddress, ready } = await sessionDriver(process.env, { dataDir, agentsDir: process.env.QUACK_AGENTS_DIR, workflows: workflowBundles(manifests), rubricFor: rubricFrom(manifests), defaultModel: async () => (await models.settings()).defaultModel, runtime, sessionPort, broker, proxiedServices: defaultServices, onExit: stopped });
 // Before any session starts, so each log has one owner while its stream is seeded.
 await ready;
 const backfilled = await backfillCatalog(catalog, dataDir, priceOf(parseDeployment(deployment)));

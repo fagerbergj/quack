@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { bundleProblems, declaredEnv, deploymentEnv, loadAgent, parseDeployment, resolveDeployment, type DeploymentConfig } from '@quack/session';
-import { primeSessionEndpoint, type ExtensionManifest } from '@quack/sdk';
+import { agentSpec, bundleProblems, declaredEnv, deploymentEnv, loadAgent, parseDefinition, parseDeployment, resolveDeployment, type DeploymentConfig } from '@quack/session';
+import { primeSessionEndpoint, resolveWorkflowBundle, workflowBundles, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
 import { catalog, deploymentExtensions, manifests } from './catalog.ts';
 
 export interface Validation { loaded: number; failures: string[] }
@@ -17,36 +17,59 @@ export function extensionProblems(extensions: DeploymentConfig['extensions'], li
   });
 }
 
-/** Loads every bundle under agentsDir and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
-export async function validate(opts: { config: string; agentsDir: string; dataDir: string; fetch?: typeof fetch }): Promise<Validation> {
+type RepoDef = { path: string; name: string; def: { aliases?: string[] } };
+
+async function checkWorkflow(wf: WorkflowBundle, deployment: DeploymentConfig) {
+  const bad = bundleProblems(wf.definition);
+  if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
+  const extensions = (wf.definition.extensions as Record<string, unknown>) ?? {};
+  for (const name of declaredEnv(extensions, catalog)) process.env[name] ??= 'placeholder';
+  await agentSpec(parseDefinition(wf.definition, deployment, catalog), catalog, deploymentExtensions);
+}
+
+async function checkBundlePath(path: string, isRepo: boolean, repoDefs: RepoDef[], wfs: readonly WorkflowBundle[], deployment: DeploymentConfig) {
+  // Factories throw on unset service env; a placeholder lets them build without contacting anything.
+  const def = JSON.parse(readFileSync(path, 'utf8'));
+  // Only repo bundles meet the strict contract; a session's pinned copy is history and loads through the shims.
+  const bad = isRepo ? bundleProblems(def) : [];
+  if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
+  for (const name of declaredEnv(def.extensions ?? {}, catalog)) process.env[name] ??= 'placeholder';
+  // A session runs on its agent's current bundle (including aliases and contributed workflows) for model and judge, so that is what is checked.
+  const current = isRepo
+    ? undefined
+    : (repoDefs.find((r) => r.name === def.name) ?? repoDefs.find((r) => r.def.aliases?.includes(def.name)))?.def
+      ?? resolveWorkflowBundle(wfs, def.name)?.definition;
+  await loadAgent(path, deployment, catalog, deploymentExtensions, current);
+}
+
+/** Loads every bundle under agentsDir, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
+export async function validate(opts: { config: string; agentsDir: string; dataDir: string; fetch?: typeof fetch; workflows?: readonly WorkflowBundle[] }): Promise<Validation> {
   // Models are listed from the providers; a provider that cannot be reached falls back to its hand-written entries.
   const deployment = await resolveDeployment(parseDeployment(JSON.parse(readFileSync(opts.config, 'utf8'))), opts.fetch);
   const settingsProblems = extensionProblems(deployment.extensions);
   if (settingsProblems.length) throw new Error(`invalid deployment config:\n- ${settingsProblems.join('\n- ')}`);
   const repo = subdirs(opts.agentsDir).map((d) => join(d, 'agent.json'));
-  const repoDefs = repo.filter(existsSync).flatMap((p) => {
+  const repoDefs: RepoDef[] = repo.filter(existsSync).flatMap((p) => {
     try { return [{ path: p, name: basename(dirname(p)), def: JSON.parse(readFileSync(p, 'utf8')) as { aliases?: string[] } }]; }
     catch { return []; }
   });
+  const wfs = opts.workflows ?? workflowBundles(manifests);
   const paths = [...repo, ...subdirs(opts.dataDir).map((d) => join(d, 'agent-def', 'agent.json'))].filter(existsSync);
   const result: Validation = { loaded: 0, failures: [] };
   for (const name of deploymentEnv(deploymentExtensions)) process.env[name] ??= 'placeholder';
   // Extensions reach their apps through the endpoint a launch primes; a placeholder one is never called here.
   primeSessionEndpoint({ url: 'http://placeholder', token: 'placeholder' });
+  for (const wf of wfs) {
+    try {
+      await checkWorkflow(wf, deployment);
+      result.loaded++;
+    } catch (err) {
+      result.failures.push(`workflow:${wf.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   for (const path of paths) {
     try {
-      // Factories throw on unset service env; a placeholder lets them build without contacting anything.
-      const def = JSON.parse(readFileSync(path, 'utf8'));
-      // Only repo bundles meet the strict contract; a session's pinned copy is history and loads through the shims.
-      const bad = repo.includes(path) ? bundleProblems(def) : [];
-      if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
-      const extensions = def.extensions ?? {};
-      for (const name of declaredEnv(extensions, catalog)) process.env[name] ??= 'placeholder';
-      // A session runs on its agent's current bundle (including aliases) for model and judge, so that is what is checked.
-      const current = repo.includes(path)
-        ? undefined
-        : (repoDefs.find((r) => r.name === def.name) ?? repoDefs.find((r) => r.def.aliases?.includes(def.name)))?.def;
-      await loadAgent(path, deployment, catalog, deploymentExtensions, current);
+      await checkBundlePath(path, repo.includes(path), repoDefs, wfs, deployment);
       result.loaded++;
     } catch (err) {
       result.failures.push(`${path}: ${err instanceof Error ? err.message : String(err)}`);

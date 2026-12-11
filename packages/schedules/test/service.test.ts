@@ -404,3 +404,19 @@ test('config-declared jobs validate cleanly, sync on boot, and leave API schedul
   assert.equal(submissions[0]!.body.input, 'Morning briefing');
 });
 
+test('schedules can target a workflow directly, submitting ?workflow= and rejecting both or neither target', async () => {
+  const { svc, api } = await start(':memory:');
+  clock = new Date('2026-01-01T08:00:00Z');
+  const created = await put(api, { id: 'wf-lineup', workflow: 'sleeper.lineup', cron: '0 9 * * *', sessionKey: 'sleeper:L1:9:lineup', input: '{"week":9}' });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.workflow, 'sleeper.lineup');
+
+  const both = await put(api, { id: 'bad-both', agent: 'quack', workflow: 'sleeper.lineup', cron: '0 9 * * *', sessionKey: 'k', input: 'x' });
+  assert.equal(both.status, 400);
+
+  clock = new Date('2026-01-01T09:00:00Z');
+  await svc.tick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
+});
+

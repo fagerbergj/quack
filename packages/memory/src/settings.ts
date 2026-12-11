@@ -2,13 +2,21 @@ export const DEFAULT_ELIGIBLE_AGENTS: readonly string[] = [
   'quack',
   'researcher',
   'remarkable-ingest',
+  'remarkable.ingest',
   'sleeper-lineup',
+  'sleeper.lineup',
   'sleeper-waivers',
+  'sleeper.waivers',
   'sleeper-trends',
+  'sleeper.trends',
   'sleeper-digest',
+  'sleeper.digest',
   'sleeper-retro',
+  'sleeper.retro',
   'sleeper-trade-finder',
+  'sleeper.trade-finder',
   'sleeper-history',
+  'sleeper.history',
 ];
 
 export const DEFAULT_EMBED_PROVIDER = 'local';
