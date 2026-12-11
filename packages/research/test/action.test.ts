@@ -11,7 +11,7 @@ test('research_question starts the researcher on the question in a session of it
   const started = await researchQuestion.start({ question: 'Why is   the sky blue?' }, { distributorUrl: 'http://d', fetch: fakeFetch, env: {} });
   assert.match(started.session, /^research:[0-9a-f-]{36}$/);
   assert.equal(started.title, 'Why is the sky blue?');
-  assert.equal(sent[0].url, `http://d/sessions/${encodeURIComponent(started.session)}/invocations?agent=researcher`);
+  assert.equal(sent[0].url, `http://d/sessions/${encodeURIComponent(started.session)}/invocations?agent=quack`);
   assert.equal(sent[0].body.input, 'Why is   the sky blue?');
   await assert.rejects(researchQuestion.start({ question: 'q' }, { distributorUrl: 'http://d', fetch: (async () => new Response('{}', { status: 500 })) as unknown as typeof fetch, env: {} }), /HTTP 500/);
 });

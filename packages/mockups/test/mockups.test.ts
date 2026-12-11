@@ -207,5 +207,5 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
   const started = await designMockup.start({ description: 'Personal finance dashboard. Show monthly caps.' }, { distributorUrl: 'http://dist.test', fetch: startFetch } as never);
   assert.match(started.session, /^mockups:/);
   assert.equal(started.title, 'Personal finance dashboard');
-  assert.ok(posted?.url.includes('agent=mockups'));
+  assert.ok(posted?.url.includes('agent=quack'));
 });

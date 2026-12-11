@@ -13,7 +13,7 @@ export const researchQuestion: Action<typeof params> = {
     const id = randomUUID();
     const session = `research:${id}`;
     const title = question.replace(/\s+/g, ' ').trim().slice(0, 80);
-    const res = await submitToSession(ctx.distributorUrl, { key: session, agent: 'researcher', title, requestId: `home-research:${id}`, input: question }, ctx.fetch);
+    const res = await submitToSession(ctx.distributorUrl, { key: session, agent: 'quack', title, requestId: `home-research:${id}`, input: question }, ctx.fetch);
     if (!res.ok) throw new Error(`the distributor refused the question: HTTP ${res.status}`);
     return { session, title };
   },

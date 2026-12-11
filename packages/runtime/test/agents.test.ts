@@ -32,13 +32,6 @@ test('the shipped reviewer definition loads with its prompt, the GitHub tools, a
   assert.ok(!tools.includes('submit_report'), 'reviewer enables research in tools-only mode without submit_report');
 });
 
-test('the shipped researcher definition loads with the research tools and the report judge', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/researcher/agent.json', import.meta.url)), deployment, catalog);
-  assert.match(agent.instructions!, /^You answer one question with a sourced report/);
-  const tools = agent.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
-  for (const name of ['web_search', 'web_fetch', 'submit_report', 'write']) assert.ok(tools.includes(name), `${name} in ${tools.join(', ')}`);
-});
-
 test('the shipped sleeper-lineup definition loads its prompt and binds the lineup workflow', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/sleeper-lineup/agent.json', import.meta.url)), deployment, catalog);
   assert.match(agent.instructions!, /^You are the lineup analyst/);
@@ -109,14 +102,14 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.match(agent.instructions!, /^You are Quack, a generalist assistant/);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'artifact_schema', 'ask_design_question', 'ask_question',
+    'artifact_schema', 'ask_design_question', 'ask_question', 'bash',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
-    'deliver_artifact', 'discard_draft', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
+    'deliver_artifact', 'discard_draft', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
     'google_accounts', 'list_sessions', 'load_skill', 'propose_contract',
-    'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
+    'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
     'schedules_delete', 'schedules_list', 'schedules_upsert', 'search_artifacts', 'search_sessions', 'send_message',
     'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_report', 'tool_search',
-    'web_fetch', 'web_search',
+    'web_fetch', 'web_search', 'write',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
   // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
@@ -160,10 +153,4 @@ test('the shipped quack definition loads with the home tools, offering every ext
   const deliverRes = await deliverTool.execute({ type: 'a2ui.surface', content: { title: 'Morning', components: [{ id: 'root', component: 'Text', text: 'Ready' }] } } as never, deliverApi as never, BACKGROUND_CONTEXT);
   assert.equal(deliverRes.isError, undefined);
   assert.equal(latestSealed(doc, 'a2ui.surface')?.summary, 'Morning');
-});
-
-test('the shipped daily-briefing definition loads with google and memory tools', async () => {
-  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/daily-briefing/agent.json', import.meta.url)), deployment, catalog);
-  const names = agent.extensions!.flatMap((e) => (e.tools ?? [])).map((t) => t.name);
-  assert.ok(names.includes('calendar_events') && names.includes('gmail_search') && names.includes('render_ui') && names.includes('search_sessions'));
 });

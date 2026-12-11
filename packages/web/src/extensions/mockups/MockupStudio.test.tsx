@@ -85,7 +85,7 @@ describe('Mockup Studio extension', () => {
 
     // Intercept the generated UUID session POST regardless of UUID suffix.
     vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-0000-0000-000000000001');
-    routes['POST /sessions/mockups%3A00000000-0000-0000-0000-000000000001/invocations?agent=mockups'] = { status: 'accepted' };
+    routes['POST /sessions/mockups%3A00000000-0000-0000-0000-000000000001/invocations?agent=quack'] = { status: 'accepted' };
 
     await user.click(screen.getByRole('button', { name: 'New mockup' }));
     await user.type(screen.getByLabelText(/What screen or flow/i), 'A calendar timeline screen');

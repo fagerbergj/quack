@@ -69,7 +69,7 @@ export function standOf(versions: ReadonlyMap<number, MockupVersionStatus>): Sta
 export async function startMockup(description: string): Promise<string> {
   const id = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const key = `mockups:${id}`;
-  await startSession(key, 'mockups', description.trim());
+  await startSession(key, 'quack', description.trim());
   return key;
 }
 

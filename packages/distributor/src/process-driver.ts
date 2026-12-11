@@ -85,7 +85,7 @@ export const pinnedAgentPath = (dataDir: string, key: string) => join(dataDir, s
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const readText = (path: string) => readFile(path, 'utf8').catch(() => undefined);
-const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; model?: unknown; description?: unknown; retention?: { idleDays?: unknown } } | null;
+const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; retention?: { idleDays?: unknown } } | null;
 
 // Content hash of a bundle directory (minus its version.lock), so two copies of one agent version can be compared.
 export async function digest(dir: string): Promise<string> {
@@ -170,7 +170,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     await keepVersion(opts.dataDir, dir, opts.rubricFor);
     await firstDigest(name, version, await digest(dir));
   }
-  async function registry(): Promise<Array<AgentInfo & { path: string; retention?: unknown }>> {
+  async function registry(): Promise<Array<AgentInfo & { path: string; retention?: unknown; aliases?: string[] }>> {
     const dirs = opts.agentsDir ? await readdir(opts.agentsDir, { withFileTypes: true }).catch(() => []) : [];
     const found = await Promise.all(dirs.filter((d) => d.isDirectory()).map(async (d) => {
       const dir = join(opts.agentsDir!, d.name);
@@ -184,7 +184,8 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
       if (!kept.has(id)) kept.set(id, store(def.name, def.version, dir).catch(() => void kept.delete(id)));
       await kept.get(id);
       const status: AgentStatus = def.status === 'promoted' || (await exists(join(versionDir(opts.dataDir, def.name, def.version), 'promoted'))) ? 'promoted' : 'draft';
-      return { name: def.name, version: def.version, status, path, retention: def.retention?.idleDays, ...(typeof def.model === 'string' && { model: def.model }), ...(typeof def.description === 'string' && { description: def.description }) };
+      const aliases = Array.isArray(def.aliases) ? def.aliases.filter((a: unknown): a is string => typeof a === 'string') : undefined;
+      return { name: def.name, version: def.version, status, path, retention: def.retention?.idleDays, ...(aliases?.length && { aliases }), ...(typeof def.model === 'string' && { model: def.model }), ...(typeof def.description === 'string' && { description: def.description }) };
     }));
     return found.filter((a) => a !== undefined);
   }
@@ -224,10 +225,22 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     await cp(dirname(source), join(dir, SNAPSHOT), { recursive: true });
   }
 
-  async function source(name: string, fallback: string): Promise<string | undefined> {
-    const found = (await registry()).find((a) => a.name === name)?.path ?? (name === fallback ? defaultPath : undefined);
-    if (!found && name) throw new AgentError(404, `unknown agent ${name}`);
-    return found;
+  async function resolveBundle(name: string) {
+    const all = await registry();
+    return all.find((a) => a.name === name) ?? all.find((a) => a.aliases?.includes(name));
+  }
+
+  async function source(name: string, fallback: string): Promise<{ name: string; path: string | undefined }> {
+    const entry = name ? await resolveBundle(name) : undefined;
+    const path = entry?.path ?? (name === fallback ? defaultPath : undefined);
+    if (!path && name) throw new AgentError(404, `unknown agent ${name}`);
+    return { name: entry?.name ?? name, path };
+  }
+
+  async function sameAgent(a: string, b: string): Promise<boolean> {
+    if (a === b) return true;
+    const [ra, rb] = await Promise.all([resolveBundle(a), resolveBundle(b)]);
+    return Boolean(ra && rb && ra.name === rb.name);
   }
 
   // Only a submission that starts a run may change the role (see rebind); any other request must agree with the record.
@@ -237,21 +250,23 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     const recorded = await readText(join(dir, 'agent'));
     // Where a key is born it must be one the Sessions API and the lifecycle channel can address.
     if (recorded === undefined && !SESSION_KEY.test(key)) throw new AgentError(400, 'a session key is 1 to 200 of A-Z a-z 0-9 : / # . _ @ -');
-    if (recorded !== undefined && requested && requested !== recorded) throw new AgentError(409, `session runs agent ${recorded}, not ${requested}`);
+    if (recorded !== undefined && requested && !(await sameAgent(recorded, requested))) {
+      throw new AgentError(409, `session runs agent ${recorded}, not ${requested}`);
+    }
     // A recorded session with no snapshot (pre-upgrade, or a lost copy) deliberately re-pins to the current definition once.
     if (recorded !== undefined && (await stat(snapshotDir).catch(() => null))) return { name: recorded, path: join(snapshotDir, 'agent.json') };
     const fallback = await defaultName();
-    const name = recorded ?? requested ?? fallback;
-    const from = await source(name, fallback);
-    if (from) await snapshot(name, from, dir, recorded === undefined);
+    const rawName = recorded ?? requested ?? fallback;
+    const resolved = await source(rawName, fallback);
+    if (resolved.path) await snapshot(resolved.name, resolved.path, dir, recorded === undefined);
     if (recorded === undefined) {
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'session-key'), key);
-      await writeFile(join(dir, 'agent'), name);
+      await writeFile(join(dir, 'agent'), resolved.name);
       const born = String(Date.now());
       await writeFile(join(dir, 'created'), born);
     }
-    return { name, path: from && join(snapshotDir, 'agent.json') };
+    return { name: recorded ?? resolved.name, path: resolved.path && join(snapshotDir, 'agent.json') };
   }
 
   const agentOf = (key: string) => readText(join(sessionDir(key), 'agent'));
@@ -262,10 +277,10 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
     const dir = sessionDir(key);
     const name = await agentOf(key);
     if (!name || !(await exists(join(dir, SNAPSHOT)))) return;
-    const from = await source(name, await defaultName()).catch(() => undefined);
-    if (!from) throw new AgentError(409, `session ${key} runs agent ${name}, which is no longer installed, so it has no current bundle to read live extension config from`);
-    if (key.startsWith('home:')) await snapshot(name, from, dir, true);
-    await cp(from, join(dir, CURRENT_AGENT_FILE));
+    const resolved = await source(name, await defaultName()).catch(() => undefined);
+    if (!resolved?.path) throw new AgentError(409, `session ${key} runs agent ${name}, which is no longer installed, so it has no current bundle to read live extension config from`);
+    if (key.startsWith('home:')) await snapshot(resolved.name, resolved.path, dir, true);
+    await cp(resolved.path, join(dir, CURRENT_AGENT_FILE));
   }
 
   // A Settings default changed later reaches a running session at its next start.
@@ -277,9 +292,9 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
 
   // Rewrites the snapshot and record the next start reads, so a restart resumes with the role of the latest run.
   const rebind = (key: string, name: string) => inTurn(lifecycle, key, async () => {
-    const from = await source(name, await defaultName());
-    if (from) await snapshot(name, from, sessionDir(key), true);
-    await writeFile(join(sessionDir(key), 'agent'), name);
+    const resolved = await source(name, await defaultName());
+    if (resolved.path) await snapshot(resolved.name, resolved.path, sessionDir(key), true);
+    await writeFile(join(sessionDir(key), 'agent'), resolved.name);
   });
 
   async function start(key: string, agentPath: string | undefined): Promise<string> {
@@ -323,14 +338,17 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   // Stored versions come first (they carry the rubric); a version only a session pinned fills in beneath.
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
-    const current = (await registry()).find((a) => a.name === name);
+    const exact = (await registry()).find((a) => a.name === name);
     const stored = await readdir(join(opts.dataDir, STORE, name)).catch(() => []);
     const pinned = (await readdir(opts.dataDir).catch(() => [])).filter((d) => d !== STORE).map((d) => join(opts.dataDir, d, SNAPSHOT));
     const dirs = [...stored.map((v) => join(opts.dataDir, STORE, name, v)), ...pinned];
     const held = (await Promise.all(dirs.map((d) => readBundle(d).catch(() => undefined)))).filter((b) => b?.name === name) as AgentDetail[];
     const versions = [...new Map(held.reverse().map((b) => [b.version, b])).values()].sort((a, b) => b.version - a.version);
-    const want = versions.find((b) => b.version === (version ?? current?.version ?? versions[0]?.version));
-    return want && { ...want, versions: versions.map((b) => ({ version: b.version, status: b.status })) };
+    const want = versions.find((b) => b.version === (version ?? exact?.version ?? versions[0]?.version));
+    if (want) return { ...want, versions: versions.map((b) => ({ version: b.version, status: b.status })) };
+    if (version !== undefined) return undefined;
+    const aliased = await resolveBundle(name);
+    return aliased && aliased.name !== name ? agent(aliased.name) : undefined;
   }
 
   // The image's agents dir is replaced on deploy, so promotion is a marker in the version store, which the registry overlays.
@@ -345,8 +363,8 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; default
   // Retention is storage policy, so a session pinned before it existed follows its agent's current bundle.
   async function pinned(key: string) {
     const def = await readJson(join(sessionDir(key), SNAPSHOT, 'agent.json')).catch(() => null);
-    const agent = await agentOf(key);
-    const idleDays = def?.retention?.idleDays ?? (await registry()).find((a) => a.name === agent)?.retention;
+    const name = await agentOf(key);
+    const idleDays = def?.retention?.idleDays ?? (name ? (await resolveBundle(name))?.retention : undefined);
     return { ...(typeof def?.version === 'number' && { version: def.version }), ...(typeof idleDays === 'number' && { retention: { idleDays } }) };
   }
 

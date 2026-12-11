@@ -1,9 +1,15 @@
 {
   "name": "quack",
-  "version": 16,
+  "version": 17,
   "status": "draft",
+  "aliases": [
+    "daily-briefing",
+    "mockups",
+    "researcher"
+  ],
   "prompt": "prompt.md",
   "extensions": {
+    "coding": {},
     "contracts": {
       "deferred": true
     },

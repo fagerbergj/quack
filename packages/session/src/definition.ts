@@ -401,11 +401,12 @@ export function parseDefinition(input: unknown, deployment: DeploymentConfig, ca
   return { ...raw, model, ...(reasoningEffort && { reasoningEffort }) } as AgentDefinition;
 }
 
-const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention', 'compaction'];
+const BUNDLE_KEYS = ['name', 'version', 'status', 'description', 'aliases', 'model', 'reasoningEffort', 'prompt', 'extensions', 'exec', 'retention', 'compaction'];
 const NAME = /^[\w-][\w.-]*$/;
 const BUNDLE_FIELDS: Array<[string, (v: unknown) => boolean, string]> = [
   ['status', (v) => v === 'draft' || v === 'promoted', 'status must be draft or promoted'],
   ['description', (v) => typeof v === 'string', 'description must be a string'],
+  ['aliases', (v) => Array.isArray(v) && v.every((a) => typeof a === 'string' && NAME.test(a)), 'aliases must be a list of valid agent names'],
   ['model', (v) => typeof v === 'string' && /^[^/]+\/.+$/.test(v), 'model must be "provider/model"'],
   ['reasoningEffort', validEffort, EFFORT_MESSAGE],
   ['prompt', (v) => typeof v === 'string' && /^[^/\\]+$/.test(v), 'prompt must be a bare file name'],
