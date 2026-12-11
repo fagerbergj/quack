@@ -27,7 +27,7 @@ export function researchSessionExtensions(config: ResearchConfig = {}, deps: { i
   const base = [webSearchTool(config), webFetchTool(config, deps.isPublic), readSourceTool()] as unknown as ToolRegistration[];
   const tools = defineExtension({ name: 'research', tools: deferTools(base, config.deferred) });
   if (config.report === false) return [tools];
-  judged(reportKind.kind, { rubric: researchRubric, declaration: reportDeclaration, inputs: deps.inputs ?? reportInputs() });
+  judged(reportKind.kind, { rubric: researchRubric, declaration: reportDeclaration, inputs: deps.inputs ?? reportInputs(), optional: Boolean(config.deferred) });
   return [tools, artifactsExtension([reportKind], { deferred: config.deferred })];
 }
 export { manifest } from './manifest.ts';

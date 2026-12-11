@@ -1,7 +1,7 @@
 ---
 name: research
 description: Research a question across public web sources and deliver a cited research.report artifact.
-tools: [web_search, web_fetch, read_source, artifact_schema, deliver_artifact]
+tools: [web_search, web_fetch, read_source, submit_report, artifact_schema, deliver_artifact]
 ---
 # Research Report
 

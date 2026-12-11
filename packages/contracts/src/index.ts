@@ -57,7 +57,7 @@ let unregister: (() => void) | undefined;
 
 /** The contracts extension's session half: the question tool, and the spec artifact, judged against the kind's guide when the agent enables the judge and proposed once it passes; `inputs` is a seam for tests to watch what the judge reads. */
 export function contractsSessionExtensions(inputs = specInputs(), opts: { deferred?: boolean } = {}): Extension[] {
-  judged(specKind.kind, { rubric: contractRubric, declaration: contractDeclaration, inputs });
+  judged(specKind.kind, { rubric: contractRubric, declaration: contractDeclaration, inputs, optional: Boolean(opts.deferred) });
   unregister?.();
   // The person's wait is exempt from the gate's bound (whileWaiting); the model checks their approve runs are not, so the bound is the judge's.
   unregister = gate('artifact.sealed', proposeGate, { timeoutMs: 60 * 60_000 });

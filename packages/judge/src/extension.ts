@@ -17,6 +17,8 @@ export type Judged = {
   inputs: (api: ToolExecutionApi, sealed: SealedArtifact, ctx: Context) => Promise<Inputs>;
   /** Text when this run has nothing to submit; the seal is then refused and the run ends. */
   refuse?: (api: ToolExecutionApi, ctx: Context) => Promise<string | undefined>;
+  /** When true (deferred domain extensions on generalist agents), yield checks stay inert until this session writes or seals the kind. */
+  optional?: boolean;
 };
 
 // One process owns one session, so registrations are module state; a workflow re-registers its kind before each judged seal.
@@ -54,6 +56,28 @@ async function overtaken(api: ToolExecutionApi, declared: ArtifactKind, last: Se
 
 const MAX_UNSUBMITTED_RETRIES = 2;
 
+async function kindYieldPrompt(
+  kind: string,
+  how: Judged,
+  doc: Awaited<ReturnType<ToolExecutionApi['snapshot']>> & { kinds?: Record<string, { written?: unknown }> } | undefined,
+  api: ToolExecutionApi,
+  ctx: Context,
+): Promise<{ text: string; isUnsubmitted?: boolean } | undefined> {
+  const declared = artifactKind(kind);
+  if (!declared?.tool || await how.refuse?.(api, ctx)) return undefined;
+  const { path, tool } = declared;
+  const last = latestSealed(doc as never, kind);
+  if (how.optional && !last && !doc?.kinds?.[kind]?.written) return undefined;
+  if (!last) return { text: `Write ${path} and call ${tool} before you finish.` };
+  const stale = await overtaken(api, declared, last, ctx);
+  if (stale) return { text: stale };
+  const v = last.verdict as Verdict | null | undefined;
+  if (!v) return { text: `Call ${tool} to check ${path} before you finish.` };
+  if (!v.passed && !v.limitReached) return { text: `${kind} v${last.version} failed its checks. Revise ${path} using the feedback, then call ${tool} again.` };
+  const pending = await unsubmitted(api, declared, ctx);
+  return pending ? { text: pending, isUnsubmitted: true } : undefined;
+}
+
 // A run may not finish before each sealed-by-tool kind's newest version passed or was released at the limit and holds the run's last change to its file,
 // unless the kind's refuse says there is nothing to submit.
 const yieldHook = () => {
@@ -69,23 +93,13 @@ const yieldHook = () => {
       if (current !== run) [run, unsubmittedRetries] = [current, 0];
       const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
       for (const [kind, how] of registry) {
-        const declared = artifactKind(kind);
-        if (!declared?.tool) continue;
-        const { path, tool } = declared;
-        if (await how.refuse?.(api, ctx)) continue;
-        const last = latestSealed(doc, kind);
-        const v = last?.verdict as Verdict | null | undefined;
-        if (!last) return { kind: 'continue', continue: `Write ${path} and call ${tool} before you finish.` };
-        const stale = await overtaken(api, declared, last, ctx);
-        if (stale) return { kind: 'continue', continue: stale };
-        if (!v) return { kind: 'continue', continue: `Call ${tool} to check ${path} before you finish.` };
-        if (!v.passed && !v.limitReached) return { kind: 'continue', continue: `${kind} v${last.version} failed its checks. Revise ${path} using the feedback, then call ${tool} again.` };
-        const pending = await unsubmitted(api, declared, ctx);
-        if (pending) {
+        const prompt = await kindYieldPrompt(kind, how, doc, api, ctx);
+        if (!prompt) continue;
+        if (prompt.isUnsubmitted) {
           if (unsubmittedRetries >= MAX_UNSUBMITTED_RETRIES) return undefined;
           unsubmittedRetries++;
-          return { kind: 'continue', continue: pending };
         }
+        return { kind: 'continue', continue: prompt.text };
       }
       return undefined;
     },

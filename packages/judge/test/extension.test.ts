@@ -317,3 +317,17 @@ test('the manifest names the judge and reports what is wrong with an agent\'s ju
     'judge.decisionModel must be { provider, modelId, maxInputTokens }',
   ]);
 });
+
+test('an optional judged kind does not trap unrelated turns, but still enforces sealing and judging once written', async () => {
+  const optJudging: Judged = { ...how(), optional: true };
+  // Unrelated chat turn finishes on the first reply without being forced to write artifacts/note.md.
+  const chat = await run('optional-unrelated', { maxRevisions: 1 }, [done, done], undefined, ['What is 2 + 2?'], optJudging);
+  assert.equal(chat.asked, 1, `expected yieldHook to allow finishing without sealing, saw prompts: ${chat.seen.join(' | ')}`);
+  assert.equal(chat.answer, 'Done.');
+  assert.deepEqual(chat.versions, []);
+
+  // Once the session writes artifacts/note.md, yieldHook enforces sealing and judging as usual.
+  const authored = await run('optional-authored', { maxRevisions: 1 }, [write('ok'), done, submit, done], undefined, ['Write the note.'], optJudging);
+  assert.ok(authored.seen.some((m) => m.includes('Write artifacts/note.md and call submit_note before you finish.')));
+  assert.deepEqual(authored.versions.map(passed), [true]);
+});
