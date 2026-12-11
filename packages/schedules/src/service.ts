@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
-import { methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App } from '@quack/sdk';
+import { createMcpHandler, methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App } from '@quack/sdk';
 import { between, expiry, nextAfter, validate, type Schedule } from './schedule.ts';
+import { schedulesMcpTools } from './tools.ts';
 
 export type ServiceConfig = {
   distributorUrl: string;
@@ -188,9 +189,20 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return { status: existed ? 200 : 201, body: view(rowOf(id)!) };
   }
 
+  const mcpHandler = createMcpHandler({
+    name: 'quack-schedules',
+    version: '1.0.0',
+    tools: schedulesMcpTools({
+      list: () => rows().map(view),
+      register: (id, raw) => register(id, raw),
+      remove: (id) => Boolean(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes),
+    }),
+  });
+
   async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
       const url = new URL(req.url ?? '', 'http://x');
+      if (url.pathname === '/mcp') return await mcpHandler(req, res);
       const method = req.method ?? 'GET';
       if (url.pathname === '/') return method === 'GET' ? send(res, 200, list(url)) : methodNotAllowed(res, 'GET');
       const one = /^\/([^/]+)$/.exec(url.pathname);

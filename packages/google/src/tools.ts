@@ -1,6 +1,6 @@
 import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { appEndpoint, createMcpClient, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
+import { appEndpoint, appMcpCaller, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
@@ -262,19 +262,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
     return { ok: true, email: match.email };
   }
 
-  const mcpCall = async (name: string, args: Record<string, unknown>): Promise<{ text: string; isError?: boolean }> => {
-    let ep: { url: string; token: string };
-    try {
-      ep = opts.endpoint ?? appEndpoint('google');
-    } catch (err) {
-      return { text: `Google extension unavailable: ${err instanceof Error ? err.message : String(err)}`, isError: true };
-    }
-    try {
-      return await createMcpClient({ url: `${ep.url}/mcp`, token: ep.token, fetch: opts.fetch }).callTool(name, args);
-    } catch (err) {
-      return { text: err instanceof Error ? err.message : String(err), isError: true };
-    }
-  };
+  const mcpCall = appMcpCaller('google', opts);
 
   const defer = Boolean(opts.deferred);
   const defs = googleMcpTools(req);

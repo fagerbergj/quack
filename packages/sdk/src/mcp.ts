@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { gated } from './gate.ts';
-import { methodNotAllowed } from './http.ts';
+import { appEndpoint, methodNotAllowed } from './http.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 const MAX_MCP_BODY_BYTES = 1024 * 1024;
@@ -205,6 +205,45 @@ export function mcpToolsToRegistrations(
     const reg = isGated ? gated(base) : base;
     return opts.wrap ? opts.wrap(reg, t, isGated) : reg;
   });
+}
+
+/** Marks a list of tools deferred when `deferred` is true so `tool_search` / `load_skill` activate them on demand. */
+export function deferTools(tools: readonly ToolRegistration[], deferred?: boolean): ToolRegistration[] {
+  return deferred ? tools.map((t) => ({ ...t, deferred: true as const })) : [...tools];
+}
+
+/** Creates a tool caller targeting an extension app's `/mcp` endpoint using the session's primed launch token. */
+export function appMcpCaller(
+  appName: string,
+  opts: { endpoint?: { url: string; token: string }; fetch?: typeof fetch } = {},
+): (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }> {
+  return async (name, args) => {
+    let ep: { url: string; token: string };
+    try {
+      ep = opts.endpoint ?? appEndpoint(appName);
+    } catch (err) {
+      return { text: `${appName} extension unavailable: ${err instanceof Error ? err.message : String(err)}`, isError: true };
+    }
+    try {
+      return await createMcpClient({ url: `${ep.url}/mcp`, token: ep.token, fetch: opts.fetch }).callTool(name, args);
+    } catch (err) {
+      return { text: err instanceof Error ? err.message : String(err), isError: true };
+    }
+  };
+}
+
+/** Builds a session extension whose tools call an extension app's `/mcp` route using pre-declared descriptors (no boot-time network call). */
+export function appMcpExtension(
+  appName: string,
+  tools: readonly McpToolInfo[],
+  opts: { deferred?: boolean; endpoint?: { url: string; token: string }; fetch?: typeof fetch; gate?: (tool: McpToolInfo) => boolean } = {},
+): Extension[] {
+  return [
+    defineExtension({
+      name: appName,
+      tools: mcpToolsToRegistrations(tools, appMcpCaller(appName, opts), { deferred: opts.deferred ?? true, gate: opts.gate }),
+    }),
+  ];
 }
 
 /** Session extension bridging a Streamable HTTP MCP server into `pi-durable` as deferred, centrally-gated tools. */

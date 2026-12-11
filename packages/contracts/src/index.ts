@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
-import { defineExtension, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { defineExtension, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { judged } from '@quack/judge';
-import { artifactsExtension, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { artifactsExtension, deferTools, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { awaitingApproval, proposeVersion, supersedeProposals } from './approval.ts';
 import { contractDeclaration, contractRubric, specInputs } from './rubric.ts';
 import { CONTRACT_KIND, CONTRACT_PATH, parseSpec, summarizeSpec, validateSpec } from './spec.ts';
@@ -56,11 +56,14 @@ async function proposeGate(event: { data: SealedArtifact }, p: { api?: ToolExecu
 let unregister: (() => void) | undefined;
 
 /** The contracts extension's session half: the question tool, and the spec artifact, judged against the kind's guide when the agent enables the judge and proposed once it passes; `inputs` is a seam for tests to watch what the judge reads. */
-export function contractsSessionExtensions(inputs = specInputs()): Extension[] {
+export function contractsSessionExtensions(inputs = specInputs(), opts: { deferred?: boolean } = {}): Extension[] {
   judged(specKind.kind, { rubric: contractRubric, declaration: contractDeclaration, inputs });
   unregister?.();
   // The person's wait is exempt from the gate's bound (whileWaiting); the model checks their approve runs are not, so the bound is the judge's.
   unregister = gate('artifact.sealed', proposeGate, { timeoutMs: 60 * 60_000 });
-  return [defineExtension({ name: 'contracts', tools: contractTools, hooks: [awaitingApproval()] }), artifactsExtension([specKind])];
+  return [
+    defineExtension({ name: 'contracts', tools: deferTools(contractTools as unknown as ToolRegistration[], opts.deferred), hooks: [awaitingApproval()] }),
+    artifactsExtension([specKind], { deferred: opts.deferred }),
+  ];
 }
 export { contractOf as contractRecordOf, contractsApp, type ContractRecord } from './app.ts';

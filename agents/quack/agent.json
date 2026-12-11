@@ -1,16 +1,36 @@
 {
   "name": "quack",
-  "version": 15,
+  "version": 16,
   "status": "draft",
   "prompt": "prompt.md",
   "extensions": {
+    "contracts": {
+      "deferred": true
+    },
     "delivery": {},
     "google": {
       "deferred": true
     },
     "home": {},
-    "memory": {},
+    "memory": {
+      "deferred": true
+    },
+    "mockups": {
+      "deferred": true
+    },
+    "remarkable": {
+      "deferred": true
+    },
+    "research": {
+      "deferred": true
+    },
+    "schedules": {
+      "deferred": true
+    },
     "skills": {},
+    "sleeper": {
+      "deferred": true
+    },
     "subagent": {},
     "tool-search": {}
   },

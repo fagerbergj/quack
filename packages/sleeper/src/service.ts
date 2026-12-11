@@ -1,4 +1,4 @@
-import { PageError, pageCursor, sendProblem, serviceHttp, type App } from '@quack/sdk';
+import { createMcpHandler, PageError, pageCursor, sendProblem, serviceHttp, type App } from '@quack/sdk';
 import type { SleeperClient } from './client.ts';
 import type { StartConfig } from './jobs.ts';
 import { startLineup } from './lineup/jobs.ts';
@@ -9,6 +9,7 @@ import { startDigest } from './report/jobs.ts';
 import { startWaivers } from './waivers/jobs.ts';
 import { takeSnapshot } from './snapshot.ts';
 import { openStore } from './store.ts';
+import { sleeperMcpTools } from './tools.ts';
 
 export type ServiceConfig = {
   /** SQLite file on the service's volume; ':memory:' for tests. */
@@ -138,11 +139,25 @@ export function createSleeperService(config: ServiceConfig): App & { stop(): voi
     return [202, { sessionKey: r.sessionKey }];
   }
 
+  const mcpHandler = createMcpHandler({
+    name: 'quack-sleeper',
+    version: '1.0.0',
+    tools: sleeperMcpTools(async (method, path) => {
+      try {
+        return await route(method, new URL(path, 'http://x'));
+      } catch (err) {
+        return [err instanceof HttpError ? err.status : 502, { detail: (err as Error).message }];
+      }
+    }),
+  });
+
   return {
     stop: () => store.close(),
     async handle(req, res) {
       try {
-        const [status, body] = await route(req.method ?? 'GET', new URL(req.url ?? '', 'http://x'));
+        const url = new URL(req.url ?? '', 'http://x');
+        if (url.pathname === '/mcp') return await mcpHandler(req, res);
+        const [status, body] = await route(req.method ?? 'GET', url);
         send(res, status, body);
       } catch (err) {
         if (err instanceof HttpError && err.allow) res.setHeader('allow', err.allow);

@@ -18,5 +18,8 @@ export const manifest: ExtensionManifest = {
     { method: 'POST', path: '/backfill' },
   ],
   app: (ctx) => createMemoryApp(ctx),
-  session: () => memorySessionExtensions(),
+  session: (config) => {
+    const deferred = Boolean((config as { deferred?: boolean } | undefined)?.deferred);
+    return memorySessionExtensions({ deferred });
+  },
 };

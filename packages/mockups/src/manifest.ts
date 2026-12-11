@@ -8,7 +8,7 @@ export const manifest: ExtensionManifest = {
   name: 'mockups',
   actions: [designMockup],
   artifactNotifications: [{ kind: MOCKUP_KIND, label: 'Mockup ready' }],
-  session: () => mockupsSessionExtensions(),
+  session: (config) => mockupsSessionExtensions({ deferred: Boolean((config as { deferred?: boolean } | undefined)?.deferred) }),
   app: (ctx) => mockupsApp(ctx),
   pages: [{ method: 'GET', path: MOCKUP_PAGE_ROUTE }],
 };
