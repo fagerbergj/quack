@@ -83,6 +83,7 @@ test('submitToSession encodes the key and agent and sends only the given fields'
   const wf = invocationRequest('http://d', { key: 'sleeper:L1:9:lineup', workflow: 'sleeper.lineup', input: '{}', requestId: 'r1' });
   assert.equal(wf.url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
   assert.equal(wf.body, '{"input":"{}","requestId":"r1"}');
+  assert.throws(() => invocationRequest('http://d', { key: 'k', input: 'i', requestId: 'r' }), /requires agent or workflow/);
 });
 
 test('workflowBundles synthesizes session definitions from manifests and resolves canonical names and aliases', () => {

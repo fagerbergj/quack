@@ -139,7 +139,8 @@ export type SessionSubmission = {
 
 /** The distributor's invocation request for a session: the encoded-key URL and the JSON body. */
 export function invocationRequest(distributorUrl: string, { key, agent, workflow, ...body }: SessionSubmission): { url: string; body: string } {
-  const query = workflow ? `workflow=${encodeURIComponent(workflow)}` : `agent=${encodeURIComponent(agent ?? '')}`;
+  if (!workflow && !agent) throw new Error('invocationRequest requires agent or workflow');
+  const query = workflow ? `workflow=${encodeURIComponent(workflow)}` : `agent=${encodeURIComponent(agent!)}`;
   return { url: `${distributorUrl}/sessions/${encodeURIComponent(key)}/invocations?${query}`, body: JSON.stringify(body) };
 }
 

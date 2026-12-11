@@ -33,10 +33,10 @@ export type HostDriver = {
   /** Binds an existing session to `agent` from its next start; the caller has checked no run is active and stops the process. 404 for an unknown agent. */
   rebind(key: string, agent: string): Promise<void>;
   /** Whether two agent or workflow names (including legacy aliases) resolve to the same canonical target. */
-  sameAgent?(a: string, b: string): Promise<boolean>;
+  sameAgent(a: string, b: string): Promise<boolean>;
   agents(): Promise<AgentInfo[]>;
   /** Contributed workflows runnable directly without a bundle under agents/. */
-  workflows?(): Promise<WorkflowInfo[]>;
+  workflows(): Promise<WorkflowInfo[]>;
   /** One agent's definition, prompt and rubric at `version` (default: current); undefined when the host holds no such copy. */
   agent(name: string, version?: number): Promise<AgentView | undefined>;
   /** Marks the agent's current definition promoted; refused (409) when `version` is not the current one. */
@@ -234,9 +234,10 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
 
   async function writeWorkflowSnapshot(wf: WorkflowBundle, dir: string) {
     const dest = join(dir, SNAPSHOT);
+    const promptFile = typeof wf.definition.prompt === 'string' ? wf.definition.prompt : 'prompt.md';
     await rm(dest, { recursive: true, force: true });
     await mkdir(dest, { recursive: true });
-    await writeFile(join(dest, 'prompt.md'), wf.prompt);
+    await writeFile(join(dest, promptFile), wf.prompt);
     await writeFile(join(dest, 'agent.json'), JSON.stringify(wf.definition, null, 2));
   }
 
@@ -374,14 +375,14 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
     const exact = (await registry()).find((a) => a.name === name);
-    if (!exact && version === undefined) {
+    if (!exact && (version === undefined || version === 1)) {
       const target = await resolveTarget(name);
       if (target?.workflow) {
         const wf = target.workflow;
         const rubric = opts.rubricFor?.(Object.keys((wf.definition.extensions as object | undefined) ?? {}));
         return { name: wf.name, version: 1, status: 'promoted', definition: wf.definition, prompt: wf.prompt, ...(rubric ? { rubric } : {}), versions: [{ version: 1, status: 'promoted' }] };
       }
-      if (target && target.name !== name) return agent(target.name);
+      if (version === undefined && target && target.name !== name) return agent(target.name);
     }
     const stored = await readdir(join(opts.dataDir, STORE, name)).catch(() => []);
     const pinned = (await readdir(opts.dataDir).catch(() => [])).filter((d) => d !== STORE).map((d) => join(opts.dataDir, d, SNAPSHOT));

@@ -390,7 +390,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
         sendExport(info, found.ok ? ((await found.json()) as object) : undefined, res);
       });
     }
-    if (agent && !(await (driver.sameAgent?.(info.agent, agent) ?? Promise.resolve(info.agent === agent)))) {
+    if (agent && !(await driver.sameAgent(info.agent, agent))) {
       throw new AgentError(409, `session runs agent ${info.agent}, not ${agent}`);
     }
     sendExport(info, await driver.exported(key).catch((err) => void console.error(`session ${key}: export from its store failed: ${err.message}`)), res);
@@ -400,7 +400,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     const { pathname } = new URL(req.url ?? '', 'http://distributor');
     if (req.method !== 'GET' || !['/agents', '/workflows', '/version'].includes(pathname)) return false;
     if (pathname === '/version') send(res, 200, build());
-    else if (pathname === '/workflows') send(res, 200, { workflows: (await driver.workflows?.()) ?? [] });
+    else if (pathname === '/workflows') send(res, 200, { workflows: await driver.workflows() });
     else send(res, 200, { agents: await driver.agents() });
     return true;
   }
@@ -508,7 +508,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   async function switchRole(key: string, agent: string | undefined, request: string) {
     if (!agent || request !== 'POST /invocations') return;
     const recorded = await driver.agentOf(key);
-    if (recorded === undefined || (await (driver.sameAgent?.(recorded, agent) ?? Promise.resolve(recorded === agent)))) return;
+    if (recorded === undefined || (await driver.sameAgent(recorded, agent))) return;
     const { status, waitingOnHuman, wake } = await ping(key);
     if (status !== 'Healthy' || waitingOnHuman || wake?.at !== undefined) throw new AgentError(409, `session is mid-run as agent ${recorded}; ${agent} can start once it finishes`);
     await driver.rebind(key, agent);
@@ -583,7 +583,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   async function openPage(key: string, agent: string | undefined, who: Principal, req: IncomingMessage, socket: Duplex, head: Buffer) {
     const bound = await driver.agentOf(key);
     if (bound === undefined) throw new AgentError(404, 'no such session');
-    if (agent && agent !== bound) throw new AgentError(409, `session runs agent ${bound}, not ${agent}`);
+    if (agent && !(await driver.sameAgent(bound, agent))) throw new AgentError(409, `session runs agent ${bound}, not ${agent}`);
     if (driver.running().includes(key) && !queued.held(key)) {
       const { url, headers } = await started(key, who);
       return await proxyUpgrade(url, headers, req, '/ws', socket, head);

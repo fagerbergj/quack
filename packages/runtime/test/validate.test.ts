@@ -101,4 +101,9 @@ test('validate checks contributed workflow specs and resolves legacy workflow sn
   const r = await validate({ ...o, fetch: noList, workflows: wfs });
   assert.deepEqual(r.failures, []);
   assert.equal(r.loaded, 2, 'validates both the contributed workflow bundle and the legacy pinned snapshot');
+
+  const badWf = [{ ...wfs[0]!, name: 'bad.wf', definition: { ...wfs[0]!.definition, name: 'bad.wf', extensions: { bogus: {} } } }];
+  const bad = await validate({ ...layout({ 'deployment.json': config }), fetch: noList, workflows: badWf });
+  assert.equal(bad.failures.length, 1);
+  assert.match(bad.failures[0]!, /workflow:bad\.wf.*unknown extension bogus/s);
 });

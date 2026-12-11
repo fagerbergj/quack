@@ -38,7 +38,8 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 
 | Field | Required | Description |
 | --- | --- | --- |
-| `agent` | Yes | Agent bundle name to bind when the session starts (for example, `daily-briefing`). |
+| `agent` | One of `agent` or `workflow` | Agent bundle name to bind when the session starts (for example, `quack`). |
+| `workflow` | One of `agent` or `workflow` | Contributed workflow ID to run directly (for example, `sleeper.lineup`). |
 | `sessionKey` | Yes | Target session key (for example, `briefing:daily`). |
 | `input` | Yes | Prompt text submitted to the session on each occurrence. |
 | `cron` | One of `cron` or `times` | Standard 5-field cron expression. |

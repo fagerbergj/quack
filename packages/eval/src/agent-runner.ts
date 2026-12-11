@@ -87,19 +87,20 @@ function loadBundleSource(agentsDir: string, agent: string, workflows: readonly 
   const srcDir = join(agentsDir, agent);
   const srcJson = join(srcDir, 'agent.json');
   if (existsSync(srcJson)) {
-    const def = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, unknown>;
-    const promptName = typeof def.prompt === 'string' ? def.prompt : 'prompt.md';
-    const prompt = existsSync(join(srcDir, promptName)) ? readFileSync(join(srcDir, promptName), 'utf8') : '';
-    return { def, promptName, prompt };
+    return { def: JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, unknown>, srcDir };
   }
   const wf = resolveWorkflowBundle(workflows, agent);
   if (!wf) throw new Error(`no agent bundle for "${agent}" at ${srcJson}`);
-  const def = structuredClone(wf.definition);
-  return { def, promptName: typeof def.prompt === 'string' ? def.prompt : 'prompt.md', prompt: wf.prompt };
+  return { def: structuredClone(wf.definition), fallbackPrompt: wf.prompt };
+}
+
+function readBundlePrompt(srcDir: string | undefined, promptName: string, fallbackPrompt: string | undefined): string {
+  if (srcDir && existsSync(join(srcDir, promptName))) return readFileSync(join(srcDir, promptName), 'utf8');
+  return fallbackPrompt ?? '';
 }
 
 export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string, workflows: readonly WorkflowBundle[] = []): string {
-  const { def, promptName, prompt } = loadBundleSource(agentsDir, subject.agent, workflows);
+  const { def, srcDir, fallbackPrompt } = loadBundleSource(agentsDir, subject.agent, workflows);
   if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
   if (subject.model?.params?.thinkingLevel) def.reasoningEffort = subject.model.params.thinkingLevel;
   if (subject.configPatch) Object.assign(def, subject.configPatch);
@@ -114,7 +115,8 @@ export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDi
   if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
     exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
   }
-  const promptContent = subject.promptOverride ?? prompt;
+  const promptName = typeof def.prompt === 'string' ? def.prompt : 'prompt.md';
+  const promptContent = subject.promptOverride ?? readBundlePrompt(srcDir, promptName, fallbackPrompt);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, promptName), promptContent, 'utf8');
   const agentPath = join(outDir, 'agent.json');

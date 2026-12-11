@@ -534,6 +534,17 @@ test('mergeAgentBundle resolves contributed workflow bundles by canonical name o
     assert.equal(merged.extensions.workflows.workflow, 'sleeper.lineup');
     assert.equal(merged.extensions.workflows.decisionModel.modelId, 'clef');
     assert.equal(readFileSync(join(out, 'prompt.md'), 'utf8'), 'Lineup prompt from manifest.');
+
+    // configPatch renaming prompt writes the prompt content to the patched filename.
+    const patchedOut = join(dir, 'patched');
+    const patchedPath = mergeAgentBundle(
+      emptyAgents,
+      { track: 'agent', agent: 'sleeper.lineup', configPatch: { prompt: 'custom.md' }, promptOverride: 'Patched prompt.' },
+      patchedOut,
+      wfs,
+    );
+    assert.equal(JSON.parse(readFileSync(patchedPath, 'utf8')).prompt, 'custom.md');
+    assert.equal(readFileSync(join(patchedOut, 'custom.md'), 'utf8'), 'Patched prompt.');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
