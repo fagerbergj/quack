@@ -370,7 +370,7 @@ const tabFor = (label: string | undefined, picked: Tab | undefined, studio: Retu
 // A studio pane opens beside the chat by default; other sessions start collapsed on desktop and expand on demand.
 // Below lg, a studio opens on its pane unless an ask waits on the chat; other sessions open on the chat tab.
 function usePane(sessionKey: string, items: SealedArtifact[], approvals: Approval[], questions: Question[], send: Send, running: boolean) {
-  const studio = studioFor(sessionKey);
+  const studio = studioFor(sessionKey, items);
   const [picked, setTab] = useState<Tab>();
   const [expanded, setExpanded] = useState(false);
   const [focus, setFocus] = useState<SealedArtifact>();

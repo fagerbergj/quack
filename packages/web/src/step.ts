@@ -4,10 +4,14 @@ import type { View } from './view.ts';
 type Args = Record<string, unknown>;
 const file = (a: Args) => String(a.path ?? a.file_path ?? '').split('/').pop() || undefined;
 
+const kind = (a: Args) => (typeof a.type === 'string' && a.type.trim() ? a.type.trim() : undefined);
+
 // Core only knows the generic tools; an extension names the ones it owns.
 const CORE: Record<string, (a: Args) => string> = {
   read: (a) => (file(a) ? `Reading ${file(a)}` : 'Reading a file'),
   bash: () => 'Running a command',
+  deliver_artifact: (a) => (kind(a) ? `Delivering ${kind(a)}` : 'Delivering artifact'),
+  artifact_schema: (a) => (kind(a) ? `Checking ${kind(a)} schema` : 'Listing artifact schemas'),
 };
 
 /** What a running session is doing, in plain words, from its in-flight tool call or generation. */

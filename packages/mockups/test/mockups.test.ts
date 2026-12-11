@@ -129,6 +129,17 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
     '/sessions?q=key%3Amockups%5C%3A*+AND+-state%3Aarchived&orderBy=createdAt&pageSize=200&pageToken=p2': {
       sessions: [{ key: 'mockups:m2', title: 'Page Two' }],
     },
+    '/artifacts?q=kind%3Amockup%5C.html&pageSize=200': {
+      artifacts: [
+        { session: 'mockups:m1', kind: MOCKUP_KIND, version: 2 },
+        { session: 's:chat-1', kind: MOCKUP_KIND, version: 1 },
+      ],
+    },
+    '/sessions/s%3Achat-1': { key: 's:chat-1', title: 'Chat Session', state: 'idle' },
+    '/sessions/s%3Achat-1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
+      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
+    },
+    '/sessions/s%3Achat-1/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
     '/sessions/mockups%3Am1': { key: 'mockups:m1', title: 'Fallback' },
     '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
       artifacts: [
@@ -171,6 +182,7 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
   assert.deepEqual(list.json.mockups, [
     { key: 'mockups:m1', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, changesRequested: 1, pendingApproval: false },
     { key: 'mockups:m2', title: 'Page Two', pendingApproval: false },
+    { key: 's:chat-1', title: 'Budget Tracker', draft: 1, pendingApproval: false },
   ]);
 
   const one = await callApp('/mockups/mockups%3Am1');
@@ -182,6 +194,10 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
 
   const badEscape = await callApp('/mockups/%zz');
   assert.equal(badEscape.status, 404);
+
+  const generalistOne = await callApp('/mockups/s%3Achat-1');
+  assert.equal(generalistOne.status, 200);
+  assert.deepEqual(generalistOne.json.versions, [{ version: 1, status: 'draft' }]);
 
   let posted: { url: string; body: Record<string, unknown> } | undefined;
   const startFetch = (async (url: string, init?: RequestInit) => {

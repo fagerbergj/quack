@@ -10,6 +10,10 @@ test('a running tool reads as plain words, never its name or args', () => {
   expect(stepLabel(tool('read', {}))).toBe('Reading a file');
   expect(stepLabel(tool('bash', { command: 'rm -rf x' }))).toBe('Running a command');
   expect(stepLabel(tool('submit_review'))).toBe('Waiting for the double-check');
+  expect(stepLabel(tool('deliver_artifact', { type: 'mockup.html' }))).toBe('Delivering mockup.html');
+  expect(stepLabel(tool('deliver_artifact', {}))).toBe('Delivering artifact');
+  expect(stepLabel(tool('artifact_schema', { type: 'a2ui.surface' }))).toBe('Checking a2ui.surface schema');
+  expect(stepLabel(tool('artifact_schema', {}))).toBe('Listing artifact schemas');
 });
 
 test('an unknown tool falls back to Working', () => {

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Approval, SealedArtifact } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
+import { studioFor } from '../../slots.tsx';
 import { fetchMock, routes, useHarness } from '../../test-harness.ts';
 import { buildPreviewDoc } from './MockupFrame.tsx';
 import { Mockups } from './Mockups.tsx';
@@ -43,6 +44,7 @@ describe('Mockup Studio extension', () => {
       mockups: [
         { key: 'mockups:m1', title: 'Settings Redesign', draft: 1, proposed: 1, pendingApproval: true },
         { key: 'mockups:m2', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, pendingApproval: false },
+        { key: 'home:main', title: 'Inline Prototype', draft: 1, pendingApproval: false },
       ],
     },
     'PATCH /sessions/mockups%3Am1/asks/app-1': { ok: true },
@@ -74,10 +76,12 @@ describe('Mockup Studio extension', () => {
     const rows: Row[] = [
       { ...base, key: 'mockups:m1', title: 'Settings Redesign', pendingAsks: 1 },
       { ...base, key: 'mockups:m2', title: 'Budget Tracker', pendingAsks: 0 },
+      { ...base, key: 'home:main', agent: 'quack', title: 'Home', pendingAsks: 0 },
     ];
     render(<Mockups rows={rows} />);
     expect(await screen.findByRole('link', { name: /Settings Redesign/ })).toHaveAttribute('href', '#/s/mockups%3Am1');
     expect(screen.getByRole('link', { name: /Budget Tracker/ })).toHaveAttribute('href', '#/s/mockups%3Am2');
+    expect(screen.getByRole('link', { name: /Inline Prototype/ })).toHaveAttribute('href', '#/s/home%3Amain');
 
     // Intercept the generated UUID session POST regardless of UUID suffix.
     vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-0000-0000-000000000001');
@@ -209,5 +213,14 @@ describe('Mockup Studio extension', () => {
     await user.click(screen.getByRole('button', { name: 'Comment' }));
     expect(screen.getByRole('button', { name: 'Commenting' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: /Version: v2/ })).toBeInTheDocument();
+  });
+
+  test('studioFor opens Mockup or Contract studio for any generalist session that sealed that artifact kind', () => {
+    expect(studioFor('home:main', [])).toBeUndefined();
+    expect(studioFor('home:main', [ARTIFACT_V1])?.label).toBe('Mockup');
+
+    const newerContract: SealedArtifact = { kind: 'contract.spec', version: 1, hash: 'c1', content: '{}', sealedAt: ARTIFACT_V1.sealedAt + 5000, verdict: null };
+    expect(studioFor('s:feature-1', [ARTIFACT_V1, newerContract])?.label).toBe('Contract');
+    expect(studioFor('mockups:empty', [])?.label).toBe('Mockup');
   });
 });

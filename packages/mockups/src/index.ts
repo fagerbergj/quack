@@ -12,9 +12,17 @@ export { askDesignQuestionTool } from './ask.ts';
 export { manifest } from './manifest.ts';
 export { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml, type MockupMeta } from './spec.ts';
 
+const MOCKUP_SCHEMA = [
+  'Write a single self-contained HTML5 document to artifacts/mockup.html (<= 200 KB).',
+  'Requirements: <!doctype html>, non-empty <title>, visible <body> content, no external <script src>, <link rel="stylesheet">, @import, <iframe>, <object>, <embed>, or javascript: URLs.',
+  'Add data-mockup-id="<section-name>" on major landmarks for click-to-comment anchoring, and use Mallard CSS variables (--color-canvas, --color-surface, --color-soft, --color-ink, --color-ink-2, --color-muted, --color-line, --color-accent) with [data-theme="dark"] support.',
+].join('\n');
+
 export const mockupKind: ArtifactKind = {
   kind: MOCKUP_KIND,
   path: MOCKUP_PATH,
+  description: 'Self-contained interactive HTML/CSS UI prototype previewed in Mockup Studio.',
+  schema: MOCKUP_SCHEMA,
   tool: 'submit_mockup',
   validate: validateMockupHtml,
   summarize: summarizeMockup,

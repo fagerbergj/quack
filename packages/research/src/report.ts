@@ -42,7 +42,15 @@ export function summarizeReport(text: string): string {
   return line ?? unmark(/^#+ .+$/m.exec(text)?.[0] ?? '');
 }
 
-export const reportKind: ArtifactKind = { kind: 'research.report', path: 'artifacts/report.md', tool: 'submit_report', validate: validateReport, summarize: summarizeReport };
+export const reportKind: ArtifactKind = {
+  kind: 'research.report',
+  path: 'artifacts/report.md',
+  description: 'Cited research report with summary, assumptions, and findings.',
+  schema: 'Write Markdown to artifacts/report.md with exact headings "## Summary", "## Assumptions", and "## Findings" (each once), citing fetched sources as [s1] or cloned files as [repo:owner/repo/path].',
+  tool: 'submit_report',
+  validate: validateReport,
+  summarize: summarizeReport,
+};
 
 /** The judge's named texts: the report whole, and the fetch/clone log it may link to. */
 export function inputsOf(report: string, sources: SourceRecord[], found: Found[], repos: VerifiedRepo[] = [], noWorkspace = false): Inputs {

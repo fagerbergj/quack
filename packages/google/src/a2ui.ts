@@ -212,16 +212,6 @@ export function validateA2uiSurface(raw: string): string[] {
   return [...new Set(problems)];
 }
 
-export const A2UI_SURFACE_KIND: ArtifactKind = {
-  kind: 'a2ui.surface',
-  path: 'render_ui payload',
-  validate: validateA2uiSurface,
-  summarize(raw) {
-    const doc = JSON.parse(raw) as { title?: string };
-    return typeof doc.title === 'string' ? doc.title : 'A2UI dashboard';
-  },
-};
-
 const RENDER_UI_DESC = [
   'Render an interactive A2UI v1.0 dashboard as a sealed artifact.',
   'STRICT RULES: (1) Every component needs an "id" matching [A-Za-z_][A-Za-z0-9_]* (NO hyphens; must include id:"root").',
@@ -233,6 +223,34 @@ const RENDER_UI_DESC = [
   'Button event names & required context: gmail_archive|gmail_mark_read|gmail_trash ({account, threadId}), ask_quack ({prompt}), open_url ({url}).',
   'Example: [{"id":"root","component":"Column","children":["stats","tabs"]},{"id":"stats","component":"Grid","columns":4,"children":["s1"]},{"id":"s1","component":"StatTile","label":"Today","value":"1","detail":"6:00 PM","tone":"accent"},{"id":"tabs","component":"Tabs","tabs":[{"title":"Agenda","child":"ev1"},{"title":"Inbox","child":"m1"}]},{"id":"ev1","component":"EventRow","day":"Today","time":"6:00 PM","title":"Dinner"},{"id":"m1","component":"EmailRow","sender":"Alex","subject":"Checking in","account":"me@gmail.com","threadId":"t1","replyPrompt":"Draft a reply to Alex"}]',
 ].join(' ');
+
+function serializeA2uiInput(input: unknown): string {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new Error('a2ui.surface content must be a JSON object with { title, components, data?, surfaceId? } or a full A2UI document.');
+  }
+  const raw = input as Record<string, unknown>;
+  if (Array.isArray(raw.messages)) return JSON.stringify(raw);
+  if (typeof raw.title !== 'string' || !Array.isArray(raw.components)) {
+    throw new Error('a2ui.surface content requires string "title" and array "components".');
+  }
+  const components = raw.components.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)));
+  const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? (raw.data as Record<string, unknown>) : undefined;
+  const surfaceId = typeof raw.surfaceId === 'string' ? raw.surfaceId : undefined;
+  return JSON.stringify(buildA2uiSurface({ title: raw.title, surfaceId, components, data }));
+}
+
+export const A2UI_SURFACE_KIND: ArtifactKind = {
+  kind: 'a2ui.surface',
+  path: '',
+  description: 'Interactive A2UI v1.0 dashboard surface rendered inline and on #/google.',
+  schema: `Pass content: { title, components, data?, surfaceId? }.\n${RENDER_UI_DESC}`,
+  serialize: serializeA2uiInput,
+  validate: validateA2uiSurface,
+  summarize(raw) {
+    const doc = JSON.parse(raw) as { title?: string };
+    return typeof doc.title === 'string' ? doc.title : 'A2UI dashboard';
+  },
+};
 
 /** Tool letting an agent validate and seal an interactive A2UI v1.0 surface directly into the session's artifacts. */
 export function renderUiTool(): ToolRegistration {
@@ -247,10 +265,7 @@ export function renderUiTool(): ToolRegistration {
     }, { open: true }),
     replay: 'safe',
     async execute(args, api, ctx) {
-      const components = args.components.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)));
-      const data = args.data && typeof args.data === 'object' && !Array.isArray(args.data) ? (args.data as Record<string, unknown>) : undefined;
-      const doc = buildA2uiSurface({ title: args.title, surfaceId: args.surfaceId, components, data });
-      const content = JSON.stringify(doc);
+      const content = serializeA2uiInput(args);
       const problems = validateA2uiSurface(content);
       if (problems.length) {
         return {
@@ -259,7 +274,7 @@ export function renderUiTool(): ToolRegistration {
         };
       }
       const { artifact } = await sealContent(api, A2UI_SURFACE_KIND, content, ctx);
-      return { output: [{ type: 'text' as const, text: `Rendered A2UI surface "${doc.title}" (${A2UI_SURFACE_KIND.kind} v${artifact.version}).` }] };
+      return { output: [{ type: 'text' as const, text: `Rendered A2UI surface "${artifact.summary ?? 'A2UI dashboard'}" (${A2UI_SURFACE_KIND.kind} v${artifact.version}).` }] };
     },
   }) as ToolRegistration;
 }
