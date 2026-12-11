@@ -137,6 +137,7 @@ test('compareRuns computes per-check escalation rates accurately when agent runs
         mkCheck('ground', 'partial', { clef: 3, 'qwen4-35b': 1 }, { 'pass-only-no': 1 }),
         mkCheck('reason', 'declared_esc', { 'qwen4-35b': 6 }, { declared: 6 }),
         mkCheck('outage', 'clef_outage', { clef: 3 }, { outage: 1 }),
+        mkCheck('unsettled', 'judge_unanswered', { clef: 5 }, { unsure: 2 }),
         mkCheck('fmt', 'code_only', { code: 1 }),
       ],
     },
@@ -149,7 +150,29 @@ test('compareRuns computes per-check escalation rates accurately when agent runs
   assert.equal(byKey.get('ground.partial')?.candidateEscalationRate, 0.25);
   assert.equal(byKey.get('reason.declared_esc')?.candidateEscalationRate, 1);
   assert.equal(byKey.get('outage.clef_outage')?.candidateEscalationRate, 0, 'outage is undecided, not a settled escalation');
+  assert.equal(byKey.get('unsettled.judge_unanswered')?.candidateEscalationRate, 0, 'unsettled escalations do not inflate settled resolver rate');
   assert.equal(byKey.get('fmt.code_only')?.candidateEscalationRate, null);
+
+  // Explicit CLI inLoopJudge.decisionModel override and inLoopJudge.enabled === false branches.
+  const overrideRun: EvalRun = {
+    ...candRun,
+    subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId: 'qwen4-35b' }, inLoopJudge: { decisionModel: { provider: 'custom', modelId: 'mini-decider' } } },
+  };
+  const disabledJudgeRun: EvalRun = {
+    ...candRun,
+    subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId: 'qwen4-35b' }, inLoopJudge: { enabled: false } },
+  };
+  const overrideTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: { passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [], checks: [mkCheck('s', 'k', { 'mini-decider': 3, 'qwen4-35b': 1 })] },
+  });
+  const disabledTrial = mkTrial({
+    runId: 'cand', passed: true,
+    verdict: { passed: true, limitReached: false, score: 1, gatesFailed: [], rubric: 'r@1', undecided: [], checks: [mkCheck('s', 'k', { clef: 3 })] },
+  });
+  const overrideCmp = compareRuns(disabledJudgeRun, [disabledTrial], overrideRun, [overrideTrial], new Map());
+  assert.equal(overrideCmp.checks[0]?.baselineEscalationRate, 1, 'disabled inLoopJudge does not infer Clef');
+  assert.equal(overrideCmp.checks[0]?.candidateEscalationRate, 0.25, 'explicit inLoopJudge.decisionModel counts non-matching resolvers');
 
   // Self-describing verdict.decisionModel works even without subject.model or inLoopJudge.
   const noModelRun: EvalRun = { ...candRun, subject: { track: 'agent', agent: 'quack' } };

@@ -149,16 +149,10 @@ function checkEscalations(c: CheckOutcome, ctx: CheckContext): { esc: number; as
   if (ctx.decisionModelId) {
     return { esc: entries.filter(([r]) => r !== ctx.decisionModelId).reduce((s, [, n]) => s + n, 0), asked };
   }
-  // Legacy agent verdicts omit decisionModel; use recorded causes or the judge model to separate Clef settlements.
-  if (ctx.inherited && c.escalated) {
-    const raw = Object.entries(c.escalated).filter(([cause]) => cause !== 'outage').reduce((s, [, n]) => s + (n ?? 0), 0);
-    return { esc: Math.min(raw, asked), asked };
-  }
-  if (ctx.inherited && ctx.judgeModelId) {
-    const esc = entries
-      .filter(([r]) => r === ctx.judgeModelId || r === 'judge-model' || r === 'agent-model')
-      .reduce((s, [, n]) => s + n, 0);
-    return { esc, asked };
+  // Legacy agent verdicts omit decisionModel; count settled resolvers other than Clef (mirrors CheckList.byWhom).
+  if (ctx.inherited) {
+    const isDecision = (r: string) => r !== ctx.judgeModelId && /clef/i.test(r);
+    return { esc: entries.filter(([r]) => !isDecision(r)).reduce((s, [, n]) => s + n, 0), asked };
   }
   return { esc: asked, asked };
 }
