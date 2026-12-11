@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { agentSpec, loadAgent, parseDefinition, parseDeployment } from '@quack/session';
+import { agentSpec, buildModels, loadAgent, openSession, parseDefinition, parseDeployment } from '@quack/session';
 import { catalog, manifests } from '../src/catalog.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
@@ -30,7 +30,7 @@ const profileDef = (alias: string) => resolveWorkflowBundle(expandProfiles(quack
 test('the shipped reviewer and implementer profiles load isolated with preloaded skills, eager tools, and no parent prompt', async () => {
   const reviewer = await agentSpec(parseDefinition(profileDef('reviewer'), deployment, catalog), catalog);
   const revSections = reviewer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
-  assert.match(revSections.find((s) => s.key === 'skill:pr-review')!.render(), /^You review one pull request/);
+  assert.match(revSections.find((s) => s.key === 'skill_pr-review')!.render(), /^You review one pull request/);
   assert.ok(!revSections.some((s) => s.key === 'skills'), 'single preloaded skill omits Available skills index');
   const revTools = reviewer.extensions!.flatMap((e) => e.tools ?? []);
   const revNames = revTools.map((t) => t.name);
@@ -44,12 +44,23 @@ test('the shipped reviewer and implementer profiles load isolated with preloaded
 
   const implementer = await agentSpec(parseDefinition(profileDef('implementer'), deployment, catalog), catalog);
   const impSections = implementer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
-  assert.match(impSections.find((s) => s.key === 'skill:implementer')!.render(), /^You make one change to a pull request/);
+  assert.match(impSections.find((s) => s.key === 'skill_implementer')!.render(), /^You make one change to a pull request/);
   const impTools = implementer.extensions!.flatMap((e) => e.tools ?? []);
   for (const name of ['checkout_task', 'deliver', 'bash', 'write']) {
     assert.ok(impTools.some((t) => t.name === name && t.deferred === undefined), `${name} must be eager on implementer profile`);
   }
   assert.ok(!impTools.some((t) => t.name === 'load_skill'));
+
+  // Installing both isolated profiles into a real pi-durable session validates all extension section keys and tools.
+  for (const spec of [reviewer, implementer]) {
+    const dir = mkdtempSync(join(tmpdir(), 'quack-profile-open-'));
+    try {
+      const session = await openSession({ dir, models: buildModels(deployment), agent: spec });
+      await session.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
 
 test('contributed workflow specs load their prompts, bind their workflows, and keep legacy aliases', async () => {
