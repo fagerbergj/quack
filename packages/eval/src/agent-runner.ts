@@ -96,6 +96,8 @@ export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDi
     else exts.judge = { ...exts.judge, ...subject.inLoopJudge };
   }
   const exts = def.extensions as Record<string, Record<string, unknown>> | undefined;
+  // Offline eval containers have no distributor session listener; drop home so its cross-session grant and tools stay in sync.
+  if (exts && 'home' in exts) delete exts.home;
   if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
     exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
   }
