@@ -127,7 +127,8 @@ export function appEndpoint(name: string, env?: Record<string, string | undefine
 
 export type SessionSubmission = {
   key: string;
-  agent: string;
+  agent?: string;
+  workflow?: string;
   input: string;
   requestId: string;
   title?: string;
@@ -137,8 +138,9 @@ export type SessionSubmission = {
 };
 
 /** The distributor's invocation request for a session: the encoded-key URL and the JSON body. */
-export function invocationRequest(distributorUrl: string, { key, agent, ...body }: SessionSubmission): { url: string; body: string } {
-  return { url: `${distributorUrl}/sessions/${encodeURIComponent(key)}/invocations?agent=${encodeURIComponent(agent)}`, body: JSON.stringify(body) };
+export function invocationRequest(distributorUrl: string, { key, agent, workflow, ...body }: SessionSubmission): { url: string; body: string } {
+  const query = workflow ? `workflow=${encodeURIComponent(workflow)}` : `agent=${encodeURIComponent(agent ?? '')}`;
+  return { url: `${distributorUrl}/sessions/${encodeURIComponent(key)}/invocations?${query}`, body: JSON.stringify(body) };
 }
 
 export function submitToSession(distributorUrl: string, submission: SessionSubmission, doFetch: typeof fetch = fetch): Promise<Response> {

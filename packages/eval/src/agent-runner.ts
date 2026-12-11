@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import { sessionDirName } from '@quack/distributor/containers';
 import type { Verdict } from '@quack/judge';
-import type { DeploymentFile, EvalAdapter, EvalService } from '@quack/sdk';
+import { resolveWorkflowBundle, type DeploymentFile, type EvalAdapter, type EvalService, type WorkflowBundle } from '@quack/sdk';
 import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
 import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
 import type { BlobStore } from './blobs.ts';
@@ -42,6 +42,7 @@ export type AgentRunnerDeps = {
   models: MutableModels;
   rateOf: (provider: string, modelId: string) => ModelRate | undefined;
   agentsDir: string;
+  workflows?: readonly WorkflowBundle[];
   sessionsDir?: string;
   runtimePath?: string;
   now?: () => number;
@@ -82,11 +83,23 @@ export type AgentTrialOutput = {
   error?: string;
 };
 
-export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string): string {
-  const srcDir = join(agentsDir, subject.agent);
+function loadBundleSource(agentsDir: string, agent: string, workflows: readonly WorkflowBundle[]) {
+  const srcDir = join(agentsDir, agent);
   const srcJson = join(srcDir, 'agent.json');
-  if (!existsSync(srcJson)) throw new Error(`no agent bundle for "${subject.agent}" at ${srcJson}`);
-  const def = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, Record<string, unknown> | unknown>;
+  if (existsSync(srcJson)) {
+    const def = JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, unknown>;
+    const promptName = typeof def.prompt === 'string' ? def.prompt : 'prompt.md';
+    const prompt = existsSync(join(srcDir, promptName)) ? readFileSync(join(srcDir, promptName), 'utf8') : '';
+    return { def, promptName, prompt };
+  }
+  const wf = resolveWorkflowBundle(workflows, agent);
+  if (!wf) throw new Error(`no agent bundle for "${agent}" at ${srcJson}`);
+  const def = structuredClone(wf.definition);
+  return { def, promptName: typeof def.prompt === 'string' ? def.prompt : 'prompt.md', prompt: wf.prompt };
+}
+
+export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string, workflows: readonly WorkflowBundle[] = []): string {
+  const { def, promptName, prompt } = loadBundleSource(agentsDir, subject.agent, workflows);
   if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
   if (subject.model?.params?.thinkingLevel) def.reasoningEffort = subject.model.params.thinkingLevel;
   if (subject.configPatch) Object.assign(def, subject.configPatch);
@@ -101,8 +114,7 @@ export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDi
   if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
     exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
   }
-  const promptName = typeof def.prompt === 'string' ? def.prompt : 'prompt.md';
-  const promptContent = subject.promptOverride ?? (existsSync(join(srcDir, promptName)) ? readFileSync(join(srcDir, promptName), 'utf8') : '');
+  const promptContent = subject.promptOverride ?? prompt;
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, promptName), promptContent, 'utf8');
   const agentPath = join(outDir, 'agent.json');
@@ -178,7 +190,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const now = deps.now ?? Date.now;
   const deployFile = join(scratchDir, 'deployment.json');
   writeFileSync(deployFile, JSON.stringify(deps.deployment, null, 2), 'utf8');
-  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'));
+  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'), deps.workflows);
   const token = randomUUID();
   const tokenFile = join(sessionDir, '.launch-token');
   writeFileSync(tokenFile, token, { mode: 0o600 });
@@ -322,7 +334,7 @@ export async function runAgentTrial(
       const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
         ? await runContainerTrial({
             sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
-            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir),
+            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows),
             deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
           })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);

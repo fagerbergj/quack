@@ -1,7 +1,7 @@
 import { apiFetch, json, listAll } from '../../api.ts';
 
 export type ScheduleItem = {
-  id: string; agent: string; sessionKey: string; input: string; cron?: string; tz?: string; times?: string[];
+  id: string; agent?: string; workflow?: string; sessionKey: string; input: string; cron?: string; tz?: string; times?: string[];
   lastRun: string | null; nextRun: string | null; missedRuns: string[];
 };
 

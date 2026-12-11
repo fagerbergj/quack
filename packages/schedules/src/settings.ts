@@ -9,7 +9,7 @@ export type SchedulesSettings = {
 };
 
 const KNOWN = new Set(['retentionSweep', 'jobs']);
-const JOB_FIELDS = new Set(['agent', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
+const JOB_FIELDS = new Set(['agent', 'workflow', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
 
 function jobProblems(id: string, raw: unknown): string[] {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [`jobs.${id} must be an object`];

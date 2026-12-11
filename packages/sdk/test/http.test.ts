@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { Agent, createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { appEndpoint, inProcessFetch, invocationRequest, methodNotAllowed, primeSessionEndpoint, safeDecode, safeEqual, sendProblem, serviceHttp, submitToSession } from '../src/index.ts';
+import { appEndpoint, inProcessFetch, invocationRequest, methodNotAllowed, primeSessionEndpoint, resolveWorkflowBundle, safeDecode, safeEqual, sendProblem, serviceHttp, submitToSession, workflowBundles, type ExtensionManifest } from '../src/index.ts';
 
 async function serve(opts: Parameters<typeof serviceHttp>[0]) {
   const http = serviceHttp(opts);
@@ -80,6 +80,41 @@ test('submitToSession encodes the key and agent and sends only the given fields'
   await submitToSession('http://d', { key: 'a b:1/2', agent: 'x y', input: 'hi', requestId: 'r', whenBusy: 'followUp' }, fake);
   assert.deepEqual(seen, [{ url: 'http://d/sessions/a%20b%3A1%2F2/invocations?agent=x%20y', body: { input: 'hi', requestId: 'r', whenBusy: 'followUp' } }]);
   assert.equal(invocationRequest('http://d', { key: 'k', agent: 'a', input: 'i', requestId: 'r', wait: true }).body, '{"input":"i","requestId":"r","wait":true}');
+  const wf = invocationRequest('http://d', { key: 'sleeper:L1:9:lineup', workflow: 'sleeper.lineup', input: '{}', requestId: 'r1' });
+  assert.equal(wf.url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
+  assert.equal(wf.body, '{"input":"{}","requestId":"r1"}');
+});
+
+test('workflowBundles synthesizes session definitions from manifests and resolves canonical names and aliases', () => {
+  const manifests: ExtensionManifest[] = [{
+    name: 'sleeper',
+    workflows: {
+      'sleeper.lineup': {
+        build: () => ({}),
+        env: ['QUACK_EXA_API_KEY'],
+        spec: {
+          prompt: 'Decide starters.',
+          description: 'Weekly lineup.',
+          retention: { idleDays: 30 },
+          aliases: ['sleeper-lineup'],
+          extensions: { judge: { maxRevisions: 1 }, workflows: { decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }, memory: {} },
+        },
+      },
+      'sleeper.nospec': { build: () => ({}), env: [] },
+    },
+  }];
+  const bundles = workflowBundles(manifests);
+  assert.equal(bundles.length, 1);
+  assert.equal(bundles[0]!.name, 'sleeper.lineup');
+  assert.equal(bundles[0]!.prompt, 'Decide starters.');
+  assert.deepEqual(bundles[0]!.definition.extensions, {
+    judge: { maxRevisions: 1 },
+    workflows: { workflow: 'sleeper.lineup', decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } },
+    memory: {},
+  });
+  assert.equal(resolveWorkflowBundle(bundles, 'sleeper.lineup')?.name, 'sleeper.lineup');
+  assert.equal(resolveWorkflowBundle(bundles, 'sleeper-lineup')?.name, 'sleeper.lineup');
+  assert.equal(resolveWorkflowBundle(bundles, 'unknown'), undefined);
 });
 
 test('problem answers RFC 9457 JSON that still carries error', async () => {

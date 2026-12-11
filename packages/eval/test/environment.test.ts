@@ -507,3 +507,34 @@ test('POST /datasets/:id/hydrate-bundles backfills missing git bundles and pins 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('mergeAgentBundle resolves contributed workflow bundles by canonical name or legacy alias when no agents/ folder exists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-wf-bundle-'));
+  try {
+    const emptyAgents = join(dir, 'agents');
+    mkdirSync(emptyAgents, { recursive: true });
+    const wfs = [{
+      name: 'sleeper.lineup',
+      prompt: 'Lineup prompt from manifest.',
+      aliases: ['sleeper-lineup'],
+      definition: {
+        name: 'sleeper.lineup', version: 1, status: 'promoted', prompt: 'prompt.md',
+        extensions: { workflows: { workflow: 'sleeper.lineup' }, judge: { maxRevisions: 1 } },
+      },
+    }];
+    const out = join(dir, 'out');
+    const agentPath = mergeAgentBundle(
+      emptyAgents,
+      { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'qwen4-35b' }, workflowOverrides: { decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } } },
+      out,
+      wfs,
+    );
+    const merged = JSON.parse(readFileSync(agentPath, 'utf8'));
+    assert.equal(merged.model, 'local/qwen4-35b');
+    assert.equal(merged.extensions.workflows.workflow, 'sleeper.lineup');
+    assert.equal(merged.extensions.workflows.decisionModel.modelId, 'clef');
+    assert.equal(readFileSync(join(out, 'prompt.md'), 'utf8'), 'Lineup prompt from manifest.');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { after, mock, test } from 'node:test';
-import type { ExtensionManifest } from '@quack/sdk';
+import { workflowBundles, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
 import { createDistributor, processDriver, sessionDirName } from '../src/index.ts';
 import { sessionHost } from '../src/process-driver.ts';
 import { rubricFrom } from '../src/rubrics.ts';
@@ -27,8 +27,8 @@ const tmp = async () => {
 };
 
 // A distributor over `dataDir`, serving whatever `agentsDir` holds right now.
-async function start(dataDir: string, agentsDir: string) {
-  const driver = processDriver({ command: [], dataDir, agentsDir, rubricFor: (names) => (names.includes('github') ? rubric : undefined) });
+async function start(dataDir: string, agentsDir: string, workflows: readonly WorkflowBundle[] = []) {
+  const driver = processDriver({ command: [], dataDir, agentsDir, workflows, rubricFor: (names) => (names.includes('github') ? rubric : undefined) });
   const server = createDistributor(driver, {}).listen(0);
   await new Promise((r) => server.once('listening', r));
   cleanups.push(() => server.close());
@@ -141,4 +141,71 @@ test('agent aliases resolve on bind, existing legacy sessions, GET /agents/<alia
   assert.equal((await get('/agents/daily-briefing?version=1')).name, 'daily-briefing');
   await assert.rejects(() => host.ensure('briefing:legacy', 'reviewer'), /session runs agent daily-briefing, not reviewer/);
   assert.equal(launched.length, 2);
+});
+
+test('contributed workflows serve GET /workflows, stay out of GET /agents, bind directly or by legacy alias, and keep legacy sessions working', async () => {
+  const [dataDir, agentsDir] = [await tmp(), join(await tmp(), 'agents')];
+  await write(join(agentsDir, 'reviewer'), bundle(3), 'review prompt');
+  const wfs = workflowBundles([{
+    name: 'sleeper',
+    workflows: {
+      'sleeper.lineup': {
+        build: () => ({}),
+        env: [],
+        spec: {
+          prompt: 'Lineup workflow prompt.',
+          description: 'Weekly start/sit lineup.',
+          retention: { idleDays: 30 },
+          aliases: ['sleeper-lineup'],
+          extensions: { workflows: {}, subagent: {} },
+        },
+      },
+    },
+  }]);
+
+  const { get } = await start(dataDir, agentsDir, wfs);
+  assert.deepEqual((await get('/agents')).agents.map((a: { name: string }) => a.name), ['reviewer'], 'workflows do not clutter GET /agents');
+  assert.deepEqual((await get('/workflows')).workflows, [{ name: 'sleeper.lineup', description: 'Weekly start/sit lineup.', retention: { idleDays: 30 }, aliases: ['sleeper-lineup'] }]);
+  // Retention sweeps and session badges still read GET /agents/<workflow-or-alias>.
+  assert.equal((await get('/agents/sleeper.lineup')).definition.retention.idleDays, 30);
+  assert.equal((await get('/agents/sleeper-lineup')).name, 'sleeper.lineup');
+
+  const launched: Array<{ key: string; agentPath?: string }> = [];
+  const host = sessionHost({ dataDir, agentsDir, workflows: wfs }, async (spec) => {
+    launched.push({ key: spec.key, agentPath: spec.agentPath });
+    return { url: `http://127.0.0.1:9999/${spec.key}`, pid: 1, token: 't', stop: async () => {}, onExit: () => {} };
+  });
+
+  // New session bound directly by workflow id writes synthesized agent-def/agent.json + prompt.md.
+  await host.ensure('sleeper:L1:9:lineup', 'sleeper.lineup');
+  assert.equal(await host.agentOf('sleeper:L1:9:lineup'), 'sleeper.lineup');
+  const pinnedDef = JSON.parse(await readFile(launched[0]!.agentPath!, 'utf8'));
+  assert.equal(pinnedDef.extensions.workflows.workflow, 'sleeper.lineup');
+  assert.equal(await readFile(join(dataDir, sessionDirName('sleeper:L1:9:lineup'), 'agent-def', 'prompt.md'), 'utf8'), 'Lineup workflow prompt.');
+
+  // New session started via legacy alias binds to canonical workflow id.
+  await host.ensure('sleeper:L1:10:lineup', 'sleeper-lineup');
+  assert.equal(await host.agentOf('sleeper:L1:10:lineup'), 'sleeper.lineup');
+
+  // Existing legacy session on disk under retired name `sleeper-lineup` reopens cleanly, accepts `sleeper.lineup`, and resolves retention.
+  const legacyDir = join(dataDir, sessionDirName('sleeper:L1:8:lineup'));
+  await write(join(legacyDir, 'agent-def'), { name: 'sleeper-lineup', version: 13, prompt: 'prompt.md', extensions: { workflows: { workflow: 'sleeper.lineup' } } }, 'old lineup prompt');
+  await writeFile(join(legacyDir, 'session-key'), 'sleeper:L1:8:lineup');
+  await writeFile(join(legacyDir, 'agent'), 'sleeper-lineup');
+
+  await host.ensure('sleeper:L1:8:lineup', 'sleeper.lineup');
+  assert.equal((await host.pinned('sleeper:L1:8:lineup')).retention?.idleDays, 30);
+  await assert.rejects(() => host.ensure('sleeper:L1:8:lineup', 'reviewer'), /session runs agent sleeper-lineup, not reviewer/);
+
+  // Distributor routes ?workflow= through sessionPath to the matching workflow bundle.
+  const seenInvocations: Array<{ key: string; agent?: string }> = [];
+  const fakeDriver = { ...host, ensure: async (k: string, a?: string) => (seenInvocations.push({ key: k, agent: a }), host.ensure(k, a)) };
+  const dist = createDistributor(fakeDriver, {}).listen(0);
+  await new Promise((r) => dist.once('listening', r));
+  cleanups.push(() => dist.close());
+  await fetch(`http://127.0.0.1:${(dist.address() as AddressInfo).port}/sessions/sleeper%3AL1%3A11%3Alineup/invocations?workflow=sleeper.lineup`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: '{}', requestId: 'r1' }),
+  }).catch(() => {});
+  assert.deepEqual(seenInvocations, [{ key: 'sleeper:L1:11:lineup', agent: 'sleeper.lineup' }]);
+  assert.equal(await host.agentOf('sleeper:L1:11:lineup'), 'sleeper.lineup');
 });

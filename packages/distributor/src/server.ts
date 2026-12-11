@@ -70,7 +70,7 @@ async function serveStatic(root: string, pathname: string, req: IncomingMessage,
 async function serveWeb(root: string | undefined, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (!root || req.method !== 'GET') return false;
   const { pathname } = new URL(req.url ?? '', 'http://distributor');
-  return !/^\/(sessions|agents|version|models|settings)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
+  return !/^\/(sessions|agents|workflows|version|models|settings)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
 }
 
 // Routes /sessions/<url-encoded key>/<path> to the one process that owns that session (DSP-1..4). Holds no domain logic.
@@ -80,8 +80,10 @@ function sessionPath(url: string | undefined): { key: string; path: string; sear
   if (!match) return undefined;
   const key = safeDecode(match[1]);
   if (!key || !SESSION_KEY.test(key)) return undefined;
-  const agent = searchParams.get('agent') || undefined;
+  const workflow = searchParams.get('workflow') || undefined;
+  const agent = workflow ?? (searchParams.get('agent') || undefined);
   searchParams.delete('agent');
+  searchParams.delete('workflow');
   const search = searchParams.size ? `?${searchParams}` : '';
   return { key, path: match[2], search, agent };
 }
@@ -388,14 +390,17 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
         sendExport(info, found.ok ? ((await found.json()) as object) : undefined, res);
       });
     }
-    if (agent && agent !== info.agent) throw new AgentError(409, `session runs agent ${info.agent}, not ${agent}`);
+    if (agent && !(await (driver.sameAgent?.(info.agent, agent) ?? Promise.resolve(info.agent === agent)))) {
+      throw new AgentError(409, `session runs agent ${info.agent}, not ${agent}`);
+    }
     sendExport(info, await driver.exported(key).catch((err) => void console.error(`session ${key}: export from its store failed: ${err.message}`)), res);
   }
 
   async function listing(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const { pathname } = new URL(req.url ?? '', 'http://distributor');
-    if (req.method !== 'GET' || !['/agents', '/version'].includes(pathname)) return false;
+    if (req.method !== 'GET' || !['/agents', '/workflows', '/version'].includes(pathname)) return false;
     if (pathname === '/version') send(res, 200, build());
+    else if (pathname === '/workflows') send(res, 200, { workflows: (await driver.workflows?.()) ?? [] });
     else send(res, 200, { agents: await driver.agents() });
     return true;
   }
@@ -503,7 +508,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   async function switchRole(key: string, agent: string | undefined, request: string) {
     if (!agent || request !== 'POST /invocations') return;
     const recorded = await driver.agentOf(key);
-    if (recorded === undefined || recorded === agent) return;
+    if (recorded === undefined || (await (driver.sameAgent?.(recorded, agent) ?? Promise.resolve(recorded === agent)))) return;
     const { status, waitingOnHuman, wake } = await ping(key);
     if (status !== 'Healthy' || waitingOnHuman || wake?.at !== undefined) throw new AgentError(409, `session is mid-run as agent ${recorded}; ${agent} can start once it finishes`);
     await driver.rebind(key, agent);

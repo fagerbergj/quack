@@ -85,3 +85,20 @@ test('extension settings are checked by the settings check each extension publis
 test('a deployment file that still has a services section is rejected, naming the key', async () => {
   await assert.rejects(validate({ ...layout({ 'deployment.json': { ...config, services: { sleeper: { url: 'http://x' } } } }), fetch: noList }), /unknown top-level key services: it was renamed extensions/);
 });
+
+test('validate checks contributed workflow specs and resolves legacy workflow snapshots against them', async () => {
+  const wfs = [{
+    name: 'sleeper.lineup',
+    prompt: 'Lineup prompt.',
+    aliases: ['sleeper-lineup'],
+    definition: {
+      name: 'sleeper.lineup', version: 1, status: 'promoted', prompt: 'prompt.md',
+      extensions: { workflows: { workflow: 'sleeper.lineup', decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } } },
+    },
+  }];
+  const legacySnap = { name: 'sleeper-lineup', version: 13, model: 'local/gone', prompt: 'prompt.md', extensions: { workflows: { workflow: 'sleeper.lineup' } } };
+  const o = layout({ 'deployment.json': config, 'data/s1/agent-def/agent.json': legacySnap, 'data/s1/agent-def/prompt.md': 'old' });
+  const r = await validate({ ...o, fetch: noList, workflows: wfs });
+  assert.deepEqual(r.failures, []);
+  assert.equal(r.loaded, 2, 'validates both the contributed workflow bundle and the legacy pinned snapshot');
+});

@@ -24,10 +24,13 @@ function cadence(cron: string, zone = 'UTC'): { short: string; full: string; nam
 // A key with {time} opens a new session per run, so there is no single one to link or name.
 const sessionOf = (s: ScheduleItem) => (s.sessionKey.includes('{time}') ? undefined : s.sessionKey);
 
+const targetOf = (s: ScheduleItem) => s.workflow ?? s.agent ?? '';
+
 function titleFor(s: ScheduleItem, rows: Row[] | undefined): string {
   const key = sessionOf(s);
-  if (!key) return s.agent;
-  return titleOf(rows?.find((r) => r.key === key) ?? { key, agent: s.agent, title: undefined });
+  const target = targetOf(s);
+  if (!key) return target;
+  return titleOf(rows?.find((r) => r.key === key) ?? { key, agent: target, title: undefined });
 }
 
 type Entry = { s: ScheduleItem; title: string; time: string; repeat: boolean };
@@ -72,7 +75,7 @@ function Reveal({ short, full }: { short: string; full: string }) {
 }
 
 function Detail({ s }: { s: ScheduleItem }) {
-  const who = sessionOf(s) ? s.agent : 'New session each run';
+  const who = sessionOf(s) ? targetOf(s) : 'New session each run';
   // One set time is the default and says nothing; several say how many are coming.
   if (!s.cron) return <span className="text-[12.5px] text-muted">{(s.times?.length ?? 0) > 1 ? `${who} · ${s.times!.length} set times` : who}</span>;
   const { short, full, named } = cadence(s.cron, s.tz);
@@ -91,7 +94,7 @@ function Item({ e, remove }: { e: Entry; remove: () => void }) {
   const { s, title } = e;
   const key = sessionOf(s);
   const href = key && `#/s/${encodeURIComponent(key)}`;
-  const icon = sessionTitle({ key: key ?? s.sessionKey, agent: s.agent, title: undefined }).icon;
+  const icon = sessionTitle({ key: key ?? s.sessionKey, agent: targetOf(s), title: undefined }).icon;
   return (
     <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
       <span className="w-[4.5rem] flex-none text-[13.5px] font-semibold tabular-nums"><span className={e.repeat ? 'sr-only' : ''}>{e.time}</span></span>
