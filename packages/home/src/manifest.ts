@@ -18,10 +18,16 @@ export const manifest: ExtensionManifest = {
   name: 'home',
   env: (_config, _workflows, actions) => envOf(actions),
   session: (_config, _workflows, actions) => {
+    let ep: { url: string; token: string };
+    try {
+      ep = appEndpoint('home');
+    } catch {
+      // Offline eval containers launch without a session listener; omit home tools instead of crashing boot.
+      return [];
+    }
     const env = Object.fromEntries(envOf(actions).map((n) => [n, process.env[n]]));
     // The Sessions API sits at the listener's root, where the accessor's app URLs hang.
-    const { url, token } = appEndpoint('home');
-    return homeSessionExtensions(actions, { distributorUrl: url.slice(0, -'/apps/home'.length), fetch: withCredential(token), env });
+    return homeSessionExtensions(actions, { distributorUrl: ep.url.slice(0, -'/apps/home'.length), fetch: withCredential(ep.token), env });
   },
   app: homeApp,
   listen: ['run.ended'],

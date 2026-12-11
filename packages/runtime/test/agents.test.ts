@@ -154,3 +154,11 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.equal(deliverRes.isError, undefined);
   assert.equal(latestSealed(doc, 'a2ui.surface')?.summary, 'Morning');
 });
+
+test('the shipped quack definition still loads without a primed session listener (offline eval mode)', async () => {
+  primeSessionEndpoint(undefined);
+  const agent = await loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog);
+  const names = agent.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
+  assert.ok(names.includes('load_skill') && names.includes('web_search') && names.includes('deliver_artifact'));
+  assert.ok(!names.includes('find_sessions'), 'home cross-session tools are omitted when no session listener is primed');
+});
