@@ -115,6 +115,10 @@ test('the shipped quack definition loads with the home tools, offering every ext
     'read_archive', 'read_session', 'render_ui', 'run_again', 'search_artifacts', 'search_sessions', 'send_message', 'start', 'stop_session', 'subagent', 'tool_search',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
+  // Google tools are deferred on quack so they load on demand via load_skill or tool_search.
+  assert.equal(tools.find((t) => t.name === 'gmail_search')?.deferred, true);
+  assert.equal(tools.find((t) => t.name === 'gmail_trash')?.deferred, true);
+  assert.equal(tools.find((t) => t.name === 'tool_search')?.deferred, undefined);
   // Every tool declared by a shipped skill in skills/ must exist on the shipped quack bundle.
   const available = new Set(tools.map((t) => t.name));
   const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));

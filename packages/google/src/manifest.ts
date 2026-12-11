@@ -17,5 +17,13 @@ export const manifest: ExtensionManifest = {
     { method: 'POST', path: '/gmail/trash' },
   ],
   app: (ctx) => createGoogleApp(ctx),
-  session: () => googleSessionExtensions(),
+  validate: (config) => {
+    if (config === undefined || config === null) return [];
+    if (typeof config !== 'object' || Array.isArray(config)) return ['google config must be an object'];
+    const rec = config as Record<string, unknown>;
+    const problems = Object.keys(rec).filter((k) => k !== 'deferred').map((k) => `google.${k} is not a supported key`);
+    if (rec.deferred !== undefined && typeof rec.deferred !== 'boolean') problems.push('google.deferred must be a boolean');
+    return problems;
+  },
+  session: (config) => googleSessionExtensions({ deferred: Boolean((config as { deferred?: boolean } | undefined)?.deferred) }),
 };
