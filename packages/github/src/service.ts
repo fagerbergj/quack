@@ -36,29 +36,31 @@ export type ServiceConfig = {
 const BACKOFF_CAP_MS = 30_000;
 const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-async function lookupStatus(distributorUrl: string, agent: string, agents: Array<{ name: string; status: string }>, doFetch: typeof fetch): Promise<string | undefined> {
+async function fetchAgentStatus(distributorUrl: string, agent: string, doFetch: typeof fetch): Promise<string | undefined> {
+  const res = await doFetch(`${distributorUrl}/agents`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const { agents } = (await res.json()) as { agents: Array<{ name: string; status: string }> };
   const listed = agents.find((a) => a.name === agent);
   if (listed) return listed.status;
-  // Profiles and aliases are resolved via GET /agents/<name>, inheriting promotion from their parent bundle.
-  const detail = await doFetch(`${distributorUrl}/agents/${encodeURIComponent(agent)}`).catch(() => undefined);
-  if (!detail?.ok) return undefined;
-  const body = (await detail.json().catch(() => null)) as { status?: unknown } | null;
+  // Profiles and aliases resolve via GET /agents/<name>; 404 is definitive, while 5xx/network errors retry.
+  const detail = await doFetch(`${distributorUrl}/agents/${encodeURIComponent(agent)}`);
+  if (detail.status === 404) return undefined;
+  if (!detail.ok) throw new Error(`HTTP ${detail.status}`);
+  const body = (await detail.json()) as { status?: unknown };
   return typeof body?.status === 'string' ? body.status : undefined;
 }
 
 // Throws unless the distributor lists `agent` as promoted (no unattended draft). Unreachable is retried with backoff, since compose starts both together.
 export async function assertPromoted(distributorUrl: string, agent: string, sleep: (ms: number) => Promise<void> = pause, doFetch: typeof fetch = fetch): Promise<void> {
-  let agents: Array<{ name: string; status: string }> | undefined;
-  for (let delay = 1_000; !agents; delay = Math.min(delay * 2, BACKOFF_CAP_MS)) {
+  let status: string | undefined;
+  for (let delay = 1_000, done = false; !done; delay = Math.min(delay * 2, BACKOFF_CAP_MS)) {
     try {
-      const res = await doFetch(`${distributorUrl}/agents`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      agents = ((await res.json()) as { agents: NonNullable<typeof agents> }).agents;
+      status = await fetchAgentStatus(distributorUrl, agent, doFetch);
+      done = true;
     } catch {
       await sleep(delay);
     }
   }
-  const status = await lookupStatus(distributorUrl, agent, agents, doFetch);
   if (!status) throw new Error(`agent ${agent} is not registered with the distributor`);
   if (status !== 'promoted') throw new Error(`agent ${agent} is ${status}; only a promoted agent can back the unattended GitHub trigger`);
 }

@@ -36,6 +36,30 @@ function readRepoProfiles(repoDefs: readonly RepoDef[]): WorkflowBundle[] {
   });
 }
 
+function duplicateTargetFailures(repoDefs: readonly RepoDef[], profiles: readonly WorkflowBundle[], wfs: readonly WorkflowBundle[]): string[] {
+  const owners = new Map<string, string>();
+  const failures: string[] = [];
+  const claim = (id: string, owner: string) => {
+    const existing = owners.get(id);
+    if (existing) failures.push(`duplicate target "${id}" claimed by both ${existing} and ${owner}`);
+    else owners.set(id, owner);
+  };
+  for (const r of repoDefs) {
+    if (bundleProblems(r.def).length) continue;
+    claim(r.name, `agent:${r.name}`);
+    for (const a of r.def.aliases ?? []) claim(a, `agent:${r.name}`);
+  }
+  for (const p of profiles) {
+    claim(p.name, `profile:${p.name}`);
+    for (const a of p.aliases ?? []) claim(a, `profile:${p.name}`);
+  }
+  for (const w of wfs) {
+    claim(w.name, `workflow:${w.name}`);
+    for (const a of w.aliases ?? []) claim(a, `workflow:${w.name}`);
+  }
+  return failures;
+}
+
 async function checkSynthesizedList(list: readonly WorkflowBundle[], kind: 'workflow' | 'profile', deployment: DeploymentConfig, result: Validation) {
   for (const item of list) {
     try {
@@ -82,6 +106,7 @@ export async function validate(opts: { config: string; agentsDir: string; dataDi
   primeSessionEndpoint({ url: 'http://placeholder', token: 'placeholder' });
   await checkSynthesizedList(wfs, 'workflow', deployment, result);
   await checkSynthesizedList(profiles, 'profile', deployment, result);
+  result.failures.push(...duplicateTargetFailures(repoDefs, profiles, wfs));
   const synthesized = [...profiles, ...wfs];
   for (const path of paths) {
     try {

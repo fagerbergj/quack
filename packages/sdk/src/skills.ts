@@ -123,7 +123,7 @@ export function createLoadSkillTool(skills: SkillDef[]): ToolRegistration {
   }) as ToolRegistration;
 }
 
-/** Scoping options for `skillsExtension`: allowlist (`only`), denylist (`exclude`), and eagerly injected system-prompt bodies (`preload`). */
+/** Scoping options for `skillsExtension`: allowlist (`only`; an empty array allows no skills), denylist (`exclude`), and eagerly injected system-prompt bodies (`preload`; extensions whose tools a preloaded skill uses must be loaded eagerly rather than `deferred: true`). */
 export type SkillsExtensionOptions = {
   only?: readonly string[];
   exclude?: readonly string[];

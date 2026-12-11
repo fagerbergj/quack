@@ -993,14 +993,19 @@ test('only a promoted agent can back the unattended trigger', async () => {
   await assert.rejects(assertPromoted(distributor, 'researcher'), /researcher is draft/);
   await assert.rejects(assertPromoted(distributor, 'ghost'), /not registered/);
 
-  // Profile aliases not listed at top-level GET /agents fall back to GET /agents/<name>.
+  // Profile aliases not listed at top-level GET /agents fall back to GET /agents/<name>, retrying transient 5xx.
   let profileStatus = 'promoted';
+  let detailFails = 1;
   const profileDist = await listen(createServer((req, res) => {
     if (req.url === '/agents') return res.end(JSON.stringify({ agents: [{ name: 'quack', status: profileStatus, profiles: ['quack.reviewer'] }] }));
-    if (req.url === '/agents/reviewer') return res.end(JSON.stringify({ name: 'quack.reviewer', status: profileStatus }));
+    if (req.url === '/agents/reviewer') {
+      if (detailFails-- > 0) return res.writeHead(503).end();
+      return res.end(JSON.stringify({ name: 'quack.reviewer', status: profileStatus }));
+    }
     res.writeHead(404).end();
   }));
-  await assertPromoted(profileDist, 'reviewer');
+  await assertPromoted(profileDist, 'reviewer', async () => {});
+  assert.equal(detailFails, -1, 'retried the transient 503 on GET /agents/<name>');
   profileStatus = 'draft';
   await assert.rejects(assertPromoted(profileDist, 'reviewer'), /reviewer is draft/);
   await assert.rejects(assertPromoted(profileDist, 'ghost'), /not registered/);

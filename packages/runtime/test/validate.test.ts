@@ -132,4 +132,20 @@ test('validate checks agent profiles and resolves legacy pinned snapshots agains
   const bad = await validate({ ...layout({ 'deployment.json': config, 'agents/quack/agent.json': badParent, 'agents/quack/prompt.md': 'x' }), fetch: noList, workflows: [] });
   assert.equal(bad.failures.length, 1);
   assert.match(bad.failures[0]!, /profile:quack\.broken.*unknown extension bogus/s);
+
+  // Unknown skill names in only/exclude/preload and colliding target/alias names fail validation.
+  const badSkill = { ...parent, profiles: { reviewer: { extensions: { skills: { preload: ['nonexistent-skill'] } } } } };
+  const skillRes = await validate({ ...layout({ 'deployment.json': config, 'agents/quack/agent.json': badSkill, 'agents/quack/prompt.md': 'x' }), fetch: noList, workflows: [] });
+  assert.equal(skillRes.failures.length, 1);
+  assert.match(skillRes.failures[0]!, /skills\.preload references unknown skill "nonexistent-skill"/);
+
+  const colliding = layout({
+    'deployment.json': config,
+    'agents/quack/agent.json': parent,
+    'agents/quack/prompt.md': 'x',
+    'agents/reviewer/agent.json': { name: 'reviewer', version: 1, extensions: { coding: {} } },
+  });
+  const dupRes = await validate({ ...colliding, fetch: noList, workflows: [] });
+  assert.equal(dupRes.failures.length, 1);
+  assert.match(dupRes.failures[0]!, /duplicate target "reviewer"/);
 });

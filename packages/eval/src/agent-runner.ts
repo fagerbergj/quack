@@ -92,7 +92,9 @@ function findAliasOrProfile(agentsDir: string, agent: string): BundleSource | un
     const srcDir = join(agentsDir, entry.name);
     const jsonPath = join(srcDir, 'agent.json');
     if (!existsSync(jsonPath)) continue;
-    const def = JSON.parse(readFileSync(jsonPath, 'utf8')) as Record<string, unknown>;
+    let def: Record<string, unknown>;
+    try { def = JSON.parse(readFileSync(jsonPath, 'utf8')) as Record<string, unknown>; }
+    catch { continue; }
     if (Array.isArray(def.aliases) && def.aliases.includes(agent)) return { def, srcDir };
     const basePrompt = typeof def.prompt === 'string' && existsSync(join(srcDir, def.prompt)) ? readFileSync(join(srcDir, def.prompt), 'utf8') : '';
     const profile = resolveWorkflowBundle(expandProfiles(def, basePrompt), agent);
