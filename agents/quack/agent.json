@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 17,
+  "version": 18,
   "status": "draft",
   "aliases": [
     "daily-briefing",
@@ -18,7 +18,14 @@
       "deferred": true
     },
     "home": {},
-    "judge": {},
+    "judge": {
+      "maxRevisions": 2,
+      "decisionModel": {
+        "provider": "clef",
+        "modelId": "clef",
+        "maxInputTokens": 8192
+      }
+    },
     "memory": {
       "deferred": true
     },
