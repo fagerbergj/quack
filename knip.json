@@ -30,7 +30,9 @@
       "entry": [
         "src/extensions/coding.ts",
         "src/extensions/codemode.ts",
-        "src/extensions/delivery.ts"
+        "src/extensions/delivery.ts",
+        "src/extensions/skills.ts",
+        "src/extensions/tool-search.ts"
       ],
       "ignoreDependencies": [
         "@quack/contracts",

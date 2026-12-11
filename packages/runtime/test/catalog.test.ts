@@ -15,13 +15,14 @@ const OLD_ENV: Record<string, string[] | ((config: unknown) => string[])> = {
   github: [],
   research: ['QUACK_EXA_API_KEY'],
   home: [],
+  skills: ['QUACK_SKILLS_DIR'],
   workflows: (config) => WORKFLOW_ENV[(config as { workflow?: string })?.workflow ?? ''] ?? [],
 };
 
 const agentsDir = new URL('../../../agents/', import.meta.url);
 
 test('the manifest-built catalog has the old entry names and deployment env', () => {
-  assert.deepEqual(Object.keys(catalog).sort(), ['codemode', 'coding', 'contracts', 'delivery', 'github', 'google', 'home', 'judge', 'memory', 'mockups', 'research', 'subagent', 'workflows']);
+  assert.deepEqual(Object.keys(catalog).sort(), ['codemode', 'coding', 'contracts', 'delivery', 'github', 'google', 'home', 'judge', 'memory', 'mockups', 'research', 'skills', 'subagent', 'tool-search', 'workflows']);
   assert.equal(catalog.judge.configSource, 'current');
   assert.equal(catalog.coding.configSource, undefined);
   assert.deepEqual(deploymentEnv(deploymentExtensions), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']);

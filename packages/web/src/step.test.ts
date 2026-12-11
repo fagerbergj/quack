@@ -14,6 +14,9 @@ test('a running tool reads as plain words, never its name or args', () => {
   expect(stepLabel(tool('deliver_artifact', {}))).toBe('Delivering artifact');
   expect(stepLabel(tool('artifact_schema', { type: 'a2ui.surface' }))).toBe('Checking a2ui.surface schema');
   expect(stepLabel(tool('artifact_schema', {}))).toBe('Listing artifact schemas');
+  expect(stepLabel(tool('load_skill', { name: 'daily-briefing' }))).toBe('Loading daily-briefing skill');
+  expect(stepLabel(tool('load_skill', {}))).toBe('Loading a skill');
+  expect(stepLabel(tool('tool_search', { query: 'gmail' }))).toBe('Searching tools');
 });
 
 test('an unknown tool falls back to Working', () => {
