@@ -5,14 +5,14 @@ import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
-import { resolveWorkflowBundle, type WorkflowBundle } from '@quack/sdk';
+import { expandProfiles, resolveWorkflowBundle, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
 import { keepVersion, readBundle, SAFE_NAME, STORE, versionDir, type AgentDetail, type RubricFor } from './agent-bundle.ts';
 
 export type AgentStatus = 'draft' | 'promoted';
-export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string };
+export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string; profiles?: string[] };
 export type WorkflowInfo = { name: string; description?: string; retention?: { idleDays: number }; aliases?: readonly string[] };
 export type AgentView = AgentDetail & { /** Every version the host holds a copy of, newest first: those it has loaded since the version store began, and those sessions pinned. */ versions: Array<{ version: number; status: AgentStatus }> };
 
@@ -91,7 +91,7 @@ export const pinnedAgentPath = (dataDir: string, key: string) => join(dataDir, s
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const readText = (path: string) => readFile(path, 'utf8').catch(() => undefined);
-const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; retention?: { idleDays?: unknown } } | null;
+const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; prompt?: unknown; profiles?: unknown; retention?: { idleDays?: unknown } } | null;
 
 // Content hash of a bundle directory (minus its version.lock), so two copies of one agent version can be compared.
 export async function digest(dir: string): Promise<string> {
@@ -177,7 +177,16 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     await keepVersion(opts.dataDir, dir, opts.rubricFor);
     await firstDigest(name, version, await digest(dir));
   }
-  async function registry(): Promise<Array<AgentInfo & { path: string; retention?: unknown; aliases?: string[] }>> {
+  type RegistryEntry = AgentInfo & { path: string; retention?: unknown; aliases?: string[]; profileBundles?: WorkflowBundle[] };
+
+  async function loadProfiles(dir: string, def: Record<string, unknown>, status: AgentStatus): Promise<WorkflowBundle[]> {
+    if (!def.profiles || typeof def.profiles !== 'object' || Array.isArray(def.profiles)) return [];
+    const needsPrompt = Object.values(def.profiles as Record<string, { inheritPrompt?: boolean }>).some((p) => p?.inheritPrompt);
+    const basePrompt = needsPrompt && typeof def.prompt === 'string' ? (await readText(join(dir, def.prompt))) ?? '' : '';
+    return expandProfiles({ ...def, status }, basePrompt);
+  }
+
+  async function registry(): Promise<RegistryEntry[]> {
     const dirs = opts.agentsDir ? await readdir(opts.agentsDir, { withFileTypes: true }).catch(() => []) : [];
     const found = await Promise.all(dirs.filter((d) => d.isDirectory()).map(async (d) => {
       const dir = join(opts.agentsDir!, d.name);
@@ -192,7 +201,14 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
       await kept.get(id);
       const status: AgentStatus = def.status === 'promoted' || (await exists(join(versionDir(opts.dataDir, def.name, def.version), 'promoted'))) ? 'promoted' : 'draft';
       const aliases = Array.isArray(def.aliases) ? def.aliases.filter((a: unknown): a is string => typeof a === 'string') : undefined;
-      return { name: def.name, version: def.version, status, path, retention: def.retention?.idleDays, ...(aliases?.length && { aliases }), ...(typeof def.model === 'string' && { model: def.model }), ...(typeof def.description === 'string' && { description: def.description }) };
+      const profileBundles = await loadProfiles(dir, def as Record<string, unknown>, status);
+      return {
+        name: def.name, version: def.version, status, path, retention: def.retention?.idleDays,
+        ...(aliases?.length && { aliases }),
+        ...(profileBundles.length && { profiles: profileBundles.map((p) => p.name), profileBundles }),
+        ...(typeof def.model === 'string' && { model: def.model }),
+        ...(typeof def.description === 'string' && { description: def.description }),
+      };
     }));
     return found.filter((a) => a !== undefined);
   }
@@ -234,10 +250,9 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
 
   async function writeWorkflowSnapshot(wf: WorkflowBundle, dir: string) {
     const dest = join(dir, SNAPSHOT);
-    const promptFile = typeof wf.definition.prompt === 'string' ? wf.definition.prompt : 'prompt.md';
     await rm(dest, { recursive: true, force: true });
     await mkdir(dest, { recursive: true });
-    await writeFile(join(dest, promptFile), wf.prompt);
+    if (typeof wf.definition.prompt === 'string') await writeFile(join(dest, wf.definition.prompt), wf.prompt);
     await writeFile(join(dest, 'agent.json'), JSON.stringify(wf.definition, null, 2));
   }
 
@@ -247,6 +262,8 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     const all = await registry();
     const bundle = all.find((a) => a.name === name) ?? all.find((a) => a.aliases?.includes(name));
     if (bundle) return { name: bundle.name, path: bundle.path, retention: typeof bundle.retention === 'number' ? bundle.retention : undefined };
+    const profile = resolveWorkflowBundle(all.flatMap((a) => a.profileBundles ?? []), name);
+    if (profile) return { name: profile.name, workflow: profile, retention: profile.retention?.idleDays };
     const wf = resolveWorkflowBundle(workflowList, name);
     return wf && { name: wf.name, workflow: wf, retention: wf.retention?.idleDays };
   }
@@ -367,21 +384,26 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     return url;
   }
 
-  const agents = async () => (await registry()).map(({ name, version, status, model, description }) => ({ name, version, status, ...(model && { model }), ...(description && { description }) }));
+  const agents = async () => (await registry()).map(({ name, version, status, model, description, profiles }) => ({ name, version, status, ...(model && { model }), ...(description && { description }), ...(profiles?.length && { profiles }) }));
   const workflows = async (): Promise<WorkflowInfo[]> => workflowList.map(({ name, description, retention, aliases }) => ({ name, ...(description && { description }), ...(retention && { retention }), ...(aliases?.length && { aliases: [...aliases] }) }));
 
+  function synthesizedView(wf: WorkflowBundle, version?: number): AgentView | undefined {
+    const defVersion = typeof wf.definition.version === 'number' ? wf.definition.version : 1;
+    if (version !== undefined && version !== defVersion) return undefined;
+    const status: AgentStatus = wf.definition.status === 'promoted' ? 'promoted' : 'draft';
+    const rubric = opts.rubricFor?.(Object.keys((wf.definition.extensions as object | undefined) ?? {}));
+    return { name: wf.name, version: defVersion, status, definition: wf.definition, prompt: wf.prompt, ...(rubric ? { rubric } : {}), versions: [{ version: defVersion, status }] };
+  }
+
   // Stored versions come first (they carry the rubric); a version only a session pinned fills in beneath.
-  // An unversioned lookup of a retired alias or workflow resolves to its canonical target so retention sweeps follow it.
+  // An unversioned lookup of a retired alias, profile, or workflow resolves to its canonical target so retention and promotion checks follow it.
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
     const exact = (await registry()).find((a) => a.name === name);
-    if (!exact && (version === undefined || version === 1)) {
+    if (!exact) {
       const target = await resolveTarget(name);
-      if (target?.workflow) {
-        const wf = target.workflow;
-        const rubric = opts.rubricFor?.(Object.keys((wf.definition.extensions as object | undefined) ?? {}));
-        return { name: wf.name, version: 1, status: 'promoted', definition: wf.definition, prompt: wf.prompt, ...(rubric ? { rubric } : {}), versions: [{ version: 1, status: 'promoted' }] };
-      }
+      const view = target?.workflow ? synthesizedView(target.workflow, version) : undefined;
+      if (view) return view;
       if (version === undefined && target && target.name !== name) return agent(target.name);
     }
     const stored = await readdir(join(opts.dataDir, STORE, name)).catch(() => []);

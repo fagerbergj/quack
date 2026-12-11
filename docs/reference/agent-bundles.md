@@ -11,6 +11,7 @@ Each shipped agent lives in `agents/<name>/` and contains `agent.json`, its prom
 | `name` | Yes | String matching `^[\w-][\w.-]*$`. |
 | `version` | Yes | Positive integer; increment on every change under `agents/<name>/`. |
 | `extensions` | Yes | Map of extension names to config objects (for example, `{ "google": {}, "home": {} }`). |
+| `profiles` | No | Map of isolated session profiles (`<agent>.<profile>`) declaring their own `extensions`, optional `aliases`, `retention`, `description`, and `inheritPrompt` (default `false`). |
 | `status` | No | `"draft"` or `"promoted"`. |
 | `description` | No | Short plain-text description shown in agent listings. |
 | `aliases` | No | List of retired agent names (`^[\w-][\w.-]*$`) that transparently resolve to this bundle on bind, legacy resumption, retention lookup, and validation without cluttering `GET /agents`. |
@@ -37,10 +38,9 @@ How the distributor applies bundle updates:
 
 | Agent | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
+| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
 | `reviewer` | `judge`, `coding`, `github`, `research` (`report: false`), `subagent` | Reviews GitHub pull requests (`checkout_pr`) and posts judged reviews (`submit_review`). | 14 days |
 | `implementer` | `coding`, `github` (`role: "implementer"`), `subagent` | Checks out issues or PRs (`checkout_task`), edits code, and delivers commits/PRs (`deliver`). | 14 days |
-| `contracts` | `judge`, `coding`, `contracts`, `subagent` | Designs and revises versioned REST, JSON Schema, and TypeScript specs in Contract Studio. | *(none)* |
 | `remarkable-ingest` | `workflows` (`remarkable.ingest`), `subagent` | Transcribes handwritten reMarkable notebooks into Markdown for archival. | *(none)* |
 | `sleeper-lineup` | `judge`, `workflows` (`sleeper.lineup`), `subagent`, `memory` | Weekly start/sit fantasy lineup recommendations. | 30 days |
 | `sleeper-waivers` | `judge`, `workflows` (`sleeper.waivers`), `subagent`, `memory` | Weekly waiver wire add/drop rankings sized in FAAB or priority. | 30 days |

@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { cp, mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -137,7 +138,8 @@ export async function openSeed(dataDir: string, key: string, title: string, faux
   await mkdir(dir, { recursive: true });
   const now = String(Date.now());
   await Promise.all([['session-key', key], ['agent', agent], ['title', title], ['created', now]].filter(([, v]) => v).map(([f, v]) => writeFile(join(dir, f), v!)));
-  await cp(join(ROOT, 'agents', agent), join(dir, 'agent-def'), { recursive: true });
+  const bundleDir = existsSync(join(ROOT, 'agents', agent)) ? join(ROOT, 'agents', agent) : join(ROOT, 'agents', 'quack');
+  await cp(bundleDir, join(dir, 'agent-def'), { recursive: true });
   const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:9/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
   models.setProvider(faux.provider);
   const m = faux.getModel();

@@ -91,6 +91,6 @@ export function draftTitle(description: string): string {
 export async function startContract(description: string): Promise<string> {
   const id = crypto.randomUUID();
   const key = `contracts:${id}`;
-  await postInvocation(key, 'contracts', { requestId: `ui-contract:${id}`, title: draftTitle(description), input: description });
+  await postInvocation(key, 'quack', { requestId: `ui-contract:${id}`, title: draftTitle(description), input: description });
   return key;
 }

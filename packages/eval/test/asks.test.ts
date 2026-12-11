@@ -111,12 +111,12 @@ const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 
 test('an arm at a ref replays on that ref\'s agent bundle and guides over this tree\'s runtime', async () => {
   const show = (path: string) => execFileSync('git', ['show', `HEAD:${path}`], { cwd: ROOT, encoding: 'utf8' });
-  const c = candidateAt('HEAD', '/nonexistent/deployment.json', join(ROOT, 'agents/contracts/agent.json'), [join(ROOT, 'packages/contracts/skills')]);
-  assert.equal(readFileSync(c.agent, 'utf8'), show('agents/contracts/agent.json'));
+  const c = candidateAt('HEAD', '/nonexistent/deployment.json', join(ROOT, 'agents/quack/agent.json'), [join(ROOT, 'packages/contracts/skills')]);
+  assert.equal(readFileSync(c.agent, 'utf8'), show('agents/quack/agent.json'));
   assert.equal(readFileSync(join(c.runtime!, '../../../contracts/skills/rest.md'), 'utf8'), show('packages/contracts/skills/rest.md'));
   // The copied runtime loads far enough to read its deployment, so its modules resolve inside the copy.
   const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, c, []);
   assert.match(r.error ?? '', /nonexistent\/deployment\.json/);
-  assert.throws(() => candidateAt('HEAD', 'd', 'agents/contracts/agent.json', [join(ROOT, 'agents')]), /guides must be directories under packages\//);
+  assert.throws(() => candidateAt('HEAD', 'd', 'agents/quack/agent.json', [join(ROOT, 'agents')]), /guides must be directories under packages\//);
   assert.deepEqual(candidateAt('.', 'd', 'a', ['packages/x']), { deployment: 'd', agent: 'a' });
 });

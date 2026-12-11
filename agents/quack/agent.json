@@ -1,8 +1,9 @@
 {
   "name": "quack",
-  "version": 18,
+  "version": 19,
   "status": "draft",
   "aliases": [
+    "contracts",
     "daily-briefing",
     "mockups",
     "researcher"

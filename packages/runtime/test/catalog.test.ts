@@ -31,7 +31,7 @@ test('the manifest-built catalog has the old entry names and deployment env', ()
 // Gates run in install order, so an agent whose judged work a later gate delivers must install the judge first.
 test('every shipped agent that enables the judge installs it before the extensions that deliver what it judges', () => {
   const judged = readdirSync(agentsDir).filter((dir) => 'judge' in (JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')).extensions ?? {}));
-  assert.ok(judged.includes('reviewer') && judged.includes('contracts'), `judged agents: ${judged.join(', ')}`);
+  assert.ok(judged.includes('reviewer') && judged.includes('quack'), `judged agents: ${judged.join(', ')}`);
   for (const dir of judged) {
     // Selected with the judge last, so only the manifests' optional entries can put it first.
     const names = Object.keys(JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')).extensions);

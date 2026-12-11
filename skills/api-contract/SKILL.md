@@ -22,6 +22,10 @@ Turn a contract description into a high-level, versioned `contract.spec` artifac
 
 ## Spec structure (`artifacts/spec.json`)
 - Top-level JSON object: `kind` (`"rest" | "json-schema" | "typescript"`), `title`, `version`, `intent` (`purpose`, `nonGoals`, `audience`, `consumers`, `guarantees`), `document`, and `choices`.
-- **One fact per entry:** Each `intent.guarantees` and `intent.nonGoals` entry states one checkable fact as an `{"id", "text"}` object (never a `Label: text` string), with a stable unique lowercase dotted/dashed `id` and `text` <= 160 characters.
-- **Choices:** Write one per consumer-visible decision (`id`, `pointer` into `document` or `""` for whole spec / `"/ExportName"` for TypeScript, one-sentence `decision`, and `why` items using `answer`, `guide`, or `code` with workspace-relative file `ref`).
+
+An entry of intent.guarantees or intent.nonGoals states one checkable fact: give it a stable id — lowercase, dotted or dashed, unique across both lists, kept while the fact stays the same fact — and text of at most 160 characters. Why: the judge's rubric must measure one piece of the output against one specific criterion, so a large quality goal is decomposed into smaller checks that are aggregated. To split a long entry, remove it, add the short entries, and name every id the split removes or adds in a changes row's facts.
+
+Write each guarantee and non-goal a revision adds or changes as an `{"id", "text"}` object, e.g. `{"id": "gate.names-only", "text": "..."}`, never as a `Label: text` string.
+
+- **Choices:** Write one per consumer-visible decision (`id`, `pointer` into `document` or `""` for whole spec / `"/ExportName"` for TypeScript, one-sentence `decision`, and `why` items using `answer`, `guide`, or `code` where `ref` is the file's path relative to your workspace).
 - **Baseline & compatibility:** Set `baseline` only to the last approved version number or `"shipped"` (never a rejected/failed draft; omit `baseline`, `changes`, and `compatibility` on greenfield surfaces). With a baseline, include `changes` (`choice`, `was`, `now`, `why`, `facts`, `addresses`) and `compatibility` (`breaking` with `callers` + `migration`, and `safe`).

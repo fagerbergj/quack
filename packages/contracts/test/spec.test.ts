@@ -202,13 +202,13 @@ test('every kind guide and the contracts prompt carry the one-fact rule word for
   const rule = /carries it too: '(.+)'$/.exec(decision)![1]!;
   const object = 'Write each guarantee and non-goal a revision adds or changes as an `{"id", "text"}` object, e.g. `{"id": "gate.names-only", "text": "..."}`, never as a `Label: text` string.';
   for (const kind of Object.values(kinds)) assert.equal(guideRules(kind.skill).get('one fact per entry'), `${rule} ${object}`);
-  const prompt = readFileSync(new URL('../../../agents/contracts/prompt.md', import.meta.url), 'utf8');
+  const prompt = readFileSync(new URL('../../../skills/api-contract/SKILL.md', import.meta.url), 'utf8');
   assert.ok(prompt.includes(`\n${rule}\n`) && prompt.includes(`\n${object}\n`));
 });
 
 // Line cites went stale with every merge on 33777f8a and 0e13c5c3 and cost whole rounds of re-anchoring.
 test('the contracts prompt and every kind guide ask for a file, never a path:line', () => {
-  const prompt = readFileSync(new URL('../../../agents/contracts/prompt.md', import.meta.url), 'utf8');
+  const prompt = readFileSync(new URL('../../../skills/api-contract/SKILL.md', import.meta.url), 'utf8');
   for (const text of [prompt, ...Object.values(kinds).map((k) => k.skill)]) assert.doesNotMatch(text, /path:line|\.ts:\d+/);
   assert.match(prompt, /`ref` is the file's path relative to your workspace/);
 });

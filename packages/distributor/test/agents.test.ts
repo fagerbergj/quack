@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { after, mock, test } from 'node:test';
 import { workflowBundles, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
 import { createDistributor, processDriver, sessionDirName } from '../src/index.ts';
-import { sessionHost } from '../src/process-driver.ts';
+import { pinnedAgentPath, sessionHost } from '../src/process-driver.ts';
 import { rubricFrom } from '../src/rubrics.ts';
 
 const cleanups: Array<() => void> = [];
@@ -208,4 +208,62 @@ test('contributed workflows serve GET /workflows, stay out of GET /agents, bind 
   }).catch(() => {});
   assert.deepEqual(seenInvocations, [{ key: 'sleeper:L1:11:lineup', agent: 'sleeper.lineup' }]);
   assert.equal(await host.agentOf('sleeper:L1:11:lineup'), 'sleeper.lineup');
+});
+
+test('agent profiles expose isolated bundles with aliases, inherited promotion, and distinct sameAgent boundaries', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'quack-profiles-'));
+  cleanups.push(() => void rm(root, { recursive: true, force: true }));
+  const agentsDir = join(root, 'agents');
+  const dataDir = join(root, 'data');
+  await mkdir(join(agentsDir, 'quack'), { recursive: true });
+  await writeFile(join(agentsDir, 'quack', 'prompt.md'), 'Interactive quack.');
+  await writeFile(join(agentsDir, 'quack', 'agent.json'), JSON.stringify({
+    name: 'quack',
+    version: 2,
+    status: 'draft',
+    prompt: 'prompt.md',
+    extensions: { home: {} },
+    profiles: {
+      reviewer: { aliases: ['reviewer'], retention: { idleDays: 14 }, extensions: { coding: {}, github: {} } },
+      implementer: { aliases: ['implementer'], retention: { idleDays: 14 }, extensions: { coding: {}, github: { role: 'implementer' } } },
+    },
+  }));
+
+  const host = sessionHost({ dataDir, agentsDir }, async () => ({
+    url: 'http://127.0.0.1:1', token: 't', stop: async () => {}, onExit: () => {},
+  }));
+
+  // GET /agents lists only the top-level bundle with its profile names.
+  const list = await host.agents();
+  assert.equal(list.length, 1);
+  assert.equal(list[0]!.name, 'quack');
+  assert.deepEqual(list[0]!.profiles, ['quack.reviewer', 'quack.implementer']);
+
+  // sameAgent equates alias <-> canonical profile, while keeping parent and sibling profiles distinct.
+  assert.equal(await host.sameAgent('reviewer', 'quack.reviewer'), true);
+  assert.equal(await host.sameAgent('quack', 'quack.reviewer'), false);
+  assert.equal(await host.sameAgent('quack.reviewer', 'quack.implementer'), false);
+
+  // Promoting parent promotes its profiles immediately.
+  assert.equal((await host.agent('reviewer'))?.status, 'draft');
+  await host.promote('quack', 2);
+  const revView = await host.agent('reviewer');
+  assert.equal(revView?.name, 'quack.reviewer');
+  assert.equal(revView?.status, 'promoted');
+  assert.equal(revView?.version, 2);
+
+  // Binding by alias pins the isolated profile definition (no home extension, no parent prompt).
+  await host.ensure('github:acme/widgets#7', 'reviewer');
+  assert.equal(await host.agentOf('github:acme/widgets#7'), 'quack.reviewer');
+  const pinnedDef = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'github:acme/widgets#7'), 'utf8'));
+  assert.equal(pinnedDef.name, 'quack.reviewer');
+  assert.equal(pinnedDef.prompt, undefined);
+  assert.deepEqual(Object.keys(pinnedDef.extensions).sort(), ['coding', 'github']);
+  assert.deepEqual(await host.pinned('github:acme/widgets#7'), { version: 2, retention: { idleDays: 14 } });
+
+  // A session bound to reviewer rejects a request for quack or implementer (must rebind explicitly).
+  await assert.rejects(() => host.ensure('github:acme/widgets#7', 'quack'), /runs agent quack\.reviewer, not quack/);
+  await assert.rejects(() => host.ensure('github:acme/widgets#7', 'implementer'), /runs agent quack\.reviewer, not implementer/);
+  await host.rebind('github:acme/widgets#7', 'implementer');
+  assert.equal(await host.agentOf('github:acme/widgets#7'), 'quack.implementer');
 });
