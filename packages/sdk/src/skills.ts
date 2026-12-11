@@ -29,7 +29,7 @@ function parseFrontmatter(block: string): { name: string; description: string; t
   const tools: string[] = [];
   let mode: 'none' | 'tools' | 'description' = 'none';
   for (const line of block.split(/\r?\n/)) {
-    const item = /^\s+-\s+(.+)$/.exec(line);
+    const item = /^\s*-\s+(.+)$/.exec(line);
     if (mode === 'tools' && item) {
       const val = unquote(item[1]!);
       if (val) tools.push(val);

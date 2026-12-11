@@ -6,6 +6,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadAgent, parseDeployment } from '@quack/session';
 import { catalog } from '../src/catalog.ts';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { loadSkillsDir, primeSessionEndpoint } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
@@ -120,6 +121,11 @@ test('the shipped quack definition loads with the home tools, offering every ext
   for (const skill of skills) {
     for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
   }
+  // Confirm `delivery` on the shipped quack bundle resolves a2ui.surface registered by `google`.
+  const schemaTool = tools.find((t) => t.name === 'artifact_schema')!;
+  const schemaRes = await schemaTool.execute({ type: 'a2ui.surface' } as never, {} as never, BACKGROUND_CONTEXT);
+  assert.equal(schemaRes.isError, undefined);
+  assert.match(JSON.stringify(schemaRes.output), /EmailRow/);
 });
 
 test('the shipped daily-briefing definition loads with google and memory tools', async () => {

@@ -44,6 +44,9 @@ test('parseSkillMarkdown parses inline, block, and multi-line fields, hashes con
   assert.equal(mockup.description, 'Design interactive HTML/CSS prototypes for live review.');
   assert.deepEqual(mockup.tools, ['artifact_schema', 'deliver_artifact']);
 
+  const flushLeft = parseSkillMarkdown('---\nname: flush\ndescription: Flush list.\ntools:\n- alpha\n- beta\n---\nBody', 'flush/SKILL.md');
+  assert.deepEqual(flushLeft.tools, ['alpha', 'beta']);
+
   assert.throws(() => parseSkillMarkdown('# No frontmatter', 'bad/SKILL.md'), /frontmatter/i);
   assert.throws(() => parseSkillMarkdown('---\nname: only-name\n---\nbody', 'bad/SKILL.md'), /description/i);
 });
