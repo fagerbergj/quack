@@ -25,6 +25,7 @@ export type ServiceConfig = {
 export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number; dropped: number };
 
 const DAY_MS = 86_400_000;
+const PENDING_TTL_MS = 6 * 3_600_000;
 class BadRequest extends Error {}
 class TooLarge extends Error {}
 
@@ -102,6 +103,12 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
 
   async function deliverPending(item: PendingTrigger): Promise<boolean> {
     const { submission, dedupeKey, roundKey } = item.payload as unknown as PendingPayload;
+    const queuedAt = Date.parse(item.at);
+    if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString());
+      return false;
+    }
     const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
     if (!res) return false;
     if (res.ok) {

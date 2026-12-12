@@ -154,9 +154,6 @@ test('webhook enriches github.pr.checks_completed with PR metadata and degrades 
   const svc = createGithubService(app, {
     webhookSecret: secret,
     distributorUrl: 'http://distributor',
-    label: 'quack:review',
-    agent: 'quack',
-    webhookRouting: 'events',
     emit: (ev) => emitted.push(ev),
   });
   cleanups.push(() => { void svc.stop(); });

@@ -10,7 +10,6 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts } from '@quack/sdk';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
 import { githubSessionExtensions } from '../src/index.ts';
-import { steerInput } from '../src/webhook.ts';
 import { cleanup, fakeService, listen, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
@@ -203,7 +202,7 @@ test('a push steered into a running review: the old head is not posted, and the 
     return [
       checkout(),
       step(write(review)),
-      async () => { moved = advance(); await steer(steerInput({ owner: 'acme', repo: 'widgets', number: 7, pushedHead: moved })); return call('submit_review', {}); },
+      async () => { moved = advance(); await steer(`New commits were pushed to acme/widgets#7; its head is now ${moved}. Call checkout_pr again.`); return call('submit_review', {}); },
       (c) => (seen.push(JSON.stringify(c.messages.slice(-2))), checkout()),
       step(write(review.replace('approve.', 'approve on the new head.'))),
       step(call('submit_review', {})),

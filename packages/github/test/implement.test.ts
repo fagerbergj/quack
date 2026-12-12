@@ -8,36 +8,10 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type Fa
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts, pendingApprovals } from '@quack/sdk';
 import { openSession } from '@quack/session';
-import { githubSessionExtensions, triggerFor } from '../src/index.ts';
+import { githubSessionExtensions } from '../src/index.ts';
 import { answerApproval, cleanup, fakeService, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
-
-const repository = { name: 'widgets', owner: { login: 'acme' } };
-const issueComment = (body: string, association = 'MEMBER', pull = false) => ({
-  action: 'created', repository, comment: { body, author_association: association, user: { login: 'someone' } },
-  issue: { number: 12, title: 'Add cache TTL', body: 'Entries never expire.', labels: [{ name: 'bug' }, { name: 'cache' }], ...(pull ? { pull_request: {} } : {}) },
-});
-const implement = (body: string, association?: string, pull?: boolean) => triggerFor('issue_comment', issueComment(body, association, pull), 'quack:review');
-
-test('a trusted /implement on an issue starts the implementer with the issue facts and the instruction', () => {
-  const t = implement('/implement keep it under 20 lines')!;
-  assert.equal(t.role, 'implementer');
-  assert.equal(t.sessionKey, 'github:acme/widgets#12');
-  assert.equal(t.issue, true);
-  assert.match(t.input, /Implement issue acme\/widgets#12 \(\/implement by someone\)/);
-  assert.match(t.input, /Title: Add cache TTL\nLabels: bug, cache\n\nEntries never expire\./);
-  assert.match(t.input, /Instruction: keep it under 20 lines/);
-  assert.match(t.input, /Start with checkout_task: .*open review feedback/);
-  assert.match(implement(' /implement ')!.input, /Instruction: \(none; implement the issue as written\)/);
-});
-
-test('/implement from an untrusted author, on a pull request, or glued to other text starts nothing', () => {
-  assert.equal(implement('/implement', 'CONTRIBUTOR'), undefined);
-  assert.equal(implement('/implement', 'MEMBER', true), undefined);
-  assert.equal(implement('/implementation'), undefined);
-  assert.equal(implement('please /implement'), undefined);
-});
 
 const ISSUE = { owner: 'acme', repo: 'widgets', number: 12, title: 'Add cache TTL!', body: 'Entries never expire.', author: 'dev', state: 'open', labels: ['bug'], baseRef: 'main' };
 const BRANCH = 'quack/12-add-cache-ttl';
