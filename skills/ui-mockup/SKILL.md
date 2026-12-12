@@ -1,7 +1,7 @@
 ---
 name: ui-mockup
 description: Design and iterate on a self-contained HTML/CSS UI prototype previewed in Mockup Studio.
-tools: [ask_design_question, submit_mockup, artifact_schema, deliver_artifact]
+tools: [ask_design_question, artifact_schema, deliver_artifact]
 ---
 # UI Mockup
 

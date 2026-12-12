@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID, type ConversationId, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { artifactDeliveryExtension, Artifacts, artifactsExtension, latestSealed, sealedVersions, type ArtifactKind, type SealedArtifact } from '../src/index.ts';
+import { artifactDeliveryExtension, Artifacts, artifactsExtension, latestSealed, sealedVersions, unsubmitted, type ArtifactKind, type SealedArtifact } from '../src/index.ts';
 
 const note: ArtifactKind = { kind: 'test.note', path: 'artifacts/note.md', tool: 'submit_note' };
 const delivered = (): SealedArtifact => ({ kind: note.kind, version: 1, hash: 'h1', content: 'ok', sealedAt: 0, verdict: { passed: true }, final: { input: 'in-1', refused: 0 } });
@@ -148,4 +148,21 @@ test('artifact_schema lists kinds and returns schemas; deliver_artifact seals wo
   const wrappedWrite = dynamicExt.wraps![0]!.wrap({ name: 'write', execute: async () => ({ output: [{ type: 'text', text: 'ok' }] }) } as unknown as ToolRegistration);
   await wrappedWrite.execute({ path: 'artifacts/doc.md' }, trackApi, BACKGROUND_CONTEXT);
   assert.ok(trackDoc.kinds['test.doc']?.written?.hash, 'expected no-arg delivery wrapper to record written hash');
+});
+
+test('unsubmitted names deliver_artifact when a kind omits a dedicated legacy submit tool', async () => {
+  const kind: ArtifactKind = { kind: 'test.mockup', path: 'artifacts/mockup.html' };
+  const doc = {
+    kinds: {
+      [kind.kind]: {
+        versions: [{ kind: kind.kind, version: 1, hash: 'h1', content: 'old', sealedAt: 0, verdict: null }],
+        written: { hash: 'h2', input: 'in-1' },
+      },
+    },
+  };
+  const { api } = callApi(doc);
+  const msg = await unsubmitted(api, kind, BACKGROUND_CONTEXT);
+  assert.ok(msg);
+  assert.match(msg, /Call deliver_artifact \(type: "test\.mockup"\)/);
+  assert.doesNotMatch(msg, /undefined/);
 });

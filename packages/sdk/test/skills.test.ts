@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { ToolExecutionApi, ToolRegistration } from '@earendil-works/pi-durable';
-import { expandProfiles, loadSkillsDir, parseSkillMarkdown, resolveWorkflowBundle, skillsExtension } from '../src/index.ts';
+import { duplicateTargetProblems, expandBundleProfiles, expandProfiles, loadAgentBundles, loadSkillsDir, parseSkillMarkdown, resolveTargetBundle, resolveWorkflowBundle, skillsExtension, type WorkflowBundle } from '../src/index.ts';
 
 const BRIEFING_MD = `---
 name: daily-briefing
@@ -190,4 +190,70 @@ test('expandProfiles synthesizes isolated profile bundles with canonical names, 
   assert.ok(helper);
   assert.equal(helper.definition.prompt, 'prompt.md');
   assert.equal(helper.prompt, 'Base quack instructions.');
+});
+
+test('loadAgentBundles, expandBundleProfiles, resolveTargetBundle, and duplicateTargetProblems share one resolution model', async () => {
+  assert.deepEqual(loadAgentBundles('/nonexistent/quack-agents-dir'), []);
+
+  const root = await mkdtemp(join(tmpdir(), 'quack-bundles-'));
+  try {
+    await mkdir(join(root, 'quack'));
+    await mkdir(join(root, 'broken'));
+    await mkdir(join(root, 'alpha'));
+    await writeFile(join(root, 'broken', 'agent.json'), '{not-json');
+    await writeFile(join(root, 'quack', 'prompt.md'), 'Parent prompt.');
+    await writeFile(join(root, 'quack', 'agent.json'), JSON.stringify({
+      name: 'quack',
+      version: 20,
+      status: 'draft',
+      prompt: 'prompt.md',
+      aliases: ['contracts'],
+      extensions: { home: {} },
+      profiles: {
+        reviewer: { aliases: ['reviewer'], extensions: { coding: {} } },
+        helper: { inheritPrompt: true, extensions: { coding: {} } },
+      },
+    }));
+    await writeFile(join(root, 'alpha', 'agent.json'), JSON.stringify({
+      name: 'alpha',
+      version: 1,
+      aliases: ['shared-alias'],
+      extensions: { coding: {} },
+    }));
+
+    const loaded = loadAgentBundles(root);
+    assert.deepEqual(loaded.map((b) => b.name), ['alpha', 'quack'], 'ignores malformed bundles and sorts deterministically');
+    const quack = loaded[1]!;
+    assert.deepEqual(quack.aliases, ['contracts']);
+    assert.deepEqual(quack.profiles.map((p) => p.name), ['quack.reviewer', 'quack.helper']);
+    assert.equal(quack.profiles[0]!.prompt, '');
+    assert.equal(quack.profiles[1]!.prompt, 'Parent prompt.');
+
+    // statusOverride propagates promoted status to expanded profiles without mutating the parent def.
+    const promoted = expandBundleProfiles(quack.dir, quack.def, 'promoted');
+    assert.equal(promoted[0]!.definition.status, 'promoted');
+    assert.equal(quack.def.status, 'draft');
+
+    // Unreadable prompt paths (e.g. a directory) fall back to an empty prompt instead of throwing.
+    await mkdir(join(quack.dir, 'dir-as-prompt'));
+    const dirPrompt = expandBundleProfiles(quack.dir, { ...quack.def, prompt: 'dir-as-prompt' });
+    assert.equal(dirPrompt[1]!.prompt, '');
+
+    // Resolution precedence: exact agent > agent alias > profile (name/alias) > workflow (name/alias).
+    const workflows: WorkflowBundle[] = [
+      { name: 'sleeper.lineup', aliases: ['sleeper-lineup'], prompt: '', definition: { name: 'sleeper.lineup' } },
+      { name: 'contracts', prompt: '', definition: { name: 'contracts' } },
+    ];
+    assert.equal(resolveTargetBundle(loaded, workflows, 'quack')?.kind, 'agent');
+    assert.deepEqual([resolveTargetBundle(loaded, workflows, 'contracts')?.kind, resolveTargetBundle(loaded, workflows, 'contracts')?.name], ['agent', 'quack']);
+    assert.deepEqual([resolveTargetBundle(loaded, workflows, 'reviewer')?.kind, resolveTargetBundle(loaded, workflows, 'reviewer')?.name], ['profile', 'quack.reviewer']);
+    assert.deepEqual([resolveTargetBundle(loaded, workflows, 'sleeper-lineup')?.kind, resolveTargetBundle(loaded, workflows, 'sleeper-lineup')?.name], ['workflow', 'sleeper.lineup']);
+    assert.equal(resolveTargetBundle(loaded, workflows, 'missing'), undefined);
+
+    // Duplicate target detection catches collisions across agents, profiles, and workflows.
+    const problems = duplicateTargetProblems(loaded, workflows);
+    assert.deepEqual(problems, ['duplicate target "contracts" claimed by both agent:quack and workflow:contracts']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

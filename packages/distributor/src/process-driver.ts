@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
-import { expandProfiles, resolveWorkflowBundle, type WorkflowBundle } from '@quack/sdk';
+import { duplicateTargetProblems, expandBundleProfiles, resolveTargetBundle, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
@@ -179,16 +179,21 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   }
   type RegistryEntry = AgentInfo & { path: string; retention?: unknown; aliases?: string[]; profileBundles?: WorkflowBundle[] };
 
-  async function loadProfiles(dir: string, def: Record<string, unknown>, status: AgentStatus): Promise<WorkflowBundle[]> {
-    if (!def.profiles || typeof def.profiles !== 'object' || Array.isArray(def.profiles)) return [];
-    const needsPrompt = Object.values(def.profiles as Record<string, { inheritPrompt?: boolean }>).some((p) => p?.inheritPrompt);
-    const basePrompt = needsPrompt && typeof def.prompt === 'string' ? (await readText(join(dir, def.prompt))) ?? '' : '';
-    return expandProfiles({ ...def, status }, basePrompt);
+  const toTargets = (all: readonly RegistryEntry[]) => all.map((entry) => ({ name: entry.name, aliases: entry.aliases, profiles: entry.profileBundles, entry }));
+  let lastDuplicateWarning = '';
+
+  function warnDuplicates(entries: readonly RegistryEntry[]) {
+    const problems = duplicateTargetProblems(toTargets(entries), workflowList);
+    const msg = problems.length ? `agent registry target collisions:\n- ${problems.join('\n- ')}` : '';
+    if (msg && msg !== lastDuplicateWarning) console.error(msg);
+    lastDuplicateWarning = msg;
   }
 
   async function registry(): Promise<RegistryEntry[]> {
-    const dirs = opts.agentsDir ? await readdir(opts.agentsDir, { withFileTypes: true }).catch(() => []) : [];
-    const found = await Promise.all(dirs.filter((d) => d.isDirectory()).map(async (d) => {
+    const dirs = (opts.agentsDir ? await readdir(opts.agentsDir, { withFileTypes: true }).catch(() => []) : [])
+      .filter((d) => d.isDirectory())
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const found = await Promise.all(dirs.map(async (d) => {
       const dir = join(opts.agentsDir!, d.name);
       const path = join(dir, 'agent.json');
       const def = await readJson(path).catch(() => null);
@@ -201,7 +206,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
       await kept.get(id);
       const status: AgentStatus = def.status === 'promoted' || (await exists(join(versionDir(opts.dataDir, def.name, def.version), 'promoted'))) ? 'promoted' : 'draft';
       const aliases = Array.isArray(def.aliases) ? def.aliases.filter((a: unknown): a is string => typeof a === 'string') : undefined;
-      const profileBundles = await loadProfiles(dir, def as Record<string, unknown>, status);
+      const profileBundles = expandBundleProfiles(dir, def as Record<string, unknown>, status);
       return {
         name: def.name, version: def.version, status, path, retention: def.retention?.idleDays,
         ...(aliases?.length && { aliases }),
@@ -210,7 +215,10 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
         ...(typeof def.description === 'string' && { description: def.description }),
       };
     }));
-    return found.filter((a) => a !== undefined);
+    const valid = found.filter((a) => a !== undefined);
+    warnDuplicates(valid);
+    const seen = new Set<string>();
+    return valid.filter((a) => !seen.has(a.name) && Boolean(seen.add(a.name)));
   }
   void registry();
 
@@ -259,13 +267,13 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   type ResolvedTarget = { name: string; path?: string; workflow?: WorkflowBundle; retention?: number };
 
   async function resolveTarget(name: string): Promise<ResolvedTarget | undefined> {
-    const all = await registry();
-    const bundle = all.find((a) => a.name === name) ?? all.find((a) => a.aliases?.includes(name));
-    if (bundle) return { name: bundle.name, path: bundle.path, retention: typeof bundle.retention === 'number' ? bundle.retention : undefined };
-    const profile = resolveWorkflowBundle(all.flatMap((a) => a.profileBundles ?? []), name);
-    if (profile) return { name: profile.name, workflow: profile, retention: profile.retention?.idleDays };
-    const wf = resolveWorkflowBundle(workflowList, name);
-    return wf && { name: wf.name, workflow: wf, retention: wf.retention?.idleDays };
+    const target = resolveTargetBundle(toTargets(await registry()), workflowList, name);
+    if (!target) return undefined;
+    if (target.kind === 'agent') {
+      const { entry } = target.bundle;
+      return { name: entry.name, path: entry.path, retention: typeof entry.retention === 'number' ? entry.retention : undefined };
+    }
+    return { name: target.name, workflow: target.bundle, retention: target.bundle.retention?.idleDays };
   }
 
   async function source(name: string, fallback: string): Promise<ResolvedTarget> {

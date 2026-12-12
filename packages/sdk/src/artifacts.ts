@@ -92,7 +92,8 @@ export async function unsubmitted(api: Pick<ToolExecutionApi, 'snapshot' | 'conv
   const inputs = (await api.snapshot(LiveDoc, api.conversationId, ctx))?.run?.inputs.map(String) ?? [];
   // A change after a version final for this input is the seal's to refuse, not something to submit.
   if (!last || !written || written.hash === last.hash || !inputs.includes(written.input) || last.final?.input === inputs.at(-1)) return undefined;
-  return `${kind.path} changed after ${kind.kind} v${last.version} and this run has not submitted it, so the change is not delivered: v${last.version} is still the newest version. Call ${kind.tool} to submit it before you finish.`;
+  const action = kind.tool ?? `deliver_artifact (type: "${kind.kind}")`;
+  return `${kind.path} changed after ${kind.kind} v${last.version} and this run has not submitted it, so the change is not delivered: v${last.version} is still the newest version. Call ${action} to submit it before you finish.`;
 }
 
 const outcomeOf = (kind: ArtifactKind, last: SealedArtifact) => `${kind.kind} v${last.version} ${last.verdict?.passed ? 'passed and is delivered' : 'is delivered'}`;
