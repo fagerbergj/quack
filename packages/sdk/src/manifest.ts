@@ -83,6 +83,10 @@ export type TrustLevel = 'public' | 'private';
 /** Monotonic trust clamp: `'public'` never escalates back to `'private'`. */
 export const minTrust = (a?: TrustLevel, b?: TrustLevel): TrustLevel => (a === 'public' || b === 'public' ? 'public' : 'private');
 
+/** Matches an event type against `*`, an exact event name, or a `prefix.*` wildcard. */
+export const matchesEventPattern = (pattern: string, type: string): boolean =>
+  pattern === '*' || pattern === type || (pattern.endsWith('.*') && type.startsWith(pattern.slice(0, -1)));
+
 /** Domain event emitted by a mounted app (e.g. a GitHub webhook or approval decision) onto the shared distributor event stream. */
 export type DomainEvent = { id: string; type: string; at?: number; session?: string; trust?: TrustLevel; data: Record<string, unknown> };
 

@@ -323,6 +323,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
       if (!SESSION_KEY.test(key)) throw new AgentError(400, 'a session key is 1 to 200 of A-Z a-z 0-9 : / # . _ @ -');
       return;
     }
+    // Monotonic trust: a public event cannot enter a private session; a public session stays public on later calls/rebinds.
     if (trust === 'public' && (await trustOf(key)) !== 'public') {
       throw new AgentError(409, `public event cannot target private session ${key}`);
     }
@@ -386,10 +387,10 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     await (model ? writeFile(path, model) : rm(path, { force: true }));
   }
 
-  // Rewrites the snapshot and record the next start reads, so a restart resumes with the role of the latest run.
+  // Rewrites the snapshot and record the next start reads, preserving the session's trust tier across role switches.
   const rebind = (key: string, name: string) => inTurn(lifecycle, key, async () => {
     const resolved = await source(name, await defaultName());
-    await pinTarget(resolved, sessionDir(key), true);
+    await pinTarget(resolved, sessionDir(key), true, await trustOf(key));
     await writeFile(join(sessionDir(key), 'agent'), resolved.name);
   });
 

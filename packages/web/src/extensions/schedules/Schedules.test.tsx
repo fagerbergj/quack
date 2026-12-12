@@ -384,3 +384,31 @@ test('Event triggers render in their own section with trust badges and can be cr
     input: 'Generate plan',
   });
 });
+
+test('Event trigger modal rejects invalid max rounds or malformed match rules instead of silently dropping them', async () => {
+  const puts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+    if (url === 'workflows') return Response.json({ workflows: [] });
+    if (init?.method === 'PUT') return puts.push(init.body), Response.json(s('nope'), { status: 201 });
+    return Response.json({ schedules: [] });
+  }));
+
+  render(<Schedules rows={undefined} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'New schedule' }));
+  const dialog = screen.getByRole('dialog', { name: 'New schedule' });
+  await userEvent.selectOptions(within(dialog).getByLabelText('Trigger type'), 'event');
+  await userEvent.type(within(dialog).getByLabelText('Max rounds (optional)'), 'abc');
+  await userEvent.type(within(dialog).getByLabelText('Input'), 'Run');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/Max rounds must be a positive whole number/);
+  expect(puts).toHaveLength(0);
+
+  await userEvent.clear(within(dialog).getByLabelText('Max rounds (optional)'));
+  const matchInput = within(dialog).getByLabelText(/Match/i);
+  await userEvent.clear(matchInput);
+  await userEvent.type(matchInput, 'badentry');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/expected key=value/i);
+  expect(puts).toHaveLength(0);
+});

@@ -138,7 +138,7 @@ export type SessionSubmission = {
   requestId: string;
   title?: string;
   meta?: object;
-  whenBusy?: 'followUp';
+  whenBusy?: 'followUp' | 'steer';
   wait?: boolean;
 };
 

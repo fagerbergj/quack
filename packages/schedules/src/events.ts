@@ -1,3 +1,4 @@
+import { matchesEventPattern } from '@quack/sdk';
 import type { EventTrigger } from './schedule.ts';
 
 const TEMPLATE_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
@@ -21,11 +22,6 @@ export function renderTemplate(template: string, vars: Record<string, unknown>):
     const val = lookupPath(vars, key);
     return val === undefined || val === null ? '' : scalarString(val);
   });
-}
-
-function eventNameMatches(pattern: string, actual: string): boolean {
-  if (pattern === '*' || pattern === actual) return true;
-  return pattern.endsWith('.*') && actual.startsWith(pattern.slice(0, -1));
 }
 
 function valueMatches(expected: string | number | boolean | readonly string[], actual: unknown): boolean {
@@ -54,17 +50,19 @@ export function eventVars(
 
 /** True when `event` satisfies `trigger.event` and every dot-path matcher in `trigger.match`. */
 export function matchesEvent(trigger: EventTrigger, event: { id: string; type: string; data: unknown }, session: string): boolean {
-  if (!eventNameMatches(trigger.event, event.type)) return false;
+  if (!matchesEventPattern(trigger.event, event.type)) return false;
   if (!trigger.match) return true;
   const vars = eventVars(event, session);
   return Object.entries(trigger.match).every(([path, expected]) => valueMatches(expected, lookupPath(vars, path)));
 }
 
-/** Derives the default correlation link key for PR/issue events when `event.data.linkKey` is absent. */
-export function defaultLinkKey(data: Record<string, unknown>): string | undefined {
+/** Derives the default correlation link key for PR events (not issue events, avoiding PR/issue number collisions). */
+export function defaultLinkKey(eventType: string, data: Record<string, unknown>): string | undefined {
   if (typeof data.linkKey === 'string' && data.linkKey) return data.linkKey;
-  if (typeof data.fullRepo === 'string' && (typeof data.number === 'number' || typeof data.number === 'string')) {
-    return `pr:${data.fullRepo}#${data.number}`;
-  }
+  const repo = typeof data.fullRepo === 'string' ? data.fullRepo : '';
+  if (!repo) return undefined;
+  if (typeof data.prNumber === 'number' || typeof data.prNumber === 'string') return `pr:${repo}#${data.prNumber}`;
+  const isPrEvent = eventType.startsWith('github.pr.') || data.isPr === true;
+  if (isPrEvent && (typeof data.number === 'number' || typeof data.number === 'string')) return `pr:${repo}#${data.number}`;
   return undefined;
 }

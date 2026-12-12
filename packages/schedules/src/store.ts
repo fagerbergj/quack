@@ -78,7 +78,7 @@ export function openSchedulesStore(dbPath: string) {
   };
 
   const enqueuePending = (id: string, triggerId: string, sessionKey: string, payload: Record<string, unknown>, at: string) =>
-    db.prepare('INSERT OR REPLACE INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)').run(id, triggerId, sessionKey, JSON.stringify(payload), at);
+    db.prepare('INSERT OR IGNORE INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)').run(id, triggerId, sessionKey, JSON.stringify(payload), at);
   const pendingForSession = (sessionKey?: string): PendingTrigger[] => {
     const raw = sessionKey
       ? db.prepare('SELECT id, trigger_id, session_key, payload, at FROM pending_triggers WHERE session_key = ? ORDER BY at').all(sessionKey)

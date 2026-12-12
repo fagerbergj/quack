@@ -213,11 +213,24 @@ const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; target
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
 
 function parseMatchText(raw: string): Record<string, string> | undefined {
-  const entries = raw.split(',').map((s) => s.trim()).filter(Boolean).flatMap((pair) => {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  const entries = parts.map((pair) => {
     const eq = pair.indexOf('=');
-    return eq > 0 ? [[pair.slice(0, eq).trim(), pair.slice(eq + 1).trim()] as const] : [];
+    const key = eq > 0 ? pair.slice(0, eq).trim() : '';
+    const val = eq > 0 ? pair.slice(eq + 1).trim() : '';
+    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value`);
+    return [key, val] as const;
   });
-  return entries.length ? Object.fromEntries(entries) : undefined;
+  return Object.fromEntries(entries);
+}
+
+function parseMaxRounds(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 1) throw new Error('Max rounds must be a positive whole number');
+  return n;
 }
 
 function buildSchedulePayload(args: {
@@ -235,10 +248,10 @@ function buildSchedulePayload(args: {
   };
   if (args.mode === 'event') {
     const match = parseMatchText(args.matchText);
-    const rounds = Number(args.maxRounds);
+    const rounds = parseMaxRounds(args.maxRounds);
     return {
       ...base,
-      on: { event: args.eventName.trim(), ...(match && { match }), ...(Number.isInteger(rounds) && rounds > 0 && { when: { maxRounds: rounds } }) },
+      on: { event: args.eventName.trim(), ...(match && { match }), ...(rounds && { when: { maxRounds: rounds } }) },
     };
   }
   return { ...base, cron: args.cron.trim(), ...(args.tz.trim() && { tz: args.tz.trim() }) };

@@ -431,7 +431,7 @@ test('event triggers match events, enforce monotonic trust, respect links/sessio
     }
     if (busyOnce) {
       busyOnce = false;
-      return { ok: false, status: 409, json: async () => ({ detail: 'mid-run' }) };
+      return { ok: false, status: 409, text: async () => '{"detail":"session is mid-run"}', json: async () => ({ detail: 'mid-run' }) };
     }
     sent.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
     return { ok: true, status: 202, json: async () => ({}) };
@@ -478,7 +478,7 @@ test('event triggers match events, enforce monotonic trust, respect links/sessio
   try {
     // 1. Public issue label event triggers public-trust session with interpolated template.
     const r1 = await svc.dispatchEvent('', { seq: 0, id: 'ev-1', at: 1, type: 'github.issue.labeled', trust: 'public', data: { fullRepo: 'acme/app', number: 10, label: 'quack:implement' } });
-    assert.deepEqual(r1, { matched: 1, fired: 1, queued: 0, capped: 0 });
+    assert.deepEqual(r1, { matched: 1, fired: 1, queued: 0, capped: 0, dropped: 0 });
     assert.match(sent[0]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack&trust=public/);
     assert.equal(sent[0]!.body.input, 'Generate implementation.plan for acme/app#10');
     // Duplicate event id is ignored.
@@ -511,5 +511,63 @@ test('event triggers match events, enforce monotonic trust, respect links/sessio
   } finally {
     srv.close();
   }
+});
+
+test('whenBusy supports steer and drop, ignores non-busy 409s, and avoids issue/PR link key collisions', async () => {
+  const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let conflictMsg = '';
+  let running = true;
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    if (!init?.method || init.method === 'GET') {
+      return { ok: true, status: 200, json: async () => ({ state: running ? 'running' : 'idle' }) };
+    }
+    if (conflictMsg) {
+      const msg = conflictMsg;
+      conflictMsg = '';
+      return { ok: false, status: 409, text: async () => JSON.stringify({ detail: msg }) };
+    }
+    sent.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: fetchStub,
+    jobs: {
+      steerRule: { agent: 'quack', on: { event: 'custom.steer' }, sessionKey: 's:1', input: 'steer now', whenBusy: 'steer' },
+      dropRule: { agent: 'quack', on: { event: 'custom.drop' }, sessionKey: 's:1', input: 'drop if busy', whenBusy: 'drop' },
+      queueRule: { agent: 'quack', on: { event: 'custom.queue' }, sessionKey: 's:1', input: 'queue if busy', whenBusy: 'queue' },
+      issueRule: { agent: 'quack', on: { event: 'github.issue.labeled' }, sessionKey: '{{linkedSession}}', input: 'should not resolve PR link' },
+    },
+  });
+  open.push(svc);
+
+  // whenBusy: 'steer' forwards whenBusy: 'steer' directly to session invocations.
+  const rSteer = await svc.dispatchEvent('', { seq: 0, id: 'st-1', at: 1, type: 'custom.steer', data: {} });
+  assert.equal(rSteer.fired, 1);
+  assert.equal(sent[0]!.body.whenBusy, 'steer');
+
+  // whenBusy: 'drop' drops without submitting when the session is running, and fires once idle.
+  const rDropBusy = await svc.dispatchEvent('', { seq: 0, id: 'dr-1', at: 2, type: 'custom.drop', data: {} });
+  assert.equal(rDropBusy.dropped, 1);
+  assert.equal(rDropBusy.fired, 0);
+  assert.equal(sent.length, 1);
+  running = false;
+  const rDropIdle = await svc.dispatchEvent('', { seq: 0, id: 'dr-2', at: 3, type: 'custom.drop', data: {} });
+  assert.equal(rDropIdle.fired, 1);
+  assert.equal(sent.length, 2);
+
+  // Permanent 409 (trust violation) is NOT queued into pending_triggers.
+  conflictMsg = 'public event cannot target private session s:1';
+  const rPerm = await svc.dispatchEvent('', { seq: 0, id: 'q-1', at: 4, type: 'custom.queue', trust: 'public', data: {} });
+  assert.equal(rPerm.queued, 0);
+  assert.equal(rPerm.fired, 0);
+
+  // Issue event #42 does NOT collide with a stored pr:acme/app#42 link.
+  const { defaultLinkKey } = await import('../src/events.ts');
+  assert.equal(defaultLinkKey('github.issue.labeled', { fullRepo: 'acme/app', number: 42 }), undefined);
+  assert.equal(defaultLinkKey('github.pr.review_submitted', { fullRepo: 'acme/app', number: 42 }), 'pr:acme/app#42');
 });
 

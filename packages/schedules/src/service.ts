@@ -22,7 +22,7 @@ export type ServiceConfig = {
   tickMs?: number;
 };
 
-export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number };
+export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number; dropped: number };
 
 const DAY_MS = 86_400_000;
 class BadRequest extends Error {}
@@ -86,9 +86,18 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     if (last !== null && last >= final) store.remove(row.id);
   }
 
-  async function sessionExists(key: string): Promise<boolean> {
+  async function fetchSessionState(key: string): Promise<{ exists: boolean; running: boolean }> {
     const res = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(key)}`).catch(() => null);
-    return Boolean(res?.ok);
+    if (!res?.ok) return { exists: false, running: false };
+    const body = await res.json().catch(() => null) as { state?: string } | null;
+    return { exists: true, running: body?.state === 'running' };
+  }
+
+  // Only a busy/mid-run 409 is retryable; agent-mismatch and trust-violation 409s are permanent and never queued.
+  async function isRetryableConflict(res: Response): Promise<boolean> {
+    if (res.status !== 409) return false;
+    const text = await res.text().catch(() => '');
+    return !text || /\b(busy|mid-run)\b/i.test(text);
   }
 
   async function deliverPending(item: PendingTrigger): Promise<boolean> {
@@ -102,10 +111,11 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
       return true;
     }
-    if (res.status < 500 && res.status !== 409) store.deletePending(item.id);
+    if (res.status < 500 && !(await isRetryableConflict(res))) store.deletePending(item.id);
     return false;
   }
 
+  // Drained on every run.ended and retried on each periodic tick() if a session was still busy.
   async function drainPending(sessionKey?: string) {
     for (const item of store.pendingForSession(sessionKey)) {
       await deliverPending(item);
@@ -121,11 +131,14 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       out.fired++;
       return;
     }
-    const busy = !res || res.status >= 500 || res.status === 409;
+    const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
       store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
       store.recordRun(s.id, dedupeKey, 'queued', atIso);
       out.queued++;
+    } else if (busy && s.whenBusy === 'drop') {
+      store.recordRun(s.id, dedupeKey, 'dropped', atIso);
+      out.dropped++;
     }
   }
 
@@ -135,14 +148,26 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return {
       key: targetKey, ...target, trust: minTrust(event.trust, s.trust),
       input: renderTemplate(s.input, scopedVars), requestId: `trigger:${s.id}:${dedupeKey}`,
-      ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'followUp' }),
+      ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }
 
   function resolveEventVars(session: string, event: LoopEvent): Record<string, unknown> {
     const dataObj = event.data && typeof event.data === 'object' && !Array.isArray(event.data) ? (event.data as Record<string, unknown>) : {};
-    const linkKey = defaultLinkKey(dataObj);
+    const linkKey = defaultLinkKey(event.type, dataObj);
     return eventVars(event, session, linkKey ? store.getLink(linkKey)?.sessionKey : undefined);
+  }
+
+  async function checkSessionGate(s: Schedule, targetKey: string, dedupeKey: string, out: EventDispatchResult): Promise<boolean> {
+    if (!s.on?.when?.sessionExists && s.whenBusy !== 'drop') return true;
+    const state = await fetchSessionState(targetKey);
+    if (s.on?.when?.sessionExists && !state.exists) return false;
+    if (s.whenBusy === 'drop' && state.running) {
+      store.recordRun(s.id, dedupeKey, 'dropped', now().toISOString());
+      out.dropped++;
+      return false;
+    }
+    return true;
   }
 
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
@@ -152,7 +177,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const scopedVars = { ...vars, sessionKey: targetKey };
     const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, scopedVars) : event.id;
     if (!dedupeKey || store.hasRun(s.id, dedupeKey)) return;
-    if (s.on?.when?.sessionExists && !(await sessionExists(targetKey))) return;
+    if (!(await checkSessionGate(s, targetKey, dedupeKey, out))) return;
 
     const maxRounds = s.on?.when?.maxRounds;
     const roundKey = maxRounds ? renderTemplate(s.on?.when?.roundKey ?? '{{sessionKey}}', scopedVars) : undefined;
@@ -167,7 +192,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
 
   async function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     if (event.type === 'run.ended' && session) await drainPending(session);
-    const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0 };
+    const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
     for (const row of store.rows()) {
       const s = JSON.parse(row.def) as Schedule;
       if (!s.on || s.enabled === false || !matchesEvent(s.on, event, session)) continue;

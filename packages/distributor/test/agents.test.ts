@@ -303,6 +303,12 @@ test('public trust strips non-public MCP extensions at pin time and refuses publ
     prompt: 'prompt.md',
     extensions: { coding: {}, github: {}, google: {}, home: {}, memory: {} },
   }, 'unified quack');
+  await write(join(agentsDir, 'other'), {
+    name: 'other',
+    version: 1,
+    prompt: 'prompt.md',
+    extensions: { coding: {}, google: {}, memory: {} },
+  }, 'other agent');
 
   const host = sessionHost({ dataDir, agentsDir, publicExtensions: new Set(['coding', 'github']) }, async () => ({
     url: 'http://127.0.0.1:1', token: 't', stop: async () => {}, onExit: () => {},
@@ -311,6 +317,15 @@ test('public trust strips non-public MCP extensions at pin time and refuses publ
   await host.ensure('public:pr-1', 'quack', 'public');
   const pubPinned = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'public:pr-1'), 'utf8'));
   assert.deepEqual(Object.keys(pubPinned.extensions).sort(), ['coding', 'github'], 'private MCPs are stripped from public sessions');
+
+  // Monotonic trust: rebinding a public session to another agent preserves public filtering.
+  await host.rebind('public:pr-1', 'other');
+  const reboundPinned = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'public:pr-1'), 'utf8'));
+  assert.deepEqual(Object.keys(reboundPinned.extensions).sort(), ['coding'], 'rebind preserves public trust filter');
+  // A later private/default call targeting the public session does not escalate it.
+  await host.ensure('public:pr-1', 'other', 'private');
+  const afterPrivateCall = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'public:pr-1'), 'utf8'));
+  assert.deepEqual(Object.keys(afterPrivateCall.extensions).sort(), ['coding']);
 
   await host.ensure('private:home', 'quack', 'private');
   const privPinned = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'private:home'), 'utf8'));

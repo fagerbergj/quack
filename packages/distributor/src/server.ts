@@ -80,7 +80,7 @@ function parseTrustParam(raw: string | null): TrustLevel | undefined {
 }
 
 // Routes /sessions/<url-encoded key>/<path> to the one process that owns that session (DSP-1..4). Holds no domain logic.
-function sessionPath(url: string | undefined): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel } | undefined {
+function sessionPath(url: string | undefined, opts: { parseTrust?: boolean } = {}): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel } | undefined {
   const { pathname, searchParams } = new URL(url ?? '', 'http://distributor');
   const match = /^\/sessions\/([^/]+)(\/.*)$/.exec(pathname);
   if (!match) return undefined;
@@ -88,7 +88,7 @@ function sessionPath(url: string | undefined): { key: string; path: string; sear
   if (!key || !SESSION_KEY.test(key)) return undefined;
   const workflow = searchParams.get('workflow') || undefined;
   const agent = workflow ?? (searchParams.get('agent') || undefined);
-  const trust = parseTrustParam(searchParams.get('trust'));
+  const trust = opts.parseTrust ? parseTrustParam(searchParams.get('trust')) : undefined;
   searchParams.delete('agent');
   searchParams.delete('workflow');
   searchParams.delete('trust');
@@ -534,7 +534,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     try {
       if (await ownRoute(req, res, who)) return;
       if (!/^\/sessions\/[^/]+\//.test(req.url ?? '')) return sendProblem(res, 404, 'not found');
-      const target = sessionPath(req.url);
+      const target = sessionPath(req.url, { parseTrust: true });
       if (!target) return sendProblem(res, 400, 'invalid session key');
       const { key, path, search, agent, trust } = target;
       if (req.method === 'GET' && path === '/approvals') return await peekApprovals(key, search, res);
