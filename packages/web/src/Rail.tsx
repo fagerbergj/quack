@@ -111,11 +111,11 @@ function SessionInfo({ sessionKey, agent, created, activity }: { sessionKey: str
   const [updated, setUpdated] = useState<{ key: string; data: SessionModel } | null>(null);
   useEffect(() => onSessionModelChange((key, data) => { if (key === sessionKey) setUpdated({ key, data }); }), [sessionKey]);
   const current = updated?.key === sessionKey ? updated.data : loaded;
-  const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent)?.model;
+  const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent || a.profiles?.includes(agent ?? ''))?.model;
   if (!agent && !created) return null;
   const [provider, id] = model?.includes('/') ? [model.slice(0, model.indexOf('/')), model.slice(model.indexOf('/') + 1)] : [undefined, model];
   const rows: Array<[string, ReactNode]> = [
-    ...(agent ? [['Agent', agent] as [string, ReactNode]] : []),
+    ...(agent ? [['Agent', <a key="agent" href={`#/agents/${encodeURIComponent(agent)}`} className="text-link no-underline hover:underline">{agent}</a>] as [string, ReactNode]] : []),
     ...(id ? [['Model', <>{id}{provider && <span className="text-muted"> · {provider}</span>}</>] as [string, ReactNode]] : []),
     ...(created ? [['Started', clock(created)] as [string, ReactNode]] : []),
     ...(created && activity ? [['Last activity', clock(activity)] as [string, ReactNode]] : []),

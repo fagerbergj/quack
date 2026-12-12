@@ -137,6 +137,8 @@ describe('Evals', () => {
     'GET /apps/eval/suites': { suites: SUITES },
     'GET /apps/eval/datasets': { datasets: DATASETS },
     'GET /apps/eval/datasets/ds1/versions': VERSIONS,
+    'GET /agents': { agents: [] },
+    'GET /workflows': { workflows: [] },
     'GET /apps/eval/models': { models: MODELS, rates: [] },
     'POST /apps/eval/comparisons': REPORT,
     'POST /apps/eval/runs': { ...RUNS[1], id: 'r3' },
@@ -505,5 +507,24 @@ describe('Evals', () => {
       track: 'agent',
       environment: { networkMode: 'record', sleeperMode: 'pinned-facts' },
     }));
+  });
+
+  test('populates eval-target-list datalist with agents, profiles, and workflows', async () => {
+    const baseFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted', profiles: ['quack.reviewer', 'quack.implementer'] }] });
+      if (url === 'workflows') return Response.json({ workflows: [{ name: 'sleeper.lineup' }] });
+      return baseFetch(url, init);
+    });
+    const user = userEvent.setup();
+    render(<Evals rows={undefined} />);
+    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Eval actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'New run' }));
+    await user.selectOptions(screen.getByLabelText('Track'), 'agent');
+    const agentInput = screen.getByLabelText('Agent');
+    expect(agentInput).toHaveAttribute('list', 'eval-target-list');
+    const options = Array.from(document.querySelectorAll('#eval-target-list option')).map((o) => o.getAttribute('value'));
+    expect(options).toEqual(['quack', 'quack.implementer', 'quack.reviewer', 'sleeper.lineup']);
   });
 });

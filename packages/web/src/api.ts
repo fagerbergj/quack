@@ -17,7 +17,8 @@ export type Session = {
   pendingAsks: number; /** Asks a person answered whose answer the session is checking; they wait on no one. */ checkingAsks?: number; oldestAskAt?: string; waiting?: ModelWait; lastRun?: { outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; endedAt: string; failedSteps: Failure[] };
 };
 export const spendOf = (s: Pick<Session, 'cost' | 'tokens'>): Spend => ({ cost: Number(s.cost.amountMicros) / 1e6, tokens: s.tokens });
-export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string };
+export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string; profiles?: string[] };
+export type WorkflowSummary = { name: string; description?: string; retention?: { idleDays: number }; aliases?: string[] };
 export type RubricCheck = { label?: string; weight?: number | 'gate' };
 export type AgentRubric = { criteria: Array<{ id: string; checks: RubricCheck[] }> };
 export type AgentDetail = { name: string; version: number; status: 'draft' | 'promoted'; definition: Record<string, unknown>; prompt: string; rubric?: AgentRubric; versions: Array<{ version: number; status: 'draft' | 'promoted' }> };
@@ -68,6 +69,17 @@ export async function listAll<T>(path: string, field: string, q?: string, orderB
 // A page token only fits the order it was issued under, so every page of one list carries the same orderBy.
 export const listSessions = (q?: string) => listAll<Session>('sessions', 'sessions', q, 'lastActivity');
 export const listAgents = async () => (await json<{ agents: AgentSummary[] }>(await apiFetch('agents'))).agents;
+export async function listWorkflows(): Promise<WorkflowSummary[]> {
+  const res = await apiFetch('workflows').catch(() => undefined);
+  if (!res?.ok) return [];
+  const body = (await res.json().catch(() => null)) as { workflows?: unknown } | null;
+  return Array.isArray(body?.workflows) ? (body.workflows as WorkflowSummary[]) : [];
+}
+export async function listTargets(): Promise<{ agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] }> {
+  const [agents, workflows] = await Promise.all([listAgents().catch(() => []), listWorkflows()]);
+  const targets = [...new Set([...agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]), ...workflows.map((w) => w.name)])].sort();
+  return { agents, workflows, targets };
+}
 export const getAgent = async (name: string, version?: number) => json<AgentDetail>(await apiFetch(`agents/${encodeURIComponent(name)}${version === undefined ? '' : `?version=${version}`}`));
 export const promoteAgent = async (name: string, version: number) =>
   void (await json(await apiFetch(`agents/${encodeURIComponent(name)}/promote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) })));

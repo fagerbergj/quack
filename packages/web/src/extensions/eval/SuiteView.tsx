@@ -72,7 +72,7 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
         <summary className="cursor-pointer text-ink-2">Target options</summary>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           {suite.track === 'agent' ? (
-            <label className="flex items-center gap-1.5 text-ink-2">Agent<Field value={agent} onChange={(e) => onAgent(e.target.value)} className="w-36" /></label>
+            <label className="flex items-center gap-1.5 text-ink-2">Agent<Field list="eval-target-list" value={agent} onChange={(e) => onAgent(e.target.value)} className="w-36" /></label>
           ) : (
             <>
               <Field label="Judge kind" value={artifactKind} onChange={(e) => onArtifactKind(e.target.value)} />

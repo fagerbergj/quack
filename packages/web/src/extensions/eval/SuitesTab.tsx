@@ -78,7 +78,7 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs">
           {suite.track === 'agent' ? (
-            <Field label="Agent" value={agent} onChange={(e) => (setAgent(e.target.value), setAgentEdited(true))} wrapperClassName="flex-row items-center" className="w-40" />
+            <Field label="Agent" list="eval-target-list" value={agent} onChange={(e) => (setAgent(e.target.value), setAgentEdited(true))} wrapperClassName="flex-row items-center" className="w-40" />
           ) : (
             <Field label="Judge kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} wrapperClassName="flex-row items-center" className="w-44" />
           )}

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { listTargets } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
 import { ActionMenu, MenuDivider, MenuItem, PageHeader, Section, Segmented } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
@@ -23,13 +24,13 @@ type View =
   | { kind: 'rates' };
 
 type Sheet = 'none' | 'new-run' | 'new-suite' | 'matrix';
-type Loaded = { runs: EvalRun[]; suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[] };
+type Loaded = { runs: EvalRun[]; suites: EvalSuite[]; datasets: Dataset[]; models: DeploymentModelRow[]; targets: string[] };
 
 const RECENT_LIMIT = 5;
 
 async function loadAll(): Promise<Loaded> {
-  const [runs, suites, datasets, modelData] = await Promise.all([listRuns(), listSuites(), listDatasets(), listModelsAndRates()]);
-  return { runs, suites, datasets, models: modelData.models };
+  const [runs, suites, datasets, modelData, targetData] = await Promise.all([listRuns(), listSuites(), listDatasets(), listModelsAndRates(), listTargets()]);
+  return { runs, suites, datasets, models: modelData.models, targets: targetData.targets };
 }
 
 function HomeMenu({ hasSuites, onAction }: { hasSuites: boolean; onAction: (action: 'new-run' | 'new-suite' | 'matrix' | 'runs' | 'datasets' | 'rates') => void }) {
@@ -172,7 +173,12 @@ export function Evals(_props: { rows: Row[] | undefined }) {
     <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-4 pb-10 sm:px-6 lg:pt-8">
       {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-[13.5px] text-danger">{error}</p>}
       {!data && !error && <p className="m-0 text-sm text-muted">Loading evals…</p>}
-      {data && <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={go} />}
+      {data && (
+        <>
+          <datalist id="eval-target-list">{data.targets.map((t) => <option key={t} value={t} />)}</datalist>
+          <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={go} />
+        </>
+      )}
     </div>
   );
 }

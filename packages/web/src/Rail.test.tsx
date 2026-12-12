@@ -90,4 +90,5 @@ test('SessionInfo shows the active session model from GET /sessions/<key> even w
   await setSessionModel('ui:m1', 'local/qwen3.8-27b');
   expect(await info.findByText('qwen3.8-27b')).toBeInTheDocument();
   expect(info.getByText('Model').nextElementSibling).toHaveTextContent('qwen3.8-27b · local');
+  expect(info.getByRole('link', { name: 'reviewer' })).toHaveAttribute('href', '#/agents/reviewer');
 });

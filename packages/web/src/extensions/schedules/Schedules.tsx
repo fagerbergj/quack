@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
+import { Modal, useAction } from '../../Housekeeping.tsx';
 import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, PageHeader, Section, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteSchedule, listSchedules, type ScheduleItem } from './api.ts';
+import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleItem } from './api.ts';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -176,15 +178,89 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
   return { pending, hidden, remove, undo: () => settle(false) };
 }
 
+const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
+const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
+
+function buildSchedulePayload(target: string, sessionKey: string, cron: string, tz: string, input: string) {
+  const isWorkflow = target.startsWith('workflow:');
+  const name = target.slice(target.indexOf(':') + 1);
+  return {
+    ...(isWorkflow ? { workflow: name } : { agent: name }),
+    sessionKey: sessionKey.trim() || `schedule:${name.replace(/[^\w.-]+/g, '-')}-{time}`,
+    cron: cron.trim(),
+    ...(tz.trim() && { tz: tz.trim() }),
+    input: input.trim(),
+  };
+}
+
+function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
+  const { data } = useLoad(listTargets, [], NO_TARGETS);
+  const agentOptions = data.agents.length ? data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]) : ['quack'];
+  const workflowOptions = data.workflows.map((w) => w.name);
+  const [target, setTarget] = useState('agent:quack');
+  const [cron, setCron] = useState('0 8 * * *');
+  const [tz, setTz] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const [sessionKey, setSessionKey] = useState('');
+  const [input, setInput] = useState('');
+  const { busy, error, go } = useAction(async () => {
+    const id = `ui-${crypto.randomUUID().slice(0, 8)}`;
+    await upsertSchedule(id, buildSchedulePayload(target, sessionKey, cron, tz, input));
+  }, onCreated);
+  const ready = Boolean(cron.trim() && input.trim());
+  return (
+    <Modal title="New schedule" onClose={onClose} onSubmit={() => ready && go()} action="Create" busy={busy} error={error}>
+      <div className="flex flex-col gap-3">
+        <label className="flex flex-col gap-1 text-[13px] text-muted">
+          Target
+          <select value={target} onChange={(e) => setTarget(e.target.value)} className={FIELD}>
+            <optgroup label="Agents & profiles">
+              {agentOptions.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}
+            </optgroup>
+            {workflowOptions.length > 0 && (
+              <optgroup label="Workflows">
+                {workflowOptions.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}
+              </optgroup>
+            )}
+          </select>
+        </label>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-[13px] text-muted">
+            Cron expression
+            <input value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 8 * * *" className={FIELD} />
+          </label>
+          <label className="flex flex-col gap-1 text-[13px] text-muted">
+            Time zone
+            <input value={tz} onChange={(e) => setTz(e.target.value)} placeholder="UTC" className={FIELD} />
+          </label>
+        </div>
+        <label className="flex flex-col gap-1 text-[13px] text-muted">
+          Session key (optional)
+          <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Auto: new session each run" className={FIELD} />
+        </label>
+        <label className="flex flex-col gap-1 text-[13px] text-muted">
+          Input
+          <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each scheduled run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" />
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
 export function Schedules({ rows }: { rows: Row[] | undefined }) {
   const { data: items, error: loadError, reload } = useLoad<ScheduleItem[] | undefined>(listSchedules, [], undefined);
   const [removeError, setRemoveError] = useState('');
+  const [creating, setCreating] = useState(false);
   const { pending, hidden, remove, undo } = useUndoDelete(items, reload, setRemoveError);
   const error = removeError || (loadError && (loadError === 'no such app' ? 'Schedules is not connected.' : `Schedules is unavailable: ${loadError}`));
   const shown = items?.filter((s) => !hidden.has(s.id));
+  const addButton = !loadError && (
+    <button type="button" aria-label="New schedule" title="New schedule" onClick={() => setCreating(true)} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+    </button>
+  );
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4 lg:py-8">
-      <PageHeader title="Schedules" desktopOnlyTitle />
+      <PageHeader title="Schedules" desktopOnlyTitle actions={addButton} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       {!items && !error && <p className="m-0 text-sm text-muted">Loading schedules…</p>}
       {shown?.length === 0 && <EmptyState title="No schedules yet." />}
@@ -200,6 +276,7 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
         </Section>
       ))}
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}
+      {creating && <NewScheduleModal onClose={() => setCreating(false)} onCreated={() => (setCreating(false), reload())} />}
     </div>
   );
 }
