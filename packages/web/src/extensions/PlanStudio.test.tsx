@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Approval, SealedArtifact } from '../api.ts';
-import { formatPlanFeedback, parsePlanFeedback, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PlanCard, PlanDecisionCard, PlanStudio } from './PlanStudio.tsx';
+import { formatPlanFeedback, parsePlanFeedback, parsePlanMarkdown, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PlanCard, PlanDecisionCard, PlanStudio } from './PlanStudio.tsx';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -100,4 +100,44 @@ test('PlanStudio lets a reviewer pin section comments, request changes, or appro
   expect(requests).toHaveLength(2);
   const r1 = requests[1]!.body.resolution as { choice?: string };
   expect(r1.choice).toBe('approve');
+});
+
+test('PlanStudio keeps draft comment IDs unique across removals and ignores headings inside unterminated fences', async () => {
+  const parsed = parsePlanMarkdown('# Title\n\n## Approach\n```ts\n## Not a heading\n');
+  expect(parsed.sections).toHaveLength(1);
+  expect(parsed.sections[0]!.heading).toBe('Approach');
+
+  const artifacts: SealedArtifact[] = [{ kind: PLAN_KIND, version: 1, hash: 'h1', content: PLAN_MD, sealedAt: 100 }];
+  const approvals: Approval[] = [{ id: 'app-1', tool: 'propose_plan', args: { version: 1 }, requestedAt: 100 }];
+  render(
+    <PlanStudio
+      sessionKey="impl:acme/app#10"
+      artifacts={artifacts}
+      approvals={approvals}
+      running={false}
+      decided={vi.fn()}
+      questions={[]}
+      activity=""
+      stand={() => undefined}
+    />,
+  );
+
+  const addOn = async (section: string, text: string) => {
+    const region = screen.getByRole('region', { name: section });
+    await userEvent.click(within(region).getByRole('button', { name: 'Comment' }));
+    await userEvent.type(within(region).getByPlaceholderText(new RegExp(`Comment on ${section}`, 'i')), text);
+    await userEvent.click(within(region).getByRole('button', { name: 'Add comment' }));
+  };
+
+  await addOn('Goal', 'First goal note');
+  await addOn('Approach', 'First approach note');
+  await userEvent.click(screen.getByRole('button', { name: 'Remove comment on Goal' }));
+  await addOn('Approach', 'Second approach note');
+
+  // Removing the first Approach comment must leave the second intact (no id collision).
+  const removeApproach = screen.getAllByRole('button', { name: 'Remove comment on Approach' });
+  expect(removeApproach).toHaveLength(2);
+  await userEvent.click(removeApproach[0]!);
+  expect(screen.queryByText('First approach note')).not.toBeInTheDocument();
+  expect(screen.getByText('Second approach note')).toBeInTheDocument();
 });

@@ -101,8 +101,6 @@ const approval = createArtifactApproval({
   staleMessage: `Only the newest sealed plan can be proposed; edit ${PLAN_PATH} and call submit_plan.`,
 });
 
-export const supersedePlanProposals = approval.supersede;
-export const proposePlanVersion = approval.propose;
 export const planSealGate = approval.sealGate;
 
 /** Keeps the agent from ending a run while edits to `artifacts/plan.md` remain unsubmitted. */

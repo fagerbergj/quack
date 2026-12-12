@@ -70,7 +70,7 @@ function delivered(d: Obj, what: string) {
 function artifactDecision(d: Obj, what: string) {
   return {
     kind: str(d, 'kind', what)!, version: int(d, 'version', what), approvalId: str(d, 'approvalId', what)!,
-    ...(optStr(d, 'note', what) !== undefined && { note: optStr(d, 'note', what) }), by: principal(d.by, what),
+    ...(d.note !== undefined && { note: str(d, 'note', what) }), by: principal(d.by, what),
   };
 }
 

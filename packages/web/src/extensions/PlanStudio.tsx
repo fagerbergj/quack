@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { decideApproval, type Approval, type SealedArtifact } from '../api.ts';
 import type { StudioProps } from '../extension.ts';
 import { Markdown } from '../Markdown.tsx';
@@ -13,28 +13,25 @@ export const PLAN_CHANGES_KIND = 'implementation.plan.changes';
 export type PlanComment = { id: string; section: string; body: string };
 export type ParsedPlan = { title: string; sections: Array<{ heading: string; body: string }> };
 
-/** Splits plan Markdown into its `# Title` and `## Section` blocks, ignoring headings inside fenced code blocks. */
+/** Splits plan Markdown into its `# Title` and `## Section` blocks, ignoring headings inside fenced code blocks (including unterminated fences). */
 export function parsePlanMarkdown(markdown: string): ParsedPlan {
-  const blocks = markdown.replace(/\r\n/g, '\n').split(/(```[\s\S]*?```)/g);
-  const headings: Array<{ level: 1 | 2; text: string; body: string }> = [];
-  let buf = '';
-  for (let i = 0; i < blocks.length; i++) {
-    const chunk = blocks[i]!;
-    if (i % 2 === 1) { buf += chunk; continue; }
-    for (const line of chunk.split('\n')) {
-      const m = /^(#{1,2})\s+(.+)$/.exec(line);
-      if (m) {
-        if (headings.length) headings.at(-1)!.body = buf.trim();
-        headings.push({ level: m[1]!.length as 1 | 2, text: m[2]!.trim(), body: '' });
-        buf = '';
-      } else {
-        buf += `${line}\n`;
-      }
+  const headings: Array<{ level: 1 | 2; text: string; lines: string[] }> = [];
+  let inFence = false;
+  for (const raw of markdown.replace(/\r\n/g, '\n').split('\n')) {
+    if (/^\s*```/.test(raw)) {
+      inFence = !inFence;
+      headings.at(-1)?.lines.push(raw);
+      continue;
+    }
+    const m = !inFence ? /^(#{1,2})\s+(.+)$/.exec(raw) : null;
+    if (m && (m[1] === '##' || !headings.some((h) => h.level === 1))) {
+      headings.push({ level: m[1]!.length as 1 | 2, text: m[2]!.trim(), lines: [] });
+    } else {
+      headings.at(-1)?.lines.push(raw);
     }
   }
-  if (headings.length) headings.at(-1)!.body = buf.trim();
   const title = headings.find((h) => h.level === 1)?.text ?? '';
-  const sections = headings.filter((h) => h.level === 2).map((h) => ({ heading: h.text, body: h.body }));
+  const sections = headings.filter((h) => h.level === 2).map((h) => ({ heading: h.text, body: h.lines.join('\n').trim() }));
   return { title, sections };
 }
 
@@ -274,6 +271,7 @@ export function PlanStudio({ sessionKey, artifacts, approvals, decided }: Studio
   const [picked, setPicked] = useState<number | undefined>(undefined);
   const [activeSection, setActiveSection] = useState<string | null>(null);
   const [comments, setComments] = useState<PlanComment[]>([]);
+  const nextCommentId = useRef(0);
   const { plans, newest, selected, loaded, content } = useSelectedPlan(sessionKey, artifacts, picked);
 
   const pending = approvals.find((a) => a.tool === 'propose_plan' && !a.approving);
@@ -315,7 +313,8 @@ export function PlanStudio({ sessionKey, artifacts, approvals, decided }: Studio
               onStartComment={setActiveSection}
               onCancelComment={() => setActiveSection(null)}
               onAddComment={(section, body) => {
-                setComments((prev) => [...prev, { id: `${section}-${prev.length + 1}`, section, body }]);
+                nextCommentId.current += 1;
+                setComments((prev) => [...prev, { id: `${section}-${nextCommentId.current}`, section, body }]);
                 setActiveSection(null);
               }}
             />
