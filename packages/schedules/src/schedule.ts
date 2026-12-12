@@ -10,11 +10,15 @@ export type EventCondition = {
   roundKey?: string;
 };
 
+export type MatchMap = Record<string, string | number | boolean | readonly string[]>;
+
 export type EventTrigger = {
   /** Event name, prefix wildcard (`github.*`), or `*`. */
   event: string;
   /** Dot-path equality or allow-list matchers evaluated against the event payload. */
-  match?: Record<string, string | number | boolean | readonly string[]>;
+  match?: MatchMap;
+  /** Dot-path exclusion matchers; the trigger is skipped if any entry matches the event payload. */
+  notMatch?: MatchMap;
   when?: EventCondition;
 };
 
@@ -57,10 +61,15 @@ export const ONE_SHOT_GRACE_MS = 60_000;
 
 const isoTime = (t: unknown) => typeof t === 'string' && !Number.isNaN(Date.parse(t));
 
-function validateMatchValue(key: string, v: unknown) {
+function validateMatchValue(prefix: string, key: string, v: unknown) {
   if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return;
   if (Array.isArray(v) && v.every((item) => typeof item === 'string')) return;
-  throw new Error(`on.match.${key} must be a string, number, boolean, or string array`);
+  throw new Error(`${prefix}.${key} must be a string, number, boolean, or string array`);
+}
+
+function validateMatchMap(prefix: string, map: unknown) {
+  if (typeof map !== 'object' || map === null || Array.isArray(map)) throw new Error(`${prefix} must be an object`);
+  for (const [k, v] of Object.entries(map)) validateMatchValue(prefix, k, v);
 }
 
 function validateEventWhen(when: EventCondition) {
@@ -73,10 +82,8 @@ function validateEventWhen(when: EventCondition) {
 function validateEventTrigger(on: EventTrigger) {
   if (typeof on !== 'object' || on === null || Array.isArray(on)) throw new Error('on must be an object');
   if (typeof on.event !== 'string' || !on.event.trim()) throw new Error('on.event must be a non-empty string');
-  if (on.match !== undefined) {
-    if (typeof on.match !== 'object' || on.match === null || Array.isArray(on.match)) throw new Error('on.match must be an object');
-    for (const [k, v] of Object.entries(on.match)) validateMatchValue(k, v);
-  }
+  if (on.match !== undefined) validateMatchMap('on.match', on.match);
+  if (on.notMatch !== undefined) validateMatchMap('on.notMatch', on.notMatch);
   if (on.when !== undefined) validateEventWhen(on.when);
 }
 

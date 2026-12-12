@@ -3,20 +3,7 @@ import { Badge, Button, ListCard, Section } from '../../ui/index.ts';
 import type { EventTriggerDef, ScheduleItem } from './api.ts';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const GROUP_LABELS: Record<string, string> = { sdlc: 'SDLC', remarkable: 'reMarkable', github: 'GitHub' };
 const UPPER_WORDS = new Set(['pr', 'ci', 'ui', 'api', 'id', 'sdlc', 'qa']);
-const SDLC_ORDER = [
-  'issue-plan',
-  'plan-to-pr',
-  'issue-implement',
-  'pr-delivered-review',
-  'pr-review',
-  'pr-re-review',
-  'push-rereview',
-  'review-to-fix',
-  'ci-to-fix',
-  'pr-fix',
-];
 
 function humanizeSlug(slug: string): string {
   const words = slug.split(/[-_]+/).filter(Boolean);
@@ -34,7 +21,7 @@ function splitNamespace(id: string): { groupKey: string; groupLabel: string; sho
   const rest = id.slice(slash + 1);
   return {
     groupKey: prefix,
-    groupLabel: GROUP_LABELS[prefix] ?? humanizeSlug(prefix),
+    groupLabel: humanizeSlug(prefix),
     shortSlug: rest,
     title: humanizeSlug(rest),
   };
@@ -48,6 +35,14 @@ function matchVal(match: EventTriggerDef['match'], key: string): string | undefi
 
 type TriggerSummary = { when: string; chip?: string; destination: string };
 
+function formatChecksEvent(m: EventTriggerDef['match']): { when: string; chip?: string } {
+  const c = matchVal(m, 'conclusion');
+  const author = matchVal(m, 'author');
+  if (c === 'failure') return { when: 'CI checks fail', chip: author };
+  if (c === 'success') return { when: 'CI checks pass', chip: author };
+  return { when: 'CI checks complete', chip: author ?? c };
+}
+
 function formatGithubEvent(on: EventTriggerDef): { when: string; chip?: string } | undefined {
   const m = on.match;
   if (on.event === 'github.issue.labeled') return { when: 'Issue labeled', chip: matchVal(m, 'label') };
@@ -59,12 +54,7 @@ function formatGithubEvent(on: EventTriggerDef): { when: string; chip?: string }
     if (state === 'approved') return { when: 'Review approved' };
     return { when: 'PR review submitted', chip: state };
   }
-  if (on.event === 'github.pr.checks_completed') {
-    const c = matchVal(m, 'conclusion');
-    if (c === 'failure') return { when: 'CI checks fail' };
-    if (c === 'success') return { when: 'CI checks pass' };
-    return { when: 'CI checks complete', chip: c };
-  }
+  if (on.event === 'github.pr.checks_completed') return formatChecksEvent(m);
   if (on.event === 'github.issue_comment') {
     const target = m?.isPr === true ? 'on PR' : m?.isPr === false ? 'on issue' : '';
     return { when: `Comment ${target}`.trim(), chip: matchVal(m, 'command') };
@@ -87,23 +77,12 @@ function formatDestination(s: ScheduleItem): string {
   if (s.workflow) return s.workflow;
   if (s.sessionKey === '{{linkedSession}}') return 'linked session';
   if (s.sessionKey === '{{session}}') return 'same session';
-  if (s.sessionKey.startsWith('github:')) return 'PR review session';
-  if (s.sessionKey.startsWith('impl:')) return 'implementer session';
   return s.sessionKey;
 }
 
 function summarizeTrigger(s: ScheduleItem): TriggerSummary {
   const { when, chip } = formatEventCondition(s.on!);
   return { when, chip, destination: formatDestination(s) };
-}
-
-function sortGroupItems(groupKey: string, items: ScheduleItem[]): ScheduleItem[] {
-  if (groupKey !== 'sdlc') return items.toSorted((a, b) => a.id.localeCompare(b.id));
-  const rank = (s: ScheduleItem) => {
-    const idx = SDLC_ORDER.indexOf(splitNamespace(s.id).shortSlug);
-    return idx >= 0 ? idx : SDLC_ORDER.length;
-  };
-  return items.toSorted((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
 }
 
 function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: string; items: ScheduleItem[] }> {
@@ -114,20 +93,22 @@ function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: strin
     bucket.items.push(s);
     buckets.set(groupKey, bucket);
   }
-  const order = (k: string) => (k === 'sdlc' ? 0 : k === 'other' ? 2 : 1);
+  const order = (k: string) => (k === 'other' ? 1 : 0);
   return [...buckets.entries()]
     .toSorted(([a], [b]) => order(a) - order(b) || a.localeCompare(b))
-    .map(([key, b]) => ({ key, label: b.label, items: sortGroupItems(key, b.items) }));
+    .map(([key, b]) => ({ key, label: b.label, items: b.items.toSorted((a, b) => a.id.localeCompare(b.id)) }));
 }
 
-function MatchChips({ match }: { match: EventTriggerDef['match'] }) {
-  const entries = match ? Object.entries(match) : [];
-  if (!entries.length) return <span className="text-ink-2">Any payload</span>;
+function MatchChips({ match, notMatch }: { match: EventTriggerDef['match']; notMatch?: EventTriggerDef['notMatch'] }) {
+  const include = match ? Object.entries(match).map(([k, v]) => ({ key: `in:${k}`, text: `${k}=${Array.isArray(v) ? v.join('|') : String(v)}` })) : [];
+  const exclude = notMatch ? Object.entries(notMatch).map(([k, v]) => ({ key: `ex:${k}`, text: `${k}!=${Array.isArray(v) ? v.join('|') : String(v)}` })) : [];
+  const chips = [...include, ...exclude];
+  if (!chips.length) return <span className="text-ink-2">Any payload</span>;
   return (
     <span className="flex flex-wrap gap-1.5">
-      {entries.map(([k, v]) => (
-        <code key={k} className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[12px] text-ink">
-          {k}={Array.isArray(v) ? v.join('|') : String(v)}
+      {chips.map((c) => (
+        <code key={c.key} className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[12px] text-ink">
+          {c.text}
         </code>
       ))}
     </span>
@@ -154,7 +135,7 @@ function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: 
         </div>
         <div className="flex flex-col gap-1 sm:col-span-2">
           <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Match</dt>
-          <dd className="m-0"><MatchChips match={on.match} /></dd>
+          <dd className="m-0"><MatchChips match={on.match} notMatch={on.notMatch} /></dd>
         </div>
         <div className="flex flex-col gap-0.5">
           <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Target</dt>

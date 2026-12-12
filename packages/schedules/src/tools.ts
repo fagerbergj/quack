@@ -28,7 +28,7 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
         cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times and on)' },
         tz: { type: 'string', description: 'Optional IANA timezone for cron (e.g. "America/Chicago")' },
         times: { type: 'array', items: { type: 'string' }, description: 'Explicit ISO-8601 fire times (mutually exclusive with cron and on)' },
-        on: { type: 'object', description: 'Event trigger { event, match?, when?: { sessionExists?, maxRounds?, roundKey? } } (mutually exclusive with cron and times)' },
+        on: { type: 'object', description: 'Event trigger { event, match?, notMatch?, when?: { sessionExists?, maxRounds?, roundKey? } } (mutually exclusive with cron and times)' },
         trust: { type: 'string', description: 'Optional trust clamp ("public" or "private")' },
         enabled: { type: 'boolean', description: 'Set false to pause without deleting (default true)' },
         title: { type: 'string', description: 'Optional session title template' },

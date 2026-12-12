@@ -51,8 +51,8 @@ function prEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof repoInfo>>
   const base = asObj(pr.base);
   const shared = {
     owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
-    number: pr.number, state: str(pr.state), title: str(pr.title), body: str(pr.body),
-    headSha: str(head?.sha), headRef: str(head?.ref), baseRef: str(base?.ref),
+    number: pr.number, state: str(pr.state), draft: Boolean(pr.draft), title: str(pr.title), body: str(pr.body),
+    author: str(asObj(pr.user)?.login), headSha: str(head?.sha), headRef: str(head?.ref), baseRef: str(base?.ref),
     labels: labelNames(pr.labels), actor: str(asObj(p.sender)?.login), url: str(pr.html_url),
   };
   const label = str(asObj(p.label)?.name);
@@ -110,7 +110,8 @@ function checksCompletedEvent(id: string, p: Obj, r: NonNullable<ReturnType<type
     data: {
       owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
       number: pr.number, headSha: str(suite.head_sha), headBranch: str(suite.head_branch),
-      conclusion: str(suite.conclusion).toLowerCase(), status: str(suite.status), checkSuiteId: suite.id,
+      conclusion: str(suite.conclusion).toLowerCase(), status: str(suite.status),
+      appSlug: str(asObj(suite.app)?.slug), checkSuiteId: suite.id,
       url: str(suite.url) || `https://github.com/${r.fullRepo}/pull/${String(pr.number)}`,
     },
   };

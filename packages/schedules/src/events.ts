@@ -53,12 +53,14 @@ export function eventVars(
   };
 }
 
-/** True when `event` satisfies `trigger.event` and every dot-path matcher in `trigger.match`. */
+/** True when `event` satisfies `trigger.event`, every matcher in `trigger.match`, and no exclusion in `trigger.notMatch`. */
 export function matchesEvent(trigger: EventTrigger, event: { id: string; type: string; trust?: string; data: unknown }, session: string): boolean {
   if (!matchesEventPattern(trigger.event, event.type)) return false;
-  if (!trigger.match) return true;
+  if (!trigger.match && !trigger.notMatch) return true;
   const vars = eventVars(event, session);
-  return Object.entries(trigger.match).every(([path, expected]) => valueMatches(expected, lookupPath(vars, path)));
+  const matched = !trigger.match || Object.entries(trigger.match).every(([path, expected]) => valueMatches(expected, lookupPath(vars, path)));
+  const excluded = trigger.notMatch ? Object.entries(trigger.notMatch).some(([path, forbidden]) => valueMatches(forbidden, lookupPath(vars, path))) : false;
+  return matched && !excluded;
 }
 
 /** Derives the default correlation link key for PR events (not issue events, avoiding PR/issue number collisions). */
