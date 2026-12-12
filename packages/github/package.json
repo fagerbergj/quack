@@ -8,13 +8,11 @@
   "dependencies": {
     "@earendil-works/pi-schema": "1.8.0",
     "@quack/judge": "*",
-    "@quack/sdk": "*",
-    "pg": "^8.23.1"
+    "@quack/sdk": "*"
   },
   "devDependencies": {
     "@quack/contracts": "*",
     "@quack/mockups": "*",
-    "@quack/session": "*",
-    "@types/pg": "^8.23.1"
+    "@quack/session": "*"
   }
 }

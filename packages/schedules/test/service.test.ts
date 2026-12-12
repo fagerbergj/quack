@@ -704,3 +704,42 @@ test('event trigger skips firing when any placeholder in sessionKey resolves emp
   assert.match(calls[0]!.url, /github%3Aacme%2Fwidgets%2342/);
 });
 
+test('queued pending triggers expire after 6 hours instead of retrying forever', async () => {
+  let status = 409;
+  const sent: string[] = [];
+  const fetchStub = (async (url: string) => {
+    sent.push(url);
+    return status === 409
+      ? { ok: false, status: 409, text: async () => 'session is mid-run', json: async () => ({}) }
+      : { ok: true, status: 202, text: async () => '', json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  clock = new Date('2026-12-12T00:00:00Z');
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => clock,
+    fetch: fetchStub,
+    jobs: {
+      'sdlc/pr-re-review': {
+        agent: 'quack',
+        on: { event: 'github.pr.synchronize' },
+        whenBusy: 'queue',
+        sessionKey: 'github:{{fullRepo}}#{{number}}',
+        input: 'Re-review {{headSha}}',
+      },
+    },
+  });
+  open.push(svc);
+
+  const out = await svc.dispatchEvent('', { seq: 1, id: 'github:del-ttl', at: 1, type: 'github.pr.synchronize', trust: 'public', data: { fullRepo: 'acme/widgets', number: 7, headSha: 'sha1' } });
+  assert.equal(out.queued, 1);
+  assert.equal(sent.length, 1);
+
+  // Past the 6-hour pending TTL, tick() drops the expired trigger without retrying submission.
+  status = 202;
+  clock = new Date('2026-12-12T06:00:01Z');
+  await svc.tick();
+  assert.equal(sent.length, 1, 'expired queued trigger is dropped without retrying');
+});
+

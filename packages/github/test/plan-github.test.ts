@@ -75,9 +75,6 @@ test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips ment
   const svc = createGithubService(app, {
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
-    label: 'quack:review',
-    agent: 'quack',
-    webhookRouting: 'events',
     emit: () => {},
     publicBaseUrl: 'https://quack.example.com/',
   });
@@ -139,9 +136,6 @@ test('GitHub /approve, /revise, and quack:implement webhooks resolve pending pro
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
     fetch: distFetch,
-    label: 'quack:review',
-    agent: 'quack',
-    webhookRouting: 'events',
     emit: (ev) => emitted.push(ev),
     publicBaseUrl: 'https://quack.example.com',
   });

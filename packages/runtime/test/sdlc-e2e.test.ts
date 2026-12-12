@@ -96,9 +96,6 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   const gh = createGithubService(stubGithubApp, {
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
-    label: 'quack:review',
-    agent: 'quack.reviewer',
-    webhookRouting: 'events',
     emit: (ev) => stream.emit(ev),
     fetch: fetchStub,
   });
@@ -121,8 +118,10 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
 
   const repo = { owner: { login: 'acme' }, name: 'widgets', full_name: 'acme/widgets', private: false };
 
-  // 1. Public issue labeled `quack:implement` -> opens quack.public session for plan generation.
-  assert.equal(await sendHook('issues', 'd-1', { action: 'labeled', repository: repo, label: { name: 'quack:implement' }, sender: { login: 'jason' }, issue: { number: 10, state: 'open', title: 'Add TTL', body: 'Expire keys' } }), 202);
+  // 1. Public issue labeled `quack:implement` -> opens quack session in public environment; redelivering the same delivery ID is idempotent.
+  const issueHook = { action: 'labeled', repository: repo, label: { name: 'quack:implement' }, sender: { login: 'jason' }, issue: { number: 10, state: 'open', title: 'Add TTL', body: 'Expire keys' } };
+  assert.equal(await sendHook('issues', 'd-1', issueHook), 202);
+  assert.equal(await sendHook('issues', 'd-1', issueHook), 202);
   assert.equal(submissions.length, 1);
   assert.deepEqual({ key: submissions[0]!.key, agent: submissions[0]!.agent, trust: submissions[0]!.trust }, { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public' });
 
@@ -313,9 +312,6 @@ test('Dependabot PR CI automation routes green to review without label and red t
   const gh = createGithubService(ghApp, {
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
-    label: 'quack:review',
-    agent: 'quack',
-    webhookRouting: 'events',
     emit: (ev) => stream.emit(ev),
     fetch: fetchStub,
   });
