@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createMcpHandler, methodNotAllowed, minTrust, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type DomainEvent, type LoopEvent, type SessionSubmission } from '@quack/sdk';
-import { defaultLinkKey, eventVars, matchesEvent, renderTemplate } from './events.ts';
+import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { between, expiry, nextAfter, SCHEDULE_FIELDS, validate, type Schedule } from './schedule.ts';
 import { openSchedulesStore, type PendingTrigger, type ScheduleRow } from './store.ts';
 import { schedulesMcpTools } from './tools.ts';
@@ -174,7 +174,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
 
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
     const vars = resolveEventVars(session, event);
-    const targetKey = renderTemplate(s.sessionKey, vars).trim();
+    const targetKey = renderStrictTemplate(s.sessionKey, vars)?.trim();
     if (!targetKey) return;
     const scopedVars = { ...vars, sessionKey: targetKey };
     const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, scopedVars) : event.id;

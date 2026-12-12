@@ -64,7 +64,11 @@ function sealed(d: Obj, what: string) {
 
 function delivered(d: Obj, what: string) {
   for (const k of ['where', 'link']) need(typeof d[k] === 'string' && (d[k] as string).length > 0, `${what}.${k} must be a non-empty string`);
-  return { kind: str(d, 'kind', what)!, version: int(d, 'version', what), where: d.where as string, link: d.link as string, at: date(d, 'at', what) };
+  need(d.meta === undefined || isObj(d.meta), `${what}.meta must be an object`);
+  return {
+    kind: str(d, 'kind', what)!, version: int(d, 'version', what), where: d.where as string, link: d.link as string, at: date(d, 'at', what),
+    ...(d.meta !== undefined && { meta: d.meta }),
+  };
 }
 
 function artifactDecision(d: Obj, what: string) {

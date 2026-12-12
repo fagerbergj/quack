@@ -678,3 +678,29 @@ test('event trigger view reports ISO lastRun timestamp from runs.at instead of t
   assert.equal(listed[0]!.lastRun, '2026-12-12T18:00:00.000Z');
 });
 
+test('event trigger skips firing when any placeholder in sessionKey resolves empty instead of spawning a malformed key', async () => {
+  const { svc, api } = await start(':memory:');
+  await put(api, {
+    id: 'sdlc/pr-delivered-review',
+    agent: 'quack',
+    on: { event: 'artifact.delivered', match: { kind: 'github.pr' } },
+    sessionKey: 'github:{{meta.fullRepo}}#{{meta.number}}',
+    input: 'Review {{meta.fullRepo}}#{{meta.number}}',
+  });
+  // Missing meta must not spawn a broken `github:#` session.
+  const skipped = await svc.dispatchEvent('impl:acme/widgets#1', {
+    seq: 1, id: 'ev:1', at: 1, type: 'artifact.delivered', trust: 'public',
+    data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42' },
+  });
+  assert.equal(skipped.fired, 0);
+  assert.equal(calls.length, 0);
+
+  // Present meta resolves cleanly and fires into `github:acme/widgets#42`.
+  const fired = await svc.dispatchEvent('impl:acme/widgets#1', {
+    seq: 2, id: 'ev:2', at: 2, type: 'artifact.delivered', trust: 'public',
+    data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42', meta: { fullRepo: 'acme/widgets', number: 42 } },
+  });
+  assert.equal(fired.fired, 1);
+  assert.match(calls[0]!.url, /github%3Aacme%2Fwidgets%2342/);
+});
+
