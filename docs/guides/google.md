@@ -14,9 +14,10 @@ This guide explains how to configure the multi-account `@quack/google` extension
 
 1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project.
 2. Enable **Gmail API** and **Google Calendar API** under **APIs & Services → Library**.
-3. Configure the **OAuth consent screen** under **Google Auth Platform → Branding / Audience** and set publishing status to **In production** (you do not need Google verification for personal use up to 100 grants; leaving the app in **Testing** causes Google to expire refresh tokens every 7 days).
-4. Create an **OAuth client ID** of type **Web application** under **APIs & Services → Credentials**.
-5. Add your exact Authorized Redirect URI:
+3. Configure the **OAuth consent screen** under **Google Auth Platform → Branding / Audience**.
+4. Set publishing status to **In production** (you do not need Google verification for personal use up to 100 grants; leaving the app in **Testing** causes Google to expire refresh tokens every 7 days).
+5. Create an **OAuth client ID** of type **Web application** under **APIs & Services → Credentials**.
+6. Add your exact Authorized Redirect URI:
 
 ```text
 https://<your-quack-host>/apps/google/auth/callback
