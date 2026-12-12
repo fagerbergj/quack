@@ -12,6 +12,7 @@ const SDLC_ORDER = [
   'pr-delivered-review',
   'pr-review',
   'pr-re-review',
+  'push-rereview',
   'review-to-fix',
   'ci-to-fix',
   'pr-fix',
@@ -28,7 +29,7 @@ function humanizeSlug(slug: string): string {
 
 function splitNamespace(id: string): { groupKey: string; groupLabel: string; shortSlug: string; title: string } {
   const slash = id.indexOf('/');
-  if (slash <= 0) return { groupKey: 'other', groupLabel: 'Triggers', shortSlug: id, title: humanizeSlug(id) };
+  if (slash <= 0) return { groupKey: 'other', groupLabel: 'Other', shortSlug: id, title: humanizeSlug(id) };
   const prefix = id.slice(0, slash).toLowerCase();
   const rest = id.slice(slash + 1);
   return {
@@ -91,7 +92,7 @@ function formatDestination(s: ScheduleItem): string {
   return s.sessionKey;
 }
 
-export function summarizeTrigger(s: ScheduleItem): TriggerSummary {
+function summarizeTrigger(s: ScheduleItem): TriggerSummary {
   const { when, chip } = formatEventCondition(s.on!);
   return { when, chip, destination: formatDestination(s) };
 }
@@ -105,7 +106,7 @@ function sortGroupItems(groupKey: string, items: ScheduleItem[]): ScheduleItem[]
   return items.toSorted((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
 }
 
-export function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: string; items: ScheduleItem[] }> {
+function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: string; items: ScheduleItem[] }> {
   const buckets = new Map<string, { label: string; items: ScheduleItem[] }>();
   for (const s of items) {
     const { groupKey, groupLabel } = splitNamespace(s.id);
