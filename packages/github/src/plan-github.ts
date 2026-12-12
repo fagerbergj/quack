@@ -20,27 +20,42 @@ type AskSummary = {
 };
 
 const commentMark = (requestId: string) => `\n\n<!-- quack-comment: ${encodeURIComponent(requestId)} -->`;
+const PLAN_TAG = '<!-- quack-plan -->';
+const MINIMIZE_COMMENT = 'mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }';
+
+type IssueComment = { id?: number; node_id?: string; html_url?: string; body?: string; user?: { login?: string } };
+
+const isBotComment = (c: IssueComment, slug: string) => String(c.user?.login ?? '').toLowerCase() === `${slug}[bot]`.toLowerCase();
+
+async function minimizeEarlierPlans(app: GithubApp, target: { owner: string; repo: string }, slug: string, earlier: IssueComment[], keepId: unknown) {
+  const outdated = earlier.filter((c) => isBotComment(c, slug) && typeof c.node_id === 'string' && c.node_id && c.id !== keepId && typeof c.body === 'string' && c.body.includes(PLAN_TAG));
+  await Promise.all(outdated.map((c) => app.asInstallation(target.owner, target.repo, 'POST', '/graphql', { query: MINIMIZE_COMMENT, variables: { id: c.node_id } })
+    .then(({ json }) => { if (json?.errors) console.warn(`github: could not minimize plan comment ${c.id}: ${json.errors[0]?.message ?? 'unknown error'}`); })
+    .catch((err) => console.warn(`github: could not minimize plan comment ${c.id}:`, err))));
+}
 
 function studioLink(publicBaseUrl: string | undefined, sessionKey: string | undefined): string {
   if (!publicBaseUrl || !sessionKey) return '';
   return `\n\n[Open in Quack Studio](${publicBaseUrl.replace(/\/+$/, '')}/#/s/${encodeURIComponent(sessionKey)})`;
 }
 
-/** Posts an idempotent issue comment (deduped by hidden `quack-comment` marker) with optional Quack Studio link. */
+/** Posts an idempotent issue comment (deduped by hidden `quack-comment` marker) with optional Quack Studio link; `kind: 'plan'` minimizes earlier bot plan comments as outdated. */
 export async function postIssueComment(
   app: GithubApp,
   target: { owner: string; repo: string; number: number },
-  input: { body: string; requestId: string; sessionKey?: string },
+  input: { body: string; requestId: string; sessionKey?: string; kind?: 'plan' },
   publicBaseUrl?: string,
 ): Promise<{ status: 200 | 201; id: number | undefined; url: string | undefined }> {
   const mark = commentMark(input.requestId);
   const path = `/repos/${target.owner}/${target.repo}/issues/${target.number}/comments`;
-  const existing = ((await app.asInstallation(target.owner, target.repo, 'GET', `${path}?per_page=100`)).json ?? []) as Array<{ id?: number; html_url?: string; body?: string }>;
+  const existing = ((await app.asInstallation(target.owner, target.repo, 'GET', `${path}?per_page=100`)).json ?? []) as IssueComment[];
   const repeat = existing.find((c) => typeof c.body === 'string' && c.body.includes(mark));
   if (repeat) return { status: 200, id: repeat.id, url: repeat.html_url };
   const slug = await app.slug();
-  const body = stripMentions(input.body, slug) + studioLink(publicBaseUrl, input.sessionKey) + mark;
+  const planTag = input.kind === 'plan' ? `\n${PLAN_TAG}` : '';
+  const body = stripMentions(input.body, slug) + studioLink(publicBaseUrl, input.sessionKey) + planTag + mark;
   const { json } = await app.asInstallation(target.owner, target.repo, 'POST', path, { body });
+  if (input.kind === 'plan') await minimizeEarlierPlans(app, target, slug, existing, json?.id);
   return { status: 201, id: json?.id, url: json?.html_url };
 }
 

@@ -37,28 +37,41 @@ Track insertion timestamps in \`app.ts\`.
 `;
 
 function fakeGithubApp() {
-  const issueComments: Array<{ id: number; html_url: string; body: string }> = [];
+  const issueComments: Array<{ id: number; node_id: string; html_url: string; body: string; user: { login: string } }> = [];
+  const minimized: string[] = [];
   const app: GithubApp = {
     slug: async () => 'quack-bot',
     tokenFor: async () => 'ghs_stub',
     credentialFor: async () => ({ token: 'ghs_stub', expiresAt: '2099-01-01T00:00:00Z' }),
     asApp: async () => ({ status: 200, json: {}, link: '' }),
     asInstallation: async (_owner, _repo, method, path, body) => {
+      if (method === 'POST' && path === '/graphql') {
+        const id = (body as { variables?: { id?: string } })?.variables?.id;
+        if (id) minimized.push(id);
+        return { status: 200, json: { data: { minimizeComment: { minimizedComment: { isMinimized: true } } } }, link: '' };
+      }
       if (method === 'GET' && path.includes('/comments')) return { status: 200, json: issueComments, link: '' };
       if (method === 'POST' && path.endsWith('/comments')) {
         const id = 500 + issueComments.length + 1;
-        const entry = { id, html_url: `https://github.com/acme/widgets/issues/12#issuecomment-${id}`, body: String((body as { body?: string })?.body ?? '') };
+        const entry = {
+          id,
+          node_id: `IC_node_${id}`,
+          html_url: `https://github.com/acme/widgets/issues/12#issuecomment-${id}`,
+          body: String((body as { body?: string })?.body ?? ''),
+          user: { login: 'quack-bot[bot]' },
+        };
         issueComments.push(entry);
         return { status: 201, json: entry, link: '' };
       }
       return { status: 200, json: {}, link: '' };
     },
   };
-  return { app, issueComments };
+  return { app, issueComments, minimized };
 }
 
-test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips mentions, and appends Quack Studio link', async () => {
-  const { app, issueComments } = fakeGithubApp();
+test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips mentions, appends Studio link, and minimizes earlier plan comments', async () => {
+  const { app, issueComments, minimized } = fakeGithubApp();
+  issueComments.push({ id: 100, node_id: 'IC_human', html_url: 'https://github.com/acme/widgets/issues/12#issuecomment-100', body: '<!-- quack-plan --> human note', user: { login: 'jason' } });
   const svc = createGithubService(app, {
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
@@ -80,18 +93,24 @@ test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips ment
     body: JSON.stringify(payload),
   });
 
-  const first = await post({ body: 'Plan ready cc @quack-bot @alice', requestId: 'root/plan/v1', sessionKey: 'impl:acme/widgets#12' });
+  const first = await post({ body: 'Plan v1 cc @quack-bot @alice', requestId: 'root/plan/v1', sessionKey: 'impl:acme/widgets#12', kind: 'plan' });
   assert.equal(first.status, 201);
   const firstJson = (await first.json()) as { id: number; url: string };
-  assert.equal(firstJson.url, 'https://github.com/acme/widgets/issues/12#issuecomment-501');
-  assert.equal(issueComments.length, 1);
-  assert.match(issueComments[0]!.body, /https:\/\/quack\.example\.com\/#\/s\/impl%3Aacme%2Fwidgets%2312/);
-  assert.doesNotMatch(issueComments[0]!.body, /@quack-bot/);
+  assert.equal(firstJson.url, 'https://github.com/acme/widgets/issues/12#issuecomment-502');
+  assert.equal(issueComments.length, 2);
+  assert.match(issueComments[1]!.body, /https:\/\/quack\.example\.com\/#\/s\/impl%3Aacme%2Fwidgets%2312/);
+  assert.doesNotMatch(issueComments[1]!.body, /@quack-bot/);
+  assert.deepEqual(minimized, [], 'first bot plan does not minimize human comments');
 
   // Repeat requestId returns 200 and does not double-post.
-  const repeat = await post({ body: 'Different text', requestId: 'root/plan/v1', sessionKey: 'impl:acme/widgets#12' });
+  const repeat = await post({ body: 'Different text', requestId: 'root/plan/v1', sessionKey: 'impl:acme/widgets#12', kind: 'plan' });
   assert.equal(repeat.status, 200);
-  assert.equal(issueComments.length, 1);
+  assert.equal(issueComments.length, 2);
+
+  // Posting a newer plan (v2) minimizes the earlier bot plan comment (v1) as OUTDATED, leaving non-plan/human comments alone.
+  const second = await post({ body: 'Plan v2', requestId: 'root/plan/v2', sessionKey: 'impl:acme/widgets#12', kind: 'plan' });
+  assert.equal(second.status, 201);
+  assert.deepEqual(minimized, ['IC_node_502']);
 
   // Open/invalid payload returns 400.
   const bad = await post({ body: 'hi', requestId: 'x', extra: 1 });

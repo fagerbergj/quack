@@ -538,11 +538,17 @@ function failureStatus(err: unknown): number {
 // POST /issues/{owner}/{repo}/{number}/comments posts an idempotent issue comment (e.g. a sealed implementation plan).
 async function postCommentRoute(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, target: { owner: string; repo: string; number: number }) {
   const r = await readJson(req);
-  if (!closed(r, ['body', 'requestId', 'sessionKey']) || !nonEmpty(r.body) || !nonEmpty(r.requestId)) {
-    return sendProblem(res, 400, 'need non-empty body and requestId, optional sessionKey, and no other fields');
+  if (!closed(r, ['body', 'requestId', 'sessionKey', 'kind']) || !nonEmpty(r.body) || !nonEmpty(r.requestId)) {
+    return sendProblem(res, 400, 'need non-empty body and requestId, optional sessionKey/kind, and no other fields');
   }
   if (r.sessionKey !== undefined && !nonEmpty(r.sessionKey)) return sendProblem(res, 400, 'sessionKey must be a non-empty string');
-  const out = await postIssueComment(app, target, { body: r.body, requestId: r.requestId, ...(r.sessionKey && { sessionKey: r.sessionKey }) }, config.publicBaseUrl);
+  if (r.kind !== undefined && r.kind !== 'plan') return sendProblem(res, 400, 'kind must be "plan"');
+  const out = await postIssueComment(
+    app,
+    target,
+    { body: r.body, requestId: r.requestId, ...(r.sessionKey && { sessionKey: r.sessionKey }), ...(r.kind && { kind: r.kind }) },
+    config.publicBaseUrl,
+  );
   send(res, out.status, { id: out.id, url: out.url });
 }
 

@@ -108,7 +108,7 @@ function postPlanGate(config: GithubSessionConfig) {
     const sealed = await sealedVersion(api, PLAN_KIND, event.data.version, ctx);
     if (!sealed || sealed.links?.some((l) => l.label === 'Posted')) return undefined;
     const body = `**Implementation plan (v${sealed.version})**\n\n${sealed.content}\n\n---\n${PLAN_FOOTER}`;
-    const payload = { body, requestId: `${api.conversationId}/plan/v${sealed.version}`, ...(process.env.QUACK_SESSION_KEY && { sessionKey: process.env.QUACK_SESSION_KEY }) };
+    const payload = { body, requestId: `${api.conversationId}/plan/v${sealed.version}`, kind: 'plan', ...(process.env.QUACK_SESSION_KEY && { sessionKey: process.env.QUACK_SESSION_KEY }) };
     const { owner, repo, number } = work.issue;
     try {
       const res = await fetch(`${config.serviceUrl}/issues/${owner}/${repo}/${number}/comments`, {
