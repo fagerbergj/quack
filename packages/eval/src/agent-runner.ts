@@ -9,7 +9,7 @@ import { sessionDirName } from '@quack/distributor/containers';
 import type { Verdict } from '@quack/judge';
 import { loadAgentBundles, resolveTargetBundle, type DeploymentFile, type EvalAdapter, type EvalService, type WorkflowBundle } from '@quack/sdk';
 import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
-import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
+import { adapterScores, blocksOf, hasWeightedCodeChecks, servicesOf } from './adapters.ts';
 import type { BlobStore } from './blobs.ts';
 import { runContainerTrial, type ContainerSeams } from './container-runner.ts';
 import { drive, stopChild, type Answered } from './driver.ts';
@@ -229,15 +229,33 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   return { wallMs: Math.max(0, now() - started), error };
 }
 
+function buildTrialAssertions(
+  record: SessionRecord,
+  delivered: unknown[],
+  labels: AgentLabels,
+  kind: string | undefined,
+  codeScores: Record<string, number>,
+  graded: { verdict: Verdict | null; regraded: boolean },
+  adapters: EvalAdapter[],
+): AgentTrialAssertions {
+  const blocks = blocksOf(adapters)(finalArtifacts(record));
+  const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
+  const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
+  const codeFinal = kind && hasWeightedCodeChecks(adapters, kind) ? codeScores[`${kind}.code_score`] : undefined;
+  return {
+    delivered: delivered.length > 0,
+    blocks, caught, falseBlock, codeScores,
+    finalScore: graded.verdict?.score ?? codeFinal ?? null,
+    regraded: graded.regraded,
+  };
+}
+
 async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs: number, error: string | undefined, delivered: unknown[], labels: AgentLabels, subject: AgentSubject, criteria: AgentCriteria, deps: AgentRunnerDeps): Promise<AgentTrialOutput> {
   const record = await readSession(sessionDir);
   const runError = error ?? (record.outcome.status === 'unanswered' ? `unanswered: ${record.outcome.reason || 'unknown'}` : undefined);
   const codeScores = await adapterScores(deps.adapters, record);
   const kind = criteria.artifactKind ?? Object.keys(record.artifacts)[0];
   const graded = await maybeRegrade(record, kind, newestVerdict(record, kind), criteria, deps, sessionKey);
-  const blocks = blocksOf(deps.adapters)(finalArtifacts(record));
-  const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
-  const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
   const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, cacheWrite: record.usage.cacheWrite ?? 0, output: record.usage.output };
   const rate = subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined;
   const metrics: TrialMetrics = {
@@ -246,9 +264,10 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
     tokens, estimatedCostUsd: estimateCost(tokens, rate),
   };
-  const assertions: AgentTrialAssertions = { delivered: delivered.length > 0, blocks, caught, falseBlock, codeScores, finalScore: graded.verdict?.score ?? null, regraded: graded.regraded };
+  const effectiveDelivered = delivered.length > 0 ? delivered : (criteria.artifactKind ? (record.artifacts[criteria.artifactKind] ?? []) : []);
+  const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters);
   const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError);
-  return { sessionKey, delivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
+  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
 }
 
 async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps) {

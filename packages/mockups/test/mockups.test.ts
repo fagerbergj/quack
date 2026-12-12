@@ -7,10 +7,14 @@ import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { buildEvidence, codeResults, score } from '@quack/judge';
 import { Approvals, Artifacts, latestSealed, resolveApproval, sealedVersions } from '@quack/sdk';
 import { openSession } from '@quack/session';
 import {
   designMockup,
+  mockupDeclaration,
+  mockupEvalAdapter,
+  mockupRubric,
   MOCKUP_APPROVED_KIND,
   MOCKUP_CHANGES_KIND,
   MOCKUP_KIND,
@@ -208,4 +212,23 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
   assert.match(started.session, /^mockups:/);
   assert.equal(started.title, 'Personal finance dashboard');
   assert.ok(posted?.url.includes('agent=quack'));
+});
+
+test('mockupEvalAdapter rubric checks HTML validity, landmark anchors, and Mallard theme tokens', async () => {
+  const rich = `<!doctype html><html><head><title>Settings</title><style>
+    :root { --color-canvas: #faf9f6; --color-ink: #1a1a1a; }
+    [data-theme="dark"] { --color-canvas: #141413; --color-ink: #f4f4f1; }
+  </style></head><body>
+    <header data-mockup-id="header"><h1>Settings</h1></header>
+    <main data-mockup-id="content"><p>Manage workspace preferences.</p></main>
+  </body></html>`;
+  const inputs = await mockupEvalAdapter.judge!.inputs({ docs: {}, artifacts: {} }, rich);
+  const { evidence } = buildEvidence(mockupDeclaration, inputs);
+  const good = score(mockupRubric, codeResults(mockupRubric, rich, evidence));
+  assert.equal(good.gatesFailed.length, 0);
+  assert.equal(good.score, 1);
+
+  const bare = '<!doctype html><html><head><title>Plain</title></head><body><p>Hello mockup world</p></body></html>';
+  const weak = score(mockupRubric, codeResults(mockupRubric, bare, evidence));
+  assert.ok(weak.gatesFailed.includes('structure.landmarks_tagged'));
 });

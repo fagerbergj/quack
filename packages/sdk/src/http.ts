@@ -1,8 +1,12 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, STATUS_CODES, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { gzip } from 'node:zlib';
-import type { App } from './manifest.ts';
+import type { App, EvalService } from './manifest.ts';
 
 /** Constant-time string equality; unequal lengths answer false without comparing. */
 export function safeEqual(given: string, expected: string): boolean {
@@ -147,4 +151,32 @@ export function invocationRequest(distributorUrl: string, { key, agent, workflow
 export function submitToSession(distributorUrl: string, submission: SessionSubmission, doFetch: typeof fetch = fetch): Promise<Response> {
   const { url, body } = invocationRequest(distributorUrl, submission);
   return doFetch(url, { method: 'POST', body });
+}
+
+/** Starts a Bearer-authenticated loopback HTTP server + 0600 launch token file for offline eval service doubles. */
+export async function evalHttpService(
+  name: string,
+  handle: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>,
+  captured: unknown[] = [],
+): Promise<EvalService> {
+  const token = randomBytes(16).toString('hex');
+  const server = createServer((req, res) => {
+    if (req.headers.authorization !== `Bearer ${token}`) {
+      sendProblem(res, 401, 'unauthorized');
+      return;
+    }
+    void Promise.resolve(handle(req, res)).catch((err) => {
+      if (!res.headersSent) sendProblem(res, 500, err instanceof Error ? err.message : String(err));
+    });
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const dir = await mkdtemp(join(tmpdir(), `quack-eval-${name}-`));
+  const tokenFile = join(dir, 'listener-token');
+  await writeFile(tokenFile, token, { mode: 0o600 });
+  const close = async () => {
+    await new Promise<void>((r) => server.close(() => r()));
+    await rm(dir, { recursive: true, force: true });
+  };
+  return { env: { QUACK_SESSION_LISTENER_URL: url, QUACK_LAUNCH_TOKEN_FILE: tokenFile }, captured, close };
 }

@@ -26,7 +26,7 @@ function item(f: TrendsFacts, d: TrendsDecision['items'][number]): TrendItem {
   if (!news) {
     const owner = Object.keys(f.news).find((id) => f.news[id].some((n) => n.url === d.newsUrl));
     const whose = owner && f.players[owner] ? `that link is news for ${who(f.players[owner])}, not ${who(p)}` : `that link is not news for ${who(p)}`;
-    throw new Error(`the model linked ${d.newsUrl}: ${whose}`);
+    throw new Error(`the model linked ${d.newsUrl}: ${whose}; omit newsUrl or use a link listed under ${who(p)}`);
   }
   if (!d.source) throw new Error(`the model linked ${d.newsUrl} for ${who(p)} without naming its source`);
   return { time: when(Date.parse(news.date)), source: d.source, kind: d.kind, player, text: d.text, link: news.url };
