@@ -100,3 +100,36 @@ test('POST /sync and background timer run the watcher without real timers', asyn
   assert.equal(cleared, true);
   assert.equal(emitted.length, 0);
 });
+
+test('OAuth callback emits google.account.connected with private trust', async () => {
+  const emitted: DomainEvent[] = [];
+  const ctx: AppContext = {
+    settings: { publicBaseUrl: 'https://quack.example.com' },
+    dbPath: ':memory:',
+    distributorUrl: 'http://d',
+    fetch: async () => new Response('{}'),
+    peerFetch: () => async () => new Response('{}'),
+    deployment: {},
+    env: { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csec' },
+    subscribe: () => () => {},
+    emit: (ev) => emitted.push(ev),
+  };
+  const app = createGoogleApp(ctx, {
+    now: () => 1_700_000_000_000,
+    randomState: () => 'st-1',
+    googleFetch: async (url) => {
+      if (typeof url === 'string' && url.includes('oauth2.googleapis.com/token')) {
+        return new Response(JSON.stringify({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, scope: 'email' }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ email: 'me@example.com' }), { status: 200 });
+    },
+  });
+  cleanups.push(() => { void app.stop?.(); });
+  const req = inProcessFetch((r, s) => app.handle(r, s));
+  assert.equal((await req('http://google.local/auth/start')).status, 302);
+  assert.equal((await req('http://google.local/auth/callback?state=st-1&code=abc')).status, 302);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0]!.type, 'google.account.connected');
+  assert.equal(emitted[0]!.trust, 'private');
+  assert.equal(emitted[0]!.data.account, 'me@example.com');
+});

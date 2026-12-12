@@ -379,8 +379,11 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     start() {
       if (pollMs <= 0) return;
       const schedule = deps.setTimer ?? ((fn, ms) => { const t = setInterval(fn, ms).unref(); return () => clearInterval(t); });
-      void watcher.sync();
-      stopTimer = schedule(() => { void watcher.sync(); }, pollMs);
+      const poll = () => {
+        void watcher.sync().catch((err) => console.warn(`google: watch failed: ${err instanceof Error ? err.message : String(err)}`));
+      };
+      poll();
+      stopTimer = schedule(poll, pollMs);
     },
     stop() {
       if (stopped) return;

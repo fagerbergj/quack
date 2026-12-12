@@ -6,7 +6,7 @@ import type { Store } from './store.ts';
 export const SLEEPER_EMITS: readonly EventCatalogEntry[] = [
   { type: 'sleeper.transaction.created', description: 'New waiver claim, trade, or free-agent move in the Sleeper league', fields: ['leagueId', 'transactionId', 'type', 'status', 'week', 'rosterIds', 'involvesOwner', 'addsCount', 'dropsCount'] },
   { type: 'sleeper.nfl.week_changed', description: 'NFL season or week advanced on Sleeper', fields: ['leagueId', 'season', 'week', 'previousWeek', 'seasonType'] },
-  { type: 'sleeper.player.injury_changed', description: 'Injury status changed for a player on the owner roster', fields: ['leagueId', 'playerId', 'playerName', 'position', 'team', 'fromStatus', 'toStatus', 'week'] },
+  { type: 'sleeper.player.injury_changed', description: 'Daily injury status change for a player on the owner roster (backed by Sleeper 24h players cache)', fields: ['leagueId', 'playerId', 'playerName', 'position', 'team', 'fromStatus', 'toStatus', 'week'] },
 ];
 
 export type SleeperWatcherDeps = {
@@ -46,12 +46,12 @@ function syncWeek(deps: SleeperWatcherDeps, state: Json, seeded: boolean, at: nu
   const seasonType = String(state?.season_type ?? '');
   const key = `week:${deps.league}`;
   const prev = deps.store.getState(key);
-  const next = `${season}:${week}`;
+  const next = `${season}:${seasonType}:${week}`;
   deps.store.setState(key, next);
   if (!seeded || !prev || prev === next) return false;
-  const previousWeek = Number(prev.split(':')[1] ?? 0);
+  const previousWeek = Number(prev.split(':').at(-1) ?? 0);
   deps.emit?.({
-    id: `sleeper:week:${deps.league}:${season}:${week}`,
+    id: `sleeper:week:${deps.league}:${season}:${seasonType}:${week}`,
     type: 'sleeper.nfl.week_changed',
     trust: 'private',
     at,
@@ -77,8 +77,10 @@ function emitTransaction(deps: SleeperWatcherDeps, tx: Json, txId: string, week:
   });
 }
 
-async function syncTransactions(deps: SleeperWatcherDeps, week: number, ownerRosterId: number | undefined, seeded: boolean, at: number): Promise<number> {
+async function syncTransactions(deps: SleeperWatcherDeps, week: number, ownerRosterId: number | undefined, at: number): Promise<number> {
   if (!deps.client.transactions || week < 1) return 0;
+  const txSeedKey = `tx_seeded:${deps.league}`;
+  const txSeeded = deps.store.getState(txSeedKey) === '1';
   const txs = ((await deps.client.transactions(deps.league, week)) ?? []) as Json[];
   let emitted = 0;
   for (const tx of txs) {
@@ -87,10 +89,11 @@ async function syncTransactions(deps: SleeperWatcherDeps, week: number, ownerRos
     const seenKey = `tx:${deps.league}:${txId}`;
     if (deps.store.getState(seenKey) === '1') continue;
     deps.store.setState(seenKey, '1');
-    if (!seeded) continue;
+    if (!txSeeded) continue;
     emitTransaction(deps, tx, txId, week, ownerRosterId, at);
     emitted++;
   }
+  if (!txSeeded) deps.store.setState(txSeedKey, '1');
   return emitted;
 }
 
@@ -108,7 +111,7 @@ async function syncInjuries(deps: SleeperWatcherDeps, playerIds: string[], week:
     next[id] = status;
     if (seeded && prev[id] !== undefined && prev[id] !== status) {
       deps.emit?.({
-        id: `sleeper:injury:${deps.league}:${id}:${status}:${week}`,
+        id: `sleeper:injury:${deps.league}:${id}:${status}:${week}:${at}`,
         type: 'sleeper.player.injury_changed',
         trust: 'private',
         at,
@@ -141,7 +144,7 @@ export function createSleeperWatcher(deps: SleeperWatcherDeps) {
     const week = Number(nfl?.week ?? 0);
     const { rosterId, players } = ownerRosterOf(users as Json[], rosters as Json[], deps.owner);
     const weekChanged = syncWeek(deps, nfl, seeded, at);
-    const transactions = await syncTransactions(deps, week, rosterId, seeded, at);
+    const transactions = await syncTransactions(deps, week, rosterId, at);
     const injuries = await syncInjuries(deps, players, week, seeded, at);
     if (!seeded) deps.store.setState(seedKey, '1');
     return { weekChanged, transactions, injuries };

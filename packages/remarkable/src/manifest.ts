@@ -39,7 +39,7 @@ export const manifest: ExtensionManifest = {
   // The rmfakecloud login is read from the environment by name, never the deployment file.
   pages: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/ingest' }, { method: 'POST', path: '/sync' }],
   emits: [
-    { type: 'remarkable.document.changed', description: 'reMarkable notebook uploaded or updated', fields: ['id', 'name', 'version'] },
+    { type: 'remarkable.document.changed', description: 'reMarkable notebook uploaded or updated', fields: ['id', 'name', 'version', 'state'] },
   ],
   app: (ctx) => {
     const { dbPath, distributorUrl, fetch, env, settings } = ctx;
