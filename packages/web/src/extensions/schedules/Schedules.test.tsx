@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Row } from '../../sessions.ts';
 import { Schedules, takeLost } from './Schedules.tsx';
@@ -288,4 +289,49 @@ test('a cron shape with no words opens its expression on a tap, since a tooltip 
   fireEvent.click(word);
   expect(word).toHaveTextContent('*/15 * * * * (UTC)');
   expect(location.hash).not.toBe('#/s/odd');
+});
+
+test('New schedule modal lets the user pick a workflow or agent target and PUTs the matching payload', async () => {
+  const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted', profiles: ['quack.reviewer'] }] });
+    if (url === 'workflows') return Response.json({ workflows: [{ name: 'sleeper.lineup', description: 'Lineup' }] });
+    if (init?.method === 'PUT') {
+      puts.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+      return Response.json(s('created'), { status: 201 });
+    }
+    return Response.json({ schedules: [] });
+  }));
+
+  render(<Schedules rows={undefined} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'New schedule' }));
+  const dialog = screen.getByRole('dialog', { name: 'New schedule' });
+  await userEvent.selectOptions(within(dialog).getByLabelText('Target'), 'workflow:sleeper.lineup');
+  await userEvent.clear(within(dialog).getByLabelText('Cron expression'));
+  await userEvent.type(within(dialog).getByLabelText('Cron expression'), '0 9 * * 0');
+  await userEvent.type(within(dialog).getByLabelText('Input'), 'Run Sunday lineup');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.url).toMatch(/^apps\/schedules\//);
+  expect(puts[0]!.body).toMatchObject({ workflow: 'sleeper.lineup', cron: '0 9 * * 0', input: 'Run Sunday lineup' });
+  expect(puts[0]!.body.agent).toBeUndefined();
+});
+
+test('New schedule modal surfaces target-load errors and does not submit without loaded targets', async () => {
+  const puts: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === 'agents') return new Response(JSON.stringify({ detail: 'distributor down' }), { status: 503 });
+    if (url === 'workflows') return Response.json({ workflows: [] });
+    if (init?.method === 'PUT') return puts.push(url), Response.json({}, { status: 201 });
+    return Response.json({ schedules: [] });
+  }));
+  render(<Schedules rows={undefined} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'New schedule' }));
+  const dialog = screen.getByRole('dialog', { name: 'New schedule' });
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/distributor down/);
+  expect(within(dialog).getByLabelText('Target')).toBeDisabled();
+  await userEvent.type(within(dialog).getByLabelText('Input'), 'Run it');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+  expect(puts).toEqual([]);
 });

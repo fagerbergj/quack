@@ -150,3 +150,73 @@ test('commonModel names a model only when more than half run it: none on a tie o
   expect(commonModel([agent('a', 'x'), agent('b', 'x'), agent('c', 'y'), agent('d', 'y')])).toEqual({ model: undefined, all: false });
   expect(commonModel([])).toEqual({ model: undefined, all: true });
 });
+
+test('the list displays isolated profiles and grouped workflows alongside the top-level agent', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    if (url === 'agents') return json({ agents: [{ name: 'quack', version: 20, status: 'promoted', profiles: ['quack.reviewer', 'quack.implementer'] }] });
+    if (url === 'workflows') return json({ workflows: [
+      { name: 'sleeper.lineup', description: 'Weekly start/sit lineup.', retention: { idleDays: 30 }, aliases: ['sleeper-lineup'] },
+      { name: 'sleeper.waivers', description: 'Waiver wire rankings.', retention: { idleDays: 30 } },
+      { name: 'remarkable.ingest', description: 'Transcribes notebooks.' },
+    ] });
+    return json({ sessions: [] });
+  }));
+  open('#/agents');
+  expect(await main().findByRole('link', { name: /quack\.reviewer/ })).toHaveAttribute('href', '#/agents/quack.reviewer');
+  expect(main().getByRole('link', { name: /quack\.implementer/ })).toHaveAttribute('href', '#/agents/quack.implementer');
+  const lead = main().getByText('1 agent').parentElement!;
+  expect(lead.textContent).toContain('2 profiles');
+  expect(lead.textContent).toContain('3 workflows');
+
+  const workflowsRegion = main().getByRole('region', { name: 'Workflows' });
+  expect(within(workflowsRegion).getByRole('link', { name: /sleeper\.lineup/ })).toHaveAttribute('href', '#/agents/sleeper.lineup');
+  expect(within(workflowsRegion).getByRole('link', { name: /remarkable\.ingest/ })).toHaveAttribute('href', '#/agents/remarkable.ingest');
+  expect(within(workflowsRegion).getAllByText('30d')).toHaveLength(2);
+});
+
+test('agent detail shows clickable profiles card on parent and preloaded skill note + parent promote link on isolated profiles', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    if (url === 'agents/quack') return json({
+      name: 'quack', version: 20, status: 'promoted',
+      definition: {
+        name: 'quack', version: 20, status: 'promoted',
+        extensions: { coding: {} },
+        profiles: { reviewer: { aliases: ['reviewer'], description: 'Isolated PR reviewer.' } },
+      },
+      prompt: '# Quack',
+      versions: [{ version: 20, status: 'promoted' }],
+    });
+    if (url === 'agents/quack.reviewer') return json({
+      name: 'quack.reviewer', version: 20, status: 'draft',
+      definition: {
+        name: 'quack.reviewer', version: 20, status: 'draft',
+        extensions: { coding: {}, skills: { only: ['pr-review'], preload: ['pr-review'] } },
+      },
+      prompt: '',
+      versions: [{ version: 20, status: 'draft' }],
+    });
+    return json({ sessions: [] });
+  }));
+
+  open('#/agents/quack');
+  const profileLink = await main().findByRole('link', { name: /quack\.reviewer/ });
+  expect(profileLink).toHaveAttribute('href', '#/agents/quack.reviewer');
+  expect(profileLink).toHaveTextContent('Isolated PR reviewer.');
+
+  await userEvent.click(profileLink);
+  expect(await main().findByText(/Uses preloaded skill: pr-review/)).toBeInTheDocument();
+  expect(main().queryByRole('button', { name: 'Promote' })).toBeNull();
+  expect(main().getByRole('link', { name: /quack/i })).toHaveAttribute('href', '#/agents/quack');
+});
+
+test('a failing GET /workflows surfaces an error instead of silently hiding workflows', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+    if (url === 'workflows') return new Response(JSON.stringify({ detail: 'workflows failed' }), { status: 500 });
+    return Response.json({ sessions: [] });
+  }));
+  open('#/agents');
+  expect(await main().findByRole('alert')).toHaveTextContent(/workflows failed/);
+});

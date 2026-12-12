@@ -16,7 +16,7 @@ const accept = (sock: FakeSocket, i = -1) => sock.frame({ type: 'accepted', requ
 const reject = (sock: FakeSocket, error: string, i = -1) => sock.frame({ type: 'error', error, requestId: requestOf(sock, i) });
 
 // GET /asks is left unrouted: Home reads it only when a row says something is pending, and a test that expects it routes it.
-useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /artifacts': { artifacts: [] } }));
+useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /workflows': { workflows: [] }, 'GET /artifacts': { artifacts: [] } }));
 
 // A list read with q, as the route the fake fetch answers.
 const listed = (path: string, q?: string, token?: string) => `GET /${path}?${new URLSearchParams({ pageSize: '1000', ...(q && { q }), ...(path === 'sessions' && { orderBy: 'lastActivity' }), ...(token && { pageToken: token }) })}`;

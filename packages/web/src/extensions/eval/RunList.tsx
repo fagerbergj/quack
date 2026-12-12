@@ -171,7 +171,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
         <Field label="Repeats" type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} />
         {track === 'agent' ? (
           <>
-            <Field label="Agent" value={agent} onChange={(e) => setAgent(e.target.value)} />
+            <Field label="Agent" list="eval-target-list" value={agent} onChange={(e) => setAgent(e.target.value)} />
             <Field label="Model override (provider/model)" list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" />
             <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />
             <details className="rounded-xl border border-line bg-soft px-3 py-2 text-xs sm:col-span-2">
