@@ -15,7 +15,7 @@ import {
   type Rubric,
   type Verdict,
 } from '@quack/judge';
-import { Artifacts, latestSealed } from '@quack/sdk';
+import { Artifacts, latestSealed, sealedVersions, type SealedArtifact } from '@quack/sdk';
 import { git, gitExit, PullRequestDoc, remoteFor, type PullRequestRecord, type SessionConfig } from './checkout.ts';
 import { diffClaims, namedCode, sessionRuns, unbackedClaims } from './claims.ts';
 import { renderFeedback } from './feedback.ts';
@@ -24,6 +24,11 @@ import { PLAN_KIND } from './plan.ts';
 import { parsePrArtifact } from './pr-artifact.ts';
 
 export const PR_BODY_PATH = 'artifacts/pr.md';
+// The co-artifact kinds named here must stay in step with @quack/contracts and @quack/mockups; the boundary forbids importing them, so pr-rubric.test.ts asserts the match.
+export const CONTRACT_SPEC_KIND = 'contract.spec';
+export const CONTRACT_APPROVED_KIND = 'contract.approved';
+export const MOCKUP_SPEC_KIND = 'mockup.html';
+export const MOCKUP_APPROVED_KIND = 'mockup.approved';
 const CONVENTIONAL_RE = /^[a-z]+(\([^)]+\))?!?: \S/;
 const GENERIC_TITLE_RE = /^(?:fix(?:ed)?(?:\s+(?:bug|build|issue|typo|test))?|update[ds]?|changes?|wip|draft|misc|cleanup|phase\s+\d+|part\s+\d+)$/i;
 const TEST_FILE_RE = /\.(?:test|spec)\.[a-z0-9]+$|_test\.go$|(?:^|\/)(?:tests?|__tests__|fixtures)\//i;
@@ -212,7 +217,19 @@ function fitDiffs(blocks: Array<{ file: string; text: string }>, budget: number)
   return out || (blocks[0] ? cut(blocks[0].text, budget) : '');
 }
 
-async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, ctx: Context): Promise<string> {
+const jsonOf = (content: string | undefined): Record<string, unknown> => { try { return (JSON.parse(content ?? '') ?? {}) as Record<string, unknown>; } catch { return {}; } };
+
+/** Whether a sealed decision record approves the co-artifact version: contract records name the spec's version (newer ones also the sealed artifact), mockup records the sealed artifact version. */
+function approvesStanding(records: SealedArtifact[], sealed: SealedArtifact, contract: boolean): boolean {
+  const specVersion = contract ? jsonOf(sealed.content).version : undefined;
+  return records.some((r) => {
+    const rec = jsonOf(r.content);
+    return contract ? rec.artifact === sealed.version || (rec.artifact === undefined && rec.version === specVersion) : rec.version === sealed.version;
+  });
+}
+
+/** The issue/PR, sealed plan, and sealed co-artifacts a rubric run judges the diff against. */
+export async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, ctx: Context): Promise<string> {
   const parts: string[] = [];
   if (t.work) {
     const i = t.work.issue;
@@ -224,8 +241,19 @@ async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, ctx: Co
     if (linked) parts.push(linked);
     if (fb) parts.push(fb);
   }
-  const plan = latestSealed(await api.snapshot(Artifacts, api.conversationId, ctx), PLAN_KIND);
-  if (plan) parts.push(`Approved implementation plan (v${plan.version}):\n${plan.content}`);
+  const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
+  const plan = latestSealed(doc, PLAN_KIND);
+  if (plan) parts.push(`Approved implementation plan (v${plan.version}):\n${cut(plan.content, 2_500)}`);
+  const spec = latestSealed(doc, CONTRACT_SPEC_KIND);
+  if (spec) {
+    const standing = approvesStanding(sealedVersions(doc, CONTRACT_APPROVED_KIND), spec, true) ? 'approved' : 'not yet approved';
+    parts.push(`Contract spec sealed in this session (v${spec.version}, ${standing}):\n${cut(spec.content, 1_500)}`);
+  }
+  const mockup = latestSealed(doc, MOCKUP_SPEC_KIND);
+  if (mockup) {
+    const standing = approvesStanding(sealedVersions(doc, MOCKUP_APPROVED_KIND), mockup, false) ? 'approved' : 'not yet approved';
+    parts.push(`UI mockup sealed in this session (v${mockup.version}, ${standing}): ${mockup.summary ?? 'see its artifact page in the session'}`);
+  }
   return cut(parts.join('\n\n'), 5_000);
 }
 
@@ -409,7 +437,7 @@ export const prDeclaration: Declaration = {
     task_fulfilled: {
       scope: 'task',
       aggregate: { name: 'all' },
-      question: yes('Does the diff fulfill the core requirements of the linked issue, approved implementation plan, or open review feedback, without leaving obvious unfinished stubs, leftover TODOs, or unaddressed blocking findings?'),
+      question: yes('Does the diff fulfill the core requirements of the linked issue, approved implementation plan, approved contract spec or UI mockup, or open review feedback, without leaving obvious unfinished stubs, leftover TODOs, or unaddressed blocking findings?'),
     },
     logic_tested: {
       scope: 'test_coverage',

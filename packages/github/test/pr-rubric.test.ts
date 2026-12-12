@@ -5,17 +5,30 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
+import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
+import { APPROVED_KIND, CONTRACT_KIND } from '@quack/contracts';
 import { manifest as judgeManifest, type Verdict } from '@quack/judge';
-import { Artifacts, latestSealed, pendingApprovals } from '@quack/sdk';
+import { MOCKUP_APPROVED_KIND as PACKAGE_MOCKUP_APPROVED_KIND, MOCKUP_KIND } from '@quack/mockups';
+import { Artifacts, latestSealed, pendingApprovals, type ArtifactsView, type SealedArtifact } from '@quack/sdk';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
 import {
   detectCiGaming,
   githubSessionExtensions,
+  PLAN_KIND,
   PR_KIND,
   prCodeVerdict,
   prDescriptionProblems,
 } from '../src/index.ts';
+import { type IssueWork } from '../src/issue.ts';
+import {
+  CONTRACT_APPROVED_KIND,
+  CONTRACT_SPEC_KIND,
+  MOCKUP_APPROVED_KIND,
+  MOCKUP_SPEC_KIND,
+  type PrDeliveryTarget,
+  taskContextOf,
+} from '../src/pr-rubric.ts';
 import { answerApproval, cleanup, fakeService, listen, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
@@ -329,4 +342,45 @@ test('prRubric checks matches_pr_template when the repository has .github/PULL_R
   } finally {
     await session.close();
   }
+});
+
+const sealedOf = (kind: string, version: number, content: string, summary?: string): SealedArtifact => ({ kind, version, hash: `h-${kind}-${version}`, content, sealedAt: version, verdict: null, ...(summary !== undefined && { summary }) });
+
+const taskTextOf = async (kinds: Record<string, { versions: SealedArtifact[] }>): Promise<string> => {
+  const doc = { kinds } as unknown as ArtifactsView;
+  const api = { conversationId: 's1', snapshot: async () => doc } as unknown as ToolExecutionApi;
+  const work = { issue: { number: 12, title: 'Add schedule endpoint', body: 'Serve schedules.' }, branch: 'quack/x', baseSha: 'abc' } as IssueWork;
+  return taskContextOf(api, { work } as unknown as PrDeliveryTarget, ctx);
+};
+
+test('the PR task context carries the sealed plan and co-artifacts with their approval standing, and the co-artifact kinds match the packages that seal them', async () => {
+  // Drift guard: the boundary forbids importing @quack/contracts or @quack/mockups from src, so the local kind strings are asserted against theirs here.
+  assert.equal(CONTRACT_SPEC_KIND, CONTRACT_KIND);
+  assert.equal(CONTRACT_APPROVED_KIND, APPROVED_KIND);
+  assert.equal(MOCKUP_SPEC_KIND, MOCKUP_KIND);
+  assert.equal(MOCKUP_APPROVED_KIND, PACKAGE_MOCKUP_APPROVED_KIND);
+
+  const specContent = JSON.stringify({ kind: 'rest', title: 'Sleeper schedule endpoint', version: 3, intent: {}, document: {} });
+  const plan = { [PLAN_KIND]: { versions: [sealedOf(PLAN_KIND, 1, '# Plan\nShip the schedule endpoint.')] } };
+  const spec = { [CONTRACT_KIND]: { versions: [sealedOf(CONTRACT_KIND, 2, specContent)] } };
+  const mockup = { [MOCKUP_KIND]: { versions: [sealedOf(MOCKUP_KIND, 4, '<html><title>Budget Tracker</title></html>', 'Budget Tracker v4')] } };
+
+  const approved = await taskTextOf({
+    ...plan, ...spec, ...mockup,
+    [APPROVED_KIND]: { versions: [sealedOf(APPROVED_KIND, 1, JSON.stringify({ version: 3, artifact: 2, note: 'Approved version 3', approval: 'ap1' }))] },
+    [PACKAGE_MOCKUP_APPROVED_KIND]: { versions: [sealedOf(PACKAGE_MOCKUP_APPROVED_KIND, 1, JSON.stringify({ version: 4, note: 'Approved v4', approval: 'ap2' }))] },
+  });
+  assert.match(approved, /Issue #12: Add schedule endpoint\nServe schedules\./);
+  assert.match(approved, /Approved implementation plan \(v1\):\n# Plan\nShip the schedule endpoint\./);
+  assert.match(approved, new RegExp(`Contract spec sealed in this session \\(v2, approved\\):\\n${specContent.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.match(approved, /UI mockup sealed in this session \(v4, approved\): Budget Tracker v4/);
+
+  // Without decision records the co-artifacts still reach the rubric, named as not yet approved.
+  const pending = await taskTextOf({ ...plan, ...spec, ...mockup });
+  assert.match(pending, /Contract spec sealed in this session \(v2, not yet approved\)/);
+  assert.match(pending, /UI mockup sealed in this session \(v4, not yet approved\): Budget Tracker v4/);
+
+  // A mockup sealed without a summary points the rubric at its artifact page.
+  const bare = await taskTextOf({ [MOCKUP_KIND]: { versions: [sealedOf(MOCKUP_KIND, 1, '<html></html>')] } });
+  assert.match(bare, /UI mockup sealed in this session \(v1, not yet approved\): see its artifact page in the session/);
 });
