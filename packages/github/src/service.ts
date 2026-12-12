@@ -269,6 +269,7 @@ async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp
   const event = req.headers['x-github-event'] as string | undefined;
   const hook = JSON.parse(body.toString('utf8'));
   const delivery = String(req.headers['x-github-delivery'] ?? '');
+  // Consumers deduplicate at-least-once deliveries on stable `github:<delivery>` ids; switch to webhookRouting="events" when moving legacy PR triggers to schedules.
   const domainEvent = webhookEventFor(event, hook, delivery);
   if (domainEvent) config.emit?.(domainEvent);
   if (recordState(states, event, hook)) return send(res, 200, { recorded: true });
@@ -537,6 +538,7 @@ async function createRoute(req: IncomingMessage, res: ServerResponse, app: Githu
 
 /** `resume` re-arms the work a restart found in the store; `stop` ends the retry timer; `sweep` retries waiting work now. */
 export function createGithubService(app: GithubApp, config: ServiceConfig): App & { resume(): void; stop(): void; sweep(): Promise<void> } {
+  if (config.webhookRouting === 'events' && !config.emit) throw new Error('github: webhookRouting="events" requires emit to be wired');
   const state: RunState = { posted: new Map(), watched: new Set() };
   const states = pullStates(config.statesFile);
   const events = pullEventStream(states.subscribe);

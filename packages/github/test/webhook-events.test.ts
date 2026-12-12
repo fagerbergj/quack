@@ -61,6 +61,7 @@ test('webhookEventFor translates GitHub webhooks into typed, trust-tagged domain
   assert.equal(commentEv.data.command, '/fix');
   assert.equal(commentEv.data.instruction, 'tighten regex');
 
-  // PR issue-labeled events are ignored (only non-PR issues emit github.issue.labeled).
+  // PR issue-labeled events and missing delivery IDs are ignored to preserve deterministic idempotency.
   assert.equal(webhookEventFor('issues', { action: 'labeled', repository: pubRepo, label: { name: 'x' }, issue: { number: 1, pull_request: {} } }, 'del-6'), undefined);
+  assert.equal(webhookEventFor('issues', { action: 'labeled', repository: pubRepo, label: { name: 'x' }, issue: { number: 1 } }, ''), undefined);
 });

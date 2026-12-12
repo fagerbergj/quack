@@ -100,8 +100,8 @@ function issueCommentEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof 
 /** Translates a verified GitHub webhook payload into a typed, trust-tagged `DomainEvent` for the distributor event bus. */
 export function webhookEventFor(event: string | undefined, payload: Obj, deliveryId: string): DomainEvent | undefined {
   const r = repoInfo(payload);
-  if (!r || !event) return undefined;
-  const id = `github:${deliveryId || `${event}:${Date.now()}`}`;
+  if (!r || !event || !deliveryId) return undefined;
+  const id = `github:${deliveryId}`;
   if (event === 'issues') return issueLabeledEvent(id, payload, r);
   if (event === 'pull_request') return prEvent(id, payload, r);
   if (event === 'pull_request_review') return reviewSubmittedEvent(id, payload, r);

@@ -10,4 +10,6 @@ test('github settings take an implementer agent and an issue base, and refuse an
   assert.throws(() => checkedSettings('github', { issueBase: { widgets: 'v1' } }, settingsProblems), /issueBase must map/);
   assert.throws(() => checkedSettings('github', { implementerAgent: 3 }, settingsProblems), /implementerAgent must be an agent name/);
   assert.throws(() => checkedSettings('github', { issuebase: 'v1' }, settingsProblems), /issuebase is not a github setting/);
+  assert.deepEqual(checkedSettings<GithubSettings>('github', { webhookRouting: 'events' }, settingsProblems), { webhookRouting: 'events' });
+  assert.throws(() => checkedSettings('github', { webhookRouting: 'other' }, settingsProblems), /webhookRouting must be legacy or events/);
 });
