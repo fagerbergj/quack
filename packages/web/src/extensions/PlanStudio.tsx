@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { decideApproval, type Approval, type SealedArtifact } from '../api.ts';
+import { checkFailed, decideApproval, type Approval, type SealedArtifact, type Verdict } from '../api.ts';
 import type { StudioProps } from '../extension.ts';
 import { Markdown } from '../Markdown.tsx';
 import { Badge, Button, Card } from '../ui/index.ts';
@@ -266,6 +266,22 @@ function useSelectedPlan(sessionKey: string, artifacts: readonly SealedArtifact[
   return { plans, newest, selected, loaded, content: selected?.content ?? loaded.content };
 }
 
+function PlanVerdictSummary({ verdict }: { verdict: Verdict }) {
+  const failed = verdict.checks.filter(checkFailed);
+  const passed = verdict.checks.filter((c) => !checkFailed(c) && !c.deferred && c.met !== null);
+  return (
+    <details open={!verdict.passed} className="mb-3 rounded-xl border border-line bg-surface px-3.5 py-2 text-[13px] shadow-card">
+      <summary className={`cursor-pointer font-medium ${verdict.passed ? 'text-success' : 'text-danger'}`}>
+        {verdict.passed ? 'Double-check passed' : `Double-check failed · ${failed.length} to fix`}
+      </summary>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {failed.map((c) => <Badge key={`${c.criterion}.${c.id}`} tone="warning">{`✗ ${c.label}`}</Badge>)}
+        {passed.map((c) => <Badge key={`${c.criterion}.${c.id}`} tone="success">{`✓ ${c.label}`}</Badge>)}
+      </div>
+    </details>
+  );
+}
+
 /** Studio pane for reviewing, commenting on, and approving `implementation.plan` versions. */
 export function PlanStudio({ sessionKey, artifacts, approvals, decided }: StudioProps) {
   const [picked, setPicked] = useState<number | undefined>(undefined);
@@ -304,6 +320,7 @@ export function PlanStudio({ sessionKey, artifacts, approvals, decided }: Studio
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        {selected.verdict && <PlanVerdictSummary verdict={selected.verdict} />}
         {parsed
           ? (
             <PlanSections

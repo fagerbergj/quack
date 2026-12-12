@@ -1,23 +1,31 @@
 import type { Context } from '@earendil-works/chord/context';
 import { int, obj, str } from '@earendil-works/pi-schema';
-import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineDoc, defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
+import { feedback, judgeDraft, report as judgeReport, type Verdict } from '@quack/judge';
 import { Artifacts, attachLink, attachVerdict, gated, latestSealed, seal, sealContent, type ArtifactKind } from '@quack/sdk';
-import { conventions, findRecord, liveHead, git, gitExit, prFacts, PullRequestDoc, remoteFor, syncTree, type PullRequestRecord, type SessionConfig } from './checkout.ts';
-import { diffClaims, namedCode, sessionRuns, unbackedClaims } from './claims.ts';
+import { conventions, findRecord, liveHead, git, prFacts, PullRequestDoc, remoteFor, syncTree, type PullRequestRecord, type SessionConfig } from './checkout.ts';
 import { branchTaken, checkoutIssue, editPull, fetchIssue, IssueDoc, openPull, type IssueWork } from './issue.ts';
 import { renderFeedback } from './feedback.ts';
 import { PLAN_KIND } from './plan.ts';
-import { evaluatePrRubric, PR_KIND, prKind, type PrArtifactPayload, type PrRubricInput } from './pr-artifact.ts';
-
-const CONVENTIONAL = /^[a-z]+(\([^)]+\))?!?: \S/;
-const PR_BODY = 'artifacts/pr.md';
+import { PR_KIND, prKind, type PrArtifactPayload } from './pr-artifact.ts';
+import { collectPrFacts, PR_BODY_PATH, prCodeVerdict, prTargetOf, type PrDeliveryTarget } from './pr-rubric.ts';
 
 const titleOf = (text: string) => text.trim().split('\n')[0]!.replace(/^#+\s*/, '');
 const bodyLinesOf = (text: string) => text.trim().split('\n').slice(1).join('\n').trim();
 
+const PrJudgeDoc = defineDoc<{ verdicts: Verdict[] }>({
+  kind: 'github.pr_judge',
+  version: 1,
+  scope: 'conversation',
+  history: 'latest',
+  fork: 'initial',
+  initial: () => ({ verdicts: [] }),
+  checkpointWhen: () => false,
+});
+
 /** The pull request text the implementer writes: a title line, then the body. The human approver reads it before the push. */
 export const prBodyKind: ArtifactKind = {
-  kind: 'github.pr_body', path: PR_BODY,
+  kind: 'github.pr_body', path: PR_BODY_PATH,
   validate: (text) => (text.trim() ? [] : ['is empty; start with a title line, then what changed, why and how you verified it']),
   summarize: titleOf,
 };
@@ -73,24 +81,12 @@ async function issueTask(api: ToolExecutionApi, config: SessionConfig, dir: stri
 type Repo = { api: ToolExecutionApi; config: SessionConfig; remote: string; dir: string; ctx: Context };
 const out = (r: Repo, ...args: string[]) => git(r.api, ['-C', r.dir, ...args], r.config, r.remote, r.ctx).then((s) => s.trim());
 
-// The PR text's claims about the diff that the commits since `from` contradict.
-async function contradicted(r: Repo, from: string, text: string) {
-  // Without --no-renames a moved file is one R line, so "new `b`" or "removed `a`" would read as false.
-  const changed = new Map((await out(r, 'diff', '--name-status', '--no-renames', `${from}..HEAD`)).split('\n').filter(Boolean).map((l) => { const [s, ...p] = l.split('\t'); return [p.at(-1)!, s] as const; }));
-  const paths = [...new Set([...(await out(r, 'ls-tree', '-r', '--name-only', from)).split('\n'), ...(await out(r, 'ls-tree', '-r', '--name-only', 'HEAD')).split('\n')])];
-  const names = namedCode(text);
-  const grep = names.length ? await gitExit(r.api, ['-C', r.dir, 'grep', '-o', '-h', '-F', '-w', ...names.flatMap((n) => ['-e', n]), 'HEAD', from], r.config, r.remote, r.ctx) : { code: 1, output: '' };
-  // grep exits 1 when nothing matches; any other outcome means the lookup did not happen, so no name is judged.
-  const found = grep.code === 0 || grep.code === 1 ? new Set(grep.output.split('\n').filter(Boolean)) : undefined;
-  return diffClaims(text, { changed, paths }, found);
-}
-
 type PushArgs = {
   version: number;
   title: string;
   body: string;
   prPayload?: PrArtifactPayload;
-  verdict?: Record<string, unknown>;
+  verdict?: Verdict | Record<string, unknown>;
 };
 
 async function sealAndLinkPr(
@@ -101,6 +97,7 @@ async function sealAndLinkPr(
   ctx: Context,
 ) {
   await attachLink(api, prBodyKind.kind, args.version, link, ctx);
+  await api.commit(async (tx) => { (await tx.doc(PrJudgeDoc, api.conversationId)).verdicts = []; }, ctx);
   if (!args.prPayload) return;
   const finalPayload: PrArtifactPayload = { ...args.prPayload, ...extra };
   const { artifact: prArtifact } = await sealContent(api, prKind, JSON.stringify(finalPayload, null, 2), ctx);
@@ -159,33 +156,50 @@ function pushTool(config: SessionConfig, dir: string): ToolRegistration {
   }) as ToolRegistration);
 }
 
-/** What a delivery is measured against: the commit work started from, the branch it sits on, and the approval's wording. */
-type Target = { from: string; branch: string; baseRef: string; owner: string; repo: string; what: string; ref: string; summary: (n: number, title: string) => string; work?: IssueWork; pr?: PullRequestRecord };
-
-async function targetOf(api: ToolExecutionApi, ctx: Context): Promise<Target | undefined> {
-  const pr = (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr;
-  if (pr) return { from: pr.headSha, branch: pr.headRef, baseRef: pr.baseRef, owner: pr.owner, repo: pr.repo, what: 'pull request branch', ref: `${pr.owner}/${pr.repo}#${pr.number}`, pr, summary: (n, title) => `Push ${n} commit(s) to ${pr.headRef} of ${pr.owner}/${pr.repo}#${pr.number}: ${title}` };
-  const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
-  if (!work) return undefined;
-  const { owner, repo, number, baseRef } = work.issue;
-  return { from: work.baseSha, branch: work.branch, baseRef, owner, repo, what: 'work branch', ref: `${owner}/${repo}#${number}`, work, summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} for #${number}: ${title}` };
+async function buildCandidate(r: Repo, t: PrDeliveryTarget, text: string | undefined, draft: boolean): Promise<{ payload: PrArtifactPayload; commits: string; diffStat: string }> {
+  const commits = await out(r, 'log', '--format=%h %s', `${t.from}..HEAD`);
+  const diffStat = await out(r, 'diff', '--stat', `${t.from}..HEAD`);
+  const headSha = await out(r, 'rev-parse', 'HEAD');
+  const title = text?.trim() ? titleOf(text) : '';
+  const body = text?.trim() ? (bodyLinesOf(text) || title) : '';
+  const planVersion = latestSealed(await r.api.snapshot(Artifacts, r.api.conversationId, r.ctx), PLAN_KIND)?.version;
+  const payload: PrArtifactPayload = {
+    title, body, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
+    commits: commits.split('\n').filter(Boolean), diffStat,
+    state: t.pr ? 'updated' : draft ? 'draft' : 'open',
+    ...(t.work && { issueNumber: t.work.issue.number }),
+    ...(t.pr && { prNumber: t.pr.number }),
+    ...(planVersion && { planVersion }),
+  };
+  return { payload, commits, diffStat };
 }
 
-async function collectRubric(r: Repo, t: Target): Promise<{ input: PrRubricInput; text?: string }> {
-  const subjects = (await out(r, 'log', '--format=%s', `${t.from}..HEAD`)).split('\n').filter(Boolean);
-  const commitProblems = subjects.filter((s) => !CONVENTIONAL.test(s)).map((s) => `commit subject is not Conventional Commits "type(scope): subject": ${s}`);
-  if (!subjects.length) commitProblems.push('there is no new commit since checkout');
-  const dirtyTree = Boolean(await out(r, 'status', '--porcelain'));
-  const branch = await out(r, 'branch', '--show-current');
-  const branchProblem = branch !== t.branch ? `HEAD is on "${branch || 'a detached head'}", not the ${t.what} ${t.branch}` : undefined;
-  const read = await r.api.env!.readTextFile(PR_BODY, r.ctx);
-  const descriptionProblems = !read.ok ? [`${PR_BODY} cannot be read; write it first`] : !read.value.trim() ? [`${PR_BODY} is empty`] : [];
-  const claimProblems = read.ok
-    ? [...unbackedClaims(read.value, await sessionRuns(r.api, r.ctx), (await out(r, 'log', '--format=%H', `${t.from}..HEAD`)).split('\n')), ...(await contradicted(r, t.from, read.value))]
-    : [];
-  const basePass = !commitProblems.length && !dirtyTree && !branchProblem && !descriptionProblems.length && !claimProblems.length;
-  const remoteBranchProblem = basePass && t.work ? await branchTaken(r.api, r.config, r.dir, t.work, await out(r, 'rev-parse', 'HEAD'), r.ctx) : undefined;
-  return { input: { commitProblems, dirtyTree, branchProblem, descriptionProblems, claimProblems, remoteBranchProblem }, text: read.ok ? read.value : undefined };
+type JudgeStep = { verdict: Verdict } | { error: ReturnType<typeof reply> & { control?: { terminate: true } } };
+
+async function runPrJudge(api: ToolExecutionApi, config: SessionConfig, dir: string, t: PrDeliveryTarget, payload: PrArtifactPayload, ctx: Context): Promise<JudgeStep> {
+  const serialized = JSON.stringify(payload, null, 2);
+  const prior = (await api.snapshot(PrJudgeDoc, api.conversationId, ctx))?.verdicts ?? [];
+  const drafted = await judgeDraft(api, PR_KIND, serialized, 'deliver', ctx, { prior });
+  if (drafted) {
+    if ('deny' in drafted.outcome) return { error: { ...reply(drafted.outcome.deny, true), control: { terminate: true } } };
+    if ('undecided' in drafted.outcome) return { error: reply(drafted.outcome.undecided, true) };
+    const { verdict } = drafted.outcome;
+    await api.commit(async (tx) => {
+      const doc = await tx.doc(PrJudgeDoc, api.conversationId);
+      doc.verdicts = [...doc.verdicts, JSON.parse(JSON.stringify(verdict)) as Verdict];
+    }, ctx);
+    if (!verdict.passed && !verdict.limitReached) {
+      return { error: reply(`Not delivered; ${judgeReport(drafted.sealed, verdict, 'deliver', true)}`, true) };
+    }
+    return { verdict };
+  }
+  const { facts } = await collectPrFacts(api, config, dir, t, ctx);
+  const verdict = prCodeVerdict(facts, serialized);
+  if (!verdict.passed) {
+    const failed = verdict.checks.flatMap((c) => c.notes).filter(Boolean);
+    return { error: reply(`Not delivered; fix these and call deliver again:\n- ${failed.join('\n- ')}`, true) };
+  }
+  return { verdict };
 }
 
 /** Checks the delivery against `prRubric`, seals `github.pr` + `github.pr_body`, and pushes on rubric pass or human approval per policy. */
@@ -194,40 +208,31 @@ export function deliverTool(config: SessionConfig) {
   const push = pushTool(config, dir);
   return defineTool({
     name: 'deliver',
-    description: `Deliver your commits: to the pull request branch, or for an issue, as a new pull request. Write ${PR_BODY} first: a title line, then what changed, why and how you verified it. Runs PR rubric checks, seals the github.pr artifact, and pushes (either automatically on rubric pass or after human approval, per deployment policy).`,
+    description: `Deliver your commits: to the pull request branch, or for an issue, as a new pull request. Write ${PR_BODY_PATH} first: a title line, then what changed, why and how you verified it. Runs PR rubric checks, seals the github.pr artifact, and pushes (either automatically on rubric pass or after human approval, per deployment policy).`,
     parameters: obj({}, { open: true }),
     replay: 'safe',
     async execute(_args, api, ctx) {
-      const t = await targetOf(api, ctx);
+      const t = await prTargetOf(api, ctx);
       if (!t) return reply('Nothing to deliver: nothing is checked out. Call checkout_task with a pull request or issue number first.', true);
       const r = { api, config, remote: remoteFor(config, t.owner, t.repo), dir, ctx };
-      const { input } = await collectRubric(r, t);
-      const verdict = evaluatePrRubric(input);
-      if (!verdict.passed) {
-        const failed = verdict.checks.flatMap((c) => c.notes).filter(Boolean);
+      const read = await api.env!.readTextFile(PR_BODY_PATH, ctx);
+      const { payload: prPayload, commits, diffStat } = await buildCandidate(r, t, read.ok ? read.value : undefined, Boolean(config.prDelivery?.draft));
+      const judged = await runPrJudge(api, config, dir, t, prPayload, ctx);
+      if ('error' in judged) return judged.error;
+      const { verdict } = judged;
+      // Code gates must still pass before sealing pr.md and pushing, even when a revision cap released a model-check failure for human review.
+      if (verdict.gatesFailed.length) {
+        const failed = verdict.checks.filter((c) => c.weight === 'gate' && Number(c.met) < 1).flatMap((c) => c.notes).filter(Boolean);
         return reply(`Not delivered; fix these and call deliver again:\n- ${failed.join('\n- ')}`, true);
       }
       const { artifact: sealed } = await seal(api, prBodyKind, ctx);
-      const commits = await out(r, 'log', '--format=%h %s', `${t.from}..HEAD`);
-      const diffStat = await out(r, 'diff', '--stat', `${t.from}..HEAD`);
-      const headSha = await out(r, 'rev-parse', 'HEAD');
       const title = titleOf(sealed.content);
-      const bodyText = bodyLinesOf(sealed.content) || title;
-      const planVersion = latestSealed(await api.snapshot(Artifacts, api.conversationId, ctx), PLAN_KIND)?.version;
-      const prPayload: PrArtifactPayload = {
-        title, body: bodyText, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
-        commits: commits.split('\n').filter(Boolean), diffStat,
-        state: t.pr ? 'updated' : config.prDelivery?.draft ? 'draft' : 'open',
-        ...(t.work && { issueNumber: t.work.issue.number }),
-        ...(t.pr && { prNumber: t.pr.number }),
-        ...(planVersion && { planVersion }),
-      };
-
       const pushArgs: PushArgs = { version: sealed.version, title, body: sealed.content, prPayload, verdict };
-      if (config.prDelivery?.pushMode === 'on_rubric_pass') {
+      if (config.prDelivery?.pushMode === 'on_rubric_pass' && verdict.passed) {
         return executePush(config, dir, pushArgs, api, ctx);
       }
-      const summary = t.summary(prPayload.commits.length, title);
+      const note = verdict.passed ? '' : ` [rubric failed at limit: ${feedback(verdict.checks).join('; ')}]`;
+      const summary = `${t.summary(prPayload.commits.length, title)}${note}`;
       return push.execute({ summary, pullRequest: t.ref, ...pushArgs, commits, diffStat } as never, api, ctx);
     },
   }) as ToolRegistration;

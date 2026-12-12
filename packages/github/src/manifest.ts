@@ -1,6 +1,6 @@
 import { appEndpoint, type ExtensionManifest } from '@quack/sdk';
 import { reviewPullRequest } from './action.ts';
-import { evalAdapter } from './eval.ts';
+import { evalAdapter, planEvalAdapter, prEvalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
 import { planKind } from './plan.ts';
 import { prDeliveryProblems, prKind } from './pr-artifact.ts';
@@ -22,7 +22,7 @@ export const manifest: ExtensionManifest = {
   listen: ['run.ended'],
   // The pull requests the page's badges read and their live events, and the webhook GitHub signs (the app verifies the signature).
   pages: [{ method: 'GET', path: MIRROR_PATH }, { method: 'GET', path: '/events' }, { method: 'POST', path: '/webhook' }],
-  evalAdapters: [evalAdapter],
+  evalAdapters: [evalAdapter, planEvalAdapter, prEvalAdapter],
   artifactNotifications: [
     { kind: reviewKind.kind, label: 'Review ready' },
     { kind: prKind.kind, label: 'Pull request ready' },

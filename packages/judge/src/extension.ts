@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { JsonValue } from '@earendil-works/chord/json';
 import { artifactKind, Artifacts, gate, hasPendingWork, latestSealed, rootOnlyExtension, sealedVersion, unsubmitted, type Approval, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { checkDeclaration, type Declaration, type Inputs } from './declaration.ts';
-import { check, checkApproval, hasApprovalChecks, report, type JudgeOptions, type Verdict } from './index.ts';
+import { check, checkApproval, checkDraft, hasApprovalChecks, report, type JudgeOptions, type Outcome, type Verdict } from './index.ts';
 import type { DecisionModelRef, ModelRef } from './resolve.ts';
 import type { Rubric } from './rubric.ts';
 
@@ -19,6 +20,8 @@ export type Judged = {
   refuse?: (api: ToolExecutionApi, ctx: Context) => Promise<string | undefined>;
   /** When true (deferred domain extensions on generalist agents), yield checks stay inert until this session writes or seals the kind. */
   optional?: boolean;
+  /** When true, the caller judges drafts via `judgeDraft` before sealing rather than running the `artifact.sealed` gate. */
+  draftOnly?: boolean;
 };
 
 // One process owns one session, so registrations are module state; a workflow re-registers its kind before each judged seal.
@@ -121,18 +124,37 @@ async function approvalVerdict(api: ToolExecutionApi, ctx: Context, config: Judg
 }
 
 let unregister: (() => void) | undefined;
+let activeConfig: JudgeConfig | undefined;
+
+/** Judges an unsealed draft for a registered kind when `judgeSession` is active; returns undefined when the judge is off. */
+export async function judgeDraft(
+  api: ToolExecutionApi,
+  kind: string,
+  content: string,
+  toolName: string,
+  ctx: Context,
+  opts: { version?: number; prior?: Verdict[] } = {},
+): Promise<{ outcome: Outcome; sealed: SealedArtifact } | undefined> {
+  const how = registry.get(kind);
+  if (!activeConfig || !how) return undefined;
+  const hash = createHash('sha256').update(content).digest('hex');
+  const sealed: SealedArtifact = { kind, version: opts.version ?? (opts.prior?.length ?? 0) + 1, hash, content, sealedAt: api.now(), verdict: null };
+  const outcome = await checkDraft(api, optionsFor(kind, how, activeConfig), sealed, toolName, ctx, opts.prior ?? []);
+  return { outcome, sealed };
+}
 
 /** The judge's session half: its gates on artifact.sealed and approval.approving for registered kinds, and the yield hook for those with a seal tool. */
 export function judgeSession(config: JudgeConfig): Extension[] {
   unregister?.();
+  activeConfig = config;
   const offs = [
     gate('artifact.sealed', async (event, p) => {
       const how = registry.get(event.data.kind);
-      return how && verdictFor(p.api!, p.ctx!, how, config, event.data);
+      return how && !how.draftOnly ? verdictFor(p.api!, p.ctx!, how, config, event.data) : undefined;
     }, { timeoutMs: JUDGE_TIMEOUT_MS }),
     gate('approval.approving', (event, p) => approvalVerdict(p.api!, p.ctx!, config, event.data.approval), { timeoutMs: JUDGE_TIMEOUT_MS }),
   ];
-  unregister = () => offs.forEach((off) => off());
+  unregister = () => { activeConfig = undefined; offs.forEach((off) => off()); };
   return [rootOnlyExtension(defineExtension({ name: 'judge', hooks: [yieldHook()] }))];
 }
 
