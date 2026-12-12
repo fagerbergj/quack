@@ -18,7 +18,7 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 export function mountGithub(ctx: AppContext): App {
   const { settings, dbPath, deployment, distributorUrl, fetch, env } = ctx;
   const { implementerAgent, issueBase, webhookRouting } = checkedSettings<GithubSettings>('github', settings, settingsProblems) ?? {};
-  const agent = 'quack.public';
+  const agent = 'quack';
   const dataDir = env.QUACK_DATA_DIR ?? '.';
   const store = storeFor(deployment, deployment.extensions?.github?.store, env);
   const waiting = store.kind === 'postgres' ? postgresWaiting(new pg.Pool({ connectionString: store.url })) : sqliteWaiting(dbPath);

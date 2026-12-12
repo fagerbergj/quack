@@ -52,39 +52,39 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
     subscribe: stream.subscriber('schedules', ['*']),
     jobs: {
       'sdlc/issue-plan': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'github.issue.labeled', match: { label: 'quack:implement' } },
         sessionKey: 'impl:{{fullRepo}}#{{number}}',
         title: 'Implement {{fullRepo}}#{{number}}: {{title}}',
         input: 'Load implementation-plan skill and generate implementation.plan for {{fullRepo}}#{{number}}.',
       },
       'sdlc/plan-to-pr': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'artifact.approved', match: { kind: 'implementation.plan' }, when: { sessionExists: true } },
         sessionKey: '{{session}}',
         input: 'Plan v{{version}} approved. Implement the approved plan and call deliver to open the PR.',
       },
       'sdlc/pr-review': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'github.pr.labeled', match: { label: 'quack:review', state: 'open' } },
         sessionKey: 'github:{{fullRepo}}#{{number}}',
         title: 'Review {{fullRepo}}#{{number}}: {{title}}',
         input: 'Load pr-review skill and review PR {{fullRepo}}#{{number}} at {{headSha}}.',
       },
       'sdlc/review-to-fix': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, when: { maxRounds: 2, roundKey: 'pr:{{fullRepo}}#{{number}}' } },
         sessionKey: '{{linkedSession}}',
         input: 'Review requested changes on {{fullRepo}}#{{number}}; evaluate findings, fix valid ones, and deliver.',
       },
       'sdlc/push-rereview': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'github.pr.synchronize', match: { labels: 'quack:review', state: 'open' }, when: { sessionExists: true } },
         sessionKey: 'github:{{fullRepo}}#{{number}}',
         input: 'New commits pushed to {{fullRepo}}#{{number}} ({{headSha}}); re-review.',
       },
       'sdlc/pr-fix': {
-        agent: 'quack.{{trust}}',
+        agent: 'quack',
         on: { event: 'github.issue_comment', match: { command: '/fix', isPr: true, trusted: true, state: 'open' } },
         sessionKey: 'impl:{{fullRepo}}#{{number}}',
         input: 'Load implementer skill and fix {{fullRepo}}#{{number}}: {{instruction}}',
@@ -124,7 +124,7 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   // 1. Public issue labeled `quack:implement` -> opens quack.public session for plan generation.
   assert.equal(await sendHook('issues', 'd-1', { action: 'labeled', repository: repo, label: { name: 'quack:implement' }, sender: { login: 'jason' }, issue: { number: 10, state: 'open', title: 'Add TTL', body: 'Expire keys' } }), 202);
   assert.equal(submissions.length, 1);
-  assert.deepEqual({ key: submissions[0]!.key, agent: submissions[0]!.agent, trust: submissions[0]!.trust }, { key: 'impl:acme/widgets#10', agent: 'quack.public', trust: 'public' });
+  assert.deepEqual({ key: submissions[0]!.key, agent: submissions[0]!.agent, trust: submissions[0]!.trust }, { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public' });
 
   // 2. Human approves `implementation.plan` v1 -> fires `sdlc/plan-to-pr` on the same session.
   await stream.publish('impl:acme/widgets#10', [{ seq: 2, id: 'artifact:approved:a1', at: 2, type: 'artifact.approved', data: { kind: 'implementation.plan', version: 1, approvalId: 'a1' } }]);
@@ -140,7 +140,7 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   // 4. PR #42 labeled `quack:review` -> opens separate quack.public reviewer session `github:acme/widgets#42`.
   assert.equal(await sendHook('pull_request', 'd-2', { action: 'labeled', repository: repo, label: { name: 'quack:review' }, pull_request: { number: 42, state: 'open', title: 'feat: TTL', labels: [{ name: 'quack:review' }], head: { sha: 'sha1', ref: 'quack/10-add-ttl' }, base: { ref: 'main' } } }), 202);
   assert.equal(submissions.length, 3);
-  assert.deepEqual({ key: submissions[2]!.key, agent: submissions[2]!.agent, trust: submissions[2]!.trust }, { key: 'github:acme/widgets#42', agent: 'quack.public', trust: 'public' });
+  assert.deepEqual({ key: submissions[2]!.key, agent: submissions[2]!.agent, trust: submissions[2]!.trust }, { key: 'github:acme/widgets#42', agent: 'quack', trust: 'public' });
 
   // 5. Bot posts self-review with `**Verdict: request changes.**` -> routes via {{linkedSession}} back to implementer (round 1).
   assert.equal(await sendHook('pull_request_review', 'd-3', { action: 'submitted', repository: repo, pull_request: { number: 42, title: 'feat: TTL', head: { sha: 'sha1' } }, review: { id: 101, state: 'commented', body: '**Verdict: request changes.** Fix leak.' } }), 202);
@@ -174,18 +174,18 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   const privRepo = { owner: { login: 'acme' }, name: 'internal', full_name: 'acme/internal', private: true };
   assert.equal(await sendHook('issues', 'd-8', { action: 'labeled', repository: privRepo, label: { name: 'quack:implement' }, issue: { number: 3, state: 'open', title: 'Secret feature' } }), 202);
   assert.equal(submissions.length, 7);
-  assert.deepEqual({ agent: submissions[6]!.agent, trust: submissions[6]!.trust }, { agent: 'quack.private', trust: 'private' });
+  assert.deepEqual({ agent: submissions[6]!.agent, trust: submissions[6]!.trust }, { agent: 'quack', trust: 'private' });
 
-  // 10. Trusted `/fix` comment on an open PR routes to `quack.private` on private repo.
+  // 10. Trusted `/fix` comment on an open PR routes to `quack` in private environment.
   assert.equal(await sendHook('issue_comment', 'd-9', { action: 'created', repository: privRepo, issue: { number: 5, state: 'open', title: 'Fix me', pull_request: {} }, comment: { author_association: 'OWNER', user: { login: 'jason' }, body: '/fix tighten types' } }), 202);
   assert.equal(submissions.length, 8);
-  assert.deepEqual({ key: submissions[7]!.key, agent: submissions[7]!.agent, trust: submissions[7]!.trust }, { key: 'impl:acme/internal#5', agent: 'quack.private', trust: 'private' });
+  assert.deepEqual({ key: submissions[7]!.key, agent: submissions[7]!.agent, trust: submissions[7]!.trust }, { key: 'impl:acme/internal#5', agent: 'quack', trust: 'private' });
   assert.match(submissions[7]!.input, /tighten types/);
 
-  // 11. Private PR labeled `quack:review` and subsequent `synchronize` both carry trust='private' to `quack.private`.
+  // 11. Private PR labeled `quack:review` and subsequent `synchronize` both carry trust='private' on `quack`.
   assert.equal(await sendHook('pull_request', 'd-10', { action: 'labeled', repository: privRepo, label: { name: 'quack:review' }, pull_request: { number: 5, state: 'open', title: 'Private PR', labels: [{ name: 'quack:review' }], head: { sha: 'p1', ref: 'feat' }, base: { ref: 'main' } } }), 202);
   assert.equal(await sendHook('pull_request', 'd-11', { action: 'synchronize', repository: privRepo, pull_request: { number: 5, state: 'open', title: 'Private PR', labels: [{ name: 'quack:review' }], head: { sha: 'p2', ref: 'feat' }, base: { ref: 'main' } } }), 202);
   assert.equal(submissions.length, 10);
-  assert.deepEqual({ key: submissions[8]!.key, agent: submissions[8]!.agent, trust: submissions[8]!.trust }, { key: 'github:acme/internal#5', agent: 'quack.private', trust: 'private' });
-  assert.deepEqual({ key: submissions[9]!.key, agent: submissions[9]!.agent, trust: submissions[9]!.trust }, { key: 'github:acme/internal#5', agent: 'quack.private', trust: 'private' });
+  assert.deepEqual({ key: submissions[8]!.key, agent: submissions[8]!.agent, trust: submissions[8]!.trust }, { key: 'github:acme/internal#5', agent: 'quack', trust: 'private' });
+  assert.deepEqual({ key: submissions[9]!.key, agent: submissions[9]!.agent, trust: submissions[9]!.trust }, { key: 'github:acme/internal#5', agent: 'quack', trust: 'private' });
 });
