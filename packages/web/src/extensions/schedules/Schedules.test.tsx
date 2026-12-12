@@ -336,7 +336,7 @@ test('New schedule modal surfaces target-load errors and does not submit without
   expect(puts).toEqual([]);
 });
 
-test('Event triggers render in their own section with trust badges and can be created via the modal', async () => {
+test('Event triggers group by namespace, show readable summaries with expandable details, and can be created via the modal', async () => {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
@@ -346,27 +346,67 @@ test('Event triggers render in their own section with trust badges and can be cr
       return Response.json(s('ev-created'), { status: 201 });
     }
     return Response.json({
-      schedules: [{
-        id: 'sdlc/review-to-fix',
-        agent: 'quack',
-        trust: 'public',
-        on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, when: { maxRounds: 3 } },
-        sessionKey: '{{linkedSession}}',
-        input: 'Address findings',
-        lastRun: null,
-        nextRun: null,
-        missedRuns: [],
-      }],
+      schedules: [
+        {
+          id: 'sdlc/review-to-fix',
+          agent: 'quack',
+          trust: 'public',
+          on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, when: { maxRounds: 3 } },
+          sessionKey: '{{linkedSession}}',
+          input: 'Address findings',
+          lastRun: null,
+          nextRun: null,
+          missedRuns: [],
+        },
+        {
+          id: 'sdlc/issue-plan',
+          agent: 'quack',
+          on: { event: 'github.issue.labeled', match: { label: 'quack:implement', state: 'open' } },
+          sessionKey: 'impl:{{fullRepo}}#{{number}}',
+          input: 'Draft plan',
+          lastRun: null,
+          nextRun: null,
+          missedRuns: [],
+        },
+        {
+          id: 'remarkable/auto-ingest',
+          workflow: 'remarkable.ingest',
+          on: { event: 'remarkable.document.changed' },
+          sessionKey: 'remarkable:{{id}}',
+          input: '{}',
+          lastRun: null,
+          nextRun: null,
+          missedRuns: [],
+        },
+      ],
     });
   }));
 
   render(<Schedules rows={undefined} />);
-  const section = await screen.findByRole('region', { name: 'Event triggers' });
-  expect(section).toHaveTextContent('sdlc/review-to-fix');
-  expect(section).toHaveTextContent('github.pr.review_submitted');
-  expect(section).toHaveTextContent('state=changes_requested');
-  expect(section).toHaveTextContent('max 3 rounds');
-  expect(section).toHaveTextContent('public');
+  const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
+  const sdlcButtons = within(sdlc).getAllByRole('button');
+  // SDLC triggers follow pipeline order (issue-plan before review-to-fix), with humanized titles and plain summaries.
+  expect(sdlcButtons[0]).toHaveTextContent('Issue plan');
+  expect(sdlcButtons[0]).toHaveTextContent('Issue labeled');
+  expect(sdlcButtons[0]).toHaveTextContent('quack:implement');
+  expect(sdlcButtons[1]).toHaveTextContent('Review to fix');
+  expect(sdlcButtons[1]).toHaveTextContent('Review requests changes');
+  expect(sdlcButtons[1]).toHaveTextContent('linked session');
+  expect(sdlcButtons[1]).toHaveTextContent('max 3×');
+  expect(sdlcButtons[1]).toHaveTextContent('public');
+
+  const rm = screen.getByRole('region', { name: 'reMarkable triggers' });
+  expect(rm).toHaveTextContent('Auto ingest');
+  expect(rm).toHaveTextContent('workflow');
+  expect(rm).toHaveTextContent('Notebook changed');
+
+  // Tapping a trigger expands raw event, match chips, prompt, and inline Pause/Delete controls.
+  await userEvent.click(sdlcButtons[1]!);
+  expect(sdlcButtons[1]).toHaveAttribute('aria-expanded', 'true');
+  expect(sdlc).toHaveTextContent('github.pr.review_submitted');
+  expect(sdlc).toHaveTextContent('state=changes_requested');
+  expect(sdlc).toHaveTextContent('Address findings');
+  expect(within(sdlc).getByRole('button', { name: 'Pause trigger' })).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole('button', { name: 'New schedule' }));
   const dialog = screen.getByRole('dialog', { name: 'New schedule' });
@@ -383,6 +423,31 @@ test('Event triggers render in their own section with trust badges and can be cr
     on: { event: 'github.issue.labeled', match: { label: 'quack:implement' }, when: { maxRounds: 3 } },
     input: 'Generate plan',
   });
+});
+
+test('Schedules view switcher separates Upcoming runs and Event triggers when both are present', async () => {
+  server([
+    s('daily', { cron: '0 7 * * *', times: undefined }),
+    s('sdlc/ci-to-fix', {
+      agent: 'quack',
+      times: undefined,
+      nextRun: null,
+      on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, when: { maxRounds: 3 } },
+      sessionKey: '{{linkedSession}}',
+    }),
+  ]);
+  render(<Schedules rows={undefined} />);
+  const switcher = await screen.findByRole('group', { name: 'Schedules view' });
+  const upcomingTab = within(switcher).getByRole('button', { name: 'Upcoming (1)' });
+  const triggersTab = within(switcher).getByRole('button', { name: 'Triggers (1)' });
+  expect(upcomingTab).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
+  expect(screen.queryByRole('region', { name: 'SDLC triggers' })).toBeNull();
+
+  await userEvent.click(triggersTab);
+  expect(triggersTab).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.getByRole('region', { name: 'SDLC triggers' })).toHaveTextContent('CI checks fail');
+  expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 
 test('Event trigger modal rejects invalid max rounds or malformed match rules instead of silently dropping them', async () => {
