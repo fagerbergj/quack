@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Badge, Button, ListCard, Section, Segmented } from '../../ui/index.ts';
-import type { EventTriggerDef, ScheduleItem } from './api.ts';
-import { matchChips, splitNamespace } from './trigger-graph.ts';
+import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
+import { formatMatchFilters, matchChips, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 import { TriggerGraph } from './TriggerGraph.tsx';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const FIELD = 'focus-ring min-h-10 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[13.5px] text-ink';
 
 function formatLastRun(raw: string): string {
   const ms = Date.parse(raw);
@@ -97,13 +98,155 @@ function MatchChips({ match, notMatch }: { match: EventTriggerDef['match']; notM
   );
 }
 
-function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: () => void; onDelete: () => void }) {
+type EditDraft = {
+  event: string; sessionKey: string; filters: string; maxRounds: string;
+  sessionExists: boolean; whenBusy: string; trust: string; input: string;
+};
+
+function parseRoundsField(raw: string): number | undefined {
+  const t = raw.trim();
+  if (!t) return undefined;
+  const n = Number(t);
+  if (!Number.isInteger(n) || n < 1) throw new Error('Max rounds must be a positive whole number');
+  return n;
+}
+
+function buildEditedWhen(s: ScheduleItem, d: EditDraft): EventTriggerDef['when'] | undefined {
+  const maxRounds = parseRoundsField(d.maxRounds);
+  const roundKey = maxRounds ? s.on?.when?.roundKey : undefined;
+  const when = { ...(d.sessionExists && { sessionExists: true }), ...(maxRounds && { maxRounds }), ...(roundKey && { roundKey }) };
+  return Object.keys(when).length > 0 ? when : undefined;
+}
+
+function buildEditedTrigger(s: ScheduleItem, d: EditDraft): ScheduleInput {
+  const event = d.event.trim();
+  const sessionKey = d.sessionKey.trim();
+  const input = d.input.trim();
+  if (!event || !sessionKey || !input) throw new Error('Event, session target, and input are required');
+  const { match, notMatch } = parseMatchFilters(d.filters, s.on);
+  const when = buildEditedWhen(s, d);
+  const whenBusy = d.whenBusy === 'queue' || d.whenBusy === 'steer' || d.whenBusy === 'drop' ? d.whenBusy : undefined;
+  const trust = d.trust === 'public' || d.trust === 'private' ? d.trust : undefined;
+  const base = schedulePayload(s, {
+    sessionKey,
+    input,
+    on: { event, ...(match && { match }), ...(notMatch && { notMatch }), ...(when && { when }) },
+  });
+  if (trust) base.trust = trust;
+  else delete base.trust;
+  if (whenBusy) base.whenBusy = whenBusy;
+  else delete base.whenBusy;
+  return base;
+}
+
+type TriggerActions = {
+  onToggle: () => void;
+  onSave: (id: string, input: ScheduleInput) => Promise<void>;
+  onDelete: () => void;
+};
+
+function TriggerEditor({ s, onSave, onCancel }: {
+  s: ScheduleItem; onSave: (id: string, input: ScheduleInput) => Promise<void>; onCancel: () => void;
+}) {
+  const on = s.on!;
+  const [draft, setDraft] = useState<EditDraft>(() => ({
+    event: on.event,
+    sessionKey: s.sessionKey,
+    filters: formatMatchFilters(on.match, on.notMatch),
+    maxRounds: on.when?.maxRounds ? String(on.when.maxRounds) : '',
+    sessionExists: Boolean(on.when?.sessionExists),
+    whenBusy: s.whenBusy ?? '',
+    trust: s.trust ?? '',
+    input: s.input,
+  }));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const set = <K extends keyof EditDraft>(k: K, v: EditDraft[K]) => setDraft((prev) => ({ ...prev, [k]: v }));
+
+  const submit = async () => {
+    setError('');
+    let payload: ScheduleInput;
+    try {
+      payload = buildEditedTrigger(s, draft);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+      return;
+    }
+    setBusy(true);
+    try {
+      await onSave(s.id, payload);
+      onCancel();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-3 border-t border-line bg-soft px-3.5 py-3 text-[13px] text-ink-2">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+          Event
+          <input value={draft.event} onChange={(e) => set('event', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+          Session target
+          <input value={draft.sessionKey} onChange={(e) => set('sessionKey', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
+          Match filters (key=value, key!=value, a|b)
+          <input value={draft.filters} onChange={(e) => set('filters', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+          When busy
+          <select value={draft.whenBusy} onChange={(e) => set('whenBusy', e.target.value)} className={`${FIELD} font-normal normal-case`}>
+            <option value="">Default (queue)</option>
+            <option value="queue">Queue</option>
+            <option value="steer">Steer</option>
+            <option value="drop">Drop</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+          Trust tier
+          <select value={draft.trust} onChange={(e) => set('trust', e.target.value)} className={`${FIELD} font-normal normal-case`}>
+            <option value="">Inherit event</option>
+            <option value="public">Public</option>
+            <option value="private">Private</option>
+          </select>
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+          Max rounds
+          <input value={draft.maxRounds} onChange={(e) => set('maxRounds', e.target.value)} placeholder="Unlimited" className={`${FIELD} font-normal normal-case`} />
+        </label>
+        <label className="flex items-center gap-2 self-end pb-2 text-[13px] font-medium text-ink">
+          <input type="checkbox" checked={draft.sessionExists} onChange={(e) => set('sessionExists', e.target.checked)} />
+          Existing session only
+        </label>
+        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
+          Input
+          <textarea value={draft.input} onChange={(e) => set('input', e.target.value)} rows={3} className={`${FIELD} font-normal normal-case`} />
+        </label>
+      </div>
+      {error && <p role="alert" className="m-0 text-[12.5px] text-danger">{error}</p>}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="secondary" size="sm" onClick={onCancel} disabled={busy}>Cancel</Button>
+        <Button variant="primary" size="sm" onClick={() => void submit()} disabled={busy}>{busy ? 'Saving…' : 'Save trigger'}</Button>
+      </div>
+    </div>
+  );
+}
+
+function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & TriggerActions) {
+  const [editing, setEditing] = useState(false);
+  if (editing) return <TriggerEditor key={s.id} s={s} onSave={onSave} onCancel={() => setEditing(false)} />;
   const on = s.on!;
   const rules = [
     ...(on.when?.maxRounds ? [`max ${on.when.maxRounds} rounds`] : []),
     ...(on.when?.sessionExists ? ['existing session only'] : []),
     ...(s.whenBusy ? [`when busy: ${s.whenBusy}`] : []),
   ];
+  const activeRounds = (s.rounds ?? []).filter((r) => r.count > 0);
   return (
     <div className="flex flex-col gap-3 border-t border-line bg-soft px-3.5 py-3 text-[13px] text-ink-2">
       <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
@@ -133,6 +276,18 @@ function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: 
             <dd className="m-0 text-ink">{rules.join(' · ')}</dd>
           </div>
         )}
+        {activeRounds.length > 0 && (
+          <div className="flex flex-col gap-1 sm:col-span-2">
+            <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Active rounds</dt>
+            <dd className="m-0 flex flex-wrap gap-1.5">
+              {activeRounds.map((r) => (
+                <code key={r.roundKey} className="rounded-md border border-line bg-surface px-1.5 py-0.5 font-mono text-[12px] text-ink">
+                  {r.roundKey} ({r.count}{on.when?.maxRounds ? `/${on.when.maxRounds}` : ''})
+                </code>
+              ))}
+            </dd>
+          </div>
+        )}
         {s.lastRun && (
           <div className="flex flex-col gap-0.5 sm:col-span-2">
             <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Last ran</dt>
@@ -145,6 +300,7 @@ function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: 
         </div>
       </dl>
       <div className="flex flex-wrap items-center justify-end gap-2">
+        <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit trigger</Button>
         <Button variant="secondary" size="sm" onClick={onToggle}>{s.enabled === false ? 'Resume trigger' : 'Pause trigger'}</Button>
         <Button variant="danger" size="sm" onClick={onDelete}>Delete trigger</Button>
       </div>
@@ -152,7 +308,7 @@ function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: 
   );
 }
 
-function TriggerRow({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: () => void; onDelete: () => void }) {
+function TriggerRow({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & TriggerActions) {
   const [open, setOpen] = useState(false);
   const { title } = splitNamespace(s.id);
   const { when, chip, destination } = summarizeTrigger(s);
@@ -198,14 +354,15 @@ function TriggerRow({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: () =
           <path d="M6 9l6 6 6-6" />
         </svg>
       </button>
-      {open && <TriggerDetails s={s} onToggle={onToggle} onDelete={onDelete} />}
+      {open && <TriggerDetails key={s.id} s={s} onToggle={onToggle} onSave={onSave} onDelete={onDelete} />}
     </li>
   );
 }
 
-function EventTriggerList({ items, onToggle, onDelete }: {
+function EventTriggerList({ items, onToggle, onSave, onDelete }: {
   items: ScheduleItem[];
   onToggle: (s: ScheduleItem) => void;
+  onSave: (id: string, input: ScheduleInput) => Promise<void>;
   onDelete: (s: ScheduleItem) => void;
 }) {
   return (
@@ -214,7 +371,7 @@ function EventTriggerList({ items, onToggle, onDelete }: {
         <Section key={g.key} title={g.label} label={`${g.label} triggers`}>
           <ListCard>
             {g.items.map((s) => (
-              <TriggerRow key={s.id} s={s} onToggle={() => onToggle(s)} onDelete={() => onDelete(s)} />
+              <TriggerRow key={s.id} s={s} onToggle={() => onToggle(s)} onSave={onSave} onDelete={() => onDelete(s)} />
             ))}
           </ListCard>
         </Section>
@@ -224,9 +381,11 @@ function EventTriggerList({ items, onToggle, onDelete }: {
 }
 
 /** Interactive graph + list view for configured event triggers, with dynamic namespace filtering. */
-export function EventTriggersView({ items, onToggle, onDelete }: {
+export function EventTriggersView({ items, nowMs, onToggle, onSave, onDelete }: {
   items: ScheduleItem[];
+  nowMs: number;
   onToggle: (s: ScheduleItem) => void;
+  onSave: (id: string, input: ScheduleInput) => Promise<void>;
   onDelete: (s: ScheduleItem) => void;
 }) {
   const [display, setDisplay] = useState<'graph' | 'list'>('graph');
@@ -275,10 +434,11 @@ export function EventTriggersView({ items, onToggle, onDelete }: {
       {display === 'graph' ? (
         <TriggerGraph
           items={filtered}
-          renderInspector={(s) => <TriggerDetails s={s} onToggle={() => onToggle(s)} onDelete={() => onDelete(s)} />}
+          nowMs={nowMs}
+          renderInspector={(s) => <TriggerDetails key={s.id} s={s} onToggle={() => onToggle(s)} onSave={onSave} onDelete={() => onDelete(s)} />}
         />
       ) : (
-        <EventTriggerList items={filtered} onToggle={onToggle} onDelete={onDelete} />
+        <EventTriggerList items={filtered} onToggle={onToggle} onSave={onSave} onDelete={onDelete} />
       )}
     </div>
   );

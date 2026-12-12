@@ -31,6 +31,71 @@ export function matchChips(match?: EventTriggerDef['match'], notMatch?: EventTri
   return [...include, ...exclude];
 }
 
+function parseFilterValue(raw: string, prior?: string | number | boolean | string[]): string | number | boolean | string[] {
+  if (typeof prior === 'number' && String(prior) === raw) return prior;
+  if (raw.includes('|')) return raw.split('|').map((s) => s.trim()).filter(Boolean);
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
+  return raw;
+}
+
+/** Parses comma-separated `key=value` / `key!=value` filter pairs (supporting `a|b` arrays, booleans, and preserving unchanged numeric values). */
+export function parseMatchFilters(
+  raw: string,
+  existing?: { match?: EventTriggerDef['match']; notMatch?: EventTriggerDef['notMatch'] },
+): {
+  match?: Record<string, string | number | boolean | string[]>;
+  notMatch?: Record<string, string | number | boolean | string[]>;
+} {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return {};
+  const match: Record<string, string | number | boolean | string[]> = {};
+  const notMatch: Record<string, string | number | boolean | string[]> = {};
+  for (const pair of parts) {
+    const neq = pair.indexOf('!=');
+    const eq = pair.indexOf('=');
+    const isExclude = neq > 0 && (eq < 0 || neq < eq);
+    const sep = isExclude ? neq : eq;
+    const key = sep > 0 ? pair.slice(0, sep).trim() : '';
+    const val = sep > 0 ? pair.slice(sep + (isExclude ? 2 : 1)).trim() : '';
+    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value or key!=value`);
+    const prior = isExclude ? existing?.notMatch?.[key] : existing?.match?.[key];
+    (isExclude ? notMatch : match)[key] = parseFilterValue(val, prior);
+  }
+  return {
+    ...(Object.keys(match).length > 0 && { match }),
+    ...(Object.keys(notMatch).length > 0 && { notMatch }),
+  };
+}
+
+/** Formats `match` and `notMatch` back into comma-separated `key=value, key!=value` form. */
+export function formatMatchFilters(match?: EventTriggerDef['match'], notMatch?: EventTriggerDef['notMatch']): string {
+  return matchChips(match, notMatch).map((c) => c.text).join(', ');
+}
+
+/** Compact relative age for a recent ISO timestamp (e.g. `12m ago`, `3h ago`, `2d ago`). */
+export function relativeAge(iso: string | null, nowMs: number): string | undefined {
+  if (!iso) return undefined;
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return undefined;
+  const sec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (sec < 60) return 'just now';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+/** Peak active round counter across a trigger's round buckets, or undefined when none are active. */
+export function peakRound(s: ScheduleItem): { count: number; max?: number; capped: boolean } | undefined {
+  const counts = (s.rounds ?? []).map((r) => r.count).filter((c) => c > 0);
+  if (!counts.length) return undefined;
+  const count = Math.max(...counts);
+  const max = s.on?.when?.maxRounds;
+  return { count, max, capped: max !== undefined && count >= max };
+}
+
 export type EventNodeModel = {
   id: string;
   event: string;
@@ -46,6 +111,7 @@ export type TriggerNodeModel = {
   namespace?: string;
   chips: Array<{ key: string; text: string; exclude: boolean }>;
   paused: boolean;
+  round?: { count: number; max?: number; capped: boolean };
   width: number;
   height: number;
 };
@@ -89,13 +155,13 @@ function targetBucket(s: ScheduleItem): { id: string; kind: 'workflow' | 'sessio
 
 const EVENT_WIDTH = 228;
 const EVENT_HEIGHT = 68;
-const TRIGGER_WIDTH = 272;
+const TRIGGER_WIDTH = 280;
 const TARGET_WIDTH = 216;
 const TARGET_HEIGHT = 68;
 
 function triggerHeight(chips: number, hasMeta: boolean): number {
-  const chipRows = chips === 0 ? 0 : Math.min(2, Math.ceil(chips / 2));
-  return 54 + (hasMeta ? 22 : 0) + chipRows * 24;
+  const hasChips = chips > 0;
+  return 54 + (hasMeta ? 22 : 0) + (hasChips ? 24 : 0);
 }
 
 /** Derives a generic 3-layer Event -> Trigger -> Target graph purely from configured event triggers. */
@@ -116,7 +182,8 @@ export function buildTriggerGraph(items: ScheduleItem[]): TriggerGraphModel {
 
     const ns = splitNamespace(s.id);
     const chips = matchChips(on.match, on.notMatch);
-    const hasMeta = Boolean(s.enabled === false || s.trust || on.when?.maxRounds || on.when?.sessionExists);
+    const round = peakRound(s);
+    const hasMeta = Boolean(s.enabled === false || s.trust || on.when?.maxRounds || on.when?.sessionExists || round);
     triggers.push({
       id: trigNodeId,
       schedule: s,
@@ -124,6 +191,7 @@ export function buildTriggerGraph(items: ScheduleItem[]): TriggerGraphModel {
       namespace: ns.groupKey === 'other' ? undefined : ns.groupLabel,
       chips,
       paused: s.enabled === false,
+      round,
       width: TRIGGER_WIDTH,
       height: triggerHeight(chips.length, hasMeta),
     });
@@ -152,8 +220,8 @@ const ELK_OPTIONS: Record<string, string> = {
   'elk.algorithm': 'layered',
   'elk.direction': 'RIGHT',
   'elk.edgeRouting': 'ORTHOGONAL',
-  'elk.spacing.nodeNode': '20',
-  'elk.layered.spacing.nodeNodeBetweenLayers': '72',
+  'elk.spacing.nodeNode': '26',
+  'elk.layered.spacing.nodeNodeBetweenLayers': '88',
 };
 
 /** Places the Event -> Trigger -> Target graph left to right via ELK layered layout. */

@@ -5,8 +5,9 @@ import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
+import { deleteSchedule, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { EventTriggersView } from './EventTriggers.tsx';
+import { parseMatchFilters } from './trigger-graph.ts';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -183,27 +184,6 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
 
-function parseMatchText(raw: string): { match?: Record<string, string>; notMatch?: Record<string, string> } {
-  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!parts.length) return {};
-  const match: Record<string, string> = {};
-  const notMatch: Record<string, string> = {};
-  for (const pair of parts) {
-    const neq = pair.indexOf('!=');
-    const eq = pair.indexOf('=');
-    const isExclude = neq > 0 && (eq < 0 || neq < eq);
-    const sep = isExclude ? neq : eq;
-    const key = sep > 0 ? pair.slice(0, sep).trim() : '';
-    const val = sep > 0 ? pair.slice(sep + (isExclude ? 2 : 1)).trim() : '';
-    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value or key!=value`);
-    (isExclude ? notMatch : match)[key] = val;
-  }
-  return {
-    ...(Object.keys(match).length > 0 && { match }),
-    ...(Object.keys(notMatch).length > 0 && { notMatch }),
-  };
-}
-
 function parseMaxRounds(raw: string): number | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
@@ -226,7 +206,7 @@ function buildSchedulePayload(args: {
     input: args.input.trim(),
   };
   if (args.mode === 'event') {
-    const { match, notMatch } = parseMatchText(args.matchText);
+    const { match, notMatch } = parseMatchFilters(args.matchText);
     const rounds = parseMaxRounds(args.maxRounds);
     return {
       ...base,
@@ -346,21 +326,7 @@ function TriggerFields(p: {
   );
 }
 
-function togglePayload(s: ScheduleItem): ScheduleInput {
-  return {
-    ...(s.agent && { agent: s.agent }),
-    ...(s.workflow && { workflow: s.workflow }),
-    ...(s.trust && { trust: s.trust }),
-    ...(s.cron && { cron: s.cron }),
-    ...(s.tz && { tz: s.tz }),
-    ...(s.on && { on: s.on }),
-    ...(s.title && { title: s.title }),
-    ...(s.whenBusy && { whenBusy: s.whenBusy }),
-    sessionKey: s.sessionKey,
-    input: s.input,
-    enabled: s.enabled === false,
-  };
-}
+const togglePayload = (s: ScheduleItem): ScheduleInput => schedulePayload(s, { enabled: s.enabled === false });
 
 function SchedulesToolbar({ hasBoth, activeView, timeCount, eventCount, onView, addButton }: {
   hasBoth: boolean; activeView: 'upcoming' | 'triggers'; timeCount: number; eventCount: number;
@@ -416,15 +382,15 @@ function partitionSchedules(items: ScheduleItem[] | undefined, hidden: ReadonlyS
   return { shown, timeItems, eventItems, hasBoth, activeView };
 }
 
-function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, now, onToggle, onRemove }: {
+function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, now, onToggle, onSave, onRemove }: {
   shown: ScheduleItem[] | undefined; error: string | undefined; activeView: 'upcoming' | 'triggers';
   timeItems: ScheduleItem[]; eventItems: ScheduleItem[]; rows: Row[] | undefined; now: Date;
-  onToggle: (s: ScheduleItem) => void; onRemove: (e: Entry) => void;
+  onToggle: (s: ScheduleItem) => void; onSave: (id: string, input: ScheduleInput) => Promise<void>; onRemove: (e: Entry) => void;
 }) {
   if (!shown) return error ? null : <p className="m-0 text-sm text-muted">Loading schedules…</p>;
   if (shown.length === 0) return <EmptyState title="No schedules yet." />;
   if (activeView === 'triggers') {
-    return <EventTriggersView items={eventItems} onToggle={onToggle} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
+    return <EventTriggersView items={eventItems} nowMs={+now} onToggle={onToggle} onSave={onSave} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
   }
   return <UpcomingAgenda items={timeItems} rows={rows} now={now} onRemove={onRemove} />;
 }
@@ -441,6 +407,11 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
   const toggleTrigger = (s: ScheduleItem) => {
     void upsertSchedule(s.id, togglePayload(s)).then(() => (setRemoveError(''), reload()), (err: Error) => setRemoveError(err.message));
   };
+  const saveTrigger = async (id: string, input: ScheduleInput) => {
+    await upsertSchedule(id, input);
+    setRemoveError('');
+    reload();
+  };
   const addButton = !loadError && (
     <button type="button" aria-label="New schedule" title="New schedule" onClick={() => setCreating(true)} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
@@ -450,7 +421,7 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
     <div className={`mx-auto flex flex-col gap-4 px-4 py-4 lg:py-8 ${activeView === 'triggers' ? 'max-w-6xl' : 'max-w-3xl'}`}>
       <SchedulesToolbar hasBoth={hasBoth} activeView={activeView} timeCount={timeItems.length} eventCount={eventItems.length} onView={setView} addButton={addButton} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
-      <SchedulesBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleTrigger} onRemove={remove} />
+      <SchedulesBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleTrigger} onSave={saveTrigger} onRemove={remove} />
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}
       {creating && <NewScheduleModal onClose={() => setCreating(false)} onCreated={() => (setCreating(false), reload())} />}
     </div>

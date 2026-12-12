@@ -7,6 +7,7 @@ import type { ScheduleItem } from './api.ts';
 import {
   buildTriggerGraph,
   layoutTriggerGraph,
+  relativeAge,
   type EventNodeModel,
   type TargetNodeModel,
   type TriggerGraphModel,
@@ -18,8 +19,8 @@ type Selection =
   | { kind: 'event'; id: string }
   | { kind: 'target'; id: string };
 
-type GraphCtx = { selection?: Selection; select: (s: Selection) => void };
-const Ctx = createContext<GraphCtx>({ select: () => {} });
+type GraphCtx = { selection?: Selection; activeNodeIds: ReadonlySet<string>; nowMs: number; select: (s: Selection) => void };
+const Ctx = createContext<GraphCtx>({ activeNodeIds: new Set(), nowMs: 0, select: () => {} });
 
 type EventFlowNode = Node<{ model: EventNodeModel }, 'event'>;
 type TriggerFlowNode = Node<{ model: TriggerNodeModel }, 'trigger'>;
@@ -27,14 +28,15 @@ type TargetFlowNode = Node<{ model: TargetNodeModel }, 'target'>;
 type AnyFlowNode = EventFlowNode | TriggerFlowNode | TargetFlowNode;
 
 function EventNodeView({ data: { model } }: NodeProps<EventFlowNode>) {
-  const { selection, select } = useContext(Ctx);
+  const { selection, activeNodeIds, select } = useContext(Ctx);
   const selected = selection?.kind === 'event' && selection.id === model.id;
+  const dimmed = selection !== undefined && !activeNodeIds.has(model.id);
   return (
     <button
       type="button"
       onClick={(e) => (e.stopPropagation(), select({ kind: 'event', id: model.id }))}
       style={{ width: model.width, height: model.height }}
-      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${selected ? 'border-link shadow-ring' : 'border-line-strong hover:border-ink-2'}`}
+      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${selected ? 'border-link shadow-ring' : 'border-line-strong hover:border-ink-2'} ${dimmed ? 'opacity-45' : ''}`}
     >
       <span className="flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wider text-muted uppercase">
         <span>Event</span>
@@ -46,45 +48,54 @@ function EventNodeView({ data: { model } }: NodeProps<EventFlowNode>) {
   );
 }
 
-function TriggerBadges({ schedule, paused }: { schedule: ScheduleItem; paused: boolean }) {
+function TriggerBadges({ schedule, paused, round }: {
+  schedule: ScheduleItem; paused: boolean; round?: { count: number; max?: number; capped: boolean };
+}) {
   const when = schedule.on?.when;
-  if (!paused && !schedule.trust && !when?.maxRounds && !when?.sessionExists) return null;
+  if (!paused && !schedule.trust && !when?.maxRounds && !when?.sessionExists && !round) return null;
+  const roundLabel = round ? (round.max ? `${round.count}/${round.max} rounds` : `${round.count} rounds`) : undefined;
   return (
     <span className="flex flex-wrap items-center gap-1">
       {paused && <Badge tone="neutral">paused</Badge>}
       {schedule.trust && <Badge tone={schedule.trust === 'public' ? 'warning' : 'neutral'}>{schedule.trust}</Badge>}
-      {when?.maxRounds && <Badge tone="neutral">max {when.maxRounds}×</Badge>}
+      {roundLabel ? <Badge tone={round!.capped ? 'warning' : 'accent'}>{roundLabel}</Badge> : when?.maxRounds && <Badge tone="neutral">max {when.maxRounds}×</Badge>}
       {when?.sessionExists && <Badge tone="neutral">existing only</Badge>}
     </span>
   );
 }
 
 function TriggerNodeView({ data: { model } }: NodeProps<TriggerFlowNode>) {
-  const { selection, select } = useContext(Ctx);
+  const { selection, activeNodeIds, nowMs, select } = useContext(Ctx);
   const selected = selection?.kind === 'trigger' && selection.id === model.schedule.id;
-  const visibleChips = model.chips.slice(0, 3);
+  const dimmed = selection !== undefined && !activeNodeIds.has(model.id);
+  const visibleChips = model.chips.slice(0, 2);
   const extra = model.chips.length - visibleChips.length;
+  const age = relativeAge(model.schedule.lastRun, nowMs);
   return (
     <button
       type="button"
       onClick={(e) => (e.stopPropagation(), select({ kind: 'trigger', id: model.schedule.id }))}
       style={{ width: model.width, height: model.height }}
-      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1.5 rounded-xl border bg-surface px-3 py-2 text-left transition ${model.paused ? 'border-dashed opacity-70' : ''} ${selected ? 'border-link shadow-ring' : 'border-line hover:border-line-strong'}`}
+      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${model.paused ? 'border-dashed opacity-70' : ''} ${selected ? 'border-link shadow-ring' : 'border-line hover:border-line-strong'} ${dimmed ? 'opacity-45' : ''}`}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
-      <span className="flex items-center justify-between gap-1.5">
+      <span className="flex items-center justify-between gap-2">
         <span title={model.schedule.id} className="truncate text-[13px] font-semibold text-ink">{model.title}</span>
-        {model.namespace && <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.namespace}</span>}
+        {age ? (
+          <span title={`Last ran ${model.schedule.lastRun}`} className="flex-none text-[10.5px] text-muted">{age}</span>
+        ) : model.namespace && (
+          <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.namespace}</span>
+        )}
       </span>
-      <TriggerBadges schedule={model.schedule} paused={model.paused} />
+      <TriggerBadges schedule={model.schedule} paused={model.paused} round={model.round} />
       {visibleChips.length > 0 && (
-        <span className="flex flex-wrap gap-1 overflow-hidden">
+        <span className="flex items-center gap-1 overflow-hidden">
           {visibleChips.map((c) => (
-            <code key={c.key} title={c.text} className="max-w-[238px] truncate rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
+            <code key={c.key} title={c.text} className="max-w-[160px] truncate rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
               {c.text}
             </code>
           ))}
-          {extra > 0 && <span className="rounded bg-soft px-1.5 py-0.5 text-[11px] text-ink-2">+{extra}</span>}
+          {extra > 0 && <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[11px] text-ink-2">+{extra}</span>}
         </span>
       )}
       <Handle type="source" position={Position.Right} isConnectable={false} />
@@ -93,14 +104,15 @@ function TriggerNodeView({ data: { model } }: NodeProps<TriggerFlowNode>) {
 }
 
 function TargetNodeView({ data: { model } }: NodeProps<TargetFlowNode>) {
-  const { selection, select } = useContext(Ctx);
+  const { selection, activeNodeIds, select } = useContext(Ctx);
   const selected = selection?.kind === 'target' && selection.id === model.id;
+  const dimmed = selection !== undefined && !activeNodeIds.has(model.id);
   return (
     <button
       type="button"
       onClick={(e) => (e.stopPropagation(), select({ kind: 'target', id: model.id }))}
       style={{ width: model.width, height: model.height }}
-      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${selected ? 'border-link shadow-ring' : 'border-line-strong hover:border-ink-2'}`}
+      className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${selected ? 'border-link shadow-ring' : 'border-line-strong hover:border-ink-2'} ${dimmed ? 'opacity-45' : ''}`}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <span className="flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wider text-muted uppercase">
@@ -114,14 +126,24 @@ function TargetNodeView({ data: { model } }: NodeProps<TargetFlowNode>) {
 
 const nodeTypes = { event: EventNodeView, trigger: TriggerNodeView, target: TargetNodeView };
 
-function highlightedTriggerIds(model: TriggerGraphModel, selection?: Selection): Set<string> {
-  if (!selection) return new Set();
-  if (selection.kind === 'trigger') return new Set([selection.id]);
-  if (selection.kind === 'event') return new Set(model.events.find((e) => e.id === selection.id)?.triggerIds ?? []);
-  return new Set(model.targets.find((t) => t.id === selection.id)?.triggerIds ?? []);
+function highlightedSets(model: TriggerGraphModel, selection?: Selection): { triggerIds: Set<string>; nodeIds: Set<string> } {
+  if (!selection) return { triggerIds: new Set(), nodeIds: new Set() };
+  const triggerIds = selection.kind === 'trigger'
+    ? new Set([selection.id])
+    : selection.kind === 'event'
+      ? new Set(model.events.find((e) => e.id === selection.id)?.triggerIds ?? [])
+      : new Set(model.targets.find((t) => t.id === selection.id)?.triggerIds ?? []);
+  const nodeIds = new Set<string>();
+  for (const e of model.edges) {
+    if (triggerIds.has(e.triggerId)) {
+      nodeIds.add(e.source);
+      nodeIds.add(e.target);
+    }
+  }
+  return { triggerIds, nodeIds };
 }
 
-function useFlowLayout(model: TriggerGraphModel, selection?: Selection) {
+function useFlowLayout(model: TriggerGraphModel, selection: Selection | undefined, activeTriggerIds: ReadonlySet<string>) {
   const [positions, setPositions] = useState<Map<string, { x: number; y: number }>>();
   useEffect(() => {
     let live = true;
@@ -131,25 +153,25 @@ function useFlowLayout(model: TriggerGraphModel, selection?: Selection) {
 
   return useMemo(() => {
     if (!positions) return undefined;
-    const active = highlightedTriggerIds(model, selection);
     const nodes: AnyFlowNode[] = [
       ...model.events.map((m): EventFlowNode => ({ id: m.id, type: 'event', position: positions.get(m.id) ?? { x: 0, y: 0 }, data: { model: m }, width: m.width, height: m.height })),
       ...model.triggers.map((m): TriggerFlowNode => ({ id: m.id, type: 'trigger', position: positions.get(m.id) ?? { x: 0, y: 0 }, data: { model: m }, width: m.width, height: m.height })),
       ...model.targets.map((m): TargetFlowNode => ({ id: m.id, type: 'target', position: positions.get(m.id) ?? { x: 0, y: 0 }, data: { model: m }, width: m.width, height: m.height })),
     ];
+    const hasSelection = selection !== undefined;
     const edges: Edge[] = model.edges.map((e) => {
-      const lit = active.has(e.triggerId);
+      const lit = activeTriggerIds.has(e.triggerId);
       return {
         id: e.id,
         source: e.source,
         target: e.target,
         type: 'smoothstep',
         markerEnd: { type: MarkerType.ArrowClosed, color: lit ? 'var(--color-link)' : undefined },
-        style: lit ? { stroke: 'var(--color-link)', strokeWidth: 2 } : undefined,
+        style: lit ? { stroke: 'var(--color-link)', strokeWidth: 2 } : hasSelection ? { opacity: 0.25 } : undefined,
       };
     });
     return { nodes, edges };
-  }, [model, positions, selection]);
+  }, [model, positions, selection, activeTriggerIds]);
 }
 
 function useContainerWidth(el: React.RefObject<HTMLDivElement | null>) {
@@ -190,26 +212,32 @@ function GroupInspector({ heading, subtitle, triggerIds, items, onPick }: {
 }
 
 function resolveSelection(prev: Selection | undefined, model: TriggerGraphModel): Selection | undefined {
-  if (prev?.kind === 'trigger' && model.triggers.some((t) => t.schedule.id === prev.id)) return prev;
-  if (prev?.kind === 'event' && model.events.some((e) => e.id === prev.id)) return prev;
-  if (prev?.kind === 'target' && model.targets.some((t) => t.id === prev.id)) return prev;
-  return model.triggers[0] ? { kind: 'trigger', id: model.triggers[0].schedule.id } : undefined;
+  if (!prev) return undefined;
+  if (prev.kind === 'trigger' && model.triggers.some((t) => t.schedule.id === prev.id)) return prev;
+  if (prev.kind === 'event' && model.events.some((e) => e.id === prev.id)) return prev;
+  if (prev.kind === 'target' && model.targets.some((t) => t.id === prev.id)) return prev;
+  return undefined;
 }
 
 /** Interactive React Flow graph mapping Event -> Trigger -> Target for any configured event triggers. */
-export function TriggerGraph({ items, renderInspector }: {
+export function TriggerGraph({ items, nowMs, renderInspector }: {
   items: ScheduleItem[];
+  nowMs: number;
   renderInspector: (s: ScheduleItem) => React.ReactNode;
 }) {
   const model = useMemo(() => buildTriggerGraph(items), [items]);
   const [picked, setPicked] = useState<Selection | undefined>(undefined);
   const selection = resolveSelection(picked, model);
+  const { triggerIds: activeTriggerIds, nodeIds: activeNodeIds } = useMemo(
+    () => highlightedSets(model, selection),
+    [model, selection],
+  );
 
-  const flow = useFlowLayout(model, selection);
+  const flow = useFlowLayout(model, selection, activeTriggerIds);
   const touch = useMedia('(pointer: coarse)');
   const frameRef = useRef<HTMLDivElement>(null);
   const room = useContainerWidth(frameRef);
-  const ctx = useMemo<GraphCtx>(() => ({ selection, select: setPicked }), [selection]);
+  const ctx = useMemo<GraphCtx>(() => ({ selection, activeNodeIds, nowMs, select: setPicked }), [selection, activeNodeIds, nowMs]);
 
   const selectedTrigger = selection?.kind === 'trigger' ? items.find((s) => s.id === selection.id) : undefined;
   const selectedEvent = selection?.kind === 'event' ? model.events.find((e) => e.id === selection.id) : undefined;
@@ -235,6 +263,7 @@ export function TriggerGraph({ items, renderInspector }: {
               panOnDrag={!touch}
               zoomOnScroll={false}
               preventScrolling={false}
+              onPaneClick={() => setPicked(undefined)}
               proOptions={{ hideAttribution: true }}
             >
               <Background gap={20} size={1} />
@@ -245,11 +274,14 @@ export function TriggerGraph({ items, renderInspector }: {
         </Ctx>
       </div>
       <div aria-live="polite">
+        {!selection && (
+          <p className="m-0 px-1 text-[13px] text-muted">Click any node in the graph to highlight its path, inspect details, or edit a trigger.</p>
+        )}
         {selectedTrigger && (
           <div className="overflow-hidden rounded-2xl border border-line bg-surface">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
               <span className="text-[14px] font-semibold text-ink">{selectedTrigger.id}</span>
-              <span className="text-[12px] text-muted">Click any node in the graph to inspect</span>
+              <span className="text-[12px] text-muted">Click empty canvas to clear highlight</span>
             </div>
             {renderInspector(selectedTrigger)}
           </div>
