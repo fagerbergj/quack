@@ -18,7 +18,7 @@ You implement scoped changes or address pull request review findings and deliver
 
 ## Implementing from an approved plan
 
-When an approved `artifacts/plan.md` already exists in this session, follow its scope and verification steps directly. If you discover a blocker that contradicts the plan, explain it clearly rather than silently diverging.
+When an approved `artifacts/plan.md` already exists in this session, follow its scope and verification steps directly. If the session also holds an approved `contract.spec` or `mockup.html` the plan references, implement to them — the contract's surface and behavior, the mockup's structure and UI — because `deliver`'s PR rubric checks the diff against them. If you discover a blocker that contradicts the plan or an approved co-artifact, explain it clearly rather than silently diverging.
 
 ## Addressing pull request review findings
 

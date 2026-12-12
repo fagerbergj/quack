@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { createCatalog, fileJournal, sessionsApi, sqliteCatalog, type CatalogEvent } from '@quack/catalog';
-import { inProcessFetch, serveApp } from '@quack/sdk';
+import { inProcessFetch, SESSION_CALL_HEADER, serveApp } from '@quack/sdk';
 import { manifest } from '../src/manifest.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -53,6 +53,29 @@ test("GET /contracts reads each contract's title, kind and versions from its sea
     { key: 'contracts:a', title: 'Sleeper schedule endpoint', kind: 'rest', draft: 2, proposed: 2, approved: 1, pendingApproval: true },
     { key: 'contracts:b', title: 'Extension SDK', kind: 'typescript', draft: 3, proposed: 3, changesRequested: 3, pendingApproval: false },
   ]);
+});
+
+test('a session-stamped call reads only the own-session contract, never the catalog', async () => {
+  const { catalog, url } = await setup();
+  const asSession = (key: string) => ({ [SESSION_CALL_HEADER]: key });
+  seq = 0;
+  await catalog.publish('contracts:a', [created('contracts:a'), spec(1), spec(2)]);
+  seq = 0;
+  await catalog.publish('impl:acme/widgets#10', [created('impl:acme/widgets#10'), spec(1, 'Planning co-contract')]);
+  seq = 0;
+  await catalog.publish('review:x', [created('review:x')]);
+  const ownList = (await (await fetch(`${url}/contracts`, { headers: asSession('contracts:a') })).json()) as { contracts: Array<{ key: string }> };
+  assert.deepEqual(ownList.contracts.map((c) => c.key), ['contracts:a'], 'a contract session sees its own record');
+  const coList = (await (await fetch(`${url}/contracts`, { headers: asSession('impl:acme/widgets#10') })).json()) as { contracts: Array<{ key: string }> };
+  assert.deepEqual(coList.contracts.map((c) => c.key), ['impl:acme/widgets#10'], 'a planning session sees its own co-contract');
+  const co = (await (await fetch(`${url}/contracts/${encodeURIComponent('impl:acme/widgets#10')}`, { headers: asSession('impl:acme/widgets#10') })).json()) as { title: string };
+  assert.equal(co.title, 'Planning co-contract');
+  const foreign = await fetch(`${url}/contracts/${encodeURIComponent('contracts:a')}`, { headers: asSession('impl:acme/widgets#10') });
+  assert.equal(foreign.status, 404, 'another session contract is never readable by a session');
+  const empty = (await (await fetch(`${url}/contracts`, { headers: asSession('review:x') })).json()) as { contracts: unknown[] };
+  assert.deepEqual(empty.contracts, [], 'a session with no sealed spec sees an empty list');
+  const all = (await (await fetch(`${url}/contracts`)).json()) as { contracts: Array<{ key: string }> };
+  assert.deepEqual(all.contracts.map((c) => c.key), ['contracts:a'], 'the credential-free page read keeps the catalog listing');
 });
 
 test('a contract session with nothing sealed yet reads as its session title, and any other route is not found', async () => {

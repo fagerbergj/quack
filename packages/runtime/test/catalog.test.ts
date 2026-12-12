@@ -94,8 +94,12 @@ test('an agent declares the apps it selects by name or by workflow, every sessio
   const publicDef = { ...quackDef, extensions: Object.fromEntries(Object.entries(quackDef.extensions as Record<string, unknown>).filter(([k]) => pubNames.has(k))) };
   const apps = declaredApps(publicDef, manifests);
   assert.equal(crossSession(publicDef, manifests), false, 'public-environment quack must never be crossSession');
-  for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable', 'contracts', 'mockups']) {
+  for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable']) {
     assert.equal(apps.has(personal), false, `public-environment quack must not have grant for ${personal}`);
+  }
+  // Public planning sessions co-produce contract.spec and mockup.html, so both stay granted; their apps scope session calls to the caller.
+  for (const coArtifact of ['contracts', 'mockups']) {
+    assert.equal(apps.has(coArtifact), true, `public-environment quack must have grant for ${coArtifact}`);
   }
 });
 

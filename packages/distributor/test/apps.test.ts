@@ -3,19 +3,20 @@ import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import type { App, AppContext, DeploymentFile, ExtensionManifest } from '@quack/sdk';
+import { SESSION_CALL_HEADER } from '@quack/sdk';
 import { appStream, appsGateway, mountApps } from '../src/apps.ts';
 import { credentialBroker } from '../src/credentials.ts';
 
 const closers: Array<() => void> = [];
 after(() => closers.forEach((c) => c()));
 
-const seen: Array<{ method?: string; url?: string; auth?: string; body: string }> = [];
+const seen: Array<{ method?: string; url?: string; auth?: string; stamp?: string; body: string }> = [];
 const demo: App = {
   pages: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/hook' }, { method: 'DELETE', path: /^\/item-\d+$/ }],
   async handle(req, res) {
     let body = '';
     for await (const c of req) body += c;
-    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, body });
+    seen.push({ method: req.method, url: req.url, auth: req.headers.authorization, stamp: req.headers[SESSION_CALL_HEADER] as string | undefined, body });
     res.writeHead(418, { 'content-type': 'application/json' }).end('{"ok":1}');
   },
 };
@@ -37,6 +38,14 @@ test('a granted session reaches the app with the path relative to its mount, met
   assert.deepEqual([r.status, await r.json()], [418, { ok: 1 }]);
   await fetch(`${base}/apps/demo`, { headers: as(allowed) });
   assert.deepEqual(seen.map((s) => [s.method, s.url, s.body]), [['POST', '/a/b?week=8', '{"x":1}'], ['GET', '/', '']]);
+});
+
+test('the gateway stamps the resolved session on the app call and never trusts a client-presented one', async () => {
+  seen.length = 0;
+  await fetch(`${base}/apps/demo/a`, { headers: { ...as(allowed), [SESSION_CALL_HEADER]: 'victim' } });
+  assert.equal(seen.at(-1)!.stamp, 'allowed', 'a granted session call carries its resolved session key');
+  await fetch(`${base}/apps/demo`, { headers: { [SESSION_CALL_HEADER]: 'victim' } });
+  assert.equal(seen.at(-1)!.stamp, undefined, 'a credential-free page read carries no stamp, even when one is presented');
 });
 
 test('a session whose agent does not declare the app gets a 403 problem, and a bad or revoked token a 401', async () => {

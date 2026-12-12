@@ -1,6 +1,6 @@
 // The contracts extension's own read: each Contract Studio session's contract, from its sealed artifacts in the catalog.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapeTerm, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
+import { escapeTerm, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
 import { APPROVED_KIND, CHANGES_KIND, DISCARDED_KIND } from './approval.ts';
 import { commentRoutes, type Facts } from './comments.ts';
 import { parseFilter, QueryError } from './filter.ts';
@@ -130,8 +130,25 @@ export function contractsApp(ctx: AppContext, seams: { now?: () => number; newId
     const { artifacts, asks } = await records(key);
     return { ...contractOf(key, row.title, artifacts, asks), versions: versionsOf(artifacts, asks) };
   }
+  // The caller's own contract for a session call, or undefined when the caller has no sealed spec; never a catalog walk.
+  async function ownOf(caller: string): Promise<ContractRecord | undefined> {
+    const { artifacts, asks } = await records(caller);
+    if (!artifacts.length) return undefined;
+    const row = await session(caller);
+    return contractOf(caller, row?.title, artifacts, asks);
+  }
   const comments = commentRoutes({ ...seams, dbPath: ctx.dbPath, facts: async (key) => ((await session(key)) ? ((await records(key)) as Facts) : undefined) });
-  async function route(url: URL, res: ServerResponse) {
+  // A session's call reads only the caller's own contract; a credential-free page read keeps the catalog listing.
+  async function route(url: URL, res: ServerResponse, caller: string | undefined) {
+    if (caller !== undefined) {
+      if (url.pathname === '/contracts') {
+        const own = await ownOf(caller);
+        return send(res, 200, { contracts: own ? [own] : [] });
+      }
+      const key = keyOf(url.pathname);
+      const found = key === caller ? await one(key) : undefined;
+      return found ? send(res, 200, found) : sendProblem(res, 404, 'no such contract');
+    }
     if (url.pathname === '/contracts') return send(res, 200, await list(url.searchParams));
     const key = keyOf(url.pathname);
     const found = key.startsWith('contracts:') ? await one(key) : undefined;
@@ -143,7 +160,7 @@ export function contractsApp(ctx: AppContext, seams: { now?: () => number; newId
       if (await comments.handle(req, res, url)) return;
       if (req.method !== 'GET' || !PAGE.test(url.pathname)) return sendProblem(res, 404, 'not found');
       try {
-        await route(url, res);
+        await route(url, res, sessionCallOf(req));
       } catch (err) {
         if (err instanceof BadRequest || err instanceof QueryError) return sendProblem(res, 400, err.message);
         sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);

@@ -8,6 +8,15 @@ import { Readable, Writable } from 'node:stream';
 import { gzip } from 'node:zlib';
 import type { App, EvalService, TrustLevel } from './manifest.ts';
 
+/** The header `appsGateway` stamps with the resolved session key, so an app can scope a session's call to the caller's own session. It is never taken from the client: the gateway sets it for session callers and deletes it for credential-free requests. */
+export const SESSION_CALL_HEADER = 'x-quack-session';
+
+/** The session key an app call carries, or undefined for a credential-free (page) request. */
+export function sessionCallOf(req: { headers?: NodeJS.Dict<string | string[] | undefined> }): string | undefined {
+  const given = req.headers?.[SESSION_CALL_HEADER];
+  return typeof given === 'string' && given ? given : undefined;
+}
+
 /** Constant-time string equality; unequal lengths answer false without comparing. */
 export function safeEqual(given: string, expected: string): boolean {
   const a = Buffer.from(given);

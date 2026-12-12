@@ -36,11 +36,11 @@ How the distributor applies bundle updates:
 
 ## Shipped agent and trust environments
 
-Quack ships a single agent bundle (`agents/quack/`) with no specialized profiles. Isolation between public and private work is enforced at the session environment layer via `trust` (`"public"` vs `"private"`): when a session runs in the `public` environment, the distributor strips every extension whose manifest does not declare `trust: "public"` (`google`, `home`, `memory`, `remarkable`, `schedules`, `sleeper`, `contracts`, `mockups`) at pin time.
+Quack ships a single agent bundle (`agents/quack/`) with no specialized profiles. Isolation between public and private work is enforced at the session environment layer via `trust` (`"public"` vs `"private"`): when a session runs in the `public` environment, the distributor strips every extension whose manifest does not declare `trust: "public"` (`google`, `home`, `memory`, `remarkable`, `schedules`, `sleeper`) at pin time. `contracts` and `mockups` are public so planning sessions can co-produce `contract.spec` / `mockup.html` artifacts; their app routes scope a session's call to the calling session's own data (the gateway stamps `x-quack-session`), while credential-free page reads keep the full catalog listings.
 
 | Target | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `github`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Single unified agent (aliases: `contracts`, `daily-briefing`, `implementer`, `mockups`, `private`, `public`, `quack.implementer`, `quack.private`, `quack.public`, `quack.reviewer`, `researcher`, `reviewer`). Loads skills and deferred tools on demand; in `trust: "public"` sessions only public-safe extensions (`coding`, `delivery`, `github`, `judge`, `research`, `skills`, `subagent`, `tool-search`) are mounted. | 30 days (idle compaction at 0.4) |
+| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `github`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Single unified agent (aliases: `contracts`, `daily-briefing`, `implementer`, `mockups`, `private`, `public`, `quack.implementer`, `quack.private`, `quack.public`, `quack.reviewer`, `researcher`, `reviewer`). Loads skills and deferred tools on demand; in `trust: "public"` sessions only public-safe extensions (`coding`, `contracts`, `delivery`, `github`, `judge`, `mockups`, `research`, `skills`, `subagent`, `tool-search`) are mounted. | 30 days (idle compaction at 0.4) |
 
 ## Contributed workflows
 

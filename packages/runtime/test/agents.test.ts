@@ -46,6 +46,10 @@ test('the single shipped quack bundle runs in public trust environment with zero
   for (const name of ['checkout_pr', 'submit_review', 'checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'load_skill', 'web_search', 'web_fetch', 'read_source', 'bash', 'write']) {
     assert.ok(pubNames.includes(name), `${name} in ${pubNames.join(', ')}`);
   }
+  // Public planning sessions co-produce contract.spec and mockup.html, so the contracts and mockups tools mount publicly (deferred).
+  for (const name of ['submit_contract', 'propose_contract', 'read_guide', 'ask_design_question', 'submit_mockup']) {
+    assert.ok(pubNames.includes(name), `public co-artifact tool ${name} in ${pubNames.join(', ')}`);
+  }
   for (const forbidden of ['gmail_search', 'start', 'read_session', 'schedules_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
   const dir = mkdtempSync(join(tmpdir(), 'quack-public-env-open-'));

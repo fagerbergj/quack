@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
 import { judged } from '@quack/judge';
-import { artifactsExtension, deferTools, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { artifactsExtension, deferTools, gate, isPlanningSessionKey, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { awaitingApproval, proposeVersion, supersedeProposals } from './approval.ts';
 import { contractDeclaration, contractRubric, specInputs } from './rubric.ts';
 import { CONTRACT_KIND, CONTRACT_PATH, parseSpec, summarizeSpec, validateSpec } from './spec.ts';
@@ -47,7 +47,8 @@ async function proposeGate(event: { data: SealedArtifact }, p: { api?: ToolExecu
   const v = sealed.verdict as { passed: boolean } | null;
   const spec = parseSpec(sealed.content);
   // A version its checks did not fail names the session, before the person is asked about it: the approval's push carries the name.
-  if (v?.passed !== false && typeof spec !== 'string') await setDefaultSessionTitle(p.api!, spec.title, p.ctx!);
+  // A planning session keeps the title its trigger gave it; only a contract session takes the spec's title.
+  if (v?.passed !== false && typeof spec !== 'string' && !isPlanningSessionKey(process.env.QUACK_SESSION_KEY)) await setDefaultSessionTitle(p.api!, spec.title, p.ctx!);
   if (!v) return undefined;
   const out = v.passed ? await proposeVersion(sealed, p.api!, p.ctx!) : { text: 'This version did not pass its checks, so it cannot be put to the person for approval. Tell them what failed and ask how to go on.' };
   return 'isError' in out && out.isError ? { kind: 'continue', feedback: out.text } : { kind: 'pass', note: out.text };

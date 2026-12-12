@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapeTerm, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
+import { escapeTerm, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
 import { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
 import { MOCKUP_KIND, parseMockupMeta } from './spec.ts';
 
@@ -119,6 +119,15 @@ export function mockupsApp(ctx: AppContext): App {
     return { artifacts, asks };
   }
 
+  // The caller's own mockup for a session call, or undefined when the caller has no sealed mockup; never a catalog walk.
+  async function ownOf(caller: string): Promise<MockupRecord | undefined> {
+    const data = await readSessionData(caller);
+    if (!data.artifacts.length) return undefined;
+    const row = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(caller)}`);
+    const title = row.ok ? ((await row.json()) as { title?: string }).title : undefined;
+    return mockupRecordOf(caller, title, data.artifacts, data.asks);
+  }
+
   async function listMockupSessions(): Promise<Array<{ key: string; title?: string }>> {
     const q = `key:${escapeTerm('mockups:')}* AND -state:archived`;
     const [prefixed, artifacts] = await Promise.all([
@@ -139,7 +148,13 @@ export function mockupsApp(ctx: AppContext): App {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? '', 'http://x').pathname;
     if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
+    // A session's call reads only the caller's own mockup; a credential-free page read keeps the catalog listing.
+    const caller = sessionCallOf(req);
     if (path === '/mockups') {
+      if (caller !== undefined) {
+        const own = await ownOf(caller);
+        return send(res, 200, { mockups: own ? [own] : [] });
+      }
       const sessions = await listMockupSessions();
       const mockups = await Promise.all(sessions.map(async (s) => {
         const data = await readSessionData(s.key);
@@ -151,6 +166,7 @@ export function mockupsApp(ctx: AppContext): App {
     if (!match) return sendProblem(res, 404, 'unknown mockup route');
     const key = safeDecodeKey(match[1]!);
     if (!key) return sendProblem(res, 404, 'no such mockup');
+    if (caller !== undefined && key !== caller) return sendProblem(res, 404, 'no such mockup');
     const sessRes = await ctx.fetch(`${ctx.distributorUrl}/sessions/${encodeURIComponent(key)}`);
     if (sessRes.status === 404) return sendProblem(res, 404, 'no such mockup');
     if (!sessRes.ok) return sendProblem(res, 502, `/sessions answered ${sessRes.status}`);
