@@ -31,7 +31,7 @@ export type ArtifactKind = {
 export const SUMMARY_MAX = 80;
 
 /** A pointer an extension attaches to a sealed version after the fact, e.g. where it was delivered. */
-export type ArtifactLink = { label: string; url: string };
+export type ArtifactLink = { label: string; url: string; meta?: JsonObject };
 
 export type SealedArtifact = {
   kind: string; version: number; hash: string; content: string; sealedAt: number; verdict: JsonObject | null; links?: ArtifactLink[]; outcome?: string; summary?: string; basis?: string;
@@ -388,7 +388,7 @@ export function artifactsExtension(kinds: ArtifactKind[], opts: { deferred?: boo
     return opts.deferred ? { ...tool, deferred: true as const } : tool;
   });
   return rootOnlyExtension(defineExtension({
-    name: 'quack.artifacts',
+    name: kinds.length ? `quack.artifacts:${kinds.map((k) => k.kind).join(',')}` : 'quack.artifacts',
     tools,
     wraps: fileWraps(() => kinds),
   }));

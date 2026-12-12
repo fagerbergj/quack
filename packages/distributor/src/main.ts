@@ -9,7 +9,7 @@ import { backfillCatalog } from './catalog-sync.ts';
 import { createDistributor } from './server.ts';
 import { openOutbox } from './outbox.ts';
 import { artifactLabelFrom, openNotifications } from './notifications.ts';
-import { pinnedAgentPath } from './process-driver.ts';
+import { pinnedAgentPath, readSessionTrust } from './process-driver.ts';
 import { credentialBroker } from './credentials.ts';
 import { sessionDriver } from './session-driver.ts';
 import { defaultServices } from './keyed-services.ts';
@@ -47,7 +47,7 @@ const backfilled = await backfillCatalog(catalog, dataDir, priceOf(parseDeployme
 if (backfilled !== undefined) console.log(`catalog: backfilled ${backfilled} sessions from their logs`);
 const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key), 'utf8').then(JSON.parse, () => null);
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
-const stream = appStream(granted);
+const stream = appStream(granted, (key) => readSessionTrust(dataDir, key));
 // The extensions the deployment file lists run in this process, under /apps/<name>/*; their calls back here, and to each other, are in-process.
 const mounted = await mountApps(deployment, manifests, { distributorUrl: 'http://distributor.local', distributor: (req, res) => server.serveApp(req, res), stream });
 const apps = appsGateway(mounted, broker.sessionOf, granted);

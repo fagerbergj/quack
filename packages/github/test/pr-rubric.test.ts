@@ -205,7 +205,7 @@ test('prRubric blocks CI gaming before Clef, escalates PASS_ONLY defects to judg
     assert.ok(pr, 'github.pr sealed once after passing');
     const verdict = pr.verdict as unknown as Verdict;
     assert.equal(verdict.passed, true);
-    assert.equal(verdict.rubric, 'github.pr@1');
+    assert.equal(verdict.rubric, 'github.pr@2');
     assert.ok(verdict.checks.some((k) => k.id === 'correctness_and_wiring' && k.met === true));
   } finally {
     await session.close();
@@ -262,6 +262,70 @@ test('on_rubric_pass escalates to human approval instead of auto-pushing when re
     assert.deepEqual(await pendingApprovals(session.root, ctx), []);
     const doc = await session.harness.snapshot(Artifacts, session.root.id, ctx);
     assert.equal(latestSealed(doc, PR_KIND), undefined);
+  } finally {
+    await session.close();
+  }
+});
+
+test('prRubric checks matches_pr_template when the repository has .github/PULL_REQUEST_TEMPLATE.md', async () => {
+  process.env.QUACK_CLEF_KEY = 'none';
+  const { base, head } = await remotes();
+  const service = await fakeService(head, {}, ISSUE);
+  const clefCalls: string[] = [];
+  let templateAttempt = 0;
+  const clefUrl = await fakeClef((q) => {
+    if (/pull request `template`/.test(q)) return ++templateAttempt === 1 ? 0.04 : 0.96;
+    return DEFECT_RE.test(q) ? 0.04 : 0.96;
+  }, clefCalls);
+
+  let workspace = '';
+  const seen: string[] = [];
+  const faux = fauxProvider({ models: [{ id: 'worker' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('checkout_task', { repository: 'acme/widgets', number: 12 }), { stopReason: 'toolUse' }),
+    async () => {
+      const repo = join(workspace, 'repo');
+      await mkdir(join(repo, '.github'), { recursive: true });
+      await writeFile(join(repo, '.github', 'PULL_REQUEST_TEMPLATE.md'), '## Summary\n## Rollback Plan\n- [ ] Tests added\n');
+      await writeFile(join(repo, 'app.ts'), 'export const a = 42;\n');
+      sh(repo, 'add', '.github/PULL_REQUEST_TEMPLATE.md', 'app.ts');
+      sh(repo, 'commit', '-qm', 'feat(app): set a to 42');
+      await mkdir(join(workspace, 'artifacts'), { recursive: true });
+      await writeFile(join(workspace, 'artifacts', 'pr.md'), '# feat(app): set a to 42\n\nSets `a` to 42.\n');
+      return fauxAssistantMessage(fauxToolCall('deliver', {}), { stopReason: 'toolUse' });
+    },
+    async (c) => {
+      seen.push(JSON.stringify(c.messages.at(-1)));
+      await writeFile(join(workspace, 'artifacts', 'pr.md'), '# feat(app): set a to 42\n\n## Summary\nSets `a` to 42.\n\n## Rollback Plan\nRevert the commit.\n\n- [x] Tests added\n');
+      return fauxAssistantMessage(fauxToolCall('deliver', {}), { stopReason: 'toolUse' });
+    },
+    (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Delivered.')),
+  ]);
+
+  const models = buildModels(parseDeployment({ defaultModel: 'clef/clef', providers: { clef: { baseUrl: clefUrl, api: 'systemone', apiKeyEnv: 'QUACK_CLEF_KEY', models: { clef: { contextWindow: 8192 } } } } }));
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const judge = await judgeManifest.session!({ maxRevisions: 2, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }, {}, []);
+  const session = await openSession({
+    dir: await tmp(),
+    models,
+    agent: {
+      model: { provider: m.provider, modelId: m.id },
+      extensions: [CodingTools, ...judge, ...githubSessionExtensions({
+        serviceUrl: service.url,
+        serviceToken: 'svc',
+        gitBaseUrl: base,
+        prDelivery: { pushMode: 'on_rubric_pass' },
+      })],
+    },
+  });
+  workspace = session.workspace;
+  try {
+    const out = await session.submit('Implement acme/widgets#12', 'pr-tpl-1', true);
+    assert.equal(out.status, 'done');
+    assert.match(seen[0]!, /matches_pr_template/);
+    assert.match(seen[1]!, /opened https:\/\/github\.com\/acme\/widgets\/pull\/13/);
+    assert.equal(templateAttempt, 2);
   } finally {
     await session.close();
   }

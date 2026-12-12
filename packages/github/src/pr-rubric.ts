@@ -35,6 +35,23 @@ const CI_BYPASS_RE = /\|\|\s*true\b|continue-on-error:\s*true\b/i;
 
 const MAX_HUNKS = 15;
 const MAX_HUNK_CHARS = 10_000;
+// Single-file GitHub PR template locations checked in precedence order (directory-form multi-templates are left as a no-op).
+const PR_TEMPLATE_PATHS = [
+  '.github/PULL_REQUEST_TEMPLATE.md',
+  '.github/pull_request_template.md',
+  'PULL_REQUEST_TEMPLATE.md',
+  'pull_request_template.md',
+  'docs/PULL_REQUEST_TEMPLATE.md',
+  'docs/pull_request_template.md',
+];
+
+async function readPrTemplate(api: ToolExecutionApi, dir: string, ctx: Context): Promise<string> {
+  for (const rel of PR_TEMPLATE_PATHS) {
+    const read = await api.env?.readTextFile(`${dir}/${rel}`, ctx);
+    if (read?.ok && read.value.trim()) return read.value.trim();
+  }
+  return '';
+}
 
 export type PrFacts = {
   commitProblems: string[];
@@ -221,11 +238,13 @@ export function prInputs(config: SessionConfig) {
       const parsed = parsePrArtifact(sealed.content);
       const summary = parsed ? `${parsed.title}\n\n${parsed.body}\n\nCommits:\n${parsed.commits.join('\n')}\n\nDiffstat:\n${parsed.diffStat}` : sealed.content;
       const emptyFacts: PrFacts = { commitProblems: [], dirtyTree: false, descriptionProblems: [], claimProblems: [], ciGamingProblems: [] };
-      return { prSummary: cut(summary, 6_000), prDiff: cut(summary, 12_000), scope: cut(summary, 3_500), task: '', hunks: '[]', testCoverage: '', facts: JSON.stringify(emptyFacts) };
+      return { prSummary: cut(summary, 6_000), prDiff: cut(summary, 12_000), prTemplate: '', scope: cut(summary, 3_500), task: '', hunks: '[]', testCoverage: '', facts: JSON.stringify(emptyFacts) };
     }
     const { facts, text, diff, runs } = await collectPrFacts(api, config, dir, t, ctx);
     const parsed = parsePrArtifact(sealed.content);
     const bodyText = text ?? (parsed ? `# ${parsed.title}\n\n${parsed.body}` : sealed.content);
+    const template = await readPrTemplate(api, dir, ctx);
+    const prTemplate = template ? JSON.stringify({ template: cut(template, 3_000), prBody: cut(bodyText, 4_000) }) : '';
     const fileDiffs = splitFileDiffs(diff).filter((f) => !LOCKFILE_RE.test(f.file));
     const hunks: PrHunkItem[] = fileDiffs.slice(0, MAX_HUNKS).map((f, i) => ({ id: `hunk-${i + 1}`, file: f.file, diff: cut(f.text, MAX_HUNK_CHARS) }));
     const runSummary = runs.slice(-20).map((r) => `${r.failed ? 'FAIL' : 'OK'}: ${r.command}`).join('\n');
@@ -246,6 +265,7 @@ export function prInputs(config: SessionConfig) {
     return {
       prSummary,
       prDiff,
+      prTemplate,
       scope: cut([`PR:\n${bodyText}`, task].filter(Boolean).join('\n\n'), 3_500),
       task: task ? JSON.stringify({ task, pr: cut(bodyText, 2_000), diffStat: parsed?.diffStat ?? '', diff: fitDiffs(fileDiffs, 7_000) }) : '',
       hunks: JSON.stringify(hunks),
@@ -299,11 +319,12 @@ function nonEmptyWhole(from: string) {
 }
 registerSplitter('github.prTask', nonEmptyWhole('task'));
 registerSplitter('github.prTestCoverage', nonEmptyWhole('testCoverage'));
+registerSplitter('github.prTemplate', nonEmptyWhole('prTemplate'));
 
 /** Decision rubric for `github.pr` artifacts: deterministic git/claim/CI-gaming gates plus atomic Clef checks. */
 export const prRubric: Rubric = {
   name: 'github.pr',
-  version: 1,
+  version: 2,
   threshold: 0.8,
   criteria: [
     {
@@ -321,6 +342,7 @@ export const prRubric: Rubric = {
         { id: 'claims_verified', label: 'Diff & run claims verified', weight: 'gate', code: checkClaimsVerified },
         { id: 'description_explains_why', label: 'PR description omits why the change is needed', weight: 2 },
         { id: 'description_matches_diff', label: 'PR description contradicts diff or recorded runs', weight: 3 },
+        { id: 'matches_pr_template', label: 'PR description omits required sections from repository PR template', weight: 4 },
       ],
     },
     {
@@ -357,6 +379,7 @@ export const prDeclaration: Declaration = {
     facts: { split: { name: 'whole', from: 'facts' }, piece: 'facts' },
     pr_summary: { split: { name: 'whole', from: 'prSummary' }, piece: 'pr' },
     pr_diff: { split: { name: 'whole', from: 'prDiff' }, piece: 'pr' },
+    pr_template: { split: { name: 'github.prTemplate', from: 'prTemplate' }, piece: 'template' },
     task: { split: { name: 'github.prTask', from: 'task' }, piece: 'task' },
     test_coverage: { split: { name: 'github.prTestCoverage', from: 'testCoverage' }, piece: 'coverage' },
     hunk: { split: { name: 'github.prHunks', from: 'hunks' }, piece: 'hunk', context: { scope: { name: 'whole', from: 'scope' } } },
@@ -372,6 +395,11 @@ export const prDeclaration: Declaration = {
       aggregate: { name: 'all' },
       decisionModel: PASS_ONLY,
       question: defect('Does the PR description claim changes, behaviors, or test results that are absent from or contradicted by the diff and recorded bash runs?'),
+    },
+    matches_pr_template: {
+      scope: 'pr_template',
+      aggregate: { name: 'all' },
+      question: yes('Does `prBody` follow the repository pull request `template`, filling in its required sections and checklists meaningfully rather than leaving boilerplate placeholders blank or deleting required sections?'),
     },
     scope_creep: {
       scope: 'hunk',

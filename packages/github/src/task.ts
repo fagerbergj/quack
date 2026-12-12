@@ -102,7 +102,20 @@ async function sealAndLinkPr(
   const finalPayload: PrArtifactPayload = { ...args.prPayload, ...extra };
   const { artifact: prArtifact } = await sealContent(api, prKind, JSON.stringify(finalPayload, null, 2), ctx);
   if (args.verdict) await attachVerdict(api, PR_KIND, prArtifact.version, args.verdict as never, ctx);
-  await attachLink(api, PR_KIND, prArtifact.version, link, ctx);
+  const [owner = '', repo = ''] = finalPayload.repository.split('/');
+  const meta = {
+    owner,
+    repo,
+    fullRepo: finalPayload.repository,
+    ...(finalPayload.prNumber !== undefined && { number: finalPayload.prNumber }),
+    headSha: finalPayload.headSha,
+    headRef: finalPayload.headRef,
+    baseRef: finalPayload.baseRef,
+    title: finalPayload.title,
+    state: finalPayload.state,
+    url: finalPayload.prUrl ?? link.url,
+  };
+  await attachLink(api, PR_KIND, prArtifact.version, { ...link, meta }, ctx);
 }
 
 // The issue case of a push: pushes the branch, opens the PR (with optional draft/autoLabel), and records PullRequestDoc for follow-up rounds.

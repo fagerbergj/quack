@@ -103,8 +103,22 @@ test('deliver with pushMode=on_rubric_pass seals github.pr with rubric verdict a
     const prArtifact = latestSealed(doc, PR_KIND)!;
     assert.ok(prArtifact, 'github.pr artifact sealed');
     assert.equal((prArtifact.verdict as { passed?: boolean })?.passed, true);
-    assert.deepEqual(prArtifact.links, [{ label: 'Opened', url: 'https://github.com/acme/widgets/pull/13' }]);
+    assert.equal(prArtifact.links?.length, 1);
+    assert.equal(prArtifact.links![0]!.label, 'Opened');
+    assert.equal(prArtifact.links![0]!.url, 'https://github.com/acme/widgets/pull/13');
     const parsed = parsePrArtifact(prArtifact.content)!;
+    assert.deepEqual(prArtifact.links![0]!.meta, {
+      owner: 'acme',
+      repo: 'widgets',
+      fullRepo: 'acme/widgets',
+      number: 13,
+      headSha: parsed.headSha,
+      headRef: 'quack/12-add-cache-ttl',
+      baseRef: 'main',
+      title: 'feat(app): set a to 42',
+      state: 'draft',
+      url: 'https://github.com/acme/widgets/pull/13',
+    });
     assert.equal(parsed.title, 'feat(app): set a to 42');
     assert.equal(parsed.issueNumber, 12);
     assert.equal(parsed.prNumber, 13);

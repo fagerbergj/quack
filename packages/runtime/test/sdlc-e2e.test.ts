@@ -189,3 +189,62 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   assert.deepEqual({ key: submissions[8]!.key, agent: submissions[8]!.agent, trust: submissions[8]!.trust }, { key: 'github:acme/internal#5', agent: 'quack', trust: 'private' });
   assert.deepEqual({ key: submissions[9]!.key, agent: submissions[9]!.agent, trust: submissions[9]!.trust }, { key: 'github:acme/internal#5', agent: 'quack', trust: 'private' });
 });
+
+test('artifact-driven PR delivery triggers review with propagated trust and CI failure routes to linked session', async () => {
+  const existingSessions = new Set<string>();
+  const submissions: Array<{ key: string; agent: string; trust: string | null; input: string }> = [];
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    const u = new URL(url);
+    const m = /^\/sessions\/([^/]+)(\/invocations)?$/.exec(u.pathname);
+    const key = m ? decodeURIComponent(m[1]!) : '';
+    if (!init?.method || init.method === 'GET') return { ok: existingSessions.has(key), status: existingSessions.has(key) ? 200 : 404, json: async () => ({}) };
+    const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as { input: string };
+    existingSessions.add(key);
+    submissions.push({ key, agent: u.searchParams.get('agent') ?? '', trust: u.searchParams.get('trust'), input: body.input });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const stream = appStream(async () => new Set(['github', 'schedules']), async (key) => (key.includes('acme/widgets') ? 'public' : 'private'));
+  const schedules = createSchedulesService({
+    distributorUrl: 'http://distributor',
+    dbPath: ':memory:',
+    fetch: fetchStub,
+    subscribe: stream.subscriber('schedules', ['*']),
+    jobs: {
+      'sdlc/pr-delivered-review': {
+        agent: 'quack',
+        on: { event: 'artifact.delivered', match: { kind: 'github.pr' } },
+        sessionKey: 'github:{{meta.fullRepo}}#{{meta.number}}',
+        title: 'Review {{meta.fullRepo}}#{{meta.number}}: {{meta.title}}',
+        input: 'Review {{meta.fullRepo}}#{{meta.number}} at {{meta.headSha}} ({{where}})',
+      },
+      'sdlc/ci-to-fix': {
+        agent: 'quack',
+        on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, when: { maxRounds: 2, roundKey: 'ci:{{fullRepo}}#{{number}}' } },
+        sessionKey: '{{linkedSession}}',
+        input: 'CI failed on {{fullRepo}}#{{number}} ({{headSha}})',
+      },
+    },
+  });
+  cleanups.push(() => { void schedules.stop(); });
+
+  await stream.publish('impl:acme/widgets#10', [{
+    seq: 1, id: 'artifact:github.pr:1:delivered:https://github.com/acme/widgets/pull/42', at: 1, type: 'artifact.delivered',
+    data: {
+      kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42',
+      meta: { owner: 'acme', repo: 'widgets', fullRepo: 'acme/widgets', number: 42, headSha: 'sha1', headRef: 'quack/10', baseRef: 'main', title: 'feat: TTL', state: 'open', url: 'https://github.com/acme/widgets/pull/42' },
+    },
+  }]);
+  await flushMicrotasks();
+  assert.equal(submissions.length, 1);
+  assert.deepEqual(submissions[0], { key: 'github:acme/widgets#42', agent: 'quack', trust: 'public', input: 'Review acme/widgets#42 at sha1 (Opened)' });
+
+  // CI failure on PR #42 routes back to the linked implementer session `impl:acme/widgets#10`.
+  stream.emit({
+    id: 'github:ci-1', type: 'github.pr.checks_completed', trust: 'public',
+    data: { fullRepo: 'acme/widgets', number: 42, headSha: 'sha1', conclusion: 'failure' },
+  });
+  await flushMicrotasks();
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(submissions[1], { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public', input: 'CI failed on acme/widgets#42 (sha1)' });
+});

@@ -109,6 +109,9 @@ test('the gate is on for a session that was handed the distributor and its launc
 test('the shipped quack definition loads with the home tools, offering every extension\'s actions', async () => {
   const agent = await loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog);
   assert.match(agent.instructions!, /^You are Quack, a generalist assistant/);
+  // Every extension must have a unique name so pi-durable's registry does not drop sibling artifact extensions.
+  const extNames = agent.extensions!.map((e) => e.name);
+  assert.equal(new Set(extNames).size, extNames.length, `duplicate extension names: ${extNames.join(', ')}`);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'artifact_schema', 'ask_design_question', 'ask_question', 'bash',
