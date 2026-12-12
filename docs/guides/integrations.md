@@ -6,6 +6,8 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
 
 `@quack/github` receives GitHub webhooks, emits trust-tagged domain events (`trust: "public"` for public repositories, `trust: "private"` for private repositories) so `@quack/schedules` triggers can route them to `quack.{{trust}}` (`quack.public` or `quack.private`), mirrors pull request status into the web UI, and posts judged reviews or pull requests.
 
+> **Trust stickiness:** A session key's initial trust tier is permanent for that session (a `trust: "public"` event cannot enter an already-bound `quack.private` session and returns HTTP `409`). Setting `trust: "public"` on a schedule trigger clamps both the submission trust and `agent: "quack.{{trust}}"` to `quack.public` (matching the `review_pull_request` Home action).
+
 ### Configuration
 
 1. Create a GitHub App with Pull Requests, Issues, and Contents permissions, generate a private key `.pem`, and set a webhook secret.
