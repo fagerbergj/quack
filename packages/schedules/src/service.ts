@@ -146,7 +146,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const effectiveTrust = minTrust(event.trust, s.trust);
     const vars = effectiveTrust ? { ...scopedVars, trust: effectiveTrust } : scopedVars;
     const title = s.title ? renderTemplate(s.title, vars) : undefined;
-    const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() };
+    const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() || s.agent! };
     return {
       key: targetKey, ...target, trust: effectiveTrust,
       input: renderTemplate(s.input, vars), requestId: `trigger:${s.id}:${dedupeKey}`,

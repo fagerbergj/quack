@@ -85,7 +85,7 @@ test('implementation.plan approval gate: write -> submit_plan -> request changes
     const session = await openSession({
       dir,
       models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...githubSessionExtensions({ role: 'implementer', serviceUrl: 'http://127.0.0.1:1', serviceToken: 't' })] },
+      agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...githubSessionExtensions({ role: 'all', serviceUrl: 'http://127.0.0.1:1', serviceToken: 't' })] },
     });
     try {
       await session.root.commit(async (tx) => { await tx.doc(Approvals, session.root.id); }, ctx);

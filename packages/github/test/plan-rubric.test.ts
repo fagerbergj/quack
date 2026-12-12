@@ -140,7 +140,7 @@ Create \`src/helper.ts\` exporting \`value()\` and import \`helper\` inside \`ap
   const session = await openSession({
     dir: await tmp(),
     models,
-    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...githubSessionExtensions({ role: 'implementer', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...githubSessionExtensions({ role: 'all', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
   });
   workspace = session.workspace;
   try {
@@ -219,7 +219,7 @@ Add a helper module.
   const session = await openSession({
     dir: await tmp(),
     models,
-    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...githubSessionExtensions({ role: 'implementer', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, ...githubSessionExtensions({ role: 'all', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
   });
   workspace = session.workspace;
   try {

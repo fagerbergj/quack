@@ -276,8 +276,13 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
   return {
     handle,
     sync,
-    start() {
-      if (pollMs && pollMs > 0) void sync().catch((err) => console.warn(`remarkable: initial sync failed: ${String(err)}`)).finally(armPoll);
+    async start() {
+      if (!pollMs || pollMs <= 0) return;
+      try {
+        await sync();
+      } finally {
+        armPoll();
+      }
     },
     /** Resolves when every queued submission has been answered. */
     settled: () => queue.drained(),

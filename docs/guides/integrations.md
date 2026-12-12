@@ -4,20 +4,20 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
 
 ## GitHub (`@quack/github`)
 
-`@quack/github` receives GitHub webhooks, triggers isolated `quack.reviewer` (alias `reviewer`) and `quack.implementer` (alias `implementer`) profile sessions, mirrors pull request status into the web UI, and posts approved reviews or pull requests.
+`@quack/github` receives GitHub webhooks, emits trust-tagged domain events (`trust: "public"` for public repositories, `trust: "private"` for private repositories) so `@quack/schedules` triggers can route them to `quack.{{trust}}` (`quack.public` or `quack.private`), mirrors pull request status into the web UI, and posts judged reviews or pull requests.
 
 ### Configuration
 
 1. Create a GitHub App with Pull Requests, Issues, and Contents permissions, generate a private key `.pem`, and set a webhook secret.
 2. Expose `POST /apps/github/webhook` (or rewrite `/github/webhook` to `/apps/github/webhook` at your reverse proxy) without SSO; the extension verifies GitHub HMAC signatures.
-3. Add `github` under `extensions` in `deployment.json`:
+3. Add `github` under `extensions` in `deployment.json` (set `webhookRouting: "events"` when routing reviews, re-reviews, and comments through `@quack/schedules` event triggers):
 
 ```json
 {
   "extensions": {
     "github": {
       "settings": {
-        "implementerAgent": "implementer",
+        "webhookRouting": "events",
         "issueBase": {
           "owner/repo": "main"
         }
@@ -47,7 +47,7 @@ curl -s -w " HTTP=%{http_code}\n" -X POST https://<your-quack-host>/github/webho
 
 ### Configuration
 
-1. Add `"remarkable": {}` under `extensions` in `deployment.json` (no extension settings keys exist).
+1. Add `"remarkable": {}` under `extensions` in `deployment.json`. The extension periodically polls `rmfakecloud` (`pollIntervalMs`, default `300000` / 5 minutes; set `0` to disable polling) and emits `remarkable.document.changed` (`trust: "private"`) once per new or modified notebook version so `@quack/schedules` can trigger `remarkable.ingest` declaratively. You can also trigger a sync manually via `POST /apps/remarkable/sync`.
 2. Set the required environment variables on the distributor:
 
 - `RMFAKECLOUD_URL` - Base URL of your `rmfakecloud` instance (for example, `http://rmfakecloud:3000`).

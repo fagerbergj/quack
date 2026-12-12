@@ -4,19 +4,8 @@ import { createRmClient } from './client.ts';
 import { INGEST_WORKFLOW, ingestFromEnv } from './ingest/index.ts';
 import { transcriptKind } from './ingest/transcript.ts';
 import { createRemarkableService } from './service.ts';
+import { DEFAULT_POLL_INTERVAL_MS, settingsProblems, type RemarkableSettings } from './settings.ts';
 import { remarkableSessionExtensions } from './tools.ts';
-
-type RemarkableSettings = { pollIntervalMs?: number };
-
-const settingsProblems = (raw: unknown): string[] => {
-  if (raw === undefined) return [];
-  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return ['remarkable settings must be an object'];
-  const o = raw as Record<string, unknown>;
-  const unknown = Object.keys(o).filter((k) => k !== 'pollIntervalMs').map((k) => `${k} is not a remarkable setting`);
-  const poll = o.pollIntervalMs;
-  const badPoll = poll !== undefined && (typeof poll !== 'number' || !Number.isInteger(poll) || poll < 10_000);
-  return [...unknown, ...(badPoll ? ['pollIntervalMs must be an integer >= 10000'] : [])];
-};
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
   const value = env[name];
@@ -30,6 +19,7 @@ const INGEST_PROMPT = readFileSync(new URL('./ingest/prompt.md', import.meta.url
 
 export const manifest: ExtensionManifest = {
   name: 'remarkable',
+  trust: 'private',
   optional: ['workflows'],
   settings: settingsProblems,
   listen: ['artifact.sealed'],
@@ -50,7 +40,8 @@ export const manifest: ExtensionManifest = {
   pages: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/ingest' }, { method: 'POST', path: '/sync' }],
   app: (ctx) => {
     const { dbPath, distributorUrl, fetch, env, settings } = ctx;
-    const { pollIntervalMs } = checkedSettings<RemarkableSettings>('remarkable', settings, settingsProblems) ?? {};
+    const parsed = checkedSettings<RemarkableSettings>('remarkable', settings, settingsProblems) ?? {};
+    const pollIntervalMs = parsed.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     return createRemarkableService({
       dbPath,
       distributorUrl,
