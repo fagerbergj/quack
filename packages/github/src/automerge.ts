@@ -1,5 +1,6 @@
 import type { TriggerActionResult } from '@quack/sdk';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
+import { allCheckRuns, allReviews } from './feedback.ts';
 import type { AutoMergeSettings, MergeMethod } from './settings.ts';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
@@ -19,10 +20,13 @@ type RawReview = { user?: { login?: string }; state?: string; commit_id?: string
 
 const fail = (status: number, detail: string): TriggerActionResult => ({ ok: false, status, detail });
 
+const parsePositiveInt = (v: unknown): number =>
+  typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : typeof v === 'string' && /^[1-9]\d*$/.test(v.trim()) ? Number(v.trim()) : NaN;
+
 function parseMergeParams(params: Record<string, unknown>, policy: AutoMergeSettings): ParsedMerge | TriggerActionResult {
   const owner = typeof params.owner === 'string' ? params.owner.trim() : '';
   const repo = typeof params.repo === 'string' ? params.repo.trim() : '';
-  const number = Number(params.number);
+  const number = parsePositiveInt(params.number);
   const headSha = typeof params.headSha === 'string' ? params.headSha.trim().toLowerCase() : '';
   const allowedMethods = policy.methods?.length ? policy.methods : (['squash'] as MergeMethod[]);
   const method = (typeof params.method === 'string' && params.method.trim() ? params.method.trim().toLowerCase() : allowedMethods[0]!) as MergeMethod;
@@ -45,7 +49,7 @@ function latestReviewsByUser(reviews: RawReview[]): Map<string, { state: string;
 
 async function checkReviews(app: GithubApp, owner: string, repo: string, number: number, headSha: string): Promise<TriggerActionResult | undefined> {
   const botLogin = `${(await app.slug()).toLowerCase()}[bot]`;
-  const reviews = ((await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}/reviews?per_page=100`)).json ?? []) as RawReview[];
+  const reviews = (await allReviews(app, owner, repo, `/repos/${owner}/${repo}/pulls/${number}`)) as RawReview[];
   const latest = latestReviewsByUser(reviews);
   const appReview = latest.get(botLogin);
   if (!appReview || appReview.state !== 'APPROVED' || appReview.commitId !== headSha) {
@@ -57,10 +61,7 @@ async function checkReviews(app: GithubApp, owner: string, repo: string, number:
 }
 
 async function checkCommitCi(app: GithubApp, owner: string, repo: string, headSha: string): Promise<TriggerActionResult | undefined> {
-  const checksBody = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/commits/${headSha}/check-runs?per_page=100`)).json as {
-    check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }>;
-  } | undefined;
-  const runs = checksBody?.check_runs ?? [];
+  const runs = await allCheckRuns(app, owner, repo, headSha);
   if (!runs.length) return fail(409, `no check runs recorded for ${headSha.slice(0, 8)}`);
   const bad = runs.find((r) => r.status !== 'completed' || !PASSING_CONCLUSIONS.has(String(r.conclusion ?? '').toLowerCase()));
   if (bad) return fail(409, `check run "${bad.name ?? 'unknown'}" is ${bad.status}/${bad.conclusion ?? 'none'}`);

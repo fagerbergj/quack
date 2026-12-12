@@ -224,21 +224,8 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return true;
   }
 
-  async function fireActionTrigger(s: Schedule, vars: Record<string, unknown>, event: LoopEvent, out: EventDispatchResult) {
-    if (!config.invokeAction) return;
-    const resolved = resolveActionParams(s.params, vars);
-    if (!resolved) return;
-    const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, vars) : event.id;
-    if (!dedupeKey || store.hasRun(s.id, dedupeKey)) return;
-    const maxRounds = s.on?.when?.maxRounds;
-    const roundKey = maxRounds ? renderTemplate(s.on?.when?.roundKey ?? s.action!, vars) : undefined;
-    if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
-      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
-      out.capped++;
-      return;
-    }
+  function recordActionResult(s: Schedule, dedupeKey: string, roundKey: string | undefined, res: { ok: boolean; status?: number }, out: EventDispatchResult) {
     const atIso = now().toISOString();
-    const res = await config.invokeAction(s.action!, resolved, { trust: minTrust(event.trust, s.trust), event }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
     if (res.ok) {
       store.recordRun(s.id, dedupeKey, 'fired', atIso);
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
@@ -247,6 +234,23 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       store.recordRun(s.id, dedupeKey, 'dropped', atIso);
       out.dropped++;
     }
+  }
+
+  async function fireActionTrigger(s: Schedule, vars: Record<string, unknown>, event: LoopEvent, out: EventDispatchResult) {
+    if (!config.invokeAction) return;
+    const resolved = resolveActionParams(s.params, vars);
+    const dedupeKey = resolved ? (s.dedupeKey ? renderStrictTemplate(s.dedupeKey, vars) : event.id) : undefined;
+    if (!resolved || !dedupeKey || store.hasRun(s.id, dedupeKey)) return;
+    const maxRounds = s.on?.when?.maxRounds;
+    const roundKey = maxRounds ? renderStrictTemplate(s.on?.when?.roundKey ?? s.action!, vars) : undefined;
+    if (maxRounds && !roundKey) return;
+    if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
+      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
+      out.capped++;
+      return;
+    }
+    const res = await config.invokeAction(s.action!, resolved, { trust: minTrust(event.trust, s.trust), event }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
+    recordActionResult(s, dedupeKey, roundKey, res, out);
   }
 
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {

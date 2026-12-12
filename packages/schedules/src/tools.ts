@@ -37,7 +37,7 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
         whenBusy: { type: 'string', description: 'Busy-session behavior for event triggers: queue | steer | drop' },
         deadline: { type: 'string', description: 'Optional ISO-8601 timestamp after which delayed occurrences are skipped as missed' },
       },
-      required: ['id', 'sessionKey', 'input'],
+      required: ['id'],
       additionalProperties: true,
     },
     annotations: { destructiveHint: true },
@@ -66,9 +66,10 @@ export function schedulesMcpTools(deps: SchedulesMcpDeps): McpToolDef[] {
         if (!items.length) return { text: 'No schedules configured.' };
         const lines = items.map((s) => {
           const when = s.on ? `on="${s.on.event}"` : s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
-          const target = s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
+          const target = s.action ? `action=${s.action}` : s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
+          const sessionPart = s.sessionKey ? ` | session=${s.sessionKey}` : '';
           const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : [])];
-          return `- ${s.id} | ${target} | session=${s.sessionKey} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
+          return `- ${s.id} | ${target}${sessionPart} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
         });
         return { text: lines.join('\n') };
       },

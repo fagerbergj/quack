@@ -834,4 +834,34 @@ test('event triggers can target a deterministic action with strict param templat
   assert.equal(retried.fired, 1, '5xx failure was not recorded so redelivery succeeds');
 });
 
+test('schedules MCP lists and upserts action triggers without requiring session fields, and time schedules reject templated params', async () => {
+  const { api } = await start(':memory:');
+  const bad = await put(api, { id: 'cron-action', action: 'github.merge_pull_request', params: { owner: '{{owner}}' }, cron: '0 8 * * *' });
+  assert.equal(bad.status, 400);
+
+  const created = await put(api, {
+    id: 'sdlc/auto-merge',
+    action: 'github.merge_pull_request',
+    params: { owner: '{{owner}}' },
+    on: { event: 'github.pr.review_submitted' },
+  });
+  assert.equal(created.status, 201);
+
+  const callMcp = async (name: string, args: Record<string, unknown> = {}) => {
+    const res = await api('POST', '/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } });
+    return (res.json as { result: { content: Array<{ text: string }> } }).result.content[0]!.text;
+  };
+  const listed = await callMcp('schedules_list');
+  assert.match(listed, /sdlc\/auto-merge \| action=github\.merge_pull_request \| on="github\.pr\.review_submitted"/);
+  assert.doesNotMatch(listed, /agent=undefined|session=undefined/);
+
+  const upserted = await callMcp('schedules_upsert', {
+    id: 'mcp/auto-merge',
+    action: 'github.merge_pull_request',
+    params: { owner: '{{owner}}' },
+    on: { event: 'github.pr.review_submitted' },
+  });
+  assert.match(upserted, /Created schedule "mcp\/auto-merge"/);
+});
+
 

@@ -73,6 +73,26 @@ export function formatMatchFilters(match?: EventTriggerDef['match'], notMatch?: 
   return matchChips(match, notMatch).map((c) => c.text).join(', ');
 }
 
+/** Parses comma-separated `key=value` action parameters into a typed map. */
+export function parseActionParams(raw: string): Record<string, string | number | boolean> | undefined {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const pair of parts) {
+    const eq = pair.indexOf('=');
+    const k = eq > 0 ? pair.slice(0, eq).trim() : '';
+    const v = eq > 0 ? pair.slice(eq + 1).trim() : '';
+    if (!k || !v) throw new Error(`Invalid param "${pair}"; expected key=value`);
+    out[k] = v === 'true' ? true : v === 'false' ? false : v;
+  }
+  return out;
+}
+
+/** Formats action parameters back into comma-separated `key=value` form. */
+export function formatActionParams(params?: Record<string, string | number | boolean>): string {
+  return params ? Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(', ') : '';
+}
+
 /** Compact relative age for a recent ISO timestamp (e.g. `12m ago`, `3h ago`, `2d ago`). */
 export function relativeAge(iso: string | null, nowMs: number): string | undefined {
   if (!iso) return undefined;

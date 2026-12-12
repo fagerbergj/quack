@@ -7,7 +7,7 @@ import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, 
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, getTriggerCatalog, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
 import { EventTriggersView } from './EventTriggers.tsx';
-import { parseMatchFilters } from './trigger-graph.ts';
+import { parseActionParams, parseMatchFilters } from './trigger-graph.ts';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -184,20 +184,6 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
 const NO_CATALOG: TriggerCatalog = { events: [], actions: [] };
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
-
-function parseActionParams(raw: string): Record<string, string | number | boolean> | undefined {
-  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!parts.length) return undefined;
-  const out: Record<string, string | number | boolean> = {};
-  for (const pair of parts) {
-    const eq = pair.indexOf('=');
-    const k = eq > 0 ? pair.slice(0, eq).trim() : '';
-    const v = eq > 0 ? pair.slice(eq + 1).trim() : '';
-    if (!k || !v) throw new Error(`Invalid param "${pair}"; expected key=value`);
-    out[k] = v === 'true' ? true : v === 'false' ? false : v;
-  }
-  return out;
-}
 
 function parseMaxRounds(raw: string): number | undefined {
   const trimmed = raw.trim();

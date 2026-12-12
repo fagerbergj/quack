@@ -27,8 +27,16 @@ function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings) {
     asInstallation: async (_owner, _repo, method, path, body) => {
       calls.push({ method, path, body });
       if (method === 'GET' && /\/pulls\/\d+$/.test(path)) return { status: state.pr ? 200 : 404, json: state.pr, link: '' };
-      if (method === 'GET' && /\/pulls\/\d+\/reviews/.test(path)) return { status: 200, json: state.reviews ?? [], link: '' };
-      if (method === 'GET' && /\/check-runs/.test(path)) return { status: 200, json: { check_runs: state.checkRuns ?? [] }, link: '' };
+      if (method === 'GET' && /\/pulls\/\d+\/reviews/.test(path)) {
+        const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? '1');
+        const all = state.reviews ?? [];
+        return { status: 200, json: all.slice((page - 1) * 100, page * 100), link: '' };
+      }
+      if (method === 'GET' && /\/check-runs/.test(path)) {
+        const page = Number(/[?&]page=(\d+)/.exec(path)?.[1] ?? '1');
+        const all = state.checkRuns ?? [];
+        return { status: 200, json: { check_runs: all.slice((page - 1) * 100, page * 100) }, link: '' };
+      }
       if (method === 'GET' && path.endsWith('/status')) return { status: 200, json: state.commitStatus ?? { state: 'pending', statuses: [] }, link: '' };
       if (method === 'PUT' && /\/pulls\/\d+\/merge$/.test(path)) {
         const status = state.mergeStatus ?? 200;
@@ -122,4 +130,27 @@ test('merge_pull_request refuses stale head, draft/closed PR, failing or missing
   }, defaultPolicy);
   assert.equal((await humanBlocked.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
   humanBlocked.svc.stop();
+});
+
+test('merge_pull_request paginates reviews and check runs past page 1 and rejects non-integer PR numbers', async () => {
+  const fillerReviews = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, user: { login: `bot${i}` }, state: 'COMMENTED', commit_id: SHA }));
+  const pagedBlocker = makeHarness({
+    ...greenState(),
+    reviews: [
+      ...fillerReviews,
+      { id: 101, user: { login: 'quack-jason[bot]' }, state: 'APPROVED', commit_id: SHA },
+      { id: 102, user: { login: 'jason' }, state: 'CHANGES_REQUESTED', commit_id: SHA },
+    ],
+  }, defaultPolicy);
+  assert.equal((await pagedBlocker.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+
+  const passing100 = Array.from({ length: 100 }, (_, i) => ({ name: `ok-${i}`, status: 'completed', conclusion: 'success' }));
+  const pagedFailure = makeHarness({
+    ...greenState(),
+    checkRuns: [...passing100, { name: 'late-fail', status: 'completed', conclusion: 'failure' }],
+  }, defaultPolicy);
+  assert.equal((await pagedFailure.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+
+  const badNum = makeHarness(greenState(), defaultPolicy);
+  assert.equal((await badNum.svc.invokeAction!('merge_pull_request', { ...mergeParams, number: true }, { trust: 'public' })).status, 400);
 });

@@ -108,11 +108,12 @@ function validateWindow(s: Schedule) {
 
 const ACTION_RE = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/;
 
-function validateParams(params: unknown) {
+function validateParams(params: unknown, allowTemplates: boolean) {
   if (params === undefined) return;
   if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new Error('params must be an object');
   for (const [k, v] of Object.entries(params)) {
     if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') throw new Error(`params.${k} must be a string, number, or boolean`);
+    if (!allowTemplates && typeof v === 'string' && v.includes('{{')) throw new Error(`params.${k} cannot use {{...}} templates without an event trigger`);
   }
 }
 
@@ -123,7 +124,7 @@ function validateTarget(s: Schedule) {
   if (Number(hasAgent) + Number(hasWorkflow) + Number(hasAction) !== 1) throw new Error('need exactly one of agent, workflow, or action');
   if (hasAction) {
     if (!ACTION_RE.test(s.action!)) throw new Error('action must be <app>.<name>');
-    validateParams(s.params);
+    validateParams(s.params, Boolean(s.on));
     return;
   }
   if (s.params !== undefined) throw new Error('params is only valid with action');
