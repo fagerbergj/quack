@@ -6,6 +6,7 @@ import type { ResearchConfig } from './tools.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'research',
+  trust: 'public',
   optional: ['judge'],
   validate: researchConfigProblems,
   actions: [researchQuestion],

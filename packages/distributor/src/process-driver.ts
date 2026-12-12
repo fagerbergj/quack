@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
-import { duplicateTargetProblems, expandBundleProfiles, resolveTargetBundle, type WorkflowBundle } from '@quack/sdk';
+import { duplicateTargetProblems, expandBundleProfiles, resolveTargetBundle, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
@@ -26,8 +26,8 @@ export class AgentError extends Error {
 }
 
 export type HostDriver = {
-  /** Starts the session's process if it is not running and returns its base URL. A new session is bound to `agent` (default: the deployment's). */
-  ensure(key: string, agent?: string): Promise<string>;
+  /** Starts the session's process if it is not running and returns its base URL. A new session is bound to `agent` (default: the deployment's) and `trust` (default: `'private'`). */
+  ensure(key: string, agent?: string, trust?: TrustLevel): Promise<string>;
   /** The agent the session is bound to; undefined for a session that does not exist yet. */
   agentOf(key: string): Promise<string | undefined>;
   /** Binds an existing session to `agent` from its next start; the caller has checked no run is active and stops the process. 404 for an unknown agent. */
@@ -159,7 +159,7 @@ const CRASH_BUDGET = 3;
 const CRASH_WINDOW_MS = 60_000;
 
 // Shared host-driver logic: the session registry, directories and lifecycle bookkeeping; `launch` is the part that differs per host.
-export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
+export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** Extensions safe for `trust: 'public'` sessions; all others are stripped at pin time. */ publicExtensions?: ReadonlySet<string>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
   const workflowList = opts.workflows ?? [];
   const children = new Map<string, Child>();
   const starting = new Map<string, Promise<string>>();
@@ -290,34 +290,66 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     return Boolean(ra && rb && ra.name === rb.name);
   }
 
-  async function pinTarget(resolved: ResolvedTarget, dir: string, isNew: boolean): Promise<boolean> {
-    if (resolved.workflow) return (await writeWorkflowSnapshot(resolved.workflow, dir)), true;
-    if (resolved.path) return (await snapshot(resolved.name, resolved.path, dir, isNew)), true;
+  function filterDefByTrust(def: Record<string, unknown>, trust: TrustLevel | undefined): Record<string, unknown> {
+    if (trust !== 'public' || !opts.publicExtensions || !def.extensions || typeof def.extensions !== 'object') return def;
+    const filtered = Object.fromEntries(Object.entries(def.extensions as Record<string, unknown>).filter(([k]) => opts.publicExtensions!.has(k)));
+    return { ...def, extensions: filtered };
+  }
+
+  async function applyPublicFilter(jsonPath: string, trust: TrustLevel | undefined) {
+    if (trust !== 'public' || !opts.publicExtensions) return;
+    const def = await readJson(jsonPath).catch(() => null);
+    if (!def || typeof def !== 'object') return;
+    await writeFile(jsonPath, JSON.stringify(filterDefByTrust(def as Record<string, unknown>, trust), null, 2));
+  }
+
+  async function pinTarget(resolved: ResolvedTarget, dir: string, isNew: boolean, trust?: TrustLevel): Promise<boolean> {
+    if (resolved.workflow) {
+      await writeWorkflowSnapshot({ ...resolved.workflow, definition: filterDefByTrust(resolved.workflow.definition, trust) }, dir);
+      return true;
+    }
+    if (resolved.path) {
+      await snapshot(resolved.name, resolved.path, dir, isNew);
+      await applyPublicFilter(join(dir, SNAPSHOT, 'agent.json'), trust);
+      return true;
+    }
     return false;
   }
 
+  const trustOf = async (key: string): Promise<TrustLevel> => ((await readText(join(sessionDir(key), 'trust'))) === 'public' ? 'public' : 'private');
+
+  async function assertBindAllowed(key: string, recorded: string | undefined, requested: string | undefined, trust: TrustLevel | undefined) {
+    if (recorded === undefined) {
+      if (!SESSION_KEY.test(key)) throw new AgentError(400, 'a session key is 1 to 200 of A-Z a-z 0-9 : / # . _ @ -');
+      return;
+    }
+    if (trust === 'public' && (await trustOf(key)) !== 'public') {
+      throw new AgentError(409, `public event cannot target private session ${key}`);
+    }
+    if (requested && !(await sameAgent(recorded, requested))) {
+      throw new AgentError(409, `session runs agent ${recorded}, not ${requested}`);
+    }
+  }
+
   // Only a submission that starts a run may change the role (see rebind); any other request must agree with the record.
-  async function bind(key: string, requested?: string): Promise<{ name: string; path: string | undefined }> {
+  async function bind(key: string, requested?: string, trust?: TrustLevel): Promise<{ name: string; path: string | undefined }> {
     const dir = sessionDir(key);
     const snapshotDir = join(dir, SNAPSHOT);
     const recorded = await readText(join(dir, 'agent'));
-    // Where a key is born it must be one the Sessions API and the lifecycle channel can address.
-    if (recorded === undefined && !SESSION_KEY.test(key)) throw new AgentError(400, 'a session key is 1 to 200 of A-Z a-z 0-9 : / # . _ @ -');
-    if (recorded !== undefined && requested && !(await sameAgent(recorded, requested))) {
-      throw new AgentError(409, `session runs agent ${recorded}, not ${requested}`);
-    }
+    await assertBindAllowed(key, recorded, requested, trust);
     // A recorded session with no snapshot (pre-upgrade, or a lost copy) deliberately re-pins to the current definition once.
     if (recorded !== undefined && (await stat(snapshotDir).catch(() => null))) return { name: recorded, path: join(snapshotDir, 'agent.json') };
+    const effectiveTrust: TrustLevel = recorded !== undefined ? await trustOf(key) : (trust ?? 'private');
     const fallback = await defaultName();
     const rawName = recorded ?? requested ?? fallback;
     const resolved = await source(rawName, fallback);
-    const pinned = await pinTarget(resolved, dir, recorded === undefined);
+    const pinned = await pinTarget(resolved, dir, recorded === undefined, effectiveTrust);
     if (recorded === undefined) {
       await mkdir(dir, { recursive: true });
       await writeFile(join(dir, 'session-key'), key);
       await writeFile(join(dir, 'agent'), resolved.name);
-      const born = String(Date.now());
-      await writeFile(join(dir, 'created'), born);
+      if (effectiveTrust === 'public') await writeFile(join(dir, 'trust'), 'public');
+      await writeFile(join(dir, 'created'), String(Date.now()));
     }
     return { name: recorded ?? resolved.name, path: pinned ? join(snapshotDir, 'agent.json') : undefined };
   }
@@ -334,12 +366,17 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     if (!resolved?.path && !resolved?.workflow) {
       throw new AgentError(409, `session ${key} runs agent ${name}, which is no longer installed, so it has no current bundle to read live extension config from`);
     }
+    const trust = await trustOf(key);
     if (resolved.workflow) {
-      await writeFile(join(dir, CURRENT_AGENT_FILE), JSON.stringify(resolved.workflow.definition, null, 2));
+      await writeFile(join(dir, CURRENT_AGENT_FILE), JSON.stringify(filterDefByTrust(resolved.workflow.definition, trust), null, 2));
       return;
     }
-    if (key.startsWith('home:')) await snapshot(resolved.name, resolved.path!, dir, true);
+    if (key.startsWith('home:')) {
+      await snapshot(resolved.name, resolved.path!, dir, true);
+      await applyPublicFilter(join(dir, SNAPSHOT, 'agent.json'), trust);
+    }
     await cp(resolved.path!, join(dir, CURRENT_AGENT_FILE));
+    await applyPublicFilter(join(dir, CURRENT_AGENT_FILE), trust);
   }
 
   // A Settings default changed later reaches a running session at its next start.
@@ -375,9 +412,9 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   }
 
   // The start itself runs outside the turn (wrapped, so the turn does not wait on it), and every caller shares it, failure included.
-  async function ensure(key: string, agent?: string): Promise<string> {
+  async function ensure(key: string, agent?: string, trust?: TrustLevel): Promise<string> {
     const { url } = await inTurn(lifecycle, key, async () => {
-      const { path } = await bind(key, agent);
+      const { path } = await bind(key, agent, trust);
       const live = children.get(key);
       if (live) return { url: Promise.resolve(live.launched.url) };
       let pending = starting.get(key);
@@ -494,7 +531,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
 }
 
 /** Development host driver: one child process per session on this machine. Container drivers replace it in deployment. */
-export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; onExit?: (key: string) => void }): HostDriver {
+export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; publicExtensions?: ReadonlySet<string>; onExit?: (key: string) => void }): HostDriver {
   return sessionHost(opts, processLauncher(opts));
 }
 

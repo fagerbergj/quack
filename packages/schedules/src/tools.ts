@@ -1,7 +1,8 @@
 import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
+import { SCHEDULE_FIELDS, type EventTrigger } from './schedule.ts';
 
 export type SchedulesMcpDeps = {
-  list: () => Array<{ id: string; agent?: string; workflow?: string; sessionKey: string; cron?: string; tz?: string; times?: string[]; nextRun: string | null; lastRun: string | null }>;
+  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; trust?: string; sessionKey: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
   register: (id: string, body: Record<string, unknown>) => { status: number; body: unknown };
   remove: (id: string) => boolean;
 };
@@ -24,9 +25,14 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
         workflow: { type: 'string', description: 'Contributed workflow id to run (e.g. "sleeper.lineup"; mutually exclusive with agent)' },
         sessionKey: { type: 'string', description: 'Target session key (e.g. "home:main" or "briefing:morning")' },
         input: { type: 'string', description: 'Prompt message submitted when the schedule fires' },
-        cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times)' },
+        cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times and on)' },
         tz: { type: 'string', description: 'Optional IANA timezone for cron (e.g. "America/Chicago")' },
-        times: { type: 'array', items: { type: 'string' }, description: 'Explicit ISO-8601 fire times (mutually exclusive with cron)' },
+        times: { type: 'array', items: { type: 'string' }, description: 'Explicit ISO-8601 fire times (mutually exclusive with cron and on)' },
+        on: { type: 'object', description: 'Event trigger { event, match?, when?: { sessionExists?, maxRounds?, roundKey? } } (mutually exclusive with cron and times)' },
+        trust: { type: 'string', description: 'Optional trust clamp ("public" or "private")' },
+        enabled: { type: 'boolean', description: 'Set false to pause without deleting (default true)' },
+        title: { type: 'string', description: 'Optional session title template' },
+        whenBusy: { type: 'string', description: 'Busy-session behavior for event triggers: queue | steer | drop' },
         deadline: { type: 'string', description: 'Optional ISO-8601 timestamp after which delayed occurrences are skipped as missed' },
       },
       required: ['id', 'sessionKey', 'input'],
@@ -57,9 +63,10 @@ export function schedulesMcpTools(deps: SchedulesMcpDeps): McpToolDef[] {
         const items = deps.list();
         if (!items.length) return { text: 'No schedules configured.' };
         const lines = items.map((s) => {
-          const when = s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
+          const when = s.on ? `on="${s.on.event}"` : s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
           const target = s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
-          return `- ${s.id} | ${target} | session=${s.sessionKey} | ${when} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
+          const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : [])];
+          return `- ${s.id} | ${target} | session=${s.sessionKey} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
         });
         return { text: lines.join('\n') };
       },
@@ -70,7 +77,7 @@ export function schedulesMcpTools(deps: SchedulesMcpDeps): McpToolDef[] {
         const id = typeof args.id === 'string' ? args.id.trim() : '';
         if (!id) return { text: 'id must be a non-empty string.', isError: true };
         const body: Record<string, unknown> = {};
-        for (const key of ['agent', 'workflow', 'sessionKey', 'input', 'cron', 'tz', 'times', 'deadline']) {
+        for (const key of SCHEDULE_FIELDS) {
           if (args[key] !== undefined) body[key] = args[key];
         }
         try {

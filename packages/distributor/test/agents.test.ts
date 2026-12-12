@@ -294,3 +294,27 @@ test('registry logs colliding profile/agent target names once and preserves top-
     quiet.mock.restore();
   }
 });
+
+test('public trust strips non-public MCP extensions at pin time and refuses public events targeting private sessions', async () => {
+  const [dataDir, agentsDir] = [await tmp(), join(await tmp(), 'agents')];
+  await write(join(agentsDir, 'quack'), {
+    name: 'quack',
+    version: 1,
+    prompt: 'prompt.md',
+    extensions: { coding: {}, github: {}, google: {}, home: {}, memory: {} },
+  }, 'unified quack');
+
+  const host = sessionHost({ dataDir, agentsDir, publicExtensions: new Set(['coding', 'github']) }, async () => ({
+    url: 'http://127.0.0.1:1', token: 't', stop: async () => {}, onExit: () => {},
+  }));
+
+  await host.ensure('public:pr-1', 'quack', 'public');
+  const pubPinned = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'public:pr-1'), 'utf8'));
+  assert.deepEqual(Object.keys(pubPinned.extensions).sort(), ['coding', 'github'], 'private MCPs are stripped from public sessions');
+
+  await host.ensure('private:home', 'quack', 'private');
+  const privPinned = JSON.parse(await readFile(pinnedAgentPath(dataDir, 'private:home'), 'utf8'));
+  assert.deepEqual(Object.keys(privPinned.extensions).sort(), ['coding', 'github', 'google', 'home', 'memory']);
+
+  await assert.rejects(() => host.ensure('private:home', 'quack', 'public'), /public event cannot target private session/);
+});

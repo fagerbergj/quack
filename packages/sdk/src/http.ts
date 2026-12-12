@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { gzip } from 'node:zlib';
-import type { App, EvalService } from './manifest.ts';
+import type { App, EvalService, TrustLevel } from './manifest.ts';
 
 /** Constant-time string equality; unequal lengths answer false without comparing. */
 export function safeEqual(given: string, expected: string): boolean {
@@ -133,6 +133,7 @@ export type SessionSubmission = {
   key: string;
   agent?: string;
   workflow?: string;
+  trust?: TrustLevel;
   input: string;
   requestId: string;
   title?: string;
@@ -142,9 +143,10 @@ export type SessionSubmission = {
 };
 
 /** The distributor's invocation request for a session: the encoded-key URL and the JSON body. */
-export function invocationRequest(distributorUrl: string, { key, agent, workflow, ...body }: SessionSubmission): { url: string; body: string } {
+export function invocationRequest(distributorUrl: string, { key, agent, workflow, trust, ...body }: SessionSubmission): { url: string; body: string } {
   if (!workflow && !agent) throw new Error('invocationRequest requires agent or workflow');
-  const query = workflow ? `workflow=${encodeURIComponent(workflow)}` : `agent=${encodeURIComponent(agent!)}`;
+  const base = workflow ? `workflow=${encodeURIComponent(workflow)}` : `agent=${encodeURIComponent(agent!)}`;
+  const query = trust ? `${base}&trust=${encodeURIComponent(trust)}` : base;
   return { url: `${distributorUrl}/sessions/${encodeURIComponent(key)}/invocations?${query}`, body: JSON.stringify(body) };
 }
 

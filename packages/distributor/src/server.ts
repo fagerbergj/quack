@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { SESSION_KEY, sessionsApi, type Caller, type Catalog } from '@quack/catalog';
-import { principalName, safeDecode, safeEqual, sendProblem, serviceHttp, type ModelWait, type Principal, type Withdrawal } from '@quack/sdk';
+import { principalName, safeDecode, safeEqual, sendProblem, serviceHttp, type ModelWait, type Principal, type TrustLevel, type Withdrawal } from '@quack/sdk';
 import { PRINCIPAL_HEADER, principalHeader, unrefTimer, type SetTimer } from '@quack/session';
 import { sessionToken } from './credentials.ts';
 import { AgentError, type HostDriver } from './process-driver.ts';
@@ -73,8 +73,14 @@ async function serveWeb(root: string | undefined, req: IncomingMessage, res: Ser
   return !/^\/(sessions|agents|workflows|version|models|settings)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
 }
 
+function parseTrustParam(raw: string | null): TrustLevel | undefined {
+  if (!raw) return undefined;
+  if (raw === 'public' || raw === 'private') return raw;
+  throw new AgentError(400, `invalid trust "${raw}"; must be public or private`);
+}
+
 // Routes /sessions/<url-encoded key>/<path> to the one process that owns that session (DSP-1..4). Holds no domain logic.
-function sessionPath(url: string | undefined): { key: string; path: string; search: string; agent?: string } | undefined {
+function sessionPath(url: string | undefined): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel } | undefined {
   const { pathname, searchParams } = new URL(url ?? '', 'http://distributor');
   const match = /^\/sessions\/([^/]+)(\/.*)$/.exec(pathname);
   if (!match) return undefined;
@@ -82,10 +88,12 @@ function sessionPath(url: string | undefined): { key: string; path: string; sear
   if (!key || !SESSION_KEY.test(key)) return undefined;
   const workflow = searchParams.get('workflow') || undefined;
   const agent = workflow ?? (searchParams.get('agent') || undefined);
+  const trust = parseTrustParam(searchParams.get('trust'));
   searchParams.delete('agent');
   searchParams.delete('workflow');
+  searchParams.delete('trust');
   const search = searchParams.size ? `?${searchParams}` : '';
-  return { key, path: match[2], search, agent };
+  return { key, path: match[2], search, agent, trust };
 }
 
 // Splices a WebSocket upgrade onto the owning session's /ws; the session process speaks the protocol.
@@ -353,7 +361,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   }
 
   // A request in flight keeps its session from idling out, however long it waits on the run.
-  async function withSession(key: string, agent: string | undefined, what: string, use: (url: string) => Promise<void>) {
+  async function withSession(key: string, agent: string | undefined, what: string, use: (url: string) => Promise<void>, trust?: TrustLevel) {
     lastUse.set(key, now());
     hold(key, 1);
     let admitted = false;
@@ -365,7 +373,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
       await mustExist(key, what);
       await switchRole(key, agent, what);
       if (what === 'POST /invocations') await restartForPick(key).catch(() => false);
-      const url = await driver.ensure(key, agent);
+      const url = await driver.ensure(key, agent, trust);
       arm(key, undefined);
       await use(url);
     } finally {
@@ -528,13 +536,13 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
       if (!/^\/sessions\/[^/]+\//.test(req.url ?? '')) return sendProblem(res, 404, 'not found');
       const target = sessionPath(req.url);
       if (!target) return sendProblem(res, 400, 'invalid session key');
-      const { key, path, search, agent } = target;
+      const { key, path, search, agent, trust } = target;
       if (req.method === 'GET' && path === '/approvals') return await peekApprovals(key, search, res);
       if (req.method === 'GET' && path === '/export') return await exportRoute(key, agent, res);
       await withSession(key, agent, `${req.method} ${path}`, async (url) => {
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : new Uint8Array(await readBody(req));
         await forward(url + path + search, req.method ?? 'GET', body, res, upstream(key, service ? undefined : who));
-      });
+      }, trust);
     } catch (err) {
       sendProblem(res, errorStatus(err), err instanceof Error ? err.message : String(err));
     }

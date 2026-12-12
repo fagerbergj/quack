@@ -42,6 +42,7 @@ function validateConfig(config: unknown): string[] {
 
 export const manifest: ExtensionManifest = {
   name: 'skills',
+  trust: 'public',
   env: ['QUACK_SKILLS_DIR'],
   validate: validateConfig,
   session: (config) => [skillsExtension(loadSkillsDir(skillsDir()), parseOptions(config))],

@@ -1,7 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
-import { createMcpHandler, methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App } from '@quack/sdk';
-import { between, expiry, nextAfter, validate, type Schedule } from './schedule.ts';
+import { createMcpHandler, methodNotAllowed, minTrust, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type DomainEvent, type LoopEvent, type SessionSubmission } from '@quack/sdk';
+import { defaultLinkKey, eventVars, matchesEvent, renderTemplate } from './events.ts';
+import { between, expiry, nextAfter, SCHEDULE_FIELDS, validate, type Schedule } from './schedule.ts';
+import { openSchedulesStore, type PendingTrigger, type ScheduleRow } from './store.ts';
 import { schedulesMcpTools } from './tools.ts';
 
 export type ServiceConfig = {
@@ -12,24 +13,23 @@ export type ServiceConfig = {
   distributorToken?: string;
   /** Runs the retention sweep daily; off by default, so deleting is opt-in. */
   retentionSweep?: boolean;
-  /** Deployment-declared schedules synced with source='config' on boot without touching API registrations. */
+  /** Deployment-declared schedules and event triggers synced with source='config' on boot without clobbering user/API overrides. */
   jobs?: Record<string, Omit<Schedule, 'id'>>;
+  /** Subscribes to the distributor event stream for event-driven triggers and run.ended queue draining. */
+  subscribe?: AppContext['subscribe'];
   now?: () => Date;
   fetch?: typeof fetch;
   tickMs?: number;
 };
 
+export type EventDispatchResult = { matched: number; fired: number; queued: number; capped: number };
+
 const DAY_MS = 86_400_000;
-
-// The ScheduleBody fields: id comes from the path, so a body id is unknown.
-const FIELDS = new Set(['agent', 'workflow', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
-
 class BadRequest extends Error {}
 class TooLarge extends Error {}
 
 const http = serviceHttp();
 const { send } = http;
-
 const cursor = pageCursor('schedules');
 
 function pageArgs(params: URLSearchParams): { limit: number; after: string } {
@@ -40,7 +40,7 @@ function pageArgs(params: URLSearchParams): { limit: number; after: string } {
   }
 }
 
-async function body(req: IncomingMessage): Promise<any> {
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
   try {
     return JSON.parse(raw.toString('utf8'));
@@ -49,68 +49,142 @@ async function body(req: IncomingMessage): Promise<any> {
   }
 }
 
-export function createSchedulesService(config: ServiceConfig): App & { tick(): Promise<void>; stop(): void } {
+type PendingPayload = { submission: SessionSubmission; dedupeKey: string; roundKey?: string };
+
+export function createSchedulesService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; stop(): void } {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
-  const db = new DatabaseSync(config.dbPath);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, source TEXT NOT NULL, def TEXT NOT NULL, created TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS runs (schedule TEXT NOT NULL, occurrence TEXT NOT NULL, status TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (schedule, occurrence));
-  `);
-  const upsert = db.prepare(`INSERT INTO schedules (id, source, def, created) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def, source = excluded.source`);
-  const record = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?)`);
+  const store = openSchedulesStore(config.dbPath);
 
-  if (config.jobs) {
-    const keep = new Set(Object.keys(config.jobs));
-    for (const [id, raw] of Object.entries(config.jobs)) {
-      const def = validate({ ...raw, id });
-      upsert.run(id, 'config', JSON.stringify(def), now().toISOString());
-    }
-    const existing = db.prepare(`SELECT id FROM schedules WHERE source = 'config'`).all() as Array<{ id: string }>;
-    for (const r of existing) {
-      if (!keep.has(r.id)) db.prepare(`DELETE FROM schedules WHERE id = ? AND source = 'config'`).run(r.id);
-    }
-  }
+  if (config.jobs) store.seedConfigJobs(config.jobs, now().toISOString());
 
-  type Row = { id: string; def: string; created: string };
-  const rows = () => db.prepare('SELECT * FROM schedules ORDER BY id').all() as Row[];
-  const rowsAfter = (id: string, limit: number) => db.prepare('SELECT * FROM schedules WHERE id > ? ORDER BY id LIMIT ?').all(id, limit) as Row[];
-  const rowOf = (id: string) => db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as Row | undefined;
-  const runsOf = (id: string, status: string) => (db.prepare('SELECT occurrence FROM runs WHERE schedule = ? AND status = ? ORDER BY occurrence').all(id, status) as Array<{ occurrence: string }>).map((r) => r.occurrence);
-
-  async function submit(s: Schedule, occurrence: Date): Promise<boolean> {
-    // The request id makes a retry or duplicate firing one submission.
+  async function submitTime(s: Schedule, occurrence: Date): Promise<boolean> {
     const requestId = `schedule:${s.id}:${occurrence.toISOString()}`;
     const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
-    return (await submitToSession(config.distributorUrl, { key: s.sessionKey, ...target, input: s.input, requestId }, doFetch)).ok;
+    return (await submitToSession(config.distributorUrl, { key: s.sessionKey, ...target, ...(s.trust && { trust: s.trust }), input: s.input, requestId, ...(s.title && { title: s.title }) }, doFetch)).ok;
   }
 
-  // Handles every occurrence since the last recorded one: the newest useful one fires, the rest are recorded missed.
-  // The same path serves live firing and catch-up after downtime.
-  async function runDue(row: Row, at: Date) {
+  async function runDue(row: ScheduleRow, at: Date) {
     const s = JSON.parse(row.def) as Schedule;
-    const last = db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(row.id) as { o: string | null };
-    // Explicit times have no backlog to bound, and a registrar's clock runs behind `created`, so a time registered late must still count; a cron starts at `created`.
-    const after = last.o ? new Date(last.o) : s.times ? new Date(0) : new Date(row.created);
+    if (s.on || s.enabled === false) return;
+    const last = store.lastOccurrence(row.id);
+    const after = last ? new Date(last) : s.times ? new Date(0) : new Date(row.created);
     const [newest, ...older] = between(s, after, at);
     if (newest) {
       const useful = +at < expiry(s, newest);
-      if (useful && !(await submit(s, newest))) return;
-      record.run(row.id, newest.toISOString(), useful ? 'fired' : 'missed', at.toISOString());
-      for (const o of older) record.run(row.id, o.toISOString(), 'missed', at.toISOString());
+      if (useful && !(await submitTime(s, newest))) return;
+      store.recordRun(row.id, newest.toISOString(), useful ? 'fired' : 'missed', at.toISOString());
+      for (const o of older) store.recordRun(row.id, o.toISOString(), 'missed', at.toISOString());
     }
     dropIfFinished(row, s);
   }
 
-  // Each tick reads every row, so a registered one-shot whose last time is recorded goes; its runs stay, so registering that time again never refires it.
-  function dropIfFinished(row: Row, s: Schedule) {
+  function dropIfFinished(row: ScheduleRow, s: Schedule) {
     if (!s.times?.length) return;
     const final = new Date(Math.max(...s.times.map((t) => Date.parse(t)))).toISOString();
-    const last = db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(row.id) as { o: string | null };
-    if (last.o !== null && last.o >= final) db.prepare(`DELETE FROM schedules WHERE id = ?`).run(row.id);
+    const last = store.lastOccurrence(row.id);
+    if (last !== null && last >= final) store.remove(row.id);
   }
 
-  // The retention each agent's current definition declares, read once per agent per sweep; undefined keeps its sessions.
+  async function sessionExists(key: string): Promise<boolean> {
+    const res = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(key)}`).catch(() => null);
+    return Boolean(res?.ok);
+  }
+
+  async function deliverPending(item: PendingTrigger): Promise<boolean> {
+    const { submission, dedupeKey, roundKey } = item.payload as unknown as PendingPayload;
+    const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
+    if (!res) return false;
+    if (res.ok) {
+      const atIso = now().toISOString();
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso);
+      if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
+      return true;
+    }
+    if (res.status < 500 && res.status !== 409) store.deletePending(item.id);
+    return false;
+  }
+
+  async function drainPending(sessionKey?: string) {
+    for (const item of store.pendingForSession(sessionKey)) {
+      await deliverPending(item);
+    }
+  }
+
+  async function submitOrQueueTrigger(s: Schedule, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult) {
+    const atIso = now().toISOString();
+    const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
+    if (res?.ok) {
+      store.recordRun(s.id, dedupeKey, 'fired', atIso);
+      if (roundKey) store.incrementRound(s.id, roundKey, atIso);
+      out.fired++;
+      return;
+    }
+    const busy = !res || res.status >= 500 || res.status === 409;
+    if (busy && (s.whenBusy ?? 'queue') === 'queue') {
+      store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
+      store.recordRun(s.id, dedupeKey, 'queued', atIso);
+      out.queued++;
+    }
+  }
+
+  function buildEventSubmission(s: Schedule, targetKey: string, scopedVars: Record<string, unknown>, dedupeKey: string, event: LoopEvent): SessionSubmission {
+    const title = s.title ? renderTemplate(s.title, scopedVars) : undefined;
+    const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
+    return {
+      key: targetKey, ...target, trust: minTrust(event.trust, s.trust),
+      input: renderTemplate(s.input, scopedVars), requestId: `trigger:${s.id}:${dedupeKey}`,
+      ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'followUp' }),
+    };
+  }
+
+  function resolveEventVars(session: string, event: LoopEvent): Record<string, unknown> {
+    const dataObj = event.data && typeof event.data === 'object' && !Array.isArray(event.data) ? (event.data as Record<string, unknown>) : {};
+    const linkKey = defaultLinkKey(dataObj);
+    return eventVars(event, session, linkKey ? store.getLink(linkKey)?.sessionKey : undefined);
+  }
+
+  async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
+    const vars = resolveEventVars(session, event);
+    const targetKey = renderTemplate(s.sessionKey, vars).trim();
+    if (!targetKey) return;
+    const scopedVars = { ...vars, sessionKey: targetKey };
+    const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, scopedVars) : event.id;
+    if (!dedupeKey || store.hasRun(s.id, dedupeKey)) return;
+    if (s.on?.when?.sessionExists && !(await sessionExists(targetKey))) return;
+
+    const maxRounds = s.on?.when?.maxRounds;
+    const roundKey = maxRounds ? renderTemplate(s.on?.when?.roundKey ?? '{{sessionKey}}', scopedVars) : undefined;
+    if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
+      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
+      out.capped++;
+      return;
+    }
+
+    await submitOrQueueTrigger(s, buildEventSubmission(s, targetKey, scopedVars, dedupeKey, event), dedupeKey, roundKey, out);
+  }
+
+  async function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
+    if (event.type === 'run.ended' && session) await drainPending(session);
+    const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0 };
+    for (const row of store.rows()) {
+      const s = JSON.parse(row.def) as Schedule;
+      if (!s.on || s.enabled === false || !matchesEvent(s.on, event, session)) continue;
+      out.matched++;
+      try {
+        await fireEventTrigger(s, session, event, out);
+      } catch (err) {
+        console.error(`schedules: trigger ${s.id} failed on ${event.type}: ${(err as Error).message}`);
+      }
+    }
+    return out;
+  }
+
+  const unsubscribe = config.subscribe?.((session, event) => {
+    void dispatchEvent(session, event).catch((err) => console.error(`schedules: event ${event.type}: ${err}`));
+  });
+
   async function retentionOf(agents: string[]): Promise<Map<string, number | undefined>> {
     const found = await Promise.all(agents.map(async (name) => {
       const r = await doFetch(`${config.distributorUrl}/agents/${encodeURIComponent(name)}`);
@@ -121,7 +195,6 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return new Map(found);
   }
 
-  // Retention: delete sessions idle longer than their agent declares; the distributor refuses any that are not safe to remove.
   async function sweepRetention() {
     const sessions: Array<{ key: string; agent: string; lastActivity: string }> = [];
     for (let token = ''; ;) {
@@ -148,36 +221,41 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   let lastSweep = 0;
   async function tick() {
     if (config.retentionSweep && +now() - lastSweep >= DAY_MS) {
-      // Recorded only on success: a deploy restarts us with a still-booting distributor, and the next tick should retry.
       const at = +now();
       await sweepRetention().then(() => (lastSweep = at), (err) => console.error(`schedules: retention: ${err}`));
     }
     const at = now();
-    for (const row of rows()) {
+    for (const row of store.rows()) {
       try {
         await runDue(row, at);
       } catch (err) {
         console.error(`schedules: ${row.id}: ${(err as Error).message}`);
       }
     }
+    await drainPending();
   }
 
-  function view(r: Row) {
+  function view(r: ScheduleRow) {
     const s = JSON.parse(r.def) as Schedule;
-    return { ...s, lastRun: runsOf(r.id, 'fired').at(-1) ?? null, nextRun: nextAfter(s, now())?.toISOString() ?? null, missedRuns: runsOf(r.id, 'missed') };
+    return {
+      ...s,
+      lastRun: store.runsOf(r.id, 'fired').at(-1) ?? null,
+      nextRun: s.enabled === false ? null : (nextAfter(s, now())?.toISOString() ?? null),
+      missedRuns: store.runsOf(r.id, 'missed'),
+      ...(s.on && { rounds: store.listRounds(r.id) }),
+    };
   }
 
-  // A page of schedules by id; fetching one extra row says whether another page follows.
   function list(url: URL) {
     const { limit, after } = pageArgs(url.searchParams);
-    const found = rowsAfter(after, limit + 1);
+    const found = store.rowsAfter(after, limit + 1);
     const page = found.slice(0, limit);
     return { schedules: page.map(view), ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }) };
   }
 
   function register(id: string, raw: unknown): { status: number; body: unknown } {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new BadRequest('body must be a JSON object');
-    const unknown = Object.keys(raw).filter((k) => !FIELDS.has(k));
+    const unknown = Object.keys(raw).filter((k) => !SCHEDULE_FIELDS.has(k));
     if (unknown.length) throw new BadRequest(`unknown field: ${unknown.join(', ')}`);
     let s: Schedule;
     try {
@@ -185,20 +263,65 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     } catch (err) {
       throw new BadRequest((err as Error).message);
     }
-    const existed = rowOf(id) !== undefined;
-    upsert.run(id, 'api', JSON.stringify(s), now().toISOString());
-    return { status: existed ? 200 : 201, body: view(rowOf(id)!) };
+    const existed = store.rowOf(id) !== undefined;
+    store.upsert(id, 'api', s, now().toISOString());
+    return { status: existed ? 200 : 201, body: view(store.rowOf(id)!) };
   }
 
   const mcpHandler = createMcpHandler({
     name: 'quack-schedules',
     version: '1.0.0',
     tools: schedulesMcpTools({
-      list: () => rows().map(view),
+      list: () => store.rows().map(view),
       register: (id, raw) => register(id, raw),
-      remove: (id) => Boolean(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes),
+      remove: (id) => store.remove(id),
     }),
   });
+
+  async function handleLinkRoute(method: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (pathname === '/links') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      return send(res, 200, { links: store.listLinks() }), true;
+    }
+    const match = /^\/links\/([^/]+)$/.exec(pathname);
+    if (!match) return false;
+    const linkKey = safeDecode(match[1]!);
+    if (!linkKey) throw new BadRequest('invalid linkKey');
+    if (method === 'PUT') {
+      const b = (await readJsonBody(req)) as { sessionKey?: unknown; meta?: Record<string, unknown> } | null;
+      if (typeof b?.sessionKey !== 'string' || !b.sessionKey) throw new BadRequest('sessionKey is required');
+      store.setLink(linkKey, b.sessionKey, now().toISOString(), b.meta);
+      return send(res, 200, store.getLink(linkKey)), true;
+    }
+    if (method !== 'DELETE') return methodNotAllowed(res, 'PUT, DELETE'), true;
+    if (!store.deleteLink(linkKey)) return sendProblem(res, 404, 'no such link'), true;
+    return res.writeHead(204).end(), true;
+  }
+
+  function handleRoundRoute(method: string, pathname: string, res: ServerResponse): boolean {
+    if (pathname === '/rounds') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      return send(res, 200, { rounds: store.listRounds() }), true;
+    }
+    const roundMatch = /^\/rounds\/([^/]+)\/([^/]+)$/.exec(pathname);
+    if (!roundMatch) return false;
+    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
+    const [tid, rkey] = [safeDecode(roundMatch[1]!), safeDecode(roundMatch[2]!)];
+    if (!tid || !rkey) throw new BadRequest('invalid round identifier');
+    if (!store.resetRound(tid, rkey)) return sendProblem(res, 404, 'no such round counter'), true;
+    return res.writeHead(204).end(), true;
+  }
+
+  async function handleAuxRoute(method: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (await handleLinkRoute(method, pathname, req, res)) return true;
+    if (handleRoundRoute(method, pathname, res)) return true;
+    if (pathname !== '/events') return false;
+    if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+    const b = (await readJsonBody(req)) as Partial<DomainEvent>;
+    if (typeof b?.id !== 'string' || !b.id || typeof b?.type !== 'string' || !b.type) throw new BadRequest('event id and type are required');
+    const result = await dispatchEvent(b.session ?? '', { seq: 0, id: b.id, at: b.at ?? +now(), type: b.type, ...(b.trust && { trust: b.trust }), data: b.data ?? {} });
+    return send(res, 200, result), true;
+  }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
@@ -206,16 +329,17 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       if (url.pathname === '/mcp') return await mcpHandler(req, res);
       const method = req.method ?? 'GET';
       if (url.pathname === '/') return method === 'GET' ? send(res, 200, list(url)) : methodNotAllowed(res, 'GET');
+      if (await handleAuxRoute(method, url.pathname, req, res)) return;
       const one = /^\/([^/]+)$/.exec(url.pathname);
       if (!one) return sendProblem(res, 404, 'not found');
       const id = safeDecode(one[1]!);
       if (id === undefined) throw new BadRequest('scheduleId is not valid percent-encoding');
       if (method === 'PUT') {
-        const { status, body: out } = register(id, await body(req));
+        const { status, body: out } = register(id, await readJsonBody(req));
         return send(res, status, out);
       }
       if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, PUT');
-      if (!db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes) return sendProblem(res, 404, 'no such schedule');
+      if (!store.remove(id)) return sendProblem(res, 404, 'no such schedule');
       res.writeHead(204).end();
     } catch (err) {
       if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
@@ -225,7 +349,6 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
 
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
-  // A failed tick (a busy database, a disk error) is logged and retried: an unhandled rejection would kill the process.
   const loop = (): Promise<void> =>
     tick()
       .catch((err) => console.error(`schedules: tick failed: ${err}`))
@@ -235,12 +358,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   return {
     handle,
     tick,
-    /** Starts the timer loop and resolves once the first tick, the downtime catch-up, has settled. */
+    dispatchEvent,
     start: loop,
     stop() {
       stopped = true;
       clearTimeout(timer);
-      db.close();
+      unsubscribe?.();
+      store.close();
     },
   };
 }

@@ -1,3 +1,3 @@
 import { artifactDeliveryExtension, type ExtensionManifest } from '@quack/sdk';
 
-export const manifest: ExtensionManifest = { name: 'delivery', session: () => [artifactDeliveryExtension()] };
+export const manifest: ExtensionManifest = { name: 'delivery', trust: 'public', session: () => [artifactDeliveryExtension()] };

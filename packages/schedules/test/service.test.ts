@@ -420,3 +420,96 @@ test('schedules can target a workflow directly, submitting ?workflow= and reject
   assert.equal(calls[0]!.url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
 });
 
+test('event triggers match events, enforce monotonic trust, respect links/sessionExists/maxRounds, and queue mid-run', async () => {
+  const sent: Array<{ url: string; body: { input: string; requestId: string; title?: string } }> = [];
+  let busyOnce = false;
+  const existingSessions = new Set(['review:acme/app#42']);
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    if (!init?.method || init.method === 'GET') {
+      const key = decodeURIComponent(url.split('/sessions/')[1] ?? '');
+      return { ok: existingSessions.has(key), status: existingSessions.has(key) ? 200 : 404, json: async () => ({}) };
+    }
+    if (busyOnce) {
+      busyOnce = false;
+      return { ok: false, status: 409, json: async () => ({ detail: 'mid-run' }) };
+    }
+    sent.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  let onEvent: ((session: string, event: { seq: number; id: string; at: number; type: string; trust?: 'public' | 'private'; data: unknown }) => void) | undefined;
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: fetchStub,
+    subscribe: (cb) => ((onEvent = cb), () => {}),
+    jobs: {
+      'sdlc/issue-plan': {
+        agent: 'quack',
+        on: { event: 'github.issue.labeled', match: { label: 'quack:implement' } },
+        sessionKey: 'impl:{{fullRepo}}#{{number}}',
+        title: 'Implement {{fullRepo}}#{{number}}',
+        input: 'Generate implementation.plan for {{fullRepo}}#{{number}}',
+      },
+      'sdlc/review-to-fix': {
+        agent: 'quack',
+        trust: 'public',
+        on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, when: { maxRounds: 2, roundKey: 'pr:{{fullRepo}}#{{number}}' } },
+        sessionKey: '{{linkedSession}}',
+        input: 'Address review on {{fullRepo}}#{{number}}',
+      },
+      'sdlc/push-rereview': {
+        agent: 'quack',
+        on: { event: 'github.pr.synchronize', when: { sessionExists: true } },
+        sessionKey: 'review:{{fullRepo}}#{{number}}',
+        input: 'Re-review {{fullRepo}}#{{number}} at {{headSha}}',
+      },
+    },
+  });
+  open.push(svc);
+  const srv = serveApp(svc).listen(0);
+  await new Promise((r) => srv.once('listening', r));
+  const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  const call = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${base}${path}`, { method, headers: body ? { 'content-type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, json: r.status === 204 ? null : await r.json() };
+  };
+  try {
+    // 1. Public issue label event triggers public-trust session with interpolated template.
+    const r1 = await svc.dispatchEvent('', { seq: 0, id: 'ev-1', at: 1, type: 'github.issue.labeled', trust: 'public', data: { fullRepo: 'acme/app', number: 10, label: 'quack:implement' } });
+    assert.deepEqual(r1, { matched: 1, fired: 1, queued: 0, capped: 0 });
+    assert.match(sent[0]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack&trust=public/);
+    assert.equal(sent[0]!.body.input, 'Generate implementation.plan for acme/app#10');
+    // Duplicate event id is ignored.
+    const dup = await svc.dispatchEvent('', { seq: 0, id: 'ev-1', at: 2, type: 'github.issue.labeled', trust: 'public', data: { fullRepo: 'acme/app', number: 10, label: 'quack:implement' } });
+    assert.equal(dup.fired, 0);
+
+    // 2. Link PR #42 to issue #10 session, fire review_submitted up to maxRounds=2, 3rd is capped; trigger trust='public' clamps private event.
+    assert.equal((await call('PUT', `/links/${encodeURIComponent('pr:acme/app#42')}`, { sessionKey: 'impl:acme/app#10' })).status, 200);
+    await svc.dispatchEvent('', { seq: 0, id: 'rev-1', at: 3, type: 'github.pr.review_submitted', trust: 'private', data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' } });
+    assert.match(sent[1]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack&trust=public/, 'trigger trust=public clamps private event');
+    // 2nd review hits busy 409 -> queued, then drained when run.ended fires!
+    busyOnce = true;
+    const queued = await svc.dispatchEvent('', { seq: 0, id: 'rev-2', at: 4, type: 'github.pr.review_submitted', trust: 'private', data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' } });
+    assert.equal(queued.queued, 1);
+    assert.equal(sent.length, 2);
+    await svc.dispatchEvent('impl:acme/app#10', { seq: 1, id: 'end-1', at: 5, type: 'run.ended', data: { run: 1, outcome: 'succeeded', failedSteps: [] } });
+    assert.equal(sent.length, 3, 'queued trigger drained on run.ended');
+    // 3rd review hits maxRounds=2 cap!
+    const capped = await svc.dispatchEvent('', { seq: 0, id: 'rev-3', at: 6, type: 'github.pr.review_submitted', trust: 'private', data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' } });
+    assert.equal(capped.capped, 1);
+    assert.equal(sent.length, 3);
+    // Resetting round counter lets a new round fire.
+    assert.equal((await call('DELETE', `/rounds/${encodeURIComponent('sdlc/review-to-fix')}/${encodeURIComponent('pr:acme/app#42')}`)).status, 204);
+    assert.equal((await svc.dispatchEvent('', { seq: 0, id: 'rev-4', at: 7, type: 'github.pr.review_submitted', trust: 'private', data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' } })).fired, 1);
+
+    // 3. sessionExists check fires for existing PR #42 review session and skips non-existent PR #99.
+    assert.equal((await svc.dispatchEvent('', { seq: 0, id: 'sync-99', at: 8, type: 'github.pr.synchronize', data: { fullRepo: 'acme/app', number: 99, headSha: 'abc' } })).fired, 0);
+    assert.equal((await svc.dispatchEvent('', { seq: 0, id: 'sync-42', at: 9, type: 'github.pr.synchronize', data: { fullRepo: 'acme/app', number: 42, headSha: 'def' } })).fired, 1);
+    assert.ok(onEvent);
+  } finally {
+    srv.close();
+  }
+});
+

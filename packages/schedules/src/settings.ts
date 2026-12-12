@@ -1,19 +1,18 @@
-import { validate, type Schedule } from './schedule.ts';
+import { SCHEDULE_FIELDS, validate, type Schedule } from './schedule.ts';
 
 export type JobDef = Omit<Schedule, 'id'>;
 
-/** `extensions.schedules.settings`: retentionSweep turns on daily idle cleanup; jobs declares static schedules synced on boot. */
+/** `extensions.schedules.settings`: retentionSweep turns on daily idle cleanup; jobs declares static time or event triggers synced on boot. */
 export type SchedulesSettings = {
   retentionSweep?: boolean;
   jobs?: Record<string, JobDef>;
 };
 
 const KNOWN = new Set(['retentionSweep', 'jobs']);
-const JOB_FIELDS = new Set(['agent', 'workflow', 'cron', 'tz', 'times', 'sessionKey', 'input', 'deadline']);
 
 function jobProblems(id: string, raw: unknown): string[] {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return [`jobs.${id} must be an object`];
-  const unknown = Object.keys(raw).filter((k) => !JOB_FIELDS.has(k));
+  const unknown = Object.keys(raw).filter((k) => !SCHEDULE_FIELDS.has(k));
   if (unknown.length) return [`jobs.${id}: unknown field ${unknown.join(', ')}`];
   try {
     validate({ ...(raw as JobDef), id });

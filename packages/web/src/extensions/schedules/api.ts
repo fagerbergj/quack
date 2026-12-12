@@ -1,11 +1,44 @@
 import { apiFetch, json, listAll } from '../../api.ts';
 
-export type ScheduleItem = {
-  id: string; agent?: string; workflow?: string; sessionKey: string; input: string; cron?: string; tz?: string; times?: string[];
-  lastRun: string | null; nextRun: string | null; missedRuns: string[];
+export type EventTriggerDef = {
+  event: string;
+  match?: Record<string, string | number | boolean | string[]>;
+  when?: { sessionExists?: boolean; maxRounds?: number; roundKey?: string };
 };
 
-export type ScheduleInput = { agent?: string; workflow?: string; sessionKey: string; input: string; cron: string; tz?: string };
+export type ScheduleItem = {
+  id: string;
+  enabled?: boolean;
+  source?: string;
+  agent?: string;
+  workflow?: string;
+  trust?: 'public' | 'private';
+  sessionKey: string;
+  input: string;
+  title?: string;
+  cron?: string;
+  tz?: string;
+  times?: string[];
+  on?: EventTriggerDef;
+  whenBusy?: 'queue' | 'steer' | 'drop';
+  lastRun: string | null;
+  nextRun: string | null;
+  missedRuns: string[];
+};
+
+export type ScheduleInput = {
+  enabled?: boolean;
+  agent?: string;
+  workflow?: string;
+  trust?: 'public' | 'private';
+  sessionKey: string;
+  input: string;
+  title?: string;
+  cron?: string;
+  tz?: string;
+  on?: EventTriggerDef;
+  whenBusy?: 'queue' | 'steer' | 'drop';
+};
 
 // The page never holds the schedules service token: the distributor adds it (apps/schedules/*).
 export const listSchedules = () => listAll<ScheduleItem>('apps/schedules', 'schedules');
