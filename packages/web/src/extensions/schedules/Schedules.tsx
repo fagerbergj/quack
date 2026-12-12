@@ -6,7 +6,7 @@ import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
-import { EventTriggerList } from './EventTriggers.tsx';
+import { EventTriggersView } from './EventTriggers.tsx';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -183,17 +183,25 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
 
-function parseMatchText(raw: string): Record<string, string> | undefined {
+function parseMatchText(raw: string): { match?: Record<string, string>; notMatch?: Record<string, string> } {
   const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
-  if (!parts.length) return undefined;
-  const entries = parts.map((pair) => {
+  if (!parts.length) return {};
+  const match: Record<string, string> = {};
+  const notMatch: Record<string, string> = {};
+  for (const pair of parts) {
+    const neq = pair.indexOf('!=');
     const eq = pair.indexOf('=');
-    const key = eq > 0 ? pair.slice(0, eq).trim() : '';
-    const val = eq > 0 ? pair.slice(eq + 1).trim() : '';
-    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value`);
-    return [key, val] as const;
-  });
-  return Object.fromEntries(entries);
+    const isExclude = neq > 0 && (eq < 0 || neq < eq);
+    const sep = isExclude ? neq : eq;
+    const key = sep > 0 ? pair.slice(0, sep).trim() : '';
+    const val = sep > 0 ? pair.slice(sep + (isExclude ? 2 : 1)).trim() : '';
+    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value or key!=value`);
+    (isExclude ? notMatch : match)[key] = val;
+  }
+  return {
+    ...(Object.keys(match).length > 0 && { match }),
+    ...(Object.keys(notMatch).length > 0 && { notMatch }),
+  };
 }
 
 function parseMaxRounds(raw: string): number | undefined {
@@ -218,11 +226,11 @@ function buildSchedulePayload(args: {
     input: args.input.trim(),
   };
   if (args.mode === 'event') {
-    const match = parseMatchText(args.matchText);
+    const { match, notMatch } = parseMatchText(args.matchText);
     const rounds = parseMaxRounds(args.maxRounds);
     return {
       ...base,
-      on: { event: args.eventName.trim(), ...(match && { match }), ...(rounds && { when: { maxRounds: rounds } }) },
+      on: { event: args.eventName.trim(), ...(match && { match }), ...(notMatch && { notMatch }), ...(rounds && { when: { maxRounds: rounds } }) },
     };
   }
   return { ...base, cron: args.cron.trim(), ...(args.tz.trim() && { tz: args.tz.trim() }) };
@@ -327,7 +335,7 @@ function TriggerFields(p: {
         <input value={p.eventName} onChange={(e) => p.setEventName(e.target.value)} placeholder="github.issue.labeled" className={FIELD} />
       </label>
       <label className="flex flex-col gap-1 text-[13px] text-muted">
-        Match filters (key=value)
+        Match filters (key=value, key!=value)
         <input value={p.matchText} onChange={(e) => p.setMatchText(e.target.value)} placeholder="label=quack:implement" className={FIELD} />
       </label>
       <label className="flex flex-col gap-1 text-[13px] text-muted">
@@ -416,7 +424,7 @@ function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, 
   if (!shown) return error ? null : <p className="m-0 text-sm text-muted">Loading schedules…</p>;
   if (shown.length === 0) return <EmptyState title="No schedules yet." />;
   if (activeView === 'triggers') {
-    return <EventTriggerList items={eventItems} onToggle={onToggle} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
+    return <EventTriggersView items={eventItems} onToggle={onToggle} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
   }
   return <UpcomingAgenda items={timeItems} rows={rows} now={now} onRemove={onRemove} />;
 }
@@ -439,7 +447,7 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
     </button>
   );
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4 lg:py-8">
+    <div className={`mx-auto flex flex-col gap-4 px-4 py-4 lg:py-8 ${activeView === 'triggers' ? 'max-w-6xl' : 'max-w-3xl'}`}>
       <SchedulesToolbar hasBoth={hasBoth} activeView={activeView} timeCount={timeItems.length} eventCount={eventItems.length} onView={setView} addButton={addButton} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       <SchedulesBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleTrigger} onRemove={remove} />

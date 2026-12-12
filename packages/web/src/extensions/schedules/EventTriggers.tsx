@@ -1,31 +1,10 @@
-import { useState } from 'react';
-import { Badge, Button, ListCard, Section } from '../../ui/index.ts';
+import { useMemo, useState } from 'react';
+import { Badge, Button, ListCard, Section, Segmented } from '../../ui/index.ts';
 import type { EventTriggerDef, ScheduleItem } from './api.ts';
+import { matchChips, splitNamespace } from './trigger-graph.ts';
+import { TriggerGraph } from './TriggerGraph.tsx';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const UPPER_WORDS = new Set(['pr', 'ci', 'ui', 'api', 'id', 'sdlc', 'qa']);
-
-function humanizeSlug(slug: string): string {
-  const words = slug.split(/[-_]+/).filter(Boolean);
-  return words.map((w, i) => {
-    const lower = w.toLowerCase();
-    if (UPPER_WORDS.has(lower)) return lower.toUpperCase();
-    return i === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
-  }).join(' ');
-}
-
-function splitNamespace(id: string): { groupKey: string; groupLabel: string; shortSlug: string; title: string } {
-  const slash = id.indexOf('/');
-  if (slash <= 0) return { groupKey: 'other', groupLabel: 'Other', shortSlug: id, title: humanizeSlug(id) };
-  const prefix = id.slice(0, slash).toLowerCase();
-  const rest = id.slice(slash + 1);
-  return {
-    groupKey: prefix,
-    groupLabel: humanizeSlug(prefix),
-    shortSlug: rest,
-    title: humanizeSlug(rest),
-  };
-}
 
 function matchVal(match: EventTriggerDef['match'], key: string): string | undefined {
   const raw = match?.[key];
@@ -100,9 +79,7 @@ function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: strin
 }
 
 function MatchChips({ match, notMatch }: { match: EventTriggerDef['match']; notMatch?: EventTriggerDef['notMatch'] }) {
-  const include = match ? Object.entries(match).map(([k, v]) => ({ key: `in:${k}`, text: `${k}=${Array.isArray(v) ? v.join('|') : String(v)}` })) : [];
-  const exclude = notMatch ? Object.entries(notMatch).map(([k, v]) => ({ key: `ex:${k}`, text: `${k}!=${Array.isArray(v) ? v.join('|') : String(v)}` })) : [];
-  const chips = [...include, ...exclude];
+  const chips = matchChips(match, notMatch);
   if (!chips.length) return <span className="text-ink-2">Any payload</span>;
   return (
     <span className="flex flex-wrap gap-1.5">
@@ -221,8 +198,7 @@ function TriggerRow({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: () =
   );
 }
 
-/** Grouped, scannable event trigger cards with tap-to-expand details and inline controls. */
-export function EventTriggerList({ items, onToggle, onDelete }: {
+function EventTriggerList({ items, onToggle, onDelete }: {
   items: ScheduleItem[];
   onToggle: (s: ScheduleItem) => void;
   onDelete: (s: ScheduleItem) => void;
@@ -238,6 +214,67 @@ export function EventTriggerList({ items, onToggle, onDelete }: {
           </ListCard>
         </Section>
       ))}
+    </div>
+  );
+}
+
+/** Interactive graph + list view for configured event triggers, with dynamic namespace filtering. */
+export function EventTriggersView({ items, onToggle, onDelete }: {
+  items: ScheduleItem[];
+  onToggle: (s: ScheduleItem) => void;
+  onDelete: (s: ScheduleItem) => void;
+}) {
+  const [display, setDisplay] = useState<'graph' | 'list'>('graph');
+  const groups = useMemo(() => groupTriggers(items), [items]);
+  const [groupFilter, setGroupFilter] = useState('all');
+  const activeFilter = groupFilter !== 'all' && groups.some((g) => g.key === groupFilter) ? groupFilter : 'all';
+  const filtered = useMemo(
+    () => (activeFilter === 'all' ? items : groups.find((g) => g.key === activeFilter)?.items ?? items),
+    [activeFilter, groups, items],
+  );
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div role="group" aria-label="Trigger groups" className="flex flex-wrap items-center gap-1.5">
+          {groups.length > 1 && (
+            <>
+              <button
+                type="button"
+                aria-pressed={activeFilter === 'all'}
+                onClick={() => setGroupFilter('all')}
+                className={`focus-ring cursor-pointer rounded-full border px-3 py-1 text-[12.5px] font-medium transition ${activeFilter === 'all' ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}
+              >
+                All ({items.length})
+              </button>
+              {groups.map((g) => (
+                <button
+                  key={g.key}
+                  type="button"
+                  aria-pressed={activeFilter === g.key}
+                  onClick={() => setGroupFilter(g.key)}
+                  className={`focus-ring cursor-pointer rounded-full border px-3 py-1 text-[12.5px] font-medium transition ${activeFilter === g.key ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}
+                >
+                  {g.label} ({g.items.length})
+                </button>
+              ))}
+            </>
+          )}
+        </div>
+        <Segmented
+          label="Trigger layout"
+          value={display}
+          options={[['graph', 'Graph'], ['list', 'List']]}
+          onChange={setDisplay}
+        />
+      </div>
+      {display === 'graph' ? (
+        <TriggerGraph
+          items={filtered}
+          renderInspector={(s) => <TriggerDetails s={s} onToggle={() => onToggle(s)} onDelete={() => onDelete(s)} />}
+        />
+      ) : (
+        <EventTriggerList items={filtered} onToggle={onToggle} onDelete={onDelete} />
+      )}
     </div>
   );
 }
