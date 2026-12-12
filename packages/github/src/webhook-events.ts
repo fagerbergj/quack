@@ -38,7 +38,7 @@ function issueLabeledEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof 
     id, type: 'github.issue.labeled', trust: r.trust,
     data: {
       owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
-      number: issue.number, title: str(issue.title), body: str(issue.body),
+      number: issue.number, state: str(issue.state), title: str(issue.title), body: str(issue.body),
       label, labels: labelNames(issue.labels), actor: str(asObj(p.sender)?.login), url: str(issue.html_url),
     },
   };
@@ -51,7 +51,7 @@ function prEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof repoInfo>>
   const base = asObj(pr.base);
   const shared = {
     owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
-    number: pr.number, title: str(pr.title), body: str(pr.body),
+    number: pr.number, state: str(pr.state), title: str(pr.title), body: str(pr.body),
     headSha: str(head?.sha), headRef: str(head?.ref), baseRef: str(base?.ref),
     labels: labelNames(pr.labels), actor: str(asObj(p.sender)?.login), url: str(pr.html_url),
   };
@@ -89,7 +89,7 @@ function issueCommentEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof 
     id, type: 'github.issue_comment', trust: r.trust,
     data: {
       owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
-      number: issue.number, title: str(issue.title), isPr: Boolean(issue.pull_request),
+      number: issue.number, state: str(issue.state), title: str(issue.title), isPr: Boolean(issue.pull_request),
       author: str(asObj(comment.user)?.login), authorAssociation: assoc, trusted: TRUSTED.has(assoc),
       body, command: cmd ? `/${cmd[1]!.toLowerCase()}` : '', instruction: cmd?.[2]?.trim() ?? '',
       url: str(comment.html_url) || str(issue.html_url),

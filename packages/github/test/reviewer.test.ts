@@ -53,7 +53,7 @@ approve
 - read app.ts:1 on the PR head: \`export const a = 2;\`
 `;
 
-async function reviewRun(responses: (seen: string[], advance: () => string, steer: (text: string) => Promise<unknown>) => FauxResponseStep[], pr: Record<string, unknown> = {}, faults: { loseFirstReview?: boolean } = {}) {
+async function reviewRun(responses: (seen: string[], advance: () => string, steer: (text: string) => Promise<unknown>) => FauxResponseStep[], pr: Record<string, unknown> = {}, faults: { loseFirstReview?: boolean } = {}, role?: 'all' | 'reviewer') {
   process.env.QUACK_CLEF_KEY = 'none';
   const { base, head } = await remotes();
   const live: Record<string, unknown> = { headSha: head, ...pr };
@@ -76,7 +76,7 @@ async function reviewRun(responses: (seen: string[], advance: () => string, stee
   const m = faux.getModel();
   // The reviewer agent enables the judge, which installs before github as its resolved order puts it.
   const judge = await judgeManifest.session!({ maxRevisions: 2, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 }, judgeModel: { provider: 'judge', modelId: 'j' } }, {}, []);
-  const extensions = [CodingTools, ...judge, ...githubSessionExtensions({ serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })];
+  const extensions = [CodingTools, ...judge, ...githubSessionExtensions({ ...(role && { role }), serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })];
   const session = await openSession({ dir: await tmp(), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions } });
   const done = await session.submit('Review pull request acme/widgets#7', 'gh-1', true);
   return { done, seen, service, head, session, live };
@@ -446,4 +446,17 @@ test('a review file edited via bash is caught as unsubmitted, and repeated unsub
   assert.equal(seen.length, 7, 'two send-backs then the third reply ends the run');
   assert.equal(service.posted.length, 1, 'unsubmitted bash edit was never posted');
   await session.close();
+});
+
+test('role=all posts judged PR reviews while leaving plan and PR yield hooks inert', async () => {
+  const run = await reviewRun((seen) => [
+    fauxAssistantMessage(fauxToolCall('checkout_pr', { repository: 'acme/widgets', number: 7 }), { stopReason: 'toolUse' }),
+    (c) => (seen.push(JSON.stringify(c.messages.at(-1))), write(review)),
+    (c) => (seen.push(JSON.stringify(c.messages.at(-1))), call('submit_review', {})),
+    (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Approved.')),
+  ], {}, {}, 'all');
+  assert.equal(run.done.status, 'done');
+  assert.equal(run.service.posted.length, 1);
+  assert.equal((run.service.posted[0] as { event?: string }).event, 'APPROVE');
+  await run.session.close();
 });

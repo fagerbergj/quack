@@ -615,3 +615,46 @@ test('artifact.delivered for github.pr automatically registers pr:<repo>#<num> -
   assert.equal(sent[0]!.body.input, 'Fix PR acme/app#42');
 });
 
+test('event match supports array-contains and templates agent with effective trust (including trust clamp)', async () => {
+  const sent: Array<{ url: string }> = [];
+  const fetchStub = (async (url: string) => {
+    sent.push({ url });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: fetchStub,
+    jobs: {
+      'pr-sync': {
+        agent: 'quack.{{trust}}',
+        on: { event: 'github.pr.synchronize', match: { labels: 'quack:review' } },
+        sessionKey: 'github:{{fullRepo}}#{{number}}',
+        input: 'Re-review {{headSha}}',
+      },
+      'clamped-public': {
+        agent: 'quack.{{trust}}',
+        trust: 'public',
+        on: { event: 'github.pr.labeled', match: { label: 'quack:review' } },
+        sessionKey: 'github:{{fullRepo}}#{{number}}',
+        input: 'Review {{headSha}}',
+      },
+    },
+  });
+  open.push(svc);
+
+  // Non-matching labels array does not fire.
+  assert.equal((await svc.dispatchEvent('', { seq: 1, id: 's-1', at: 1, type: 'github.pr.synchronize', trust: 'public', data: { fullRepo: 'a/b', number: 1, labels: ['bug'], headSha: 'a1' } })).fired, 0);
+  // Matching labels array routes to quack.public / quack.private per event trust.
+  assert.equal((await svc.dispatchEvent('', { seq: 2, id: 's-2', at: 2, type: 'github.pr.synchronize', trust: 'public', data: { fullRepo: 'a/b', number: 1, labels: ['bug', 'quack:review'], headSha: 'a2' } })).fired, 1);
+  assert.equal((await svc.dispatchEvent('', { seq: 3, id: 's-3', at: 3, type: 'github.pr.synchronize', trust: 'private', data: { fullRepo: 'a/p', number: 2, labels: ['quack:review'], headSha: 'a3' } })).fired, 1);
+  // Trust clamp on schedule overrides private event trust to public.
+  assert.equal((await svc.dispatchEvent('', { seq: 4, id: 's-4', at: 4, type: 'github.pr.labeled', trust: 'private', data: { fullRepo: 'a/p', number: 3, label: 'quack:review', headSha: 'a4' } })).fired, 1);
+
+  assert.match(sent[0]!.url, /agent=quack\.public&trust=public/);
+  assert.match(sent[1]!.url, /agent=quack\.private&trust=private/);
+  assert.match(sent[2]!.url, /agent=quack\.public&trust=public/);
+});
+

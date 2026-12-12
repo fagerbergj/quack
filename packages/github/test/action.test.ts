@@ -12,8 +12,8 @@ const ctx = { distributorUrl: 'http://d', fetch: fakeFetch, env: {} };
 test('review_pull_request starts the reviewer under the label\'s session key', async () => {
   const started = await reviewPullRequest.start({ url: 'https://github.com/acme/widgets/pull/7' }, ctx);
   assert.deepEqual(started, { session: 'github:acme/widgets#7', title: 'Review acme/widgets#7' });
-  assert.equal(sent[0].url, 'http://d/sessions/github%3Aacme%2Fwidgets%237/invocations?agent=reviewer');
-  assert.match(sent[0].body.input, /^Review pull request acme\/widgets#7/);
+  assert.equal(sent[0].url, 'http://d/sessions/github%3Aacme%2Fwidgets%237/invocations?agent=quack.public');
+  assert.match(sent[0].body.input, /review pull request acme\/widgets#7/i);
   assert.equal(sent[0].body.title, 'Review acme/widgets#7');
 });
 

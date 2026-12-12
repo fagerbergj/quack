@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { after, test } from 'node:test';
 import { serveApp } from '@quack/sdk';
 import { createRemarkableService, createRmClient } from '../src/index.ts';
+import { settingsProblems } from '../src/settings.ts';
 
 const servers: Server[] = [];
 after(() => servers.forEach((s) => s.close()));
@@ -485,4 +486,89 @@ test('other methods on /topics are a 405 with Allow: GET, POST', async () => {
     assert.equal(res.headers.get('allow'), 'GET, POST');
     await problem(res, 405);
   }
+});
+
+test('POST /sync emits remarkable.document.changed once per version and artifact.sealed marks the document current', async () => {
+  const emitted: Array<{ id: string; type: string; trust?: string; data: Record<string, unknown> }> = [];
+  let onEvent: ((session: string, event: { seq: number; id: string; at: number; type: string; data: unknown }) => void) | undefined;
+  let scheduled: (() => void) | undefined;
+  const docs = [{ id: 'doc-1', name: 'Notes', version: 'v1', modified: '2026-12-12T00:00:00Z' }];
+  const svc = createRemarkableService({
+    dbPath: ':memory:',
+    distributorUrl: 'http://unused',
+    workflow: 'remarkable.ingest',
+    client: {
+      tree: async () => docs.map((d) => ({ ...d, folder: false })),
+      documents: async () => docs,
+      downloadPdf: async () => Buffer.from(''),
+      downloadRmdoc: async () => Buffer.from(''),
+    },
+    emit: (ev) => emitted.push(ev as never),
+    subscribe: (fn) => { onEvent = fn; return () => { onEvent = undefined; }; },
+    pollIntervalMs: 60_000,
+    setTimer: (fn) => { scheduled = fn; return () => { scheduled = undefined; }; },
+  });
+  const srv = serveApp(svc).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+  try {
+    const first = await (await fetch(`${url}/sync`, { method: 'POST' })).json() as { checked: number; emitted: number };
+    assert.deepEqual(first, { checked: 1, emitted: 1 });
+    assert.equal(emitted.length, 1);
+    assert.deepEqual(emitted[0], {
+      id: 'remarkable:doc-1:v1',
+      type: 'remarkable.document.changed',
+      trust: 'private',
+      data: { id: 'doc-1', name: 'Notes', version: 'v1', state: 'new' },
+    });
+
+    // Second sync for unchanged version deduplicates cleanly.
+    assert.deepEqual(await (await fetch(`${url}/sync`, { method: 'POST' })).json(), { checked: 1, emitted: 0 });
+
+    // Sealing remarkable.transcript flips the document's UI state to current.
+    onEvent?.('remarkable:doc-1', { seq: 1, id: 'e1', at: 1, type: 'artifact.sealed', data: { kind: 'remarkable.transcript', version: 1 } });
+    const listed = await (await fetch(`${url}/`)).json() as { tree: Array<{ id: string; state: string }> };
+    assert.equal(listed.tree[0]!.state, 'current');
+
+    // Editing the notebook to v2 emits a new event on the periodic poll tick.
+    docs[0] = { id: 'doc-1', name: 'Notes', version: 'v2', modified: '2026-12-12T01:00:00Z' };
+    await svc.start?.();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(emitted.length, 2);
+    assert.equal(emitted[1]!.id, 'remarkable:doc-1:v2');
+    assert.equal(emitted[1]!.data.state, 'changed');
+    assert.ok(scheduled, 'periodic poll timer re-armed');
+  } finally {
+    await svc.stop();
+    srv.close();
+  }
+});
+
+test('start() survives an initial sync failure without crashing and still arms polling; settingsProblems validates pollIntervalMs', async () => {
+  let armed = false;
+  const svc = createRemarkableService({
+    dbPath: ':memory:',
+    distributorUrl: 'http://unused',
+    workflow: 'remarkable.ingest',
+    client: {
+      tree: async () => { throw new Error('rmfakecloud offline'); },
+      documents: async () => { throw new Error('rmfakecloud offline'); },
+      downloadPdf: async () => Buffer.from(''),
+      downloadRmdoc: async () => Buffer.from(''),
+    },
+    pollIntervalMs: 60_000,
+    setTimer: () => { armed = true; return () => {}; },
+  });
+  try {
+    await assert.doesNotReject(() => Promise.resolve(svc.start?.()));
+    assert.equal(armed, true, 'poll timer armed even after failed initial sync');
+  } finally {
+    await svc.stop();
+  }
+
+  assert.deepEqual(settingsProblems(undefined), []);
+  assert.deepEqual(settingsProblems({ pollIntervalMs: 0 }), []);
+  assert.deepEqual(settingsProblems({ pollIntervalMs: 300_000 }), []);
+  assert.ok(settingsProblems({ pollIntervalMs: 5_000 }).some((p) => p.includes('>= 10000')));
+  assert.ok(settingsProblems({ unknownKey: true }).some((p) => p.includes('not a remarkable setting')));
 });

@@ -38,7 +38,7 @@ const shippedDefs = () => readdirSync(agentsDir).flatMap((dir) => {
 test('every shipped agent and profile that enables the judge installs it before the extensions that deliver what it judges', () => {
   const judged = shippedDefs().filter(({ def }) => 'judge' in ((def.extensions as Record<string, unknown>) ?? {}));
   const names = judged.map((j) => j.name);
-  assert.ok(names.includes('quack') && names.includes('quack.reviewer'), `judged agents: ${names.join(', ')}`);
+  assert.ok(names.includes('quack') && names.includes('quack.public') && names.includes('quack.private'), `judged agents: ${names.join(', ')}`);
   for (const { name, def } of judged) {
     // Selected with the judge last, so only the manifests' optional entries can put it first.
     const extNames = Object.keys(def.extensions as Record<string, unknown>);

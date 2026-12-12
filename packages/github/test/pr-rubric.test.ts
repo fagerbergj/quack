@@ -183,7 +183,7 @@ test('prRubric blocks CI gaming before Clef, escalates PASS_ONLY defects to judg
     agent: {
       model: { provider: m.provider, modelId: m.id },
       extensions: [CodingTools, ...judge, ...githubSessionExtensions({
-        role: 'implementer',
+        role: 'all',
         serviceUrl: service.url,
         serviceToken: 'svc',
         gitBaseUrl: base,
@@ -246,7 +246,7 @@ test('on_rubric_pass escalates to human approval instead of auto-pushing when re
     agent: {
       model: { provider: m.provider, modelId: m.id },
       extensions: [CodingTools, ...judge, ...githubSessionExtensions({
-        role: 'implementer',
+        role: 'all',
         serviceUrl: service.url,
         serviceToken: 'svc',
         gitBaseUrl: base,

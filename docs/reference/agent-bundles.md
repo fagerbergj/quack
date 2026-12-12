@@ -36,13 +36,13 @@ How the distributor applies bundle updates:
 
 ## Shipped agent and profiles
 
-Quack ships a single top-level agent bundle (`agents/quack/`) with isolated session profiles for unattended GitHub triggers:
+Quack ships a single top-level agent bundle (`agents/quack/`) with two trust-tiered profiles (`quack.public` and `quack.private`) rather than role-specialized agent bundles:
 
 | Target | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `coding`, `delivery`, `home`, `judge`, `skills` (`exclude: ["implementer", "pr-review"]`), `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
-| `quack.reviewer` (alias: `reviewer`) | `judge`, `coding`, `github`, `research` (`report: false`), `skills` (`only`/`preload`: `pr-review`), `subagent` | Isolated PR reviewer: checks out one PR (`checkout_pr`), posts judged reviews (`submit_review`), and holds zero personal service grants. | 14 days |
-| `quack.implementer` (alias: `implementer`) | `coding`, `github` (`role: "implementer"`), `skills` (`only`/`preload`: `implementer`), `subagent` | Isolated GitHub implementer: checks out issues or PRs (`checkout_task`), edits code, delivers commits/PRs (`deliver`), and holds zero personal service grants. | 14 days |
+| `quack` | `coding`, `delivery`, `home`, `judge`, `skills` (`exclude: ["implementer", "implementation-plan", "pr-review"]`), `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
+| `quack.public` (aliases: `public`, `reviewer`, `implementer`, `quack.reviewer`, `quack.implementer`) | `judge`, `coding`, `delivery`, `github` (`role: "all"`), `research` (`report: false`), `skills` (`only: ["pr-review", "implementer", "implementation-plan"]`), `subagent` | Public-trust profile for unattended public-repo GitHub review, planning, and implementation (`checkout_pr`, `submit_review`, `checkout_task`, `submit_plan`, `deliver`) with zero personal/private service grants. | 14 days |
+| `quack.private` (alias: `private`) | All `quack` extensions plus unified `github` (`role: "all"`), inheriting `prompt.md` | Private-trust profile for private repositories and personal automations with full service and memory access. | 30 days |
 
 ## Contributed workflows
 

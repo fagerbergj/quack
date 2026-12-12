@@ -20,8 +20,8 @@ export const reviewPullRequest: Action<typeof params> = {
     const session = `github:${owner}/${repo}#${number}`;
     const title = `Review ${owner}/${repo}#${number}`;
     const res = await submitToSession(ctx.distributorUrl, {
-      key: session, agent: 'reviewer', title, requestId: `home-review:${session}`,
-      input: `Review pull request ${owner}/${repo}#${number} (requested from home).\nURL: ${url}`,
+      key: session, agent: 'quack.public', title, requestId: `home-review:${session}`,
+      input: `Load the pr-review skill and review pull request ${owner}/${repo}#${number} (requested from home).\nURL: ${url}`,
     }, ctx.fetch);
     if (!res.ok) throw new Error(`the distributor refused the review: HTTP ${res.status}`);
     return { session, title };
