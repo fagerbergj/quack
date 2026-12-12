@@ -267,5 +267,5 @@ export function subagentExtension(): Extension {
   return extension;
 }
 
-/** Selected by name in an agent's extensions map; the entry takes no config. */
-export const manifest: ExtensionManifest = { name: 'subagent', session: () => [subagentExtension()] };
+// Public-safe: spawns in-process child conversations that inherit the parent session's trust-filtered extensions.
+export const manifest: ExtensionManifest = { name: 'subagent', trust: 'public', session: () => [subagentExtension()] };

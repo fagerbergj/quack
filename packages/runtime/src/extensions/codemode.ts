@@ -10,6 +10,7 @@ const narrow = (agent: Agent, allow?: string[]): Agent => (allow ? { ...agent, c
 
 export const manifest: ExtensionManifest = {
   name: 'codemode',
+  trust: 'public',
   session: (config) => {
     const { tools, timeoutMs, memoryLimitMb } = (config ?? {}) as Config;
     const sandbox = new CodemodeSandbox({ ...(timeoutMs && { timeoutMs }), ...(memoryLimitMb && { memoryLimitBytes: memoryLimitMb * 1024 * 1024 }) });

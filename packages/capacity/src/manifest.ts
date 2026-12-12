@@ -5,6 +5,7 @@ import { capacityFromEnv } from './session.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'capacity',
+  trust: 'public',
   deployment: true,
   session: () => capacityFromEnv(),
   app: ({ dbPath, deployment }) => createCapacityService({ dbPath, capacity: capacityLimits({ providers: deployment.providers ?? {} }) }),

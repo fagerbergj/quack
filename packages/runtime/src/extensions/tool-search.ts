@@ -3,5 +3,6 @@ import type { ExtensionManifest } from '@quack/sdk';
 
 export const manifest: ExtensionManifest = {
   name: 'tool-search',
+  trust: 'public',
   session: () => [createToolSearchExtension()],
 };

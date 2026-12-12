@@ -5,7 +5,7 @@ import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, PageHeader, Section, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleItem } from './api.ts';
+import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -23,8 +23,8 @@ function cadence(cron: string, zone = 'UTC'): { short: string; full: string; nam
   return short ? { short, full: `${short} at ${h}:${m.padStart(2, '0')} ${zone}`, named: true } : { short: 'Repeats', full: `${cron} (${zone})`, named: false };
 }
 
-// A key with {time} opens a new session per run, so there is no single one to link or name.
-const sessionOf = (s: ScheduleItem) => (s.sessionKey.includes('{time}') ? undefined : s.sessionKey);
+// A key with {time} or {{template}} opens a dynamic session per run, so there is no single one to link or name.
+const sessionOf = (s: ScheduleItem) => (s.sessionKey.includes('{time}') || s.sessionKey.includes('{{') ? undefined : s.sessionKey);
 
 const targetOf = (s: ScheduleItem) => s.workflow ?? s.agent ?? '';
 
@@ -59,6 +59,37 @@ function agenda(items: ScheduleItem[], rows: Row[] | undefined, now: Date): Grou
     g.entries.push({ s, title: titleFor(s, rows), time, repeat: !!time && prev?.time === time });
   }
   return groups;
+}
+
+function formatMatch(match: Record<string, string | number | boolean | string[]> | undefined): string {
+  if (!match) return '';
+  return Object.entries(match).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join('|') : String(v)}`).join(', ');
+}
+
+function EventItem({ s, remove, onToggle }: { s: ScheduleItem; remove: () => void; onToggle: () => void }) {
+  const on = s.on!;
+  const filters = formatMatch(on.match);
+  const metaParts = [
+    targetOf(s),
+    on.event,
+    ...(filters ? [filters] : []),
+    ...(on.when?.maxRounds ? [`max ${on.when.maxRounds} rounds`] : []),
+    ...(on.when?.sessionExists ? ['existing session'] : []),
+  ];
+  return (
+    <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-[14.5px] font-semibold text-ink">{s.id}</span>
+        <span className="truncate text-[12.5px] text-muted">{metaParts.join(' · ')}</span>
+      </span>
+      {s.enabled === false && <Badge tone="neutral">paused</Badge>}
+      {s.trust && <Badge tone={s.trust === 'public' ? 'warning' : 'neutral'}>{s.trust}</Badge>}
+      <ActionMenu label={`More for ${s.id}`}>
+        <MenuItem onSelect={onToggle}>{s.enabled === false ? 'Resume trigger' : 'Pause trigger'}</MenuItem>
+        <MenuItem tone="danger" onSelect={remove}>Delete trigger</MenuItem>
+      </ActionMenu>
+    </li>
+  );
 }
 
 function RowMenu({ title, href, remove }: { title: string; href?: string; remove: () => void }) {
@@ -181,16 +212,49 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
 
-function buildSchedulePayload(target: string, sessionKey: string, cron: string, tz: string, input: string) {
-  const isWorkflow = target.startsWith('workflow:');
-  const name = target.slice(target.indexOf(':') + 1);
-  return {
+function parseMatchText(raw: string): Record<string, string> | undefined {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  const entries = parts.map((pair) => {
+    const eq = pair.indexOf('=');
+    const key = eq > 0 ? pair.slice(0, eq).trim() : '';
+    const val = eq > 0 ? pair.slice(eq + 1).trim() : '';
+    if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value`);
+    return [key, val] as const;
+  });
+  return Object.fromEntries(entries);
+}
+
+function parseMaxRounds(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const n = Number(trimmed);
+  if (!Number.isInteger(n) || n < 1) throw new Error('Max rounds must be a positive whole number');
+  return n;
+}
+
+function buildSchedulePayload(args: {
+  mode: 'time' | 'event'; target: string; sessionKey: string; cron: string; tz: string;
+  eventName: string; matchText: string; maxRounds: string; trust: string; input: string;
+}): ScheduleInput {
+  const isWorkflow = args.target.startsWith('workflow:');
+  const name = args.target.slice(args.target.indexOf(':') + 1);
+  const trust = args.trust === 'public' || args.trust === 'private' ? args.trust : undefined;
+  const base: ScheduleInput = {
     ...(isWorkflow ? { workflow: name } : { agent: name }),
-    sessionKey: sessionKey.trim() || `schedule:${name.replace(/[^\w.-]+/g, '-')}-{time}`,
-    cron: cron.trim(),
-    ...(tz.trim() && { tz: tz.trim() }),
-    input: input.trim(),
+    ...(trust && { trust }),
+    sessionKey: args.sessionKey.trim() || (args.mode === 'event' ? 'event:{{eventId}}' : `schedule:${name.replace(/[^\w.-]+/g, '-')}-{time}`),
+    input: args.input.trim(),
   };
+  if (args.mode === 'event') {
+    const match = parseMatchText(args.matchText);
+    const rounds = parseMaxRounds(args.maxRounds);
+    return {
+      ...base,
+      on: { event: args.eventName.trim(), ...(match && { match }), ...(rounds && { when: { maxRounds: rounds } }) },
+    };
+  }
+  return { ...base, cron: args.cron.trim(), ...(args.tz.trim() && { tz: args.tz.trim() }) };
 }
 
 function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
@@ -198,21 +262,44 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const agentOptions = data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]);
   const workflowOptions = data.workflows.map((w) => w.name);
   const firstTarget = agentOptions[0] ? `agent:${agentOptions[0]}` : workflowOptions[0] ? `workflow:${workflowOptions[0]}` : '';
+  const [mode, setMode] = useState<'time' | 'event'>('time');
   const [pickedTarget, setPickedTarget] = useState('');
   const target = pickedTarget || firstTarget;
   const [cron, setCron] = useState('0 8 * * *');
   const [tz, setTz] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+  const [eventName, setEventName] = useState('github.issue.labeled');
+  const [matchText, setMatchText] = useState('label=quack:implement');
+  const [maxRounds, setMaxRounds] = useState('');
+  const [trust, setTrust] = useState('');
   const [sessionKey, setSessionKey] = useState('');
   const [input, setInput] = useState('');
   const { busy, error: submitError, go } = useAction(async () => {
     const id = `ui-${crypto.randomUUID().slice(0, 8)}`;
-    await upsertSchedule(id, buildSchedulePayload(target, sessionKey, cron, tz, input));
+    await upsertSchedule(id, buildSchedulePayload({ mode, target, sessionKey, cron, tz, eventName, matchText, maxRounds, trust, input }));
   }, onCreated);
-  const ready = Boolean(target && cron.trim() && input.trim());
+  const triggerReady = mode === 'time' ? Boolean(cron.trim()) : Boolean(eventName.trim());
+  const ready = Boolean(target && triggerReady && input.trim());
   const error = submitError || (loadError ? `Could not load targets: ${loadError}` : '');
   return (
     <Modal title="New schedule" onClose={onClose} onSubmit={() => ready && go()} action="Create" busy={busy} error={error}>
       <div className="flex flex-col gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-[13px] text-muted">
+            Trigger type
+            <select value={mode} onChange={(e) => setMode(e.target.value as 'time' | 'event')} className={FIELD}>
+              <option value="time">Time (cron)</option>
+              <option value="event">Event</option>
+            </select>
+          </label>
+          <label className="flex flex-col gap-1 text-[13px] text-muted">
+            Trust tier
+            <select value={trust} onChange={(e) => setTrust(e.target.value)} className={FIELD}>
+              <option value="">Inherit event / default</option>
+              <option value="public">Public (no personal MCPs)</option>
+              <option value="private">Private (all MCPs)</option>
+            </select>
+          </label>
+        </div>
         <label className="flex flex-col gap-1 text-[13px] text-muted">
           Target
           <select value={target} onChange={(e) => setPickedTarget(e.target.value)} disabled={!firstTarget} className={FIELD}>
@@ -229,36 +316,86 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
             )}
           </select>
         </label>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-[13px] text-muted">
-            Cron expression
-            <input value={cron} onChange={(e) => setCron(e.target.value)} placeholder="0 8 * * *" className={FIELD} />
-          </label>
-          <label className="flex flex-col gap-1 text-[13px] text-muted">
-            Time zone
-            <input value={tz} onChange={(e) => setTz(e.target.value)} placeholder="UTC" className={FIELD} />
-          </label>
-        </div>
+        <TriggerFields mode={mode} cron={cron} setCron={setCron} tz={tz} setTz={setTz} eventName={eventName} setEventName={setEventName} matchText={matchText} setMatchText={setMatchText} maxRounds={maxRounds} setMaxRounds={setMaxRounds} />
         <label className="flex flex-col gap-1 text-[13px] text-muted">
           Session key (optional)
-          <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Auto: new session each run" className={FIELD} />
+          <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder={mode === 'event' ? 'impl:{{fullRepo}}#{{number}}' : 'Auto: new session each run'} className={FIELD} />
         </label>
         <label className="flex flex-col gap-1 text-[13px] text-muted">
           Input
-          <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each scheduled run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" />
+          <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" />
         </label>
       </div>
     </Modal>
   );
 }
 
+function TriggerFields(p: {
+  mode: 'time' | 'event'; cron: string; setCron: (v: string) => void; tz: string; setTz: (v: string) => void;
+  eventName: string; setEventName: (v: string) => void; matchText: string; setMatchText: (v: string) => void;
+  maxRounds: string; setMaxRounds: (v: string) => void;
+}) {
+  if (p.mode === 'time') {
+    return (
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-[13px] text-muted">
+          Cron expression
+          <input value={p.cron} onChange={(e) => p.setCron(e.target.value)} placeholder="0 8 * * *" className={FIELD} />
+        </label>
+        <label className="flex flex-col gap-1 text-[13px] text-muted">
+          Time zone
+          <input value={p.tz} onChange={(e) => p.setTz(e.target.value)} placeholder="UTC" className={FIELD} />
+        </label>
+      </div>
+    );
+  }
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Event name
+        <input value={p.eventName} onChange={(e) => p.setEventName(e.target.value)} placeholder="github.issue.labeled" className={FIELD} />
+      </label>
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Match filters (key=value)
+        <input value={p.matchText} onChange={(e) => p.setMatchText(e.target.value)} placeholder="label=quack:implement" className={FIELD} />
+      </label>
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Max rounds (optional)
+        <input value={p.maxRounds} onChange={(e) => p.setMaxRounds(e.target.value)} placeholder="e.g. 3" className={FIELD} />
+      </label>
+    </div>
+  );
+}
+
+function togglePayload(s: ScheduleItem): ScheduleInput {
+  return {
+    ...(s.agent && { agent: s.agent }),
+    ...(s.workflow && { workflow: s.workflow }),
+    ...(s.trust && { trust: s.trust }),
+    ...(s.cron && { cron: s.cron }),
+    ...(s.tz && { tz: s.tz }),
+    ...(s.on && { on: s.on }),
+    ...(s.title && { title: s.title }),
+    ...(s.whenBusy && { whenBusy: s.whenBusy }),
+    sessionKey: s.sessionKey,
+    input: s.input,
+    enabled: s.enabled === false,
+  };
+}
+
 export function Schedules({ rows }: { rows: Row[] | undefined }) {
   const { data: items, error: loadError, reload } = useLoad<ScheduleItem[] | undefined>(listSchedules, [], undefined);
   const [removeError, setRemoveError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [now] = useState(() => new Date());
   const { pending, hidden, remove, undo } = useUndoDelete(items, reload, setRemoveError);
   const error = removeError || (loadError && (loadError === 'no such app' ? 'Schedules is not connected.' : `Schedules is unavailable: ${loadError}`));
   const shown = items?.filter((s) => !hidden.has(s.id));
+  const timeItems = shown?.filter((s) => !s.on) ?? [];
+  const eventItems = shown?.filter((s) => Boolean(s.on)) ?? [];
+  const toggleTrigger = (s: ScheduleItem) => {
+    void upsertSchedule(s.id, togglePayload(s)).then(() => (setRemoveError(''), reload()), (err: Error) => setRemoveError(err.message));
+  };
   const addButton = !loadError && (
     <button type="button" aria-label="New schedule" title="New schedule" onClick={() => setCreating(true)} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
@@ -270,7 +407,16 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       {!items && !error && <p className="m-0 text-sm text-muted">Loading schedules…</p>}
       {shown?.length === 0 && <EmptyState title="No schedules yet." />}
-      {agenda(shown ?? [], rows, new Date()).map((g) => (
+      {eventItems.length > 0 && (
+        <Section title="Event triggers" label="Event triggers">
+          <ListCard>
+            {eventItems.map((s) => (
+              <EventItem key={s.id} s={s} remove={() => remove({ s, title: s.id, time: '', repeat: false })} onToggle={() => toggleTrigger(s)} />
+            ))}
+          </ListCard>
+        </Section>
+      )}
+      {agenda(timeItems, rows, now).map((g) => (
         <Section
           key={g.day}
           title={<>{g.day}{g.note && <span className="font-medium normal-case">{g.note}</span>}</>}

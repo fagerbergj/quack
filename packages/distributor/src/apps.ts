@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extensionDbPath, inProcessFetch, sendProblem, type App, type AppContext, type DeploymentFile, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
+import { extensionDbPath, inProcessFetch, matchesEventPattern, sendProblem, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
 import { sessionToken } from './credentials.ts';
 
 const sendFailure = (res: ServerResponse, err: unknown) => (res.headersSent ? res.destroy() : sendProblem(res, 500, err instanceof Error ? err.message : String(err)));
@@ -40,24 +40,33 @@ type Listener = { name: string; listen?: readonly string[]; on: (session: string
  * (the app's own when `listen` is absent) only from sessions `installed` says have the app. */
 export function appStream(installed: (session: string) => Promise<ReadonlySet<string>>) {
   const listeners = new Set<Listener>();
-  const heard = (l: Listener, type: string) => (l.listen ? l.listen.includes(type) : type.startsWith(`${l.name}.`));
+  const heard = (l: Listener, type: string) => (l.listen ? l.listen.some((p) => matchesEventPattern(p, type)) : type.startsWith(`${l.name}.`));
+  const deliver = (session: string, event: LoopEvent, apps?: ReadonlySet<string>, extension?: boolean) => {
+    for (const l of listeners) {
+      if (!heard(l, event.type) || (extension && !apps?.has(l.name))) continue;
+      try {
+        l.on(session, event);
+      } catch (err) {
+        console.error(`app ${l.name}: listener failed on ${event.type}:`, err);
+      }
+    }
+  };
   return {
     subscriber: (name: string, listen?: readonly string[]): AppContext['subscribe'] => (on) => {
       const l = { name, listen, on };
       listeners.add(l);
       return () => void listeners.delete(l);
     },
+    // Only trusted in-process mounted extensions receive AppContext.emit; public sessions cannot reach private apps via appsGateway (403).
+    emit(event: DomainEvent) {
+      const loopEvent: LoopEvent = { seq: 0, id: event.id, at: event.at ?? Date.now(), type: event.type, ...(event.trust && { trust: event.trust }), data: event.data };
+      deliver(event.session ?? '', loopEvent);
+    },
     async publish(session: string, events: ReadonlyArray<LoopEvent & { extension?: true }>) {
       let apps: ReadonlySet<string> | undefined;
       for (const { extension, ...event } of events) {
-        for (const l of listeners) {
-          if (!heard(l, event.type) || (extension && !(apps ??= await installed(session)).has(l.name))) continue;
-          try {
-            l.on(session, event as LoopEvent);
-          } catch (err) {
-            console.error(`app ${l.name}: listener failed on ${event.type}:`, err);
-          }
-        }
+        if (extension) apps ??= await installed(session);
+        deliver(session, event as LoopEvent, apps, extension);
       }
     },
   };
@@ -75,7 +84,7 @@ export async function mountApps(deployment: DeploymentFile, manifests: Extension
     if (!manifest?.app) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
     const missing = (manifest.peers ?? []).filter((p) => !(p in (deployment.extensions ?? {})));
     if (missing.length) throw new Error(`extensions.${name}: needs ${missing.join(', ')} listed too, which it calls`);
-    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), manifests });
+    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), emit: (ev) => stream.emit(ev), manifests });
     apps[name] = Object.assign(app, { pages: manifest.pages });
   }
   return apps;

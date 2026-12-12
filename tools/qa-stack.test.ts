@@ -17,8 +17,9 @@ test('the stack serves /version and its stub app', async () => {
   const res = await fetch(`${stack.url}/apps/schedules`);
   assert.equal(res.status, 200);
   assert.equal(((await res.json()) as { schedules: unknown[] }).schedules.length, 2);
-  // The gateway refuses a credential-free write and admits the page routes.
-  assert.equal((await fetch(`${stack.url}/apps/schedules/x`, { method: 'PUT', body: '{}' })).status, 401);
+  // The gateway refuses a credential-free non-page route and admits the page routes.
+  assert.equal((await fetch(`${stack.url}/apps/schedules/mcp`, { method: 'POST', body: '{}' })).status, 401);
+  assert.equal((await fetch(`${stack.url}/apps/schedules/events`, { method: 'POST', body: '{}' })).status, 401);
   assert.equal((await fetch(`${stack.url}/apps/schedules/nope`, { method: 'DELETE' })).status, 404);
   await stack.stop();
 });

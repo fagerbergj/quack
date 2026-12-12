@@ -1,0 +1,99 @@
+import { DatabaseSync } from 'node:sqlite';
+import { validate, type Schedule } from './schedule.ts';
+
+export type ScheduleRow = { id: string; source: string; def: string; created: string };
+export type SessionLink = { linkKey: string; sessionKey: string; meta?: Record<string, unknown>; updated: string };
+export type RoundRow = { triggerId: string; roundKey: string; count: number; updated: string };
+export type PendingTrigger = { id: string; triggerId: string; sessionKey: string; payload: Record<string, unknown>; at: string };
+
+export function openSchedulesStore(dbPath: string) {
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, source TEXT NOT NULL, def TEXT NOT NULL, created TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS runs (schedule TEXT NOT NULL, occurrence TEXT NOT NULL, status TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (schedule, occurrence));
+    CREATE TABLE IF NOT EXISTS session_links (link_key TEXT PRIMARY KEY, session_key TEXT NOT NULL, meta TEXT, updated TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS trigger_rounds (trigger_id TEXT NOT NULL, round_key TEXT NOT NULL, count INTEGER NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (trigger_id, round_key));
+    CREATE TABLE IF NOT EXISTS pending_triggers (id TEXT PRIMARY KEY, trigger_id TEXT NOT NULL, session_key TEXT NOT NULL, payload TEXT NOT NULL, at TEXT NOT NULL);
+  `);
+
+  const upsertStmt = db.prepare(`INSERT INTO schedules (id, source, def, created) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def, source = excluded.source`);
+  const recordRunStmt = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?)`);
+
+  function seedConfigJobs(jobs: Record<string, Omit<Schedule, 'id'>>, atIso: string) {
+    const keep = new Set(Object.keys(jobs));
+    for (const [id, raw] of Object.entries(jobs)) {
+      const def = validate({ ...raw, id });
+      const existing = rowOf(id);
+      // Preserve user/API overrides of seeded rules across restarts.
+      if (existing && existing.source !== 'config') continue;
+      upsertStmt.run(id, 'config', JSON.stringify(def), existing?.created ?? atIso);
+    }
+    const existing = db.prepare(`SELECT id FROM schedules WHERE source = 'config'`).all() as Array<{ id: string }>;
+    for (const r of existing) {
+      if (!keep.has(r.id)) db.prepare(`DELETE FROM schedules WHERE id = ? AND source = 'config'`).run(r.id);
+    }
+  }
+
+  const rows = () => db.prepare('SELECT * FROM schedules ORDER BY id').all() as ScheduleRow[];
+  const rowsAfter = (id: string, limit: number) => db.prepare('SELECT * FROM schedules WHERE id > ? ORDER BY id LIMIT ?').all(id, limit) as ScheduleRow[];
+  const rowOf = (id: string) => db.prepare('SELECT * FROM schedules WHERE id = ?').get(id) as ScheduleRow | undefined;
+  const upsert = (id: string, source: string, def: Schedule, created: string) => upsertStmt.run(id, source, JSON.stringify(def), created);
+  const remove = (id: string) => Boolean(db.prepare('DELETE FROM schedules WHERE id = ?').run(id).changes);
+
+  const runsOf = (id: string, status: string) =>
+    (db.prepare('SELECT occurrence FROM runs WHERE schedule = ? AND status = ? ORDER BY at, occurrence').all(id, status) as Array<{ occurrence: string }>).map((r) => r.occurrence);
+  const lastOccurrence = (id: string) => (db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(id) as { o: string | null }).o;
+  const hasRun = (id: string, occurrence: string) => Boolean(db.prepare('SELECT 1 FROM runs WHERE schedule = ? AND occurrence = ?').get(id, occurrence));
+  const recordRun = (id: string, occurrence: string, status: string, at: string) => recordRunStmt.run(id, occurrence, status, at);
+  const updateRunStatus = (id: string, occurrence: string, status: string, at: string) =>
+    db.prepare('INSERT INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?) ON CONFLICT(schedule, occurrence) DO UPDATE SET status = excluded.status, at = excluded.at').run(id, occurrence, status, at);
+
+  const getLink = (linkKey: string): SessionLink | undefined => {
+    const r = db.prepare('SELECT link_key, session_key, meta, updated FROM session_links WHERE link_key = ?').get(linkKey) as { link_key: string; session_key: string; meta: string | null; updated: string } | undefined;
+    return r ? { linkKey: r.link_key, sessionKey: r.session_key, ...(r.meta && { meta: JSON.parse(r.meta) as Record<string, unknown> }), updated: r.updated } : undefined;
+  };
+  const listLinks = (): SessionLink[] =>
+    (db.prepare('SELECT link_key, session_key, meta, updated FROM session_links ORDER BY updated DESC').all() as Array<{ link_key: string; session_key: string; meta: string | null; updated: string }>)
+      .map((r) => ({ linkKey: r.link_key, sessionKey: r.session_key, ...(r.meta && { meta: JSON.parse(r.meta) as Record<string, unknown> }), updated: r.updated }));
+  const setLink = (linkKey: string, sessionKey: string, updated: string, meta?: Record<string, unknown>) =>
+    db.prepare('INSERT INTO session_links (link_key, session_key, meta, updated) VALUES (?, ?, ?, ?) ON CONFLICT(link_key) DO UPDATE SET session_key = excluded.session_key, meta = excluded.meta, updated = excluded.updated')
+      .run(linkKey, sessionKey, meta ? JSON.stringify(meta) : null, updated);
+  const deleteLink = (linkKey: string) => Boolean(db.prepare('DELETE FROM session_links WHERE link_key = ?').run(linkKey).changes);
+
+  const getRound = (triggerId: string, roundKey: string): number =>
+    (db.prepare('SELECT count FROM trigger_rounds WHERE trigger_id = ? AND round_key = ?').get(triggerId, roundKey) as { count: number } | undefined)?.count ?? 0;
+  const incrementRound = (triggerId: string, roundKey: string, updated: string): number => {
+    const next = getRound(triggerId, roundKey) + 1;
+    db.prepare('INSERT INTO trigger_rounds (trigger_id, round_key, count, updated) VALUES (?, ?, ?, ?) ON CONFLICT(trigger_id, round_key) DO UPDATE SET count = excluded.count, updated = excluded.updated')
+      .run(triggerId, roundKey, next, updated);
+    return next;
+  };
+  const resetRound = (triggerId: string, roundKey: string) =>
+    Boolean(db.prepare('DELETE FROM trigger_rounds WHERE trigger_id = ? AND round_key = ?').run(triggerId, roundKey).changes);
+  const listRounds = (triggerId?: string): RoundRow[] => {
+    const raw = triggerId
+      ? db.prepare('SELECT trigger_id, round_key, count, updated FROM trigger_rounds WHERE trigger_id = ? ORDER BY updated DESC').all(triggerId)
+      : db.prepare('SELECT trigger_id, round_key, count, updated FROM trigger_rounds ORDER BY updated DESC').all();
+    return (raw as Array<{ trigger_id: string; round_key: string; count: number; updated: string }>).map((r) => ({ triggerId: r.trigger_id, roundKey: r.round_key, count: r.count, updated: r.updated }));
+  };
+
+  const enqueuePending = (id: string, triggerId: string, sessionKey: string, payload: Record<string, unknown>, at: string) =>
+    db.prepare('INSERT OR IGNORE INTO pending_triggers (id, trigger_id, session_key, payload, at) VALUES (?, ?, ?, ?, ?)').run(id, triggerId, sessionKey, JSON.stringify(payload), at);
+  const pendingForSession = (sessionKey?: string): PendingTrigger[] => {
+    const raw = sessionKey
+      ? db.prepare('SELECT id, trigger_id, session_key, payload, at FROM pending_triggers WHERE session_key = ? ORDER BY at').all(sessionKey)
+      : db.prepare('SELECT id, trigger_id, session_key, payload, at FROM pending_triggers ORDER BY at').all();
+    return (raw as Array<{ id: string; trigger_id: string; session_key: string; payload: string; at: string }>)
+      .map((r) => ({ id: r.id, triggerId: r.trigger_id, sessionKey: r.session_key, payload: JSON.parse(r.payload) as Record<string, unknown>, at: r.at }));
+  };
+  const deletePending = (id: string) => void db.prepare('DELETE FROM pending_triggers WHERE id = ?').run(id);
+
+  return {
+    seedConfigJobs, rows, rowsAfter, rowOf, upsert, remove,
+    runsOf, lastOccurrence, hasRun, recordRun, updateRunStatus,
+    getLink, listLinks, setLink, deleteLink,
+    getRound, incrementRound, resetRound, listRounds,
+    enqueuePending, pendingForSession, deletePending,
+    close: () => db.close(),
+  };
+}

@@ -1,21 +1,55 @@
 import { CronExpressionParser } from 'cron-parser';
+import type { TrustLevel } from '@quack/sdk';
+
+export type EventCondition = {
+  /** Only fire when the resolved target session already exists. */
+  sessionExists?: boolean;
+  /** Maximum number of firings per `roundKey` before recording `'capped'` and stopping. */
+  maxRounds?: number;
+  /** Template key for grouping rounds (default: the resolved `sessionKey`). */
+  roundKey?: string;
+};
+
+export type EventTrigger = {
+  /** Event name, prefix wildcard (`github.*`), or `*`. */
+  event: string;
+  /** Dot-path equality or allow-list matchers evaluated against the event payload. */
+  match?: Record<string, string | number | boolean | readonly string[]>;
+  when?: EventCondition;
+};
 
 export type Schedule = {
   id: string;
+  /** Set false to pause a schedule or event trigger without deleting it (default true). */
+  enabled?: boolean;
   /** Agent the session is bound to on its first request; mutually exclusive with workflow. */
   agent?: string;
   /** Contributed workflow id (e.g. 'sleeper.lineup') the session runs; mutually exclusive with agent. */
   workflow?: string;
-  /** Either a cron expression or explicit ISO times. */
+  /** Optional trust clamp (`'public'` withholds private MCPs even for private events). */
+  trust?: TrustLevel;
+  /** Either a cron expression, explicit ISO times, or an event trigger (`on`). */
   cron?: string;
   /** IANA zone the cron is read in, so wall-clock schedules follow DST. Default UTC. */
   tz?: string;
   times?: string[];
+  on?: EventTrigger;
   sessionKey: string;
   input: string;
+  /** Optional session title (supports `{{...}}` templates for event triggers). */
+  title?: string;
+  /** Behavior when target session is busy mid-run on an event trigger (default `'queue'`). */
+  whenBusy?: 'queue' | 'steer' | 'drop';
+  /** Optional idempotency key template for event triggers (default: `event.id`). */
+  dedupeKey?: string;
   /** An occurrence stays useful until the deadline. Default: until the next occurrence, or ONE_SHOT_GRACE_MS past the last of `times`. */
   deadline?: string;
 };
+
+export const SCHEDULE_FIELDS = new Set([
+  'enabled', 'agent', 'workflow', 'trust', 'cron', 'tz', 'times', 'on',
+  'sessionKey', 'input', 'title', 'whenBusy', 'dedupeKey', 'deadline',
+]);
 
 const MAX_BACKLOG = 1000;
 /** How long past its moment a one-shot (the last of a `times` list) stays useful by default. */
@@ -23,19 +57,53 @@ export const ONE_SHOT_GRACE_MS = 60_000;
 
 const isoTime = (t: unknown) => typeof t === 'string' && !Number.isNaN(Date.parse(t));
 
+function validateMatchValue(key: string, v: unknown) {
+  if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') return;
+  if (Array.isArray(v) && v.every((item) => typeof item === 'string')) return;
+  throw new Error(`on.match.${key} must be a string, number, boolean, or string array`);
+}
+
+function validateEventWhen(when: EventCondition) {
+  if (typeof when !== 'object' || when === null || Array.isArray(when)) throw new Error('on.when must be an object');
+  if (when.sessionExists !== undefined && typeof when.sessionExists !== 'boolean') throw new Error('on.when.sessionExists must be boolean');
+  if (when.maxRounds !== undefined && (!Number.isInteger(when.maxRounds) || when.maxRounds < 1)) throw new Error('on.when.maxRounds must be a positive integer');
+  if (when.roundKey !== undefined && (typeof when.roundKey !== 'string' || !when.roundKey.trim())) throw new Error('on.when.roundKey must be a non-empty string');
+}
+
+function validateEventTrigger(on: EventTrigger) {
+  if (typeof on !== 'object' || on === null || Array.isArray(on)) throw new Error('on must be an object');
+  if (typeof on.event !== 'string' || !on.event.trim()) throw new Error('on.event must be a non-empty string');
+  if (on.match !== undefined) {
+    if (typeof on.match !== 'object' || on.match === null || Array.isArray(on.match)) throw new Error('on.match must be an object');
+    for (const [k, v] of Object.entries(on.match)) validateMatchValue(k, v);
+  }
+  if (on.when !== undefined) validateEventWhen(on.when);
+}
+
+function validateOptionalMeta(s: Schedule) {
+  if (s.enabled !== undefined && typeof s.enabled !== 'boolean') throw new Error('enabled must be boolean');
+  if (s.trust !== undefined && s.trust !== 'public' && s.trust !== 'private') throw new Error('trust must be public or private');
+  if (s.whenBusy !== undefined && s.whenBusy !== 'queue' && s.whenBusy !== 'steer' && s.whenBusy !== 'drop') throw new Error('whenBusy must be queue, steer, or drop');
+  if (s.title !== undefined && typeof s.title !== 'string') throw new Error('title must be a string');
+  if (s.dedupeKey !== undefined && typeof s.dedupeKey !== 'string') throw new Error('dedupeKey must be a string');
+}
+
 function validateWindow(s: Schedule) {
   if (s.times && (!Array.isArray(s.times) || !s.times.every(isoTime))) throw new Error('times must be ISO times');
   if (s.deadline !== undefined && !isoTime(s.deadline)) throw new Error('deadline must be an ISO time');
 }
 
-/** Rejects a definition the timer could not honor; returns it unchanged. */
+/** Rejects a definition the timer or trigger engine could not honor; returns it unchanged. */
 export function validate(s: Schedule): Schedule {
   const hasAgent = typeof s.agent === 'string' && s.agent.length > 0;
   const hasWorkflow = typeof s.workflow === 'string' && s.workflow.length > 0;
   if (hasAgent === hasWorkflow) throw new Error('need exactly one of agent or workflow');
   if (typeof s.id !== 'string' || !s.id || typeof s.sessionKey !== 'string' || !s.sessionKey || typeof s.input !== 'string') throw new Error('need id, sessionKey and input');
-  if (!s.cron === !s.times) throw new Error('need exactly one of cron or times');
+  const triggerModes = [Boolean(s.cron), Boolean(s.times), Boolean(s.on)].filter(Boolean).length;
+  if (triggerModes !== 1) throw new Error('need exactly one of cron, times, or on');
+  validateOptionalMeta(s);
   validateWindow(s);
+  if (s.on) validateEventTrigger(s.on);
   if (s.tz !== undefined) new Intl.DateTimeFormat('en', { timeZone: s.tz });
   if (s.cron) CronExpressionParser.parse(s.cron, { tz: s.tz ?? 'UTC' });
   return s;
@@ -43,14 +111,16 @@ export function validate(s: Schedule): Schedule {
 
 const sorted = (s: Schedule) => (s.times ?? []).map((t) => new Date(t)).sort((a, b) => +a - +b);
 
-/** First occurrence strictly after `from`; undefined when explicit times run out. */
+/** First occurrence strictly after `from`; undefined for event triggers or when explicit times run out. */
 export function nextAfter(s: Schedule, from: Date): Date | undefined {
+  if (s.on) return undefined;
   if (s.times) return sorted(s).find((t) => t > from);
   return CronExpressionParser.parse(s.cron!, { currentDate: from, tz: s.tz ?? 'UTC' }).next().toDate();
 }
 
 /** Occurrences in (after, upTo], newest first; a backlog past MAX_BACKLOG drops its oldest. */
 export function between(s: Schedule, after: Date, upTo: Date): Date[] {
+  if (s.on) return [];
   if (s.times) return sorted(s).filter((t) => t > after && t <= upTo).reverse().slice(0, MAX_BACKLOG);
   const it = CronExpressionParser.parse(s.cron!, { currentDate: new Date(+upTo + 1), tz: s.tz ?? 'UTC' });
   const found: Date[] = [];

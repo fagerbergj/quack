@@ -138,3 +138,18 @@ test('an app hears the core types its listen names from every session, and names
   // b has no listen, so its own namespace reaches it only where it is installed: in mine, not in other.
   assert.deepEqual(heard, ['a other run.ended', 'a mine b.done', 'b mine b.done']);
 });
+
+test('AppContext.emit fans domain events out to wildcard and prefix listeners with trust metadata', async () => {
+  const stream = appStream(async () => new Set());
+  const seen: string[] = [];
+  let emitFn: ((ev: { id: string; type: string; trust?: 'public' | 'private'; data: Record<string, unknown> }) => void) | undefined;
+  const manifests: ExtensionManifest[] = [
+    { name: 'emitter', app: (c) => ((emitFn = (ev) => c.emit?.(ev)), { handle: async () => {} }) },
+    { name: 'all', listen: ['*'], app: (c) => (c.subscribe((_s, e) => void seen.push(`all:${e.type}:${e.trust ?? 'none'}`)), { handle: async () => {} }) },
+    { name: 'gh', listen: ['github.*'], app: (c) => (c.subscribe((_s, e) => void seen.push(`gh:${e.type}`)), { handle: async () => {} }) },
+  ];
+  await mountApps({ extensions: { emitter: {}, all: {}, gh: {} } }, manifests, { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' }, stream });
+  emitFn!({ id: 'd1', type: 'github.pr.labeled', trust: 'public', data: { label: 'quack:review' } });
+  emitFn!({ id: 'd2', type: 'artifact.approved', trust: 'private', data: { kind: 'implementation.plan' } });
+  assert.deepEqual(seen, ['all:github.pr.labeled:public', 'gh:github.pr.labeled', 'all:artifact.approved:private']);
+});

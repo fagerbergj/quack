@@ -77,14 +77,27 @@ export type App = { handle(req: IncomingMessage, res: ServerResponse): Promise<u
 /** A route a credential-free request may reach: the app's UI routes and its public ingress (a webhook that signs its own payload). `path` is relative to the mount. */
 export type PageRoute = { method: string; path: string | RegExp };
 
+/** Trust boundary correlating public vs private events/triggers with which MCPs/extensions a session may access (fail-closed default: `'private'`). */
+export type TrustLevel = 'public' | 'private';
+
+/** Monotonic trust clamp: `'public'` never escalates back to `'private'`. */
+export const minTrust = (a?: TrustLevel, b?: TrustLevel): TrustLevel => (a === 'public' || b === 'public' ? 'public' : 'private');
+
+/** Matches an event type against `*`, an exact event name, or a `prefix.*` wildcard. */
+export const matchesEventPattern = (pattern: string, type: string): boolean =>
+  pattern === '*' || pattern === type || (pattern.endsWith('.*') && type.startsWith(pattern.slice(0, -1)));
+
+/** Domain event emitted by a mounted app (e.g. a GitHub webhook or approval decision) onto the shared distributor event stream. */
+export type DomainEvent = { id: string; type: string; at?: number; session?: string; trust?: TrustLevel; data: Record<string, unknown> };
+
 /** A session's `run.ended` as the lifecycle channel carries it. */
-export type RunEnded = { seq: number; id: string; at: number; type: 'run.ended'; data: { run: number; outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; failedSteps: ReadonlyArray<{ step: string; error: string }>; lastMessage?: string } };
+export type RunEnded = { seq: number; id: string; at: number; type: 'run.ended'; trust?: TrustLevel; data: { run: number; outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; failedSteps: ReadonlyArray<{ step: string; error: string }>; lastMessage?: string } };
 // shortcut: only run.ended is typed; type the rest as the contract's CoreEvent when a listener reads one.
-export type LoopEvent = RunEnded | { seq: number; id: string; at: number; type: string; data: unknown };
+export type LoopEvent = RunEnded | { seq: number; id: string; at: number; type: string; trust?: TrustLevel; data: unknown };
 
 /** What the distributor gives an app: its deployment entry, database file, the process environment (secrets are read from it by name), and in-process access to the rest: `fetch` calls the distributor's own routes and `peerFetch(name)` another mounted app, neither over a socket or with a credential. `distributorUrl` is only the base those URLs resolve against.
  * `subscribe` hears the session leg of the stream: core event types the manifest's `listen` names from every session, namespaced events (this extension's own when `listen` is absent) only from sessions that have this extension. The callback runs before the batch is acknowledged, so an app that records the event synchronously gets each at least once, keyed by its `id`. */
-export type AppContext = { settings: unknown; dbPath: string; distributorUrl: string; fetch: typeof fetch; peerFetch(name: string): typeof fetch; deployment: DeploymentFile; env: NodeJS.ProcessEnv; subscribe(on: (session: string, event: LoopEvent) => void): () => void; manifests?: readonly ExtensionManifest[] };
+export type AppContext = { settings: unknown; dbPath: string; distributorUrl: string; fetch: typeof fetch; peerFetch(name: string): typeof fetch; deployment: DeploymentFile; env: NodeJS.ProcessEnv; subscribe(on: (session: string, event: LoopEvent) => void): () => void; emit?(event: DomainEvent): void; manifests?: readonly ExtensionManifest[] };
 
 /** What an extension package exports as `manifest`. `session` installs it for agents selecting `name` (every session if `deployment`); `env` is what it reads from the process. */
 export type ExtensionManifest = {
@@ -114,6 +127,8 @@ export type ExtensionManifest = {
   listen?: readonly string[];
   /** Whether agents selecting this extension get cross-session access and grants for every actionable app. */
   crossSession?: boolean;
+  /** Trust tier of this extension's tools/MCPs: `'public'` may run in public-triggered sessions; `'private'` (default) is withheld from public sessions. */
+  trust?: TrustLevel;
   /** Third-party keyed services whose secrets stay on the distributor while container sessions reach them via `/proxy/<name>`. */
   proxiedServices?: readonly ProxiedService[];
   evalAdapters?: EvalAdapter[];
