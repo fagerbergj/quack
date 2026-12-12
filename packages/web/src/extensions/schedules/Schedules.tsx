@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
-import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, PageHeader, Section, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
+import { EventTriggerList } from './EventTriggers.tsx';
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -61,36 +62,6 @@ function agenda(items: ScheduleItem[], rows: Row[] | undefined, now: Date): Grou
   return groups;
 }
 
-function formatMatch(match: Record<string, string | number | boolean | string[]> | undefined): string {
-  if (!match) return '';
-  return Object.entries(match).map(([k, v]) => `${k}=${Array.isArray(v) ? v.join('|') : String(v)}`).join(', ');
-}
-
-function EventItem({ s, remove, onToggle }: { s: ScheduleItem; remove: () => void; onToggle: () => void }) {
-  const on = s.on!;
-  const filters = formatMatch(on.match);
-  const metaParts = [
-    targetOf(s),
-    on.event,
-    ...(filters ? [filters] : []),
-    ...(on.when?.maxRounds ? [`max ${on.when.maxRounds} rounds`] : []),
-    ...(on.when?.sessionExists ? ['existing session'] : []),
-  ];
-  return (
-    <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[14.5px] font-semibold text-ink">{s.id}</span>
-        <span className="truncate text-[12.5px] text-muted">{metaParts.join(' · ')}</span>
-      </span>
-      {s.enabled === false && <Badge tone="neutral">paused</Badge>}
-      {s.trust && <Badge tone={s.trust === 'public' ? 'warning' : 'neutral'}>{s.trust}</Badge>}
-      <ActionMenu label={`More for ${s.id}`}>
-        <MenuItem onSelect={onToggle}>{s.enabled === false ? 'Resume trigger' : 'Pause trigger'}</MenuItem>
-        <MenuItem tone="danger" onSelect={remove}>Delete trigger</MenuItem>
-      </ActionMenu>
-    </li>
-  );
-}
 
 function RowMenu({ title, href, remove }: { title: string; href?: string; remove: () => void }) {
   return (
@@ -383,16 +354,82 @@ function togglePayload(s: ScheduleItem): ScheduleInput {
   };
 }
 
+function SchedulesToolbar({ hasBoth, activeView, timeCount, eventCount, onView, addButton }: {
+  hasBoth: boolean; activeView: 'upcoming' | 'triggers'; timeCount: number; eventCount: number;
+  onView: (v: 'upcoming' | 'triggers') => void; addButton: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 px-0.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-3">
+        <h1 className="m-0 hidden text-[20px] font-bold tracking-[-0.02em] text-ink lg:block">Schedules</h1>
+        {hasBoth && (
+          <Segmented
+            label="Schedules view"
+            value={activeView}
+            options={[['upcoming', `Upcoming (${timeCount})`], ['triggers', `Triggers (${eventCount})`]]}
+            onChange={onView}
+          />
+        )}
+      </div>
+      {addButton}
+    </div>
+  );
+}
+
+function UpcomingAgenda({ items, rows, now, onRemove }: {
+  items: ScheduleItem[]; rows: Row[] | undefined; now: Date; onRemove: (e: Entry) => void;
+}) {
+  return (
+    <>
+      {agenda(items, rows, now).map((g) => (
+        <Section
+          key={g.day}
+          title={<>{g.day}{g.note && <span className="font-medium normal-case">{g.note}</span>}</>}
+          label={g.note ? `${g.day}, ${g.note}` : g.day}
+        >
+          <ListCard>
+            {g.entries.map((e) => <Item key={e.s.id} e={e} remove={() => onRemove(e)} />)}
+          </ListCard>
+        </Section>
+      ))}
+    </>
+  );
+}
+
+const loadErrorText = (err: string | undefined) =>
+  err && (err === 'no such app' ? 'Schedules is not connected.' : `Schedules is unavailable: ${err}`);
+
+function partitionSchedules(items: ScheduleItem[] | undefined, hidden: ReadonlySet<string>, view: 'upcoming' | 'triggers') {
+  const shown = items?.filter((s) => !hidden.has(s.id));
+  const timeItems = shown?.filter((s) => !s.on) ?? [];
+  const eventItems = shown?.filter((s) => Boolean(s.on)) ?? [];
+  const hasBoth = timeItems.length > 0 && eventItems.length > 0;
+  const activeView = hasBoth ? view : eventItems.length > 0 ? 'triggers' : 'upcoming';
+  return { shown, timeItems, eventItems, hasBoth, activeView };
+}
+
+function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, now, onToggle, onRemove }: {
+  shown: ScheduleItem[] | undefined; error: string | undefined; activeView: 'upcoming' | 'triggers';
+  timeItems: ScheduleItem[]; eventItems: ScheduleItem[]; rows: Row[] | undefined; now: Date;
+  onToggle: (s: ScheduleItem) => void; onRemove: (e: Entry) => void;
+}) {
+  if (!shown) return error ? null : <p className="m-0 text-sm text-muted">Loading schedules…</p>;
+  if (shown.length === 0) return <EmptyState title="No schedules yet." />;
+  if (activeView === 'triggers') {
+    return <EventTriggerList items={eventItems} onToggle={onToggle} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
+  }
+  return <UpcomingAgenda items={timeItems} rows={rows} now={now} onRemove={onRemove} />;
+}
+
 export function Schedules({ rows }: { rows: Row[] | undefined }) {
   const { data: items, error: loadError, reload } = useLoad<ScheduleItem[] | undefined>(listSchedules, [], undefined);
   const [removeError, setRemoveError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [view, setView] = useState<'upcoming' | 'triggers'>('upcoming');
   const [now] = useState(() => new Date());
   const { pending, hidden, remove, undo } = useUndoDelete(items, reload, setRemoveError);
-  const error = removeError || (loadError && (loadError === 'no such app' ? 'Schedules is not connected.' : `Schedules is unavailable: ${loadError}`));
-  const shown = items?.filter((s) => !hidden.has(s.id));
-  const timeItems = shown?.filter((s) => !s.on) ?? [];
-  const eventItems = shown?.filter((s) => Boolean(s.on)) ?? [];
+  const error = removeError || loadErrorText(loadError);
+  const { shown, timeItems, eventItems, hasBoth, activeView } = partitionSchedules(items, hidden, view);
   const toggleTrigger = (s: ScheduleItem) => {
     void upsertSchedule(s.id, togglePayload(s)).then(() => (setRemoveError(''), reload()), (err: Error) => setRemoveError(err.message));
   };
@@ -403,30 +440,9 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
   );
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4 lg:py-8">
-      <PageHeader title="Schedules" desktopOnlyTitle actions={addButton} />
+      <SchedulesToolbar hasBoth={hasBoth} activeView={activeView} timeCount={timeItems.length} eventCount={eventItems.length} onView={setView} addButton={addButton} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
-      {!items && !error && <p className="m-0 text-sm text-muted">Loading schedules…</p>}
-      {shown?.length === 0 && <EmptyState title="No schedules yet." />}
-      {eventItems.length > 0 && (
-        <Section title="Event triggers" label="Event triggers">
-          <ListCard>
-            {eventItems.map((s) => (
-              <EventItem key={s.id} s={s} remove={() => remove({ s, title: s.id, time: '', repeat: false })} onToggle={() => toggleTrigger(s)} />
-            ))}
-          </ListCard>
-        </Section>
-      )}
-      {agenda(timeItems, rows, now).map((g) => (
-        <Section
-          key={g.day}
-          title={<>{g.day}{g.note && <span className="font-medium normal-case">{g.note}</span>}</>}
-          label={g.note ? `${g.day}, ${g.note}` : g.day}
-        >
-          <ListCard>
-            {g.entries.map((e) => <Item key={e.s.id} e={e} remove={() => remove(e)} />)}
-          </ListCard>
-        </Section>
-      ))}
+      <SchedulesBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleTrigger} onRemove={remove} />
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}
       {creating && <NewScheduleModal onClose={() => setCreating(false)} onCreated={() => (setCreating(false), reload())} />}
     </div>
