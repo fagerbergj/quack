@@ -336,7 +336,7 @@ test('New schedule modal surfaces target-load errors and does not submit without
   expect(puts).toEqual([]);
 });
 
-test('Event triggers group by namespace, show readable summaries with expandable details, and can be created via the modal', async () => {
+test('Event triggers default to a React Flow graph with inspector, namespace filter, list fallback, and modal creation', async () => {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
@@ -351,7 +351,7 @@ test('Event triggers group by namespace, show readable summaries with expandable
           id: 'sdlc/review-to-fix',
           agent: 'quack',
           trust: 'public',
-          on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, when: { maxRounds: 3 } },
+          on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' }, notMatch: { author: 'dependabot[bot]' }, when: { maxRounds: 3 } },
           sessionKey: '{{linkedSession}}',
           input: 'Address findings',
           lastRun: null,
@@ -383,35 +383,46 @@ test('Event triggers group by namespace, show readable summaries with expandable
   }));
 
   render(<Schedules rows={undefined} />);
+  // Graph view renders Event -> Trigger -> Target nodes and shows the selected trigger inspector.
+  const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
+  expect(await within(graph).findByRole('button', { name: /github\.issue\.labeled/ })).toBeInTheDocument();
+  expect(within(graph).getByRole('button', { name: /impl:\*/ })).toBeInTheDocument();
+  expect(within(graph).getByRole('button', { name: /Linked session/ })).toBeInTheDocument();
+  expect(within(graph).getByRole('button', { name: /remarkable\.ingest/ })).toBeInTheDocument();
+
+  // Clicking a trigger node in the graph updates the inspector with its full details and controls.
+  fireEvent.click(within(graph).getByRole('button', { name: /Review to fix/ }));
+  expect(graph).toHaveTextContent('github.pr.review_submitted');
+  expect(graph).toHaveTextContent('state=changes_requested');
+  expect(graph).toHaveTextContent('author!=dependabot[bot]');
+  expect(graph).toHaveTextContent('Address findings');
+  expect(within(graph).getByRole('button', { name: 'Pause trigger' })).toBeInTheDocument();
+
+  // Namespace filter narrows the graph dynamically without hardcoded group names.
+  const groups = screen.getByRole('group', { name: 'Trigger groups' });
+  await userEvent.click(within(groups).getByRole('button', { name: 'Remarkable (1)' }));
+  expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
+  expect(within(graph).queryByRole('button', { name: /github\.issue\.labeled/ })).toBeNull();
+  await userEvent.click(within(groups).getByRole('button', { name: 'All (3)' }));
+
+  // Switching to List view shows the compact grouped list with expandable details.
+  const layout = screen.getByRole('group', { name: 'Trigger layout' });
+  await userEvent.click(within(layout).getByRole('button', { name: 'List' }));
   const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
   const sdlcButtons = within(sdlc).getAllByRole('button');
-  // SDLC triggers follow pipeline order (issue-plan before review-to-fix), with humanized titles and plain summaries.
   expect(sdlcButtons[0]).toHaveTextContent('Issue plan');
-  expect(sdlcButtons[0]).toHaveTextContent('Issue labeled');
-  expect(sdlcButtons[0]).toHaveTextContent('quack:implement');
   expect(sdlcButtons[1]).toHaveTextContent('Review to fix');
-  expect(sdlcButtons[1]).toHaveTextContent('Review requests changes');
-  expect(sdlcButtons[1]).toHaveTextContent('linked session');
-  expect(sdlcButtons[1]).toHaveTextContent('max 3×');
-  expect(sdlcButtons[1]).toHaveTextContent('public');
-
   const rm = screen.getByRole('region', { name: 'Remarkable triggers' });
   expect(rm).toHaveTextContent('Auto ingest');
-  expect(rm).toHaveTextContent('workflow');
-  expect(rm).toHaveTextContent('Notebook changed');
 
-  // Tapping a trigger expands raw event, match chips, prompt, and inline Pause/Delete controls.
-  await userEvent.click(sdlcButtons[1]!);
-  expect(sdlcButtons[1]).toHaveAttribute('aria-expanded', 'true');
-  expect(sdlc).toHaveTextContent('github.pr.review_submitted');
-  expect(sdlc).toHaveTextContent('state=changes_requested');
-  expect(sdlc).toHaveTextContent('Address findings');
-  expect(within(sdlc).getByRole('button', { name: 'Pause trigger' })).toBeInTheDocument();
-
+  // New schedule modal supports both key=value (match) and key!=value (notMatch).
   await userEvent.click(screen.getByRole('button', { name: 'New schedule' }));
   const dialog = screen.getByRole('dialog', { name: 'New schedule' });
   await userEvent.selectOptions(within(dialog).getByLabelText('Trigger type'), 'event');
   await userEvent.selectOptions(within(dialog).getByLabelText('Trust tier'), 'public');
+  const matchInput = within(dialog).getByLabelText(/Match filters/);
+  await userEvent.clear(matchInput);
+  await userEvent.type(matchInput, 'label=quack:implement, author!=dependabot[[bot]');
   await userEvent.type(within(dialog).getByLabelText('Max rounds (optional)'), '3');
   await userEvent.type(within(dialog).getByLabelText('Input'), 'Generate plan');
   await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
@@ -420,7 +431,7 @@ test('Event triggers group by namespace, show readable summaries with expandable
   expect(puts[0]!.body).toMatchObject({
     agent: 'quack',
     trust: 'public',
-    on: { event: 'github.issue.labeled', match: { label: 'quack:implement' }, when: { maxRounds: 3 } },
+    on: { event: 'github.issue.labeled', match: { label: 'quack:implement' }, notMatch: { author: 'dependabot[bot]' }, when: { maxRounds: 3 } },
     input: 'Generate plan',
   });
 });
@@ -449,17 +460,13 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
   const triggersTab = within(switcher).getByRole('button', { name: 'Triggers (2)' });
   expect(upcomingTab).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: 'SDLC triggers' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Event trigger graph' })).toBeNull();
 
   await userEvent.click(triggersTab);
   expect(triggersTab).toHaveAttribute('aria-pressed', 'true');
-  const sdlc = screen.getByRole('region', { name: 'SDLC triggers' });
-  expect(sdlc).toHaveTextContent('CI checks fail');
-  expect(sdlc).toHaveTextContent('Dependabot review');
-  expect(sdlc).toHaveTextContent('CI checks pass');
-  expect(sdlc).toHaveTextContent('dependabot[bot]');
-  await userEvent.click(within(sdlc).getAllByRole('button')[0]!);
-  expect(sdlc).toHaveTextContent('author!=dependabot[bot]');
+  const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
+  expect(await within(graph).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
+  expect(graph).toHaveTextContent('author!=dependabot[bot]');
   expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 
