@@ -14,6 +14,7 @@ import { TRENDS_WORKFLOW, trendsFromEnv } from './trends/index.ts';
 import { WAIVERS_WORKFLOW, waiversFromEnv } from './waivers/index.ts';
 import { cardAdapters } from './adapters.ts';
 import { sleeperSessionExtensions } from './tools.ts';
+import { SLEEPER_EMITS } from './watch.ts';
 
 const env = ['QUACK_EXA_API_KEY'];
 const CLEF = { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 };
@@ -59,7 +60,8 @@ export const manifest: ExtensionManifest = {
   peers: ['schedules'],
   session: (config) => sleeperSessionExtensions({ deferred: deferredFromConfig(config) }),
   // Keep retired `retro` in the allowlist so POST /jobs/retro/runs answers 404 from PAGE_JOBS rather than 401.
-  pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
+  pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: '/sync' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],
+  emits: SLEEPER_EMITS,
   evalAdapters: cardAdapters,
   artifactNotifications: [{ kind: cardsKind.kind, label: sleeperNotificationLabel }],
   actions: [runJob],

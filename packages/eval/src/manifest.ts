@@ -43,5 +43,8 @@ export const manifest: ExtensionManifest = {
   name: 'eval',
   settings: settingsProblems,
   pages: EVAL_PAGES,
+  emits: [
+    { type: 'eval.run.completed', description: 'Evaluation run completed or failed', fields: ['runId', 'suiteId', 'name', 'track', 'status', 'total', 'completed', 'failed', 'passed', 'passRate'] },
+  ],
   app: (ctx) => createEvalApp(ctx),
 };

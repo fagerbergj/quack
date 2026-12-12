@@ -11,15 +11,22 @@ import { registerWaiversSchedules } from './waivers/jobs.ts';
 const REREGISTER_MS = 6 * 60 * 60_000;
 
 /** The Sleeper app: its routes, plus the schedule registration that keeps the league's jobs current. */
-export function sleeperApp({ settings, dbPath, distributorUrl, fetch, peerFetch }: AppContext): App {
-  const { owner, league } = checkedSettings<SleeperSettings>('sleeper', settings, settingsProblems);
+export function sleeperApp(ctx: AppContext): App {
+  const { settings, dbPath, distributorUrl, fetch } = ctx;
+  const { owner, league, pollIntervalMs = 0 } = checkedSettings<SleeperSettings>('sleeper', settings, settingsProblems);
   const client = createSleeperClient();
-  const schedules = { url: distributorUrl, fetch: peerFetch('schedules') };
-  const service = createSleeperService({ dbPath, client, distributorUrl, owner, league, schedules, fetch });
+  const schedules = { url: distributorUrl, fetch: ctx.peerFetch('schedules') };
+  const emit = ctx.emit ? (ev: Parameters<NonNullable<AppContext['emit']>>[0]) => ctx.emit!(ev) : undefined;
+  const service = createSleeperService({ dbPath, client, distributorUrl, owner, league, schedules, fetch, emit });
   const timers: NodeJS.Timeout[] = [];
   return {
     handle: service.handle,
     start() {
+      if (pollIntervalMs > 0) {
+        const poll = () => void service.sync().catch((err) => console.error(`sleeper: sync failed: ${(err as Error).message}`));
+        poll();
+        timers.push(setInterval(poll, pollIntervalMs).unref());
+      }
       if (!owner) return;
       // A week's lineup runs depend on its kickoffs, which Sleeper publishes near the week, so re-register every few hours (idempotent).
       const register = (fn: typeof registerLineupSchedules) => () => fn(schedules, client, league, owner).catch((err) => console.error(`${err.message}; will retry`));
