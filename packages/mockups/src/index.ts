@@ -9,6 +9,7 @@ export { designMockup } from './action.ts';
 export { MOCKUP_PAGE_ROUTE, mockupRecordOf, mockupsApp, mockupVersionsOf, type MockupRecord, type MockupVersion, type MockupVersionStatus } from './app.ts';
 export { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
 export { askDesignQuestionTool } from './ask.ts';
+export { mockupDeclaration, mockupEvalAdapter, mockupRubric } from './eval.ts';
 export { manifest } from './manifest.ts';
 export { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml, type MockupMeta } from './spec.ts';
 

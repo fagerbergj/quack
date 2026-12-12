@@ -51,7 +51,7 @@ export function factsPrompt(f: TrendsFacts): string {
     f.since ? `Sleeper changes between ${when(Date.parse(`${f.since}T12:00:00Z`))} and ${when(Date.parse(`${f.date}T12:00:00Z`))}, week ${f.week}:\n${changes.join('\n') || 'none'}` : 'This is the first snapshot, so there is nothing to compare with.',
     `Free agents rising on Sleeper (only report if usage or news explains why — never repeat a bare add count):\n${rising.join('\n') || 'none'}`,
     `Values for \`playerId\`:\n${ids.map((id) => `- ${who(id)}: ${id}`).join('\n') || 'none'}`,
-    'Write one item per actionable finding (prioritize [YOUR ROSTER] shifts, hidden breakouts, and explained news). Set `playerId` from the values above and name the player in `text`, never an id. A news link goes in `newsUrl` with `source` naming the outlet, and the reporter when known; use only the links above. When a dated report conflicts with Sleeper\'s designation, the item says so and which one you followed. `source_note` states each conflict and the rule followed, or "No source conflicts."',
+    'Write one item per actionable finding (prioritize [YOUR ROSTER] shifts, hidden breakouts, and explained news). Set `playerId` from the values above and name the player in `text`, never an id. A news link goes in `newsUrl` with `source` naming the outlet, and the reporter when known; only use a link listed directly under that same player\'s bullet (never borrow another player\'s or teammate\'s link — omit `newsUrl` if that player has no link of their own). When a dated report conflicts with Sleeper\'s designation, the item says so and which one you followed. `source_note` states each conflict and the rule followed, or "No source conflicts."',
   ].join('\n\n');
 }
 

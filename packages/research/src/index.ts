@@ -1,6 +1,6 @@
 import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { judged } from '@quack/judge';
-import { artifactsExtension, deferTools } from '@quack/sdk';
+import { artifactsExtension, deferredFromConfig, deferTools } from '@quack/sdk';
 import { reportDeclaration, reportInputs, reportKind, researchRubric } from './report.ts';
 import { readSourceTool, webFetchTool, webSearchTool, type ResearchConfig } from './tools.ts';
 
@@ -24,10 +24,11 @@ export function researchConfigProblems(config: unknown): string[] {
 
 /** The research extension's session half: source tools, the fetch log, and (unless `report: false`) the judged report artifact. */
 export function researchSessionExtensions(config: ResearchConfig = {}, deps: { isPublic?: (ip: string) => boolean; inputs?: ReturnType<typeof reportInputs> } = {}): Extension[] {
+  const defer = deferredFromConfig(config);
   const base = [webSearchTool(config), webFetchTool(config, deps.isPublic), readSourceTool()] as unknown as ToolRegistration[];
-  const tools = defineExtension({ name: 'research', tools: deferTools(base, config.deferred) });
+  const tools = defineExtension({ name: 'research', tools: deferTools(base, defer) });
   if (config.report === false) return [tools];
-  judged(reportKind.kind, { rubric: researchRubric, declaration: reportDeclaration, inputs: deps.inputs ?? reportInputs(), optional: Boolean(config.deferred) });
-  return [tools, artifactsExtension([reportKind], { deferred: config.deferred })];
+  judged(reportKind.kind, { rubric: researchRubric, declaration: reportDeclaration, inputs: deps.inputs ?? reportInputs(), optional: defer });
+  return [tools, artifactsExtension([reportKind], { deferred: defer })];
 }
 export { manifest } from './manifest.ts';

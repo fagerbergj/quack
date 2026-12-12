@@ -1,6 +1,6 @@
 import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
-import { appEndpoint, appMcpCaller, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
+import { appEndpoint, appMcpCaller, deferTools, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
@@ -283,7 +283,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
     },
   });
 
-  return [...regs, renderUiTool()];
+  return [...regs, ...deferTools([renderUiTool()], defer)];
 }
 
 export function googleSessionExtensions(opts?: GoogleToolsOptions): Extension[] {

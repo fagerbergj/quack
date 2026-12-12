@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -18,8 +18,9 @@ import {
   resolveApproval,
   skillsExtension,
 } from '@quack/sdk';
+import { buildEvidence, codeResults, score } from '@quack/judge';
 import { openSession } from '@quack/session';
-import { A2UI_SURFACE_KIND, createGoogleApp, googleSessionExtensions, openGoogleDb, validateA2uiSurface } from '../src/index.ts';
+import { A2UI_SURFACE_KIND, a2uiDeclaration, a2uiRubric, buildA2uiSurface, createGoogleApp, googleEvalAdapter, googleEvalService, googleSessionExtensions, googleTools, openGoogleDb, validateA2uiSurface } from '../src/index.ts';
 
 async function waitForPendingApproval(
   sess: Awaited<ReturnType<typeof openSession>>,
@@ -195,10 +196,52 @@ test('Google app exposes /mcp and drives deferred MCP + load_skill + gated appro
       } finally {
         await sess2.close();
       }
+
+      // All Google tools (including render_ui) are deferred when deferred: true is set.
+      const deferredTools = googleTools({ deferred: true });
+      assert.ok(deferredTools.some((t) => t.name === 'render_ui'));
+      assert.ok(deferredTools.every((t) => t.deferred === true), 'every Google tool including render_ui must be deferred');
     } finally {
       await app.stop?.();
     }
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('googleEvalService serves pinned fixture over /apps/google/mcp and a2uiRubric scores surfaces', async () => {
+  const svc = await googleEvalService({
+    accounts: [{ email: 'jason@gmail.com', label: 'personal', isDefault: true, scopes: [], connectedAt: 0 }],
+    messages: [{ account: 'jason@gmail.com', id: 'm1', threadId: 't1', from: 'Alex', subject: 'Invoice due', date: '2026-12-12', snippet: 'Please pay by Friday', unread: true }],
+    events: [{ account: 'jason@gmail.com', calendarId: 'primary', id: 'e1', summary: 'Dentist', start: '2026-12-12T15:00:00Z', end: '2026-12-12T16:00:00Z', attendees: [] }],
+  });
+  try {
+    const token = (await readFile(svc.env.QUACK_LAUNCH_TOKEN_FILE, 'utf8')).trim();
+    const client = createMcpClient({ url: `${svc.env.QUACK_SESSION_LISTENER_URL}/apps/google/mcp`, token });
+    const eventsRes = await client.callTool('calendar_events', {});
+    assert.equal(eventsRes.isError, false);
+    assert.match(eventsRes.text, /Dentist/);
+    const mailRes = await client.callTool('gmail_search', { query: 'is:unread' });
+    assert.match(mailRes.text, /Invoice due/);
+
+    const goodSurface = JSON.stringify(buildA2uiSurface({
+      title: 'Morning Briefing',
+      components: [
+        { id: 'root', component: 'Column', children: ['stats', 'ev1', 'm1'] },
+        { id: 'stats', component: 'StatTile', label: 'Events', value: '1', tone: 'accent' },
+        { id: 'ev1', component: 'EventRow', day: 'Today', time: '3:00 PM', title: 'Dentist' },
+        { id: 'm1', component: 'EmailRow', sender: 'Alex', subject: 'Invoice due', account: 'jason@gmail.com', threadId: 't1' },
+      ],
+    }));
+    const inputs = await googleEvalAdapter.judge!.inputs({ docs: {}, artifacts: {} }, goodSurface);
+    const { evidence } = buildEvidence(a2uiDeclaration, inputs);
+    const res = score(a2uiRubric, codeResults(a2uiRubric, goodSurface, evidence));
+    assert.equal(res.gatesFailed.length, 0);
+    assert.equal(res.score, 1);
+
+    const badRes = score(a2uiRubric, codeResults(a2uiRubric, '{"bad":true}', evidence));
+    assert.ok(badRes.gatesFailed.includes('structure.valid_a2ui'));
+  } finally {
+    await svc.close();
   }
 });

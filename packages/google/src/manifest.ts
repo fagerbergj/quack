@@ -1,5 +1,6 @@
 import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { createGoogleApp } from './app.ts';
+import { googleEvalAdapter } from './eval.ts';
 import { settingsProblems } from './settings.ts';
 import { googleSessionExtensions } from './tools.ts';
 
@@ -26,4 +27,5 @@ export const manifest: ExtensionManifest = {
     return problems;
   },
   session: (config) => googleSessionExtensions({ deferred: deferredFromConfig(config) }),
+  evalAdapters: [googleEvalAdapter],
 };
