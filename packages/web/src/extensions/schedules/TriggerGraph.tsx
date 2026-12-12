@@ -211,12 +211,12 @@ function GroupInspector({ heading, subtitle, triggerIds, items, onPick }: {
   );
 }
 
-function resolveSelection(prev: Selection | null | undefined, model: TriggerGraphModel): Selection | undefined {
-  if (prev === null) return undefined;
-  if (prev?.kind === 'trigger' && model.triggers.some((t) => t.schedule.id === prev.id)) return prev;
-  if (prev?.kind === 'event' && model.events.some((e) => e.id === prev.id)) return prev;
-  if (prev?.kind === 'target' && model.targets.some((t) => t.id === prev.id)) return prev;
-  return model.triggers[0] ? { kind: 'trigger', id: model.triggers[0].schedule.id } : undefined;
+function resolveSelection(prev: Selection | undefined, model: TriggerGraphModel): Selection | undefined {
+  if (!prev) return undefined;
+  if (prev.kind === 'trigger' && model.triggers.some((t) => t.schedule.id === prev.id)) return prev;
+  if (prev.kind === 'event' && model.events.some((e) => e.id === prev.id)) return prev;
+  if (prev.kind === 'target' && model.targets.some((t) => t.id === prev.id)) return prev;
+  return undefined;
 }
 
 /** Interactive React Flow graph mapping Event -> Trigger -> Target for any configured event triggers. */
@@ -226,7 +226,7 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
   renderInspector: (s: ScheduleItem) => React.ReactNode;
 }) {
   const model = useMemo(() => buildTriggerGraph(items), [items]);
-  const [picked, setPicked] = useState<Selection | null | undefined>(undefined);
+  const [picked, setPicked] = useState<Selection | undefined>(undefined);
   const selection = resolveSelection(picked, model);
   const { triggerIds: activeTriggerIds, nodeIds: activeNodeIds } = useMemo(
     () => highlightedSets(model, selection),
@@ -263,7 +263,7 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
               panOnDrag={!touch}
               zoomOnScroll={false}
               preventScrolling={false}
-              onPaneClick={() => setPicked(null)}
+              onPaneClick={() => setPicked(undefined)}
               proOptions={{ hideAttribution: true }}
             >
               <Background gap={20} size={1} />
@@ -274,6 +274,9 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
         </Ctx>
       </div>
       <div aria-live="polite">
+        {!selection && (
+          <p className="m-0 px-1 text-[13px] text-muted">Click any node in the graph to highlight its path, inspect details, or edit a trigger.</p>
+        )}
         {selectedTrigger && (
           <div className="overflow-hidden rounded-2xl border border-line bg-surface">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">

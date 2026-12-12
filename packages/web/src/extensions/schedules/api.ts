@@ -20,6 +20,7 @@ export type ScheduleItem = {
   input: string;
   title?: string;
   dedupeKey?: string;
+  deadline?: string;
   cron?: string;
   tz?: string;
   times?: string[];
@@ -40,6 +41,7 @@ export type ScheduleInput = {
   input: string;
   title?: string;
   dedupeKey?: string;
+  deadline?: string;
   cron?: string;
   tz?: string;
   on?: EventTriggerDef;
@@ -48,6 +50,26 @@ export type ScheduleInput = {
 
 // The page never holds the schedules service token: the distributor adds it (apps/schedules/*).
 export const listSchedules = () => listAll<ScheduleItem>('apps/schedules', 'schedules');
+
+/** Copies every writable ScheduleInput field from an existing ScheduleItem and applies overrides. */
+export function schedulePayload(s: ScheduleItem, over: Partial<ScheduleInput> = {}): ScheduleInput {
+  return {
+    ...(s.enabled !== undefined && { enabled: s.enabled }),
+    ...(s.agent && { agent: s.agent }),
+    ...(s.workflow && { workflow: s.workflow }),
+    ...(s.trust && { trust: s.trust }),
+    ...(s.cron && { cron: s.cron }),
+    ...(s.tz && { tz: s.tz }),
+    ...(s.on && { on: s.on }),
+    ...(s.title && { title: s.title }),
+    ...(s.dedupeKey && { dedupeKey: s.dedupeKey }),
+    ...(s.deadline && { deadline: s.deadline }),
+    ...(s.whenBusy && { whenBusy: s.whenBusy }),
+    sessionKey: s.sessionKey,
+    input: s.input,
+    ...over,
+  };
+}
 export const upsertSchedule = async (id: string, body: ScheduleInput) =>
   json<ScheduleItem>(await apiFetch(`apps/schedules/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 // A 204 has no body to parse. keepalive lets a DELETE sent as the tab closes outlive the document.

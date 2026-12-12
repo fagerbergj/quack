@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Badge, Button, ListCard, Section, Segmented } from '../../ui/index.ts';
-import type { EventTriggerDef, ScheduleInput, ScheduleItem } from './api.ts';
+import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { formatMatchFilters, matchChips, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 import { TriggerGraph } from './TriggerGraph.tsx';
 
@@ -118,33 +118,25 @@ function buildEditedWhen(s: ScheduleItem, d: EditDraft): EventTriggerDef['when']
   return Object.keys(when).length > 0 ? when : undefined;
 }
 
-function preservedFields(s: ScheduleItem): Partial<ScheduleInput> {
-  return {
-    ...(s.enabled !== undefined && { enabled: s.enabled }),
-    ...(s.agent && { agent: s.agent }),
-    ...(s.workflow && { workflow: s.workflow }),
-    ...(s.title && { title: s.title }),
-    ...(s.dedupeKey && { dedupeKey: s.dedupeKey }),
-  };
-}
-
 function buildEditedTrigger(s: ScheduleItem, d: EditDraft): ScheduleInput {
   const event = d.event.trim();
   const sessionKey = d.sessionKey.trim();
   const input = d.input.trim();
   if (!event || !sessionKey || !input) throw new Error('Event, session target, and input are required');
-  const { match, notMatch } = parseMatchFilters(d.filters);
+  const { match, notMatch } = parseMatchFilters(d.filters, s.on);
   const when = buildEditedWhen(s, d);
   const whenBusy = d.whenBusy === 'queue' || d.whenBusy === 'steer' || d.whenBusy === 'drop' ? d.whenBusy : undefined;
   const trust = d.trust === 'public' || d.trust === 'private' ? d.trust : undefined;
-  return {
-    ...preservedFields(s),
-    ...(trust && { trust }),
-    ...(whenBusy && { whenBusy }),
+  const base = schedulePayload(s, {
     sessionKey,
     input,
     on: { event, ...(match && { match }), ...(notMatch && { notMatch }), ...(when && { when }) },
-  };
+  });
+  if (trust) base.trust = trust;
+  else delete base.trust;
+  if (whenBusy) base.whenBusy = whenBusy;
+  else delete base.whenBusy;
+  return base;
 }
 
 type TriggerActions = {

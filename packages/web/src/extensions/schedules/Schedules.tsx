@@ -5,7 +5,7 @@ import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteSchedule, listSchedules, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
+import { deleteSchedule, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { EventTriggersView } from './EventTriggers.tsx';
 import { parseMatchFilters } from './trigger-graph.ts';
 
@@ -326,22 +326,7 @@ function TriggerFields(p: {
   );
 }
 
-function togglePayload(s: ScheduleItem): ScheduleInput {
-  return {
-    ...(s.agent && { agent: s.agent }),
-    ...(s.workflow && { workflow: s.workflow }),
-    ...(s.trust && { trust: s.trust }),
-    ...(s.cron && { cron: s.cron }),
-    ...(s.tz && { tz: s.tz }),
-    ...(s.on && { on: s.on }),
-    ...(s.title && { title: s.title }),
-    ...(s.dedupeKey && { dedupeKey: s.dedupeKey }),
-    ...(s.whenBusy && { whenBusy: s.whenBusy }),
-    sessionKey: s.sessionKey,
-    input: s.input,
-    enabled: s.enabled === false,
-  };
-}
+const togglePayload = (s: ScheduleItem): ScheduleInput => schedulePayload(s, { enabled: s.enabled === false });
 
 function SchedulesToolbar({ hasBoth, activeView, timeCount, eventCount, onView, addButton }: {
   hasBoth: boolean; activeView: 'upcoming' | 'triggers'; timeCount: number; eventCount: number;

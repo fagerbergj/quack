@@ -31,15 +31,19 @@ export function matchChips(match?: EventTriggerDef['match'], notMatch?: EventTri
   return [...include, ...exclude];
 }
 
-function parseFilterValue(raw: string): string | boolean | string[] {
+function parseFilterValue(raw: string, prior?: string | number | boolean | string[]): string | number | boolean | string[] {
+  if (typeof prior === 'number' && String(prior) === raw) return prior;
   if (raw.includes('|')) return raw.split('|').map((s) => s.trim()).filter(Boolean);
   if (raw === 'true') return true;
   if (raw === 'false') return false;
   return raw;
 }
 
-/** Parses comma-separated `key=value` / `key!=value` filter pairs (supporting `a|b` arrays and booleans). */
-export function parseMatchFilters(raw: string): {
+/** Parses comma-separated `key=value` / `key!=value` filter pairs (supporting `a|b` arrays, booleans, and preserving unchanged numeric values). */
+export function parseMatchFilters(
+  raw: string,
+  existing?: { match?: EventTriggerDef['match']; notMatch?: EventTriggerDef['notMatch'] },
+): {
   match?: Record<string, string | number | boolean | string[]>;
   notMatch?: Record<string, string | number | boolean | string[]>;
 } {
@@ -55,7 +59,8 @@ export function parseMatchFilters(raw: string): {
     const key = sep > 0 ? pair.slice(0, sep).trim() : '';
     const val = sep > 0 ? pair.slice(sep + (isExclude ? 2 : 1)).trim() : '';
     if (!key || !val) throw new Error(`Invalid match "${pair}"; expected key=value or key!=value`);
-    (isExclude ? notMatch : match)[key] = parseFilterValue(val);
+    const prior = isExclude ? existing?.notMatch?.[key] : existing?.match?.[key];
+    (isExclude ? notMatch : match)[key] = parseFilterValue(val, prior);
   }
   return {
     ...(Object.keys(match).length > 0 && { match }),

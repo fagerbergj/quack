@@ -513,10 +513,11 @@ test('Trigger graph renders safely when a trigger carries a non-ISO lastRun stri
   render(<Schedules rows={undefined} />);
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
+  fireEvent.click(within(graph).getByRole('button', { name: /Auto ingest/ }));
   expect(graph).toHaveTextContent('f16ef67d-bc98-48fa-b146-1cb110492c71:2026-12-09T00:08:16.136Z');
 });
 
-test('Trigger graph shows live status and supports inline editing while preserving dedupeKey and roundKey', async () => {
+test('Trigger graph shows live status and supports inline editing while preserving dedupeKey, deadline, numeric filters, and roundKey', async () => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-12-12T18:30:00Z'));
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
@@ -532,6 +533,7 @@ test('Trigger graph shows live status and supports inline editing while preservi
           agent: 'quack',
           sessionKey: '{{linkedSession}}',
           dedupeKey: 'ci:{{fullRepo}}#{{number}}:{{headSha}}',
+          deadline: '2026-12-31T00:00:00Z',
           whenBusy: 'queue',
           input: 'Fix CI failure',
           lastRun: '2026-12-12T18:15:00Z',
@@ -539,7 +541,7 @@ test('Trigger graph shows live status and supports inline editing while preservi
           missedRuns: [],
           on: {
             event: 'github.pr.checks_completed',
-            match: { conclusion: 'failure' },
+            match: { conclusion: 'failure', attempt: 1 },
             notMatch: { author: 'dependabot[bot]' },
             when: { maxRounds: 3, roundKey: 'ci:{{fullRepo}}#{{number}}' },
           },
@@ -552,8 +554,11 @@ test('Trigger graph shows live status and supports inline editing while preservi
   render(<Schedules rows={undefined} />);
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const nodeBtn = await within(graph).findByRole('button', { name: /CI to fix/ });
+  // Graph opens at full brightness with no dimmed nodes until a node is clicked.
+  expect(nodeBtn.className).not.toContain('opacity-45');
   expect(nodeBtn).toHaveTextContent('15m ago');
   expect(nodeBtn).toHaveTextContent('2/3 rounds');
+  fireEvent.click(nodeBtn);
   expect(graph).toHaveTextContent('ci:acme/widgets#42 (2/3)');
 
   await userEvent.click(within(graph).getByRole('button', { name: 'Edit trigger' }));
@@ -569,10 +574,11 @@ test('Trigger graph shows live status and supports inline editing while preservi
     agent: 'quack',
     sessionKey: '{{linkedSession}}',
     dedupeKey: 'ci:{{fullRepo}}#{{number}}:{{headSha}}',
+    deadline: '2026-12-31T00:00:00Z',
     whenBusy: 'steer',
     on: {
       event: 'github.pr.checks_completed',
-      match: { conclusion: 'failure' },
+      match: { conclusion: 'failure', attempt: 1 },
       notMatch: { author: 'dependabot[bot]' },
       when: { maxRounds: 5, roundKey: 'ci:{{fullRepo}}#{{number}}' },
     },
