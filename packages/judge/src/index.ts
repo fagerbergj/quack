@@ -13,7 +13,7 @@ export { buildEvidence, CONFIDENT_ONLY, PASS_ONLY, type AggregateDecl, type Chun
 export { registerSelector, registerSplitter } from './library.ts';
 export { decisionModelTokens, type DecisionModelRef, type ModelRef } from './resolve.ts';
 export { limiter } from './limit.ts';
-export { judged, type JudgeConfig, type Judged } from './extension.ts';
+export { judgeDraft, judged, type JudgeConfig, type Judged } from './extension.ts';
 export { manifest } from './manifest.ts';
 
 /** The options that pass a declared check's item, as the judge reads an answer to it. */
@@ -305,14 +305,17 @@ const runOf = async (api: ToolExecutionApi, ctx: Context) => String((await api.s
 
 const gateOnly = (v: { checks?: CheckResult[] }) => !!v.checks?.some((k) => k.deferred === 'gate');
 
-/** Versions this run judged since its last pass: `revisions` ran their model checks (the revision budget); `gateRounds` stopped at a gate since the last that ran them. */
-async function budgetInRun(api: ToolExecutionApi, kind: string, ctx: Context): Promise<{ revisions: number; gateRounds: number }> {
-  const run = await runOf(api, ctx);
-  const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
-  const mine = sealedVersions(doc, kind).map((v) => v.verdict as unknown as Verdict | null).filter((v) => v?.run === run) as Verdict[];
+function budgetFrom(verdicts: Array<Verdict | null | undefined>, run: string): { revisions: number; gateRounds: number } {
+  const mine = verdicts.filter((v): v is Verdict => v?.run === run);
   // A person's change request after a pass, in the same run, gets a fresh budget.
   const since = mine.slice(mine.findLastIndex((v) => v.passed) + 1);
   return { revisions: since.filter((v) => !gateOnly(v)).length, gateRounds: since.length - 1 - since.findLastIndex((v) => !gateOnly(v)) };
+}
+
+/** Versions this run judged since its last pass: `revisions` ran their model checks (the revision budget); `gateRounds` stopped at a gate since the last that ran them. */
+async function budgetInRun(api: ToolExecutionApi, kind: string, ctx: Context): Promise<{ revisions: number; gateRounds: number }> {
+  const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
+  return budgetFrom(sealedVersions(doc, kind).map((v) => v.verdict as unknown as Verdict | null), await runOf(api, ctx));
 }
 
 // A gate-only round counts toward its own cap, a round whose model checks ran toward the revision budget.
@@ -329,7 +332,7 @@ export const hasApprovalChecks = (r: Rubric) => r.criteria.some((c) => c.checks.
 const atSeal = (r: Rubric): Rubric => ({ ...r, criteria: r.criteria.map((c) => ({ ...c, checks: c.checks.filter((k) => k.when !== 'approval') })) });
 const notRun = (r: Rubric, which: (k: Check) => boolean, deferred: Deferred): CheckResult[] => r.criteria.flatMap((c) => c.checks.filter(which).map((k) => ({ criterion: c.id, id: k.id, label: k.label, weight: k.weight, met: null, units: 0, resolvers: {}, notes: [], deferred })));
 
-async function judgeVersion(api: ToolExecutionApi, opts: JudgeOptions, sealed: SealedArtifact, ctx: Context, memo = `judge:${sealed.kind}:v${sealed.version}`, report?: Report, stage: Stage = 'approval'): Promise<Verdict> {
+async function judgeVersion(api: ToolExecutionApi, opts: JudgeOptions, sealed: SealedArtifact, ctx: Context, memo = `judge:${sealed.kind}:v${sealed.version}`, report?: Report, stage: Stage = 'approval', prior?: Verdict[]): Promise<Verdict> {
   const run = stage === 'seal' ? { ...opts, rubric: atSeal(opts.rubric) } : opts;
   // Progress is only shown, so a failed write leaves the row at "Checking" rather than failing the submit.
   await report?.send(progressOf(run.rubric, [])).catch(() => undefined);
@@ -342,10 +345,11 @@ async function judgeVersion(api: ToolExecutionApi, opts: JudgeOptions, sealed: S
   const checks = [...code, ...model, ...(stage === 'seal' ? notRun(opts.rubric, (k) => k.when === 'approval', 'approval') : [])];
   const s = score(opts.rubric, checks);
   const rubric = `${opts.rubric.name}@${opts.rubric.version}`;
-  // The same budget the submit tool enforces: failures in this run since its last pass, not the session's. A person's approve has none.
-  const cap = stage === 'seal' && !s.passed ? capOf(await budgetInRun(api, sealed.kind, ctx), gateOnly({ checks }), opts.maxRevisions) : undefined;
+  const runId = await runOf(api, ctx);
+  const budget = prior ? budgetFrom(prior, runId) : await budgetInRun(api, sealed.kind, ctx);
+  const cap = stage === 'seal' && !s.passed ? capOf(budget, gateOnly({ checks }), opts.maxRevisions) : undefined;
   const undecided = checks.filter((k) => k.undecided).map((k) => `${k.criterion}.${k.id}`);
-  return { run: await runOf(api, ctx), passed: s.passed, limitReached: !!cap, ...(cap && { cap }), score: s.score, gatesFailed: s.gatesFailed, rubric, ...(opts.decisionModel && { decisionModel: opts.decisionModel.modelId }), checks, undecided };
+  return { run: runId, passed: s.passed, limitReached: !!cap, ...(cap && { cap }), score: s.score, gatesFailed: s.gatesFailed, rubric, ...(opts.decisionModel && { decisionModel: opts.decisionModel.modelId }), checks, undecided };
 }
 
 /** Judges a sealed version again under opts, without attaching the verdict; memo keys the per-call memoization only, and item reuse follows opts.reuse. */
@@ -387,13 +391,26 @@ export function checkApproval(api: ToolExecutionApi, opts: JudgeOptions, sealed:
   return judgeVersion(api, opts, sealed, ctx, `judge:${sealed.kind}:v${sealed.version}:approval:${approvedAt}`, shownIn(api, ctx, setTimer), 'approval');
 }
 
+function capDenial(b: { revisions: number; gateRounds: number }, kind: string, maxRevisions: number): string | undefined {
+  if (b.revisions > maxRevisions) return `${kind} was already checked ${maxRevisions + 1} times in this run, the most it gets. Stop: this run is over.`;
+  if (b.gateRounds >= MAX_GATE_ROUNDS) return `${kind} failed a code gate ${MAX_GATE_ROUNDS} times in a row in this run, the most it gets. Stop: this run is over.`;
+  return undefined;
+}
+
+/** Judges a draft artifact before sealing, using `prior` verdicts in this run to enforce revision and gate caps without attaching a verdict. */
+export async function checkDraft(api: ToolExecutionApi, opts: JudgeOptions, sealed: SealedArtifact, toolName: string, ctx: Context, prior: Verdict[] = [], setTimer = wallTimer): Promise<Outcome> {
+  const denied = capDenial(budgetFrom(prior, await runOf(api, ctx)), sealed.kind, opts.maxRevisions);
+  if (denied) return { deny: denied };
+  const memo = `judge:${sealed.kind}:v${sealed.version}:${sealed.hash.slice(0, 12)}`;
+  const verdict = await judgeVersion(api, opts, sealed, ctx, memo, shownIn(api, ctx, setTimer), 'seal', prior);
+  return verdict.undecided.length ? { undecided: undecidedMessage(verdict.undecided, toolName) } : { verdict };
+}
+
 /** Judges a sealed version once: a version that carries a verdict keeps it, from any run. `setTimer` is the progress throttle's test seam. */
 export async function check(api: ToolExecutionApi, opts: JudgeOptions, sealed: SealedArtifact, toolName: string, ctx: Context, setTimer = wallTimer): Promise<Outcome> {
   if (sealed.verdict) return { verdict: sealed.verdict as unknown as Verdict };
-  // A run past either cap is looping, and another round cannot help.
-  const b = await budgetInRun(api, sealed.kind, ctx);
-  if (b.revisions > opts.maxRevisions) return { deny: `${sealed.kind} was already checked ${opts.maxRevisions + 1} times in this run, the most it gets. Stop: this run is over.` };
-  if (b.gateRounds >= MAX_GATE_ROUNDS) return { deny: `${sealed.kind} failed a code gate ${MAX_GATE_ROUNDS} times in a row in this run, the most it gets. Stop: this run is over.` };
+  const denied = capDenial(await budgetInRun(api, sealed.kind, ctx), sealed.kind, opts.maxRevisions);
+  if (denied) return { deny: denied };
   // A workflow step seals from code, whose task shows no running details.
   const shown = shownIn(api, ctx, setTimer);
   const verdict = await judgeVersion(api, opts, sealed, ctx, `judge:${sealed.kind}:v${sealed.version}`, shown, 'seal');

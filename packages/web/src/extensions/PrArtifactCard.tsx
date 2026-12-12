@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { SealedArtifact } from '../api.ts';
+import { checkFailed, type Check, type SealedArtifact } from '../api.ts';
 import { Markdown } from '../Markdown.tsx';
 import { Badge, Card } from '../ui/index.ts';
 
@@ -22,7 +22,7 @@ export type PrArtifactData = {
   state: 'draft' | 'open' | 'updated';
 };
 
-type RubricCheckView = { id?: string; label?: string; passed?: boolean; met?: boolean | number | null };
+type RubricCheckView = { id?: string; label?: string; passed?: boolean; met?: boolean | number | null; weight?: number | 'gate'; deferred?: string };
 
 const STATE_LABEL: Record<PrArtifactData['state'], { text: string; tone: 'success' | 'warning' | 'neutral' }> = {
   open: { text: 'Open PR', tone: 'success' },
@@ -49,8 +49,11 @@ function rubricChecks(verdict: SealedArtifact['verdict']): Array<{ label: string
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((c) => {
     const label = typeof c.label === 'string' ? c.label : c.id;
-    const passed = typeof c.passed === 'boolean' ? c.passed : c.met === true;
-    return label ? [{ label, passed }] : [];
+    if (!label || c.deferred) return [];
+    if (typeof c.passed === 'boolean') return [{ label, passed: c.passed }];
+    if (c.met === null || c.met === undefined) return [];
+    const passed = c.weight !== undefined ? !checkFailed(c as Check) : Boolean(c.met);
+    return [{ label, passed }];
   });
 }
 

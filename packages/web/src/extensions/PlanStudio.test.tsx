@@ -141,3 +141,34 @@ test('PlanStudio keeps draft comment IDs unique across removals and ignores head
   expect(screen.queryByText('First approach note')).not.toBeInTheDocument();
   expect(screen.getByText('Second approach note')).toBeInTheDocument();
 });
+
+test('PlanStudio displays judge rubric check results when the plan carries a verdict', () => {
+  const artifacts: SealedArtifact[] = [{
+    kind: PLAN_KIND,
+    version: 1,
+    hash: 'h-verdict',
+    content: PLAN_MD,
+    sealedAt: 100,
+    verdict: {
+      passed: true,
+      gatesFailed: [],
+      score: 1,
+      checks: [
+        { criterion: 'codebase_grounding', id: 'paths_grounded', label: 'Cited repository path does not exist', weight: 'gate', met: 1, notes: [] },
+      ],
+    },
+  }];
+  render(
+    <PlanStudio
+      sessionKey="impl:acme/app#10"
+      artifacts={artifacts}
+      approvals={[]}
+      running={false}
+      decided={vi.fn()}
+      questions={[]}
+      activity=""
+      stand={() => undefined}
+    />,
+  );
+  expect(screen.getByText('Double-check passed')).toBeInTheDocument();
+});

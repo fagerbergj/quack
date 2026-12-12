@@ -1,5 +1,9 @@
 import { evalHttpService, sendProblem, type EvalAdapter } from '@quack/sdk';
 import type { PullRequestRecord } from './checkout.ts';
+import { PLAN_KIND } from './plan.ts';
+import { planDeclaration, planRubric } from './plan-rubric.ts';
+import { PR_KIND } from './pr-artifact.ts';
+import { prDeclaration, prRubric } from './pr-rubric.ts';
 import { reviewDeclaration, reviewerRubric } from './rubric.ts';
 import { parseReview, reviewKind } from './review.ts';
 
@@ -44,4 +48,22 @@ export const evalAdapter: EvalAdapter = {
   services: { 'github.pr': (pin) => evalService(pin as never) },
   blocks: (content) => parseReview(content).verdict === 'request_changes',
   judge: { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: async () => { throw new Error('a github.review recording keeps no checkout: give the case its inputs inline'); } },
+};
+
+export const planEvalAdapter: EvalAdapter = {
+  kind: PLAN_KIND,
+  judge: {
+    rubric: planRubric,
+    declaration: planDeclaration,
+    inputs: async () => { throw new Error('an implementation.plan recording keeps no checkout: give the case its inputs inline'); },
+  },
+};
+
+export const prEvalAdapter: EvalAdapter = {
+  kind: PR_KIND,
+  judge: {
+    rubric: prRubric,
+    declaration: prDeclaration,
+    inputs: async () => { throw new Error('a github.pr recording keeps no checkout: give the case its inputs inline'); },
+  },
 };

@@ -6,8 +6,10 @@ import { checkoutTool, liveHead, PullRequestDoc, type SessionConfig } from './ch
 import { postable } from './inline.ts';
 import { parseReview, reviewInputs, reviewKind } from './review.ts';
 import { reviewDeclaration, reviewerRubric } from './rubric.ts';
-import { awaitingPlanApproval, planKind, planSealGate } from './plan.ts';
-import { prKind } from './pr-artifact.ts';
+import { awaitingPlanApproval, PLAN_KIND, planKind, planSealGate } from './plan.ts';
+import { planDeclaration, planInputs, planRubric } from './plan-rubric.ts';
+import { PR_KIND, prKind } from './pr-artifact.ts';
+import { prDeclaration, prInputs, prRubric } from './pr-rubric.ts';
 import { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';
 
 const EVENT: Record<string, string> = { approve: 'APPROVE', comment: 'COMMENT', request_changes: 'REQUEST_CHANGES' };
@@ -106,6 +108,8 @@ function postGate(config: GithubSessionConfig) {
 /** The GitHub extension's session half: checkout, the review artifact judged when the agent enables the judge, and its post. */
 export function githubSessionExtensions(config: GithubSessionConfig): Extension[] {
   if (config.role === 'implementer') {
+    judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
+    judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
     unregisterPlan?.();
     unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
     return [
