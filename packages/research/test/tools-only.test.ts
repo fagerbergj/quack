@@ -121,5 +121,5 @@ test('report: false exposes web tools without submit_report and coexists with ju
 
 test('default config still installs both research tools and the report artifact', () => {
   const exts = researchSessionExtensions({});
-  assert.deepEqual(exts.map((e) => e.name), ['research', 'quack.artifacts']);
+  assert.deepEqual(exts.map((e) => e.name), ['research', 'quack.artifacts:research.report']);
 });

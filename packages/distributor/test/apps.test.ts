@@ -153,3 +153,14 @@ test('AppContext.emit fans domain events out to wildcard and prefix listeners wi
   emitFn!({ id: 'd2', type: 'artifact.approved', trust: 'private', data: { kind: 'implementation.plan' } });
   assert.deepEqual(seen, ['all:github.pr.labeled:public', 'gh:github.pr.labeled', 'all:artifact.approved:private']);
 });
+
+test('appStream.publish propagates the emitting session trust tier to subscribers', async () => {
+  const seen: string[] = [];
+  const trustOf = async (s: string) => (s.startsWith('pub:') ? 'public' as const : 'private' as const);
+  const stream = appStream(async () => new Set(), trustOf);
+  stream.subscriber('sched', ['*'])((s, e) => seen.push(`${s}:${e.type}:${e.trust ?? 'none'}`));
+  const ev = (id: string, trust?: 'public' | 'private') => ({ seq: 1, id, at: 0, type: 'artifact.delivered', ...(trust && { trust }), data: { kind: 'github.pr' } });
+  await stream.publish('pub:1', [ev('e1')]);
+  await stream.publish('priv:1', [ev('e2'), ev('e3', 'public')]);
+  assert.deepEqual(seen, ['pub:1:artifact.delivered:public', 'priv:1:artifact.delivered:private', 'priv:1:artifact.delivered:public']);
+});

@@ -89,6 +89,16 @@ export const sessionDirName = (key: string) => createHash('sha256').update(key).
 /** The agent definition a session was pinned to; the file does not exist for a session with no agent. */
 export const pinnedAgentPath = (dataDir: string, key: string) => join(dataDir, sessionDirName(key), SNAPSHOT, 'agent.json');
 
+const LEGACY_PUBLIC_AGENTS = new Set(['public', 'quack.public']);
+
+/** Reads a session's persisted trust tier; pre-upgrade legacy public profile sessions without a `trust` file stay `'public'`. */
+export async function readSessionTrust(dataDir: string, key: string): Promise<TrustLevel> {
+  const dir = join(dataDir, sessionDirName(key));
+  if ((await readText(join(dir, 'trust'))) === 'public') return 'public';
+  const recorded = await readText(join(dir, 'agent'));
+  return recorded && LEGACY_PUBLIC_AGENTS.has(recorded) ? 'public' : 'private';
+}
+
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const readText = (path: string) => readFile(path, 'utf8').catch(() => undefined);
 const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; prompt?: unknown; profiles?: unknown; retention?: { idleDays?: unknown } } | null;
@@ -316,14 +326,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     return false;
   }
 
-  const LEGACY_PUBLIC_AGENTS = new Set(['public', 'quack.public']);
-  // Pre-upgrade sessions recorded under retired public profiles may lack a `trust` file; keep them public on resume/followCurrent.
-  const trustOf = async (key: string): Promise<TrustLevel> => {
-    const dir = sessionDir(key);
-    if ((await readText(join(dir, 'trust'))) === 'public') return 'public';
-    const recorded = await readText(join(dir, 'agent'));
-    return recorded && LEGACY_PUBLIC_AGENTS.has(recorded) ? 'public' : 'private';
-  };
+  const trustOf = (key: string): Promise<TrustLevel> => readSessionTrust(opts.dataDir, key);
 
   async function assertBindAllowed(key: string, recorded: string | undefined, requested: string | undefined, trust: TrustLevel | undefined) {
     if (recorded === undefined) {

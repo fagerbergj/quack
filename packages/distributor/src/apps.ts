@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extensionDbPath, inProcessFetch, matchesEventPattern, sendProblem, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
+import { extensionDbPath, inProcessFetch, matchesEventPattern, minTrust, sendProblem, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent, type TrustLevel } from '@quack/sdk';
 import { sessionToken } from './credentials.ts';
 
 const sendFailure = (res: ServerResponse, err: unknown) => (res.headersSent ? res.destroy() : sendProblem(res, 500, err instanceof Error ? err.message : String(err)));
@@ -38,7 +38,7 @@ type Listener = { name: string; listen?: readonly string[]; on: (session: string
 
 /** The session leg of the stream for mounted apps: a core type an app's `listen` names comes from every session, a namespaced one
  * (the app's own when `listen` is absent) only from sessions `installed` says have the app. */
-export function appStream(installed: (session: string) => Promise<ReadonlySet<string>>) {
+export function appStream(installed: (session: string) => Promise<ReadonlySet<string>>, trustOf?: (session: string) => Promise<TrustLevel>) {
   const listeners = new Set<Listener>();
   const heard = (l: Listener, type: string) => (l.listen ? l.listen.some((p) => matchesEventPattern(p, type)) : type.startsWith(`${l.name}.`));
   const deliver = (session: string, event: LoopEvent, apps?: ReadonlySet<string>, extension?: boolean) => {
@@ -64,9 +64,11 @@ export function appStream(installed: (session: string) => Promise<ReadonlySet<st
     },
     async publish(session: string, events: ReadonlyArray<LoopEvent & { extension?: true }>) {
       let apps: ReadonlySet<string> | undefined;
+      const sessionTrust = trustOf && session ? await trustOf(session) : undefined;
       for (const { extension, ...event } of events) {
         if (extension) apps ??= await installed(session);
-        deliver(session, event as LoopEvent, apps, extension);
+        const trust = minTrust(event.trust, sessionTrust);
+        deliver(session, { ...event, ...(trust && { trust }) } as LoopEvent, apps, extension);
       }
     },
   };

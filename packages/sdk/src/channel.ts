@@ -1,6 +1,6 @@
 // The lifecycle channel's per-event size cap, and the event data whose size is checked where it is made.
 import type { JsonValue } from '@earendil-works/chord/json';
-import type { SealedArtifact } from './artifacts.ts';
+import type { ArtifactLink, SealedArtifact } from './artifacts.ts';
 
 /** No channel event may JSON-encode past this, so any one fits a batch under the 1 MiB body limit. */
 export const EVENT_MAX_BYTES = 512 * 1024;
@@ -16,9 +16,9 @@ export function artifactSealedData(kind: string, v: SealedArtifact) {
   return { kind, version: v.version, hash: v.hash, content: v.content, sealedAt: iso(v.sealedAt), ...(v.summary !== undefined && { summary: v.summary }) };
 }
 
-/** artifact.delivered's data: an attached link is where the version was delivered, until the SDK's deliver records it. */
-export const artifactDeliveredData = (kind: string, v: SealedArtifact, link: { label: string; url: string }) =>
-  ({ kind, version: v.version, where: link.label, link: link.url, at: iso(v.sealedAt) });
+/** artifact.delivered's data: an attached link is where the version was delivered, with optional structured delivery metadata. */
+export const artifactDeliveredData = (kind: string, v: SealedArtifact, link: ArtifactLink) =>
+  ({ kind, version: v.version, where: link.label, link: link.url, at: iso(v.sealedAt), ...(link.meta && { meta: link.meta }) });
 
 /** ask.opened's data for one gated tool call. */
 export const approvalOpenedData = (id: string, tool: string, args: JsonValue, requestedAt: number) =>
