@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createCatalog, eventsRoute, fileJournal, sqliteCatalog, type SessionCatalogStore } from '../src/index.ts';
+import { createCatalog, eventsRoute, fileJournal, sqliteCatalog, type CatalogEvent, type SessionCatalogStore } from '../src/index.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
 after(async () => { for (const c of cleanups.reverse()) await c(); });
@@ -15,12 +15,12 @@ const created = (seq = 1, id = 'session:r1') => ({ seq, id, at: at(seq), type: '
 const spend = (seq: number, micros: string) => ({ seq, id: 'spend', at: at(seq), type: 'spend.recorded', data: { cost: { currencyCode: 'USD', amountMicros: micros }, tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } } });
 
 // The listener in front: the caller is the session the credential belongs to, as the distributor's session listener resolves it.
-async function channel(store?: SessionCatalogStore, onApplied?: (res: ServerResponse) => Promise<unknown>) {
+async function channel(store?: SessionCatalogStore, onApplied?: (res: ServerResponse, events: CatalogEvent[]) => Promise<unknown>) {
   const dir = await mkdtemp(join(tmpdir(), 'quack-channel-'));
   const backing = store ?? sqliteCatalog(join(dir, 'c.sqlite'), { currency: 'USD' });
   const catalog = createCatalog({ store: backing, journal: fileJournal(join(dir, 'journal')), log: () => {} });
   let current: ServerResponse | undefined;
-  const route = eventsRoute(catalog, onApplied && (() => onApplied(current!)));
+  const route = eventsRoute(catalog, onApplied && ((_key, events) => onApplied(current!, events)));
   const server = createServer(async (req, res) => { current = res; if (!(await route(req, res, 'sleeper:platinum:2'))) res.writeHead(418).end(); });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   cleanups.push(async () => { await new Promise((r) => server.close(r)); await backing.close(); await rm(dir, { recursive: true, force: true }); });
@@ -162,4 +162,26 @@ test('the applied hook runs before the ack, so a crash between them redelivers t
   const { post } = await channel(undefined, async (res) => { replied.push(res.writableEnded); throw new Error('listener down'); });
   assert.deepEqual(await post({ events: [created()] }), { status: 200, body: { acked: 1 } });
   assert.deepEqual(replied, [false]);
+});
+
+test('artifact.delivered preserves structured meta for downstream subscribers and rejects non-object meta', async () => {
+  const forwarded: CatalogEvent[] = [];
+  const { post, catalog } = await channel(undefined, async (_res, events) => { forwarded.push(...events); });
+  const key = 'sleeper:platinum:2';
+  const meta = { owner: 'acme', repo: 'widgets', fullRepo: 'acme/widgets', number: 42, headSha: 'sha1', title: 'feat: TTL' };
+  await post({ events: [created(), { seq: 2, id: 'artifact:github.pr:1', at: at(2), type: 'artifact.sealed', data: { kind: 'github.pr', version: 1, hash: 'h', content: '{}' } }] });
+  const ok = await post({
+    events: [{ seq: 3, id: 'delivered:github.pr:1', at: at(3), type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42', at: at(3), meta } }],
+  });
+  assert.deepEqual(ok, { status: 200, body: { acked: 3 } });
+  const deliveredEv = forwarded.find((e) => e.type === 'artifact.delivered');
+  assert.deepEqual((deliveredEv?.data as { meta?: unknown })?.meta, meta);
+  const [row] = (await catalog.listArtifacts({ session: key })).rows;
+  assert.deepEqual(row?.deliveries, [{ where: 'Opened', link: 'https://github.com/acme/widgets/pull/42', at: Date.parse(at(3)) }]);
+
+  const bad = await post({
+    events: [{ seq: 4, id: 'delivered:bad', at: at(4), type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://x/1', at: at(4), meta: 'not-an-object' } }],
+  });
+  assert.equal(bad.status, 400);
+  assert.match(String(bad.body.detail), /meta/);
 });

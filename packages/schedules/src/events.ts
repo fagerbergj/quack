@@ -24,6 +24,19 @@ export function renderTemplate(template: string, vars: Record<string, unknown>):
   });
 }
 
+/** Strict template rendering for routing keys: returns undefined if any placeholder resolves missing or empty. */
+export function renderStrictTemplate(template: string, vars: Record<string, unknown>): string | undefined {
+  let missing = false;
+  const rendered = template.replace(TEMPLATE_RE, (_m, key: string) => {
+    const val = lookupPath(vars, key);
+    if (val === undefined || val === null) { missing = true; return ''; }
+    const text = scalarString(val);
+    if (!text.trim()) { missing = true; return ''; }
+    return text;
+  });
+  return missing ? undefined : rendered;
+}
+
 function valueMatches(expected: string | number | boolean | readonly string[], actual: unknown): boolean {
   if (Array.isArray(actual)) {
     const items = actual.map(scalarString);

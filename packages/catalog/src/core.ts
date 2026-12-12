@@ -19,7 +19,7 @@ export type CoreEvent = { seq: number; id: string; at: number } & (
   | { type: 'spend.recorded'; data: { cost: Money; tokens: TokenUsage } }
   | { type: 'title.set'; data: { title: string } }
   | { type: 'state.changed'; data: { state: 'running' | 'idle' | 'stopped' | 'archived' } }
-  | { type: 'artifact.delivered'; data: { kind: string; version: number; where: string; link: string; at: number } }
+  | { type: 'artifact.delivered'; data: { kind: string; version: number; where: string; link: string; at: number; meta?: { [field: string]: Json } } }
   | { type: 'artifact.approved'; data: { kind: string; version: number; approvalId: string; note?: string; by: Principal } }
   | { type: 'artifact.changes_requested'; data: { kind: string; version: number; approvalId: string; note?: string; by: Principal } }
 );
@@ -94,7 +94,7 @@ export function createCatalog(opts: { store: SessionCatalogStore; journal: Journ
     'run.started': (key, w) => store.transitionSession(w, { key, to: 'running' }),
     // stopped and archived are the echo of the action write that set them, which is authoritative.
     'state.changed': (key, w, e) => (e.data.state === 'stopped' || e.data.state === 'archived' ? store.advanceWatermark(w, { key }) : store.transitionSession(w, { key, to: e.data.state })),
-    'artifact.delivered': (key, w, e) => store.recordArtifactDelivery(w, { key, ...e.data }),
+    'artifact.delivered': (key, w, e) => store.recordArtifactDelivery(w, { key, kind: e.data.kind, version: e.data.version, where: e.data.where, link: e.data.link, at: e.data.at }),
     'artifact.approved': (key, w) => store.advanceWatermark(w, { key }),
     'artifact.changes_requested': (key, w) => store.advanceWatermark(w, { key }),
     'run.ended': (key, w, e) => store.recordRunOutcome(w, { key, outcome: e.data.outcome, endedAt: e.at, failedSteps: e.data.failedSteps, ...(e.data.lastMessage !== undefined && { lastMessage: e.data.lastMessage }) }),
