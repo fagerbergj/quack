@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendProblem, serviceHttp, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
-import { allReviews, reviewFeedback } from './feedback.ts';
+import { mergePullRequest } from './automerge.ts';
+import { allCheckRuns, allReviews, reviewFeedback } from './feedback.ts';
 import { pullEventStream } from './events.ts';
 import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
+import type { AutoMergeSettings } from './settings.ts';
 import { closedIssues, stripMentions, verifySignature } from './webhook.ts';
 import { webhookEventFor } from './webhook-events.ts';
 import { postIssueComment, resolvePendingPlanFromWebhook } from './plan-github.ts';
@@ -21,6 +23,8 @@ export type ServiceConfig = {
   emit?: AppContext['emit'];
   /** Optional public Quack UI origin used to link GitHub plan comments back to Plan Studio. */
   publicBaseUrl?: string;
+  /** Optional guarded auto-merge policy enabling the `github.merge_pull_request` trigger action. */
+  autoMerge?: AutoMergeSettings;
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -226,19 +230,6 @@ async function postReview(req: IncomingMessage, res: ServerResponse, app: Github
   send(res, 201, { id: json?.id, url: json?.html_url });
 }
 
-const MAX_CHECK_PAGES = 10;
-
-// Every check run, page by page: a failing check past the first page must still reach the verdict gate.
-async function checkRuns(app: GithubApp, owner: string, repo: string, sha: string): Promise<any[]> {
-  const runs: any[] = [];
-  for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
-    const batch = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`)).json?.check_runs ?? [];
-    runs.push(...batch);
-    if (batch.length < 100) return runs;
-  }
-  throw new Error(`more than ${MAX_CHECK_PAGES * 100} check runs on ${sha}; refusing to review against a partial CI result`);
-}
-
 // A deleted issue answers 410 (a missing one 404, which reads as no body): either is no linked issue, not a failed read.
 const gone = (err: unknown) => {
   if (err instanceof GithubError && err.status === 410) return undefined;
@@ -249,7 +240,7 @@ const gone = (err: unknown) => {
 async function prFacts(app: GithubApp, owner: string, repo: string, number: number) {
   const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
   if (!pr) return undefined;
-  const checks = { check_runs: await checkRuns(app, owner, repo, pr.head.sha) };
+  const checks = { check_runs: await allCheckRuns(app, owner, repo, pr.head.sha) };
   const closes = closedIssues(pr.body);
   const issues = await Promise.all(closes.map((n) => app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/issues/${n}`).then((r) => r.json, gone)));
   return {
@@ -406,6 +397,10 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
   const events = pullEventStream(states.subscribe);
   return {
     stop: () => { events.stop(); },
+    invokeAction: async (name, params) => {
+      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params);
+      return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
+    },
     handle: async (req, res) => {
       try {
         const path = new URL(req.url ?? '', 'http://x').pathname;

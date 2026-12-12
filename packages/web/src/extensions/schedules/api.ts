@@ -9,15 +9,21 @@ export type EventTriggerDef = {
 
 export type TriggerRound = { roundKey: string; count: number; updated: string };
 
+export type CatalogEvent = { type: string; source: string; description: string; fields: string[] };
+export type CatalogAction = { id: string; app: string; name: string; description: string; params: string[] };
+export type TriggerCatalog = { events: CatalogEvent[]; actions: CatalogAction[] };
+
 export type ScheduleItem = {
   id: string;
   enabled?: boolean;
   source?: string;
   agent?: string;
   workflow?: string;
+  action?: string;
+  params?: Record<string, string | number | boolean>;
   trust?: 'public' | 'private';
-  sessionKey: string;
-  input: string;
+  sessionKey?: string;
+  input?: string;
   title?: string;
   dedupeKey?: string;
   deadline?: string;
@@ -36,9 +42,11 @@ export type ScheduleInput = {
   enabled?: boolean;
   agent?: string;
   workflow?: string;
+  action?: string;
+  params?: Record<string, string | number | boolean>;
   trust?: 'public' | 'private';
-  sessionKey: string;
-  input: string;
+  sessionKey?: string;
+  input?: string;
   title?: string;
   dedupeKey?: string;
   deadline?: string;
@@ -51,24 +59,32 @@ export type ScheduleInput = {
 // The page never holds the schedules service token: the distributor adds it (apps/schedules/*).
 export const listSchedules = () => listAll<ScheduleItem>('apps/schedules', 'schedules');
 
+export const getTriggerCatalog = async (): Promise<TriggerCatalog> => {
+  try {
+    const res = await apiFetch('apps/schedules/catalog');
+    if (!res.ok) return { events: [], actions: [] };
+    const body = (await json<Partial<TriggerCatalog>>(res)) ?? {};
+    return {
+      events: Array.isArray(body.events) ? body.events : [],
+      actions: Array.isArray(body.actions) ? body.actions : [],
+    };
+  } catch {
+    return { events: [], actions: [] };
+  }
+};
+
+const WRITABLE_KEYS: ReadonlyArray<keyof ScheduleInput> = [
+  'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'on',
+  'title', 'dedupeKey', 'deadline', 'whenBusy', 'sessionKey', 'input',
+];
+
 /** Copies every writable ScheduleInput field from an existing ScheduleItem and applies overrides. */
 export function schedulePayload(s: ScheduleItem, over: Partial<ScheduleInput> = {}): ScheduleInput {
-  return {
-    ...(s.enabled !== undefined && { enabled: s.enabled }),
-    ...(s.agent && { agent: s.agent }),
-    ...(s.workflow && { workflow: s.workflow }),
-    ...(s.trust && { trust: s.trust }),
-    ...(s.cron && { cron: s.cron }),
-    ...(s.tz && { tz: s.tz }),
-    ...(s.on && { on: s.on }),
-    ...(s.title && { title: s.title }),
-    ...(s.dedupeKey && { dedupeKey: s.dedupeKey }),
-    ...(s.deadline && { deadline: s.deadline }),
-    ...(s.whenBusy && { whenBusy: s.whenBusy }),
-    sessionKey: s.sessionKey,
-    input: s.input,
-    ...over,
-  };
+  const out: Record<string, unknown> = {};
+  for (const k of WRITABLE_KEYS) {
+    if (s[k] !== undefined) out[k] = s[k];
+  }
+  return { ...(out as ScheduleInput), ...over };
 }
 export const upsertSchedule = async (id: string, body: ScheduleInput) =>
   json<ScheduleItem>(await apiFetch(`apps/schedules/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));

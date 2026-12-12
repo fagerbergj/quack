@@ -2,7 +2,7 @@ import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
 import { SCHEDULE_FIELDS, type EventTrigger } from './schedule.ts';
 
 export type SchedulesMcpDeps = {
-  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; trust?: string; sessionKey: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
+  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; action?: string; trust?: string; sessionKey?: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
   register: (id: string, body: Record<string, unknown>) => { status: number; body: unknown };
   remove: (id: string) => boolean;
 };
@@ -21,8 +21,10 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Unique schedule identifier (e.g. "morning-check")' },
-        agent: { type: 'string', description: 'Agent name to run (e.g. "quack"; mutually exclusive with workflow)' },
-        workflow: { type: 'string', description: 'Contributed workflow id to run (e.g. "sleeper.lineup"; mutually exclusive with agent)' },
+        agent: { type: 'string', description: 'Agent name to run (e.g. "quack"; mutually exclusive with workflow and action)' },
+        workflow: { type: 'string', description: 'Contributed workflow id to run (e.g. "sleeper.lineup"; mutually exclusive with agent and action)' },
+        action: { type: 'string', description: 'Deterministic app action id (e.g. "github.merge_pull_request"; mutually exclusive with agent and workflow)' },
+        params: { type: 'object', description: 'Parameters object passed to action (string values support strict {{...}} templates)' },
         sessionKey: { type: 'string', description: 'Target session key (e.g. "home:main" or "briefing:morning")' },
         input: { type: 'string', description: 'Prompt message submitted when the schedule fires' },
         cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times and on)' },
@@ -35,7 +37,7 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
         whenBusy: { type: 'string', description: 'Busy-session behavior for event triggers: queue | steer | drop' },
         deadline: { type: 'string', description: 'Optional ISO-8601 timestamp after which delayed occurrences are skipped as missed' },
       },
-      required: ['id', 'sessionKey', 'input'],
+      required: ['id'],
       additionalProperties: true,
     },
     annotations: { destructiveHint: true },
@@ -64,9 +66,10 @@ export function schedulesMcpTools(deps: SchedulesMcpDeps): McpToolDef[] {
         if (!items.length) return { text: 'No schedules configured.' };
         const lines = items.map((s) => {
           const when = s.on ? `on="${s.on.event}"` : s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
-          const target = s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
+          const target = s.action ? `action=${s.action}` : s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
+          const sessionPart = s.sessionKey ? ` | session=${s.sessionKey}` : '';
           const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : [])];
-          return `- ${s.id} | ${target} | session=${s.sessionKey} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
+          return `- ${s.id} | ${target}${sessionPart} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
         });
         return { text: lines.join('\n') };
       },

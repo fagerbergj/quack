@@ -486,7 +486,7 @@ async function nextEvent(reader: ReadableStreamDefaultReader<Uint8Array>) {
   return { name, data: JSON.parse(data) };
 }
 
-test('closed and reopened webhooks write the mirrored PR, publish it as a pull_request event, and start no run', async () => {
+test('closed and reopened webhooks write the mirrored PR, publish it as a pull_request event, and emit domain events', async () => {
   emitted.length = 0;
   const stream = await fetch(`${service}/events`);
   const reader = stream.body!.getReader();
@@ -497,7 +497,7 @@ test('closed and reopened webhooks write the mirrored PR, publish it as a pull_r
   assert.equal(await deliver('pull_request', closed(21, false), { id: 'd-c2' }), 200);
   const reopened = (n: number) => ({ action: 'reopened', pull_request: { ...pr, number: n, state: 'open', merged: false, html_url: `https://github.com/acme/widgets/pull/${n}` }, repository });
   assert.equal(await deliver('pull_request', reopened(22), { id: 'd-c3' }), 200);
-  assert.equal(emitted.length, 0);
+  assert.deepEqual(emitted.map((e) => [e.type, e.data.merged]), [['github.pr.closed', true], ['github.pr.closed', false], ['github.pr.reopened', undefined]]);
   for (const [i, p] of [closed(23, false), reopened(23)].entries()) await deliver('pull_request', p, { id: `d-r${i}` });
   const before = calls.length;
   const got = await Promise.all(['acme/widgets/pulls/20', 'ACME/Widgets/pulls/21', 'acme/widgets/pulls/22', 'acme/WIDGETS/pulls/23'].map(mirror));

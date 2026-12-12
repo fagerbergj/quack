@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Badge, Button, ListCard, Section, Segmented } from '../../ui/index.ts';
 import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
-import { formatMatchFilters, matchChips, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
+import { formatActionParams, formatMatchFilters, matchChips, parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 import { TriggerGraph } from './TriggerGraph.tsx';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -59,10 +59,12 @@ function formatEventCondition(on: EventTriggerDef): { when: string; chip?: strin
 }
 
 function formatDestination(s: ScheduleItem): string {
+  if (s.action) return s.action;
   if (s.workflow) return s.workflow;
-  if (s.sessionKey === '{{linkedSession}}') return 'linked session';
-  if (s.sessionKey === '{{session}}') return 'same session';
-  return s.sessionKey;
+  const key = s.sessionKey ?? '';
+  if (key === '{{linkedSession}}') return 'linked session';
+  if (key === '{{session}}') return 'same session';
+  return key;
 }
 
 function summarizeTrigger(s: ScheduleItem): TriggerSummary {
@@ -100,7 +102,7 @@ function MatchChips({ match, notMatch }: { match: EventTriggerDef['match']; notM
 
 type EditDraft = {
   event: string; sessionKey: string; filters: string; maxRounds: string;
-  sessionExists: boolean; whenBusy: string; trust: string; input: string;
+  sessionExists: boolean; whenBusy: string; trust: string; input: string; params: string;
 };
 
 function parseRoundsField(raw: string): number | undefined {
@@ -118,20 +120,27 @@ function buildEditedWhen(s: ScheduleItem, d: EditDraft): EventTriggerDef['when']
   return Object.keys(when).length > 0 ? when : undefined;
 }
 
+const parseWhenBusy = (v: string): ScheduleInput['whenBusy'] => (v === 'queue' || v === 'steer' || v === 'drop' ? v : undefined);
+const parseTrust = (v: string): ScheduleInput['trust'] => (v === 'public' || v === 'private' ? v : undefined);
+
 function buildEditedTrigger(s: ScheduleItem, d: EditDraft): ScheduleInput {
   const event = d.event.trim();
   const sessionKey = d.sessionKey.trim();
   const input = d.input.trim();
-  if (!event || !sessionKey || !input) throw new Error('Event, session target, and input are required');
+  if (!event || (!s.action && (!sessionKey || !input))) throw new Error('Event, session target, and input are required');
   const { match, notMatch } = parseMatchFilters(d.filters, s.on);
   const when = buildEditedWhen(s, d);
-  const whenBusy = d.whenBusy === 'queue' || d.whenBusy === 'steer' || d.whenBusy === 'drop' ? d.whenBusy : undefined;
-  const trust = d.trust === 'public' || d.trust === 'private' ? d.trust : undefined;
+  const params = s.action ? parseActionParams(d.params) : undefined;
   const base = schedulePayload(s, {
-    sessionKey,
-    input,
+    ...(!s.action && { sessionKey, input }),
     on: { event, ...(match && { match }), ...(notMatch && { notMatch }), ...(when && { when }) },
   });
+  if (s.action) {
+    if (params) base.params = params;
+    else delete base.params;
+  }
+  const trust = parseTrust(d.trust);
+  const whenBusy = s.action ? undefined : parseWhenBusy(d.whenBusy);
   if (trust) base.trust = trust;
   else delete base.trust;
   if (whenBusy) base.whenBusy = whenBusy;
@@ -139,25 +148,79 @@ function buildEditedTrigger(s: ScheduleItem, d: EditDraft): ScheduleInput {
   return base;
 }
 
+const targetLabel = (s: ScheduleItem) => (s.action ? `Action · ${s.action}` : s.workflow ? `Workflow · ${s.workflow}` : `Agent · ${s.agent ?? 'quack'}`);
+const targetBadge = (s: ScheduleItem) => (s.action ? 'action' : s.workflow ? 'workflow' : s.agent && s.agent !== 'quack' ? s.agent : undefined);
+
+function TriggerPayloadBlock({ s }: { s: ScheduleItem }) {
+  if (s.action) {
+    if (!s.params || !Object.keys(s.params).length) return null;
+    return (
+      <div className="flex flex-col gap-0.5 sm:col-span-2">
+        <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Params</dt>
+        <dd className="m-0 whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 font-mono text-[12px] text-ink [overflow-wrap:anywhere]">{JSON.stringify(s.params, null, 2)}</dd>
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-0.5 sm:col-span-2">
+      <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Input</dt>
+      <dd className="m-0 whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 text-[12.5px] text-ink [overflow-wrap:anywhere]">{s.input}</dd>
+    </div>
+  );
+}
 type TriggerActions = {
   onToggle: () => void;
   onSave: (id: string, input: ScheduleInput) => Promise<void>;
   onDelete: () => void;
 };
 
+function EditorTargetFields({ isAction, draft, set }: { isAction: boolean; draft: EditDraft; set: <K extends keyof EditDraft>(k: K, v: EditDraft[K]) => void }) {
+  if (isAction) {
+    return (
+      <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
+        Params (key=value, ...)
+        <input value={draft.params} onChange={(e) => set('params', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
+      </label>
+    );
+  }
+  return (
+    <>
+      <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+        When busy
+        <select value={draft.whenBusy} onChange={(e) => set('whenBusy', e.target.value)} className={`${FIELD} font-normal normal-case`}>
+          <option value="">Default (queue)</option>
+          <option value="queue">Queue</option>
+          <option value="steer">Steer</option>
+          <option value="drop">Drop</option>
+        </select>
+      </label>
+      <label className="flex items-center gap-2 self-end pb-2 text-[13px] font-medium text-ink">
+        <input type="checkbox" checked={draft.sessionExists} onChange={(e) => set('sessionExists', e.target.checked)} />
+        Existing session only
+      </label>
+      <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
+        Input
+        <textarea value={draft.input} onChange={(e) => set('input', e.target.value)} rows={3} className={`${FIELD} font-normal normal-case`} />
+      </label>
+    </>
+  );
+}
+
 function TriggerEditor({ s, onSave, onCancel }: {
   s: ScheduleItem; onSave: (id: string, input: ScheduleInput) => Promise<void>; onCancel: () => void;
 }) {
   const on = s.on!;
+  const isAction = Boolean(s.action);
   const [draft, setDraft] = useState<EditDraft>(() => ({
     event: on.event,
-    sessionKey: s.sessionKey,
+    sessionKey: s.sessionKey ?? '',
     filters: formatMatchFilters(on.match, on.notMatch),
     maxRounds: on.when?.maxRounds ? String(on.when.maxRounds) : '',
     sessionExists: Boolean(on.when?.sessionExists),
     whenBusy: s.whenBusy ?? '',
     trust: s.trust ?? '',
-    input: s.input,
+    input: s.input ?? '',
+    params: formatActionParams(s.params),
   }));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -186,26 +249,19 @@ function TriggerEditor({ s, onSave, onCancel }: {
   return (
     <div className="flex flex-col gap-3 border-t border-line bg-soft px-3.5 py-3 text-[13px] text-ink-2">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+        <label className={`flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase ${isAction ? 'sm:col-span-2' : ''}`}>
           Event
           <input value={draft.event} onChange={(e) => set('event', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
         </label>
-        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
-          Session target
-          <input value={draft.sessionKey} onChange={(e) => set('sessionKey', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
-        </label>
+        {!isAction && (
+          <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
+            Session target
+            <input value={draft.sessionKey} onChange={(e) => set('sessionKey', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
+          </label>
+        )}
         <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
           Match filters (key=value, key!=value, a|b)
           <input value={draft.filters} onChange={(e) => set('filters', e.target.value)} className={`${FIELD} font-mono font-normal normal-case`} />
-        </label>
-        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
-          When busy
-          <select value={draft.whenBusy} onChange={(e) => set('whenBusy', e.target.value)} className={`${FIELD} font-normal normal-case`}>
-            <option value="">Default (queue)</option>
-            <option value="queue">Queue</option>
-            <option value="steer">Steer</option>
-            <option value="drop">Drop</option>
-          </select>
         </label>
         <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase">
           Trust tier
@@ -219,14 +275,7 @@ function TriggerEditor({ s, onSave, onCancel }: {
           Max rounds
           <input value={draft.maxRounds} onChange={(e) => set('maxRounds', e.target.value)} placeholder="Unlimited" className={`${FIELD} font-normal normal-case`} />
         </label>
-        <label className="flex items-center gap-2 self-end pb-2 text-[13px] font-medium text-ink">
-          <input type="checkbox" checked={draft.sessionExists} onChange={(e) => set('sessionExists', e.target.checked)} />
-          Existing session only
-        </label>
-        <label className="flex flex-col gap-1 text-[11.5px] font-semibold tracking-wider text-ink-2 uppercase sm:col-span-2">
-          Input
-          <textarea value={draft.input} onChange={(e) => set('input', e.target.value)} rows={3} className={`${FIELD} font-normal normal-case`} />
-        </label>
+        <EditorTargetFields isAction={isAction} draft={draft} set={set} />
       </div>
       {error && <p role="alert" className="m-0 text-[12.5px] text-danger">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -264,7 +313,7 @@ function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } &
         </div>
         <div className="flex flex-col gap-0.5">
           <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Target</dt>
-          <dd className="m-0 text-ink">{s.workflow ? `Workflow · ${s.workflow}` : `Agent · ${s.agent ?? 'quack'}`}</dd>
+          <dd className="m-0 text-ink">{targetLabel(s)}</dd>
         </div>
         <div className="flex flex-col gap-0.5">
           <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Trigger ID</dt>
@@ -294,10 +343,7 @@ function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } &
             <dd className="m-0 text-ink">{formatLastRun(s.lastRun)}</dd>
           </div>
         )}
-        <div className="flex flex-col gap-0.5 sm:col-span-2">
-          <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Input</dt>
-          <dd className="m-0 whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 text-[12.5px] text-ink [overflow-wrap:anywhere]">{s.input}</dd>
-        </div>
+        <TriggerPayloadBlock s={s} />
       </dl>
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit trigger</Button>
@@ -313,7 +359,7 @@ function TriggerRow({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & Tri
   const { title } = splitNamespace(s.id);
   const { when, chip, destination } = summarizeTrigger(s);
   const paused = s.enabled === false;
-  const nonDefaultTarget = s.workflow || (s.agent && s.agent !== 'quack' ? s.agent : undefined);
+  const badge = targetBadge(s);
   return (
     <li className="flex flex-col">
       <button
@@ -327,7 +373,7 @@ function TriggerRow({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & Tri
             <span className="text-[14.5px] font-semibold text-ink">{title}</span>
             {paused && <Badge tone="neutral">paused</Badge>}
             {s.trust && <Badge tone={s.trust === 'public' ? 'warning' : 'neutral'}>{s.trust}</Badge>}
-            {nonDefaultTarget && <Badge tone="accent">{s.workflow ? 'workflow' : nonDefaultTarget}</Badge>}
+            {badge && <Badge tone="accent">{badge}</Badge>}
             {s.on?.when?.maxRounds && <Badge tone="neutral">max {s.on.when.maxRounds}×</Badge>}
           </span>
           <span className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-muted">

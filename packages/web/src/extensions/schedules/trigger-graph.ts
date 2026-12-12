@@ -73,6 +73,26 @@ export function formatMatchFilters(match?: EventTriggerDef['match'], notMatch?: 
   return matchChips(match, notMatch).map((c) => c.text).join(', ');
 }
 
+/** Parses comma-separated `key=value` action parameters into a typed map. */
+export function parseActionParams(raw: string): Record<string, string | number | boolean> | undefined {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const pair of parts) {
+    const eq = pair.indexOf('=');
+    const k = eq > 0 ? pair.slice(0, eq).trim() : '';
+    const v = eq > 0 ? pair.slice(eq + 1).trim() : '';
+    if (!k || !v) throw new Error(`Invalid param "${pair}"; expected key=value`);
+    out[k] = v === 'true' ? true : v === 'false' ? false : v;
+  }
+  return out;
+}
+
+/** Formats action parameters back into comma-separated `key=value` form. */
+export function formatActionParams(params?: Record<string, string | number | boolean>): string {
+  return params ? Object.entries(params).map(([k, v]) => `${k}=${String(v)}`).join(', ') : '';
+}
+
 /** Compact relative age for a recent ISO timestamp (e.g. `12m ago`, `3h ago`, `2d ago`). */
 export function relativeAge(iso: string | null, nowMs: number): string | undefined {
   if (!iso) return undefined;
@@ -118,7 +138,7 @@ export type TriggerNodeModel = {
 
 export type TargetNodeModel = {
   id: string;
-  kind: 'workflow' | 'session';
+  kind: 'workflow' | 'session' | 'action';
   label: string;
   subtitle: string;
   triggerIds: string[];
@@ -140,9 +160,10 @@ export type TriggerGraphModel = {
   edges: TriggerGraphEdge[];
 };
 
-function targetBucket(s: ScheduleItem): { id: string; kind: 'workflow' | 'session'; label: string; subtitle: string } {
+function targetBucket(s: ScheduleItem): { id: string; kind: 'workflow' | 'session' | 'action'; label: string; subtitle: string } {
+  if (s.action) return { id: `target:action:${s.action}`, kind: 'action', label: s.action, subtitle: 'Action' };
   if (s.workflow) return { id: `target:workflow:${s.workflow}`, kind: 'workflow', label: s.workflow, subtitle: 'Workflow' };
-  const key = s.sessionKey.trim();
+  const key = (s.sessionKey ?? '').trim();
   if (key === '{{linkedSession}}') return { id: 'target:session:linked', kind: 'session', label: 'Linked session', subtitle: '{{linkedSession}}' };
   if (key === '{{session}}') return { id: 'target:session:same', kind: 'session', label: 'Same session', subtitle: '{{session}}' };
   const colon = key.indexOf(':');

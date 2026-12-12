@@ -81,6 +81,20 @@ async function allPages(app: GithubApp, owner: string, repo: string, path: strin
 // Every page, since the list is oldest first and the newest review is the one that counts. shortcut: 3,000 reviews unless maxPages says more.
 export const allReviews = (app: GithubApp, owner: string, repo: string, base: string, maxPages = MAX_REVIEW_PAGES) => allPages(app, owner, repo, `${base}/reviews?`, maxPages);
 
+const MAX_CHECK_PAGES = 10;
+
+/** Reads every check run for a commit across pages; refuses past 1,000 rather than judging on a partial CI result. */
+export async function allCheckRuns(app: GithubApp, owner: string, repo: string, sha: string): Promise<Array<{ name?: string; status?: string; conclusion?: string | null }>> {
+  const runs: Array<{ name?: string; status?: string; conclusion?: string | null }> = [];
+  for (let page = 1; page <= MAX_CHECK_PAGES; page++) {
+    const res = await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`);
+    const batch = ((res.json as { check_runs?: Array<{ name?: string; status?: string; conclusion?: string | null }> } | undefined)?.check_runs) ?? [];
+    runs.push(...batch);
+    if (batch.length < 100) return runs;
+  }
+  throw new Error(`more than ${MAX_CHECK_PAGES * 100} check runs on ${sha}; refusing to review against a partial CI result`);
+}
+
 // Newest first, so the page cap drops the oldest. shortcut: 1,000 comments; a reply whose thread start is older is not shown.
 const reviewComments = (app: GithubApp, owner: string, repo: string, base: string) => allPages(app, owner, repo, `${base}/comments?sort=created&direction=desc&`, MAX_COMMENT_PAGES);
 

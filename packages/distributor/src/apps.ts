@@ -84,12 +84,20 @@ export async function mountApps(deployment: DeploymentFile, manifests: Extension
   const peerFetch = (name: string): typeof fetch => (input, init) => (apps[name] ? inProcessFetch((req, res) => apps[name].handle(req, res))(input, init) : Promise.resolve(new Response('{"error":"no such app"}', { status: 404 })));
   const fetch = inProcessFetch(o.distributor);
   const stream = o.stream ?? appStream(async () => new Set());
+  const invokeAction: AppContext['invokeAction'] = async (action, params, ctx) => {
+    const dot = action.indexOf('.');
+    const appName = dot > 0 ? action.slice(0, dot) : '';
+    const actionName = dot > 0 ? action.slice(dot + 1) : '';
+    const target = appName && Object.hasOwn(apps, appName) ? apps[appName] : undefined;
+    if (!target?.invokeAction || !actionName) return { ok: false, status: 404, detail: `no such trigger action: ${action}` };
+    return target.invokeAction(actionName, params, ctx);
+  };
   for (const [name, entry] of Object.entries(deployment.extensions ?? {})) {
     const manifest = manifests.find((m) => m.name === name);
     if (!manifest?.app) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
     const missing = (manifest.peers ?? []).filter((p) => !(p in (deployment.extensions ?? {})));
     if (missing.length) throw new Error(`extensions.${name}: needs ${missing.join(', ')} listed too, which it calls`);
-    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), emit: (ev) => stream.emit(ev), manifests });
+    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), emit: (ev) => stream.emit(ev), invokeAction, manifests });
     apps[name] = Object.assign(app, { pages: manifest.pages });
   }
   return apps;
