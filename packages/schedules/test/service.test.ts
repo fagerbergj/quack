@@ -658,3 +658,23 @@ test('event match supports array-contains and templates agent with effective tru
   assert.match(sent[2]!.url, /agent=quack\.public&trust=public/);
 });
 
+test('event trigger view reports ISO lastRun timestamp from runs.at instead of the event dedupeKey', async () => {
+  const { svc, api } = await start(':memory:');
+  clock = new Date('2026-12-12T18:00:00.000Z');
+  await put(api, {
+    id: 'remarkable/auto-ingest',
+    workflow: 'remarkable.ingest',
+    on: { event: 'remarkable.document.changed' },
+    sessionKey: 'remarkable:{{id}}',
+    dedupeKey: '{{id}}:{{version}}',
+    input: '{}',
+  });
+  const out = await svc.dispatchEvent('', {
+    seq: 1, id: 'rm:1', at: 1, type: 'remarkable.document.changed', trust: 'private',
+    data: { id: 'f16ef67d-bc98-48fa-b146-1cb110492c71', version: '2026-12-09T00:08:16.136Z' },
+  });
+  assert.equal(out.fired, 1);
+  const listed = (await api('GET', '/')).json.schedules as Array<{ id: string; lastRun: string | null }>;
+  assert.equal(listed[0]!.lastRun, '2026-12-12T18:00:00.000Z');
+});
+

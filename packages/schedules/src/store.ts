@@ -42,6 +42,8 @@ export function openSchedulesStore(dbPath: string) {
 
   const runsOf = (id: string, status: string) =>
     (db.prepare('SELECT occurrence FROM runs WHERE schedule = ? AND status = ? ORDER BY at, occurrence').all(id, status) as Array<{ occurrence: string }>).map((r) => r.occurrence);
+  const lastFiredAt = (id: string) =>
+    (db.prepare(`SELECT at FROM runs WHERE schedule = ? AND status = 'fired' ORDER BY at DESC, occurrence DESC LIMIT 1`).get(id) as { at: string } | undefined)?.at ?? null;
   const lastOccurrence = (id: string) => (db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(id) as { o: string | null }).o;
   const hasRun = (id: string, occurrence: string) => Boolean(db.prepare('SELECT 1 FROM runs WHERE schedule = ? AND occurrence = ?').get(id, occurrence));
   const recordRun = (id: string, occurrence: string, status: string, at: string) => recordRunStmt.run(id, occurrence, status, at);
@@ -90,7 +92,7 @@ export function openSchedulesStore(dbPath: string) {
 
   return {
     seedConfigJobs, rows, rowsAfter, rowOf, upsert, remove,
-    runsOf, lastOccurrence, hasRun, recordRun, updateRunStatus,
+    runsOf, lastFiredAt, lastOccurrence, hasRun, recordRun, updateRunStatus,
     getLink, listLinks, setLink, deleteLink,
     getRound, incrementRound, resetRound, listRounds,
     enqueuePending, pendingForSession, deletePending,
