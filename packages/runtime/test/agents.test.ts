@@ -46,10 +46,10 @@ test('the shipped reviewer and implementer profiles load isolated with preloaded
   const impSections = implementer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
   assert.match(impSections.find((s) => s.key === 'skill_implementer')!.render(), /^You make one change to a pull request/);
   const impTools = implementer.extensions!.flatMap((e) => e.tools ?? []);
-  for (const name of ['checkout_task', 'deliver', 'bash', 'write']) {
+  for (const name of ['checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'bash', 'write']) {
     assert.ok(impTools.some((t) => t.name === name && t.deferred === undefined), `${name} must be eager on implementer profile`);
   }
-  assert.ok(!impTools.some((t) => t.name === 'load_skill'));
+  assert.ok(impTools.some((t) => t.name === 'load_skill'), 'implementer profile loads implementation-plan skill on demand');
 
   // Installing both isolated profiles into a real pi-durable session validates all extension section keys and tools.
   for (const spec of [reviewer, implementer]) {
@@ -138,14 +138,14 @@ test('the shipped quack definition loads with the home tools, offering every ext
   // Every tool declared by an interactive skill must exist on quack; excluded isolated skills stay off quack.
   const available = new Set(tools.map((t) => t.name));
   const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));
-  const excluded = new Set(['implementer', 'pr-review']);
+  const excluded = new Set(['implementer', 'implementation-plan', 'pr-review']);
   const interactive = skills.filter((s) => !excluded.has(s.name));
   assert.ok(interactive.length >= 7, `expected at least 7 interactive skills, got ${interactive.length}`);
   for (const skill of interactive) {
     for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
   }
   const skillIndex = agent.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>).find((s) => s.key === 'skills')!.render();
-  assert.doesNotMatch(skillIndex, /\b(?:pr-review|implementer):/);
+  assert.doesNotMatch(skillIndex, /\b(?:pr-review|implementer|implementation-plan):/);
   // Confirm `delivery` on the shipped quack bundle lists every registered artifact kind and seals a2ui.surface.
   const schemaTool = tools.find((t) => t.name === 'artifact_schema')!;
   const listRes = await schemaTool.execute({} as never, {} as never, BACKGROUND_CONTEXT);

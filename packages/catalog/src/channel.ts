@@ -67,6 +67,13 @@ function delivered(d: Obj, what: string) {
   return { kind: str(d, 'kind', what)!, version: int(d, 'version', what), where: d.where as string, link: d.link as string, at: date(d, 'at', what) };
 }
 
+function artifactDecision(d: Obj, what: string) {
+  return {
+    kind: str(d, 'kind', what)!, version: int(d, 'version', what), approvalId: str(d, 'approvalId', what)!,
+    ...(d.note !== undefined && { note: str(d, 'note', what) }), by: principal(d.by, what),
+  };
+}
+
 const steps = (v: unknown, what: string) => (need(Array.isArray(v) && v.every((s) => isObj(s) && typeof s.step === 'string' && typeof s.error === 'string'), `${what}.failedSteps must be {step, error} pairs`), v as Array<{ step: string; error: string }>);
 
 // Each event type's data, checked and turned into domain values.
@@ -91,6 +98,8 @@ const DATA: Record<CoreEvent['type'], (d: Obj, what: string) => unknown> = {
   'title.set': (d, w) => (need(typeof d.title === 'string' && d.title.length <= 120, `${w}.title must be a string of at most 120 characters`), { title: d.title }),
   'state.changed': (d, w) => (need(['running', 'idle', 'stopped', 'archived'].includes(d.state as string), `${w}.state must be running, idle, stopped or archived`), { state: d.state }),
   'artifact.delivered': delivered,
+  'artifact.approved': artifactDecision,
+  'artifact.changes_requested': artifactDecision,
 };
 
 /** A batch as the channel carries it, in domain values; throws Bad with what is malformed. */

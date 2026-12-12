@@ -61,7 +61,13 @@ function approvalEvents(id: string, a: Approval, cancelledBy: Map<string, number
   const checked = a.approving ?? a.checks;
   const opened = [ev(`ask:open:${id}`, 'ask.opened', a.requestedAt, approvalOpenedData(id, a.tool, a.args, a.requestedAt)), ...(checked ? [ev(`ask:hold:${id}`, 'ask.held', checked.at, { id, held: !!a.approving })] : [])];
   const v = a.verdict;
-  if (v) return [...opened, ev(`ask:resolve:${id}`, 'ask.resolved', v.at, { id, choice: v.decision, ...(v.reason !== null && { reason: v.reason }), by: principal(v.by) })];
+  if (v) {
+    const decided = ev(`ask:resolve:${id}`, 'ask.resolved', v.at, { id, choice: v.decision, ...(v.reason !== null && { reason: v.reason }), by: principal(v.by) });
+    if (!a.subject) return [...opened, decided];
+    const type = v.decision === 'approve' ? 'artifact.approved' : 'artifact.changes_requested';
+    const evId = v.decision === 'approve' ? `artifact:approved:${id}` : `artifact:changes:${id}`;
+    return [...opened, decided, ev(evId, type, v.at, { kind: a.subject.kind, version: a.subject.version, approvalId: id, ...(v.reason !== null && { note: v.reason }), by: principal(v.by) })];
+  }
   const w = a.withdrawn;
   const run = cancelledBy.get(id) ?? (w ? (runs.findLast((r) => r.startedAt <= w.at)?.n ?? 1) : undefined);
   return run === undefined ? opened : [...opened, ev(`ask:cancel:${id}`, 'ask.cancelled', cancelledBy.has(id) ? a.requestedAt : w!.at, { id, run })];

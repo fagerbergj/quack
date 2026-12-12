@@ -270,6 +270,19 @@ test('an approve being checked holds its ask; failed checks resolve it as a reje
   ]);
 });
 
+test('a decided approval with an artifact subject also emits artifact.approved or artifact.changes_requested', () => {
+  const base = { tool: 'propose_plan', args: { version: 1 }, requestedAt: 1, executing: false, done: true, subject: { kind: 'implementation.plan', version: 1 } };
+  const items = {
+    ok: { ...base, verdict: { decision: 'approve' as const, reason: 'Ship it', by: { kind: 'person' as const, name: 'jason' }, at: 10 } },
+    revise: { ...base, verdict: { decision: 'reject' as const, reason: 'Clarify migration', by: { kind: 'person' as const, name: 'jason' }, at: 20 } },
+  };
+  const events = currentEvents('r', facts, { approvals: { items }, runs: [], spend: none, spentMicros: 0n });
+  const approved = events.find((e) => e.type === 'artifact.approved');
+  const changes = events.find((e) => e.type === 'artifact.changes_requested');
+  assert.deepEqual(approved?.data, { kind: 'implementation.plan', version: 1, approvalId: 'ok', note: 'Ship it', by: { kind: 'person', id: 'jason' } });
+  assert.deepEqual(changes?.data, { kind: 'implementation.plan', version: 1, approvalId: 'revise', note: 'Clarify migration', by: { kind: 'person', id: 'jason' } });
+});
+
 test('a process that comes up without a run reports idle, after the distributor recorded it stopped', async () => {
   const h = await harness();
   await h.catalog.stopped(KEY);

@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { BLUE, cut, sentence, type Extension, type Nameable } from '../extension.ts';
 import type { SealedArtifact } from '../api.ts';
 import { headMeta, parseOpening, PrCard, type PrMeta } from './PrCard.tsx';
+import { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PlanCard, PlanDecisionCard, PlanStudio } from './PlanStudio.tsx';
 import { PrSection } from './PrRail.tsx';
 import { PrChip, PrStates, PrStatesNotice, prUrl } from './prState.tsx';
 import { prOf } from './pulls.ts';
@@ -19,6 +20,7 @@ function prTitle(r: Nameable, fallback: string): string {
 }
 
 const KIND = 'github.review';
+const PLAN_NAMES: Record<string, string> = { [PLAN_KIND]: 'Plan', [PLAN_APPROVED_KIND]: 'Plan approved', [PLAN_CHANGES_KIND]: 'Plan changes' };
 
 // A draft is outdated while a run works on a newer head; the newest invocation's meta records that head.
 function outdated(a: SealedArtifact, now: Parameters<NonNullable<Extension['card']>>[1]): boolean {
@@ -43,10 +45,35 @@ export const github: Extension = {
     },
     words: () => ({ run: 'Reviewing', done: 'Reviewed', none: 'Not reviewed yet' }),
   },
-  artifact: (a, running) => (a.kind === KIND ? { name: 'Review', posted: a.links?.length ? (running ? 'Previous review' : 'Review posted') : undefined, previous: running && Boolean(a.links?.length), postedTo: postedTo(a) } : undefined),
-  card: (a, now) => (a.kind === KIND ? reviewCard(a, outdated(a, now)) : undefined),
+  artifact: (a, running) => (
+    a.kind === KIND
+      ? { name: 'Review', posted: a.links?.length ? (running ? 'Previous review' : 'Review posted') : undefined, previous: running && Boolean(a.links?.length), postedTo: postedTo(a) }
+      : PLAN_NAMES[a.kind] ? { name: PLAN_NAMES[a.kind]! } : undefined
+  ),
+  card: (a, now) => (
+    a.kind === KIND
+      ? reviewCard(a, outdated(a, now))
+      : a.kind === PLAN_KIND && a.content !== undefined
+        ? createElement(PlanCard, { key: a.version, artifact: a })
+        : (a.kind === PLAN_APPROVED_KIND || a.kind === PLAN_CHANGES_KIND) && a.content !== undefined
+          ? createElement(PlanDecisionCard, { key: a.version, artifact: a })
+          : undefined
+  ),
+  studio: {
+    match: (key) => key.startsWith('impl:'),
+    kinds: [PLAN_KIND],
+    label: 'Plan',
+    owns: (a) => a.tool === 'propose_plan',
+    Pane: PlanStudio,
+  },
   listRow: reviewRow,
-  steps: { checkout_pr: () => 'Checking out the latest commit', submit_review: () => 'Waiting for the double-check' },
+  steps: {
+    checkout_pr: () => 'Checking out the latest commit',
+    checkout_task: () => 'Checking out task',
+    submit_review: () => 'Waiting for the double-check',
+    submit_plan: () => 'Submitting implementation plan',
+    deliver: () => 'Checking delivery',
+  },
   opening: (text, meta) => {
     const o = parseOpening(text);
     return o && createElement(PrCard, { o, meta: headMeta(meta, o) });

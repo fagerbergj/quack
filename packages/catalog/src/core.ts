@@ -20,6 +20,8 @@ export type CoreEvent = { seq: number; id: string; at: number } & (
   | { type: 'title.set'; data: { title: string } }
   | { type: 'state.changed'; data: { state: 'running' | 'idle' | 'stopped' | 'archived' } }
   | { type: 'artifact.delivered'; data: { kind: string; version: number; where: string; link: string; at: number } }
+  | { type: 'artifact.approved'; data: { kind: string; version: number; approvalId: string; note?: string; by: Principal } }
+  | { type: 'artifact.changes_requested'; data: { kind: string; version: number; approvalId: string; note?: string; by: Principal } }
 );
 /** A namespaced <extension>.<event>: the catalog stores nothing of it and only moves its watermark past it. */
 export type ExtensionEvent = { seq: number; id: string; at: number; type: string; data: { [field: string]: Json }; extension: true };
@@ -93,6 +95,8 @@ export function createCatalog(opts: { store: SessionCatalogStore; journal: Journ
     // stopped and archived are the echo of the action write that set them, which is authoritative.
     'state.changed': (key, w, e) => (e.data.state === 'stopped' || e.data.state === 'archived' ? store.advanceWatermark(w, { key }) : store.transitionSession(w, { key, to: e.data.state })),
     'artifact.delivered': (key, w, e) => store.recordArtifactDelivery(w, { key, ...e.data }),
+    'artifact.approved': (key, w) => store.advanceWatermark(w, { key }),
+    'artifact.changes_requested': (key, w) => store.advanceWatermark(w, { key }),
     'run.ended': (key, w, e) => store.recordRunOutcome(w, { key, outcome: e.data.outcome, endedAt: e.at, failedSteps: e.data.failedSteps, ...(e.data.lastMessage !== undefined && { lastMessage: e.data.lastMessage }) }),
     'turn.ended': (key, w, e) => store.recordTurn(w, { key, at: e.at }),
     'ask.opened': (key, w, e) => store.openAsk(w, { key, ...e.data }),

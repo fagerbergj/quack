@@ -2,6 +2,7 @@ import { appEndpoint, type ExtensionManifest } from '@quack/sdk';
 import { reviewPullRequest } from './action.ts';
 import { evalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
+import { planKind } from './plan.ts';
 import { MIRROR_PATH } from './pulls.ts';
 import { reviewKind } from './review.ts';
 import { settingsProblems } from './settings.ts';
@@ -24,6 +25,7 @@ export const manifest: ExtensionManifest = {
   artifactNotifications: [
     { kind: reviewKind.kind, label: 'Review ready' },
     { kind: prBodyKind.kind, label: 'PR ready' },
+    { kind: planKind.kind, label: 'Plan ready' },
   ],
   actions: [reviewPullRequest],
   session: (config) => {

@@ -8,4 +8,5 @@ export { reviewDeclaration, reviewerRubric } from './rubric.ts';
 export { evalService } from './eval.ts';
 export { fileStore, redeliverFailed, startRedelivery } from './redeliver.ts';
 export { manifest } from './manifest.ts';
+export { awaitingPlanApproval, parsePlan, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PLAN_PATH, planKind, planSealGate, REQUIRED_PLAN_SECTIONS, summarizePlan, validatePlan, type ParsedPlan, type PlanSection } from './plan.ts';
 export { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';

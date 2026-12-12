@@ -118,6 +118,29 @@ test('v10 turn.ended: a session mid-run with two ended turns shows lastActivity 
   assert.equal((await catalog.getSession(key))?.lastActivity, Date.parse(at(40)), 'a redelivered turn.ended neither applies twice nor regresses');
 });
 
+test('artifact.approved and artifact.changes_requested advance watermark and reject malformed payloads', async () => {
+  const { post } = await channel();
+  const ok = await post({
+    events: [
+      created(),
+      { seq: 2, id: 'artifact:approved:a1', at: at(2), type: 'artifact.approved', data: { kind: 'implementation.plan', version: 1, approvalId: 'a1', note: 'LGTM', by: { kind: 'person', id: 'jason' } } },
+      { seq: 3, id: 'artifact:changes:a2', at: at(3), type: 'artifact.changes_requested', data: { kind: 'implementation.plan', version: 2, approvalId: 'a2', by: { kind: 'tailnet' } } },
+    ],
+  });
+  assert.deepEqual(ok, { status: 200, body: { acked: 3 } });
+
+  const bads: Array<[Record<string, unknown>, RegExp]> = [
+    [{ kind: 'implementation.plan', version: 1, approvalId: 'a3' }, /by/],
+    [{ kind: 'implementation.plan', version: 1.5, approvalId: 'a3', by: { kind: 'tailnet' } }, /version/],
+    [{ kind: 'implementation.plan', version: 1, approvalId: 'a3', note: null, by: { kind: 'tailnet' } }, /note/],
+  ];
+  for (const [data, why] of bads) {
+    const res = await post({ events: [{ seq: 4, id: 'bad', at: at(4), type: 'artifact.approved', data }] });
+    assert.equal(res.status, 400);
+    assert.match(String(res.body.detail), why);
+  }
+});
+
 test('a new run clears the last run\'s failure while it waits on an approval, and its own end replaces it', async () => {
   const { post, catalog } = await channel();
   const key = 'sleeper:platinum:2';
