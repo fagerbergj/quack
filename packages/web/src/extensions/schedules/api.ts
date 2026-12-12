@@ -7,6 +7,8 @@ export type EventTriggerDef = {
   when?: { sessionExists?: boolean; maxRounds?: number; roundKey?: string };
 };
 
+export type TriggerRound = { roundKey: string; count: number; updated: string };
+
 export type ScheduleItem = {
   id: string;
   enabled?: boolean;
@@ -17,6 +19,7 @@ export type ScheduleItem = {
   sessionKey: string;
   input: string;
   title?: string;
+  dedupeKey?: string;
   cron?: string;
   tz?: string;
   times?: string[];
@@ -25,6 +28,7 @@ export type ScheduleItem = {
   lastRun: string | null;
   nextRun: string | null;
   missedRuns: string[];
+  rounds?: TriggerRound[];
 };
 
 export type ScheduleInput = {
@@ -35,6 +39,7 @@ export type ScheduleInput = {
   sessionKey: string;
   input: string;
   title?: string;
+  dedupeKey?: string;
   cron?: string;
   tz?: string;
   on?: EventTriggerDef;

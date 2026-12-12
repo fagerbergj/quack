@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { ScheduleItem } from './api.ts';
-import { buildTriggerGraph, layoutTriggerGraph } from './trigger-graph.ts';
+import { buildTriggerGraph, formatMatchFilters, layoutTriggerGraph, parseMatchFilters, peakRound, relativeAge } from './trigger-graph.ts';
 
 const ev = (id: string, over: Partial<ScheduleItem>): ScheduleItem => ({
   id,
@@ -55,4 +55,34 @@ test('buildTriggerGraph derives generic Event -> Trigger -> Target layers with d
   const layout = await layoutTriggerGraph(model);
   expect(layout.positions.size).toBe(model.events.length + model.triggers.length + model.targets.length);
   expect(layout.width).toBeGreaterThan(0);
+});
+
+test('parseMatchFilters / formatMatchFilters round-trip arrays, booleans, and exclusions; relativeAge and peakRound summarize status', () => {
+  const formatted = formatMatchFilters(
+    { label: ['quack:plan', 'quack:implement'], isPr: true, state: 'open' },
+    { author: 'dependabot[bot]' },
+  );
+  expect(formatted).toBe('label=quack:plan|quack:implement, isPr=true, state=open, author!=dependabot[bot]');
+  expect(parseMatchFilters(formatted)).toEqual({
+    match: { label: ['quack:plan', 'quack:implement'], isPr: true, state: 'open' },
+    notMatch: { author: 'dependabot[bot]' },
+  });
+
+  const now = Date.parse('2026-12-12T18:00:00Z');
+  expect(relativeAge('2026-12-12T17:59:30Z', now)).toBe('just now');
+  expect(relativeAge('2026-12-12T17:48:00Z', now)).toBe('12m ago');
+  expect(relativeAge('2026-12-12T15:00:00Z', now)).toBe('3h ago');
+  expect(relativeAge('2026-12-10T18:00:00Z', now)).toBe('2d ago');
+  expect(relativeAge('not-a-date', now)).toBeUndefined();
+  expect(relativeAge(null, now)).toBeUndefined();
+
+  expect(peakRound(ev('a', { rounds: [] }))).toBeUndefined();
+  expect(peakRound(ev('a', {
+    on: { event: 'e', when: { maxRounds: 3 } },
+    rounds: [{ roundKey: 'k1', count: 1, updated: '2026-12-12T00:00:00Z' }, { roundKey: 'k2', count: 2, updated: '2026-12-12T01:00:00Z' }],
+  }))).toEqual({ count: 2, max: 3, capped: false });
+  expect(peakRound(ev('a', {
+    on: { event: 'e', when: { maxRounds: 3 } },
+    rounds: [{ roundKey: 'k1', count: 3, updated: '2026-12-12T00:00:00Z' }],
+  }))).toEqual({ count: 3, max: 3, capped: true });
 });

@@ -515,3 +515,66 @@ test('Trigger graph renders safely when a trigger carries a non-ISO lastRun stri
   expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
   expect(graph).toHaveTextContent('f16ef67d-bc98-48fa-b146-1cb110492c71:2026-12-09T00:08:16.136Z');
 });
+
+test('Trigger graph shows live status and supports inline editing while preserving dedupeKey and roundKey', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-12-12T18:30:00Z'));
+  const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      puts.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+      return Response.json(s('sdlc/ci-to-fix'), { status: 200 });
+    }
+    return Response.json({
+      schedules: [
+        {
+          id: 'sdlc/ci-to-fix',
+          agent: 'quack',
+          sessionKey: '{{linkedSession}}',
+          dedupeKey: 'ci:{{fullRepo}}#{{number}}:{{headSha}}',
+          whenBusy: 'queue',
+          input: 'Fix CI failure',
+          lastRun: '2026-12-12T18:15:00Z',
+          nextRun: null,
+          missedRuns: [],
+          on: {
+            event: 'github.pr.checks_completed',
+            match: { conclusion: 'failure' },
+            notMatch: { author: 'dependabot[bot]' },
+            when: { maxRounds: 3, roundKey: 'ci:{{fullRepo}}#{{number}}' },
+          },
+          rounds: [{ roundKey: 'ci:acme/widgets#42', count: 2, updated: '2026-12-12T18:15:00Z' }],
+        },
+      ],
+    });
+  }));
+
+  render(<Schedules rows={undefined} />);
+  const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
+  const nodeBtn = await within(graph).findByRole('button', { name: /CI to fix/ });
+  expect(nodeBtn).toHaveTextContent('15m ago');
+  expect(nodeBtn).toHaveTextContent('2/3 rounds');
+  expect(graph).toHaveTextContent('ci:acme/widgets#42 (2/3)');
+
+  await userEvent.click(within(graph).getByRole('button', { name: 'Edit trigger' }));
+  const maxInput = within(graph).getByLabelText('Max rounds');
+  await userEvent.clear(maxInput);
+  await userEvent.type(maxInput, '5');
+  await userEvent.selectOptions(within(graph).getByLabelText('When busy'), 'steer');
+  await userEvent.click(within(graph).getByRole('button', { name: 'Save trigger' }));
+
+  await vi.waitFor(() => expect(puts).toHaveLength(1));
+  expect(puts[0]!.url).toBe('apps/schedules/sdlc%2Fci-to-fix');
+  expect(puts[0]!.body).toMatchObject({
+    agent: 'quack',
+    sessionKey: '{{linkedSession}}',
+    dedupeKey: 'ci:{{fullRepo}}#{{number}}:{{headSha}}',
+    whenBusy: 'steer',
+    on: {
+      event: 'github.pr.checks_completed',
+      match: { conclusion: 'failure' },
+      notMatch: { author: 'dependabot[bot]' },
+      when: { maxRounds: 5, roundKey: 'ci:{{fullRepo}}#{{number}}' },
+    },
+  });
+});
