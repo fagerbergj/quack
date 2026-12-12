@@ -58,6 +58,15 @@ export function openGoogleDb(dbPath: string) {
       created_at INTEGER NOT NULL,
       popup INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS watch_state (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS seen_hooks (
+      key TEXT PRIMARY KEY,
+      seen_at INTEGER NOT NULL
+    );
   `);
   const stateCols = db.prepare('PRAGMA table_info(oauth_states)').all() as Array<{ name: string }>;
   if (!stateCols.some((c) => c.name === 'popup')) {
@@ -139,6 +148,22 @@ export function openGoogleDb(dbPath: string) {
       db.prepare('DELETE FROM oauth_states WHERE created_at < ?').run(now - ttlMs);
       const row = db.prepare('DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri, popup').get(state) as { redirect_uri: string; popup: number } | undefined;
       return row ? { ok: true, redirectUri: row.redirect_uri, popup: row.popup === 1 } : { ok: false };
+    },
+    getWatchState(key: string): string | undefined {
+      const row = db.prepare('SELECT value FROM watch_state WHERE key = ?').get(key) as { value: string } | undefined;
+      return row?.value;
+    },
+    setWatchState(key: string, value: string, at: number) {
+      db.prepare('INSERT INTO watch_state (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at').run(key, value, at);
+    },
+    hasSeenHook(key: string): boolean {
+      return db.prepare('SELECT 1 FROM seen_hooks WHERE key = ?').get(key) !== undefined;
+    },
+    markSeenHook(key: string, at: number) {
+      db.prepare('INSERT OR IGNORE INTO seen_hooks (key, seen_at) VALUES (?, ?)').run(key, at);
+    },
+    pruneSeenHooks(keepLatest = 5000) {
+      db.prepare('DELETE FROM seen_hooks WHERE key NOT IN (SELECT key FROM seen_hooks ORDER BY seen_at DESC LIMIT ?)').run(keepLatest);
     },
   };
 }

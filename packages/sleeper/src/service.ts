@@ -1,4 +1,4 @@
-import { createMcpHandler, PageError, pageCursor, sendProblem, serviceHttp, type App } from '@quack/sdk';
+import { createMcpHandler, PageError, pageCursor, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
 import type { SleeperClient } from './client.ts';
 import type { StartConfig } from './jobs.ts';
 import { startLineup } from './lineup/jobs.ts';
@@ -10,6 +10,7 @@ import { startWaivers } from './waivers/jobs.ts';
 import { takeSnapshot } from './snapshot.ts';
 import { openStore } from './store.ts';
 import { sleeperMcpTools } from './tools.ts';
+import { createSleeperWatcher, type SleeperSyncResult } from './watch.ts';
 
 export type ServiceConfig = {
   /** SQLite file on the service's volume; ':memory:' for tests. */
@@ -24,6 +25,8 @@ export type ServiceConfig = {
   /** The schedules app (a base URL and the fetch that reaches it), read for this league's upcoming runs. */
   schedules?: { url: string; fetch?: typeof fetch };
   fetch?: typeof fetch;
+  /** Emits Sleeper domain events onto the shared event bus. */
+  emit?: AppContext['emit'];
 };
 
 const { send } = serviceHttp();
@@ -64,9 +67,10 @@ function pageArgs(params: URLSearchParams): { limit: number; after: string | und
   }
 }
 
-export function createSleeperService(config: ServiceConfig): App & { stop(): void } {
+export function createSleeperService(config: ServiceConfig): App & { sync(): Promise<SleeperSyncResult>; stop(): void } {
   const store = openStore(config.dbPath);
   const now = config.now ?? (() => new Date());
+  const watcher = config.league ? createSleeperWatcher({ store, client: config.client, league: config.league, owner: config.owner, emit: config.emit, now: () => +now() }) : undefined;
 
   // Answers [status, body]; a refusal throws an HttpError. A wrong method on a known path is a 405, an unknown path a 404.
   async function route(method: string, url: URL): Promise<[number, unknown]> {
@@ -75,6 +79,11 @@ export function createSleeperService(config: ServiceConfig): App & { stop(): voi
       allow(method, 'GET');
       if (!config.league) throw new HttpError(501, 'no league configured');
       return [200, { league: config.league }];
+    }
+    if (path === '/sync') {
+      allow(method, 'POST');
+      if (!watcher) throw new HttpError(501, 'no league configured');
+      return [200, await watcher.sync()];
     }
     if (path === '/schedule') return allow(method, 'GET'), upcomingRuns();
     // Sessions read the players dump here: this process holds Sleeper's copy for a day.
@@ -152,6 +161,7 @@ export function createSleeperService(config: ServiceConfig): App & { stop(): voi
   });
 
   return {
+    sync: () => (watcher ? watcher.sync() : Promise.resolve({ weekChanged: false, transactions: 0, injuries: 0 })),
     stop: () => store.close(),
     async handle(req, res) {
       try {

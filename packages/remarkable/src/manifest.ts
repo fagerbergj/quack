@@ -38,6 +38,9 @@ export const manifest: ExtensionManifest = {
   session: (config) => remarkableSessionExtensions({ deferred: deferredFromConfig(config) }),
   // The rmfakecloud login is read from the environment by name, never the deployment file.
   pages: [{ method: 'GET', path: '/' }, { method: 'POST', path: '/ingest' }, { method: 'POST', path: '/sync' }],
+  emits: [
+    { type: 'remarkable.document.changed', description: 'reMarkable notebook uploaded or updated', fields: ['id', 'name', 'version', 'state'] },
+  ],
   app: (ctx) => {
     const { dbPath, distributorUrl, fetch, env, settings } = ctx;
     const parsed = checkedSettings<RemarkableSettings>('remarkable', settings, settingsProblems) ?? {};

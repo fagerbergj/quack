@@ -246,6 +246,20 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const scheduler = createScheduler({
     store, execute, maxConcurrency: settings.maxConcurrency ?? 2, now,
     onRunComplete: async (run, trials) => {
+      const s = run.summary;
+      const total = s?.totalTrials ?? trials.length;
+      const passed = trials.filter((t) => t.passed).length;
+      ctx.emit?.({
+        id: `eval:run:${run.id}`,
+        type: 'eval.run.completed',
+        trust: 'private',
+        at: +now(),
+        data: {
+          runId: run.id, suiteId: run.suiteId ?? '', name: run.name, track: run.track, status: run.status,
+          total, completed: s?.completedTrials ?? trials.length, failed: s?.failedTrials ?? 0,
+          passed, passRate: total > 0 ? Math.round((passed / total) * 1000) / 1000 : 0,
+        },
+      });
       if (!lfConfig) return;
       const ds = store.getDataset(run.datasetId);
       const cases = store.getVersionCases(run.datasetId, run.datasetVersion);

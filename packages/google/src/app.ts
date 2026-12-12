@@ -7,6 +7,7 @@ import { createGmailClient, type AuthFetcher } from './gmail.ts';
 import { buildAuthUrl, createTokenManager, exchangeCode } from './oauth.ts';
 import { settingsProblems, type GoogleSettings } from './settings.ts';
 import { googleClient, googleMcpTools } from './tools.ts';
+import { createGoogleWatcher } from './watch.ts';
 
 const STATE_TTL_MS = 10 * 60_000;
 const MAX_BODY_BYTES = 512 * 1024;
@@ -140,6 +141,7 @@ export type GoogleAppDeps = {
   googleFetch?: typeof fetch;
   now?: () => number;
   randomState?: () => string;
+  setTimer?: (fn: () => void, ms: number) => () => void;
 };
 
 /** Builds the `/apps/google` service: OAuth2 account manager plus Gmail and Calendar API proxy routes. */
@@ -236,8 +238,9 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       needConfigured();
       const redirectUri = consumed.redirectUri || resolveRedirectUri(settings, ctx.env, req);
       const got = await exchangeCode({ clientId, clientSecret, redirectUri, code, fetch: doFetch });
-      db.upsertAccount({ email: got.email, refreshToken: got.refreshToken, scopes: got.scopes, connectedAt: now() });
+      const acct = db.upsertAccount({ email: got.email, refreshToken: got.refreshToken, scopes: got.scopes, connectedAt: now() });
       tokens.seed(got.email, got.accessToken, got.expiresIn);
+      ctx.emit?.({ id: `google:account:${acct.email}:${acct.connectedAt}`, type: 'google.account.connected', trust: 'private', at: acct.connectedAt, data: { account: acct.email, label: acct.label } });
       finishAuth(res, popup, { connected: got.email });
     } catch (err) {
       finishAuth(res, popup, { error: err instanceof Error ? err.message : String(err) });
@@ -265,6 +268,7 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
 
   const routes: Array<[string | '*', RegExp, RouteHandler]> = [
     ['GET', /^\/status$/, (req, res) => sendJson(res, 200, { configured, missingEnv, redirectUri: resolveRedirectUri(settings, ctx.env, req), accounts: db.listAccounts().map(toPublicAccount) })],
+    ['POST', /^\/sync$/, async (_req, res) => sendJson(res, 200, await watcher.sync())],
     ['GET', /^\/accounts$/, (_req, res) => sendJson(res, 200, { accounts: db.listAccounts().map(toPublicAccount) })],
     ['GET', /^\/auth\/start$/, handleAuthStart],
     ['GET', /^\/auth\/callback$/, handleAuthCallback],
@@ -362,12 +366,30 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     }
   };
 
+  const watcher = createGoogleWatcher({ db, gmail, calendar, emit: ctx.emit ? (ev) => ctx.emit!(ev) : undefined, now, lookaheadMin: settings?.calendarLookaheadMin });
+  const pollMs = settings?.pollIntervalMs ?? 0;
+  let stopTimer: (() => void) | undefined;
+  let stopped = false;
+
   const selfReq = googleClient({ endpoint: { url: 'http://google.local', token: '' }, fetch: inProcessFetch(handle) });
   const mcpHandler = createMcpHandler({ name: 'quack-google', version: '1.0.0', tools: googleMcpTools(selfReq) });
 
   return {
     handle,
+    start() {
+      if (pollMs <= 0) return;
+      const schedule = deps.setTimer ?? ((fn, ms) => { const t = setInterval(fn, ms).unref(); return () => clearInterval(t); });
+      const poll = () => {
+        void watcher.sync().catch((err) => console.warn(`google: watch failed: ${err instanceof Error ? err.message : String(err)}`));
+      };
+      poll();
+      stopTimer = schedule(poll, pollMs);
+    },
     stop() {
+      if (stopped) return;
+      stopped = true;
+      stopTimer?.();
+      stopTimer = undefined;
       db.close();
     },
   };

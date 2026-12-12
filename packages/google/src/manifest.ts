@@ -3,6 +3,7 @@ import { createGoogleApp } from './app.ts';
 import { googleEvalAdapter } from './eval.ts';
 import { settingsProblems } from './settings.ts';
 import { googleSessionExtensions } from './tools.ts';
+import { GOOGLE_EMITS } from './watch.ts';
 
 /** Multi-account Google (Gmail + Calendar) extension: credential-isolated OAuth app + read/gated-write tools. */
 export const manifest: ExtensionManifest = {
@@ -16,7 +17,9 @@ export const manifest: ExtensionManifest = {
     { method: 'DELETE', path: /^\/accounts\/[^/]+$/ },
     { method: 'POST', path: '/gmail/modify' },
     { method: 'POST', path: '/gmail/trash' },
+    { method: 'POST', path: '/sync' },
   ],
+  emits: GOOGLE_EMITS,
   app: (ctx) => createGoogleApp(ctx),
   validate: (config) => {
     if (config === undefined || config === null) return [];
