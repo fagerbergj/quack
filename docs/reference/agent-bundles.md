@@ -11,7 +11,7 @@ Each shipped agent lives in `agents/<name>/` and contains `agent.json`, its prom
 | `name` | Yes | String matching `^[\w-][\w.-]*$`. |
 | `version` | Yes | Positive integer; increment on every change under `agents/<name>/`. |
 | `extensions` | Yes | Map of extension names to config objects (for example, `{ "google": {}, "home": {} }`). |
-| `profiles` | No | Map of isolated session profiles (`<agent>.<profile>`) declaring their own `extensions`, optional `aliases`, `retention`, `description`, and `inheritPrompt` (default `false`). |
+| `profiles` | No | Map of isolated session profiles (`<agent>.<profile>`) declaring their own `extensions`, optional `aliases`, `retention`, `description`, and `inheritPrompt` (default `false`). Profiles inherit `version` and `status` from their parent bundle. |
 | `status` | No | `"draft"` or `"promoted"`. |
 | `description` | No | Short plain-text description shown in agent listings. |
 | `aliases` | No | List of retired agent names (`^[\w-][\w.-]*$`) that transparently resolve to this bundle on bind, legacy resumption, retention lookup, and validation without cluttering `GET /agents`. |

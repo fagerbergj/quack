@@ -267,3 +267,30 @@ test('agent profiles expose isolated bundles with aliases, inherited promotion, 
   await host.rebind('github:acme/widgets#7', 'implementer');
   assert.equal(await host.agentOf('github:acme/widgets#7'), 'quack.implementer');
 });
+
+test('registry logs colliding profile/agent target names once and preserves top-level agent precedence', async () => {
+  const [dataDir, agentsDir] = [await tmp(), join(await tmp(), 'agents')];
+  await write(join(agentsDir, 'reviewer'), bundle(3), 'standalone reviewer');
+  await write(join(agentsDir, 'quack'), {
+    name: 'quack',
+    version: 2,
+    prompt: 'prompt.md',
+    extensions: { home: {} },
+    profiles: { reviewer: { aliases: ['reviewer'], extensions: { coding: {} } } },
+  }, 'unified quack');
+
+  const quiet = mock.method(console, 'error', () => {});
+  try {
+    const host = sessionHost({ dataDir, agentsDir }, async () => ({
+      url: 'http://127.0.0.1:1', token: 't', stop: async () => {}, onExit: () => {},
+    }));
+    await host.agents();
+    await host.agents();
+    const dupLogs = quiet.mock.calls.map((c) => String(c.arguments[0])).filter((m) => m.includes('duplicate target "reviewer"'));
+    assert.equal(dupLogs.length, 1, 'logs the collision once rather than spamming every registry call');
+    // Top-level agent bundle keeps precedence over colliding profile alias.
+    assert.equal((await host.agent('reviewer'))?.name, 'reviewer');
+  } finally {
+    quiet.mock.restore();
+  }
+});
