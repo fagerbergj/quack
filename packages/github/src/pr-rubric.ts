@@ -35,11 +35,13 @@ const CI_BYPASS_RE = /\|\|\s*true\b|continue-on-error:\s*true\b/i;
 
 const MAX_HUNKS = 15;
 const MAX_HUNK_CHARS = 10_000;
+// Single-file GitHub PR template locations checked in precedence order (directory-form multi-templates are left as a no-op).
 const PR_TEMPLATE_PATHS = [
   '.github/PULL_REQUEST_TEMPLATE.md',
   '.github/pull_request_template.md',
   'PULL_REQUEST_TEMPLATE.md',
   'pull_request_template.md',
+  'docs/PULL_REQUEST_TEMPLATE.md',
   'docs/pull_request_template.md',
 ];
 
@@ -322,7 +324,7 @@ registerSplitter('github.prTemplate', nonEmptyWhole('prTemplate'));
 /** Decision rubric for `github.pr` artifacts: deterministic git/claim/CI-gaming gates plus atomic Clef checks. */
 export const prRubric: Rubric = {
   name: 'github.pr',
-  version: 1,
+  version: 2,
   threshold: 0.8,
   criteria: [
     {

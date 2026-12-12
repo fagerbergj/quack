@@ -205,7 +205,7 @@ test('prRubric blocks CI gaming before Clef, escalates PASS_ONLY defects to judg
     assert.ok(pr, 'github.pr sealed once after passing');
     const verdict = pr.verdict as unknown as Verdict;
     assert.equal(verdict.passed, true);
-    assert.equal(verdict.rubric, 'github.pr@1');
+    assert.equal(verdict.rubric, 'github.pr@2');
     assert.ok(verdict.checks.some((k) => k.id === 'correctness_and_wiring' && k.met === true));
   } finally {
     await session.close();
