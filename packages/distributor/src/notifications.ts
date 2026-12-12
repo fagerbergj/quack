@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import type { CatalogEvent } from '@quack/catalog';
 
 export type Subscription = { endpoint: string; keys: { p256dh: string; auth: string } };

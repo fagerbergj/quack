@@ -10,7 +10,7 @@
     "@quack/judge": "*",
     "@quack/sdk": "*",
     "@quack/workflows": "*",
-    "unpdf": "2.2.3"
+    "unpdf": "3.0.0"
   },
   "devDependencies": {
     "@quack/session": "*"

@@ -20,7 +20,7 @@
     "sloplint": "node tools/sloplint.ts"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "ajv": "8.20.0",
     "knip": "^6.53.0",
