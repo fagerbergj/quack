@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createMcpHandler, methodNotAllowed, minTrust, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type DomainEvent, type LoopEvent, type SessionSubmission } from '@quack/sdk';
+import { createMcpHandler, methodNotAllowed, minTrust, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type DomainEvent, type ExtensionManifest, type LoopEvent, type SessionSubmission } from '@quack/sdk';
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
-import { between, expiry, nextAfter, SCHEDULE_FIELDS, validate, type Schedule } from './schedule.ts';
+import { between, expiry, nextAfter, SCHEDULE_FIELDS, validate, type ActionParams, type Schedule } from './schedule.ts';
 import { openSchedulesStore, type PendingTrigger, type ScheduleRow } from './store.ts';
 import { schedulesMcpTools } from './tools.ts';
 
@@ -17,6 +17,10 @@ export type ServiceConfig = {
   jobs?: Record<string, Omit<Schedule, 'id'>>;
   /** Subscribes to the distributor event stream for event-driven triggers and run.ended queue draining. */
   subscribe?: AppContext['subscribe'];
+  /** Invokes a deterministic trigger action declared by a mounted extension app. */
+  invokeAction?: AppContext['invokeAction'];
+  /** Mounted extension manifests used to build the `/catalog` of events and actions. */
+  manifests?: readonly ExtensionManifest[];
   now?: () => Date;
   fetch?: typeof fetch;
   tickMs?: number;
@@ -52,6 +56,42 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
 
 type PendingPayload = { submission: SessionSubmission; dedupeKey: string; roundKey?: string };
 
+const CORE_EVENTS: ReadonlyArray<{ type: string; source: string; description: string; fields: readonly string[] }> = [
+  { type: 'session.created', source: 'core', description: 'New session created', fields: ['session', 'agent', 'version'] },
+  { type: 'run.started', source: 'core', description: 'Session run started', fields: ['session', 'run'] },
+  { type: 'run.ended', source: 'core', description: 'Session run finished', fields: ['session', 'run', 'outcome', 'lastMessage'] },
+  { type: 'ask.opened', source: 'core', description: 'Approval or question opened', fields: ['session', 'id', 'type'] },
+  { type: 'ask.resolved', source: 'core', description: 'Approval or question resolved', fields: ['session', 'id', 'choice', 'reason'] },
+  { type: 'artifact.sealed', source: 'core', description: 'Artifact version sealed', fields: ['session', 'kind', 'version', 'summary'] },
+  { type: 'artifact.delivered', source: 'core', description: 'Artifact delivered externally', fields: ['session', 'kind', 'version', 'where', 'link', 'meta'] },
+  { type: 'artifact.approved', source: 'core', description: 'Artifact approved by human', fields: ['session', 'kind', 'version', 'approvalId', 'note'] },
+  { type: 'artifact.changes_requested', source: 'core', description: 'Changes requested on artifact', fields: ['session', 'kind', 'version', 'approvalId', 'note'] },
+];
+
+function buildCatalog(manifests: readonly ExtensionManifest[] | undefined) {
+  const events = [...CORE_EVENTS];
+  const actions: Array<{ id: string; app: string; name: string; description: string; params: readonly string[] }> = [];
+  for (const m of manifests ?? []) {
+    for (const ev of m.emits ?? []) events.push({ type: ev.type, source: m.name, description: ev.description, fields: ev.fields ?? [] });
+    for (const a of m.triggerActions ?? []) actions.push({ id: `${m.name}.${a.name}`, app: m.name, name: a.name, description: a.description, params: a.params ?? [] });
+  }
+  return { events, actions };
+}
+
+function resolveActionParams(params: ActionParams | undefined, vars: Record<string, unknown>): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(params ?? {})) {
+    if (typeof v !== 'string') {
+      out[k] = v;
+      continue;
+    }
+    const rendered = renderStrictTemplate(v, vars);
+    if (rendered === undefined) return undefined;
+    out[k] = rendered;
+  }
+  return out;
+}
+
 export function createSchedulesService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; stop(): void } {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
@@ -60,9 +100,14 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   if (config.jobs) store.seedConfigJobs(config.jobs, now().toISOString());
 
   async function submitTime(s: Schedule, occurrence: Date): Promise<boolean> {
+    if (s.action) {
+      if (!config.invokeAction) return false;
+      const res = await config.invokeAction(s.action, { ...s.params }, { trust: s.trust ?? 'private' }).catch(() => ({ ok: false, status: 500 }));
+      return res.ok;
+    }
     const requestId = `schedule:${s.id}:${occurrence.toISOString()}`;
     const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
-    return (await submitToSession(config.distributorUrl, { key: s.sessionKey, ...target, ...(s.trust && { trust: s.trust }), input: s.input, requestId, ...(s.title && { title: s.title }) }, doFetch)).ok;
+    return (await submitToSession(config.distributorUrl, { key: s.sessionKey!, ...target, ...(s.trust && { trust: s.trust }), input: s.input!, requestId, ...(s.title && { title: s.title }) }, doFetch)).ok;
   }
 
   async function runDue(row: ScheduleRow, at: Date) {
@@ -156,7 +201,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() || s.agent! };
     return {
       key: targetKey, ...target, trust: effectiveTrust,
-      input: renderTemplate(s.input, vars), requestId: `trigger:${s.id}:${dedupeKey}`,
+      input: renderTemplate(s.input!, vars), requestId: `trigger:${s.id}:${dedupeKey}`,
       ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }
@@ -179,9 +224,35 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return true;
   }
 
+  async function fireActionTrigger(s: Schedule, vars: Record<string, unknown>, event: LoopEvent, out: EventDispatchResult) {
+    if (!config.invokeAction) return;
+    const resolved = resolveActionParams(s.params, vars);
+    if (!resolved) return;
+    const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, vars) : event.id;
+    if (!dedupeKey || store.hasRun(s.id, dedupeKey)) return;
+    const maxRounds = s.on?.when?.maxRounds;
+    const roundKey = maxRounds ? renderTemplate(s.on?.when?.roundKey ?? s.action!, vars) : undefined;
+    if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
+      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
+      out.capped++;
+      return;
+    }
+    const atIso = now().toISOString();
+    const res = await config.invokeAction(s.action!, resolved, { trust: minTrust(event.trust, s.trust), event }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
+    if (res.ok) {
+      store.recordRun(s.id, dedupeKey, 'fired', atIso);
+      if (roundKey) store.incrementRound(s.id, roundKey, atIso);
+      out.fired++;
+    } else if ((res.status ?? 500) < 500) {
+      store.recordRun(s.id, dedupeKey, 'dropped', atIso);
+      out.dropped++;
+    }
+  }
+
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
     const vars = resolveEventVars(session, event);
-    const targetKey = renderStrictTemplate(s.sessionKey, vars)?.trim();
+    if (s.action) return fireActionTrigger(s, vars, event, out);
+    const targetKey = renderStrictTemplate(s.sessionKey!, vars)?.trim();
     if (!targetKey) return;
     const scopedVars = { ...vars, sessionKey: targetKey };
     const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, scopedVars) : event.id;
@@ -359,6 +430,10 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   }
 
   async function handleAuxRoute(method: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (pathname === '/catalog') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      return send(res, 200, buildCatalog(config.manifests)), true;
+    }
     if (await handleLinkRoute(method, pathname, req, res)) return true;
     if (handleRoundRoute(method, pathname, res)) return true;
     if (pathname !== '/events') return false;

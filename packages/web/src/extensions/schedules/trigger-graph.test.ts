@@ -34,6 +34,14 @@ test('buildTriggerGraph derives generic Event -> Trigger -> Target layers with d
       on: { event: 'linear.issue.updated' },
       sessionKey: 'linear:{{id}}',
     }),
+    ev('sdlc/dependabot-auto-merge', {
+      agent: undefined,
+      action: 'github.merge_pull_request',
+      params: { owner: '{{owner}}', repo: '{{repo}}', number: '{{number}}', headSha: '{{headSha}}' },
+      sessionKey: undefined,
+      input: undefined,
+      on: { event: 'github.pr.review_submitted', match: { state: 'approved', prAuthor: 'dependabot[bot]' } },
+    }),
   ]);
 
   // Shared event collapses into a single Event node with 2 subscribers.
@@ -43,14 +51,15 @@ test('buildTriggerGraph derives generic Event -> Trigger -> Target layers with d
   // Dynamic target bucketing merges `github:{{fullRepo}}...` and `github:{{meta.fullRepo}}...` without hardcoded prefixes.
   const ghTarget = model.targets.find((t) => t.label === 'github:*')!;
   expect(ghTarget.triggerIds).toEqual(['sdlc/dependabot-review', 'sdlc/pr-review']);
-  expect(model.targets.map((t) => t.label)).toEqual(['github:*', 'linear.sync', 'Linked session']);
+  expect(model.targets.map((t) => t.label)).toEqual(['github:*', 'github.merge_pull_request', 'linear.sync', 'Linked session']);
+  expect(model.targets.find((t) => t.label === 'github.merge_pull_request')?.kind).toBe('action');
 
   // Both match and notMatch chips appear on the trigger node.
   const ciFix = model.triggers.find((t) => t.schedule.id === 'sdlc/ci-to-fix')!;
   expect(ciFix.chips.map((c) => c.text)).toEqual(['conclusion=failure', 'author!=dependabot[bot]']);
 
   // Every trigger produces two directed edges: event -> trigger -> target.
-  expect(model.edges).toHaveLength(8);
+  expect(model.edges).toHaveLength(10);
 
   const layout = await layoutTriggerGraph(model);
   expect(layout.positions.size).toBe(model.events.length + model.triggers.length + model.targets.length);

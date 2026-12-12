@@ -1,0 +1,125 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import type { GithubApp } from '../src/app.ts';
+import { createGithubService } from '../src/service.ts';
+import type { AutoMergeSettings } from '../src/settings.ts';
+
+const cleanups: Array<() => void> = [];
+after(() => { for (const fn of cleanups.reverse()) fn(); });
+
+const SHA = 'a'.repeat(40);
+
+type FakeGithubState = {
+  pr?: Record<string, unknown>;
+  reviews?: Array<Record<string, unknown>>;
+  checkRuns?: Array<Record<string, unknown>>;
+  commitStatus?: { state: string; statuses: Array<Record<string, unknown>> };
+  mergeStatus?: number;
+};
+
+function makeHarness(state: FakeGithubState, autoMerge?: AutoMergeSettings) {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = [];
+  const app: GithubApp = {
+    slug: async () => 'quack-jason',
+    tokenFor: async () => 'ghs_stub',
+    credentialFor: async () => ({ token: 'ghs_stub', expiresAt: '2099-01-01T00:00:00Z' }),
+    asApp: async () => ({ status: 200, json: {}, link: '' }),
+    asInstallation: async (_owner, _repo, method, path, body) => {
+      calls.push({ method, path, body });
+      if (method === 'GET' && /\/pulls\/\d+$/.test(path)) return { status: state.pr ? 200 : 404, json: state.pr, link: '' };
+      if (method === 'GET' && /\/pulls\/\d+\/reviews/.test(path)) return { status: 200, json: state.reviews ?? [], link: '' };
+      if (method === 'GET' && /\/check-runs/.test(path)) return { status: 200, json: { check_runs: state.checkRuns ?? [] }, link: '' };
+      if (method === 'GET' && path.endsWith('/status')) return { status: 200, json: state.commitStatus ?? { state: 'pending', statuses: [] }, link: '' };
+      if (method === 'PUT' && /\/pulls\/\d+\/merge$/.test(path)) {
+        const status = state.mergeStatus ?? 200;
+        return { status, json: status === 200 ? { merged: true, sha: SHA } : { message: 'not mergeable' }, link: '' };
+      }
+      if (method === 'DELETE' && /\/git\/refs\/heads\//.test(path)) return { status: 204, json: undefined, link: '' };
+      return { status: 404, json: undefined, link: '' };
+    },
+  };
+  const svc = createGithubService(app, { webhookSecret: 'sec', distributorUrl: 'http://d', autoMerge });
+  cleanups.push(() => svc.stop());
+  return { svc, calls };
+}
+
+const basePr = {
+  number: 50,
+  state: 'open',
+  draft: false,
+  user: { login: 'dependabot[bot]' },
+  head: { sha: SHA, ref: 'dependabot/npm/zod', repo: { full_name: 'acme/widgets' } },
+  base: { ref: 'main', repo: { full_name: 'acme/widgets' } },
+};
+
+const greenState = (): FakeGithubState => ({
+  pr: { ...basePr },
+  reviews: [{ id: 1, user: { login: 'quack-jason[bot]' }, state: 'APPROVED', commit_id: SHA, submitted_at: '2026-12-12T00:00:01Z' }],
+  checkRuns: [{ name: 'check', status: 'completed', conclusion: 'success' }],
+  commitStatus: { state: 'pending', statuses: [] },
+});
+
+const defaultPolicy: AutoMergeSettings = { authors: ['dependabot[bot]'], methods: ['squash'], deleteBranch: true };
+const mergeParams = { owner: 'acme', repo: 'widgets', number: '50', headSha: SHA, method: 'squash' };
+
+test('merge_pull_request succeeds when policy, PR state, CI checks, and app approval all hold', async () => {
+  const { svc, calls } = makeHarness(greenState(), defaultPolicy);
+  const res = await svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' });
+  assert.equal(res.ok, true);
+  assert.equal(res.status, 200);
+  const mergeCall = calls.find((c) => c.method === 'PUT' && c.path.endsWith('/merge'));
+  assert.deepEqual(mergeCall?.body, { sha: SHA, merge_method: 'squash' });
+  assert.ok(calls.some((c) => c.method === 'DELETE' && c.path.includes('dependabot%2Fnpm%2Fzod')));
+  svc.stop();
+});
+
+test('merge_pull_request fails closed when autoMerge is disabled, author or repo is disallowed, or method is disallowed', async () => {
+  const disabled = makeHarness(greenState(), undefined);
+  assert.equal((await disabled.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 403);
+  disabled.svc.stop();
+
+  const humanPr = makeHarness({ ...greenState(), pr: { ...basePr, user: { login: 'jason' } } }, defaultPolicy);
+  assert.equal((await humanPr.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 403);
+  assert.equal(humanPr.calls.some((c) => c.method === 'PUT'), false);
+  humanPr.svc.stop();
+
+  const wrongRepo = makeHarness(greenState(), { ...defaultPolicy, repos: ['other/repo'] });
+  assert.equal((await wrongRepo.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 403);
+  wrongRepo.svc.stop();
+
+  const badMethod = makeHarness(greenState(), defaultPolicy);
+  assert.equal((await badMethod.svc.invokeAction!('merge_pull_request', { ...mergeParams, method: 'rebase' }, { trust: 'public' })).status, 403);
+  badMethod.svc.stop();
+});
+
+test('merge_pull_request refuses stale head, draft/closed PR, failing or missing checks, missing app approval, or human request_changes', async () => {
+  const stale = makeHarness({ ...greenState(), pr: { ...basePr, head: { ...basePr.head, sha: 'b'.repeat(40) } } }, defaultPolicy);
+  assert.equal((await stale.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  stale.svc.stop();
+
+  const draft = makeHarness({ ...greenState(), pr: { ...basePr, draft: true } }, defaultPolicy);
+  assert.equal((await draft.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  draft.svc.stop();
+
+  const failingChecks = makeHarness({ ...greenState(), checkRuns: [{ name: 'check', status: 'completed', conclusion: 'failure' }] }, defaultPolicy);
+  assert.equal((await failingChecks.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  failingChecks.svc.stop();
+
+  const noChecks = makeHarness({ ...greenState(), checkRuns: [] }, defaultPolicy);
+  assert.equal((await noChecks.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  noChecks.svc.stop();
+
+  const noApproval = makeHarness({ ...greenState(), reviews: [] }, defaultPolicy);
+  assert.equal((await noApproval.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 403);
+  noApproval.svc.stop();
+
+  const humanBlocked = makeHarness({
+    ...greenState(),
+    reviews: [
+      { id: 1, user: { login: 'quack-jason[bot]' }, state: 'APPROVED', commit_id: SHA, submitted_at: '2026-12-12T00:00:01Z' },
+      { id: 2, user: { login: 'jason' }, state: 'CHANGES_REQUESTED', commit_id: SHA, submitted_at: '2026-12-12T00:01:00Z' },
+    ],
+  }, defaultPolicy);
+  assert.equal((await humanBlocked.svc.invokeAction!('merge_pull_request', mergeParams, { trust: 'public' })).status, 409);
+  humanBlocked.svc.stop();
+});

@@ -198,3 +198,65 @@ test('webhook enriches github.pr.checks_completed with PR metadata and degrades 
   assert.equal(emitted[2]!.data.author, undefined);
   assert.equal(emitted[2]!.data.url, 'https://api.github.com/repos/acme/widgets/check-suites/52');
 });
+
+test('webhookEventFor emits all standard GitHub hooks and enriches review_submitted with PR metadata', () => {
+  const basePr = {
+    number: 77, state: 'open', draft: false, merged: false, title: 'Bump zod', body: 'Updates zod',
+    user: { login: 'dependabot[bot]' }, head: { sha: 'd'.repeat(40), ref: 'dependabot/npm/zod' }, base: { ref: 'main' },
+    labels: [{ name: 'dependencies' }], html_url: 'https://github.com/acme/widgets/pull/77',
+  };
+
+  assert.equal(webhookEventFor('pull_request', { action: 'opened', repository: pubRepo, sender: { login: 'dependabot[bot]' }, pull_request: basePr }, 'h-1')?.type, 'github.pr.opened');
+  assert.equal(webhookEventFor('pull_request', { action: 'reopened', repository: pubRepo, sender: { login: 'jason' }, pull_request: basePr }, 'h-2')?.type, 'github.pr.reopened');
+  const closed = webhookEventFor('pull_request', { action: 'closed', repository: pubRepo, sender: { login: 'jason' }, pull_request: { ...basePr, state: 'closed', merged: true } }, 'h-3')!;
+  assert.equal(closed.type, 'github.pr.closed');
+  assert.equal(closed.data.merged, true);
+  assert.equal(webhookEventFor('pull_request', { action: 'ready_for_review', repository: pubRepo, sender: { login: 'jason' }, pull_request: basePr }, 'h-4')?.type, 'github.pr.ready_for_review');
+
+  // pull_request_review submitted carries prAuthor, prState, draft, baseRef, headRef, and labels for auto-merge rules.
+  const rev = webhookEventFor('pull_request_review', {
+    action: 'submitted', repository: pubRepo, pull_request: basePr,
+    review: { id: 99, state: 'approved', commit_id: 'd'.repeat(40), user: { login: 'quack-jason[bot]' }, body: 'Approve.' },
+  }, 'h-5')!;
+  assert.equal(rev.type, 'github.pr.review_submitted');
+  assert.equal(rev.data.prAuthor, 'dependabot[bot]');
+  assert.equal(rev.data.prState, 'open');
+  assert.equal(rev.data.draft, false);
+  assert.equal(rev.data.baseRef, 'main');
+  assert.equal(rev.data.headRef, 'dependabot/npm/zod');
+  assert.deepEqual(rev.data.labels, ['dependencies']);
+
+  // Inline review comment replies emit github.pr.review_comment with path, line, inReplyToId, and slash commands.
+  const rc = webhookEventFor('pull_request_review_comment', {
+    action: 'created', repository: pubRepo, pull_request: basePr,
+    comment: { id: 500, in_reply_to_id: 400, path: 'src/a.ts', line: 12, body: '/fix handle null', author_association: 'OWNER', user: { login: 'jason' }, html_url: 'https://github.com/acme/widgets/pull/77#discussion_r500' },
+  }, 'h-6')!;
+  assert.equal(rc.type, 'github.pr.review_comment');
+  assert.equal(rc.data.path, 'src/a.ts');
+  assert.equal(rc.data.line, 12);
+  assert.equal(rc.data.inReplyToId, 400);
+  assert.equal(rc.data.command, '/fix');
+  assert.equal(rc.data.instruction, 'handle null');
+  assert.equal(rc.data.trusted, true);
+
+  // Issue opened/reopened/closed, branch pushes, and published releases all emit typed domain events.
+  const issue = { number: 12, state: 'open', title: 'Bug', body: 'Details', user: { login: 'jason' }, labels: [], html_url: 'https://github.com/acme/widgets/issues/12' };
+  assert.equal(webhookEventFor('issues', { action: 'opened', repository: pubRepo, sender: { login: 'jason' }, issue }, 'h-7')?.type, 'github.issue.opened');
+  assert.equal(webhookEventFor('issues', { action: 'reopened', repository: pubRepo, sender: { login: 'jason' }, issue }, 'h-8')?.type, 'github.issue.reopened');
+  assert.equal(webhookEventFor('issues', { action: 'closed', repository: pubRepo, sender: { login: 'jason' }, issue: { ...issue, state: 'closed' } }, 'h-9')?.type, 'github.issue.closed');
+
+  const push = webhookEventFor('push', {
+    repository: pubRepo, ref: 'refs/heads/main', before: '1'.repeat(40), after: '2'.repeat(40),
+    created: false, deleted: false, forced: false, pusher: { name: 'jason' }, commits: [{ id: '2'.repeat(40) }], compare: 'https://github.com/acme/widgets/compare/1...2',
+  }, 'h-10')!;
+  assert.equal(push.type, 'github.push');
+  assert.equal(push.data.branch, 'main');
+  assert.equal(push.data.commitsCount, 1);
+
+  const rel = webhookEventFor('release', {
+    action: 'published', repository: pubRepo, sender: { login: 'jason' },
+    release: { tag_name: 'v1.2.0', name: 'Release 1.2.0', body: 'Notes', prerelease: false, draft: false, html_url: 'https://github.com/acme/widgets/releases/tag/v1.2.0' },
+  }, 'h-11')!;
+  assert.equal(rel.type, 'github.release.published');
+  assert.equal(rel.data.tag, 'v1.2.0');
+});

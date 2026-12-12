@@ -118,7 +118,7 @@ export type TriggerNodeModel = {
 
 export type TargetNodeModel = {
   id: string;
-  kind: 'workflow' | 'session';
+  kind: 'workflow' | 'session' | 'action';
   label: string;
   subtitle: string;
   triggerIds: string[];
@@ -140,9 +140,10 @@ export type TriggerGraphModel = {
   edges: TriggerGraphEdge[];
 };
 
-function targetBucket(s: ScheduleItem): { id: string; kind: 'workflow' | 'session'; label: string; subtitle: string } {
+function targetBucket(s: ScheduleItem): { id: string; kind: 'workflow' | 'session' | 'action'; label: string; subtitle: string } {
+  if (s.action) return { id: `target:action:${s.action}`, kind: 'action', label: s.action, subtitle: 'Action' };
   if (s.workflow) return { id: `target:workflow:${s.workflow}`, kind: 'workflow', label: s.workflow, subtitle: 'Workflow' };
-  const key = s.sessionKey.trim();
+  const key = (s.sessionKey ?? '').trim();
   if (key === '{{linkedSession}}') return { id: 'target:session:linked', kind: 'session', label: 'Linked session', subtitle: '{{linkedSession}}' };
   if (key === '{{session}}') return { id: 'target:session:same', kind: 'session', label: 'Same session', subtitle: '{{session}}' };
   const colon = key.indexOf(':');

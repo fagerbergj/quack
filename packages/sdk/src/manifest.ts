@@ -71,8 +71,28 @@ export type Action<P extends Schema = Schema> = {
 /** The slice of a deployment's config an extension may check its own config against. */
 export type DeploymentView = { providers: Record<string, { models?: Record<string, { images?: boolean }> }> };
 
+/** Metadata describing one domain event type an extension emits onto the shared event bus. */
+export type EventCatalogEntry = { type: string; description: string; fields?: readonly string[] };
+
+/** Metadata describing one deterministic trigger action an app exposes to `@quack/schedules`. */
+export type TriggerActionDescriptor = { name: string; description: string; params?: readonly string[] };
+
+/** Context passed to an app's deterministic trigger action handler. */
+export type TriggerActionContext = { trust: TrustLevel; event?: LoopEvent };
+
+/** Outcome of invoking a deterministic trigger action. */
+export type TriggerActionResult = { ok: boolean; status?: number; detail?: string; data?: Record<string, unknown> };
+
 /** An extension's in-process half: it answers /apps/<name>/* with the path relative to its mount, and runs its background loops between start and stop. */
-export type App = { handle(req: IncomingMessage, res: ServerResponse): Promise<unknown>; start?(): void | Promise<void>; stop?(): void | Promise<void>; /** Set from the manifest when the distributor mounts the app. */ pages?: PageRoute[] };
+export type App = {
+  handle(req: IncomingMessage, res: ServerResponse): Promise<unknown>;
+  start?(): void | Promise<void>;
+  stop?(): void | Promise<void>;
+  /** Invokes a deterministic trigger action declared in `manifest.triggerActions`. */
+  invokeAction?(name: string, params: Record<string, unknown>, ctx: TriggerActionContext): Promise<TriggerActionResult>;
+  /** Set from the manifest when the distributor mounts the app. */
+  pages?: PageRoute[];
+};
 
 /** A route a credential-free request may reach: the app's UI routes and its public ingress (a webhook that signs its own payload). `path` is relative to the mount. */
 export type PageRoute = { method: string; path: string | RegExp };
@@ -97,7 +117,19 @@ export type LoopEvent = RunEnded | { seq: number; id: string; at: number; type: 
 
 /** What the distributor gives an app: its deployment entry, database file, the process environment (secrets are read from it by name), and in-process access to the rest: `fetch` calls the distributor's own routes and `peerFetch(name)` another mounted app, neither over a socket or with a credential. `distributorUrl` is only the base those URLs resolve against.
  * `subscribe` hears the session leg of the stream: core event types the manifest's `listen` names from every session, namespaced events (this extension's own when `listen` is absent) only from sessions that have this extension. The callback runs before the batch is acknowledged, so an app that records the event synchronously gets each at least once, keyed by its `id`. */
-export type AppContext = { settings: unknown; dbPath: string; distributorUrl: string; fetch: typeof fetch; peerFetch(name: string): typeof fetch; deployment: DeploymentFile; env: NodeJS.ProcessEnv; subscribe(on: (session: string, event: LoopEvent) => void): () => void; emit?(event: DomainEvent): void; manifests?: readonly ExtensionManifest[] };
+export type AppContext = {
+  settings: unknown;
+  dbPath: string;
+  distributorUrl: string;
+  fetch: typeof fetch;
+  peerFetch(name: string): typeof fetch;
+  deployment: DeploymentFile;
+  env: NodeJS.ProcessEnv;
+  subscribe(on: (session: string, event: LoopEvent) => void): () => void;
+  emit?(event: DomainEvent): void;
+  invokeAction?(action: string, params: Record<string, unknown>, ctx: TriggerActionContext): Promise<TriggerActionResult>;
+  manifests?: readonly ExtensionManifest[];
+};
 
 /** What an extension package exports as `manifest`. `session` installs it for agents selecting `name` (every session if `deployment`); `env` is what it reads from the process. */
 export type ExtensionManifest = {
@@ -134,6 +166,10 @@ export type ExtensionManifest = {
   evalAdapters?: EvalAdapter[];
   /** Push-notification labels for artifact kinds this extension owns, so the distributor names no extension. */
   artifactNotifications?: readonly ArtifactNotification[];
+  /** Domain events this extension emits onto the shared event stream (surfaced by `@quack/schedules` catalog). */
+  emits?: readonly EventCatalogEntry[];
+  /** Deterministic server-side actions this extension's app exposes to event/time triggers. */
+  triggerActions?: readonly TriggerActionDescriptor[];
 };
 
 /** Push-notification phrasing for one artifact kind when a run finishes with a sealed version. */

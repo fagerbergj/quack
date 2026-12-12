@@ -13,4 +13,11 @@ test('github settings accept issueBase and publicBaseUrl, and refuse unknown or 
   assert.throws(() => checkedSettings('github', { implementerAgent: 'implementer' }, settingsProblems), /implementerAgent is not a github setting/);
   assert.deepEqual(checkedSettings<GithubSettings>('github', { publicBaseUrl: 'https://quack.example.com' }, settingsProblems), { publicBaseUrl: 'https://quack.example.com' });
   assert.throws(() => checkedSettings('github', { publicBaseUrl: 'not-a-url' }, settingsProblems), /publicBaseUrl must be an http\(s\) URL/);
+
+  const validAutoMerge = { authors: ['dependabot[bot]'], repos: ['acme/widgets'], methods: ['squash'], requireChecksPass: true, requireAppApproval: true, deleteBranch: true };
+  assert.deepEqual(checkedSettings<GithubSettings>('github', { autoMerge: validAutoMerge }, settingsProblems), { autoMerge: validAutoMerge });
+  assert.throws(() => checkedSettings('github', { autoMerge: { authors: [] } }, settingsProblems), /autoMerge\.authors/);
+  assert.throws(() => checkedSettings('github', { autoMerge: { authors: ['dependabot[bot]'], methods: ['fast-forward'] } }, settingsProblems), /autoMerge\.methods/);
+  assert.throws(() => checkedSettings('github', { autoMerge: { authors: ['dependabot[bot]'], repos: ['not-a-repo'] } }, settingsProblems), /autoMerge\.repos/);
+  assert.throws(() => checkedSettings('github', { autoMerge: { authors: ['dependabot[bot]'], unknownFlag: true } }, settingsProblems), /autoMerge\.unknownFlag/);
 });

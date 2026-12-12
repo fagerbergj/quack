@@ -743,3 +743,95 @@ test('queued pending triggers expire after 6 hours instead of retrying forever',
   assert.equal(sent.length, 1, 'expired queued trigger is dropped without retrying');
 });
 
+test('GET /catalog lists core lifecycle events plus mounted extensions emits and triggerActions', async () => {
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    manifests: [
+      {
+        name: 'github',
+        emits: [{ type: 'github.pr.opened', description: 'PR opened', fields: ['fullRepo', 'number', 'author'] }],
+        triggerActions: [{ name: 'merge_pull_request', description: 'Merge an eligible PR', params: ['owner', 'repo', 'number', 'headSha'] }],
+      },
+    ],
+  });
+  const srv = serveApp(svc).listen(0);
+  open.push({ stop: () => { srv.close(); void svc.stop(); } });
+  await new Promise((r) => srv.once('listening', r));
+  const res = await fetch(`http://127.0.0.1:${(srv.address() as AddressInfo).port}/catalog`);
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { events: Array<{ type: string; source: string }>; actions: Array<{ id: string; app: string; name: string }> };
+  assert.ok(body.events.some((e) => e.type === 'artifact.approved' && e.source === 'core'));
+  assert.ok(body.events.some((e) => e.type === 'github.pr.opened' && e.source === 'github'));
+  assert.deepEqual(body.actions.map((a) => a.id), ['github.merge_pull_request']);
+});
+
+test('event triggers can target a deterministic action with strict param templating, dedupe, and refusal handling', async () => {
+  const invoked: Array<{ action: string; params: Record<string, unknown>; trust: string }> = [];
+  let nextResult: { ok: boolean; status?: number; detail?: string } = { ok: true, status: 200 };
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => clock,
+    invokeAction: async (action, params, ctx) => {
+      invoked.push({ action, params, trust: ctx.trust });
+      return nextResult;
+    },
+    jobs: {
+      'sdlc/dependabot-auto-merge': {
+        action: 'github.merge_pull_request',
+        params: { owner: '{{owner}}', repo: '{{repo}}', number: '{{number}}', headSha: '{{headSha}}', method: 'squash' },
+        on: { event: 'github.pr.review_submitted', match: { state: 'approved', prAuthor: 'dependabot[bot]' } },
+      },
+    },
+  });
+  open.push(svc);
+
+  // Missing required placeholder skips firing without invoking the action.
+  const missing = await svc.dispatchEvent('', {
+    seq: 1, id: 'gh:1', at: 1, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 50, state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(missing.fired, 0);
+  assert.equal(invoked.length, 0);
+
+  // Complete payload invokes action deterministically with monotonic trust and dedupes repeats.
+  const ok = await svc.dispatchEvent('', {
+    seq: 2, id: 'gh:2', at: 2, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 50, headSha: 'a'.repeat(40), state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(ok.fired, 1);
+  assert.deepEqual(invoked, [{ action: 'github.merge_pull_request', params: { owner: 'acme', repo: 'widgets', number: '50', headSha: 'a'.repeat(40), method: 'squash' }, trust: 'public' }]);
+
+  const dup = await svc.dispatchEvent('', {
+    seq: 3, id: 'gh:2', at: 3, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 50, headSha: 'a'.repeat(40), state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(dup.fired, 0);
+  assert.equal(invoked.length, 1);
+
+  // Policy refusal (403/409) records dropped without retrying; 5xx leaves the run unrecorded so redelivery can retry.
+  nextResult = { ok: false, status: 403, detail: 'author not allowed' };
+  const refused = await svc.dispatchEvent('', {
+    seq: 4, id: 'gh:3', at: 4, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 51, headSha: 'b'.repeat(40), state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(refused.dropped, 1);
+  assert.equal(refused.fired, 0);
+
+  nextResult = { ok: false, status: 502, detail: 'github outage' };
+  const outage = await svc.dispatchEvent('', {
+    seq: 5, id: 'gh:4', at: 5, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 52, headSha: 'c'.repeat(40), state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(outage.fired, 0);
+  assert.equal(outage.dropped, 0);
+  nextResult = { ok: true, status: 200 };
+  const retried = await svc.dispatchEvent('', {
+    seq: 6, id: 'gh:4', at: 6, type: 'github.pr.review_submitted', trust: 'public',
+    data: { owner: 'acme', repo: 'widgets', number: 52, headSha: 'c'.repeat(40), state: 'approved', prAuthor: 'dependabot[bot]' },
+  });
+  assert.equal(retried.fired, 1, '5xx failure was not recorded so redelivery succeeds');
+});
+
+

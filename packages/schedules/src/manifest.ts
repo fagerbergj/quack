@@ -11,6 +11,7 @@ export const manifest: ExtensionManifest = {
   // Browser UI lists, creates/updates, deletes schedules/triggers, and inspects/resets links and round counters; `/mcp` and `/events` stay non-page.
   pages: [
     { method: 'GET', path: '/' },
+    { method: 'GET', path: '/catalog' },
     { method: 'GET', path: '/links' },
     { method: 'GET', path: '/rounds' },
     { method: 'PUT', path: /^\/[^/]+$/ },
@@ -27,6 +28,8 @@ export const manifest: ExtensionManifest = {
       retentionSweep: cfg?.retentionSweep === true,
       jobs: cfg?.jobs,
       subscribe: (on) => ctx.subscribe(on),
+      invokeAction: ctx.invokeAction ? (a, p, c) => ctx.invokeAction!(a, p, c) : undefined,
+      manifests: ctx.manifests,
     });
   },
 };

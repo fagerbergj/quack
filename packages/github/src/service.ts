@@ -1,9 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendProblem, serviceHttp, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
+import { mergePullRequest } from './automerge.ts';
 import { allReviews, reviewFeedback } from './feedback.ts';
 import { pullEventStream } from './events.ts';
 import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
+import type { AutoMergeSettings } from './settings.ts';
 import { closedIssues, stripMentions, verifySignature } from './webhook.ts';
 import { webhookEventFor } from './webhook-events.ts';
 import { postIssueComment, resolvePendingPlanFromWebhook } from './plan-github.ts';
@@ -21,6 +23,8 @@ export type ServiceConfig = {
   emit?: AppContext['emit'];
   /** Optional public Quack UI origin used to link GitHub plan comments back to Plan Studio. */
   publicBaseUrl?: string;
+  /** Optional guarded auto-merge policy enabling the `github.merge_pull_request` trigger action. */
+  autoMerge?: AutoMergeSettings;
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -406,6 +410,10 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
   const events = pullEventStream(states.subscribe);
   return {
     stop: () => { events.stop(); },
+    invokeAction: async (name, params) => {
+      if (name === 'merge_pull_request') return mergePullRequest(app, config.autoMerge, params);
+      return { ok: false, status: 404, detail: `unknown github trigger action: ${name}` };
+    },
     handle: async (req, res) => {
       try {
         const path = new URL(req.url ?? '', 'http://x').pathname;

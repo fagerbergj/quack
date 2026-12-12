@@ -8,6 +8,7 @@ import { MIRROR_PATH } from './pulls.ts';
 import { reviewKind } from './review.ts';
 import { settingsProblems } from './settings.ts';
 import { githubSessionExtensions, type GithubSessionConfig } from './post.ts';
+import { GITHUB_EMITS } from './webhook-events.ts';
 
 // The launch credential comes from the endpoint the runtime primed, never the definition file.
 export const manifest: ExtensionManifest = {
@@ -27,6 +28,10 @@ export const manifest: ExtensionManifest = {
     { kind: planKind.kind, label: 'Plan ready' },
   ],
   actions: [reviewPullRequest],
+  emits: GITHUB_EMITS,
+  triggerActions: [
+    { name: 'merge_pull_request', description: 'Squash/merge an eligible PR after verifying autoMerge policy, exact head SHA, CI checks, and app approval', params: ['owner', 'repo', 'number', 'headSha', 'method'] },
+  ],
   session: (config) => {
     const { url, token } = appEndpoint('github');
     const gitBaseUrl = process.env.QUACK_GITHUB_GIT_BASE_URL || (config as Partial<GithubSessionConfig>)?.gitBaseUrl;

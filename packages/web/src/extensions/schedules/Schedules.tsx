@@ -5,7 +5,7 @@ import { sessionTitle } from '../../kinds.ts';
 import { titleOf, type Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteSchedule, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem } from './api.ts';
+import { deleteSchedule, getTriggerCatalog, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
 import { EventTriggersView } from './EventTriggers.tsx';
 import { parseMatchFilters } from './trigger-graph.ts';
 
@@ -26,9 +26,9 @@ function cadence(cron: string, zone = 'UTC'): { short: string; full: string; nam
 }
 
 // A key with {time} or {{template}} opens a dynamic session per run, so there is no single one to link or name.
-const sessionOf = (s: ScheduleItem) => (s.sessionKey.includes('{time}') || s.sessionKey.includes('{{') ? undefined : s.sessionKey);
+const sessionOf = (s: ScheduleItem) => (!s.sessionKey || s.sessionKey.includes('{time}') || s.sessionKey.includes('{{') ? undefined : s.sessionKey);
 
-const targetOf = (s: ScheduleItem) => s.workflow ?? s.agent ?? '';
+const targetOf = (s: ScheduleItem) => s.action ?? s.workflow ?? s.agent ?? '';
 
 function titleFor(s: ScheduleItem, rows: Row[] | undefined): string {
   const key = sessionOf(s);
@@ -99,7 +99,7 @@ function Item({ e, remove }: { e: Entry; remove: () => void }) {
   const { s, title } = e;
   const key = sessionOf(s);
   const href = key && `#/s/${encodeURIComponent(key)}`;
-  const icon = sessionTitle({ key: key ?? s.sessionKey, agent: targetOf(s), title: undefined }).icon;
+  const icon = sessionTitle({ key: key ?? s.sessionKey ?? s.id, agent: targetOf(s), title: undefined }).icon;
   return (
     <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
       <span className="w-[4.5rem] flex-none text-[13.5px] font-semibold tabular-nums"><span className={e.repeat ? 'sr-only' : ''}>{e.time}</span></span>
@@ -182,7 +182,22 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
 }
 
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
+const NO_CATALOG: TriggerCatalog = { events: [], actions: [] };
 const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
+
+function parseActionParams(raw: string): Record<string, string | number | boolean> | undefined {
+  const parts = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return undefined;
+  const out: Record<string, string | number | boolean> = {};
+  for (const pair of parts) {
+    const eq = pair.indexOf('=');
+    const k = eq > 0 ? pair.slice(0, eq).trim() : '';
+    const v = eq > 0 ? pair.slice(eq + 1).trim() : '';
+    if (!k || !v) throw new Error(`Invalid param "${pair}"; expected key=value`);
+    out[k] = v === 'true' ? true : v === 'false' ? false : v;
+  }
+  return out;
+}
 
 function parseMaxRounds(raw: string): number | undefined {
   const trimmed = raw.trim();
@@ -192,38 +207,95 @@ function parseMaxRounds(raw: string): number | undefined {
   return n;
 }
 
-function buildSchedulePayload(args: {
+type ModalPayloadArgs = {
   mode: 'time' | 'event'; target: string; sessionKey: string; cron: string; tz: string;
-  eventName: string; matchText: string; maxRounds: string; trust: string; input: string;
-}): ScheduleInput {
-  const isWorkflow = args.target.startsWith('workflow:');
+  eventName: string; matchText: string; maxRounds: string; trust: string; input: string; paramsText?: string;
+};
+
+function targetPayload(args: ModalPayloadArgs): ScheduleInput {
   const name = args.target.slice(args.target.indexOf(':') + 1);
   const trust = args.trust === 'public' || args.trust === 'private' ? args.trust : undefined;
-  const base: ScheduleInput = {
-    ...(isWorkflow ? { workflow: name } : { agent: name }),
+  if (args.target.startsWith('action:')) {
+    const params = parseActionParams(args.paramsText ?? '');
+    return { action: name, ...(params && { params }), ...(trust && { trust }) };
+  }
+  const keyFallback = args.mode === 'event' ? 'event:{{eventId}}' : `schedule:${name.replace(/[^\w.-]+/g, '-')}-{time}`;
+  return {
+    ...(args.target.startsWith('workflow:') ? { workflow: name } : { agent: name }),
     ...(trust && { trust }),
-    sessionKey: args.sessionKey.trim() || (args.mode === 'event' ? 'event:{{eventId}}' : `schedule:${name.replace(/[^\w.-]+/g, '-')}-{time}`),
+    sessionKey: args.sessionKey.trim() || keyFallback,
     input: args.input.trim(),
   };
+}
+
+function buildSchedulePayload(args: ModalPayloadArgs): ScheduleInput {
+  const base = targetPayload(args);
   if (args.mode === 'event') {
     const { match, notMatch } = parseMatchFilters(args.matchText);
     const rounds = parseMaxRounds(args.maxRounds);
-    return {
-      ...base,
-      on: { event: args.eventName.trim(), ...(match && { match }), ...(notMatch && { notMatch }), ...(rounds && { when: { maxRounds: rounds } }) },
-    };
+    return { ...base, on: { event: args.eventName.trim(), ...(match && { match }), ...(notMatch && { notMatch }), ...(rounds && { when: { maxRounds: rounds } }) } };
   }
   return { ...base, cron: args.cron.trim(), ...(args.tz.trim() && { tz: args.tz.trim() }) };
 }
 
+function TargetSelect(p: {
+  target: string; setTarget: (v: string) => void; firstTarget: string; loadError: string;
+  agents: string[]; workflows: string[]; actions: TriggerCatalog['actions'];
+}) {
+  return (
+    <label className="flex flex-col gap-1 text-[13px] text-muted">
+      Target
+      <select value={p.target} onChange={(e) => p.setTarget(e.target.value)} disabled={!p.firstTarget} className={FIELD}>
+        {!p.firstTarget && <option value="">{p.loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
+        {p.agents.length > 0 && <optgroup label="Agents & profiles">{p.agents.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}</optgroup>}
+        {p.workflows.length > 0 && <optgroup label="Workflows">{p.workflows.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}</optgroup>}
+        {p.actions.length > 0 && <optgroup label="Actions">{p.actions.map((a) => <option key={`action:${a.id}`} value={`action:${a.id}`}>{a.id}</option>)}</optgroup>}
+      </select>
+    </label>
+  );
+}
+
+function TargetInputs(p: {
+  isAction: boolean; mode: 'time' | 'event'; paramsPlaceholder: string;
+  paramsText: string; setParamsText: (v: string) => void;
+  sessionKey: string; setSessionKey: (v: string) => void;
+  input: string; setInput: (v: string) => void;
+}) {
+  if (p.isAction) {
+    return (
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Parameters (key=value, ...)
+        <input value={p.paramsText} onChange={(e) => p.setParamsText(e.target.value)} placeholder={p.paramsPlaceholder} className={`${FIELD} font-mono text-[13px]`} />
+      </label>
+    );
+  }
+  return (
+    <>
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Session key (optional)
+        <input value={p.sessionKey} onChange={(e) => p.setSessionKey(e.target.value)} placeholder={p.mode === 'event' ? 'impl:{{fullRepo}}#{{number}}' : 'Auto: new session each run'} className={FIELD} />
+      </label>
+      <label className="flex flex-col gap-1 text-[13px] text-muted">
+        Input
+        <textarea value={p.input} onChange={(e) => p.setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" />
+      </label>
+    </>
+  );
+}
+
+const firstTargetOf = (agents: string[], workflows: string[], actions: TriggerCatalog['actions']) =>
+  agents[0] ? `agent:${agents[0]}` : workflows[0] ? `workflow:${workflows[0]}` : actions[0] ? `action:${actions[0].id}` : '';
+
 function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const { data, error: loadError } = useLoad(listTargets, [], NO_TARGETS);
+  const { data: catalog } = useLoad(getTriggerCatalog, [], NO_CATALOG);
   const agentOptions = data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]);
   const workflowOptions = data.workflows.map((w) => w.name);
-  const firstTarget = agentOptions[0] ? `agent:${agentOptions[0]}` : workflowOptions[0] ? `workflow:${workflowOptions[0]}` : '';
+  const firstTarget = firstTargetOf(agentOptions, workflowOptions, catalog.actions);
   const [mode, setMode] = useState<'time' | 'event'>('time');
   const [pickedTarget, setPickedTarget] = useState('');
   const target = pickedTarget || firstTarget;
+  const isAction = target.startsWith('action:');
   const [cron, setCron] = useState('0 8 * * *');
   const [tz, setTz] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const [eventName, setEventName] = useState('github.issue.labeled');
@@ -232,13 +304,16 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const [trust, setTrust] = useState('');
   const [sessionKey, setSessionKey] = useState('');
   const [input, setInput] = useState('');
+  const [paramsText, setParamsText] = useState('');
   const { busy, error: submitError, go } = useAction(async () => {
     const id = `ui-${crypto.randomUUID().slice(0, 8)}`;
-    await upsertSchedule(id, buildSchedulePayload({ mode, target, sessionKey, cron, tz, eventName, matchText, maxRounds, trust, input }));
+    await upsertSchedule(id, buildSchedulePayload({ mode, target, sessionKey, cron, tz, eventName, matchText, maxRounds, trust, input, paramsText }));
   }, onCreated);
   const triggerReady = mode === 'time' ? Boolean(cron.trim()) : Boolean(eventName.trim());
-  const ready = Boolean(target && triggerReady && input.trim());
+  const ready = Boolean(target && triggerReady && (isAction || input.trim()));
   const error = submitError || (loadError ? `Could not load targets: ${loadError}` : '');
+  const selectedAction = isAction ? catalog.actions.find((a) => `action:${a.id}` === target) : undefined;
+  const paramsPlaceholder = selectedAction?.params.map((k) => `${k}={{${k}}}`).join(', ') || 'key={{field}}';
   return (
     <Modal title="New schedule" onClose={onClose} onSubmit={() => ready && go()} action="Create" busy={busy} error={error}>
       <div className="flex flex-col gap-3">
@@ -259,31 +334,9 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
             </select>
           </label>
         </div>
-        <label className="flex flex-col gap-1 text-[13px] text-muted">
-          Target
-          <select value={target} onChange={(e) => setPickedTarget(e.target.value)} disabled={!firstTarget} className={FIELD}>
-            {!firstTarget && <option value="">{loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
-            {agentOptions.length > 0 && (
-              <optgroup label="Agents & profiles">
-                {agentOptions.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}
-              </optgroup>
-            )}
-            {workflowOptions.length > 0 && (
-              <optgroup label="Workflows">
-                {workflowOptions.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}
-              </optgroup>
-            )}
-          </select>
-        </label>
-        <TriggerFields mode={mode} cron={cron} setCron={setCron} tz={tz} setTz={setTz} eventName={eventName} setEventName={setEventName} matchText={matchText} setMatchText={setMatchText} maxRounds={maxRounds} setMaxRounds={setMaxRounds} />
-        <label className="flex flex-col gap-1 text-[13px] text-muted">
-          Session key (optional)
-          <input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder={mode === 'event' ? 'impl:{{fullRepo}}#{{number}}' : 'Auto: new session each run'} className={FIELD} />
-        </label>
-        <label className="flex flex-col gap-1 text-[13px] text-muted">
-          Input
-          <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" />
-        </label>
+        <TargetSelect target={target} setTarget={setPickedTarget} firstTarget={firstTarget} loadError={loadError} agents={agentOptions} workflows={workflowOptions} actions={catalog.actions} />
+        <TriggerFields mode={mode} cron={cron} setCron={setCron} tz={tz} setTz={setTz} eventName={eventName} setEventName={setEventName} matchText={matchText} setMatchText={setMatchText} maxRounds={maxRounds} setMaxRounds={setMaxRounds} events={catalog.events} />
+        <TargetInputs isAction={isAction} mode={mode} paramsPlaceholder={paramsPlaceholder} paramsText={paramsText} setParamsText={setParamsText} sessionKey={sessionKey} setSessionKey={setSessionKey} input={input} setInput={setInput} />
       </div>
     </Modal>
   );
@@ -292,7 +345,7 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
 function TriggerFields(p: {
   mode: 'time' | 'event'; cron: string; setCron: (v: string) => void; tz: string; setTz: (v: string) => void;
   eventName: string; setEventName: (v: string) => void; matchText: string; setMatchText: (v: string) => void;
-  maxRounds: string; setMaxRounds: (v: string) => void;
+  maxRounds: string; setMaxRounds: (v: string) => void; events: TriggerCatalog['events'];
 }) {
   if (p.mode === 'time') {
     return (
@@ -308,11 +361,17 @@ function TriggerFields(p: {
       </div>
     );
   }
+  const matched = p.events.find((e) => e.type === p.eventName.trim());
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
       <label className="flex flex-col gap-1 text-[13px] text-muted">
         Event name
-        <input value={p.eventName} onChange={(e) => p.setEventName(e.target.value)} placeholder="github.issue.labeled" className={FIELD} />
+        <input list="quack-event-catalog" value={p.eventName} onChange={(e) => p.setEventName(e.target.value)} placeholder="github.issue.labeled" className={FIELD} />
+        {p.events.length > 0 && (
+          <datalist id="quack-event-catalog">
+            {p.events.map((ev) => <option key={ev.type} value={ev.type}>{ev.description}</option>)}
+          </datalist>
+        )}
       </label>
       <label className="flex flex-col gap-1 text-[13px] text-muted">
         Match filters (key=value, key!=value)
@@ -322,6 +381,12 @@ function TriggerFields(p: {
         Max rounds (optional)
         <input value={p.maxRounds} onChange={(e) => p.setMaxRounds(e.target.value)} placeholder="e.g. 3" className={FIELD} />
       </label>
+      {matched && matched.fields.length > 0 && (
+        <div className="flex flex-col justify-center gap-0.5 text-[12px] text-muted sm:col-span-2">
+          <span>{matched.description}</span>
+          <span className="font-mono text-[11.5px] text-ink-2 [overflow-wrap:anywhere]">Fields: {matched.fields.join(', ')}</span>
+        </div>
+      )}
     </div>
   );
 }

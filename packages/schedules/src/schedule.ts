@@ -22,14 +22,20 @@ export type EventTrigger = {
   when?: EventCondition;
 };
 
+export type ActionParams = Record<string, string | number | boolean>;
+
 export type Schedule = {
   id: string;
   /** Set false to pause a schedule or event trigger without deleting it (default true). */
   enabled?: boolean;
-  /** Agent the session is bound to on its first request; mutually exclusive with workflow. */
+  /** Agent the session is bound to on its first request; mutually exclusive with workflow and action. */
   agent?: string;
-  /** Contributed workflow id (e.g. 'sleeper.lineup') the session runs; mutually exclusive with agent. */
+  /** Contributed workflow id (e.g. 'sleeper.lineup') the session runs; mutually exclusive with agent and action. */
   workflow?: string;
+  /** Deterministic app action (`<app>.<action>`, e.g. `github.merge_pull_request`); mutually exclusive with agent and workflow. */
+  action?: string;
+  /** Parameters passed to `action` (string values support strict `{{...}}` event templates). */
+  params?: ActionParams;
   /** Optional trust clamp (`'public'` withholds private MCPs even for private events). */
   trust?: TrustLevel;
   /** Either a cron expression, explicit ISO times, or an event trigger (`on`). */
@@ -38,8 +44,8 @@ export type Schedule = {
   tz?: string;
   times?: string[];
   on?: EventTrigger;
-  sessionKey: string;
-  input: string;
+  sessionKey?: string;
+  input?: string;
   /** Optional session title (supports `{{...}}` templates for event triggers). */
   title?: string;
   /** Behavior when target session is busy mid-run on an event trigger (default `'queue'`). */
@@ -51,7 +57,7 @@ export type Schedule = {
 };
 
 export const SCHEDULE_FIELDS = new Set([
-  'enabled', 'agent', 'workflow', 'trust', 'cron', 'tz', 'times', 'on',
+  'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
   'sessionKey', 'input', 'title', 'whenBusy', 'dedupeKey', 'deadline',
 ]);
 
@@ -100,12 +106,34 @@ function validateWindow(s: Schedule) {
   if (s.deadline !== undefined && !isoTime(s.deadline)) throw new Error('deadline must be an ISO time');
 }
 
-/** Rejects a definition the timer or trigger engine could not honor; returns it unchanged. */
-export function validate(s: Schedule): Schedule {
+const ACTION_RE = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/;
+
+function validateParams(params: unknown) {
+  if (params === undefined) return;
+  if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new Error('params must be an object');
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') throw new Error(`params.${k} must be a string, number, or boolean`);
+  }
+}
+
+function validateTarget(s: Schedule) {
   const hasAgent = typeof s.agent === 'string' && s.agent.length > 0;
   const hasWorkflow = typeof s.workflow === 'string' && s.workflow.length > 0;
-  if (hasAgent === hasWorkflow) throw new Error('need exactly one of agent or workflow');
-  if (typeof s.id !== 'string' || !s.id || typeof s.sessionKey !== 'string' || !s.sessionKey || typeof s.input !== 'string') throw new Error('need id, sessionKey and input');
+  const hasAction = typeof s.action === 'string' && s.action.length > 0;
+  if (Number(hasAgent) + Number(hasWorkflow) + Number(hasAction) !== 1) throw new Error('need exactly one of agent, workflow, or action');
+  if (hasAction) {
+    if (!ACTION_RE.test(s.action!)) throw new Error('action must be <app>.<name>');
+    validateParams(s.params);
+    return;
+  }
+  if (s.params !== undefined) throw new Error('params is only valid with action');
+  if (typeof s.sessionKey !== 'string' || !s.sessionKey || typeof s.input !== 'string') throw new Error('need id, sessionKey and input');
+}
+
+/** Rejects a definition the timer or trigger engine could not honor; returns it unchanged. */
+export function validate(s: Schedule): Schedule {
+  if (typeof s.id !== 'string' || !s.id) throw new Error('need id');
+  validateTarget(s);
   const triggerModes = [Boolean(s.cron), Boolean(s.times), Boolean(s.on)].filter(Boolean).length;
   if (triggerModes !== 1) throw new Error('need exactly one of cron, times, or on');
   validateOptionalMeta(s);

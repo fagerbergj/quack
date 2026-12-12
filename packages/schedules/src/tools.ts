@@ -2,7 +2,7 @@ import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
 import { SCHEDULE_FIELDS, type EventTrigger } from './schedule.ts';
 
 export type SchedulesMcpDeps = {
-  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; trust?: string; sessionKey: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
+  list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; action?: string; trust?: string; sessionKey?: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
   register: (id: string, body: Record<string, unknown>) => { status: number; body: unknown };
   remove: (id: string) => boolean;
 };
@@ -21,8 +21,10 @@ export const SCHEDULES_MCP_INFO: readonly McpToolInfo[] = [
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Unique schedule identifier (e.g. "morning-check")' },
-        agent: { type: 'string', description: 'Agent name to run (e.g. "quack"; mutually exclusive with workflow)' },
-        workflow: { type: 'string', description: 'Contributed workflow id to run (e.g. "sleeper.lineup"; mutually exclusive with agent)' },
+        agent: { type: 'string', description: 'Agent name to run (e.g. "quack"; mutually exclusive with workflow and action)' },
+        workflow: { type: 'string', description: 'Contributed workflow id to run (e.g. "sleeper.lineup"; mutually exclusive with agent and action)' },
+        action: { type: 'string', description: 'Deterministic app action id (e.g. "github.merge_pull_request"; mutually exclusive with agent and workflow)' },
+        params: { type: 'object', description: 'Parameters object passed to action (string values support strict {{...}} templates)' },
         sessionKey: { type: 'string', description: 'Target session key (e.g. "home:main" or "briefing:morning")' },
         input: { type: 'string', description: 'Prompt message submitted when the schedule fires' },
         cron: { type: 'string', description: '5-field cron expression (mutually exclusive with times and on)' },
