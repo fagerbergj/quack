@@ -120,12 +120,15 @@ test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips ment
 test('GitHub /approve, /revise, and quack:implement webhooks resolve pending propose_plan asks and ignore untrusted comments', async () => {
   const { app, issueComments } = fakeGithubApp();
   const emitted: DomainEvent[] = [];
+  const gets: string[] = [];
   const patches: Array<{ url: string; body: { resolution: { choice: string; reason?: string } } }> = [];
   let pendingAsk: { id: string; type: string; state: string; toolCall: { tool: string } } | undefined;
 
   const distFetch = (async (url: string, init?: RequestInit) => {
     if (!init?.method || init.method === 'GET') {
-      return new Response(JSON.stringify({ asks: pendingAsk ? [pendingAsk] : [] }), { status: 200 });
+      gets.push(url);
+      const isTarget = url === 'http://distributor/sessions/impl%3Aacme%2Fwidgets%2312/asks?q=state%3Apending';
+      return new Response(JSON.stringify({ asks: isTarget && pendingAsk ? [pendingAsk] : [] }), { status: 200 });
     }
     patches.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
     pendingAsk = undefined;
@@ -172,6 +175,7 @@ test('GitHub /approve, /revise, and quack:implement webhooks resolve pending pro
   assert.equal(rev.status, 202);
   assert.deepEqual(rev.json, { session: 'impl:acme/widgets#12', planDecision: 'reject' });
   assert.equal(patches.length, 1);
+  assert.equal(gets[0], 'http://distributor/sessions/impl%3Aacme%2Fwidgets%2312/asks?q=state%3Apending');
   assert.deepEqual(patches[0], {
     url: 'http://distributor/sessions/impl%3Aacme%2Fwidgets%2312/asks/ask-1',
     body: { resolution: { choice: 'reject', reason: 'Add rollback notes' } },

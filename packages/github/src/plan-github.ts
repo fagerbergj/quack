@@ -94,7 +94,7 @@ export function parsePlanAction(event: DomainEvent | undefined): PlanAction | un
 }
 
 async function findPendingPlanAsk(distributorUrl: string, sessionKey: string, doFetch: typeof fetch): Promise<AskSummary | undefined> {
-  const res = await doFetch(`${distributorUrl}/asks?session=${encodeURIComponent(sessionKey)}`).catch(() => undefined);
+  const res = await doFetch(`${distributorUrl}/sessions/${encodeURIComponent(sessionKey)}/asks?q=${encodeURIComponent('state:pending')}`).catch(() => undefined);
   if (!res?.ok) return undefined;
   const body = (await res.json().catch(() => ({}))) as { asks?: AskSummary[] };
   return (body.asks ?? []).find((a) => a.state === 'pending' && a.type === 'approval' && a.toolCall?.tool === 'propose_plan');

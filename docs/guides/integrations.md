@@ -20,6 +20,7 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
     "github": {
       "settings": {
         "webhookRouting": "events",
+        "publicBaseUrl": "https://quack.example.com",
         "issueBase": {
           "owner/repo": "main"
         }
