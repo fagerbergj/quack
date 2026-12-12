@@ -333,3 +333,25 @@ test('public trust strips non-public MCP extensions at pin time and refuses publ
 
   await assert.rejects(() => host.ensure('private:home', 'quack', 'public'), /public event cannot target private session/);
 });
+
+test('pre-upgrade sessions recorded as quack.public without a trust file keep agent-current.json filtered', async () => {
+  const [dataDir, agentsDir] = [await tmp(), join(await tmp(), 'agents')];
+  await write(join(agentsDir, 'quack'), {
+    name: 'quack',
+    version: 2,
+    aliases: ['quack.public'],
+    prompt: 'prompt.md',
+    extensions: { coding: {}, github: {}, google: {}, home: {}, memory: {} },
+  }, 'unified quack');
+  const dir = join(dataDir, sessionDirName('github:acme/widgets#1'));
+  await mkdir(join(dir, 'agent-def'), { recursive: true });
+  await writeFile(join(dir, 'agent'), 'quack.public');
+  await writeFile(join(dir, 'agent-def', 'agent.json'), JSON.stringify({ name: 'quack.public', version: 1, prompt: 'prompt.md', extensions: { coding: {}, github: {} } }));
+
+  const host = sessionHost({ dataDir, agentsDir, publicExtensions: new Set(['coding', 'github']) }, async () => ({
+    url: 'http://127.0.0.1:1', token: 't', stop: async () => {}, onExit: () => {},
+  }));
+  await host.ensure('github:acme/widgets#1', 'quack', 'public');
+  const current = JSON.parse(await readFile(join(dir, 'agent-current.json'), 'utf8'));
+  assert.deepEqual(Object.keys(current.extensions).sort(), ['coding', 'github']);
+});

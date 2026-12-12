@@ -86,7 +86,7 @@ const github = await listen(
     if (url === '/repos/acme/widgets/pulls/24') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
     if (url === '/repos/acme/widgets/pulls/25') return reply(503, { message: 'unavailable' });
     if (url === '/repos/acme/widgets/pulls/26') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
-    if (url === '/repos/acme/widgets/pulls/8' && auth === 'token ghs_test') return reply(200, { number: 8, title: 't', body: '', user: { login: 'dev' }, head: { sha: 'full111', ref: 'big' }, base: { ref: 'main' } });
+    if (url === '/repos/acme/widgets/pulls/8' && auth === 'token ghs_test') return reply(200, { number: 8, title: 't', body: '', user: { login: 'dev' }, head: { sha: 'full111', ref: 'big' }, base: { ref: 'main', repo: { private: true } } });
     // Every page full: a commit whose check runs never end.
     if (url?.startsWith('/repos/acme/widgets/commits/full111/check-runs')) return reply(200, { check_runs: Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, status: 'completed', conclusion: 'success' })) });
     if (url === '/repos/acme/widgets/issues/12' && auth === 'token ghs_test') return reply(200, { number: 12, title: 'Add TTL', body: 'b', state: 'open', user: { login: 'dev' }, labels: [{ name: 'bug' }] });
@@ -1109,6 +1109,8 @@ test('the head route reads the pull request once, without its checks, reviews or
   const res = await fetch(`${service}/pulls/acme/widgets/7/head`, { headers: { authorization: 'Bearer svc-secret' } });
   assert.deepEqual(await res.json(), { headSha: 'abc1230000000000000000000000000000000000', body: 'Fixes #3' });
   assert.deepEqual(calls.slice(before).map((c) => c.path), ['/repos/acme/widgets/pulls/7']);
+  const privRes = await fetch(`${service}/pulls/acme/widgets/8/head`, { headers: { authorization: 'Bearer svc-secret' } });
+  assert.deepEqual(await privRes.json(), { headSha: 'full111', body: '', private: true });
   assert.equal((await fetch(`${service}/pulls/acme/widgets/404/head`)).status, 404);
 });
 

@@ -460,3 +460,14 @@ test('unified github session posts judged PR reviews while leaving plan and PR y
   assert.equal((run.service.posted[0] as { event?: string }).event, 'APPROVE');
   await run.session.close();
 });
+
+test('githubSessionExtensions honors deferred flag on GitHub and artifact tools', () => {
+  const base = { serviceUrl: 'http://127.0.0.1:1', serviceToken: 'tok', repoDir: '/tmp/repo' };
+  const toolsOf = (deferred?: boolean) => githubSessionExtensions({ ...base, ...(deferred !== undefined && { deferred }) }).flatMap((e) => e.tools ?? []);
+  const eager = Object.fromEntries(toolsOf().map((t) => [t.name, Boolean(t.deferred)]));
+  const lazy = Object.fromEntries(toolsOf(true).map((t) => [t.name, Boolean(t.deferred)]));
+  for (const name of ['checkout_pr', 'checkout_task', 'deliver', 'submit_review', 'submit_plan']) {
+    assert.equal(eager[name], false, `${name} should be eager when deferred is absent`);
+    assert.equal(lazy[name], true, `${name} should be deferred when deferred: true`);
+  }
+});
