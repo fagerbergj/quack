@@ -192,14 +192,12 @@ test('webhook enriches github.pr.checks_completed with PR metadata and degrades 
     owner: 'acme', repo: 'widgets', fullRepo: 'acme/widgets', isPrivate: false,
     number: 50, headSha: 'sha-50', headBranch: 'dependabot/npm/vitest',
     conclusion: 'success', status: 'completed', appSlug: 'github-actions', checkSuiteId: 50,
-    author: 'dependabot[bot]', isDependabot: true, state: 'open', draft: false,
+    author: 'dependabot[bot]', state: 'open', draft: false,
     title: 'build(deps): bump vitest', baseRef: 'main', labels: ['dependencies'],
     url: 'https://github.com/acme/widgets/pull/50',
   });
   assert.equal(emitted[1]!.data.author, 'jason');
-  assert.equal(emitted[1]!.data.isDependabot, false);
-  // Upstream failure leaves author/isDependabot unset so Dependabot triggers fail closed without dropping the event.
+  // Upstream failure leaves PR author unset so author-filtered triggers fail closed without dropping the event.
   assert.equal(emitted[2]!.data.author, undefined);
-  assert.equal(emitted[2]!.data.isDependabot, undefined);
   assert.equal(emitted[2]!.data.url, 'https://api.github.com/repos/acme/widgets/check-suites/52');
 });

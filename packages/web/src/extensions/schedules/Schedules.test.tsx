@@ -395,7 +395,7 @@ test('Event triggers group by namespace, show readable summaries with expandable
   expect(sdlcButtons[1]).toHaveTextContent('max 3×');
   expect(sdlcButtons[1]).toHaveTextContent('public');
 
-  const rm = screen.getByRole('region', { name: 'reMarkable triggers' });
+  const rm = screen.getByRole('region', { name: 'Remarkable triggers' });
   expect(rm).toHaveTextContent('Auto ingest');
   expect(rm).toHaveTextContent('workflow');
   expect(rm).toHaveTextContent('Notebook changed');
@@ -439,7 +439,7 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
       agent: 'quack',
       times: undefined,
       nextRun: null,
-      on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, when: { maxRounds: 3 } },
+      on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, notMatch: { author: 'dependabot[bot]' }, when: { maxRounds: 3 } },
       sessionKey: '{{linkedSession}}',
     }),
   ]);
@@ -458,6 +458,8 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
   expect(sdlc).toHaveTextContent('Dependabot review');
   expect(sdlc).toHaveTextContent('CI checks pass');
   expect(sdlc).toHaveTextContent('dependabot[bot]');
+  await userEvent.click(within(sdlc).getAllByRole('button')[0]!);
+  expect(sdlc).toHaveTextContent('author!=dependabot[bot]');
   expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 

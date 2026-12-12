@@ -274,7 +274,7 @@ function prEnrichmentFields(pr: Record<string, unknown>): Record<string, unknown
     ? pr.labels.map((l) => (typeof (l as { name?: unknown })?.name === 'string' ? (l as { name: string }).name : '')).filter(Boolean)
     : undefined;
   return {
-    ...(author && { author, isDependabot: author.toLowerCase() === 'dependabot[bot]' }),
+    ...(author && { author }),
     ...(typeof pr.state === 'string' && { state: pr.state }),
     ...(typeof pr.draft === 'boolean' && { draft: pr.draft }),
     ...(typeof pr.title === 'string' && { title: pr.title }),

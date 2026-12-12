@@ -301,7 +301,7 @@ test('Dependabot PR CI automation routes green to review without label and red t
       },
       'sdlc/ci-to-fix': {
         agent: 'quack',
-        on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure', isDependabot: false }, when: { maxRounds: 3, roundKey: 'ci:{{fullRepo}}#{{number}}' } },
+        on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, notMatch: { author: 'dependabot[bot]' }, when: { maxRounds: 3, roundKey: 'ci:{{fullRepo}}#{{number}}' } },
         whenBusy: 'queue',
         sessionKey: '{{linkedSession}}',
         input: 'Fix linked CI failure on {{fullRepo}}#{{number}} at {{headSha}}',

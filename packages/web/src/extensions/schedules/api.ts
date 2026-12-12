@@ -3,6 +3,7 @@ import { apiFetch, json, listAll } from '../../api.ts';
 export type EventTriggerDef = {
   event: string;
   match?: Record<string, string | number | boolean | string[]>;
+  notMatch?: Record<string, string | number | boolean | string[]>;
   when?: { sessionExists?: boolean; maxRounds?: number; roundKey?: string };
 };
 
