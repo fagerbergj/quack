@@ -63,8 +63,9 @@ test('extractPlanPaths and hasConcreteVerification parse paths outside fences/UR
     'import "./ignored/in/fence.ts";',
     '```',
     '- `packages/github/test/plan.test.ts` (new): add coverage.',
+    '- `Dockerfile` and `deploy/Makefile`: update build targets.',
   ].join('\n');
-  assert.deepEqual(extractPlanPaths(md), ['packages/github/src/plan.ts', 'packages/github/test/plan.test.ts']);
+  assert.deepEqual(extractPlanPaths(md), ['packages/github/src/plan.ts', 'packages/github/test/plan.test.ts', 'Dockerfile', 'deploy/Makefile']);
   assert.equal(hasConcreteVerification('Run `npm test` after making changes.'), true);
   assert.equal(hasConcreteVerification('Add unit tests in `packages/github/test/plan.test.ts`.'), true);
   assert.equal(hasConcreteVerification('Make sure everything works and passes.'), false);

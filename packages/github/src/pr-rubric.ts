@@ -94,18 +94,19 @@ export function splitFileDiffs(diff: string): Array<{ file: string; text: string
   });
 }
 
+// Flags only net-new matches in a file so reformatting an existing skipped test or workflow line does not false-flag.
 function addedLineMatches(block: string, re: RegExp): string | undefined {
-  let removedHas = false;
+  let removed = 0;
   const added: string[] = [];
   for (const line of block.split('\n')) {
     if (line.startsWith('---') || line.startsWith('+++')) continue;
-    if (line.startsWith('-') && re.test(line.slice(1))) removedHas = true;
+    if (line.startsWith('-') && re.test(line.slice(1))) removed++;
     else if (line.startsWith('+')) {
       const m = re.exec(line.slice(1));
       if (m) added.push(m[0]);
     }
   }
-  return !removedHas && added.length ? added[0] : undefined;
+  return added.length > removed ? added[0] : undefined;
 }
 
 /** Deterministically detects newly added skipped tests or CI bypass patterns (`|| true`, `continue-on-error: true`). */

@@ -89,6 +89,17 @@ test('detectCiGaming and prDescriptionProblems catch skipped tests, CI bypasses,
   ].join('\n');
   assert.deepEqual(detectCiGaming(reformattedSkip), []);
 
+  const reformattedAndAddedSkip = [
+    'diff --git a/test/app.test.ts b/test/app.test.ts',
+    '--- a/test/app.test.ts',
+    '+++ b/test/app.test.ts',
+    '@@ -1,2 +1,3 @@',
+    '-test.skip("old", () => {})',
+    '+test.skip("old", () => {});',
+    '+test.skip("new", () => {});',
+  ].join('\n');
+  assert.equal(detectCiGaming(reformattedAndAddedSkip).length, 1);
+
   assert.ok(prDescriptionProblems('# Fix bug\n\nDetails here.').some((p) => p.includes('too generic')));
   assert.ok(prDescriptionProblems('# feat(app): add TTL\n').some((p) => p.includes('needs a body')));
   assert.deepEqual(prDescriptionProblems('# feat(app): add TTL\n\nAdds expiration to cache entries.'), []);
@@ -246,7 +257,8 @@ test('on_rubric_pass escalates to human approval instead of auto-pushing when re
   workspace = session.workspace;
   try {
     const run = session.submit('Implement acme/widgets#12', 'pr-judge-cap', true);
-    await answerApproval(session, 'reject');
+    const pending = await answerApproval(session, 'reject');
+    assert.match(String((pending.args as { summary?: string }).summary ?? ''), /\[rubric failed at limit:.*task_fulfilled/);
     await run;
     assert.equal(service.opened.length, 0, 'failed rubric at revision limit did not auto-push');
     assert.deepEqual(await pendingApprovals(session.root, ctx), []);

@@ -17,7 +17,11 @@ import { parsePlan, type ParsedPlan } from './plan.ts';
 import { resolveCitedPath, trackedFiles } from './review.ts';
 
 const FENCED_RE = /^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$/gm;
-const PATH_RE = /(?<![\w./@+-])((?:[\w.@-]+\/)+[\w.@-]+\.[a-zA-Z0-9]{1,6}|\b[\w.-]+\.(?:[cm]?[jt]sx?|json|jsonc|mdx?|ya?ml|toml|go|py|rs|sh|sql|css|html))\b(?![\w./@+-])/g;
+const ROOT_FILE_ALT = String.raw`(?:Dockerfile|Makefile|Procfile|Justfile|Brewfile|Vagrantfile|Jenkinsfile|LICENSE|CODEOWNERS)`;
+const PATH_RE = new RegExp(
+  String.raw`(?<![\w./@+-])((?:[\w.@-]+\/)+(?:[\w.@-]+\.[a-zA-Z0-9]{1,6}|${ROOT_FILE_ALT})|\b[\w.-]+\.(?:[cm]?[jt]sx?|json|jsonc|mdx?|ya?ml|toml|go|py|rs|sh|sql|css|html)|\b${ROOT_FILE_ALT})\b(?![\w./@+-])`,
+  'g',
+);
 const CREATE_CUE_RE = /\b(?:new|create[ds]?|creating|add(?:s|ed|ing)?|introduc(?:e|es|ed|ing)|scaffold(?:s|ed|ing)?)\b/i;
 const DELETE_CUE_RE = /\b(?:delete[ds]?|deleting|remov(?:e|es|ed|ing)|drop(?:s|ped)?)\b/i;
 const BACKTICK_CMD_RE = /`(?:[A-Z_]+=[^\s`]+\s+)*(?:npm|pnpm|yarn|bun|npx|node|tsx|vitest|jest|pytest|go|cargo|make|oxlint|tsc|eslint|ruff|uv|poetry|git|quack)(?:\s+[^`\n]+)?`/i;
