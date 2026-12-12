@@ -45,6 +45,7 @@
     "skills": {
       "exclude": [
         "implementer",
+        "implementation-plan",
         "pr-review"
       ]
     },
