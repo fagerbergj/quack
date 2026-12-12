@@ -4,8 +4,9 @@ import type { Context } from '@earendil-works/chord/context';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { renderOtherFeedback, renderOwnThreads, type ReviewFeedback } from './feedback.ts';
+import type { PrDeliveryPolicy } from './pr-artifact.ts';
 
-export type SessionConfig = { serviceUrl: string; serviceToken: string; repoDir?: string; /** Where repositories are cloned from; tests use a local directory. */ gitBaseUrl?: string };
+export type SessionConfig = { serviceUrl: string; serviceToken: string; repoDir?: string; /** Where repositories are cloned from; tests use a local directory. */ gitBaseUrl?: string; prDelivery?: PrDeliveryPolicy };
 
 export type PullRequestRecord = {
   owner: string; repo: string; number: number; title: string; body: string; author: string | null;

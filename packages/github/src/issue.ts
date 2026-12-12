@@ -55,14 +55,28 @@ export async function branchTaken(api: ToolExecutionApi, config: SessionConfig, 
 const bodyOf = (prMd: string) => prMd.trim().split('\n').slice(1).join('\n').trim();
 
 /** Opens the pull request through the service, which holds the token; the body closes the issue. */
-export async function openPull(config: SessionConfig, w: IssueWork, title: string, body: string): Promise<string> {
+export async function openPull(
+  config: SessionConfig,
+  w: IssueWork,
+  title: string,
+  body: string,
+  opts: { draft?: boolean; labels?: string[] } = {},
+): Promise<{ number?: number; url: string }> {
   const text = `${bodyOf(body)}\n\nCloses #${w.issue.number}`.trim();
+  const payload = {
+    head: w.branch,
+    base: w.issue.baseRef,
+    title,
+    body: text,
+    ...(opts.draft && { draft: true }),
+    ...(opts.labels?.length && { labels: opts.labels }),
+  };
   const res = await fetch(`${config.serviceUrl}/pulls/${w.issue.owner}/${w.issue.repo}`, {
     method: 'POST', headers: { authorization: `Bearer ${config.serviceToken}` },
-    body: JSON.stringify({ head: w.branch, base: w.issue.baseRef, title, body: text }),
+    body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`cannot open the pull request: ${res.status} ${(await res.text()).slice(0, 200)}`);
-  return ((await res.json()) as { url: string }).url;
+  return (await res.json()) as { number?: number; url: string };
 }
 
 /** Sets an open pull request's title and body to the pr.md the approver saw; an issue the live body closed and pr.md does not stays closed by it. */

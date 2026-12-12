@@ -571,3 +571,47 @@ test('whenBusy supports steer and drop, ignores non-busy 409s, and avoids issue/
   assert.equal(defaultLinkKey('github.pr.review_submitted', { fullRepo: 'acme/app', number: 42 }), 'pr:acme/app#42');
 });
 
+test('artifact.delivered for github.pr automatically registers pr:<repo>#<num> -> sessionKey link', async () => {
+  const sent: Array<{ url: string; body: { input: string } }> = [];
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    sent.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: fetchStub,
+    jobs: {
+      'sdlc/review-to-fix': {
+        agent: 'quack.implementer',
+        on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' } },
+        sessionKey: '{{linkedSession}}',
+        input: 'Fix PR {{fullRepo}}#{{number}}',
+      },
+    },
+  });
+  open.push(svc);
+
+  await svc.dispatchEvent('impl:acme/app#10', {
+    seq: 1,
+    id: 'artifact:github.pr:1:delivered:https://github.com/acme/app/pull/42',
+    at: 1,
+    type: 'artifact.delivered',
+    data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/app/pull/42', at: '2026-12-12T00:00:00Z' },
+  });
+
+  const out = await svc.dispatchEvent('', {
+    seq: 0,
+    id: 'rev-auto-link',
+    at: 2,
+    type: 'github.pr.review_submitted',
+    trust: 'public',
+    data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' },
+  });
+  assert.equal(out.fired, 1);
+  assert.match(sent[0]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack\.implementer&trust=public/);
+  assert.equal(sent[0]!.body.input, 'Fix PR acme/app#42');
+});
+

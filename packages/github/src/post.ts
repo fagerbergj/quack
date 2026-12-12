@@ -7,6 +7,7 @@ import { postable } from './inline.ts';
 import { parseReview, reviewInputs, reviewKind } from './review.ts';
 import { reviewDeclaration, reviewerRubric } from './rubric.ts';
 import { awaitingPlanApproval, planKind, planSealGate } from './plan.ts';
+import { prKind } from './pr-artifact.ts';
 import { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';
 
 const EVENT: Record<string, string> = { approve: 'APPROVE', comment: 'COMMENT', request_changes: 'REQUEST_CHANGES' };
@@ -109,7 +110,7 @@ export function githubSessionExtensions(config: GithubSessionConfig): Extension[
     unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
     return [
       rootOnlyExtension(defineExtension({ name: 'github', tools: [checkoutTaskTool(config), deliverTool(config)], hooks: [awaitingPlanApproval(planKind)] })),
-      artifactsExtension([prBodyKind, planKind]),
+      artifactsExtension([prBodyKind, prKind, planKind]),
     ];
   }
   judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip });

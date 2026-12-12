@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 21,
+  "version": 22,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -101,7 +101,10 @@
         "coding": {},
         "delivery": {},
         "github": {
-          "role": "implementer"
+          "role": "implementer",
+          "prDelivery": {
+            "pushMode": "on_rubric_pass"
+          }
         },
         "skills": {
           "only": [

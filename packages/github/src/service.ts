@@ -395,12 +395,28 @@ async function issueRoute(res: ServerResponse, app: GithubApp, owner: string, re
   send(res, 200, { owner, repo, number, title: issue.title, body: issue.body ?? '', author: issue.user?.login ?? null, state: issue.state, labels: (issue.labels ?? []).map((l: any) => (typeof l === 'string' ? l : l.name)), baseRef });
 }
 
-// Opens the pull request a session pushed a branch for, after its approval; the session never holds the token.
+type OpenPrBody = { head: string; base: string; title: string; body: string; draft?: boolean; labels?: string[] };
+
+function parseOpenPrBody(r: unknown): OpenPrBody | undefined {
+  if (!closed(r, ['head', 'base', 'title', 'body', 'draft', 'labels'])) return undefined;
+  if (!nonEmpty(r.head) || !nonEmpty(r.base) || !nonEmpty(r.title) || typeof r.body !== 'string') return undefined;
+  if (r.draft !== undefined && typeof r.draft !== 'boolean') return undefined;
+  if (r.labels !== undefined && (!Array.isArray(r.labels) || !r.labels.every(nonEmpty))) return undefined;
+  return r as OpenPrBody;
+}
+
+// Opens the pull request a session pushed a branch for, after its approval or rubric pass; the session never holds the token.
 async function openPullRequest(req: IncomingMessage, res: ServerResponse, app: GithubApp, owner: string, repo: string) {
-  const r = await readJson(req);
-  if (!closed(r, ['head', 'base', 'title', 'body']) || !nonEmpty(r.head) || !nonEmpty(r.base) || !nonEmpty(r.title) || typeof r.body !== 'string') return sendProblem(res, 400, 'need head, base, a non-empty title and a body, and no other fields');
+  const r = parseOpenPrBody(await readJson(req));
+  if (!r) return sendProblem(res, 400, 'need head, base, a non-empty title, a body, optional draft boolean and labels array, and no other fields');
   const slug = await app.slug();
-  const { json } = await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/pulls`, { head: r.head, base: r.base, title: stripMentions(r.title, slug), body: stripMentions(r.body, slug) });
+  const payload = { head: r.head, base: r.base, title: stripMentions(r.title, slug), body: stripMentions(r.body, slug), ...(r.draft && { draft: true }) };
+  const { json } = await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/pulls`, payload);
+  if (json?.number && r.labels?.length) {
+    await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/issues/${json.number}/labels`, { labels: r.labels }).catch((err) => {
+      console.warn(`github: could not apply autoLabel to ${owner}/${repo}#${json.number}: ${String(err)}`);
+    });
+  }
   send(res, 201, { number: json?.number, url: json?.html_url });
 }
 

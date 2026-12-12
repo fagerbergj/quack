@@ -9,4 +9,5 @@ export { evalService } from './eval.ts';
 export { fileStore, redeliverFailed, startRedelivery } from './redeliver.ts';
 export { manifest } from './manifest.ts';
 export { awaitingPlanApproval, parsePlan, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PLAN_PATH, planKind, planSealGate, REQUIRED_PLAN_SECTIONS, summarizePlan, validatePlan, type ParsedPlan, type PlanSection } from './plan.ts';
+export { evaluatePrRubric, parsePrArtifact, PR_KIND, prDeliveryProblems, prKind, summarizePrArtifact, validatePrArtifact, type PrArtifactPayload, type PrArtifactState, type PrDeliveryPolicy, type PrRubricCheck, type PrRubricInput, type PrRubricVerdict } from './pr-artifact.ts';
 export { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';

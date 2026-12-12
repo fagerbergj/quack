@@ -190,7 +190,19 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     await submitOrQueueTrigger(s, buildEventSubmission(s, targetKey, scopedVars, dedupeKey, event), dedupeKey, roundKey, out);
   }
 
+  const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
+
+  function autoLinkDeliveredPr(session: string, event: LoopEvent) {
+    if (!session || event.type !== 'artifact.delivered' || !event.data || typeof event.data !== 'object') return;
+    const d = event.data as { kind?: unknown; link?: unknown };
+    if (d.kind !== 'github.pr' && d.kind !== 'github.pr_body') return;
+    const m = typeof d.link === 'string' ? PR_URL_RE.exec(d.link) : null;
+    if (!m) return;
+    store.setLink(`pr:${m[1]}#${m[2]}`, session, now().toISOString(), { prUrl: d.link, kind: d.kind });
+  }
+
   async function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
+    autoLinkDeliveredPr(session, event);
     if (event.type === 'run.ended' && session) await drainPending(session);
     const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
     for (const row of store.rows()) {

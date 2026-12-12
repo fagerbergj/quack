@@ -1,16 +1,19 @@
 import type { Context } from '@earendil-works/chord/context';
 import { int, obj, str } from '@earendil-works/pi-schema';
 import { defineTool, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { attachLink, gated, seal, type ArtifactKind } from '@quack/sdk';
+import { Artifacts, attachLink, attachVerdict, gated, latestSealed, seal, sealContent, type ArtifactKind } from '@quack/sdk';
 import { conventions, findRecord, liveHead, git, gitExit, prFacts, PullRequestDoc, remoteFor, syncTree, type PullRequestRecord, type SessionConfig } from './checkout.ts';
 import { diffClaims, namedCode, sessionRuns, unbackedClaims } from './claims.ts';
 import { branchTaken, checkoutIssue, editPull, fetchIssue, IssueDoc, openPull, type IssueWork } from './issue.ts';
 import { renderFeedback } from './feedback.ts';
+import { PLAN_KIND } from './plan.ts';
+import { evaluatePrRubric, PR_KIND, prKind, type PrArtifactPayload, type PrRubricInput } from './pr-artifact.ts';
 
 const CONVENTIONAL = /^[a-z]+(\([^)]+\))?!?: \S/;
 const PR_BODY = 'artifacts/pr.md';
 
-const titleOf = (text: string) => text.trim().split('\n')[0].replace(/^#+\s*/, '');
+const titleOf = (text: string) => text.trim().split('\n')[0]!.replace(/^#+\s*/, '');
+const bodyLinesOf = (text: string) => text.trim().split('\n').slice(1).join('\n').trim();
 
 /** The pull request text the implementer writes: a title line, then the body. The human approver reads it before the push. */
 export const prBodyKind: ArtifactKind = {
@@ -44,7 +47,10 @@ export function checkoutTaskTool(config: SessionConfig) {
       const refused = refusal(pr);
       if (refused) return reply(`Nothing checked out: ${refused}.`, true);
       await syncTree(api, dir, pr, config, remoteFor(config, owner, repo), ctx, pr.headRef);
-      await api.commit(async (tx) => { (await tx.doc(PullRequestDoc, api.conversationId)).pr = JSON.parse(JSON.stringify(pr)); }, ctx);
+      await api.commit(async (tx) => {
+        (await tx.doc(PullRequestDoc, api.conversationId)).pr = JSON.parse(JSON.stringify(pr));
+        (await tx.doc(IssueDoc, api.conversationId)).work = null;
+      }, ctx);
       const text = [
         `${owner}/${repo}#${pr.number} by ${pr.author}: ${pr.title}`,
         `Checked out branch ${pr.headRef} at ${pr.headSha} in ./${dir}; commit on it, then call deliver.`,
@@ -67,17 +73,6 @@ async function issueTask(api: ToolExecutionApi, config: SessionConfig, dir: stri
 type Repo = { api: ToolExecutionApi; config: SessionConfig; remote: string; dir: string; ctx: Context };
 const out = (r: Repo, ...args: string[]) => git(r.api, ['-C', r.dir, ...args], r.config, r.remote, r.ctx).then((s) => s.trim());
 
-// Code checks on the commits made since checkout; every failure is named so one fix pass covers them.
-async function problems(r: Repo, from: string, onBranch: string, what = 'pull request branch'): Promise<string[]> {
-  const subjects = (await out(r, 'log', '--format=%s', `${from}..HEAD`)).split('\n').filter(Boolean);
-  const found = subjects.filter((s) => !CONVENTIONAL.test(s)).map((s) => `commit subject is not Conventional Commits "type(scope): subject": ${s}`);
-  if (!subjects.length) found.push('there is no new commit since checkout');
-  if (await out(r, 'status', '--porcelain')) found.push('the working tree has uncommitted changes; commit or discard them');
-  const branch = await out(r, 'branch', '--show-current');
-  if (branch !== onBranch) found.push(`HEAD is on "${branch || 'a detached head'}", not the ${what} ${onBranch}`);
-  return found;
-}
-
 // The PR text's claims about the diff that the commits since `from` contradict.
 async function contradicted(r: Repo, from: string, text: string) {
   // Without --no-renames a moved file is one R line, so "new `b`" or "removed `a`" would read as false.
@@ -90,6 +85,52 @@ async function contradicted(r: Repo, from: string, text: string) {
   return diffClaims(text, { changed, paths }, found);
 }
 
+type PushArgs = { version: number; prVersion?: number; title: string; body: string };
+
+async function attachPrLinks(api: ToolExecutionApi, args: PushArgs, link: { label: string; url: string }, ctx: Context) {
+  await attachLink(api, prBodyKind.kind, args.version, link, ctx);
+  if (args.prVersion) await attachLink(api, PR_KIND, args.prVersion, link, ctx);
+}
+
+// The issue case of a push: pushes the branch, opens the PR (with optional draft/autoLabel), and records PullRequestDoc for follow-up rounds.
+async function openFromIssue(config: SessionConfig, dir: string, w: IssueWork, args: PushArgs, api: ToolExecutionApi, ctx: Context) {
+  const r = { api, config, remote: remoteFor(config, w.issue.owner, w.issue.repo), dir, ctx };
+  const sha = await out(r, 'rev-parse', 'HEAD');
+  const taken = await branchTaken(api, config, dir, w, sha, ctx);
+  if (taken) return reply(`Nothing was pushed: ${taken}.`, true);
+  await git(api, ['-C', dir, 'push', 'origin', `HEAD:refs/heads/${w.branch}`], config, r.remote, ctx);
+  const opened = await openPull(config, w, args.title, args.body, { draft: config.prDelivery?.draft, labels: config.prDelivery?.autoLabel });
+  if (opened.number) {
+    await api.commit(async (tx) => {
+      (await tx.doc(PullRequestDoc, api.conversationId)).pr = {
+        owner: w.issue.owner, repo: w.issue.repo, number: opened.number!, title: args.title, body: args.body,
+        author: w.issue.author, state: 'open', headSha: sha, headRef: w.branch, baseRef: w.issue.baseRef, baseSha: w.baseSha,
+        checks: [], linkedIssues: [{ number: w.issue.number, title: w.issue.title, body: w.issue.body }],
+      };
+      (await tx.doc(IssueDoc, api.conversationId)).work = null;
+    }, ctx);
+  }
+  await attachPrLinks(api, args, { label: 'Opened', url: opened.url }, ctx);
+  return reply(`Pushed ${sha} to ${w.branch} and opened ${opened.url}`);
+}
+
+async function executePush(config: SessionConfig, dir: string, args: PushArgs, api: ToolExecutionApi, ctx: Context) {
+  const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
+  if (work) return openFromIssue(config, dir, work, args, api, ctx);
+  const pr = (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr;
+  if (!pr) return reply('no pull request is checked out; call checkout_task first', true);
+  const live = await liveHead(config, pr.owner, pr.repo, pr.number);
+  if (live.headSha !== pr.headSha) return reply(`Nothing was pushed: ${pr.headRef} moved from ${pr.headSha} to ${live.headSha} since checkout; call checkout_task again and redo the change on the new head.`, true);
+  const r = { api, config, remote: remoteFor(config, pr.owner, pr.repo), dir, ctx };
+  const sha = await out(r, 'rev-parse', 'HEAD');
+  await git(api, ['-C', dir, 'push', 'origin', `HEAD:refs/heads/${pr.headRef}`], config, r.remote, ctx);
+  await api.commit(async (tx) => { (await tx.doc(PullRequestDoc, api.conversationId)).pr!.headSha = sha; }, ctx);
+  const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+  await attachPrLinks(api, args, { label: 'Pushed', url }, ctx);
+  const note = await editPull(config, pr, args.title, args.body, live.body).then(() => '', (err) => `; the description was not updated (${String(err)})`);
+  return reply(`Pushed ${sha} to ${pr.headRef}: ${url}${note}`);
+}
+
 // Runs once the approver said yes: the push goes out only if the remote head is still the one checked out.
 function pushTool(config: SessionConfig, dir: string): ToolRegistration {
   return gated(defineTool({
@@ -97,75 +138,83 @@ function pushTool(config: SessionConfig, dir: string): ToolRegistration {
     description: 'deliver',
     parameters: obj({ summary: str(), pullRequest: str(), version: int(), title: str(), body: str(), commits: str(), diffStat: str() }, { open: true }),
     async execute(args, api, ctx) {
-      const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
-      if (work) return openFromIssue(config, dir, work, args, api, ctx);
-      const pr = (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr;
-      if (!pr) return reply('no pull request is checked out; call checkout_task first', true);
-      const live = await liveHead(config, pr.owner, pr.repo, pr.number);
-      if (live.headSha !== pr.headSha) return reply(`Nothing was pushed: ${pr.headRef} moved from ${pr.headSha} to ${live.headSha} since checkout; call checkout_task again and redo the change on the new head.`, true);
-      const r = { api, config, remote: remoteFor(config, pr.owner, pr.repo), dir, ctx };
-      const sha = await out(r, 'rev-parse', 'HEAD');
-      await git(api, ['-C', dir, 'push', 'origin', `HEAD:refs/heads/${pr.headRef}`], config, r.remote, ctx);
-      await api.commit(async (tx) => { (await tx.doc(PullRequestDoc, api.conversationId)).pr!.headSha = sha; }, ctx);
-      const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
-      await attachLink(api, prBodyKind.kind, args.version, { label: 'Pushed', url }, ctx);
-      // The approver read this pr.md with the push; without the edit the pull request keeps the text it opened with.
-      const note = await editPull(config, pr, args.title, args.body, live.body).then(() => '', (err) => `; the description was not updated (${String(err)})`);
-      return reply(`Pushed ${sha} to ${pr.headRef}: ${url}${note}`);
+      return executePush(config, dir, args as PushArgs, api, ctx);
     },
   }) as ToolRegistration);
 }
 
-// The issue case of the approved push: the branch goes out, then the pull request opens. A branch already at HEAD (an earlier open that failed) is not refused.
-async function openFromIssue(config: SessionConfig, dir: string, w: IssueWork, args: { version: number; title: string; body: string }, api: ToolExecutionApi, ctx: Context) {
-  const r = { api, config, remote: remoteFor(config, w.issue.owner, w.issue.repo), dir, ctx };
-  const sha = await out(r, 'rev-parse', 'HEAD');
-  const taken = await branchTaken(api, config, dir, w, sha, ctx);
-  if (taken) return reply(`Nothing was pushed: ${taken}.`, true);
-  await git(api, ['-C', dir, 'push', 'origin', `HEAD:refs/heads/${w.branch}`], config, r.remote, ctx);
-  const url = await openPull(config, w, args.title, args.body);
-  await attachLink(api, prBodyKind.kind, args.version, { label: 'Opened', url }, ctx);
-  return reply(`Pushed ${sha} to ${w.branch} and opened ${url}`);
-}
-
 /** What a delivery is measured against: the commit work started from, the branch it sits on, and the approval's wording. */
-type Target = { from: string; branch: string; owner: string; repo: string; what: string; ref: string; summary: (n: number, title: string) => string; work?: IssueWork };
+type Target = { from: string; branch: string; baseRef: string; owner: string; repo: string; what: string; ref: string; summary: (n: number, title: string) => string; work?: IssueWork; pr?: PullRequestRecord };
 
 async function targetOf(api: ToolExecutionApi, ctx: Context): Promise<Target | undefined> {
   const pr = (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr;
-  if (pr) return { from: pr.headSha, branch: pr.headRef, owner: pr.owner, repo: pr.repo, what: 'pull request branch', ref: `${pr.owner}/${pr.repo}#${pr.number}`, summary: (n, title) => `Push ${n} commit(s) to ${pr.headRef} of ${pr.owner}/${pr.repo}#${pr.number}: ${title}` };
+  if (pr) return { from: pr.headSha, branch: pr.headRef, baseRef: pr.baseRef, owner: pr.owner, repo: pr.repo, what: 'pull request branch', ref: `${pr.owner}/${pr.repo}#${pr.number}`, pr, summary: (n, title) => `Push ${n} commit(s) to ${pr.headRef} of ${pr.owner}/${pr.repo}#${pr.number}: ${title}` };
   const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
   if (!work) return undefined;
   const { owner, repo, number, baseRef } = work.issue;
-  return { from: work.baseSha, branch: work.branch, owner, repo, what: 'work branch', ref: `${owner}/${repo}#${number}`, work, summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} for #${number}: ${title}` };
+  return { from: work.baseSha, branch: work.branch, baseRef, owner, repo, what: 'work branch', ref: `${owner}/${repo}#${number}`, work, summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} for #${number}: ${title}` };
 }
 
-/** Checks the delivery in code, shows the human approver the text, commits and diffstat, then pushes (for an issue, opens the pull request) after approval. */
+async function collectRubric(r: Repo, t: Target): Promise<{ input: PrRubricInput; text?: string }> {
+  const subjects = (await out(r, 'log', '--format=%s', `${t.from}..HEAD`)).split('\n').filter(Boolean);
+  const commitProblems = subjects.filter((s) => !CONVENTIONAL.test(s)).map((s) => `commit subject is not Conventional Commits "type(scope): subject": ${s}`);
+  if (!subjects.length) commitProblems.push('there is no new commit since checkout');
+  const dirtyTree = Boolean(await out(r, 'status', '--porcelain'));
+  const branch = await out(r, 'branch', '--show-current');
+  const branchProblem = branch !== t.branch ? `HEAD is on "${branch || 'a detached head'}", not the ${t.what} ${t.branch}` : undefined;
+  const read = await r.api.env!.readTextFile(PR_BODY, r.ctx);
+  const descriptionProblems = !read.ok ? [`${PR_BODY} cannot be read; write it first`] : !read.value.trim() ? [`${PR_BODY} is empty`] : [];
+  const claimProblems = read.ok
+    ? [...unbackedClaims(read.value, await sessionRuns(r.api, r.ctx), (await out(r, 'log', '--format=%H', `${t.from}..HEAD`)).split('\n')), ...(await contradicted(r, t.from, read.value))]
+    : [];
+  const basePass = !commitProblems.length && !dirtyTree && !branchProblem && !descriptionProblems.length && !claimProblems.length;
+  const remoteBranchProblem = basePass && t.work ? await branchTaken(r.api, r.config, r.dir, t.work, await out(r, 'rev-parse', 'HEAD'), r.ctx) : undefined;
+  return { input: { commitProblems, dirtyTree, branchProblem, descriptionProblems, claimProblems, remoteBranchProblem }, text: read.ok ? read.value : undefined };
+}
+
+/** Checks the delivery against `prRubric`, seals `github.pr` + `github.pr_body`, and pushes on rubric pass or human approval per policy. */
 export function deliverTool(config: SessionConfig) {
   const dir = config.repoDir ?? 'repo';
   const push = pushTool(config, dir);
   return defineTool({
     name: 'deliver',
-    description: `Deliver your commits: to the pull request branch, or for an issue, as a new pull request. Write ${PR_BODY} first: a title line, then what changed, why and how you verified it. It checks the commits and tree, asks a person to approve, then pushes. It returns the checks that failed so you can fix them and call it again.`,
+    description: `Deliver your commits: to the pull request branch, or for an issue, as a new pull request. Write ${PR_BODY} first: a title line, then what changed, why and how you verified it. Runs PR rubric checks, seals the github.pr artifact, and pushes (either automatically on rubric pass or after human approval, per deployment policy).`,
     parameters: obj({}, { open: true }),
     replay: 'safe',
     async execute(_args, api, ctx) {
       const t = await targetOf(api, ctx);
       if (!t) return reply('Nothing to deliver: nothing is checked out. Call checkout_task with a pull request or issue number first.', true);
       const r = { api, config, remote: remoteFor(config, t.owner, t.repo), dir, ctx };
-      const found = await problems(r, t.from, t.branch, t.what);
-      const text = await api.env!.readTextFile(PR_BODY, ctx);
-      if (!text.ok) found.push(`${PR_BODY} cannot be read; write it first`);
-      else if (!text.value.trim()) found.push(`${PR_BODY} is empty`);
-      if (text.ok) found.push(...unbackedClaims(text.value, await sessionRuns(api, ctx), (await out(r, 'log', '--format=%H', `${t.from}..HEAD`)).split('\n')), ...await contradicted(r, t.from, text.value));
-      if (!found.length && t.work) found.push(await branchTaken(api, config, dir, t.work, await out(r, 'rev-parse', 'HEAD'), ctx));
-      if (found.some(Boolean)) return reply(`Not delivered; fix these and call deliver again:\n- ${found.filter(Boolean).join('\n- ')}`, true);
+      const { input } = await collectRubric(r, t);
+      const verdict = evaluatePrRubric(input);
+      if (!verdict.passed) {
+        const failed = verdict.checks.flatMap((c) => c.notes).filter(Boolean);
+        return reply(`Not delivered; fix these and call deliver again:\n- ${failed.join('\n- ')}`, true);
+      }
       const { artifact: sealed } = await seal(api, prBodyKind, ctx);
       const commits = await out(r, 'log', '--format=%h %s', `${t.from}..HEAD`);
       const diffStat = await out(r, 'diff', '--stat', `${t.from}..HEAD`);
+      const headSha = await out(r, 'rev-parse', 'HEAD');
       const title = titleOf(sealed.content);
-      const summary = t.summary(commits.split('\n').length, title);
-      return push.execute({ summary, pullRequest: t.ref, version: sealed.version, title, body: sealed.content, commits, diffStat } as never, api, ctx);
+      const bodyText = bodyLinesOf(sealed.content) || title;
+      const planVersion = latestSealed(await api.snapshot(Artifacts, api.conversationId, ctx), PLAN_KIND)?.version;
+      const prPayload: PrArtifactPayload = {
+        title, body: bodyText, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
+        commits: commits.split('\n').filter(Boolean), diffStat,
+        state: t.pr ? 'updated' : config.prDelivery?.draft ? 'draft' : 'open',
+        ...(t.work && { issueNumber: t.work.issue.number }),
+        ...(t.pr && { prNumber: t.pr.number }),
+        ...(planVersion && { planVersion }),
+      };
+      const { artifact: prArtifact } = await sealContent(api, prKind, JSON.stringify(prPayload, null, 2), ctx);
+      await attachVerdict(api, PR_KIND, prArtifact.version, verdict, ctx);
+
+      const pushArgs: PushArgs = { version: sealed.version, prVersion: prArtifact.version, title, body: sealed.content };
+      if (config.prDelivery?.pushMode === 'on_rubric_pass') {
+        return executePush(config, dir, pushArgs, api, ctx);
+      }
+      const summary = t.summary(prPayload.commits.length, title);
+      return push.execute({ summary, pullRequest: t.ref, ...pushArgs, commits, diffStat } as never, api, ctx);
     },
   }) as ToolRegistration;
 }

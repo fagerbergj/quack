@@ -3,6 +3,7 @@ import { reviewPullRequest } from './action.ts';
 import { evalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
 import { planKind } from './plan.ts';
+import { prKind } from './pr-artifact.ts';
 import { MIRROR_PATH } from './pulls.ts';
 import { reviewKind } from './review.ts';
 import { settingsProblems } from './settings.ts';
@@ -24,6 +25,7 @@ export const manifest: ExtensionManifest = {
   evalAdapters: [evalAdapter],
   artifactNotifications: [
     { kind: reviewKind.kind, label: 'Review ready' },
+    { kind: prKind.kind, label: 'Pull request ready' },
     { kind: prBodyKind.kind, label: 'PR ready' },
     { kind: planKind.kind, label: 'Plan ready' },
   ],
