@@ -37,6 +37,7 @@ function parsePr(content: string | undefined): PrArtifactData | undefined {
   try {
     const raw = JSON.parse(content) as Record<string, unknown>;
     if (!raw || typeof raw !== 'object' || typeof raw.title !== 'string' || typeof raw.repository !== 'string') return undefined;
+    if (typeof raw.headSha !== 'string' || !Array.isArray(raw.commits)) return undefined;
     return raw as unknown as PrArtifactData;
   } catch {
     return undefined;

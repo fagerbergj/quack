@@ -11,7 +11,7 @@ import { openSession } from '@quack/session';
 import {
   evaluatePrRubric, githubSessionExtensions, parsePrArtifact, PR_KIND, prDeliveryProblems, summarizePrArtifact, validatePrArtifact,
 } from '../src/index.ts';
-import { cleanup, fakeService, remotes, sh, tmp } from './fixtures.ts';
+import { answerApproval, cleanup, fakeService, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
 
@@ -108,8 +108,48 @@ test('deliver with pushMode=on_rubric_pass seals github.pr with rubric verdict a
     const parsed = parsePrArtifact(prArtifact.content)!;
     assert.equal(parsed.title, 'feat(app): set a to 42');
     assert.equal(parsed.issueNumber, 12);
+    assert.equal(parsed.prNumber, 13);
+    assert.equal(parsed.prUrl, 'https://github.com/acme/widgets/pull/13');
     assert.equal(parsed.state, 'draft');
     assert.match(seen[0]!, /opened https:\/\/github\.com\/acme\/widgets\/pull\/13/);
+  } finally {
+    await session.close();
+  }
+});
+
+test('a rejected deliver in on_approval mode does not seal a github.pr artifact', async () => {
+  const { base, head } = await remotes();
+  const issue = { owner: 'acme', repo: 'widgets', number: 12, title: 'Add cache TTL', body: 'Expire entries.', author: 'dev', state: 'open', labels: ['bug'], baseRef: 'main' };
+  const service = await fakeService(head, {}, issue);
+  let workspace = '';
+  const faux = fauxProvider({ models: [{ id: 'worker' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('checkout_task', { repository: 'acme/widgets', number: 12 }), { stopReason: 'toolUse' }),
+    async () => {
+      const repo = join(workspace, 'repo');
+      await writeFile(join(repo, 'app.ts'), 'export const a = 99;\n');
+      sh(repo, 'commit', '-qam', 'feat(app): set a to 99');
+      await mkdir(join(workspace, 'artifacts'), { recursive: true });
+      await writeFile(join(workspace, 'artifacts', 'pr.md'), '# feat(app): set a to 99\n\nUpdated constant `a` to 99.\n');
+      return fauxAssistantMessage(fauxToolCall('deliver', {}), { stopReason: 'toolUse' });
+    },
+    fauxAssistantMessage('Stopped.'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const session = await openSession({
+    dir: await tmp(),
+    models,
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...githubSessionExtensions({ role: 'implementer', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
+  });
+  workspace = session.workspace;
+  try {
+    const run = session.submit('Implement acme/widgets#12', 'im-rej-1', true);
+    await answerApproval(session, 'reject');
+    await run;
+    const doc = await session.harness.snapshot(Artifacts, session.root.id, ctx);
+    assert.equal(latestSealed(doc, PR_KIND), undefined, 'no github.pr artifact sealed when approval is rejected');
   } finally {
     await session.close();
   }

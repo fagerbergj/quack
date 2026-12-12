@@ -85,11 +85,27 @@ async function contradicted(r: Repo, from: string, text: string) {
   return diffClaims(text, { changed, paths }, found);
 }
 
-type PushArgs = { version: number; prVersion?: number; title: string; body: string };
+type PushArgs = {
+  version: number;
+  title: string;
+  body: string;
+  prPayload?: PrArtifactPayload;
+  verdict?: Record<string, unknown>;
+};
 
-async function attachPrLinks(api: ToolExecutionApi, args: PushArgs, link: { label: string; url: string }, ctx: Context) {
+async function sealAndLinkPr(
+  api: ToolExecutionApi,
+  args: PushArgs,
+  link: { label: string; url: string },
+  extra: { prNumber?: number; prUrl?: string },
+  ctx: Context,
+) {
   await attachLink(api, prBodyKind.kind, args.version, link, ctx);
-  if (args.prVersion) await attachLink(api, PR_KIND, args.prVersion, link, ctx);
+  if (!args.prPayload) return;
+  const finalPayload: PrArtifactPayload = { ...args.prPayload, ...extra };
+  const { artifact: prArtifact } = await sealContent(api, prKind, JSON.stringify(finalPayload, null, 2), ctx);
+  if (args.verdict) await attachVerdict(api, PR_KIND, prArtifact.version, args.verdict as never, ctx);
+  await attachLink(api, PR_KIND, prArtifact.version, link, ctx);
 }
 
 // The issue case of a push: pushes the branch, opens the PR (with optional draft/autoLabel), and records PullRequestDoc for follow-up rounds.
@@ -110,7 +126,7 @@ async function openFromIssue(config: SessionConfig, dir: string, w: IssueWork, a
       (await tx.doc(IssueDoc, api.conversationId)).work = null;
     }, ctx);
   }
-  await attachPrLinks(api, args, { label: 'Opened', url: opened.url }, ctx);
+  await sealAndLinkPr(api, args, { label: 'Opened', url: opened.url }, { ...(opened.number && { prNumber: opened.number }), prUrl: opened.url }, ctx);
   return reply(`Pushed ${sha} to ${w.branch} and opened ${opened.url}`);
 }
 
@@ -126,7 +142,7 @@ async function executePush(config: SessionConfig, dir: string, args: PushArgs, a
   await git(api, ['-C', dir, 'push', 'origin', `HEAD:refs/heads/${pr.headRef}`], config, r.remote, ctx);
   await api.commit(async (tx) => { (await tx.doc(PullRequestDoc, api.conversationId)).pr!.headSha = sha; }, ctx);
   const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
-  await attachPrLinks(api, args, { label: 'Pushed', url }, ctx);
+  await sealAndLinkPr(api, args, { label: 'Pushed', url }, { prNumber: pr.number, prUrl: url }, ctx);
   const note = await editPull(config, pr, args.title, args.body, live.body).then(() => '', (err) => `; the description was not updated (${String(err)})`);
   return reply(`Pushed ${sha} to ${pr.headRef}: ${url}${note}`);
 }
@@ -206,10 +222,8 @@ export function deliverTool(config: SessionConfig) {
         ...(t.pr && { prNumber: t.pr.number }),
         ...(planVersion && { planVersion }),
       };
-      const { artifact: prArtifact } = await sealContent(api, prKind, JSON.stringify(prPayload, null, 2), ctx);
-      await attachVerdict(api, PR_KIND, prArtifact.version, verdict, ctx);
 
-      const pushArgs: PushArgs = { version: sealed.version, prVersion: prArtifact.version, title, body: sealed.content };
+      const pushArgs: PushArgs = { version: sealed.version, title, body: sealed.content, prPayload, verdict };
       if (config.prDelivery?.pushMode === 'on_rubric_pass') {
         return executePush(config, dir, pushArgs, api, ctx);
       }

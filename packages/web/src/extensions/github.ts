@@ -22,7 +22,6 @@ function prTitle(r: Nameable, fallback: string): string {
 
 const KIND = 'github.review';
 const ARTIFACT_NAMES: Record<string, string> = {
-  [PR_ARTIFACT_KIND]: 'Pull request',
   [PLAN_KIND]: 'Plan',
   [PLAN_APPROVED_KIND]: 'Plan approved',
   [PLAN_CHANGES_KIND]: 'Plan changes',

@@ -783,6 +783,14 @@ test('a pull request is opened with the installation token, mentions of the bot 
   const sent = calls.find((c) => c.path === '/repos/acme/widgets/pulls')!;
   assert.equal(sent.auth, 'token ghs_test');
   assert.deepEqual(sent.body, { head: 'quack/12-x', base: 'trunk', title: 'feat: x', body: 'ping quack-app; keep `@quack-app`, @quack-apple, me@quack-app.dev\n\nCloses #12' });
+
+  assert.equal((await open({ head: 'quack/12-x', base: 'trunk', title: 'feat: x', body: 'ok', draft: 'yes' })).status, 400);
+  assert.equal((await open({ head: 'quack/12-x', base: 'trunk', title: 'feat: x', body: 'ok', labels: [''] })).status, 400);
+  calls.length = 0;
+  const drafted = await open({ head: 'quack/12-x', base: 'trunk', title: 'feat: x', body: 'ok', draft: true, labels: ['quack:review'] });
+  assert.equal(drafted.status, 201);
+  assert.equal(calls.find((c) => c.path === '/repos/acme/widgets/pulls')?.body.draft, true);
+  assert.deepEqual(calls.find((c) => c.path === '/repos/acme/widgets/issues/13/labels')?.body, { labels: ['quack:review'] });
 });
 
 const credential = (url: string, token = 'svc-secret') =>

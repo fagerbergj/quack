@@ -3,11 +3,10 @@ import { reviewPullRequest } from './action.ts';
 import { evalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
 import { planKind } from './plan.ts';
-import { prKind } from './pr-artifact.ts';
+import { prDeliveryProblems, prKind } from './pr-artifact.ts';
 import { MIRROR_PATH } from './pulls.ts';
 import { reviewKind } from './review.ts';
 import { settingsProblems } from './settings.ts';
-import { prBodyKind } from './task.ts';
 import { githubSessionExtensions, type GithubSessionConfig } from './post.ts';
 
 // The launch credential comes from the endpoint the runtime primed, never the definition file.
@@ -16,6 +15,7 @@ export const manifest: ExtensionManifest = {
   trust: 'public',
   // The judge installs first, so its gate runs before the post: a failed review never reaches GitHub.
   optional: ['judge'],
+  validate: (config) => prDeliveryProblems((config as { prDelivery?: unknown } | undefined)?.prDelivery),
   settings: settingsProblems,
   app: mountGithub,
   // A run that ends retries its session's queued review, /fix or steer.
@@ -26,7 +26,6 @@ export const manifest: ExtensionManifest = {
   artifactNotifications: [
     { kind: reviewKind.kind, label: 'Review ready' },
     { kind: prKind.kind, label: 'Pull request ready' },
-    { kind: prBodyKind.kind, label: 'PR ready' },
     { kind: planKind.kind, label: 'Plan ready' },
   ],
   actions: [reviewPullRequest],
