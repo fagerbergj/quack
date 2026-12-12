@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { after, test } from 'node:test';
 import { serveApp } from '@quack/sdk';
 import { createRemarkableService, createRmClient } from '../src/index.ts';
+import { settingsProblems } from '../src/settings.ts';
 
 const servers: Server[] = [];
 after(() => servers.forEach((s) => s.close()));
@@ -541,4 +542,33 @@ test('POST /sync emits remarkable.document.changed once per version and artifact
     await svc.stop();
     srv.close();
   }
+});
+
+test('start() survives an initial sync failure without crashing and still arms polling; settingsProblems validates pollIntervalMs', async () => {
+  let armed = false;
+  const svc = createRemarkableService({
+    dbPath: ':memory:',
+    distributorUrl: 'http://unused',
+    workflow: 'remarkable.ingest',
+    client: {
+      tree: async () => { throw new Error('rmfakecloud offline'); },
+      documents: async () => { throw new Error('rmfakecloud offline'); },
+      downloadPdf: async () => Buffer.from(''),
+      downloadRmdoc: async () => Buffer.from(''),
+    },
+    pollIntervalMs: 60_000,
+    setTimer: () => { armed = true; return () => {}; },
+  });
+  try {
+    await assert.doesNotReject(() => Promise.resolve(svc.start?.()));
+    assert.equal(armed, true, 'poll timer armed even after failed initial sync');
+  } finally {
+    await svc.stop();
+  }
+
+  assert.deepEqual(settingsProblems(undefined), []);
+  assert.deepEqual(settingsProblems({ pollIntervalMs: 0 }), []);
+  assert.deepEqual(settingsProblems({ pollIntervalMs: 300_000 }), []);
+  assert.ok(settingsProblems({ pollIntervalMs: 5_000 }).some((p) => p.includes('>= 10000')));
+  assert.ok(settingsProblems({ unknownKey: true }).some((p) => p.includes('not a remarkable setting')));
 });

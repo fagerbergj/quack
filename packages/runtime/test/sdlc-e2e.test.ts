@@ -181,4 +181,11 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   assert.equal(submissions.length, 8);
   assert.deepEqual({ key: submissions[7]!.key, agent: submissions[7]!.agent, trust: submissions[7]!.trust }, { key: 'impl:acme/internal#5', agent: 'quack.private', trust: 'private' });
   assert.match(submissions[7]!.input, /tighten types/);
+
+  // 11. Private PR labeled `quack:review` and subsequent `synchronize` both carry trust='private' to `quack.private`.
+  assert.equal(await sendHook('pull_request', 'd-10', { action: 'labeled', repository: privRepo, label: { name: 'quack:review' }, pull_request: { number: 5, state: 'open', title: 'Private PR', labels: [{ name: 'quack:review' }], head: { sha: 'p1', ref: 'feat' }, base: { ref: 'main' } } }), 202);
+  assert.equal(await sendHook('pull_request', 'd-11', { action: 'synchronize', repository: privRepo, pull_request: { number: 5, state: 'open', title: 'Private PR', labels: [{ name: 'quack:review' }], head: { sha: 'p2', ref: 'feat' }, base: { ref: 'main' } } }), 202);
+  assert.equal(submissions.length, 10);
+  assert.deepEqual({ key: submissions[8]!.key, agent: submissions[8]!.agent, trust: submissions[8]!.trust }, { key: 'github:acme/internal#5', agent: 'quack.private', trust: 'private' });
+  assert.deepEqual({ key: submissions[9]!.key, agent: submissions[9]!.agent, trust: submissions[9]!.trust }, { key: 'github:acme/internal#5', agent: 'quack.private', trust: 'private' });
 });

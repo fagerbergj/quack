@@ -10,7 +10,7 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
 
 1. Create a GitHub App with Pull Requests, Issues, and Contents permissions, generate a private key `.pem`, and set a webhook secret.
 2. Expose `POST /apps/github/webhook` (or rewrite `/github/webhook` to `/apps/github/webhook` at your reverse proxy) without SSO; the extension verifies GitHub HMAC signatures.
-3. Add `github` under `extensions` in `deployment.json` (set `webhookRouting: "events"` when routing reviews, re-reviews, and comments through `@quack/schedules` event triggers):
+3. Add `github` under `extensions` in `deployment.json` (set `webhookRouting: "events"` when routing reviews, re-reviews, and `/fix` / `/implement` comments through `@quack/schedules` event triggers; omit it or set `implementerAgent` if using legacy built-in webhook routing):
 
 ```json
 {
