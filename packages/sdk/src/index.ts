@@ -4,6 +4,7 @@ export { principalName, type Principal } from './principal.ts';
 export { failedRows, Failures, type FailureRow } from './failures.ts';
 export { agentModel, decide, modelResolver, parseDecision, prompt, sessionModel, type Decision, type DecisionPoint, type Resolver } from './decide.ts';
 export { artifactDeliveryExtension, artifactKind, Artifacts, artifactsExtension, attachLink, attachVerdict, createArtifactSchemaTool, createDeliverArtifactTool, declaredArtifactKinds, latestSealed, registerArtifactKind, seal, sealContent, sealedVersion, sealedVersions, SUMMARY_MAX, summaryOf, unsubmitted, type ArtifactKind, type ArtifactsView, type ArtifactLink, type SealedArtifact } from './artifacts.ts';
+export { awaitingArtifactSubmission, createArtifactApproval, type ArtifactApprovalSpec } from './artifact-approval.ts';
 export { gate, SealRefused, type ApprovalChecks, type GateEvent, type GatePoint, type GateVerdict, type ProcessorContext } from './gates.ts';
 export { inputTooLarge, MODEL_RETRY, retryModelCall, retryEngineBusy, transientModelError, type RetrySeams } from './model-retry.ts';
 export { gateGenerations, hasPendingWork, inSessionSlot, observeGeneration, onGeneration, onRunEnded, onWaiting, registerPendingWork, runEnded, modelWait, whileWaiting, type Generation, type GenerationGate, type GenerationRequest, type ModelWait, type PendingWorkCheck } from './signals.ts';

@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 20,
+  "version": 21,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -98,12 +98,14 @@
       },
       "extensions": {
         "coding": {},
+        "delivery": {},
         "github": {
           "role": "implementer"
         },
         "skills": {
           "only": [
-            "implementer"
+            "implementer",
+            "implementation-plan"
           ],
           "preload": [
             "implementer"

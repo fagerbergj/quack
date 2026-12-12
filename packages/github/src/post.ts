@@ -6,6 +6,7 @@ import { checkoutTool, liveHead, PullRequestDoc, type SessionConfig } from './ch
 import { postable } from './inline.ts';
 import { parseReview, reviewInputs, reviewKind } from './review.ts';
 import { reviewDeclaration, reviewerRubric } from './rubric.ts';
+import { awaitingPlanApproval, planKind, planSealGate } from './plan.ts';
 import { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';
 
 const EVENT: Record<string, string> = { approve: 'APPROVE', comment: 'COMMENT', request_changes: 'REQUEST_CHANGES' };
@@ -88,6 +89,7 @@ const linkHook = () => {
 export type GithubSessionConfig = SessionConfig & { /** Which job this agent does; reviewer unless set. */ role?: 'reviewer' | 'implementer' };
 
 let unregister: (() => void) | undefined;
+let unregisterPlan: (() => void) | undefined;
 
 // The post gate reads the version back, so it sees the verdict the judge's gate attached before it.
 function postGate(config: GithubSessionConfig) {
@@ -102,8 +104,14 @@ function postGate(config: GithubSessionConfig) {
 
 /** The GitHub extension's session half: checkout, the review artifact judged when the agent enables the judge, and its post. */
 export function githubSessionExtensions(config: GithubSessionConfig): Extension[] {
-  // No judge rubric for the implementer yet (the audit wants a labelled set first): a person's approval gates the push.
-  if (config.role === 'implementer') return [rootOnlyExtension(defineExtension({ name: 'github', tools: [checkoutTaskTool(config), deliverTool(config)] })), artifactsExtension([prBodyKind])];
+  if (config.role === 'implementer') {
+    unregisterPlan?.();
+    unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
+    return [
+      rootOnlyExtension(defineExtension({ name: 'github', tools: [checkoutTaskTool(config), deliverTool(config)], hooks: [awaitingPlanApproval(planKind)] })),
+      artifactsExtension([prBodyKind, planKind]),
+    ];
+  }
   judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip });
   unregister?.();
   unregister = gate('artifact.sealed', postGate(config));
