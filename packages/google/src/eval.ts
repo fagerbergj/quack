@@ -14,7 +14,7 @@ export type GoogleEvalFixture = {
   events?: Array<Pick<CalendarEvent, 'id' | 'summary' | 'start' | 'end'> & Partial<CalendarEvent>>;
 };
 
-const RICH_WIDGETS = new Set(['StatTile', 'EventRow', 'EmailRow', 'Callout', 'Card', 'Tabs', 'Badge', 'Details']);
+const RICH_WIDGETS = new Set(['StatTile', 'EventRow', 'EmailRow', 'Callout', 'Badge', 'Details', 'Grid']);
 
 function parseComponents(raw: string): Array<Record<string, unknown>> {
   try {

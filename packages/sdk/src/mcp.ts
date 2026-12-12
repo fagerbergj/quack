@@ -241,18 +241,12 @@ export function appMcpCaller(
 export function appMcpExtension(
   appName: string,
   tools: readonly McpToolInfo[],
-  opts: {
-    deferred?: boolean;
-    endpoint?: { url: string; token: string };
-    fetch?: typeof fetch;
-    gate?: (tool: McpToolInfo) => boolean;
-    wrap?: (tool: ToolRegistration, info: McpToolInfo, isGated: boolean) => ToolRegistration;
-  } = {},
+  opts: { deferred?: boolean; endpoint?: { url: string; token: string }; fetch?: typeof fetch; gate?: (tool: McpToolInfo) => boolean } = {},
 ): Extension[] {
   return [
     defineExtension({
       name: appName,
-      tools: mcpToolsToRegistrations(tools, appMcpCaller(appName, opts), { deferred: opts.deferred ?? true, gate: opts.gate, wrap: opts.wrap }),
+      tools: mcpToolsToRegistrations(tools, appMcpCaller(appName, opts), { deferred: opts.deferred ?? true, gate: opts.gate }),
     }),
   ];
 }

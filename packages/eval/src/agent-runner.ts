@@ -9,7 +9,7 @@ import { sessionDirName } from '@quack/distributor/containers';
 import type { Verdict } from '@quack/judge';
 import { loadAgentBundles, resolveTargetBundle, type DeploymentFile, type EvalAdapter, type EvalService, type WorkflowBundle } from '@quack/sdk';
 import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
-import { adapterScores, blocksOf, servicesOf } from './adapters.ts';
+import { adapterScores, blocksOf, hasWeightedCodeChecks, servicesOf } from './adapters.ts';
 import type { BlobStore } from './blobs.ts';
 import { runContainerTrial, type ContainerSeams } from './container-runner.ts';
 import { drive, stopChild, type Answered } from './driver.ts';
@@ -233,7 +233,6 @@ function buildTrialAssertions(
   record: SessionRecord,
   delivered: unknown[],
   labels: AgentLabels,
-  criteria: AgentCriteria,
   kind: string | undefined,
   codeScores: Record<string, number>,
   graded: { verdict: Verdict | null; regraded: boolean },
@@ -242,10 +241,9 @@ function buildTrialAssertions(
   const blocks = blocksOf(adapters)(finalArtifacts(record));
   const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
   const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
-  const sealedDelivered = Boolean(criteria.artifactKind && (record.artifacts[criteria.artifactKind]?.length ?? 0) > 0);
-  const codeFinal = kind ? codeScores[`${kind}.code_score`] : undefined;
+  const codeFinal = kind && hasWeightedCodeChecks(adapters, kind) ? codeScores[`${kind}.code_score`] : undefined;
   return {
-    delivered: delivered.length > 0 || sealedDelivered,
+    delivered: delivered.length > 0,
     blocks, caught, falseBlock, codeScores,
     finalScore: graded.verdict?.score ?? codeFinal ?? null,
     regraded: graded.regraded,
@@ -266,9 +264,10 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
     tokens, estimatedCostUsd: estimateCost(tokens, rate),
   };
-  const assertions = buildTrialAssertions(record, delivered, labels, criteria, kind, codeScores, graded, deps.adapters);
+  const effectiveDelivered = delivered.length > 0 ? delivered : (criteria.artifactKind ? (record.artifacts[criteria.artifactKind] ?? []) : []);
+  const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters);
   const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError);
-  return { sessionKey, delivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
+  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
 }
 
 async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps) {

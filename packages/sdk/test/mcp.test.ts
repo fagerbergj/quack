@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appMcpExtension, createMcpClient, createMcpHandler, inProcessFetch, mcpExtension, type McpToolDef } from '../src/index.ts';
+import { createMcpClient, createMcpHandler, inProcessFetch, mcpExtension, type McpToolDef } from '../src/index.ts';
 
 const SAMPLE_TOOLS: McpToolDef[] = [
   {
@@ -112,19 +112,4 @@ test('mcpExtension registers discovered MCP tools as deferred and gates destruct
   assert.ok(tools.every((t) => t.deferred === true), 'MCP tools default to deferred: true');
   assert.match(tools.find((t) => t.name === 'delete_item')!.description, /Requires person approval/);
   assert.doesNotMatch(tools.find((t) => t.name === 'echo_text')!.description, /Requires person approval/);
-});
-
-test('appMcpExtension forwards wrap hook to decorate registrations', async () => {
-  const handler = createMcpHandler({ name: 'demo-mcp', version: '1.0.0', tools: SAMPLE_TOOLS });
-  const wrapped: string[] = [];
-  const [ext] = appMcpExtension('demo', SAMPLE_TOOLS, {
-    endpoint: { url: 'http://mcp.test', token: 'tok' },
-    fetch: inProcessFetch(handler),
-    wrap: (reg, info) => {
-      wrapped.push(info.name);
-      return reg;
-    },
-  });
-  assert.deepEqual(wrapped, ['echo_text', 'boom_tool', 'delete_item']);
-  assert.equal((ext.tools ?? []).length, 3);
 });

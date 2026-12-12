@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { EvalAdapter, ExtensionManifest } from '@quack/sdk';
 import { adapterScores, adaptersOf, blocksOf, servicesOf, type SessionRecord } from '../src/index.ts';
+import { hasWeightedCodeChecks } from '../src/adapters.ts';
 
 const stub = async () => ({ env: {}, captured: [], close: async () => {} });
 const note: EvalAdapter = {
@@ -32,4 +33,10 @@ test('an adapter scores a recording with its rubric code checks, and skips an ar
   assert.deepEqual(await adapterScores(adapters, record('long enough')), { 'acme.note.code_score': 1, 'acme.note.code_gates_failed': 0 });
   assert.deepEqual(await adapterScores(adapters, record('ab')), { 'acme.note.code_score': 1, 'acme.note.code_gates_failed': 1 });
   assert.deepEqual(await adapterScores(adapters, record('skip')), {});
+  assert.equal(hasWeightedCodeChecks(adapters, 'acme.note'), false, 'gate-only rubric must not count as weighted code-scored');
+  const weighted: EvalAdapter = {
+    kind: 'acme.scored',
+    judge: { rubric: { name: 'scored', version: 1, threshold: 0.5, criteria: [{ id: 'c', checks: [{ id: 'q', weight: 1, code: () => ({ met: 1 }) }] }] }, declaration: { scopes: {}, checks: {} }, inputs: async () => ({}) },
+  };
+  assert.equal(hasWeightedCodeChecks([note, weighted], 'acme.scored'), true);
 });

@@ -18,6 +18,15 @@ export const blocksOf = (adapters: EvalAdapter[]): Blocks => (finals) => {
   return undefined;
 };
 
+/** True when `kind`'s adapter defines at least one weighted (non-gate) code check, so `code_score` is not a degenerate 1. */
+export function hasWeightedCodeChecks(adapters: readonly EvalAdapter[], kind: string): boolean {
+  return adapters.some((a) => {
+    if (a.kind !== kind || !a.judge) return false;
+    const rubric = a.judge.rubric as Rubric | undefined;
+    return Boolean(rubric?.criteria?.some((c) => c.checks.some((k) => Boolean(k.code) && typeof k.weight === 'number' && k.weight > 0)));
+  });
+}
+
 /** Each adapter's rubric applied to its kind's final artifact with the rubric's code checks; model checks need a model and are left out. */
 export async function adapterScores(adapters: EvalAdapter[], record: SessionRecord): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
