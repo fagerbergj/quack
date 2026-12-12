@@ -27,13 +27,20 @@ export type ResolvedBundleTarget<A extends TargetAgentLike = AgentBundleRecord> 
 const stringAliases = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.filter((a): a is string => typeof a === 'string') : [];
 
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+function readOptionalText(path: string | undefined): string {
+  if (!path) return '';
+  try { return readFileSync(path, 'utf8'); }
+  catch { return ''; }
+}
+
 /** Expands `profiles` for a bundle directory, reading `def.prompt` only when a profile sets `inheritPrompt: true`. */
 export function expandBundleProfiles(dir: string, def: Record<string, unknown>, statusOverride?: 'draft' | 'promoted'): WorkflowBundle[] {
   const raw = def.profiles;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
   const needsPrompt = Object.values(raw as Record<string, { inheritPrompt?: boolean }>).some((p) => p?.inheritPrompt);
-  const promptPath = needsPrompt && typeof def.prompt === 'string' ? join(dir, def.prompt) : undefined;
-  const basePrompt = promptPath && existsSync(promptPath) ? readFileSync(promptPath, 'utf8') : '';
+  const basePrompt = readOptionalText(needsPrompt && typeof def.prompt === 'string' ? join(dir, def.prompt) : undefined);
   return expandProfiles(statusOverride ? { ...def, status: statusOverride } : def, basePrompt);
 }
 
@@ -42,7 +49,7 @@ export function loadAgentBundles(agentsDir: string, filter?: (def: Record<string
   if (!existsSync(agentsDir)) return [];
   const entries = readdirSync(agentsDir, { withFileTypes: true })
     .filter((d) => d.isDirectory())
-    .sort((a, b) => a.name.localeCompare(b.name));
+    .sort(byName);
   const out: AgentBundleRecord[] = [];
   for (const entry of entries) {
     const dir = join(agentsDir, entry.name);

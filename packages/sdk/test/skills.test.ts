@@ -234,6 +234,11 @@ test('loadAgentBundles, expandBundleProfiles, resolveTargetBundle, and duplicate
     assert.equal(promoted[0]!.definition.status, 'promoted');
     assert.equal(quack.def.status, 'draft');
 
+    // Unreadable prompt paths (e.g. a directory) fall back to an empty prompt instead of throwing.
+    await mkdir(join(quack.dir, 'dir-as-prompt'));
+    const dirPrompt = expandBundleProfiles(quack.dir, { ...quack.def, prompt: 'dir-as-prompt' });
+    assert.equal(dirPrompt[1]!.prompt, '');
+
     // Resolution precedence: exact agent > agent alias > profile (name/alias) > workflow (name/alias).
     const workflows: WorkflowBundle[] = [
       { name: 'sleeper.lineup', aliases: ['sleeper-lineup'], prompt: '', definition: { name: 'sleeper.lineup' } },

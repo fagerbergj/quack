@@ -192,7 +192,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   async function registry(): Promise<RegistryEntry[]> {
     const dirs = (opts.agentsDir ? await readdir(opts.agentsDir, { withFileTypes: true }).catch(() => []) : [])
       .filter((d) => d.isDirectory())
-      .sort((a, b) => a.name.localeCompare(b.name));
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     const found = await Promise.all(dirs.map(async (d) => {
       const dir = join(opts.agentsDir!, d.name);
       const path = join(dir, 'agent.json');
