@@ -233,13 +233,7 @@ export async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, 
   const parts: string[] = [];
   if (t.work) {
     const i = t.work.issue;
-    parts.push(`Issue #${i.number}: ${i.title}\n${i.body || '(no description)'}`);
-  }
-  if (t.pr) {
-    const linked = t.pr.linkedIssues.map((i) => `Linked issue #${i.number}: ${i.title}\n${i.body}`).join('\n\n');
-    const fb = renderFeedback(t.pr.feedback);
-    if (linked) parts.push(linked);
-    if (fb) parts.push(fb);
+    parts.push(`Issue #${i.number}: ${i.title}\n${cut(i.body || '(no description)', 1_500)}`);
   }
   const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
   const plan = latestSealed(doc, PLAN_KIND);
@@ -254,7 +248,13 @@ export async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, 
     const standing = approvesStanding(sealedVersions(doc, MOCKUP_APPROVED_KIND), mockup, false) ? 'approved' : 'not yet approved';
     parts.push(`UI mockup sealed in this session (v${mockup.version}, ${standing}): ${mockup.summary ?? 'see its artifact page in the session'}`);
   }
-  return cut(parts.join('\n\n'), 5_000);
+  if (t.pr) {
+    const linked = t.pr.linkedIssues.map((i) => `Linked issue #${i.number}: ${i.title}\n${cut(i.body, 1_500)}`).join('\n\n');
+    const fb = renderFeedback(t.pr.feedback);
+    if (linked) parts.push(linked);
+    if (fb) parts.push(fb);
+  }
+  return cut(parts.join('\n\n'), 6_000);
 }
 
 /** Gathers structured inputs for `prRubric` from the checked-out branch, diff hunks, claims, and issue/plan context. */

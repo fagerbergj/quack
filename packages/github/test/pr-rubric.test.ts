@@ -346,10 +346,10 @@ test('prRubric checks matches_pr_template when the repository has .github/PULL_R
 
 const sealedOf = (kind: string, version: number, content: string, summary?: string): SealedArtifact => ({ kind, version, hash: `h-${kind}-${version}`, content, sealedAt: version, verdict: null, ...(summary !== undefined && { summary }) });
 
-const taskTextOf = async (kinds: Record<string, { versions: SealedArtifact[] }>): Promise<string> => {
+const taskTextOf = async (kinds: Record<string, { versions: SealedArtifact[] }>, body = 'Serve schedules.'): Promise<string> => {
   const doc = { kinds } as unknown as ArtifactsView;
   const api = { conversationId: 's1', snapshot: async () => doc } as unknown as ToolExecutionApi;
-  const work = { issue: { number: 12, title: 'Add schedule endpoint', body: 'Serve schedules.' }, branch: 'quack/x', baseSha: 'abc' } as IssueWork;
+  const work = { issue: { number: 12, title: 'Add schedule endpoint', body }, branch: 'quack/x', baseSha: 'abc' } as IssueWork;
   return taskContextOf(api, { work } as unknown as PrDeliveryTarget, ctx);
 };
 
@@ -383,4 +383,10 @@ test('the PR task context carries the sealed plan and co-artifacts with their ap
   // A mockup sealed without a summary points the rubric at its artifact page.
   const bare = await taskTextOf({ [MOCKUP_KIND]: { versions: [sealedOf(MOCKUP_KIND, 1, '<html></html>')] } });
   assert.match(bare, /UI mockup sealed in this session \(v1, not yet approved\): see its artifact page in the session/);
+
+  // A long issue body is capped so sealed plan, contract spec, and mockup still reach the rubric.
+  const longIssue = await taskTextOf({ ...plan, ...spec, ...mockup }, 'x'.repeat(5_000));
+  assert.match(longIssue, /Approved implementation plan \(v1\)/);
+  assert.match(longIssue, /Contract spec sealed in this session \(v2, not yet approved\)/);
+  assert.match(longIssue, /UI mockup sealed in this session \(v4, not yet approved\): Budget Tracker v4/);
 });
