@@ -65,3 +65,48 @@ test('webhookEventFor translates GitHub webhooks into typed, trust-tagged domain
   assert.equal(webhookEventFor('issues', { action: 'labeled', repository: pubRepo, label: { name: 'x' }, issue: { number: 1, pull_request: {} } }, 'del-6'), undefined);
   assert.equal(webhookEventFor('issues', { action: 'labeled', repository: pubRepo, label: { name: 'x' }, issue: { number: 1 } }, ''), undefined);
 });
+
+test('webhookEventFor translates completed check_suite webhooks into github.pr.checks_completed events', () => {
+  const suitePayload = (repo: typeof pubRepo, action: string, cs: Record<string, unknown> = {}) => ({
+    action,
+    repository: repo,
+    check_suite: {
+      id: 30244150136, status: 'completed', conclusion: 'failure', head_sha: 'sha2', head_branch: 'quack/10-add-ttl',
+      url: 'https://api.github.com/repos/acme/widgets/check-suites/30244150136',
+      pull_requests: [{ id: 1, number: 42 }],
+      ...cs,
+    },
+  });
+
+  const pub = webhookEventFor('check_suite', suitePayload(pubRepo, 'completed'), 'del-cs-1')!;
+  assert.equal(pub.type, 'github.pr.checks_completed');
+  assert.equal(pub.trust, 'public');
+  assert.equal(pub.id, 'github:del-cs-1');
+  assert.equal(pub.data.fullRepo, 'acme/widgets');
+  assert.equal(pub.data.number, 42);
+  assert.equal(pub.data.headSha, 'sha2');
+  assert.equal(pub.data.headBranch, 'quack/10-add-ttl');
+  assert.equal(pub.data.conclusion, 'failure');
+  assert.equal(pub.data.status, 'completed');
+  assert.equal(pub.data.checkSuiteId, 30244150136);
+  assert.equal(pub.data.url, 'https://api.github.com/repos/acme/widgets/check-suites/30244150136');
+
+  // Private repos tag trust='private' and conclusions normalize to lowercase.
+  const priv = webhookEventFor('check_suite', suitePayload(privRepo, 'completed', { conclusion: 'SUCCESS' }), 'del-cs-2')!;
+  assert.equal(priv.trust, 'private');
+  assert.equal(priv.data.conclusion, 'success');
+
+  // The suite URL falls back to the PR link when the payload carries none.
+  const noUrl = webhookEventFor('check_suite', suitePayload(pubRepo, 'completed', { url: undefined }), 'del-cs-3')!;
+  assert.equal(noUrl.data.url, 'https://github.com/acme/widgets/pull/42');
+
+  // Non-completed actions and suites without an open PR (branch pushes) are ignored.
+  assert.equal(webhookEventFor('check_suite', suitePayload(pubRepo, 'requested'), 'del-cs-4'), undefined);
+  assert.equal(webhookEventFor('check_suite', suitePayload(pubRepo, 'rerequested'), 'del-cs-5'), undefined);
+  assert.equal(webhookEventFor('check_suite', suitePayload(pubRepo, 'completed', { pull_requests: [] }), 'del-cs-6'), undefined);
+  assert.equal(webhookEventFor('check_suite', suitePayload(pubRepo, 'completed', { pull_requests: undefined }), 'del-cs-7'), undefined);
+
+  // The first PR entry with a numeric number wins over entries without one.
+  const mixed = webhookEventFor('check_suite', suitePayload(pubRepo, 'completed', { pull_requests: [{ number: 'draft' }, { number: 7 }] }), 'del-cs-8')!;
+  assert.equal(mixed.data.number, 7);
+});
