@@ -111,7 +111,7 @@ function checksCompletedEvent(id: string, p: Obj, r: NonNullable<ReturnType<type
       owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
       number: pr.number, headSha: str(suite.head_sha), headBranch: str(suite.head_branch),
       conclusion: str(suite.conclusion).toLowerCase(), status: str(suite.status), checkSuiteId: suite.id,
-      url: str(suite.url) || `https://github.com/${r.fullRepo}/pull/${pr.number}`,
+      url: str(suite.url) || `https://github.com/${r.fullRepo}/pull/${String(pr.number)}`,
     },
   };
 }
