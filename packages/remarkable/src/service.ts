@@ -1,5 +1,5 @@
 import { type IncomingMessage, type ServerResponse } from 'node:http';
-import { createMcpHandler, invocationRequest, PageError, pageCursor, sendProblem, serviceHttp, tooLarge, type App } from '@quack/sdk';
+import { createMcpHandler, invocationRequest, PageError, pageCursor, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
 import type { RmClient, RmEntry } from './client.ts';
 import { createIngestQueue, INGEST_CONCURRENCY, type QueuedItem } from './queue.ts';
 import { openStore } from './store.ts';
@@ -22,6 +22,14 @@ export type ServiceConfig = {
   sleep?: (ms: number) => Promise<void>;
   /** Documents ingesting at once; the rest wait in the store. */
   concurrency?: number;
+  /** Emits `remarkable.document.changed` events onto the distributor event stream for `@quack/schedules`. */
+  emit?: AppContext['emit'];
+  /** Subscribes to `artifact.sealed` so event-triggered transcripts mark documents current in the store. */
+  subscribe?: AppContext['subscribe'];
+  /** Periodic sync interval in ms; when positive, polls rmfakecloud and emits events for new/changed notebooks. */
+  pollIntervalMs?: number;
+  /** Injectable timer seam for periodic polling tests. */
+  setTimer?: (fn: () => void, ms: number) => () => void;
 };
 
 const MAX_BACKOFF_MS = 60_000;
@@ -85,7 +93,7 @@ const isReset = (err: unknown) => ['ECONNRESET', 'UND_ERR_SOCKET'].includes((err
 // Only rmfakecloud failures are the upstream's fault; store errors and the like are this service's own.
 const upstream = (err: unknown) => err instanceof Error && (err.message.startsWith('rmfakecloud') || err.message === 'fetch failed');
 
-export function createRemarkableService(config: ServiceConfig): App & { settled(): Promise<void>; stop(): Promise<void> } {
+export function createRemarkableService(config: ServiceConfig): App & { settled(): Promise<void>; sync(): Promise<{ checked: number; emitted: number }>; stop(): Promise<void> } {
   const store = openStore(config.dbPath, config.now ?? (() => new Date()));
   const aborts = new Set<() => void>();
   let stopped = false;
@@ -131,7 +139,7 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
   const queue = createIngestQueue(store, submit, config.concurrency ?? INGEST_CONCURRENCY);
 
   // A notebook's ingest state for the page: never ingested, edited since, still running, failed, or current.
-  function stateOf(d: RmEntry) {
+  function stateOf(d: Pick<RmEntry, 'id' | 'version'>) {
     const n = store.newest(d.id);
     if (!n) return { state: 'new' };
     if (n.version !== d.version) return { state: 'changed' };
@@ -181,10 +189,29 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
     return [200, { topics: page, ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!) }) }];
   }
 
+  async function sync(): Promise<{ checked: number; emitted: number }> {
+    const docs = await config.client.documents();
+    let emitted = 0;
+    for (const d of docs) {
+      const { state } = stateOf(d);
+      if ((state !== 'new' && state !== 'changed') || store.wasEmitted(d.id, d.version)) continue;
+      store.markEmitted(d.id, d.version, d.name);
+      config.emit?.({
+        id: `remarkable:${d.id}:${d.version}`,
+        type: 'remarkable.document.changed',
+        trust: 'private',
+        data: { id: d.id, name: d.name, version: d.version, state },
+      });
+      emitted++;
+    }
+    return { checked: docs.length, emitted };
+  }
+
   async function route(req: IncomingMessage): Promise<[number, unknown]> {
     const url = new URL(req.url ?? '', 'http://x');
     if (req.method === 'GET' && url.pathname === '/') return [200, { tree: withState(await config.client.tree()) }];
     if (req.method === 'POST' && url.pathname === '/ingest') return ingest(req);
+    if (req.method === 'POST' && url.pathname === '/sync') return [200, await sync()];
     if (url.pathname === '/topics') {
       if (req.method === 'POST') return addTopic(req);
       if (req.method !== 'GET') throw new Reject(405, '/topics allows GET, POST', undefined, { allow: 'GET, POST' });
@@ -223,13 +250,41 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
       sendProblem(res, bad ? 400 : upstream(err) ? 502 : 500, (err as Error).message);
     }
   }
+  const unsubscribe = config.subscribe?.((session, event) => {
+    if (event.type !== 'artifact.sealed' || !session.startsWith('remarkable:')) return;
+    const kind = (event.data as { kind?: unknown } | undefined)?.kind;
+    if (kind !== 'remarkable.transcript') return;
+    const docId = session.slice('remarkable:'.length);
+    const last = store.lastEmitted(docId);
+    if (last && store.newest(docId)?.version !== last.version) store.recordDone(docId, last.name, last.version);
+  });
+
+  const schedule = config.setTimer ?? ((fn: () => void, ms: number) => {
+    const t = setTimeout(fn, ms);
+    return () => clearTimeout(t);
+  });
+  let cancelPoll: (() => void) | undefined;
+  const pollMs = config.pollIntervalMs;
+  const armPoll = () => {
+    if (stopped || !pollMs || pollMs <= 0) return;
+    cancelPoll = schedule(() => {
+      void sync().catch((err) => console.warn(`remarkable: sync failed: ${String(err)}`)).finally(armPoll);
+    }, pollMs);
+  };
+
   queue.pump();
   return {
     handle,
+    sync,
+    start() {
+      if (pollMs && pollMs > 0) void sync().catch((err) => console.warn(`remarkable: initial sync failed: ${String(err)}`)).finally(armPoll);
+    },
     /** Resolves when every queued submission has been answered. */
     settled: () => queue.drained(),
     stop: async () => {
       stopped = true;
+      cancelPoll?.();
+      unsubscribe?.();
       queue.stop();
       aborts.forEach((abort) => abort());
       await queue.drained();

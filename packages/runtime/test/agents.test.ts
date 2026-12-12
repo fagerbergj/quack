@@ -8,7 +8,7 @@ import { agentSpec, buildModels, loadAgent, openSession, parseDefinition, parseD
 import { catalog, manifests } from '../src/catalog.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
-import { Artifacts, expandProfiles, latestSealed, loadSkillsDir, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles } from '@quack/sdk';
+import { Artifacts, expandBundleProfiles, latestSealed, loadSkillsDir, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
 
@@ -24,35 +24,35 @@ const deployment = parseDeployment({
 beforeEach(() => primeSessionEndpoint({ url: 'http://127.0.0.1:8080', token: 'x' }));
 afterEach(() => primeSessionEndpoint(undefined));
 
-const quackBundle = () => JSON.parse(readFileSync(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), 'utf8')) as Record<string, unknown>;
-const profileDef = (alias: string) => resolveWorkflowBundle(expandProfiles(quackBundle()), alias)!.definition;
+const quackDir = fileURLToPath(new URL('../../../agents/quack', import.meta.url));
+const quackBundle = () => JSON.parse(readFileSync(join(quackDir, 'agent.json'), 'utf8')) as Record<string, unknown>;
+const profileBundle = (alias: string) => resolveWorkflowBundle(expandBundleProfiles(quackDir, quackBundle()), alias)!;
+const profileDef = (alias: string) => profileBundle(alias).definition;
 
-test('the shipped reviewer and implementer profiles load isolated with preloaded skills, eager tools, and no parent prompt', async () => {
-  const reviewer = await agentSpec(parseDefinition(profileDef('reviewer'), deployment, catalog), catalog);
-  const revSections = reviewer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
-  assert.match(revSections.find((s) => s.key === 'skill_pr-review')!.render(), /^You review one pull request/);
-  assert.ok(!revSections.some((s) => s.key === 'skills'), 'single preloaded skill omits Available skills index');
-  const revTools = reviewer.extensions!.flatMap((e) => e.tools ?? []);
-  const revNames = revTools.map((t) => t.name);
-  for (const name of ['checkout_pr', 'submit_review', 'web_search', 'web_fetch', 'read_source', 'bash', 'write']) {
-    assert.ok(revNames.includes(name), `${name} in ${revNames.join(', ')}`);
-    assert.equal(revTools.find((t) => t.name === name)?.deferred, undefined, `${name} must be eager on reviewer profile`);
+test('the shipped public and private profiles split trust cleanly while preserving legacy aliases', async () => {
+  const pub = await agentSpec(parseDefinition(profileDef('quack.public'), deployment, catalog), catalog);
+  for (const alias of ['public', 'reviewer', 'implementer', 'quack.reviewer', 'quack.implementer']) {
+    assert.equal(profileDef(alias).name, 'quack.public', `alias ${alias} resolves to quack.public`);
   }
-  assert.ok(!revNames.includes('submit_report'), 'reviewer enables research in tools-only mode without submit_report');
-  assert.ok(!revNames.includes('load_skill'), 'isolated profile with sole preloaded skill omits load_skill');
-  for (const forbidden of ['gmail_search', 'start', 'read_session', 'schedules_list']) assert.ok(!revNames.includes(forbidden));
-
-  const implementer = await agentSpec(parseDefinition(profileDef('implementer'), deployment, catalog), catalog);
-  const impSections = implementer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
-  assert.match(impSections.find((s) => s.key === 'skill_implementer')!.render(), /^You implement scoped changes/);
-  const impTools = implementer.extensions!.flatMap((e) => e.tools ?? []);
-  for (const name of ['checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'bash', 'write']) {
-    assert.ok(impTools.some((t) => t.name === name && t.deferred === undefined), `${name} must be eager on implementer profile`);
+  const pubTools = pub.extensions!.flatMap((e) => e.tools ?? []);
+  const pubNames = pubTools.map((t) => t.name);
+  for (const name of ['checkout_pr', 'submit_review', 'checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'load_skill', 'web_search', 'web_fetch', 'read_source', 'bash', 'write']) {
+    assert.ok(pubNames.includes(name), `${name} in ${pubNames.join(', ')}`);
+    assert.equal(pubTools.find((t) => t.name === name)?.deferred, undefined, `${name} must be eager on quack.public`);
   }
-  assert.ok(impTools.some((t) => t.name === 'load_skill'), 'implementer profile loads implementation-plan skill on demand');
+  assert.ok(!pubNames.includes('submit_report'), 'quack.public enables research in tools-only mode without submit_report');
+  for (const forbidden of ['gmail_search', 'start', 'read_session', 'schedules_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
-  // Installing both isolated profiles into a real pi-durable session validates all extension section keys and tools.
-  for (const spec of [reviewer, implementer]) {
+  const privBundle = profileBundle('private');
+  const priv = await agentSpec(parseDefinition(privBundle.definition, deployment, catalog), catalog);
+  assert.equal(privBundle.name, 'quack.private');
+  assert.match(privBundle.prompt, /^You are Quack, a generalist assistant/);
+  const privNames = priv.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
+  for (const name of ['gmail_search', 'remarkable_list', 'checkout_pr', 'checkout_task', 'deliver', 'submit_plan']) {
+    assert.ok(privNames.includes(name), `quack.private includes ${name}`);
+  }
+
+  for (const spec of [pub, priv]) {
     const dir = mkdtempSync(join(tmpdir(), 'quack-profile-open-'));
     try {
       const session = await openSession({ dir, models: buildModels(deployment), agent: spec });
@@ -95,14 +95,15 @@ test('a session process inherits the deployment-level Langfuse variables whateve
 
 test('a session process gets only its extensions\' declared env, the host defaults and the deployment file path', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-env-'));
-  const reviewerFile = join(dir, 'reviewer.json');
-  const implementerFile = join(dir, 'implementer.json');
-  writeFileSync(reviewerFile, JSON.stringify(profileDef('reviewer')));
-  writeFileSync(implementerFile, JSON.stringify(profileDef('implementer')));
+  const publicFile = join(dir, 'public.json');
+  const minimal = { ...profileDef('public'), extensions: { coding: {} } };
+  const minimalFile = join(dir, 'minimal.json');
+  writeFileSync(publicFile, JSON.stringify(profileDef('public')));
+  writeFileSync(minimalFile, JSON.stringify(minimal));
   writeFileSync(join(dir, 'deployment.json'), JSON.stringify(deployment));
   const host = { PATH: '/bin', HOME: '/h', QUACK_CONFIG: join(dir, 'deployment.json'), QUACK_EXA_API_KEY: 'exa', QUACK_ADMIN_TOKEN: 'admin', QUACK_OTHER_SECRET: 'l' };
-  assert.deepEqual(Object.keys(sessionEnv(implementerFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
-  assert.deepEqual(Object.keys(sessionEnv(reviewerFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG', 'QUACK_EXA_API_KEY']);
+  assert.deepEqual(Object.keys(sessionEnv(minimalFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
+  assert.deepEqual(Object.keys(sessionEnv(publicFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG', 'QUACK_EXA_API_KEY']);
 });
 
 test('the gate is on for a session that was handed the distributor and its launch credential, and off otherwise', () => {

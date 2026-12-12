@@ -143,11 +143,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   }
 
   function buildEventSubmission(s: Schedule, targetKey: string, scopedVars: Record<string, unknown>, dedupeKey: string, event: LoopEvent): SessionSubmission {
-    const title = s.title ? renderTemplate(s.title, scopedVars) : undefined;
-    const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
+    const effectiveTrust = minTrust(event.trust, s.trust);
+    const vars = effectiveTrust ? { ...scopedVars, trust: effectiveTrust } : scopedVars;
+    const title = s.title ? renderTemplate(s.title, vars) : undefined;
+    const target = s.workflow ? { workflow: s.workflow } : { agent: renderTemplate(s.agent!, vars).trim() };
     return {
-      key: targetKey, ...target, trust: minTrust(event.trust, s.trust),
-      input: renderTemplate(s.input, scopedVars), requestId: `trigger:${s.id}:${dedupeKey}`,
+      key: targetKey, ...target, trust: effectiveTrust,
+      input: renderTemplate(s.input, vars), requestId: `trigger:${s.id}:${dedupeKey}`,
       ...(title && { title }), ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
     };
   }

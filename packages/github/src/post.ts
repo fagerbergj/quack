@@ -89,7 +89,7 @@ const linkHook = () => {
   });
 };
 
-export type GithubSessionConfig = SessionConfig & { /** Which job this agent does; reviewer unless set. */ role?: 'reviewer' | 'implementer' };
+export type GithubSessionConfig = SessionConfig & { /** `'all'` installs review, plan, and implement tools together; `'reviewer'` (default) or `'implementer'` install only one half. */ role?: 'all' | 'reviewer' | 'implementer' };
 
 let unregister: (() => void) | undefined;
 let unregisterPlan: (() => void) | undefined;
@@ -105,8 +105,25 @@ function postGate(config: GithubSessionConfig) {
   };
 }
 
-/** The GitHub extension's session half: checkout, the review artifact judged when the agent enables the judge, and its post. */
+/** The GitHub extension's session half: checkout, judged artifacts (review, plan, PR), and their delivery/approval gates. */
 export function githubSessionExtensions(config: GithubSessionConfig): Extension[] {
+  if (config.role === 'all') {
+    judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip, optional: true });
+    judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
+    judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
+    unregister?.();
+    unregister = gate('artifact.sealed', postGate(config));
+    unregisterPlan?.();
+    unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
+    return [
+      rootOnlyExtension(defineExtension({
+        name: 'github',
+        tools: [checkoutTool(config), checkoutTaskTool(config), deliverTool(config)],
+        hooks: [linkHook(), awaitingPlanApproval(planKind)],
+      })),
+      artifactsExtension([reviewKind, prBodyKind, prKind, planKind]),
+    ];
+  }
   if (config.role === 'implementer') {
     judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
     judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });

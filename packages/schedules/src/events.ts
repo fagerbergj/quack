@@ -25,13 +25,17 @@ export function renderTemplate(template: string, vars: Record<string, unknown>):
 }
 
 function valueMatches(expected: string | number | boolean | readonly string[], actual: unknown): boolean {
+  if (Array.isArray(actual)) {
+    const items = actual.map(scalarString);
+    return Array.isArray(expected) ? expected.some((e) => items.includes(e)) : items.includes(scalarString(expected));
+  }
   if (Array.isArray(expected)) return actual !== undefined && actual !== null && expected.includes(scalarString(actual));
   return actual === expected;
 }
 
 /** Builds the template and matcher variable scope for an incoming event. */
 export function eventVars(
-  event: { id: string; type: string; data: unknown },
+  event: { id: string; type: string; trust?: string; data: unknown },
   session: string,
   linkedSession?: string,
 ): Record<string, unknown> {
@@ -42,6 +46,7 @@ export function eventVars(
     ...dataObj,
     data: dataObj,
     session,
+    trust: event.trust ?? 'private',
     eventId: event.id,
     eventType: event.type,
     ...(linkedSession && { linkedSession }),
@@ -49,7 +54,7 @@ export function eventVars(
 }
 
 /** True when `event` satisfies `trigger.event` and every dot-path matcher in `trigger.match`. */
-export function matchesEvent(trigger: EventTrigger, event: { id: string; type: string; data: unknown }, session: string): boolean {
+export function matchesEvent(trigger: EventTrigger, event: { id: string; type: string; trust?: string; data: unknown }, session: string): boolean {
   if (!matchesEventPattern(trigger.event, event.type)) return false;
   if (!trigger.match) return true;
   const vars = eventVars(event, session);

@@ -11,6 +11,7 @@ export function openStore(path: string, now: () => Date) {
     CREATE TABLE IF NOT EXISTS batch_items (batch TEXT NOT NULL REFERENCES batches(id), document TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', version TEXT NOT NULL, status TEXT NOT NULL, error TEXT, attempt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (batch, document));
     CREATE TABLE IF NOT EXISTS batch_requests (request TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id));
     CREATE TABLE IF NOT EXISTS topics (name TEXT PRIMARY KEY COLLATE NOCASE);
+    CREATE TABLE IF NOT EXISTS emitted_versions (document TEXT NOT NULL, version TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', emitted TEXT NOT NULL, PRIMARY KEY (document, version));
   `);
   const batchFor = (request: string) => (db.prepare('SELECT batch FROM batch_requests WHERE request = ?').get(request) as { batch: string } | undefined)?.batch;
   const settle = db.prepare('UPDATE batch_items SET status = ?, error = ? WHERE batch = ? AND document = ?');
@@ -43,6 +44,14 @@ export function openStore(path: string, now: () => Date) {
     /** The stored spelling of a topic, matched case-insensitively. */
     topic: (name: string) => (db.prepare('SELECT name FROM topics WHERE name = ?').get(name) as { name: string } | undefined)?.name,
     addTopic: (name: string) => void db.prepare('INSERT OR IGNORE INTO topics (name) VALUES (?)').run(name),
+    wasEmitted: (document: string, version: string) => Boolean(db.prepare('SELECT 1 FROM emitted_versions WHERE document = ? AND version = ?').get(document, version)),
+    markEmitted: (document: string, version: string, name: string) => void db.prepare('INSERT OR IGNORE INTO emitted_versions (document, version, name, emitted) VALUES (?, ?, ?, ?)').run(document, version, name, now().toISOString()),
+    lastEmitted: (document: string) => db.prepare('SELECT version, name FROM emitted_versions WHERE document = ? ORDER BY rowid DESC LIMIT 1').get(document) as { version: string; name: string } | undefined,
+    recordDone(document: string, name: string, version: string) {
+      const id = randomUUID();
+      db.prepare('INSERT INTO batches (id, created) VALUES (?, ?)').run(id, now().toISOString());
+      db.prepare("INSERT INTO batch_items (batch, document, name, version, status, error, attempt) VALUES (?, ?, ?, ?, 'done', NULL, 0)").run(id, document, name, version);
+    },
     close: () => db.close(),
   };
 }
