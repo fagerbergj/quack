@@ -97,6 +97,25 @@ function issueCommentEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof 
   };
 }
 
+// Completed check suites map to the PR's checks_completed event; branch pushes without an open PR carry no usable pull_requests entry.
+function checksCompletedEvent(id: string, p: Obj, r: NonNullable<ReturnType<typeof repoInfo>>): DomainEvent | undefined {
+  if (p.action !== 'completed') return undefined;
+  const suite = asObj(p.check_suite);
+  if (!suite) return undefined;
+  const prs = Array.isArray(suite.pull_requests) ? suite.pull_requests : [];
+  const pr = prs.map((e) => asObj(e)).find((o) => o && typeof o.number === 'number');
+  if (!pr) return undefined;
+  return {
+    id, type: 'github.pr.checks_completed', trust: r.trust,
+    data: {
+      owner: r.owner, repo: r.repo, fullRepo: r.fullRepo, isPrivate: r.isPrivate,
+      number: pr.number, headSha: str(suite.head_sha), headBranch: str(suite.head_branch),
+      conclusion: str(suite.conclusion).toLowerCase(), status: str(suite.status), checkSuiteId: suite.id,
+      url: str(suite.url) || `https://github.com/${r.fullRepo}/pull/${pr.number}`,
+    },
+  };
+}
+
 /** Translates a verified GitHub webhook payload into a typed, trust-tagged `DomainEvent` for the distributor event bus. */
 export function webhookEventFor(event: string | undefined, payload: Obj, deliveryId: string): DomainEvent | undefined {
   const r = repoInfo(payload);
@@ -106,5 +125,6 @@ export function webhookEventFor(event: string | undefined, payload: Obj, deliver
   if (event === 'pull_request') return prEvent(id, payload, r);
   if (event === 'pull_request_review') return reviewSubmittedEvent(id, payload, r);
   if (event === 'issue_comment') return issueCommentEvent(id, payload, r);
+  if (event === 'check_suite') return checksCompletedEvent(id, payload, r);
   return undefined;
 }
