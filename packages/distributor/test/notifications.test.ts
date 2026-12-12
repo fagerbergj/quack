@@ -111,7 +111,7 @@ test('finished-run pushes use manifest-contributed kind labels and include the a
   dirs.push(dir);
   const bySession: Record<string, Array<{ kind: string; version: number; summary?: string }>> = {
     'github:o/r#42': [{ kind: 'github.review', version: 1, summary: 'Approve · no findings' }],
-    'github:o/r#43': [{ kind: 'github.pr_body', version: 1, summary: 'Fix push labels' }],
+    'github:o/r#43': [{ kind: 'github.pr', version: 1, summary: 'Fix push labels' }],
     'research:abc': [{ kind: 'research.report', version: 1, summary: 'South Shore recommends arriving early.' }],
     'contracts:c1': [{ kind: 'contract.spec', version: 1, summary: 'Schema v2' }],
     'remarkable:n1': [{ kind: 'remarkable.transcript', version: 1, summary: 'Architecture · 4 pages' }],
@@ -145,7 +145,7 @@ test('finished-run pushes use manifest-contributed kind labels and include the a
   for (const s of Object.keys(bySession)) await push.notify(s, [ended('succeeded', 1)]);
   assert.deepEqual(sent, [
     { title: 'Review ready: Add eval leaderboard', body: 'Approve · no findings' },
-    { title: 'PR ready: Draft PR', body: 'Fix push labels' },
+    { title: 'Pull request ready: Draft PR', body: 'Fix push labels' },
     { title: 'Research done: Hospital guidance', body: 'South Shore recommends arriving early.' },
     { title: 'Contract ready: Report contract', body: 'Schema v2' },
     { title: 'Transcribed: Weekly notes', body: 'Architecture · 4 pages' },

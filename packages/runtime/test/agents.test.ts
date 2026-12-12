@@ -44,7 +44,7 @@ test('the shipped reviewer and implementer profiles load isolated with preloaded
 
   const implementer = await agentSpec(parseDefinition(profileDef('implementer'), deployment, catalog), catalog);
   const impSections = implementer.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>);
-  assert.match(impSections.find((s) => s.key === 'skill_implementer')!.render(), /^You make one change to a pull request/);
+  assert.match(impSections.find((s) => s.key === 'skill_implementer')!.render(), /^You implement scoped changes/);
   const impTools = implementer.extensions!.flatMap((e) => e.tools ?? []);
   for (const name of ['checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'bash', 'write']) {
     assert.ok(impTools.some((t) => t.name === name && t.deferred === undefined), `${name} must be eager on implementer profile`);
