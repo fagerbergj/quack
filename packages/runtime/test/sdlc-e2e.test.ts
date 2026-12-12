@@ -248,3 +248,121 @@ test('artifact-driven PR delivery triggers review with propagated trust and CI f
   assert.equal(submissions.length, 2);
   assert.deepEqual(submissions[1], { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public', input: 'CI failed on acme/widgets#42 (sha1)' });
 });
+
+test('Dependabot PR CI automation routes green to review without label and red to implementer without overlapping ci-to-fix', async () => {
+  const submissions: Array<{ key: string; agent: string; trust: string | null; input: string }> = [];
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    const u = new URL(url);
+    const m = /^\/sessions\/([^/]+)(\/invocations)?$/.exec(u.pathname);
+    const key = m ? decodeURIComponent(m[1]!) : '';
+    const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { input: string };
+    submissions.push({ key, agent: u.searchParams.get('agent') ?? '', trust: u.searchParams.get('trust'), input: body.input });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const prs: Record<number, Record<string, unknown>> = {
+    50: { number: 50, state: 'open', draft: false, title: 'build(deps): bump vitest', user: { login: 'dependabot[bot]' }, base: { ref: 'main' }, labels: [], html_url: 'https://github.com/acme/widgets/pull/50' },
+    51: { number: 51, state: 'open', draft: false, title: 'build(deps): bump typescript', user: { login: 'dependabot[bot]' }, base: { ref: 'main' }, labels: [], html_url: 'https://github.com/acme/widgets/pull/51' },
+    52: { number: 52, state: 'closed', draft: false, title: 'build(deps): old bump', user: { login: 'dependabot[bot]' }, base: { ref: 'main' }, labels: [], html_url: 'https://github.com/acme/widgets/pull/52' },
+    42: { number: 42, state: 'open', draft: false, title: 'feat: TTL', user: { login: 'jason' }, base: { ref: 'main' }, labels: [], html_url: 'https://github.com/acme/widgets/pull/42' },
+  };
+  const ghApp: GithubApp = {
+    ...stubGithubApp,
+    asInstallation: async (_o, _r, _m, path) => {
+      const m = /\/pulls\/(\d+)$/.exec(path);
+      return { status: 200, json: (m ? prs[Number(m[1])] : {}) ?? {}, link: '' };
+    },
+  };
+
+  const stream = appStream(async () => new Set(['github', 'schedules']));
+  const schedules = createSchedulesService({
+    distributorUrl: 'http://distributor',
+    dbPath: ':memory:',
+    fetch: fetchStub,
+    subscribe: stream.subscriber('schedules', ['*']),
+    jobs: {
+      'sdlc/dependabot-review': {
+        agent: 'quack',
+        on: { event: 'github.pr.checks_completed', match: { author: 'dependabot[bot]', state: 'open', conclusion: 'success', appSlug: 'github-actions' } },
+        whenBusy: 'queue',
+        sessionKey: 'github:{{fullRepo}}#{{number}}',
+        dedupeKey: 'dependabot-review:{{fullRepo}}#{{number}}:{{headSha}}',
+        title: 'Review {{fullRepo}}#{{number}}: {{title}}',
+        input: 'Review Dependabot PR {{fullRepo}}#{{number}} ({{title}}) at {{headSha}}',
+      },
+      'sdlc/dependabot-ci-fix': {
+        agent: 'quack',
+        on: { event: 'github.pr.checks_completed', match: { author: 'dependabot[bot]', state: 'open', conclusion: 'failure', appSlug: 'github-actions' }, when: { maxRounds: 3, roundKey: 'dep-ci:{{fullRepo}}#{{number}}' } },
+        whenBusy: 'queue',
+        sessionKey: 'impl:{{fullRepo}}#{{number}}',
+        dedupeKey: 'dependabot-fix:{{fullRepo}}#{{number}}:{{headSha}}',
+        title: 'Fix CI {{fullRepo}}#{{number}}: {{title}}',
+        input: 'Fix Dependabot CI failure on {{fullRepo}}#{{number}} at {{headSha}}',
+      },
+      'sdlc/ci-to-fix': {
+        agent: 'quack',
+        on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure', isDependabot: false }, when: { maxRounds: 3, roundKey: 'ci:{{fullRepo}}#{{number}}' } },
+        whenBusy: 'queue',
+        sessionKey: '{{linkedSession}}',
+        input: 'Fix linked CI failure on {{fullRepo}}#{{number}} at {{headSha}}',
+      },
+    },
+  });
+  cleanups.push(() => { void schedules.stop(); });
+
+  const gh = createGithubService(ghApp, {
+    webhookSecret: SECRET,
+    distributorUrl: 'http://distributor',
+    label: 'quack:review',
+    agent: 'quack',
+    webhookRouting: 'events',
+    emit: (ev) => stream.emit(ev),
+    fetch: fetchStub,
+  });
+  cleanups.push(() => { void gh.stop(); });
+  const srv = serveApp(gh).listen(0, '127.0.0.1');
+  await new Promise((r) => srv.once('listening', r));
+  cleanups.push(() => { srv.close(); });
+  const webhookUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/webhook`;
+  const repo = { owner: { login: 'acme' }, name: 'widgets', full_name: 'acme/widgets', private: false };
+
+  const sendSuite = async (delivery: string, prNumber: number, conclusion: string, headSha: string, appSlug = 'github-actions') => {
+    const raw = JSON.stringify({
+      action: 'completed',
+      repository: repo,
+      check_suite: { id: prNumber, status: 'completed', conclusion, head_sha: headSha, head_branch: 'dependabot/npm/x', app: { slug: appSlug }, pull_requests: [{ id: prNumber, number: prNumber }] },
+    });
+    const res = await fetch(webhookUrl, { method: 'POST', headers: { 'x-github-event': 'check_suite', 'x-github-delivery': delivery, 'x-hub-signature-256': sign(raw) }, body: raw });
+    await flushMicrotasks();
+    return res.status;
+  };
+
+  // Green GitHub Actions check suite on open Dependabot PR routes directly to reviewer without any label.
+  assert.equal(await sendSuite('dep-1', 50, 'success', 'sha-50a'), 202);
+  assert.equal(submissions.length, 1);
+  assert.deepEqual(submissions[0], { key: 'github:acme/widgets#50', agent: 'quack', trust: 'public', input: 'Review Dependabot PR acme/widgets#50 (build(deps): bump vitest) at sha-50a' });
+
+  // Duplicate check suite on the same headSha is deduped, and non-github-actions or closed PR suites are ignored.
+  assert.equal(await sendSuite('dep-1b', 50, 'success', 'sha-50a'), 202);
+  assert.equal(await sendSuite('dep-2', 50, 'success', 'sha-50b', 'codecov'), 202);
+  assert.equal(await sendSuite('dep-3', 52, 'success', 'sha-52'), 202);
+  assert.equal(submissions.length, 1);
+
+  // Red GitHub Actions check suite on Dependabot PR routes to implementer; even after pr:51 is linked, ci-to-fix does not double-fire.
+  assert.equal(await sendSuite('dep-4', 51, 'failure', 'sha-51a'), 202);
+  assert.equal(submissions.length, 2);
+  assert.deepEqual(submissions[1], { key: 'impl:acme/widgets#51', agent: 'quack', trust: 'public', input: 'Fix Dependabot CI failure on acme/widgets#51 at sha-51a' });
+
+  await stream.publish('impl:acme/widgets#51', [{ seq: 1, id: 'artifact:github.pr:1:delivered', at: 1, type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Pushed', link: 'https://github.com/acme/widgets/pull/51' } }]);
+  await flushMicrotasks();
+  assert.equal(await sendSuite('dep-5', 51, 'failure', 'sha-51b'), 202);
+  assert.equal(submissions.length, 3, 'second failure on linked Dependabot PR fires only dependabot-ci-fix, not ci-to-fix');
+  assert.equal(submissions[2]!.key, 'impl:acme/widgets#51');
+
+  // Non-Dependabot linked PR still routes via ci-to-fix.
+  await stream.publish('impl:acme/widgets#10', [{ seq: 2, id: 'artifact:github.pr:2:delivered', at: 2, type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42' } }]);
+  await flushMicrotasks();
+  assert.equal(await sendSuite('dep-6', 42, 'failure', 'sha-42'), 202);
+  assert.equal(submissions.length, 4);
+  assert.deepEqual(submissions[3], { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public', input: 'Fix linked CI failure on acme/widgets#42 at sha-42' });
+});

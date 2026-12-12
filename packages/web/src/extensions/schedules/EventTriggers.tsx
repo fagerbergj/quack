@@ -15,6 +15,8 @@ const SDLC_ORDER = [
   'push-rereview',
   'review-to-fix',
   'ci-to-fix',
+  'dependabot-review',
+  'dependabot-ci-fix',
   'pr-fix',
 ];
 
@@ -48,6 +50,14 @@ function matchVal(match: EventTriggerDef['match'], key: string): string | undefi
 
 type TriggerSummary = { when: string; chip?: string; destination: string };
 
+function formatChecksEvent(m: EventTriggerDef['match']): { when: string; chip?: string } {
+  const c = matchVal(m, 'conclusion');
+  const author = matchVal(m, 'author');
+  if (c === 'failure') return { when: 'CI checks fail', chip: author };
+  if (c === 'success') return { when: 'CI checks pass', chip: author };
+  return { when: 'CI checks complete', chip: author ?? c };
+}
+
 function formatGithubEvent(on: EventTriggerDef): { when: string; chip?: string } | undefined {
   const m = on.match;
   if (on.event === 'github.issue.labeled') return { when: 'Issue labeled', chip: matchVal(m, 'label') };
@@ -59,12 +69,7 @@ function formatGithubEvent(on: EventTriggerDef): { when: string; chip?: string }
     if (state === 'approved') return { when: 'Review approved' };
     return { when: 'PR review submitted', chip: state };
   }
-  if (on.event === 'github.pr.checks_completed') {
-    const c = matchVal(m, 'conclusion');
-    if (c === 'failure') return { when: 'CI checks fail' };
-    if (c === 'success') return { when: 'CI checks pass' };
-    return { when: 'CI checks complete', chip: c };
-  }
+  if (on.event === 'github.pr.checks_completed') return formatChecksEvent(m);
   if (on.event === 'github.issue_comment') {
     const target = m?.isPr === true ? 'on PR' : m?.isPr === false ? 'on issue' : '';
     return { when: `Comment ${target}`.trim(), chip: matchVal(m, 'command') };

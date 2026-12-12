@@ -428,6 +428,13 @@ test('Event triggers group by namespace, show readable summaries with expandable
 test('Schedules view switcher separates Upcoming runs and Event triggers when both are present', async () => {
   server([
     s('daily', { cron: '0 7 * * *', times: undefined }),
+    s('sdlc/dependabot-review', {
+      agent: 'quack',
+      times: undefined,
+      nextRun: null,
+      on: { event: 'github.pr.checks_completed', match: { author: 'dependabot[bot]', conclusion: 'success' } },
+      sessionKey: 'github:{{fullRepo}}#{{number}}',
+    }),
     s('sdlc/ci-to-fix', {
       agent: 'quack',
       times: undefined,
@@ -439,14 +446,18 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
   render(<Schedules rows={undefined} />);
   const switcher = await screen.findByRole('group', { name: 'Schedules view' });
   const upcomingTab = within(switcher).getByRole('button', { name: 'Upcoming (1)' });
-  const triggersTab = within(switcher).getByRole('button', { name: 'Triggers (1)' });
+  const triggersTab = within(switcher).getByRole('button', { name: 'Triggers (2)' });
   expect(upcomingTab).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'SDLC triggers' })).toBeNull();
 
   await userEvent.click(triggersTab);
   expect(triggersTab).toHaveAttribute('aria-pressed', 'true');
-  expect(screen.getByRole('region', { name: 'SDLC triggers' })).toHaveTextContent('CI checks fail');
+  const sdlc = screen.getByRole('region', { name: 'SDLC triggers' });
+  expect(sdlc).toHaveTextContent('CI checks fail');
+  expect(sdlc).toHaveTextContent('Dependabot review');
+  expect(sdlc).toHaveTextContent('CI checks pass');
+  expect(sdlc).toHaveTextContent('dependabot[bot]');
   expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 

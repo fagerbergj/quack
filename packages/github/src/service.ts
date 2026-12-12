@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { invocationRequest, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { invocationRequest, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { allReviews, reviewFeedback } from './feedback.ts';
 import { fixQueued, fixRefused, fixSteered, noticeFor, reviewQueued, reviewRefused, settled } from './notice.ts';
@@ -266,6 +266,38 @@ async function dispatchLegacyWebhook(
   send(res, status, { session: trigger.sessionKey, status: upstream.status, ...(status === 202 ? { queued: true } : { noticed: true }) });
 }
 
+function prEnrichmentFields(pr: Record<string, unknown>): Record<string, unknown> {
+  const user = pr.user as { login?: unknown } | undefined;
+  const base = pr.base as { ref?: unknown } | undefined;
+  const author = typeof user?.login === 'string' ? user.login : '';
+  const labels = Array.isArray(pr.labels)
+    ? pr.labels.map((l) => (typeof (l as { name?: unknown })?.name === 'string' ? (l as { name: string }).name : '')).filter(Boolean)
+    : undefined;
+  return {
+    ...(author && { author, isDependabot: author.toLowerCase() === 'dependabot[bot]' }),
+    ...(typeof pr.state === 'string' && { state: pr.state }),
+    ...(typeof pr.draft === 'boolean' && { draft: pr.draft }),
+    ...(typeof pr.title === 'string' && { title: pr.title }),
+    ...(typeof base?.ref === 'string' && { baseRef: base.ref }),
+    ...(labels && { labels }),
+    ...(typeof pr.html_url === 'string' && pr.html_url && { url: pr.html_url }),
+  };
+}
+
+// Best-effort PR lookup for check_suite webhooks, whose pull_requests stubs omit author, state, title, and labels.
+async function enrichChecksCompleted(app: GithubApp, event: DomainEvent): Promise<DomainEvent> {
+  const { owner, repo, number } = event.data;
+  if (typeof owner !== 'string' || !owner || typeof repo !== 'string' || !repo || typeof number !== 'number') return event;
+  try {
+    const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
+    if (!pr || typeof pr !== 'object' || Array.isArray(pr)) return event;
+    return { ...event, data: { ...event.data, ...prEnrichmentFields(pr as Record<string, unknown>) } };
+  } catch (err) {
+    console.warn(`github: could not enrich check_suite for ${owner}/${repo}#${number}: ${String(err)}`);
+    return event;
+  }
+}
+
 async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, state: RunState, states: States, queue: WorkQueue) {
   const body = await raw(req);
   if (!verifySignature(config.webhookSecret, body, req.headers['x-hub-signature-256'] as string | undefined)) return send(res, 401, { error: 'bad signature' });
@@ -273,7 +305,8 @@ async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp
   const hook = JSON.parse(body.toString('utf8'));
   const delivery = String(req.headers['x-github-delivery'] ?? '');
   // Consumers deduplicate at-least-once deliveries on stable `github:<delivery>` ids; switch to webhookRouting="events" when moving legacy PR triggers to schedules.
-  const domainEvent = webhookEventFor(event, hook, delivery);
+  const rawEvent = webhookEventFor(event, hook, delivery);
+  const domainEvent = rawEvent?.type === 'github.pr.checks_completed' ? await enrichChecksCompleted(app, rawEvent) : rawEvent;
   const planDecision = await resolvePendingPlanFromWebhook(app, config, domainEvent);
   if (planDecision) return send(res, 202, { session: planDecision.session, planDecision: planDecision.choice });
   if (domainEvent) config.emit?.(domainEvent);
