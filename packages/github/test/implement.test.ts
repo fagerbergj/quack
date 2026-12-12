@@ -55,7 +55,7 @@ async function work(responses: (ctx: { repo: () => string; seen: string[] }) => 
   const models = createModels();
   models.setProvider(faux.provider);
   const m = faux.getModel();
-  const extensions = [CodingTools, ...githubSessionExtensions({ role: 'implementer', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })];
+  const extensions = [CodingTools, ...githubSessionExtensions({ serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })];
   const session = await openSession({ dir: await tmp(), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions } });
   workspace = session.workspace;
   return { session, service, bare, head, seen };

@@ -89,7 +89,7 @@ const linkHook = () => {
   });
 };
 
-export type GithubSessionConfig = SessionConfig & { /** `'all'` installs review, plan, and implement tools together; `'reviewer'` (default) or `'implementer'` install only one half. */ role?: 'all' | 'reviewer' | 'implementer'; /** When true, tools are registered deferred for on-demand activation via `load_skill` or `tool_search`. */ deferred?: boolean };
+export type GithubSessionConfig = SessionConfig & { /** When true, tools are registered deferred for on-demand activation via `load_skill` or `tool_search`. */ deferred?: boolean };
 
 let unregister: (() => void) | undefined;
 let unregisterPlan: (() => void) | undefined;
@@ -108,35 +108,19 @@ function postGate(config: GithubSessionConfig) {
 /** The GitHub extension's session half: checkout, judged artifacts (review, plan, PR), and their delivery/approval gates. */
 export function githubSessionExtensions(config: GithubSessionConfig): Extension[] {
   const defer = Boolean(config.deferred);
-  if (config.role === 'all') {
-    judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip, optional: true });
-    judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
-    judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
-    unregister?.();
-    unregister = gate('artifact.sealed', postGate(config));
-    unregisterPlan?.();
-    unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
-    return [
-      rootOnlyExtension(defineExtension({
-        name: 'github',
-        tools: deferTools([checkoutTool(config), checkoutTaskTool(config), deliverTool(config)], defer),
-        hooks: [linkHook(), awaitingPlanApproval(planKind)],
-      })),
-      artifactsExtension([reviewKind, prBodyKind, prKind, planKind], { deferred: defer }),
-    ];
-  }
-  if (config.role === 'implementer') {
-    judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
-    judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
-    unregisterPlan?.();
-    unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
-    return [
-      rootOnlyExtension(defineExtension({ name: 'github', tools: deferTools([checkoutTaskTool(config), deliverTool(config)], defer), hooks: [awaitingPlanApproval(planKind)] })),
-      artifactsExtension([prBodyKind, prKind, planKind], { deferred: defer }),
-    ];
-  }
-  judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip });
+  judged(reviewKind.kind, { rubric: reviewerRubric, declaration: reviewDeclaration, inputs: reviewInputs(config.repoDir), refuse: refuseAfterSkip, optional: true });
+  judged(PLAN_KIND, { rubric: planRubric, declaration: planDeclaration, inputs: planInputs(config.repoDir), optional: true });
+  judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
   unregister?.();
   unregister = gate('artifact.sealed', postGate(config));
-  return [rootOnlyExtension(defineExtension({ name: 'github', tools: deferTools([checkoutTool(config)], defer), hooks: [linkHook()] })), artifactsExtension([reviewKind], { deferred: defer })];
+  unregisterPlan?.();
+  unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
+  return [
+    rootOnlyExtension(defineExtension({
+      name: 'github',
+      tools: deferTools([checkoutTool(config), checkoutTaskTool(config), deliverTool(config)], defer),
+      hooks: [linkHook(), awaitingPlanApproval(planKind)],
+    })),
+    artifactsExtension([reviewKind, prBodyKind, prKind, planKind], { deferred: defer }),
+  ];
 }

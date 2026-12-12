@@ -24,7 +24,6 @@
     },
     "delivery": {},
     "github": {
-      "role": "all",
       "deferred": true,
       "prDelivery": {
         "pushMode": "on_rubric_pass"
