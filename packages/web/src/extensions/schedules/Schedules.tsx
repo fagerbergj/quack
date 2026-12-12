@@ -194,28 +194,34 @@ function buildSchedulePayload(target: string, sessionKey: string, cron: string, 
 }
 
 function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
-  const { data } = useLoad(listTargets, [], NO_TARGETS);
-  const agentOptions = data.agents.length ? data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]) : ['quack'];
+  const { data, error: loadError } = useLoad(listTargets, [], NO_TARGETS);
+  const agentOptions = data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]);
   const workflowOptions = data.workflows.map((w) => w.name);
-  const [target, setTarget] = useState('agent:quack');
+  const firstTarget = agentOptions[0] ? `agent:${agentOptions[0]}` : workflowOptions[0] ? `workflow:${workflowOptions[0]}` : '';
+  const [pickedTarget, setPickedTarget] = useState('');
+  const target = pickedTarget || firstTarget;
   const [cron, setCron] = useState('0 8 * * *');
   const [tz, setTz] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
   const [sessionKey, setSessionKey] = useState('');
   const [input, setInput] = useState('');
-  const { busy, error, go } = useAction(async () => {
+  const { busy, error: submitError, go } = useAction(async () => {
     const id = `ui-${crypto.randomUUID().slice(0, 8)}`;
     await upsertSchedule(id, buildSchedulePayload(target, sessionKey, cron, tz, input));
   }, onCreated);
-  const ready = Boolean(cron.trim() && input.trim());
+  const ready = Boolean(target && cron.trim() && input.trim());
+  const error = submitError || (loadError ? `Could not load targets: ${loadError}` : '');
   return (
     <Modal title="New schedule" onClose={onClose} onSubmit={() => ready && go()} action="Create" busy={busy} error={error}>
       <div className="flex flex-col gap-3">
         <label className="flex flex-col gap-1 text-[13px] text-muted">
           Target
-          <select value={target} onChange={(e) => setTarget(e.target.value)} className={FIELD}>
-            <optgroup label="Agents & profiles">
-              {agentOptions.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}
-            </optgroup>
+          <select value={target} onChange={(e) => setPickedTarget(e.target.value)} disabled={!firstTarget} className={FIELD}>
+            {!firstTarget && <option value="">{loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
+            {agentOptions.length > 0 && (
+              <optgroup label="Agents & profiles">
+                {agentOptions.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}
+              </optgroup>
+            )}
             {workflowOptions.length > 0 && (
               <optgroup label="Workflows">
                 {workflowOptions.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}

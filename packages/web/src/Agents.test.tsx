@@ -210,3 +210,13 @@ test('agent detail shows clickable profiles card on parent and preloaded skill n
   expect(main().queryByRole('button', { name: 'Promote' })).toBeNull();
   expect(main().getByRole('link', { name: /quack/i })).toHaveAttribute('href', '#/agents/quack');
 });
+
+test('a failing GET /workflows surfaces an error instead of silently hiding workflows', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+    if (url === 'workflows') return new Response(JSON.stringify({ detail: 'workflows failed' }), { status: 500 });
+    return Response.json({ sessions: [] });
+  }));
+  open('#/agents');
+  expect(await main().findByRole('alert')).toHaveTextContent(/workflows failed/);
+});

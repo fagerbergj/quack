@@ -317,3 +317,21 @@ test('New schedule modal lets the user pick a workflow or agent target and PUTs 
   expect(puts[0]!.body).toMatchObject({ workflow: 'sleeper.lineup', cron: '0 9 * * 0', input: 'Run Sunday lineup' });
   expect(puts[0]!.body.agent).toBeUndefined();
 });
+
+test('New schedule modal surfaces target-load errors and does not submit without loaded targets', async () => {
+  const puts: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === 'agents') return new Response(JSON.stringify({ detail: 'distributor down' }), { status: 503 });
+    if (url === 'workflows') return Response.json({ workflows: [] });
+    if (init?.method === 'PUT') return puts.push(url), Response.json({}, { status: 201 });
+    return Response.json({ schedules: [] });
+  }));
+  render(<Schedules rows={undefined} />);
+  await userEvent.click(await screen.findByRole('button', { name: 'New schedule' }));
+  const dialog = screen.getByRole('dialog', { name: 'New schedule' });
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/distributor down/);
+  expect(within(dialog).getByLabelText('Target')).toBeDisabled();
+  await userEvent.type(within(dialog).getByLabelText('Input'), 'Run it');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+  expect(puts).toEqual([]);
+});

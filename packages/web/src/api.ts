@@ -69,14 +69,15 @@ export async function listAll<T>(path: string, field: string, q?: string, orderB
 // A page token only fits the order it was issued under, so every page of one list carries the same orderBy.
 export const listSessions = (q?: string) => listAll<Session>('sessions', 'sessions', q, 'lastActivity');
 export const listAgents = async () => (await json<{ agents: AgentSummary[] }>(await apiFetch('agents'))).agents;
+// Older distributors without GET /workflows answer 404; other failures propagate so callers surface errors.
 export async function listWorkflows(): Promise<WorkflowSummary[]> {
-  const res = await apiFetch('workflows').catch(() => undefined);
-  if (!res?.ok) return [];
-  const body = (await res.json().catch(() => null)) as { workflows?: unknown } | null;
-  return Array.isArray(body?.workflows) ? (body.workflows as WorkflowSummary[]) : [];
+  const res = await apiFetch('workflows');
+  if (res.status === 404) return [];
+  const body = await json<{ workflows?: WorkflowSummary[] }>(res);
+  return Array.isArray(body.workflows) ? body.workflows : [];
 }
 export async function listTargets(): Promise<{ agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] }> {
-  const [agents, workflows] = await Promise.all([listAgents().catch(() => []), listWorkflows()]);
+  const [agents, workflows] = await Promise.all([listAgents(), listWorkflows()]);
   const targets = [...new Set([...agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]), ...workflows.map((w) => w.name)])].sort();
   return { agents, workflows, targets };
 }
