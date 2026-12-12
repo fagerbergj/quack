@@ -11,10 +11,10 @@ export { gateGenerations, hasPendingWork, inSessionSlot, observeGeneration, onGe
 export { isRootOnlyExtension, isRootOnlyTool, rootOnlyExtension, rootOnlyTool } from './root-only.ts';
 export { expandProfiles, matchesEventPattern, minTrust, resolveWorkflowBundle, workflowBundles, type AgentProfileSpec, type App, type AppContext, type ArtifactNotification, type DomainEvent, type PageRoute, type Action, type ActionContext, type ContributedWorkflow, type ContributedWorkflows, type DeploymentView, type Dispatch, type DispatchingExtension, type Resume, type SubmitResult, type TrustLevel, type EvalAdapter, type EvalService, type ExtensionManifest, type LoopEvent, type ProxiedService, type RecordedSession, type RunEnded, type WorkflowBundle, type WorkflowSpec } from './manifest.ts';
 export { duplicateTargetProblems, expandBundleProfiles, loadAgentBundles, resolveTargetBundle, type AgentBundleRecord, type ResolvedBundleTarget, type TargetAgentLike } from './bundles.ts';
-export { appEndpoint, evalHttpService, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, type SessionSubmission } from './http.ts';
+export { appEndpoint, evalHttpService, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, sessionCallOf, SESSION_CALL_HEADER, type SessionSubmission } from './http.ts';
 export { checkedSettings, extensionDbPath, extensionEntry, readDeploymentFile, storeFor, type DeploymentFile, type ExtensionEntry, type StoreChoice, type StoreEntry } from './extensions.ts';
 export { PageError, pageCursor } from './page.ts';
-export { isSessionKey, SESSION_KEY } from './session-key.ts';
+export { isPlanningSessionKey, isSessionKey, SESSION_KEY } from './session-key.ts';
 export { escapeTerm, unescapeTerm } from './query.ts';
 export { approvalOpenedData, artifactDeliveredData, artifactSealedData, assertSealFits, eventBytes, EVENT_MAX_BYTES } from './channel.ts';
 export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './title.ts';

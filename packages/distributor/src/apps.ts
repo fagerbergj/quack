@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extensionDbPath, inProcessFetch, matchesEventPattern, minTrust, sendProblem, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent, type TrustLevel } from '@quack/sdk';
+import { extensionDbPath, inProcessFetch, matchesEventPattern, minTrust, sendProblem, SESSION_CALL_HEADER, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent, type TrustLevel } from '@quack/sdk';
 import { sessionToken } from './credentials.ts';
 
 const sendFailure = (res: ServerResponse, err: unknown) => (res.headersSent ? res.destroy() : sendProblem(res, 500, err instanceof Error ? err.message : String(err)));
@@ -20,6 +20,9 @@ export function appsGateway(apps: Record<string, App>, sessionOf: (token: string
     const presented = sessionToken(req);
     const session = presented === undefined ? undefined : sessionOf(presented);
     if (presented !== undefined && session === undefined) return sendProblem(res, 401, 'unauthorized'), true;
+    // The resolved session rides on the request so the app can scope a session's call to the caller's own data; a client-presented value never does.
+    if (session === undefined) delete req.headers[SESSION_CALL_HEADER];
+    else req.headers[SESSION_CALL_HEADER] = session;
     const app = Object.hasOwn(apps, name) ? apps[name] : undefined;
     // URL resolves `..` and `%2e`; a path leaving /apps/<name> would reach another app's routes.
     const target = new URL(req.url!, 'http://x');
