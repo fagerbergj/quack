@@ -7,6 +7,8 @@ import { MOCKUP_KIND } from './spec.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'mockups',
+  // Public planning sessions co-produce mockup.html; the app scopes session calls to the caller's own mockup.
+  trust: 'public',
   actions: [designMockup],
   artifactNotifications: [{ kind: MOCKUP_KIND, label: 'Mockup ready' }],
   session: (config) => mockupsSessionExtensions({ deferred: deferredFromConfig(config) }),

@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, type Extension, type ToolExecutionApi, type ToolRegistration } from '@earendil-works/pi-durable';
-import { artifactsExtension, deferTools, gate, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { artifactsExtension, deferTools, gate, isPlanningSessionKey, sealedVersion, setDefaultSessionTitle, type ArtifactKind, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { awaitingMockupApproval, proposeMockupVersion, supersedeMockupProposals } from './approval.ts';
 import { askDesignQuestionTool } from './ask.ts';
 import { MOCKUP_KIND, MOCKUP_PATH, parseMockupMeta, summarizeMockup, validateMockupHtml } from './spec.ts';
@@ -40,7 +40,8 @@ export function mockupsSessionExtensions(opts: { deferred?: boolean } = {}): Ext
     const artifact = await sealedVersion(host.api, MOCKUP_KIND, event.data.version, host.ctx);
     if (!artifact) return undefined;
     const meta = parseMockupMeta(artifact.content);
-    if (meta.title) await setDefaultSessionTitle(host.api, meta.title, host.ctx);
+    // A planning session keeps the title its trigger gave it; only a mockup session takes the mockup's title.
+    if (meta.title && !isPlanningSessionKey(process.env.QUACK_SESSION_KEY)) await setDefaultSessionTitle(host.api, meta.title, host.ctx);
     const outcome = await proposeMockupVersion(artifact, host.api, host.ctx);
     return outcome.isError ? { kind: 'continue', feedback: outcome.text } : { kind: 'pass', note: outcome.text };
   }, { timeoutMs: 60 * 60_000 });

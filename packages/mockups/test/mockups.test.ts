@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { buildEvidence, codeResults, score } from '@quack/judge';
-import { Approvals, Artifacts, latestSealed, resolveApproval, sealedVersions } from '@quack/sdk';
+import { Approvals, Artifacts, latestSealed, resolveApproval, sealedVersions, SESSION_CALL_HEADER } from '@quack/sdk';
 import { openSession } from '@quack/session';
 import {
   designMockup,
@@ -212,6 +212,47 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
   assert.match(started.session, /^mockups:/);
   assert.equal(started.title, 'Personal finance dashboard');
   assert.ok(posted?.url.includes('agent=quack'));
+});
+
+test('a session-stamped mockupsApp call reads only the own-session mockup, never the catalog', async () => {
+  const routes: Record<string, unknown> = {
+    '/sessions/impl%3Aacme%2Fwidgets%2310': { key: 'impl:acme/widgets#10', title: 'Implement acme/widgets#10', state: 'running' },
+    '/sessions/impl%3Aacme%2Fwidgets%2310/artifacts?q=kind%3Amockup.*&pageSize=1000': {
+      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
+    },
+    '/sessions/impl%3Aacme%2Fwidgets%2310/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
+    '/sessions/review%3Ax/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [] },
+    '/sessions/review%3Ax/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
+    '/sessions/mockups%3Am1': { key: 'mockups:m1', title: 'Fallback' },
+    '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
+      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
+    },
+    '/sessions/mockups%3Am1/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
+  };
+  const fakeFetch = (async (url: string) => {
+    const path = url.replace('http://dist.test', '');
+    if (!(path in routes)) return new Response('not found', { status: 404 });
+    return new Response(JSON.stringify(routes[path]), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as unknown as typeof fetch;
+  const app = mockupsApp({ distributorUrl: 'http://dist.test', dataDir: '/tmp', fetch: fakeFetch, settings: {}, logger: { info() {}, warn() {}, error() {} } } as never);
+  const callApp = async (path: string, session?: string) => {
+    let status = 0;
+    let body = '';
+    const res = {
+      writeHead(code: number) { status = code; return res; },
+      end(chunk?: string) { if (chunk) body += chunk; },
+    } as unknown as ServerResponse;
+    await app.handle({ method: 'GET', url: path, headers: session ? { [SESSION_CALL_HEADER]: session } : {} } as IncomingMessage, res);
+    return { status, json: JSON.parse(body) as { mockups?: unknown[] } };
+  };
+  const own = await callApp('/mockups', 'impl:acme/widgets#10');
+  assert.equal(own.status, 200);
+  assert.deepEqual(own.json.mockups, [{ key: 'impl:acme/widgets#10', title: 'Budget Tracker', draft: 1, pendingApproval: false }]);
+  const ownOne = await callApp('/mockups/impl%3Aacme%2Fwidgets%2310', 'impl:acme/widgets#10');
+  assert.equal(ownOne.status, 200);
+  assert.equal((await callApp('/mockups/mockups%3Am1', 'impl:acme/widgets#10')).status, 404, 'another session mockup is never readable by a session');
+  const empty = await callApp('/mockups', 'review:x');
+  assert.deepEqual(empty.json.mockups, [], 'a session with no sealed mockup sees an empty list');
 });
 
 test('mockupEvalAdapter rubric checks HTML validity, landmark anchors, and Mallard theme tokens', async () => {
