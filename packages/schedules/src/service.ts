@@ -278,7 +278,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const s = JSON.parse(r.def) as Schedule;
     return {
       ...s,
-      lastRun: store.runsOf(r.id, 'fired').at(-1) ?? null,
+      lastRun: s.on ? store.lastFiredAt(r.id) : (store.runsOf(r.id, 'fired').at(-1) ?? null),
       nextRun: s.enabled === false ? null : (nextAfter(s, now())?.toISOString() ?? null),
       missedRuns: store.runsOf(r.id, 'missed'),
       ...(s.on && { rounds: store.listRounds(r.id) }),

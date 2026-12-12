@@ -497,3 +497,21 @@ test('Event trigger modal rejects invalid max rounds or malformed match rules in
   expect(await within(dialog).findByRole('alert')).toHaveTextContent(/expected key=value/i);
   expect(puts).toHaveLength(0);
 });
+
+test('Trigger graph renders safely when a trigger carries a non-ISO lastRun string', async () => {
+  server([
+    s('remarkable/auto-ingest', {
+      agent: undefined,
+      workflow: 'remarkable.ingest',
+      times: undefined,
+      nextRun: null,
+      lastRun: 'f16ef67d-bc98-48fa-b146-1cb110492c71:2026-12-09T00:08:16.136Z',
+      on: { event: 'remarkable.document.changed' },
+      sessionKey: 'remarkable:{{id}}',
+    }),
+  ]);
+  render(<Schedules rows={undefined} />);
+  const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
+  expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
+  expect(graph).toHaveTextContent('f16ef67d-bc98-48fa-b146-1cb110492c71:2026-12-09T00:08:16.136Z');
+});

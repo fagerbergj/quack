@@ -6,6 +6,11 @@ import { TriggerGraph } from './TriggerGraph.tsx';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
+function formatLastRun(raw: string): string {
+  const ms = Date.parse(raw);
+  return Number.isNaN(ms) ? raw : WHEN_FMT.format(new Date(ms));
+}
+
 function matchVal(match: EventTriggerDef['match'], key: string): string | undefined {
   const raw = match?.[key];
   if (raw === undefined) return undefined;
@@ -131,7 +136,7 @@ function TriggerDetails({ s, onToggle, onDelete }: { s: ScheduleItem; onToggle: 
         {s.lastRun && (
           <div className="flex flex-col gap-0.5 sm:col-span-2">
             <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Last ran</dt>
-            <dd className="m-0 text-ink">{WHEN_FMT.format(new Date(s.lastRun))}</dd>
+            <dd className="m-0 text-ink">{formatLastRun(s.lastRun)}</dd>
           </div>
         )}
         <div className="flex flex-col gap-0.5 sm:col-span-2">
