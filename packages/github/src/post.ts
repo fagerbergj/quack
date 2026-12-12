@@ -3,6 +3,7 @@ import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, t
 import { feedback, judged, MAX_GATE_ROUNDS, type Verdict } from '@quack/judge';
 import { Artifacts, artifactsExtension, attachLink, deferTools, gate, hasPendingWork, rootOnlyExtension, sealedVersion, sealedVersions, type GateVerdict, type SealedArtifact } from '@quack/sdk';
 import { checkoutTool, liveHead, PullRequestDoc, type SessionConfig } from './checkout.ts';
+import { IssueDoc } from './issue.ts';
 import { postable } from './inline.ts';
 import { parseReview, reviewInputs, reviewKind } from './review.ts';
 import { reviewDeclaration, reviewerRubric } from './rubric.ts';
@@ -92,7 +93,38 @@ const linkHook = () => {
 export type GithubSessionConfig = SessionConfig & { /** When true, tools are registered deferred for on-demand activation via `load_skill` or `tool_search`. */ deferred?: boolean };
 
 let unregister: (() => void) | undefined;
+let unregisterPlanPost: (() => void) | undefined;
 let unregisterPlan: (() => void) | undefined;
+
+const PLAN_FOOTER = '*Reply `/approve` (or add the `quack:implement` label) to approve and start coding, or `/revise <feedback>` to request changes.*';
+
+// Best-effort: posts a sealed issue plan to GitHub before propose_plan pauses, so humans can review and approve directly on the issue.
+function postPlanGate(config: GithubSessionConfig) {
+  return async (event: { data: SealedArtifact }, p: { api?: ToolExecutionApi; ctx?: Context }): Promise<GateVerdict | undefined> => {
+    if (event.data.kind !== PLAN_KIND) return undefined;
+    const [api, ctx] = [p.api!, p.ctx!];
+    const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
+    if (!work) return undefined;
+    const sealed = await sealedVersion(api, PLAN_KIND, event.data.version, ctx);
+    if (!sealed || sealed.links?.some((l) => l.label === 'Posted')) return undefined;
+    const body = `**Implementation plan (v${sealed.version})**\n\n${sealed.content}\n\n---\n${PLAN_FOOTER}`;
+    const payload = { body, requestId: `${api.conversationId}/plan/v${sealed.version}`, ...(process.env.QUACK_SESSION_KEY && { sessionKey: process.env.QUACK_SESSION_KEY }) };
+    const { owner, repo, number } = work.issue;
+    try {
+      const res = await fetch(`${config.serviceUrl}/issues/${owner}/${repo}/${number}/comments`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${config.serviceToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) return (console.warn(`github: plan comment post failed (${res.status}) for ${owner}/${repo}#${number}`), undefined);
+      const posted = (await res.json().catch(() => ({}))) as { url?: string };
+      if (posted.url) await attachLink(api, PLAN_KIND, sealed.version, { label: 'Posted', url: posted.url }, ctx);
+    } catch (err) {
+      console.warn(`github: could not post plan comment for ${owner}/${repo}#${number}: ${String(err)}`);
+    }
+    return undefined;
+  };
+}
 
 // The post gate reads the version back, so it sees the verdict the judge's gate attached before it.
 function postGate(config: GithubSessionConfig) {
@@ -113,6 +145,8 @@ export function githubSessionExtensions(config: GithubSessionConfig): Extension[
   judged(PR_KIND, { rubric: prRubric, declaration: prDeclaration, inputs: prInputs(config), optional: true, draftOnly: true });
   unregister?.();
   unregister = gate('artifact.sealed', postGate(config));
+  unregisterPlanPost?.();
+  unregisterPlanPost = gate('artifact.sealed', postPlanGate(config));
   unregisterPlan?.();
   unregisterPlan = gate('artifact.sealed', planSealGate(), { timeoutMs: 60 * 60_000 });
   return [

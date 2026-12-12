@@ -10,6 +10,7 @@ import { staleReason } from './stale.ts';
 import { sqliteWaiting } from './waiting-store.ts';
 import { branchMoved, closedIssues, stripMentions, triggerFor, verifySignature, type Trigger } from './webhook.ts';
 import { webhookEventFor } from './webhook-events.ts';
+import { postIssueComment, resolvePendingPlanFromWebhook } from './plan-github.ts';
 
 export type ServiceConfig = {
   webhookSecret: string;
@@ -36,6 +37,8 @@ export type ServiceConfig = {
   emit?: AppContext['emit'];
   /** `'legacy'` (default) runs built-in webhook trigger routing alongside event emission; `'events'` delegates routing entirely to event triggers. */
   webhookRouting?: 'legacy' | 'events';
+  /** Optional public Quack UI origin used to link GitHub plan comments back to Plan Studio. */
+  publicBaseUrl?: string;
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -271,6 +274,8 @@ async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp
   const delivery = String(req.headers['x-github-delivery'] ?? '');
   // Consumers deduplicate at-least-once deliveries on stable `github:<delivery>` ids; switch to webhookRouting="events" when moving legacy PR triggers to schedules.
   const domainEvent = webhookEventFor(event, hook, delivery);
+  const planDecision = await resolvePendingPlanFromWebhook(app, config, domainEvent);
+  if (planDecision) return send(res, 202, { session: planDecision.session, planDecision: planDecision.choice });
   if (domainEvent) config.emit?.(domainEvent);
   if (recordState(states, event, hook)) return send(res, 200, { recorded: true });
   if (config.webhookRouting === 'events') return send(res, domainEvent ? 202 : 200, domainEvent ? { emitted: domainEvent.type } : { ignored: true });
@@ -530,8 +535,24 @@ function failureStatus(err: unknown): number {
   return 500;
 }
 
-// POST /pulls/{owner}/{repo} opens a pull request; POST /pulls/{owner}/{repo}/{number}/reviews posts a review. False for any other path.
-async function createRoute(req: IncomingMessage, res: ServerResponse, app: GithubApp, state: RunState, path: string): Promise<boolean> {
+// POST /issues/{owner}/{repo}/{number}/comments posts an idempotent issue comment (e.g. a sealed implementation plan).
+async function postCommentRoute(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, target: { owner: string; repo: string; number: number }) {
+  const r = await readJson(req);
+  if (!closed(r, ['body', 'requestId', 'sessionKey']) || !nonEmpty(r.body) || !nonEmpty(r.requestId)) {
+    return sendProblem(res, 400, 'need non-empty body and requestId, optional sessionKey, and no other fields');
+  }
+  if (r.sessionKey !== undefined && !nonEmpty(r.sessionKey)) return sendProblem(res, 400, 'sessionKey must be a non-empty string');
+  const out = await postIssueComment(app, target, { body: r.body, requestId: r.requestId, ...(r.sessionKey && { sessionKey: r.sessionKey }) }, config.publicBaseUrl);
+  send(res, out.status, { id: out.id, url: out.url });
+}
+
+// POST /pulls/{owner}/{repo} opens a pull request; POST /pulls/{owner}/{repo}/{number}/reviews posts a review; POST /issues/{owner}/{repo}/{number}/comments posts a comment.
+async function createRoute(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, state: RunState, path: string): Promise<boolean> {
+  const issueComment = /^\/issues\/([\w.-]+)\/([\w.-]+)\/([1-9]\d*)\/comments$/.exec(path);
+  if (issueComment) {
+    await postCommentRoute(req, res, app, config, { owner: issueComment[1]!, repo: issueComment[2]!, number: Number(issueComment[3]) });
+    return true;
+  }
   const m = /^\/pulls\/([\w.-]+)\/([\w.-]+)(?:\/([1-9]\d*)\/reviews)?$/.exec(path);
   if (!m) return false;
   const [, owner, repo, n] = m;
@@ -558,7 +579,7 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): App 
       if (get) return await get();
       const mirror = req.method === 'GET' ? MIRROR_PATH.exec(path) : null;
       if (mirror) return await mirrorPull(res, app, states, mirror);
-      if (req.method === 'POST' && (await createRoute(req, res, app, state, path))) return;
+      if (req.method === 'POST' && (await createRoute(req, res, app, config, state, path))) return;
       if (!(await itemRoute(req, res, app, config, path))) sendProblem(res, 404, 'not found');
     } catch (err) {
       if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
