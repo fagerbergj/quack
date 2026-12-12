@@ -15,8 +15,9 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 }
 
 /** The GitHub app; its webhook is /apps/github/webhook, which GitHub signs instead of presenting a credential. */
-export function mountGithub({ settings, dbPath, deployment, distributorUrl, fetch, env, subscribe }: AppContext): App {
-  const { implementerAgent, issueBase } = checkedSettings<GithubSettings>('github', settings, settingsProblems) ?? {};
+export function mountGithub(ctx: AppContext): App {
+  const { settings, dbPath, deployment, distributorUrl, fetch, env } = ctx;
+  const { implementerAgent, issueBase, webhookRouting } = checkedSettings<GithubSettings>('github', settings, settingsProblems) ?? {};
   const agent = 'reviewer';
   const dataDir = env.QUACK_DATA_DIR ?? '.';
   const store = storeFor(deployment, deployment.extensions?.github?.store, env);
@@ -32,7 +33,9 @@ export function mountGithub({ settings, dbPath, deployment, distributorUrl, fetc
     issueBase,
     statesFile: join(dataDir, 'github-pulls.json'),
     waiting,
-    subscribe,
+    subscribe: (on) => ctx.subscribe(on),
+    emit: ctx.emit ? (ev) => ctx.emit!(ev) : undefined,
+    webhookRouting,
   });
   let stopRedelivery = () => {};
   return {

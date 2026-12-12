@@ -9,6 +9,7 @@ import { waitingQueue, type WaitingStore } from './queue.ts';
 import { staleReason } from './stale.ts';
 import { sqliteWaiting } from './waiting-store.ts';
 import { branchMoved, closedIssues, stripMentions, triggerFor, verifySignature, type Trigger } from './webhook.ts';
+import { webhookEventFor } from './webhook-events.ts';
 
 export type ServiceConfig = {
   webhookSecret: string;
@@ -31,6 +32,10 @@ export type ServiceConfig = {
   queueTimers?: Parameters<typeof waitingQueue>[3];
   /** The run events the app hears; a run that ends retries that session's waiting work at once. */
   subscribe?: AppContext['subscribe'];
+  /** Emits typed, trust-tagged GitHub domain events onto the distributor event stream for `@quack/schedules` triggers. */
+  emit?: AppContext['emit'];
+  /** `'legacy'` (default) runs built-in webhook trigger routing alongside event emission; `'events'` delegates routing entirely to event triggers. */
+  webhookRouting?: 'legacy' | 'events';
 };
 
 const BACKOFF_CAP_MS = 30_000;
@@ -232,14 +237,12 @@ async function queueSteer(app: GithubApp, queue: WorkQueue, q: Queued) {
   if (q.role === 'implementer' && !prior) await comment(app, q, fixSteered).catch((err) => console.warn(`github: could not say on ${q.sessionKey} that /fix was steered: ${String(err)}`));
 }
 
-async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, state: RunState, states: States, queue: WorkQueue) {
-  const body = await raw(req);
-  if (!verifySignature(config.webhookSecret, body, req.headers['x-hub-signature-256'] as string | undefined)) return send(res, 401, { error: 'bad signature' });
-  const event = req.headers['x-github-event'] as string | undefined;
-  const hook = JSON.parse(body.toString('utf8'));
-  if (recordState(states, event, hook)) return send(res, 200, { recorded: true });
+async function dispatchLegacyWebhook(
+  res: ServerResponse, app: GithubApp, config: ServiceConfig, state: RunState, queue: WorkQueue,
+  event: string | undefined, hook: Record<string, unknown>, delivery: string,
+) {
   // The delivery id is the request id, so a redelivery of the same event never starts a second run.
-  const requestId = `github-delivery:${req.headers['x-github-delivery'] ?? ''}`;
+  const requestId = `github-delivery:${delivery}`;
   // Best effort: a missed steer costs a hint, since deliver refuses a stale head anyway, while a throw here would fail the review below.
   const moved = await steerImplementer(app, config, queue, event, hook, requestId).catch((err) => (console.warn(`github: could not check whether a person moved the branch: ${String(err)}`), false));
   const trigger = triggerFor(event, hook, config.label);
@@ -258,6 +261,20 @@ async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp
   if (upstream.ok) return send(res, 202, { session: trigger.sessionKey, status: upstream.status });
   const status = await answerRefusal(app, trigger, upstream, queue, queued);
   send(res, status, { session: trigger.sessionKey, status: upstream.status, ...(status === 202 ? { queued: true } : { noticed: true }) });
+}
+
+async function webhook(req: IncomingMessage, res: ServerResponse, app: GithubApp, config: ServiceConfig, state: RunState, states: States, queue: WorkQueue) {
+  const body = await raw(req);
+  if (!verifySignature(config.webhookSecret, body, req.headers['x-hub-signature-256'] as string | undefined)) return send(res, 401, { error: 'bad signature' });
+  const event = req.headers['x-github-event'] as string | undefined;
+  const hook = JSON.parse(body.toString('utf8'));
+  const delivery = String(req.headers['x-github-delivery'] ?? '');
+  // Consumers deduplicate at-least-once deliveries on stable `github:<delivery>` ids; switch to webhookRouting="events" when moving legacy PR triggers to schedules.
+  const domainEvent = webhookEventFor(event, hook, delivery);
+  if (domainEvent) config.emit?.(domainEvent);
+  if (recordState(states, event, hook)) return send(res, 200, { recorded: true });
+  if (config.webhookRouting === 'events') return send(res, domainEvent ? 202 : 200, domainEvent ? { emitted: domainEvent.type } : { ignored: true });
+  await dispatchLegacyWebhook(res, app, config, state, queue, event, hook, delivery);
 }
 
 // The token a session pushes with: for the named repository only, contents: write only (no workflows), and never stored by an intermediary.
@@ -521,6 +538,7 @@ async function createRoute(req: IncomingMessage, res: ServerResponse, app: Githu
 
 /** `resume` re-arms the work a restart found in the store; `stop` ends the retry timer; `sweep` retries waiting work now. */
 export function createGithubService(app: GithubApp, config: ServiceConfig): App & { resume(): void; stop(): void; sweep(): Promise<void> } {
+  if (config.webhookRouting === 'events' && !config.emit) throw new Error('github: webhookRouting="events" requires emit to be wired');
   const state: RunState = { posted: new Map(), watched: new Set() };
   const states = pullStates(config.statesFile);
   const events = pullEventStream(states.subscribe);
