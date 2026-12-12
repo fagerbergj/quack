@@ -1,4 +1,4 @@
-import { appEndpoint, type ExtensionManifest } from '@quack/sdk';
+import { appEndpoint, deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
 import { reviewPullRequest } from './action.ts';
 import { evalAdapter, planEvalAdapter, prEvalAdapter } from './eval.ts';
 import { mountGithub } from './mount.ts';
@@ -32,6 +32,7 @@ export const manifest: ExtensionManifest = {
   session: (config) => {
     const { url, token } = appEndpoint('github');
     const gitBaseUrl = process.env.QUACK_GITHUB_GIT_BASE_URL || (config as Partial<GithubSessionConfig>)?.gitBaseUrl;
-    return githubSessionExtensions({ ...(config as Partial<GithubSessionConfig>), ...(gitBaseUrl && { gitBaseUrl }), serviceUrl: url, serviceToken: token });
+    const deferred = deferredFromConfig(config);
+    return githubSessionExtensions({ ...(config as Partial<GithubSessionConfig>), ...(gitBaseUrl && { gitBaseUrl }), deferred, serviceUrl: url, serviceToken: token });
   },
 };

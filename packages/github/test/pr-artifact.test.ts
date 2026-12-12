@@ -82,7 +82,6 @@ test('deliver with pushMode=on_rubric_pass seals github.pr with rubric verdict a
     agent: {
       model: { provider: m.provider, modelId: m.id },
       extensions: [CodingTools, ...githubSessionExtensions({
-        role: 'implementer',
         serviceUrl: service.url,
         serviceToken: 'svc',
         gitBaseUrl: base,
@@ -141,7 +140,7 @@ test('a rejected deliver in on_approval mode does not seal a github.pr artifact'
   const session = await openSession({
     dir: await tmp(),
     models,
-    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...githubSessionExtensions({ role: 'implementer', serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...githubSessionExtensions({ serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base })] },
   });
   workspace = session.workspace;
   try {

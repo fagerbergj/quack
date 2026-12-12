@@ -316,7 +316,14 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     return false;
   }
 
-  const trustOf = async (key: string): Promise<TrustLevel> => ((await readText(join(sessionDir(key), 'trust'))) === 'public' ? 'public' : 'private');
+  const LEGACY_PUBLIC_AGENTS = new Set(['public', 'quack.public']);
+  // Pre-upgrade sessions recorded under retired public profiles may lack a `trust` file; keep them public on resume/followCurrent.
+  const trustOf = async (key: string): Promise<TrustLevel> => {
+    const dir = sessionDir(key);
+    if ((await readText(join(dir, 'trust'))) === 'public') return 'public';
+    const recorded = await readText(join(dir, 'agent'));
+    return recorded && LEGACY_PUBLIC_AGENTS.has(recorded) ? 'public' : 'private';
+  };
 
   async function assertBindAllowed(key: string, recorded: string | undefined, requested: string | undefined, trust: TrustLevel | undefined) {
     if (recorded === undefined) {

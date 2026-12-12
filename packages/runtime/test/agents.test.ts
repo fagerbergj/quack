@@ -8,7 +8,7 @@ import { agentSpec, buildModels, loadAgent, openSession, parseDefinition, parseD
 import { catalog, manifests } from '../src/catalog.ts';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
-import { Artifacts, expandBundleProfiles, latestSealed, loadSkillsDir, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles } from '@quack/sdk';
+import { Artifacts, latestSealed, loadSkillsDir, primeSessionEndpoint, resolveWorkflowBundle, workflowBundles } from '@quack/sdk';
 import { capacityFromEnv } from '@quack/capacity';
 import { sessionEnv } from '../src/session-env.ts';
 
@@ -26,40 +26,34 @@ afterEach(() => primeSessionEndpoint(undefined));
 
 const quackDir = fileURLToPath(new URL('../../../agents/quack', import.meta.url));
 const quackBundle = () => JSON.parse(readFileSync(join(quackDir, 'agent.json'), 'utf8')) as Record<string, unknown>;
-const profileBundle = (alias: string) => resolveWorkflowBundle(expandBundleProfiles(quackDir, quackBundle()), alias)!;
-const profileDef = (alias: string) => profileBundle(alias).definition;
+const publicExtensions = new Set(manifests.filter((m) => m.trust === 'public').map((m) => m.name));
+const publicQuackDef = () => {
+  const def = quackBundle();
+  const filtered = Object.fromEntries(Object.entries(def.extensions as Record<string, unknown>).filter(([k]) => publicExtensions.has(k)));
+  return { ...def, extensions: filtered };
+};
 
-test('the shipped public and private profiles split trust cleanly while preserving legacy aliases', async () => {
-  const pub = await agentSpec(parseDefinition(profileDef('quack.public'), deployment, catalog), catalog);
-  for (const alias of ['public', 'reviewer', 'implementer', 'quack.reviewer', 'quack.implementer']) {
-    assert.equal(profileDef(alias).name, 'quack.public', `alias ${alias} resolves to quack.public`);
+test('the single shipped quack bundle runs in public trust environment with zero private tools and resolves all legacy aliases', async () => {
+  const def = quackBundle();
+  assert.equal(def.profiles, undefined, 'no specialized agent profiles');
+  const aliases = def.aliases as string[];
+  for (const alias of ['public', 'private', 'reviewer', 'implementer', 'quack.public', 'quack.private', 'quack.reviewer', 'quack.implementer']) {
+    assert.ok(aliases.includes(alias), `quack alias ${alias}`);
   }
+  const pub = await agentSpec(parseDefinition(publicQuackDef(), deployment, catalog), catalog);
   const pubTools = pub.extensions!.flatMap((e) => e.tools ?? []);
   const pubNames = pubTools.map((t) => t.name);
   for (const name of ['checkout_pr', 'submit_review', 'checkout_task', 'deliver', 'submit_plan', 'deliver_artifact', 'load_skill', 'web_search', 'web_fetch', 'read_source', 'bash', 'write']) {
     assert.ok(pubNames.includes(name), `${name} in ${pubNames.join(', ')}`);
-    assert.equal(pubTools.find((t) => t.name === name)?.deferred, undefined, `${name} must be eager on quack.public`);
   }
-  assert.ok(!pubNames.includes('submit_report'), 'quack.public enables research in tools-only mode without submit_report');
   for (const forbidden of ['gmail_search', 'start', 'read_session', 'schedules_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
-  const privBundle = profileBundle('private');
-  const priv = await agentSpec(parseDefinition(privBundle.definition, deployment, catalog), catalog);
-  assert.equal(privBundle.name, 'quack.private');
-  assert.match(privBundle.prompt, /^You are Quack, a generalist assistant/);
-  const privNames = priv.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
-  for (const name of ['gmail_search', 'remarkable_list', 'checkout_pr', 'checkout_task', 'deliver', 'submit_plan']) {
-    assert.ok(privNames.includes(name), `quack.private includes ${name}`);
-  }
-
-  for (const spec of [pub, priv]) {
-    const dir = mkdtempSync(join(tmpdir(), 'quack-profile-open-'));
-    try {
-      const session = await openSession({ dir, models: buildModels(deployment), agent: spec });
-      await session.close();
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  const dir = mkdtempSync(join(tmpdir(), 'quack-public-env-open-'));
+  try {
+    const session = await openSession({ dir, models: buildModels(deployment), agent: pub });
+    await session.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -86,19 +80,19 @@ test('contributed workflow specs load their prompts, bind their workflows, and k
 
 test('a session process inherits the deployment-level Langfuse variables whatever its agent selects', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-lf-'));
-  const reviewerFile = join(dir, 'reviewer.json');
-  writeFileSync(reviewerFile, JSON.stringify(profileDef('reviewer')));
+  const file = join(dir, 'agent.json');
+  writeFileSync(file, JSON.stringify(publicQuackDef()));
   const host = { PATH: '/bin', LANGFUSE_BASE_URL: 'http://lf', LANGFUSE_PUBLIC_KEY: 'pk', LANGFUSE_SECRET_KEY: 'sk' };
-  const env = sessionEnv(reviewerFile, host);
+  const env = sessionEnv(file, host);
   assert.deepEqual(Object.keys(env).sort(), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'PATH']);
 });
 
 test('a session process gets only its extensions\' declared env, the host defaults and the deployment file path', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-env-'));
   const publicFile = join(dir, 'public.json');
-  const minimal = { ...profileDef('public'), extensions: { coding: {} } };
+  const minimal = { ...publicQuackDef(), extensions: { coding: {} } };
   const minimalFile = join(dir, 'minimal.json');
-  writeFileSync(publicFile, JSON.stringify(profileDef('public')));
+  writeFileSync(publicFile, JSON.stringify(publicQuackDef()));
   writeFileSync(minimalFile, JSON.stringify(minimal));
   writeFileSync(join(dir, 'deployment.json'), JSON.stringify(deployment));
   const host = { PATH: '/bin', HOME: '/h', QUACK_CONFIG: join(dir, 'deployment.json'), QUACK_EXA_API_KEY: 'exa', QUACK_ADMIN_TOKEN: 'admin', QUACK_OTHER_SECRET: 'l' };
@@ -119,16 +113,17 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'artifact_schema', 'ask_design_question', 'ask_question', 'bash',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
-    'deliver_artifact', 'discard_draft', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
+    'checkout_pr', 'checkout_task', 'deliver', 'deliver_artifact', 'discard_draft', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash',
     'google_accounts', 'list_sessions', 'load_skill', 'propose_contract',
     'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
     'schedules_delete', 'schedules_list', 'schedules_upsert', 'search_artifacts', 'search_sessions', 'send_message',
-    'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_report', 'tool_search',
+    'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_plan', 'submit_report', 'submit_review', 'tool_search',
     'web_fetch', 'web_search', 'write',
   ]);
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
   // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
   for (const name of [
+    'checkout_pr', 'checkout_task', 'deliver', 'submit_review', 'submit_plan',
     'gmail_search', 'gmail_trash', 'list_sessions', 'search_sessions', 'schedules_list', 'schedules_upsert',
     'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest',
     'web_search', 'ask_design_question', 'ask_question', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
@@ -136,17 +131,13 @@ test('the shipped quack definition loads with the home tools, offering every ext
     assert.equal(tools.find((t) => t.name === name)?.deferred, true, `expected ${name} to be deferred on quack`);
   }
   assert.equal(tools.find((t) => t.name === 'tool_search')?.deferred, undefined);
-  // Every tool declared by an interactive skill must exist on quack; excluded isolated skills stay off quack.
+  // Every tool declared by any shipped skill must exist on quack.
   const available = new Set(tools.map((t) => t.name));
   const skills = loadSkillsDir(fileURLToPath(new URL('../../../skills', import.meta.url)));
-  const excluded = new Set(['implementer', 'implementation-plan', 'pr-review']);
-  const interactive = skills.filter((s) => !excluded.has(s.name));
-  assert.ok(interactive.length >= 7, `expected at least 7 interactive skills, got ${interactive.length}`);
-  for (const skill of interactive) {
+  assert.ok(skills.length >= 10, `expected at least 10 skills, got ${skills.length}`);
+  for (const skill of skills) {
     for (const toolName of skill.tools) assert.ok(available.has(toolName), `skill ${skill.name} references unknown tool ${toolName}`);
   }
-  const skillIndex = agent.extensions!.flatMap((e) => (e.sections ?? []) as Array<{ key: string; render: () => string }>).find((s) => s.key === 'skills')!.render();
-  assert.doesNotMatch(skillIndex, /\b(?:pr-review|implementer|implementation-plan):/);
   // Confirm `delivery` on the shipped quack bundle lists every registered artifact kind and seals a2ui.surface.
   const schemaTool = tools.find((t) => t.name === 'artifact_schema')!;
   const listRes = await schemaTool.execute({} as never, {} as never, BACKGROUND_CONTEXT);
@@ -176,10 +167,11 @@ test('the shipped quack definition loads with the home tools, offering every ext
 
 test('agents/quack without home loads cleanly with no primed session listener while home still refuses unprimed launches', async () => {
   primeSessionEndpoint(undefined);
-  await assert.rejects(() => loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog), /home app/);
+  await assert.rejects(() => loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog), /github app|home app/);
   const dir = mkdtempSync(join(tmpdir(), 'quack-eval-bundle-'));
   const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), 'utf8'));
   delete raw.extensions.home;
+  delete raw.extensions.github;
   writeFileSync(join(dir, 'agent.json'), JSON.stringify(raw));
   writeFileSync(join(dir, 'prompt.md'), 'Generalist.');
   const agent = await loadAgent(join(dir, 'agent.json'), deployment, catalog);

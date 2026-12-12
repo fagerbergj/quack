@@ -452,7 +452,10 @@ async function editPullRequest(req: IncomingMessage, res: ServerResponse, app: G
 async function pullHead(res: ServerResponse, app: GithubApp, owner: string, repo: string, number: number) {
   const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
   if (!pr) return sendProblem(res, 404, 'no such pull request');
-  send(res, 200, { headSha: pr.head.sha, body: pr.body ?? '' });
+  send(res, 200, {
+    headSha: pr.head.sha, body: pr.body ?? '',
+    ...(typeof pr.base?.repo?.private === 'boolean' && { private: pr.base.repo.private }),
+  });
 }
 
 // /issues|pulls/{owner}/{repo}/{n}: GET reads either, PATCH edits a pull request, GET .../head reads a PR's head; false when the path or method is none of these.

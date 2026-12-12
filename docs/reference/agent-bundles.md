@@ -34,15 +34,13 @@ How the distributor applies bundle updates:
 - **Pinned sessions** - Existing sessions stay on the prompt snapshot pinned when they started, while picking up current `model` and `extensions.judge` settings on each restart.
 - **Standing Home sessions** - `home:` sessions refresh their full bundle snapshot on restart so prompt, extension, and compaction updates take effect immediately.
 
-## Shipped agent and profiles
+## Shipped agent and trust environments
 
-Quack ships a single top-level agent bundle (`agents/quack/`) with two trust-tiered profiles (`quack.public` and `quack.private`) rather than role-specialized agent bundles:
+Quack ships a single agent bundle (`agents/quack/`) with no specialized profiles. Isolation between public and private work is enforced at the session environment layer via `trust` (`"public"` vs `"private"`): when a session runs in the `public` environment, the distributor strips every extension whose manifest does not declare `trust: "public"` (`google`, `home`, `memory`, `remarkable`, `schedules`, `sleeper`, `contracts`, `mockups`) at pin time.
 
 | Target | Extensions | Purpose | Retention |
 | --- | --- | --- | --- |
-| `quack` | `coding`, `delivery`, `home`, `judge`, `skills` (`exclude: ["implementer", "implementation-plan", "pr-review"]`), `subagent`, `tool-search`, plus deferred `contracts`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Unified generalist assistant (aliases: `contracts`, `daily-briefing`, `mockups`, `researcher`): loads skills and deferred service MCP tools on demand, delivers structured artifacts, and manages sessions. | 30 days (idle compaction at 0.4) |
-| `quack.public` (aliases: `public`, `reviewer`, `implementer`, `quack.reviewer`, `quack.implementer`) | `judge`, `coding`, `delivery`, `github` (`role: "all"`), `research` (`report: false`), `skills` (`only: ["pr-review", "implementer", "implementation-plan"]`), `subagent` | Public-trust profile for unattended public-repo GitHub review, planning, and implementation (`checkout_pr`, `submit_review`, `checkout_task`, `submit_plan`, `deliver`) with zero personal/private service grants. | 14 days |
-| `quack.private` (alias: `private`) | All `quack` extensions plus unified `github` (`role: "all"`), inheriting `prompt.md` | Private-trust profile for private repositories and personal automations with full service and memory access. | 30 days |
+| `quack` | `coding`, `delivery`, `home`, `judge`, `skills`, `subagent`, `tool-search`, plus deferred `contracts`, `github`, `google`, `memory`, `mockups`, `remarkable`, `research`, `schedules`, `sleeper` | Single unified agent (aliases: `contracts`, `daily-briefing`, `implementer`, `mockups`, `private`, `public`, `quack.implementer`, `quack.private`, `quack.public`, `quack.reviewer`, `researcher`, `reviewer`). Loads skills and deferred tools on demand; in `trust: "public"` sessions only public-safe extensions (`coding`, `delivery`, `github`, `judge`, `research`, `skills`, `subagent`, `tool-search`) are mounted. | 30 days (idle compaction at 0.4) |
 
 ## Contributed workflows
 

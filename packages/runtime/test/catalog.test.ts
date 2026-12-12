@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { expandProfiles, resolveWorkflowBundle } from '@quack/sdk';
+import { expandProfiles } from '@quack/sdk';
 import { declaredEnv, deploymentEnv, resolveExtensions } from '@quack/session';
 import { catalog, crossSession, declaredApps, deploymentExtensions, loadManifests, buildCatalog, manifests } from '../src/catalog.ts';
 
@@ -38,7 +38,7 @@ const shippedDefs = () => readdirSync(agentsDir).flatMap((dir) => {
 test('every shipped agent and profile that enables the judge installs it before the extensions that deliver what it judges', () => {
   const judged = shippedDefs().filter(({ def }) => 'judge' in ((def.extensions as Record<string, unknown>) ?? {}));
   const names = judged.map((j) => j.name);
-  assert.ok(names.includes('quack') && names.includes('quack.public') && names.includes('quack.private'), `judged agents: ${names.join(', ')}`);
+  assert.ok(names.includes('quack'), `judged agents: ${names.join(', ')}`);
   for (const { name, def } of judged) {
     // Selected with the judge last, so only the manifests' optional entries can put it first.
     const extNames = Object.keys(def.extensions as Record<string, unknown>);
@@ -88,16 +88,14 @@ test('an agent declares the apps it selects by name or by workflow, every sessio
   assert.deepEqual([...declaredApps(null, manifests)], ['capacity']);
   assert.equal(crossSession({ extensions: { home: {} } }), true);
   assert.equal(crossSession({ extensions: { coding: {} } }), false);
-  // Unattended GitHub profiles never receive personal service grants (google, home, memory, schedules, sleeper, remarkable, contracts, mockups).
+  // Filtering quack's extensions by manifest.trust === 'public' strips every personal service grant and disables crossSession.
   const quackDef = JSON.parse(readFileSync(fileURLToPath(new URL('quack/agent.json', agentsDir)), 'utf8')) as Record<string, unknown>;
-  const profiles = expandProfiles(quackDef);
-  for (const alias of ['reviewer', 'implementer']) {
-    const profile = resolveWorkflowBundle(profiles, alias)!;
-    const apps = declaredApps(profile.definition, manifests);
-    assert.equal(crossSession(profile.definition, manifests), false, `${profile.name} must never be crossSession`);
-    for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable', 'contracts', 'mockups']) {
-      assert.equal(apps.has(personal), false, `${profile.name} must not have grant for ${personal}`);
-    }
+  const pubNames = new Set(manifests.filter((m) => m.trust === 'public').map((m) => m.name));
+  const publicDef = { ...quackDef, extensions: Object.fromEntries(Object.entries(quackDef.extensions as Record<string, unknown>).filter(([k]) => pubNames.has(k))) };
+  const apps = declaredApps(publicDef, manifests);
+  assert.equal(crossSession(publicDef, manifests), false, 'public-environment quack must never be crossSession');
+  for (const personal of ['google', 'home', 'memory', 'schedules', 'sleeper', 'remarkable', 'contracts', 'mockups']) {
+    assert.equal(apps.has(personal), false, `public-environment quack must not have grant for ${personal}`);
   }
 });
 

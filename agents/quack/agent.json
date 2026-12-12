@@ -1,12 +1,20 @@
 {
   "name": "quack",
-  "version": 24,
+  "version": 25,
   "status": "promoted",
   "aliases": [
     "contracts",
     "daily-briefing",
+    "implementer",
     "mockups",
-    "researcher"
+    "private",
+    "public",
+    "quack.implementer",
+    "quack.private",
+    "quack.public",
+    "quack.reviewer",
+    "researcher",
+    "reviewer"
   ],
   "prompt": "prompt.md",
   "extensions": {
@@ -15,6 +23,12 @@
       "deferred": true
     },
     "delivery": {},
+    "github": {
+      "deferred": true,
+      "prDelivery": {
+        "pushMode": "on_rubric_pass"
+      }
+    },
     "google": {
       "deferred": true
     },
@@ -42,118 +56,12 @@
     "schedules": {
       "deferred": true
     },
-    "skills": {
-      "exclude": [
-        "implementer",
-        "implementation-plan",
-        "pr-review"
-      ]
-    },
+    "skills": {},
     "sleeper": {
       "deferred": true
     },
     "subagent": {},
     "tool-search": {}
-  },
-  "profiles": {
-    "public": {
-      "aliases": [
-        "public",
-        "reviewer",
-        "implementer",
-        "quack.reviewer",
-        "quack.implementer"
-      ],
-      "description": "Public-trust Quack profile: coding, GitHub review/planning/implementation, and web research with no private personal extensions.",
-      "retention": {
-        "idleDays": 14
-      },
-      "extensions": {
-        "judge": {
-          "maxRevisions": 2,
-          "decisionModel": {
-            "provider": "clef",
-            "modelId": "clef",
-            "maxInputTokens": 8192
-          }
-        },
-        "coding": {},
-        "delivery": {},
-        "github": {
-          "role": "all",
-          "prDelivery": {
-            "pushMode": "on_rubric_pass"
-          }
-        },
-        "research": {
-          "report": false
-        },
-        "skills": {
-          "only": [
-            "pr-review",
-            "implementer",
-            "implementation-plan"
-          ]
-        },
-        "subagent": {}
-      }
-    },
-    "private": {
-      "aliases": [
-        "private"
-      ],
-      "description": "Private-trust Quack profile: full extensions including personal services, memory, and private GitHub access.",
-      "inheritPrompt": true,
-      "retention": {
-        "idleDays": 30
-      },
-      "extensions": {
-        "coding": {},
-        "contracts": {
-          "deferred": true
-        },
-        "delivery": {},
-        "github": {
-          "role": "all",
-          "prDelivery": {
-            "pushMode": "on_rubric_pass"
-          }
-        },
-        "google": {
-          "deferred": true
-        },
-        "home": {},
-        "judge": {
-          "maxRevisions": 2,
-          "decisionModel": {
-            "provider": "clef",
-            "modelId": "clef",
-            "maxInputTokens": 8192
-          }
-        },
-        "memory": {
-          "deferred": true
-        },
-        "mockups": {
-          "deferred": true
-        },
-        "remarkable": {
-          "deferred": true
-        },
-        "research": {
-          "deferred": true
-        },
-        "schedules": {
-          "deferred": true
-        },
-        "skills": {},
-        "sleeper": {
-          "deferred": true
-        },
-        "subagent": {},
-        "tool-search": {}
-      }
-    }
   },
   "compaction": {
     "idle": {
