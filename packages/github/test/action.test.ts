@@ -10,7 +10,7 @@ const fakeFetch = (async (url: string, init?: RequestInit) => {
   if (url.endsWith('/pulls/acme/secret/9/head')) return new Response(JSON.stringify({ headSha: 'abc', body: '', private: true }), { status: 200 });
   if (url.endsWith('/pulls/acme/widgets/7/head')) return new Response(JSON.stringify({ headSha: 'abc', body: '', private: false }), { status: 200 });
   if (url.endsWith('/head')) return new Response('{}', { status: 500 });
-  sent.push({ url, body: JSON.parse(String(init?.body)) });
+  sent.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '{}') });
   return new Response('{}', { status: 202 });
 }) as unknown as typeof fetch;
 const ctx = { distributorUrl: 'http://d', fetch: fakeFetch, env: {} };
