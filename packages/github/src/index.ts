@@ -1,6 +1,7 @@
 export { githubApp, NoInstallation, type AppConfig, type GithubApp } from './app.ts';
 export { assertPromoted, createGithubService, ownerRepo, type ServiceConfig } from './service.ts';
 export { triggerFor, verifySignature, type Trigger } from './webhook.ts';
+export { webhookEventFor } from './webhook-events.ts';
 export { checkoutTool, PullRequestDoc, type PullRequestRecord, type SessionConfig } from './checkout.ts';
 export { githubSessionExtensions, type GithubSessionConfig } from './post.ts';
 export { parseReview, resolveCitedPath, reviewInputs, reviewKind, validateReview, type Finding, type ParsedReview } from './review.ts';

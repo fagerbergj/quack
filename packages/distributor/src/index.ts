@@ -6,3 +6,4 @@ export { dockerApi, parseDockerHost, type DockerCall } from './docker-api.ts';
 export { containerEnv, dockerLauncher, onSessionNetwork, reapSessions } from './docker-driver.ts';
 export { parseHostConfig, sessionContainers, type HostConfig, type SessionContainers } from './host-config.ts';
 export { admit, dockerGate } from './docker-gate.ts';
+export { appStream } from './apps.ts';
