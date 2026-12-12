@@ -72,6 +72,7 @@ export async function fakeService(head: string, extra: Record<string, unknown> =
   const posted: any[] = [];
   const opened: any[] = [];
   const edited: any[] = [];
+  const comments: Array<{ body: string; requestId: string; sessionKey?: string }> = [];
   const url = await listen(
     createServer(async (req, res) => {
       if (req.headers.authorization !== 'Bearer svc') return res.writeHead(401).end('{}');
@@ -88,6 +89,11 @@ export async function fakeService(head: string, extra: Record<string, unknown> =
       }
       if (issue && req.url === '/pulls/acme/widgets/12') return res.writeHead(404).end('{}');
       if (issue && req.url === '/issues/acme/widgets/12') return res.writeHead(200).end(JSON.stringify(issue));
+      if (issue && req.url === '/issues/acme/widgets/12/comments' && req.method === 'POST') {
+        const c = JSON.parse(raw);
+        comments.push(c);
+        return res.writeHead(201).end(JSON.stringify({ id: comments.length, url: `https://github.com/acme/widgets/issues/12#issuecomment-${comments.length}` }));
+      }
       if (req.url === '/pulls/acme/widgets/7/reviews') {
         const r = JSON.parse(raw);
         const repeat = posted.some((p) => p.requestId === r.requestId);
@@ -99,5 +105,5 @@ export async function fakeService(head: string, extra: Record<string, unknown> =
       res.writeHead(200).end(JSON.stringify(pr));
     }),
   );
-  return { url, posted, opened, edited };
+  return { url, posted, opened, edited, comments };
 }
