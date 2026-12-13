@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { escapeTerm, isSessionKey, sendProblem, serviceHttp, submitToSession, type App, type AppContext, type RunEnded } from '@quack/sdk';
+import { escapeTerm, isSessionKey, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type RunEnded } from '@quack/sdk';
 import { sessionLink } from './tools.ts';
 
 /** The standing Home conversation, which hears how the sessions it started ended. */
@@ -61,7 +61,11 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
   async function drainOnce() {
     for (let n = unsent.get() as Notice | undefined; n; n = unsent.get() as Notice | undefined) {
       const res = await submitToSession(ctx.distributorUrl, { ...HOME, input: await text(n), requestId: `home-notice:${n.id}`, whenBusy: 'followUp' }, ctx.fetch);
-      if (!res.ok) return console.error(`home: notice for ${n.session} not delivered: HTTP ${res.status}`);
+      if (!res.ok) {
+        console.error(`home: notice for ${n.session} not delivered: HTTP ${res.status}`);
+        // Permanent 4xx cannot succeed on retry; mark sent so one rejected notice does not stall newer ones.
+        if (res.status < 400 || res.status >= 500) return;
+      }
       db.prepare('UPDATE notices SET sent = 1 WHERE id = ?').run(n.id);
     }
   }
@@ -91,8 +95,15 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
 
   return {
     async handle(req, res) {
-      if (req.method !== 'POST' || req.url !== '/started') return sendProblem(res, 404, 'not found');
-      const body = (await http.json(req).catch(() => null)) as { key?: unknown } | null;
+      const { pathname } = new URL(req.url ?? '', 'http://x');
+      if (req.method !== 'POST' || pathname !== '/started') return sendProblem(res, 404, 'not found');
+      let body: { key?: unknown } | null;
+      try {
+        body = (await http.json(req)) as { key?: unknown } | null;
+      } catch (err) {
+        if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
+        return sendProblem(res, 400, 'body must be JSON');
+      }
       if (typeof body?.key !== 'string' || !isSessionKey(body.key)) return sendProblem(res, 400, 'key must be a session key');
       touch.run(body.key, now());
       http.send(res, 200, { ok: true });
