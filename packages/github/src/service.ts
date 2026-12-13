@@ -8,7 +8,7 @@ import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
 import type { AutoMergeSettings } from './settings.ts';
 import { closedIssues, stripMentions, verifySignature } from './webhook.ts';
 import { webhookEventFor } from './webhook-events.ts';
-import { postIssueComment, resolvePendingPlanFromWebhook } from './plan-github.ts';
+import { minimizeNodes, postIssueComment, resolvePendingPlanFromWebhook } from './plan-github.ts';
 
 export type ServiceConfig = {
   webhookSecret: string;
@@ -178,14 +178,10 @@ async function postedBefore(app: GithubApp, t: Target, slug: string, mark: strin
   return { repeat: reviews.find((v) => isBot(v, slug) && String(v.body ?? '').includes(mark.trim())), earlier: reviews };
 }
 
-const MINIMIZE_OUTDATED = 'mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }';
-
 // The bot's own earlier reviews are outdated once a new one posts; best-effort, since the new review is what counts.
 async function minimizeOutdated(app: GithubApp, t: Target, slug: string, earlier: GithubReview[], id: unknown) {
   const items = earlier.filter((v) => isBot(v, slug) && typeof v.node_id === 'string' && v.node_id && v.id !== id && String(v.body ?? '').trim());
-  await Promise.all(items.map((v) => app.asInstallation(t.owner, t.repo, 'POST', '/graphql', { query: MINIMIZE_OUTDATED, variables: { id: v.node_id } })
-    .then(({ json }) => { const g = json as { errors?: Array<{ message?: string }> } | undefined; if (g?.errors) console.warn(`could not minimize review ${v.id}: ${g.errors[0]?.message ?? 'unknown error'}`); })
-    .catch((err) => console.warn(`could not minimize review ${v.id}:`, err))));
+  await minimizeNodes(app, t, items, 'could not minimize review');
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;

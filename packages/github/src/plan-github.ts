@@ -27,11 +27,16 @@ type IssueComment = { id?: number; node_id?: string; html_url?: string; body?: s
 
 const isBotComment = (c: IssueComment, slug: string) => String(c.user?.login ?? '').toLowerCase() === `${slug}[bot]`.toLowerCase();
 
+/** Best-effort GraphQL minimize for outdated bot comments or reviews. */
+export async function minimizeNodes(app: GithubApp, target: { owner: string; repo: string }, items: Array<{ id?: number; node_id?: string }>, label: string) {
+  await Promise.all(items.map((c) => app.asInstallation(target.owner, target.repo, 'POST', '/graphql', { query: MINIMIZE_COMMENT, variables: { id: c.node_id } })
+    .then(({ json }) => { const g = json as { errors?: Array<{ message?: string }> } | undefined; if (g?.errors) console.warn(`${label} ${c.id}: ${g.errors[0]?.message ?? 'unknown error'}`); })
+    .catch((err) => console.warn(`${label} ${c.id}:`, err))));
+}
+
 async function minimizeEarlierPlans(app: GithubApp, target: { owner: string; repo: string }, slug: string, earlier: IssueComment[], keepId: unknown) {
   const outdated = earlier.filter((c) => isBotComment(c, slug) && typeof c.node_id === 'string' && c.node_id && c.id !== keepId && typeof c.body === 'string' && c.body.includes(PLAN_TAG));
-  await Promise.all(outdated.map((c) => app.asInstallation(target.owner, target.repo, 'POST', '/graphql', { query: MINIMIZE_COMMENT, variables: { id: c.node_id } })
-    .then(({ json }) => { const g = json as { errors?: Array<{ message?: string }> } | undefined; if (g?.errors) console.warn(`github: could not minimize plan comment ${c.id}: ${g.errors[0]?.message ?? 'unknown error'}`); })
-    .catch((err) => console.warn(`github: could not minimize plan comment ${c.id}:`, err))));
+  await minimizeNodes(app, target, outdated, 'github: could not minimize plan comment');
 }
 
 function studioLink(publicBaseUrl: string | undefined, sessionKey: string | undefined): string {

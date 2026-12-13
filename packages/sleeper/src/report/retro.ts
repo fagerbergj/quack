@@ -1,6 +1,6 @@
 import { ownerTeam, POSITIONS, ptsKey, round2, type FactsDeps, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { bestLineup, fits, lineupSlots, numberSlots } from '../lineup/slots.ts';
-import type { LeagueSnap, SleeperLeagueSettings, SleeperPlayers, StatMap } from '../ports.ts';
+import type { LeagueSnap, SleeperLeagueSettings, SleeperMatchup, SleeperPlayers, SleeperRoster, SleeperUser, StatMap } from '../ports.ts';
 import { nextProcessing } from '../waivers/jobs.ts';
 import { kickoffs, playerName, teamNames, teamOf, weekPhase } from './week.ts';
 
@@ -41,6 +41,17 @@ function freeAgentHits(starters: Slot[], stats: StatMap, rostered: Set<string>, 
     return weakest && pts > weakest.pts ? [{ id, name: playerName(dump, id), pos, pts, team: teamOf(dump, id), over: weakest }] : [];
   });
   return hits.sort((a, b) => b.pts - b.over.pts - (a.pts - a.over.pts) || b.pts - a.pts || a.name.localeCompare(b.name)).slice(0, MAX_WAIVER_MISSES);
+}
+
+function retroOutcome(league: string, week: number, users: SleeperUser[], rosters: SleeperRoster[], roster: SleeperRoster, mine: SleeperMatchup, theirs: SleeperMatchup | null | undefined, best: number, misses: Miss[], waiverMisses: WaiverMiss[]): RetroFacts {
+  const names = teamNames(users, rosters);
+  const minePts = mine.points ?? 0;
+  const theirsPts = theirs?.points ?? 0;
+  return {
+    league, week, team: names.get(roster.roster_id)!, opponent: theirs ? (names.get(theirs.roster_id) ?? null) : null,
+    bye: mine.matchup_id == null, started: round2(minePts), opp: theirs ? round2(theirsPts) : null,
+    won: !!theirs && minePts > theirsPts, best, left: round2(best - minePts), misses, waiverMisses,
+  };
 }
 
 /** Every figure of the retro, computed here from the final matchup: the model only explains them. */
@@ -89,9 +100,7 @@ export async function buildRetroFacts(deps: FactsDeps, snap: LeagueSnap, input: 
     before: new Date(waiverRun).toISOString(),
     news: await search(waiverRun, h),
   })));
-  const minePts = mine.points ?? 0;
-  const theirsPts = theirs?.points ?? 0;
-  return { league: input.league, week: input.week, team: teamNames(users, rosters).get(roster.roster_id)!, opponent: theirs ? (teamNames(users, rosters).get(theirs.roster_id) ?? null) : null, bye: mine.matchup_id == null, started: round2(minePts), opp: theirs ? round2(theirsPts) : null, won: !!theirs && minePts > theirsPts, best, left: round2(best - minePts), misses, waiverMisses };
+  return retroOutcome(input.league, input.week, users, rosters, roster, mine, theirs, best, misses, waiverMisses);
 }
 
 export type RetroCard = {

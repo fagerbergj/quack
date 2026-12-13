@@ -93,6 +93,19 @@ function slotState(slotNames: string[], mine: SleeperMatchup, players: Record<st
   return { current, open, candidates };
 }
 
+const postureOf = (myProj: number, oppProj: number | null) => {
+  if (oppProj === null) return undefined;
+  const margin = round2(myProj - oppProj);
+  const label: 'favorite' | 'underdog' | 'even' = margin >= 10 ? 'favorite' : margin <= -10 ? 'underdog' : 'even';
+  return { label, margin };
+};
+
+const weatherFor = (ids: string[], players: Record<string, PlayerFact>, scores: SleeperScore[]) =>
+  Object.fromEntries(ids.flatMap((id) => {
+    const wx = players[id].team ? weatherAlert(scores, players[id].team!) : undefined;
+    return wx ? [[id, wx]] : [];
+  }));
+
 export async function buildFacts(deps: FactsDeps, snap: LeagueSnap, input: LineupInput, at: number): Promise<Facts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
@@ -118,12 +131,8 @@ export async function buildFacts(deps: FactsDeps, snap: LeagueSnap, input: Lineu
   const oppProj = theirs ? round2((theirs.starters ?? []).reduce((n, id) => n + (proj[id]?.[key] ?? 0), 0)) : null;
   const myProj = round2(baseline.reduce((n, b) => n + b.proj, 0));
   const market = pickMarket(rawMarket, ids);
-  const weather = Object.fromEntries(ids.flatMap((id) => {
-    const wx = players[id].team ? weatherAlert(scores, players[id].team!) : undefined;
-    return wx ? [[id, wx]] : [];
-  }));
-  const margin = oppProj === null ? null : round2(myProj - oppProj);
-  const posture = margin === null ? undefined : { label: (margin >= 10 ? 'favorite' : margin <= -10 ? 'underdog' : 'even') as 'favorite' | 'underdog' | 'even', margin };
+  const weather = weatherFor(ids, players, scores);
+  const posture = postureOf(myProj, oppProj);
   const facts: Facts = {
     league: input.league,
     week: input.week,
