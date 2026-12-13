@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
+import { SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
-import { sessionTitle } from '../../kinds.ts';
-import { titleOf, type Row } from '../../sessions.ts';
+import type { Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, getTriggerCatalog, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
@@ -30,11 +30,11 @@ const sessionOf = (s: ScheduleItem) => (!s.sessionKey || s.sessionKey.includes('
 
 const targetOf = (s: ScheduleItem) => s.action ?? s.workflow ?? s.agent ?? '';
 
-function titleFor(s: ScheduleItem, rows: Row[] | undefined): string {
+function titleFor(s: ScheduleItem, rows: Row[] | undefined, naming: SessionNaming): string {
   const key = sessionOf(s);
   const target = targetOf(s);
   if (!key) return target;
-  return titleOf(rows?.find((r) => r.key === key) ?? { key, agent: target, title: undefined });
+  return naming.titleOf(rows?.find((r) => r.key === key) ?? { key, agent: target, title: undefined });
 }
 
 type Entry = { s: ScheduleItem; title: string; time: string; repeat: boolean };
@@ -47,7 +47,7 @@ function dayNote(d: Date, now: Date): string | undefined {
 }
 
 /** Schedules by local day of their next run, soonest first; a run in the same minute as the row above repeats no time. */
-function agenda(items: ScheduleItem[], rows: Row[] | undefined, now: Date): Group[] {
+function agenda(items: ScheduleItem[], rows: Row[] | undefined, now: Date, naming: SessionNaming): Group[] {
   const at = (s: ScheduleItem) => (s.nextRun ? Date.parse(s.nextRun) : Infinity);
   const sorted = items.toSorted((a, b) => (at(a) === at(b) ? 0 : at(a) < at(b) ? -1 : 1));
   const groups: Group[] = [];
@@ -58,7 +58,7 @@ function agenda(items: ScheduleItem[], rows: Row[] | undefined, now: Date): Grou
     let g = groups.at(-1);
     if (g?.day !== day) groups.push((g = { day, note: next && dayNote(next, now), entries: [] }));
     const prev = g.entries.at(-1);
-    g.entries.push({ s, title: titleFor(s, rows), time, repeat: !!time && prev?.time === time });
+    g.entries.push({ s, title: titleFor(s, rows, naming), time, repeat: !!time && prev?.time === time });
   }
   return groups;
 }
@@ -96,10 +96,11 @@ function Detail({ s }: { s: ScheduleItem }) {
 }
 
 function Item({ e, remove }: { e: Entry; remove: () => void }) {
+  const naming = useContext(SessionNamingContext);
   const { s, title } = e;
   const key = sessionOf(s);
   const href = key && `#/s/${encodeURIComponent(key)}`;
-  const icon = sessionTitle({ key: key ?? s.sessionKey ?? s.id, agent: targetOf(s), title: undefined }).icon;
+  const icon = naming.iconOf({ key: key ?? s.sessionKey ?? s.id, agent: targetOf(s), title: undefined });
   return (
     <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
       <span className="w-[4.5rem] flex-none text-[13.5px] font-semibold tabular-nums"><span className={e.repeat ? 'sr-only' : ''}>{e.time}</span></span>
@@ -404,9 +405,10 @@ function SchedulesToolbar({ hasBoth, activeView, timeCount, eventCount, onView, 
 function UpcomingAgenda({ items, rows, now, onRemove }: {
   items: ScheduleItem[]; rows: Row[] | undefined; now: Date; onRemove: (e: Entry) => void;
 }) {
+  const naming = useContext(SessionNamingContext);
   return (
     <>
-      {agenda(items, rows, now).map((g) => (
+      {agenda(items, rows, now, naming).map((g) => (
         <Section
           key={g.day}
           title={<>{g.day}{g.note && <span className="font-medium normal-case">{g.note}</span>}</>}

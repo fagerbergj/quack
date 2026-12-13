@@ -4,24 +4,8 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import type { SealedArtifact } from '../../api.ts';
 import { Card } from '../../ui/index.ts';
 import { A2uiActionContext, dispatchA2uiAction } from './a2uiActions.ts';
+import { parseA2uiArtifact } from './a2ui.ts';
 import { quackA2uiCatalog, quackDashboardCatalog } from './a2uiCatalog.tsx';
-
-export type A2uiArtifactPayload = {
-  title: string;
-  surfaceId: string;
-  messages: unknown[];
-};
-
-export function parseA2uiArtifact(a: SealedArtifact): A2uiArtifactPayload | undefined {
-  if (a.kind !== 'a2ui.surface' || !a.content) return undefined;
-  try {
-    const parsed = JSON.parse(a.content) as Partial<A2uiArtifactPayload>;
-    if (!parsed || typeof parsed.title !== 'string' || !Array.isArray(parsed.messages)) return undefined;
-    return { title: parsed.title, surfaceId: typeof parsed.surfaceId === 'string' ? parsed.surfaceId : 'dashboard', messages: parsed.messages };
-  } catch {
-    return undefined;
-  }
-}
 
 type A2uiAction = Parameters<ActionListener>[0];
 

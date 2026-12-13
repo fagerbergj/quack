@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Row } from '../../sessions.ts';
+import { SessionNamingContext } from '../../extension.ts';
+import { sessionTitle, titleOf } from '../../kinds.ts';
 import { Schedules, takeLost } from './Schedules.tsx';
 
 // Local wall times, so the day labels hold in any test-runner zone.
@@ -56,7 +58,11 @@ test('a schedule is titled by its session, falls back to the agent for a new ses
     s('weekly', { cron: '0 9 * * 1', tz: 'America/New_York', times: undefined, lastRun: '2026-11-02T14:00:00Z', missedRuns: ['x', 'y'] }),
     s('daily', { agent: 'morning-note', sessionKey: 'd-{time}', cron: '30 6 * * *', times: undefined }),
   ] })));
-  render(<Schedules rows={rows} />);
+  render(
+    <SessionNamingContext.Provider value={{ titleOf, iconOf: (r) => sessionTitle(r).icon }}>
+      <Schedules rows={rows} />
+    </SessionNamingContext.Provider>,
+  );
   expect(await screen.findByRole('link', { name: 'Week 11 recap' })).toHaveAttribute('href', '#/s/sleeper%3AL1%3A11%3Adigest');
   expect(screen.queryByText('sleeper/digest/recap')).toBeNull();
   expect(screen.getByRole('link', { name: 'Weekly plan' })).toHaveAttribute('href', '#/s/weekly');

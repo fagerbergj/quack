@@ -1,7 +1,7 @@
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, type JsonObject } from '@earendil-works/pi-durable';
 import { defineWorkflow, type StepContext } from '@quack/workflows';
-import { newsLink, subjectNews } from '../lineup/news.ts';
+import { newsLink, subjectNews } from '../news.ts';
 import { liveLeague } from '../snapshot.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
 import type { LineupInput } from '../lineup/facts.ts';

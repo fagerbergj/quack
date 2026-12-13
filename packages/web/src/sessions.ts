@@ -2,7 +2,6 @@ import { escapeTerm } from '@quack/sdk/query';
 import { spendOf, type Failure, type Session, type Spend } from './api.ts';
 import type { Img } from './Attach.tsx';
 import { EXTENSIONS } from './extensions/index.ts';
-import { sessionTitle } from './kinds.ts';
 import { searchTerms, type FilterValues } from './SearchFilter.tsx';
 
 /** A session as the lists show it; `failures` are its last run's failed steps, empty while a new run works on them. */
@@ -16,12 +15,6 @@ const failuresOf = ({ state, lastRun: r, lastActivity, oldestAskAt }: Session): 
 
 export const rowOf = (s: Session, multiRepo: boolean): Row => ({ ...s, multiRepo, spend: spendOf(s), failures: failuresOf(s) });
 export type Groups = { needs: Row[]; running: Row[]; recent: Row[] };
-
-// The display title as one string, e.g. "#1927 Add retries"; the full key stays in the row's tooltip.
-export function titleOf(s: Parameters<typeof sessionTitle>[0]): string {
-  const t = sessionTitle(s);
-  return [t.repo, t.number, t.text].filter(Boolean).join(' ');
-}
 
 /** An outside page for the session, if its extension has one. */
 export const externalLink = (key: string) => EXTENSIONS.flatMap((e) => e.link?.(key) ?? [])[0];
