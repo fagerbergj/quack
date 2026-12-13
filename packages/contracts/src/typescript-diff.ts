@@ -1,4 +1,4 @@
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import type { Break } from './oasdiff.ts';
 import { at, exportsOf, oneLine, program, type Export } from './typescript-rules.ts';
 

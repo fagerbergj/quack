@@ -1,5 +1,5 @@
 // The anchored text of the Contracts app API v13: the app is its authority, so state and outdated compare what this computes.
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import { factText } from './facts.ts';
 import type { Anchor } from './reason.ts';
 import type { ContractSpec } from './spec.ts';
