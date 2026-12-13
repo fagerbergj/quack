@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type SubmitEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
 import { StatusMark } from '../../StatusIcon.tsx';
 import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Textarea } from '../../ui/index.ts';
@@ -145,7 +145,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
 
   const { matching, chosenId } = pickPinnedDataset(datasets, track, datasetId);
 
-  const submit = async (e: FormEvent) => {
+  const submit = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!chosenId) return onError('Pin at least one dataset version before starting a run.');
     const built = buildSubject(track, { agent, model, promptOverride, artifactKind, rubricName, judgeModel, decisionModel, reuse, decisionOnly });

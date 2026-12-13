@@ -30,7 +30,7 @@ function useSlash(search: RefObject<HTMLInputElement | null>) {
     };
     addEventListener('keydown', key);
     return () => removeEventListener('keydown', key);
-  }, []);
+  }, [search]);
 }
 
 const Funnel = () => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8.5V19l-4 2v-7.5z" /></svg>;
@@ -48,13 +48,18 @@ export function SearchFilter({ label, text, onText, fields, values, onValues }: 
     if (!draft.trim()) return onText(draft);
     const timer = setTimeout(() => onText(draft), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [draft]);
+  }, [draft, onText, text]);
   const search = useRef<HTMLInputElement>(null);
   const panel = useId();
   useSlash(search);
   const active = fields.flatMap((f) => (values[f.id] ? [{ f, label: f.options.find((o) => o.value === values[f.id])?.label ?? values[f.id]! }] : []));
   const set = (id: string, v: string) => onValues({ ...values, [id]: v });
-  const esc = (e: KeyboardEvent) => void (e.key === 'Escape' && menu.open && (e.stopPropagation(), menu.close()));
+  const esc = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && menu.open) {
+      e.stopPropagation();
+      menu.close();
+    }
+  };
   return (
     <div className="flex flex-col gap-2">
       <div ref={menu.root} onKeyDown={esc} className="relative flex items-center gap-1.5">

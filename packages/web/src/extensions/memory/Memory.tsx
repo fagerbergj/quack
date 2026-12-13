@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type SubmitEvent } from 'react';
 import type { Row } from '../../sessions.ts';
 import {
   ActionMenu,
@@ -169,7 +169,7 @@ function SearchCard({
   onScopeChange: (v: Scope) => void;
   onModeChange: (v: SearchMode) => void;
   onToggleExcluded: () => void;
-  onSubmit: (e: FormEvent) => void;
+  onSubmit: (e: SubmitEvent) => void;
   onClear: () => void;
 }) {
   return (
@@ -315,7 +315,7 @@ export function Memory(_props: { rows: Row[] | undefined }) {
   const { stats, setStats, sessions, loadError, reload } = useMemoryArchive(scope, showExcluded);
   const search = useArchiveSearch(setActionError);
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = (e: SubmitEvent) => {
     e.preventDefault();
     void search.runSearch(search.query, scope, mode);
   };

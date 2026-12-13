@@ -151,7 +151,8 @@ function NewComment({ sessionKey, target, onClose }: { sessionKey: string; targe
       setBusy(false);
     }
   };
-  const long = [...body].length > MAX_BODY;
+  const chars = Array.from(body).length;
+  const long = chars > MAX_BODY;
   const actions = <><button type="button" onClick={onClose} className={sec}>Cancel</button><button type="submit" form={form} disabled={busy || !body.trim() || long} className={prim}>{busy ? 'Adding…' : 'Add to review'}</button></>;
   return (
     <Sheet title="Comment" onClose={onClose} actions={actions}>
@@ -161,7 +162,7 @@ function NewComment({ sessionKey, target, onClose }: { sessionKey: string; targe
           Your comment
           <textarea required data-autofocus value={body} onChange={(e) => setBody(e.target.value)} rows={4} aria-describedby={`${form}-note`} className={field} />
         </label>
-        {long && <p role="alert" className="m-0 text-[13px] text-danger">A comment is at most {MAX_BODY} characters; this one has {[...body].length}.</p>}
+        {long && <p role="alert" className="m-0 text-[13px] text-danger">A comment is at most {MAX_BODY} characters; this one has {chars}.</p>}
         <p id={`${form}-note`} className="m-0 text-[13px] text-muted">It waits in your review of {pending!.name} until you send the review, which asks for changes to {pending!.name}.</p>
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       </form>

@@ -135,7 +135,7 @@ function createMockServer(opts: {
       if (method === 'POST' && u.pathname === '/apps/memory/search') {
         const body = (parsedBody ?? {}) as Record<string, unknown>;
         const hits = opts.search ? opts.search(body) : [];
-        return jsonRes({ query: String(body.query ?? ''), mode: body.mode ?? 'rrf', hits });
+        return jsonRes({ query: typeof body.query === 'string' ? body.query : '', mode: body.mode ?? 'rrf', hits });
       }
       if (method === 'POST' && u.pathname === '/apps/memory/backfill') {
         const status = opts.onBackfill ? opts.onBackfill() : idleBackfill({ running: true, scanned: 5, indexed: 3, skipped: 2 });

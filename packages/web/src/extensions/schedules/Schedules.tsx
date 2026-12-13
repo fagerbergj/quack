@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import { sessionTitle } from '../../kinds.ts';
@@ -136,32 +136,51 @@ const prune = (h: ReadonlySet<string>, items: ScheduleItem[]) => {
 function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, setError: (e: string) => void) {
   const [pending, setPending] = useState<Entry>();
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [prevItems, setPrevItems] = useState(items);
+  if (items !== prevItems) {
+    setPrevItems(items);
+    if (items) setHidden((h) => prune(h, items));
+  }
   const held = useRef<{ e: Entry; timer: ReturnType<typeof setTimeout> }>(undefined);
   const alive = useRef(true);
   const leaving = useRef(false);
-  const show = (id: string, on: boolean) => setHidden((h) => new Set([...h].filter((x) => x !== id).concat(on ? [] : [id])));
-  const failed = (e: Entry, err: Error) => {
-    if (!alive.current || leaving.current) lost = `Could not delete ${e.title}: ${err.message}`;
-    if (alive.current) (show(e.s.id, true), setError(err.message));
-  };
-  const settle = (send: boolean) => {
+  const show = useCallback((id: string, on: boolean) => setHidden((h) => new Set([...h].filter((x) => x !== id).concat(on ? [] : [id]))), []);
+  const settle = useCallback((send: boolean) => {
     const p = held.current;
     if (!p) return;
     clearTimeout(p.timer);
     held.current = undefined;
     setPending(undefined);
     if (!send) return show(p.e.s.id, true);
-    deleteSchedule(p.e.s.id).then(() => (setError(''), reload()), (err: Error) => failed(p.e, err));
-  };
+    void deleteSchedule(p.e.s.id).then(
+      () => {
+        setError('');
+        reload();
+      },
+      (err: Error) => {
+        if (!alive.current || leaving.current) lost = `Could not delete ${p.e.title}: ${err.message}`;
+        if (alive.current) {
+          show(p.e.s.id, true);
+          setError(err.message);
+        }
+      },
+    );
+  }, [reload, setError, show]);
   // A tab close or reload never unmounts React, so pagehide settles the window too; a page restored from the back-forward cache is live again.
   useEffect(() => {
     alive.current = true;
     leaving.current = false;
     const carried = takeLost();
     if (carried) setError(carried);
-    const flush = () => ((leaving.current = true), settle(true));
+    const flush = () => {
+      leaving.current = true;
+      settle(true);
+    };
     // A page restored from the back-forward cache has shown the failure live, so its carry is spent.
-    const back = () => void ((leaving.current = false), (lost = undefined));
+    const back = () => {
+      leaving.current = false;
+      lost = undefined;
+    };
     addEventListener('pagehide', flush);
     addEventListener('pageshow', back);
     return () => {
@@ -170,8 +189,7 @@ function useUndoDelete(items: ScheduleItem[] | undefined, reload: () => void, se
       alive.current = false;
       settle(true);
     };
-  }, []);
-  useEffect(() => void (items && setHidden((h) => prune(h, items))), [items]);
+  }, [setError, settle]);
   const remove = (e: Entry) => {
     settle(true);
     show(e.s.id, false);

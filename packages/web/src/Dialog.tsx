@@ -26,7 +26,7 @@ export function Dialog({ label, labelledBy, onClose, className, scrim = SCRIM, c
     const p = panel.current;
     if (p && !p.contains(document.activeElement)) (p.querySelector<HTMLElement>('[data-autofocus]') ?? p.querySelector<HTMLElement>(FOCUSABLE) ?? p).focus();
     return () => opener?.focus();
-  }, []);
+  }, [opener]);
   useEffect(() => {
     // When a focused control inside the dialog becomes disabled, browsers (and jsdom 31+) drop focus to body; catch Escape on the topmost modal.
     const onDocKey = (e: globalThis.KeyboardEvent) => {

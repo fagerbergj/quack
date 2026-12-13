@@ -19,7 +19,7 @@ export function useStickToBottom() {
     toBottom();
     // The scroller resizes too (the phone keyboard), which must not leave the newest message behind the composer.
     const ro = new ResizeObserver(() => pinned.current && toBottom());
-    for (const el of [content.current, scroller.current]) el && ro.observe(el);
+    for (const el of [content.current, scroller.current]) if (el) ro.observe(el);
     return () => ro.disconnect();
   }, []);
   const onScroll = () => {

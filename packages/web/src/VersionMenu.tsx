@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { checkFailed, type Verdict } from './api.ts';
 import { useMenu } from './useMenu.ts';
 
@@ -49,45 +49,44 @@ function Rows({ list, value, all, choose, older }: { list: VersionItem[]; value?
   );
 }
 
+function MenuList({ name, v, newest, older, value, compare, onPick, root, close }: { name: string; v?: VersionItem; newest: VersionItem[]; older: VersionItem[]; value?: number; compare?: (id: number) => void; onPick: (id: number) => void; root: RefObject<HTMLDivElement | null>; close: () => void }) {
+  const [all, setAll] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const aim = useRef<number>(undefined);
+  // Older… and Compare with… swap the list in place, so focus moves to the first item that appeared.
+  useEffect(() => {
+    if (aim.current !== undefined) root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[aim.current]?.focus();
+    aim.current = undefined;
+  }, [all, comparing, root]);
+  const choose = (n: number) => { close(); (comparing ? compare! : onPick)(n); };
+  const label = comparing && v ? `Compare ${v.short} with` : name;
+  return (
+    <div role="menu" aria-label={label} className="absolute left-0 z-20 mt-1 max-h-[60vh] min-w-48 overflow-y-auto rounded-xl border border-line-strong bg-surface py-1 shadow-float">
+      {comparing && <p aria-hidden="true" className="m-0 px-3 pt-1.5 pb-0.5 text-[12px] text-muted">{label}</p>}
+      <Rows list={comparing ? older : newest} value={value} all={all} choose={choose} older={() => { aim.current = RECENT; setAll(true); }} />
+      {compare && !comparing && older.length > 0 && (
+        <>
+          <div role="separator" className="my-1 border-t border-line" />
+          <button type="button" role="menuitem" tabIndex={-1} onClick={() => { aim.current = 0; setAll(false); setComparing(true); }} className={`${item} text-link`}>Compare with…</button>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** A version button and its menu, newest first: the latest three, then Older… for the rest. With `compare`, Compare with… lists the versions
  * older than the shown one to compare it against; `since` draws the button as the compare chip ("since v2"). */
 export function VersionMenu({ name, items, value, since, compare, onPick }: { name: string; items: VersionItem[]; value?: number; since?: boolean; compare?: (id: number) => void; onPick: (id: number) => void }) {
   const menu = useMenu();
-  const [all, setAll] = useState(false);
-  const [comparing, setComparing] = useState(false);
-  const aim = useRef<number>(undefined);
   const v = items.find((x) => x.id === value);
   const newest = items.toReversed();
   const older = v ? newest.slice(newest.indexOf(v) + 1) : [];
-  // Older… and Compare with… swap the list in place, so focus moves to the first item that appeared.
-  useEffect(() => {
-    if (aim.current !== undefined) menu.root.current?.querySelectorAll<HTMLElement>('[role="menuitem"]')[aim.current]?.focus();
-    aim.current = undefined;
-  }, [all, comparing, menu.root]);
-  useEffect(() => {
-    if (menu.open) return;
-    setAll(false);
-    setComparing(false);
-  }, [menu.open]);
-  const choose = (n: number) => { menu.close(); (comparing ? compare! : onPick)(n); };
-  const label = comparing && v ? `Compare ${v.short} with` : name;
   return (
     <div ref={menu.root} onKeyDown={menu.keys} className="relative">
       <button ref={menu.button} type="button" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${name}: ${v ? spoken(v) : 'none'}`} title={v && spoken(v)} onClick={menu.toggle} className={`flex min-h-11 cursor-pointer items-center gap-1.5 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link lg:min-h-9 ${since ? 'rounded-full border-0 bg-transparent pr-1 pl-3 text-ink-2 hover:text-ink' : 'rounded-full border border-line bg-soft pr-2 pl-3'}`}>
         {since ? <span>since {v?.short}</span> : <><span className="font-mono font-semibold">{v?.short}</span><VersionMark mark={v?.mark} /></>}{chevron}
       </button>
-      {menu.open && (
-        <div role="menu" aria-label={label} className="absolute left-0 z-20 mt-1 max-h-[60vh] min-w-48 overflow-y-auto rounded-xl border border-line-strong bg-surface py-1 shadow-float">
-          {comparing && <p aria-hidden="true" className="m-0 px-3 pt-1.5 pb-0.5 text-[12px] text-muted">{label}</p>}
-          <Rows list={comparing ? older : newest} value={value} all={all} choose={choose} older={() => { aim.current = RECENT; setAll(true); }} />
-          {compare && !comparing && older.length > 0 && (
-            <>
-              <div role="separator" className="my-1 border-t border-line" />
-              <button type="button" role="menuitem" tabIndex={-1} onClick={() => { aim.current = 0; setAll(false); setComparing(true); }} className={`${item} text-link`}>Compare with…</button>
-            </>
-          )}
-        </div>
-      )}
+      {menu.open && <MenuList name={name} v={v} newest={newest} older={older} value={value} compare={compare} onPick={onPick} root={menu.root} close={menu.close} />}
     </div>
   );
 }

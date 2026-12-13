@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { SealedArtifact } from '../../api.ts';
 import { sentence } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
@@ -231,7 +231,7 @@ function ResultCard({ r, compact, team }: { r: Result; compact?: boolean; team?:
   const width = job?.width?.(r.card);
   const quiet = width === 'quiet' && !open;
   const Shape = job?.Shape;
-  const meta = compact ? whatIs(r) : quiet ? r.card.summary : job?.meta?.(r.card);
+  const meta = compact ? whatIs(r) : quiet ? (r.card.summary as string | undefined) : job?.meta?.(r.card);
   return (
     <article id={`sleeper-${r.job}`} aria-label={title} className={`@container scroll-mt-4 rounded-[22px] border border-line bg-surface shadow-card ${width ? '@3xl:col-span-2' : ''} ${width === 'quiet' ? 'order-last' : ''}`}>
       <Head r={r} title={title} meta={meta} open={open} quiet={quiet} onToggle={() => setOpen(!open)} />
@@ -361,11 +361,18 @@ function useJobs(all: Sess[], current: number | undefined, started: () => void) 
   const run = useCallback((job: string) => {
     setStatus('');
     setMine((m) => ({ ...m, [job]: '' }));
-    runJob(job).then(({ sessionKey }) => (setMine((m) => ({ ...m, [job]: sessionKey })), started()), (e: Error) => {
-      setMine(({ [job]: _, ...m }) => m);
+    runJob(job).then(({ sessionKey }) => {
+      setMine((m) => ({ ...m, [job]: sessionKey }));
+      started();
+    }, (e: Error) => {
+      setMine((m) => {
+        const next = { ...m };
+        delete next[job];
+        return next;
+      });
       setStatus(`Could not start: ${e.message}`);
     });
-  }, []);
+  }, [started]);
   const running = (job: string) => all.find((s) => s.job === job && s.week === current && s.running)?.key;
   const live: LiveKey = (job) => {
     const own = mine[job];
@@ -386,14 +393,18 @@ export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now
   useEffect(() => void sleeperLeague().then(setLeague, () => setUnconfigured('Sleeper is not set up on this server.')), []);
   const all = useMemo(() => sessionsOf(league, rows), [league, rows]);
   // Sleeper's live week leads when the service reports it, so a week with no runs yet is still the current one.
-  const weeks = [...new Set([...all.map((s) => s.week), ...(live.week ? [live.week] : [])])].sort((a, b) => a - b);
+  const weeks = useMemo(
+    () => [...new Set([...all.map((s) => s.week), ...(live.week ? [live.week] : [])])].toSorted((a, b) => a - b),
+    [all, live.week],
+  );
   const current = weeks.at(-1);
   const week = picked !== undefined && weeks.includes(picked) ? picked : current;
   const past = week !== current;
   const need = useMemo(() => (week === undefined ? [] : wanted(all, week, current!)), [all, week, current]);
   const { results, error } = useResults(need, refresh);
   const found = need.flatMap((s) => results[s.key] ?? []);
-  const jobs = useJobs(all, current, () => setRefresh((n) => n + 1));
+  const onStarted = useCallback(() => setRefresh((n) => n + 1), []);
+  const jobs = useJobs(all, current, onStarted);
   const lineup = found.find((r) => r.job === 'lineup' && r.week === week);
   const shown = (past ? PAST : CURRENT).flatMap((j) => found.filter((r) => r.job === j && (!past || r.week === week)));
   const team = found.find((r) => r.card.team)?.card.team as string | undefined;

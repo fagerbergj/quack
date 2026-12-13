@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Dialog } from '../../Dialog.tsx';
-import { useMedia } from '../../useDesktop.ts';
 import type { Mark } from './diff.ts';
 import { CommentButton, CommentsRow } from './Comments.tsx';
 import { Inline, Reasons } from './Info.tsx';
@@ -20,10 +19,14 @@ export const useReview = () => useContext(ReviewContext);
 /** Next change and the jumps from the diagram, as state: each jump is numbered so a second jump to the same element scrolls again. */
 export function useStepper(items: Item[], base?: string, now?: string, compared?: boolean): Review {
   const [at, setAt] = useState(-1);
+  const [prevItems, setPrevItems] = useState(items);
+  if (items !== prevItems) {
+    setPrevItems(items);
+    setAt(-1);
+  }
   const [flash, setFlash] = useState<Ping>();
   const [aim, setAim] = useState<Ping>();
   const n = useRef(0);
-  useEffect(() => setAt(-1), [items]);
   const show = useCallback((ptr: string) => setFlash({ ptr, n: ++n.current }), []);
   const centre = useCallback((ptr: string) => setAim({ ptr, n: ++n.current, look: true }), []);
   const go = useCallback((i: number) => {
@@ -43,10 +46,10 @@ export function useFlash<T extends HTMLElement>(ptr: string | undefined) {
   const { flash } = useReview();
   const ref = useRef<T>(null);
   const on = !!ptr && flash?.ptr === ptr;
-  // scrollIntoView ignores the CSS reduced-motion rule when asked for smooth, so the choice is made here.
-  const calm = useMedia('(prefers-reduced-motion: reduce)');
   useEffect(() => {
     if (!on) return;
+    // scrollIntoView ignores the CSS reduced-motion rule when asked for smooth, so the choice is made here.
+    const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     ref.current?.scrollIntoView?.({ block: 'center', behavior: calm ? 'auto' : 'smooth' });
     ref.current?.focus({ preventScroll: true });
   }, [on, flash?.n]);
@@ -301,7 +304,12 @@ export function MoreAbout({ spec, extra = [] }: { spec: ContractSpec; extra?: Pa
   const id = useId();
   const list = parts(spec, extra);
   // A link to one fact opens the part that holds it.
-  useEffect(() => { const hit = flash && list.find((p) => flash.ptr.startsWith(`${p.ptr}/`)); if (hit) setOpen(hit.ptr); }, [flash]);
+  const [prevFlash, setPrevFlash] = useState(flash);
+  if (flash !== prevFlash) {
+    setPrevFlash(flash);
+    const hit = flash && list.find((p) => flash.ptr.startsWith(`${p.ptr}/`));
+    if (hit) setOpen(hit.ptr);
+  }
   const shown = list.find((p) => p.ptr === open);
   const changed = shown && items.find((i) => i.target === shown.ptr);
   if (!list.length) return null;

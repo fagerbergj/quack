@@ -132,7 +132,7 @@ test('a doc runs until its first @tag; a line starting with a bare @ is prose', 
 test('a source the parser rejects keeps the view on its plain source, with no diagram or cards', async () => {
   // Not valid TypeScript: tsc answers TS1005 ':' expected, so such a contract cannot pass its compile check.
   const src = 'export interface K { () => void }';
-  expect(() => declarations(src)).toThrow();
+  expect(() => declarations(src)).toThrow(/Unexpected token/);
   const { contracts } = await import('./index.ts');
   const spec = { kind: 'typescript', title: 'Broken', version: 1, intent: { purpose: 'p', nonGoals: [], audience: 'a', consumers: [], guarantees: [] }, document: src, choices: [] };
   render(<>{contracts.card!({ kind: 'contract.spec', version: 1, hash: 'h', content: JSON.stringify(spec), sealedAt: 1, verdict: null })}</>);

@@ -2,7 +2,10 @@ import { EXTENSIONS } from './extensions/index.ts';
 import type { View } from './view.ts';
 
 type Args = Record<string, unknown>;
-const file = (a: Args) => String(a.path ?? a.file_path ?? '').split('/').pop() || undefined;
+const file = (a: Args) => {
+  const p = a.path ?? a.file_path;
+  return typeof p === 'string' ? p.split('/').pop() || undefined : undefined;
+};
 
 const kind = (a: Args) => (typeof a.type === 'string' && a.type.trim() ? a.type.trim() : undefined);
 const name = (a: Args) => (typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined);

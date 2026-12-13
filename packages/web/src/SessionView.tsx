@@ -90,7 +90,7 @@ function useSocket(key: string, agent: string | undefined) {
         else if (frame.type === 'artifacts') setArtifacts(sealedFrom(frame.artifacts));
         else if (frame.type === 'queued') setQueued(frame.items);
         else if (frame.type === 'waiting') setWait(frame.waiting);
-        else if (frame.type === 'error') (setError(frame.error), settle(frame.requestId, false));
+        else if (frame.type === 'error') { setError(frame.error); settle(frame.requestId, false); }
         else if (frame.type === 'accepted') settle(frame.requestId, true);
       };
     };
@@ -115,9 +115,13 @@ function useSocket(key: string, agent: string | undefined) {
     return done;
   }, []);
   // withdraw drops a queued follow-up on the server; steer takes it back and sends it into the running work.
-  const unqueue = useCallback((type: 'withdraw' | 'steer', id: string) => void (ws.current?.readyState === WebSocket.OPEN && ws.current.send(JSON.stringify({ type, id }))), []);
+  const unqueue = useCallback((type: 'withdraw' | 'steer', id: string) => {
+    if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify({ type, id }));
+  }, []);
   // An earlier or gap row asks the server for the entries the window does not hold.
-  const load = useCallback((req: { type: 'earlier' } | { type: 'gap'; after: number; upTo: number }) => void (ws.current?.readyState === WebSocket.OPEN && ws.current.send(JSON.stringify(req))), []);
+  const load = useCallback((req: { type: 'earlier' } | { type: 'gap'; after: number; upTo: number }) => {
+    if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(req));
+  }, []);
   return { view, state, error, setError, standing, artifacts, queued, wait, send, unqueue, load };
 }
 
@@ -154,7 +158,10 @@ const Composer = memo(function Composer({ sessionKey, state, busy, send, queued,
     if (sending || (!input.trim() && !attach.images.length)) return;
     setSending(true);
     // A rejected send keeps the text and images so the person can fix it and send again.
-    if (await send(input, busy ? 'followUp' : undefined, attach.images)) (setInput(''), attach.clear());
+    if (await send(input, busy ? 'followUp' : undefined, attach.images)) {
+      setInput('');
+      attach.clear();
+    }
     setSending(false);
   };
   const empty = !input.trim() && !attach.images.length;
@@ -326,10 +333,18 @@ function useSeed(sessionKey: string, state: SocketState, send: Send) {
   const [seed] = useState(() => pendingInput.get(sessionKey));
   const [input, setInput] = useState(seed?.text ?? '');
   const attach = useAttachments(seed?.images);
-  useEffect(() => void pendingInput.delete(sessionKey), [sessionKey]);
+  const tried = useRef(false);
+  useEffect(() => { pendingInput.delete(sessionKey); }, [sessionKey]);
   useEffect(() => {
-    if (state === 'open' && seed && input === seed.text && attach.images === seed.images) void send(input, 'followUp', seed.images).then((ok) => ok && (setInput(''), attach.clear()));
-  }, [state]);
+    if (tried.current || state !== 'open' || !seed) return;
+    tried.current = true;
+    if (input !== seed.text || attach.images !== seed.images) return;
+    void send(input, 'followUp', seed.images).then((ok) => {
+      if (!ok) return;
+      setInput('');
+      attach.clear();
+    });
+  }, [state, seed, input, attach, send]);
   return { input, setInput, attach };
 }
 
@@ -374,7 +389,11 @@ function usePane(sessionKey: string, items: SealedArtifact[], approvals: Approva
   const [picked, setTab] = useState<Tab>();
   const [expanded, setExpanded] = useState(false);
   const [focus, setFocus] = useState<SealedArtifact>();
-  const open = useCallback((a: SealedArtifact) => (setFocus(a), setExpanded(true), setTab('pane')), []);
+  const open = useCallback((a: SealedArtifact) => {
+    setFocus(a);
+    setExpanded(true);
+    setTab('pane');
+  }, [setFocus, setTab]);
   const toggle = useCallback(() => setExpanded((v) => !v), []);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const close = useCallback(() => {
@@ -391,7 +410,9 @@ function usePane(sessionKey: string, items: SealedArtifact[], approvals: Approva
   const paneOpen = Boolean(studio || (shown && expanded));
   const tab = tabFor(label, picked, studio, asks);
   const owned = useRef(asks.owned);
-  owned.current = asks.owned;
+  useEffect(() => {
+    owned.current = asks.owned;
+  }, [asks.owned]);
   // Steered, the message withdraws the approvals it waits on and reaches the run at once, instead of queueing behind a wait.
   const steer: Send = useCallback((input, whenBusy, images) => send(input, owned.current.length ? 'steer' : whenBusy, images), [send]);
   const panel = (t: Tab) => (label && tabbed ? { id: `${id}${t}`, role: 'tabpanel', 'aria-labelledby': `${id}${t}-tab` } : {});
@@ -462,7 +483,6 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
   const split = useSplit();
   // The pane takes the room the rail would; the rail then opens as the Details sheet at any width.
   const details = useDetails(!live.paneOpen);
-  const open = state === 'open';
   const [status, tone] = statusOf(state, waiting, view.running, standing.failures[0], approvals.some((a) => a.approving));
   const queuedWait = wait && tone === 'run' ? wait : undefined;
   const paneStyle = usePaneStyle();
@@ -475,7 +495,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
   return (
     <div style={paneStyle} className="group/pane flex h-(--ws-h) min-h-0 flex-col lg:h-auto lg:flex-1">
       <Header sessionKey={sessionKey} name={name} back={sessionKey.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: '#/sessions', label: 'Sessions' }} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show}>
-        <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, exportHref: exportUrl(sessionKey), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => archiveSession(sessionKey, !manage.archived).then(manage.changed, (e: Error) => setError(e.message)) }} />
+        <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, exportHref: exportUrl(sessionKey), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => { void archiveSession(sessionKey, !manage.archived).then(manage.changed, (e: Error) => setError(e.message)); } }} />
       </Header>
       {manage && dialog === 'rename' && <RenameDialog current={name.full} save={(t) => renameSession(sessionKey, t).then(manage.changed)} onClose={() => setDialog(null)} />}
       {manage && dialog === 'delete' && <DeleteDialog name={name.full} queued={queued.length} remove={() => deleteSession(sessionKey)} onClose={() => setDialog(null)} onDone={() => { location.hash = '#/'; manage.changed(); }} />}

@@ -98,22 +98,34 @@ function Crumbs({ path, go }: { path: Entry[]; go: (depth: number) => void }) {
   );
 }
 
+const treeError = (e: unknown) => ((e as Error).message === 'no such app' ? 'reMarkable is not connected.' : (e as Error).message);
+
 function useTree() {
   const [tree, setTree] = useState<Entry[]>();
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const load = useCallback(async (preselect: boolean) => {
-    try {
-      const t = await documentTree();
-      setTree(t);
-      setError('');
-      if (preselect) setPicked(new Set(notebooks(t).filter((n) => n.state === 'changed').map((n) => n.id)));
-    } catch (e) {
-      setError((e as Error).message === 'no such app' ? 'reMarkable is not connected.' : (e as Error).message);
-    }
+  const apply = useCallback((t: Entry[], preselect: boolean) => {
+    setTree(t);
+    setError('');
+    if (preselect) setPicked(new Set(notebooks(t).filter((n) => n.state === 'changed').map((n) => n.id)));
   }, []);
-  useEffect(() => void load(true), [load]);
-  const reload = useCallback(() => load(false), [load]);
+  useEffect(() => {
+    let live = true;
+    void documentTree().then(
+      (t) => live && apply(t, true),
+      (e: unknown) => live && setError(treeError(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [apply]);
+  const reload = useCallback(async () => {
+    try {
+      apply(await documentTree(), false);
+    } catch (e) {
+      setError(treeError(e));
+    }
+  }, [apply]);
   return { tree, error, picked, setPicked, reload };
 }
 
@@ -124,7 +136,7 @@ function subtitleOf(tree: Entry[]): string {
   return parts.length ? parts.join(' · ') : 'Everything is up to date';
 }
 
-export function Remarkable(_: { rows: Row[] | undefined }) {
+export function Remarkable(_props: { rows: Row[] | undefined }) {
   const { tree, error, picked, setPicked, reload } = useTree();
   const [path, setPath] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);

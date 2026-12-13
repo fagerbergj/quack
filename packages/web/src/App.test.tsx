@@ -6,7 +6,7 @@ import { navigation } from './auth.ts';
 import { parseArtifactRoute } from './ArtifactPage.tsx';
 import { artifactHref } from './extension.ts';
 import { CHAT_DEFAULT, CHAT_MIN, clampChat, PANE_MIN, useSplit } from './Split.tsx';
-import { ask, assistant, byVersion, entry, failedRun, FakeSocket, Fail, fetchMock, item, live, routes, sess, snapshot, streamsOf, stubViewport, useHarness, usage, view } from './test-harness.ts';
+import { ask, assistant, byVersion, entry, failedRun, FakeSocket, Fail, fetchMock, item, live, routes, sess, snapshot, streamsOf, stubViewport, useHarness, view } from './test-harness.ts';
 
 const PULLS = 'apps/github/events';
 const WATCH = './sessions:watch';
@@ -21,6 +21,7 @@ useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: 
 // A list read with q, as the route the fake fetch answers.
 const listed = (path: string, q?: string, token?: string) => `GET /${path}?${new URLSearchParams({ pageSize: '1000', ...(q && { q }), ...(path === 'sessions' && { orderBy: 'lastActivity' }), ...(token && { pageToken: token }) })}`;
 const ACTIVE = 'NOT state:archived';
+const bodyOf = (init?: RequestInit) => (typeof init?.body === 'string' ? init.body : '');
 const queries = (path: string) => fetchMock.mock.calls.map(([u]) => new URL(String(u), 'http://x')).filter((u) => u.pathname === `/${path}`).map((u) => u.searchParams.get('q'));
 
 // Types one character per change, faster than the debounce, then lets the pause elapse on a fake clock.
@@ -304,7 +305,7 @@ test('the first-ever Home message creates home:main by invocation before any soc
   await userEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(FakeSocket.all[0]?.url).toMatch(/\/sessions\/home%3Amain\/ws\?agent=quack$/));
   const post = fetchMock.mock.calls.find(([u, i]) => i?.method === 'POST' && u.includes('home%3Amain/invocations'));
-  expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ input: 'hello' });
+  expect(JSON.parse(bodyOf(post?.[1]))).toMatchObject({ input: 'hello' });
   expect(screen.getByRole('textbox', { name: 'Message' })).toHaveValue('');
 });
 
@@ -1025,7 +1026,7 @@ const homeApprovals = async () => {
   render(<App />);
   return screen.findByRole('button', { name: 'Approve gh:3' });
 };
-const patched = () => fetchMock.mock.calls.filter(([, i]) => i?.method === 'PATCH').map(([u, i]) => [u, JSON.parse(String(i!.body))]);
+const patched = () => fetchMock.mock.calls.filter(([, i]) => i?.method === 'PATCH').map(([u, i]) => [u, JSON.parse(bodyOf(i))]);
 const lastPost = () => patched().at(-1)![1];
 
 test('Home approve resolves the ask on its session, and the card goes before the next read', async () => {
@@ -1418,7 +1419,7 @@ const sealed = (card: object, verdict: object | null, version = 1) => ({ kind: '
 async function openSleeper(artifacts: Array<ReturnType<typeof sealed>>, sessionOver: object = {}) {
   routes['GET /apps/sleeper'] = { league: 'L1' };
   routes['GET /sessions'] = { sessions: [sess(KEY, { agent: 'sleeper-lineup', ...sessionOver })] };
-  routes[`GET /sessions/${encodeURIComponent(KEY)}/artifacts`] = { artifacts: artifacts.map(({ verdict: _, sealedAt, ...a }) => ({ session: KEY, ...a, sealedAt: iso(sealedAt) })) };
+  routes[`GET /sessions/${encodeURIComponent(KEY)}/artifacts`] = { artifacts: artifacts.map((art) => { const { verdict: _, sealedAt, ...a } = art; return { session: KEY, ...a, sealedAt: iso(sealedAt) }; }) };
   location.hash = '#/sleeper';
   render(<App />);
 }
@@ -1580,7 +1581,7 @@ test('the transcript line names each artifact in plain words and never shows the
   const section = await screen.findByRole('log', { name: 'Transcript' });
   await waitFor(() => expect(ledgerOf(section).length).toBeGreaterThan(0));
   const lines = ledgerOf(section).map((li) => li.textContent ?? '');
-  const has = (x: string) => expect(lines.some((l) => l.includes(x)), x).toBe(true);
+  const has = (x: string) => expect([x, lines.some((l) => l.includes(x))]).toEqual([x, true]);
   for (const x of ['Week 8 lineup ready', 'Week 8 waivers ready', 'Week 8 trade finder ready', 'Week 8 scout ready', 'Week 7 recap ready', 'Week 8 preview ready', 'Week 6 retro ready', 'League history ready']) has(x);
   expect(lines.some((l) => l.replace('✓', '').startsWith('Ready'))).toBe(true);
    has("Week 9 lineup didn't pass its checks");
@@ -1653,7 +1654,7 @@ const menu = async (item: string) => {
   await userEvent.click(await screen.findByRole('button', { name: 'More actions' }));
   await userEvent.click(screen.getByRole('menuitem', { name: item }));
 };
-const sent = (method: string) => fetchMock.mock.calls.filter(([, init]) => init?.method === method).map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+const sent = (method: string) => fetchMock.mock.calls.filter(([, init]) => init?.method === method).map(([url, init]) => [url, JSON.parse(bodyOf(init))]);
 
 test('Rename saves the title, reloads the list and the header shows the new name', async () => {
   withRow();
@@ -2154,9 +2155,12 @@ describe('the session context rail', () => {
   const sealed = (version: number, over: object = {}) => ({ kind: 'github.review', version, hash: `h${version}`, content: '## Takeaway\nx\n\n## Verdict\napprove', sealedAt: Date.parse('2026-11-01T14:00:00Z') + version, verdict: { passed: true, gatesFailed: [], score: 1, checks: [] }, ...over });
   const check = (name: string, status: string, conclusion: string | null) => ({ name, status, conclusion });
 
+  let scrollSpy = vi.fn();
+
   async function openReview(wide: boolean, over: { checks?: object[]; files?: object[]; artifacts?: object[]; approvals?: object[] } = {}) {
     stubViewport(true, wide);
-    Element.prototype.scrollIntoView = vi.fn();
+    scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
     routes['GET /sessions'] = { sessions: [sess('github:o/r#1', { agent: 'reviewer', createdAt: '2026-11-01T13:00:00Z', lastActivity: '2026-11-01T15:00:00Z' })] };
     routes['GET /agents'] = { agents: [{ name: 'reviewer', version: 3, status: 'promoted', model: 'qwen3.8-27b' }] };
     (live[`${key}`] ??= {}).artifacts = over.artifacts ?? [sealed(1, { verdict: { passed: false, gatesFailed: [], score: 0.5, checks: [] } }), sealed(2, { links: [{ label: 'Posted', url: 'https://github.com/o/r/pull/1#r' }] })];
@@ -2237,11 +2241,11 @@ describe('the session context rail', () => {
     await openReview(true, { approvals: [{ id: 'a1', tool: 'push', args: { summary: 'Push the fix' }, requestedAt: 1 }] });
     const rail = await screen.findByRole('complementary', { name: 'Context' });
     await user.click(await within(rail).findByRole('button', { name: /^v1, / }));
-    const target = vi.mocked(Element.prototype.scrollIntoView).mock.contexts.at(-1) as HTMLElement;
+    const target = scrollSpy.mock.contexts.at(-1) as HTMLElement;
     expect(target.id).toMatch(/^v-github\.review-1-/);
     expect(target).toHaveAttribute('data-ledger');
     await user.click(await within(rail).findByRole('button', { name: 'Push the fix' }));
-    expect((vi.mocked(Element.prototype.scrollIntoView).mock.contexts.at(-1) as HTMLElement).id).toBe('need-a1');
+    expect((scrollSpy.mock.contexts.at(-1) as HTMLElement).id).toBe('need-a1');
   });
 
   test('below 1440px a Details button opens the same content as a sheet that Escape closes', async () => {

@@ -16,9 +16,7 @@ const ICONS: Record<string, string> = {
 
 export const MAIN: Item[] = [HOME, ...CORE];
 export const GROUPS: { title: string; items: Item[] }[] = [
-  { title: 'Apps', items: [
-    ...EXTENSIONS.flatMap((e) => e.nav ?? []).map((n): Item => ({ route: n.route, label: n.label, href: `#/${n.route}` })),
-  ] },
+  { title: 'Apps', items: EXTENSIONS.flatMap((e) => e.nav ?? []).map((n): Item => ({ route: n.route, label: n.label, href: `#/${n.route}` })) },
   { title: 'Settings', items: [
     { route: 'settings', label: 'Settings', href: '#/settings' },
   ] },
@@ -96,10 +94,8 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
   // The sidebar honours the same picks as the bottom bar; the rest sit under More, as on the More page.
   const rest = [...CORE, ...MORE].filter((n) => !bar.includes(n.route));
   const inRest = rest.some((n) => n.route === route);
-  const [moreOpen, setMoreOpen] = useState(() => inRest);
-  useEffect(() => {
-    if (inRest) setMoreOpen(true);
-  }, [inRest]);
+  const [more, setMore] = useState({ open: inRest, inRest });
+  if (more.inRest !== inRest) setMore({ open: inRest ? true : more.open, inRest });
   const cur = (r: Route) => (r === route ? ('page' as const) : undefined);
   const link = (n: Item, cls: string) => (
     <a key={n.route} href={n.href} aria-current={cur(n.route)} className={cls}>
@@ -125,7 +121,7 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
         <nav aria-label="Main" className="flex flex-none flex-col gap-0.5 px-3 pb-2 text-[13.5px]">
           {[HOME, ...tabs].map((n) => link(n, linkBase))}
           {/* Opens on its own when the current page is in it, so the rail always shows where you are. */}
-          <details className="group" open={moreOpen} onToggle={(e) => setMoreOpen(e.currentTarget.open)}>
+          <details className="group" open={more.open} onToggle={(e) => { const open = e.currentTarget.open; setMore((m) => ({ ...m, open })); }}>
             <summary className="flex cursor-pointer list-none items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-ink-2 hover:bg-soft hover:text-ink [&::-webkit-details-marker]:hidden">
               <Icon route="grid" />
               More

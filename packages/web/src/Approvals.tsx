@@ -9,10 +9,15 @@ export function useApprovals(pending: Approval[]) {
   return { items: pending.filter((a) => !decided.includes(a.id)), decide };
 }
 
-export function ApprovalCards({ sessionKey, title, items, decide }: { sessionKey: string; title: string; items: Approval[]; decide: (id: string) => void }) {
+function ActiveApprovals({ sessionKey, title, items, decide }: { sessionKey: string; title: string; items: Approval[]; decide: (id: string) => void }) {
+  const [now] = useState(Date.now);
   return (
     <>
-      {items.map((a) => <ApprovalCard key={a.id} sessionKey={sessionKey} title={title} a={a} now={Date.now()} done={() => decide(a.id)} />)}
+      {items.map((a) => <ApprovalCard key={a.id} sessionKey={sessionKey} title={title} a={a} now={now} done={() => decide(a.id)} />)}
     </>
   );
+}
+
+export function ApprovalCards(props: { sessionKey: string; title: string; items: Approval[]; decide: (id: string) => void }) {
+  return props.items.length > 0 ? <ActiveApprovals {...props} /> : null;
 }

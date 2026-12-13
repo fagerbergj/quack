@@ -9,7 +9,7 @@ const pending = new Map<string, Promise<string>>();
 export const forgetContent = () => (kept.clear(), pending.clear());
 
 /** The content of one sealed version, from the Sessions API; the live socket carries it for a kind's newest version only. */
-export function loadContent(sessionKey: string, a: SealedArtifact): Promise<string> {
+export function loadContent(sessionKey: string, a: Pick<SealedArtifact, 'kind' | 'version' | 'hash'>): Promise<string> {
   const hit = kept.get(a.hash);
   if (hit !== undefined) return Promise.resolve(hit);
   let p = pending.get(a.hash);
@@ -27,15 +27,18 @@ export function useContent(sessionKey: string, a: SealedArtifact | undefined): C
   const [outcome, setOutcome] = useState<{ hash: string; error: string }>();
   const [tick, setTick] = useState(0);
   const need = a?.content === undefined ? a : undefined;
+  const needHash = need?.hash;
+  const needKind = need?.kind;
+  const needVersion = need?.version;
   useEffect(() => {
-    if (!need) return;
+    if (needHash === undefined || needKind === undefined || needVersion === undefined) return;
     let current = true;
-    loadContent(sessionKey, need).then(
-      () => current && setOutcome({ hash: need.hash, error: '' }),
-      (e: unknown) => current && setOutcome({ hash: need.hash, error: e instanceof Error ? e.message : String(e) }),
+    loadContent(sessionKey, { hash: needHash, kind: needKind, version: needVersion }).then(
+      () => current && setOutcome({ hash: needHash, error: '' }),
+      (e: unknown) => current && setOutcome({ hash: needHash, error: e instanceof Error ? e.message : String(e) }),
     );
-    return () => void (current = false);
-  }, [sessionKey, need?.hash, tick]);
+    return () => { current = false; };
+  }, [sessionKey, needHash, needKind, needVersion, tick]);
   const content = a?.content ?? (a && kept.get(a.hash));
   const error = content === undefined && outcome && outcome.hash === a?.hash ? outcome.error : '';
   return { content, loading: Boolean(need) && content === undefined && !error, error, retry: () => (setOutcome(undefined), setTick((t) => t + 1)) };

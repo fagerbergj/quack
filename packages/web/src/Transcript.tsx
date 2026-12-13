@@ -265,7 +265,8 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
 }
 
 export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, running = false, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; running?: boolean; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
-  const items = useMemo(() => build(view, artifacts), [view.items, view.partial, artifacts]);
+  const { items: viewItems, partial } = view;
+  const items = useMemo(() => build({ items: viewItems, partial }, artifacts), [viewItems, partial, artifacts]);
   // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.
   return (
     <div role="log" aria-label="Transcript" aria-busy={view.partial !== undefined} className="flex min-w-0 flex-col gap-5">

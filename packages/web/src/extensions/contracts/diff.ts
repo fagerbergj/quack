@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import { factText, fields, operations, paramFields, resolve, type ContractSpec, type Decl, type Field, type Json, type Model, type Operation } from './spec.ts';
+import { asJson, factText, fields, jsonContent, operations, paramFields, resolve, type ContractSpec, type Decl, type Field, type Json, type Model, type Operation } from './spec.ts';
 
 /** How an element of the shown version differs from the version it is compared with; `breaking` is a change a listed break names. */
 export type Mark = 'added' | 'changed' | 'breaking';
@@ -26,7 +26,7 @@ function addRows(out: Units, rows: Field[], owner: string[]) {
 }
 
 const JSON_BODY = 'content/application~1json/schema';
-const bodyOf = (part: Json | undefined) => (part?.content?.['application/json'] as Json | undefined)?.schema;
+const bodyOf = (part: unknown) => asJson(jsonContent(part)?.schema);
 
 /** The pointers an operation draws: itself, its auth, parameters, request and response fields, and each response. */
 export function opUnits(doc: Json, o: Operation): Units {
@@ -39,8 +39,8 @@ export function opUnits(doc: Json, o: Operation): Units {
     if (r) addRows(out, fields(doc, r.schema, r.ptr), [label, owner]);
   };
   schema(bodyOf(o.op.requestBody), `${o.ptr}/requestBody/${JSON_BODY}`, 'request');
-  for (const [code, res] of Object.entries((o.op.responses ?? {}) as Json)) {
-    out.set(`${o.ptr}/responses/${code}`, { label: `${label} › ${code}`, parts: parts({ description: res.description, content: Object.keys(res.content ?? {}) }) });
+  for (const [code, res] of Object.entries((o.op.responses ?? {}) as Record<string, Json>)) {
+    out.set(`${o.ptr}/responses/${code}`, { label: `${label} › ${code}`, parts: parts({ description: res.description, content: Object.keys(asJson(res.content) ?? {}) }) });
     schema(bodyOf(res), `${o.ptr}/responses/${code}/${JSON_BODY}`, code);
   }
   return out;

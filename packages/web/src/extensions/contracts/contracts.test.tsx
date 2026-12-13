@@ -358,13 +358,17 @@ test('a typescript contract shows its source until its declarations load, its de
 });
 
 test('a $ref parameter shows its name, type, default and place, and a choice on the shared parameter sits on its row', async () => {
-  const spec = JSON.parse(raw(1)) as ContractSpec & { document: Record<string, any> };
+  type OpenApiDoc = {
+    components?: { parameters?: Record<string, unknown>; schemas?: Record<string, unknown> };
+    paths: Record<string, { get: { parameters?: unknown[] } }>;
+  };
+  const spec = JSON.parse(raw(1)) as ContractSpec & { document: OpenApiDoc };
   const params = {
     pageSize: { name: 'pageSize', in: 'query', description: 'Rows per page.', schema: { type: 'integer', default: 100 } },
     filter: { name: 'filter', in: 'query', required: true, schema: { $ref: '#/components/schemas/Filter' } },
   };
   spec.document.components = { ...spec.document.components, parameters: params, schemas: { ...spec.document.components?.schemas, Filter: { type: 'string', example: 'agent = "reviewer"' } } };
-  const op = Object.values(spec.document.paths as Record<string, any>)[0].get;
+  const op = Object.values(spec.document.paths)[0]!.get;
   op.parameters = [{ $ref: '#/components/parameters/pageSize' }, { $ref: '#/components/parameters/filter' }];
   spec.choices = [{ id: 'f', pointer: '/components/parameters/filter', decision: 'Filter follows AIP-160.', why: [{ source: 'guide', text: 'One grammar.', ref: 'rest#filtering' }] }];
   render(<>{contracts.card!(sealed(JSON.stringify(spec)))}</>);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { Markdown } from '../../Markdown.tsx';
 import { StatusIcon } from '../../StatusIcon.tsx';
 import type { Verdict } from '../../api.ts';
@@ -10,7 +10,7 @@ import { MarkTag, SchemaTree } from './SchemaTree.tsx';
 import { card, label } from './Sections.tsx';
 
 export { card, label };
-import { fields, operations, paramFields, resolve, restPointers, toYaml, type Choice, type ContractSpec, type Json, type Operation } from './spec.ts';
+import { asJson, fields, jsonContent, operations, paramFields, resolve, restPointers, toYaml, type Choice, type ContractSpec, type Json, type Operation } from './spec.ts';
 
 const METHOD: Record<string, string> = { GET: 'bg-link-bg text-link', POST: 'bg-success-bg text-success', DELETE: 'bg-danger-bg text-danger' };
 const dt = 'w-20 flex-none whitespace-nowrap';
@@ -38,17 +38,18 @@ function Schema({ ctx, schema, at }: { ctx: Ctx; schema: Json | undefined; at: s
 
 function Response({ o, code, res, ctx }: { o: Operation; code: string; res: Json; ctx: Ctx }) {
   const at = `${o.ptr}/responses/${code}`;
-  const json = res.content?.['application/json'] as Json | undefined;
-  const schema = resolve(ctx.doc, json?.schema, `${at}/content/application~1json/schema`);
+  const json = jsonContent(res);
+  const schema = resolve(ctx.doc, asJson(json?.schema), `${at}/content/application~1json/schema`);
+  const desc = res.description as string | undefined;
   const m = useMark(at), item = useItem(at);
   const flash = useFlash<HTMLDivElement>(at);
   return (
     <div ref={flash.ref} tabIndex={-1} data-ptr={at} className={`flex scroll-mt-16 flex-col gap-2 rounded-xl border border-line px-3 py-2.5 outline-none ${flash.cls}`}>
       <div className="group/c flex items-center gap-2">
         <code className={`flex-none rounded-md px-2 py-0.5 font-mono text-xs ${code.startsWith('2') ? 'bg-success-bg text-success' : 'bg-danger-bg text-danger'}`}>{code}</code>
-        <span className="min-w-0 flex-1 text-[13.5px] [overflow-wrap:anywhere]">{res.description}</span>
+        <span className="min-w-0 flex-1 text-[13.5px] [overflow-wrap:anywhere]">{desc}</span>
         <MarkTag m={m} />
-        <CommentButton target={docTarget(at, res.description)} />
+        <CommentButton target={docTarget(at, desc)} />
         <Info choices={ctx.at(at)} />
       </div>
       {item && <ShortChange item={item} />}
@@ -58,14 +59,16 @@ function Response({ o, code, res, ctx }: { o: Operation; code: string; res: Json
 }
 
 function Responses({ o, ctx }: { o: Operation; ctx: Ctx }) {
-  return <Section title="Responses">{Object.entries((o.op.responses ?? {}) as Json).map(([code, res]) => <Response key={code} o={o} code={code} res={res} ctx={ctx} />)}</Section>;
+  return <Section title="Responses">{Object.entries((o.op.responses ?? {}) as Record<string, Json>).map(([code, res]) => <Response key={code} o={o} code={code} res={res} ctx={ctx} />)}</Section>;
 }
 
-const example = (o: Operation) => Object.values((o.op.responses ?? {}) as Json).map((r) => (r.content?.['application/json'] as Json | undefined)?.example).find((e) => e !== undefined);
+const example = (o: Operation) => Object.values((o.op.responses ?? {}) as Record<string, Json>).map((r) => jsonContent(r)?.example).find((e) => e !== undefined);
 
 function Meta({ o, spec, ctx }: { o: Operation; spec: ContractSpec; ctx: Ctx }) {
-  const scheme = Object.keys((o.op.security?.[0] ?? {}) as Json)[0];
-  const auth = (ctx.doc.components?.securitySchemes?.[scheme ?? ''] as Json | undefined)?.description ?? scheme;
+  const sec = Array.isArray(o.op.security) ? asJson(o.op.security[0]) : undefined;
+  const scheme = Object.keys(sec ?? {})[0];
+  const schemes = asJson(asJson(ctx.doc.components)?.securitySchemes);
+  const auth = (asJson(schemes?.[scheme ?? ''])?.description as string | undefined) ?? scheme;
   return (
     <dl className="m-0 flex flex-col gap-2 text-[13.5px]">
       {auth && <div className="flex items-center gap-3"><dt className={`${dt} ${label}`}>Auth</dt><dd className="m-0 min-w-0 flex-1 [overflow-wrap:anywhere]">{auth}</dd><Info choices={ctx.at(`${o.ptr}/security`)} /></div>}
@@ -76,7 +79,8 @@ function Meta({ o, spec, ctx }: { o: Operation; spec: ContractSpec; ctx: Ctx }) 
 
 function Detail({ o, spec, ctx }: { o: Operation; spec: ContractSpec; ctx: Ctx }) {
   const params = paramFields(ctx.doc, o);
-  const body = resolve(ctx.doc, (o.op.requestBody?.content?.['application/json'] as Json | undefined)?.schema, `${o.ptr}/requestBody/content/application~1json/schema`);
+  const body = resolve(ctx.doc, asJson(jsonContent(o.op.requestBody)?.schema), `${o.ptr}/requestBody/content/application~1json/schema`);
+  const summary = o.op.summary as string | undefined;
   const eg = example(o);
   const item = useItem(o.ptr);
   const flash = useFlash<HTMLDivElement>(o.ptr);
@@ -85,11 +89,11 @@ function Detail({ o, spec, ctx }: { o: Operation; spec: ContractSpec; ctx: Ctx }
       <h3 className="group/c m-0 flex items-center gap-2.5 font-sans">
         <Method m={o.method} /><span className="min-w-0 flex-1 overflow-x-auto font-mono text-[15px] font-normal whitespace-nowrap">{o.path}</span>
         <MarkTag m={useMark(o.ptr)} />
-        <CommentButton target={docTarget(o.ptr, o.op.summary)} />
+        <CommentButton target={docTarget(o.ptr, summary)} />
         <Info choices={ctx.at(o.ptr)} />
       </h3>
       {item && <ShortChange item={item} />}
-      {o.op.summary && <div className="text-sm leading-relaxed"><Markdown text={o.op.summary} /></div>}
+      {summary && <div className="text-sm leading-relaxed"><Markdown text={summary} /></div>}
       <Meta o={o} spec={spec} ctx={ctx} />
       <Section title="Parameters">{params.length ? <SchemaTree rows={params} whyAt={ctx.at} /> : <p className="m-0 text-[13.5px] text-muted">None</p>}</Section>
       {body && <Section title="Request"><Schema ctx={ctx} schema={body.schema} at={body.ptr} /></Section>}
@@ -112,7 +116,7 @@ function Route({ o, doc, current, onPick }: { o: Operation; doc: Json; current: 
 
 // Routes grouped by tag; the selected one is highlighted.
 function Routes({ ops, doc, sel, onPick }: { ops: Operation[]; doc: Json; sel: number; onPick: (i: number) => void }) {
-  const tagOf = (o: Operation) => (o.op.tags?.[0] as string | undefined) ?? 'Other';
+  const tagOf = (o: Operation) => (Array.isArray(o.op.tags) ? (o.op.tags[0] as string | undefined) : undefined) ?? 'Other';
   return (
     <nav aria-label="Routes" className="flex flex-col gap-1">
       {[...new Set(ops.map(tagOf))].map((t) => (
@@ -201,10 +205,12 @@ export function RestView({ spec, verdict }: ViewProps) {
   const ctx: Ctx = { doc, at: (p) => choicesAt(spec.choices, p) };
   const { flash } = useReview();
   // A jump to a change opens the route it is in; the changed element then scrolls itself into view.
-  useEffect(() => {
+  const [prevFlash, setPrevFlash] = useState(flash);
+  if (flash !== prevFlash) {
+    setPrevFlash(flash);
     const i = flash ? ops.findIndex((x) => opUnits(doc, x).has(flash.ptr)) : -1;
     if (i >= 0) setSel(i);
-  }, [flash]);
+  }
   const o = ops[sel];
   const many = ops.length > 1;
   return (
