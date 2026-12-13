@@ -300,7 +300,7 @@ test('a cron shape with no words opens its expression on a tap, since a tooltip 
 test('New schedule modal lets the user pick a workflow or agent target and PUTs the matching payload', async () => {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted', profiles: ['quack.reviewer'] }] });
+    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
     if (url === 'workflows') return Response.json({ workflows: [{ name: 'sleeper.lineup', description: 'Lineup' }] });
     if (init?.method === 'PUT') {
       puts.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });

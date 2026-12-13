@@ -234,7 +234,7 @@ function TargetSelect(p: {
       Target
       <select value={p.target} onChange={(e) => p.setTarget(e.target.value)} disabled={!p.firstTarget} className={FIELD}>
         {!p.firstTarget && <option value="">{p.loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
-        {p.agents.length > 0 && <optgroup label="Agents & profiles">{p.agents.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}</optgroup>}
+        {p.agents.length > 0 && <optgroup label="Agents">{p.agents.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}</optgroup>}
         {p.workflows.length > 0 && <optgroup label="Workflows">{p.workflows.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}</optgroup>}
         {p.actions.length > 0 && <optgroup label="Actions">{p.actions.map((a) => <option key={`action:${a.id}`} value={`action:${a.id}`}>{a.id}</option>)}</optgroup>}
       </select>
@@ -276,7 +276,7 @@ const firstTargetOf = (agents: string[], workflows: string[], actions: TriggerCa
 function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreated: () => void }) {
   const { data, error: loadError } = useLoad(listTargets, [], NO_TARGETS);
   const { data: catalog } = useLoad(getTriggerCatalog, [], NO_CATALOG);
-  const agentOptions = data.agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]);
+  const agentOptions = data.agents.map((a) => a.name);
   const workflowOptions = data.workflows.map((w) => w.name);
   const firstTarget = firstTargetOf(agentOptions, workflowOptions, catalog.actions);
   const [mode, setMode] = useState<'time' | 'event'>('time');

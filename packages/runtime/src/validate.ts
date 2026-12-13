@@ -25,13 +25,13 @@ async function checkSynthesized(bundle: WorkflowBundle, deployment: DeploymentCo
   await agentSpec(parseDefinition(bundle.definition, deployment, catalog), catalog, deploymentExtensions);
 }
 
-async function checkSynthesizedList(list: readonly WorkflowBundle[], kind: 'workflow' | 'profile', deployment: DeploymentConfig, result: Validation) {
+async function checkSynthesizedList(list: readonly WorkflowBundle[], deployment: DeploymentConfig, result: Validation) {
   for (const item of list) {
     try {
       await checkSynthesized(item, deployment);
       result.loaded++;
     } catch (err) {
-      result.failures.push(`${kind}:${item.name}: ${err instanceof Error ? err.message : String(err)}`);
+      result.failures.push(`workflow:${item.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 }
@@ -43,13 +43,13 @@ async function checkBundlePath(path: string, isRepo: boolean, bundles: readonly 
   const bad = isRepo ? bundleProblems(def) : [];
   if (bad.length) throw new Error(`breaks the agent bundle contract:\n- ${bad.join('\n- ')}`);
   for (const name of declaredEnv(def.extensions ?? {}, catalog)) process.env[name] ??= 'placeholder';
-  // A session runs on its agent's current bundle (including aliases, profiles, and contributed workflows) for model and judge, so that is what is checked.
+  // A session runs on its agent's current bundle (including aliases and contributed workflows) for model and judge, so that is what is checked.
   const resolved = isRepo ? undefined : resolveTargetBundle(bundles, wfs, String(def.name ?? ''));
   const current = resolved ? (resolved.kind === 'agent' ? resolved.bundle.def : resolved.bundle.definition) : undefined;
   await loadAgent(path, deployment, catalog, deploymentExtensions, current);
 }
 
-/** Loads every bundle under agentsDir, its profiles, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
+/** Loads every bundle under agentsDir, every contributed workflow spec, and every session's pinned agent-def/agent.json under dataDir the way main.ts does. */
 export async function validate(opts: { config: string; agentsDir: string; dataDir: string; fetch?: typeof fetch; workflows?: readonly WorkflowBundle[] }): Promise<Validation> {
   // Models are listed from the providers; a provider that cannot be reached falls back to its hand-written entries.
   const deployment = await resolveDeployment(parseDeployment(JSON.parse(readFileSync(opts.config, 'utf8'))), opts.fetch);
@@ -58,14 +58,12 @@ export async function validate(opts: { config: string; agentsDir: string; dataDi
   const repo = subdirs(opts.agentsDir).map((d) => join(d, 'agent.json'));
   const bundles = loadAgentBundles(opts.agentsDir, (def) => bundleProblems(def).length === 0);
   const wfs = opts.workflows ?? workflowBundles(manifests);
-  const profiles = bundles.flatMap((b) => b.profiles);
   const paths = [...repo, ...subdirs(opts.dataDir).map((d) => join(d, 'agent-def', 'agent.json'))].filter(existsSync);
   const result: Validation = { loaded: 0, failures: [] };
   for (const name of deploymentEnv(deploymentExtensions)) process.env[name] ??= 'placeholder';
   // Extensions reach their apps through the endpoint a launch primes; a placeholder one is never called here.
   primeSessionEndpoint({ url: 'http://placeholder', token: 'placeholder' });
-  await checkSynthesizedList(wfs, 'workflow', deployment, result);
-  await checkSynthesizedList(profiles, 'profile', deployment, result);
+  await checkSynthesizedList(wfs, deployment, result);
   result.failures.push(...duplicateTargetProblems(bundles, wfs));
   for (const path of paths) {
     try {
