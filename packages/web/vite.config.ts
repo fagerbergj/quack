@@ -30,6 +30,19 @@ const precompress = (): Plugin => ({
 export default defineConfig({
   base: './',
   plugins: [react(), tailwindcss(), precompress()],
-  server: { proxy: { '/sessions': { target, ws: true }, '/agents': target, '/index': target, '/apps': target } },
+  server: {
+    proxy: {
+      '/sessions': { target, ws: true },
+      '/agents': target,
+      '/workflows': target,
+      '/apps': target,
+      '/models': target,
+      '/settings': target,
+      '/asks': target,
+      '/artifacts': target,
+      '/push': target,
+      '/version': target,
+    },
+  },
   test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'] },
 });
