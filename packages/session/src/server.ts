@@ -156,7 +156,7 @@ const ROUTES: Array<[string, RegExp, Route]> = [
 export function createSessionServer(session: Session, opts: { token?: string } = {}) {
   const admitted = (req: IncomingMessage) => opts.token === undefined || safeEqual(req.headers.authorization ?? '', `Bearer ${opts.token}`);
   const who = (req: IncomingMessage): Principal | undefined => (opts.token === undefined ? { kind: 'tailnet' } : parsePrincipal(req.headers[PRINCIPAL_HEADER]));
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       if (!admitted(req)) return problem(res, 401, 'unauthorized');
       // Routes match the path; a query only matters to a route that reads it.
@@ -170,7 +170,8 @@ export function createSessionServer(session: Session, opts: { token?: string } =
       const message = err instanceof Error ? err.message : String(err);
       problem(res, message === 'body too large' ? 413 : err instanceof SyntaxError ? 400 : 500, message);
     }
-  });
+  };
+  const server = createServer((req, res) => { void handle(req, res); });
   // Upgraded sockets leave the server's connection tracking, so closeAllConnections misses them and close() would wait on every open page.
   const live = new Set<Duplex>();
   const upgrade = liveUpgrade(session);

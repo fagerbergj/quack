@@ -1,6 +1,6 @@
 import { appEndpoint } from '@quack/sdk';
 import type { DecisionModelRef, ModelRef } from '@quack/judge';
-import { ingestWorkflow, INGEST_WORKFLOW, UNREACHABLE, type IngestService } from './workflow.ts';
+import { ingestWorkflow, UNREACHABLE, type IngestService } from './workflow.ts';
 
 export { ingestWorkflow, INGEST_WORKFLOW, NONE, type IngestDeps, type IngestService } from './workflow.ts';
 export { problems, transcriptKind, type Transcript } from './transcript.ts';
@@ -30,7 +30,9 @@ export function createIngestService(url: string, token: string, doFetch: typeof 
         if (!(token = page.nextPageToken)) return topics;
       }
     },
-    addTopic: async (name) => void (await call('/topics', { method: 'POST', body: JSON.stringify({ name }) })),
+    addTopic: async (name) => {
+      await call('/topics', { method: 'POST', body: JSON.stringify({ name }) });
+    },
   };
 }
 

@@ -10,7 +10,16 @@ export class ApiError extends Error {
 }
 
 export type Client = ReturnType<typeof client>;
-type Json = any;
+export type SessionSummary = { key: string; agent: string; state: string; pendingAsks?: number; title?: string; lastActivity?: string };
+export type AskSummary = { id: string; session?: string; type: string; createdAt?: string; toolCall?: { tool?: string }; prompt?: { question?: string } };
+export type ArtifactSummary = { session?: string; kind: string; version: number; sealedAt?: string; summary?: string; content?: string };
+export type VerdictCheck = { criterion: string; id: string; met: number | null; weight: 'gate' | number; notes?: string[]; label?: string };
+export type Verdict = { passed: boolean; limitReached?: boolean; cap?: string; score: number; rubric?: string; gatesFailed?: string[]; checks: VerdictCheck[] };
+export type LedgerEntry = { kind: string; version: number; verdict?: Verdict | null };
+export type AgentSummary = { name: string; version?: string | number };
+export type ViewItem = { entry?: { model?: Array<{ role: string; content: unknown }> } };
+export type Paged<K extends string, T> = Record<K, T[]> & { nextPageToken?: string };
+type Frame = { type: string; error?: string; items?: unknown[]; live?: { run?: unknown }; artifacts?: LedgerEntry[]; submissionId?: string; status?: string };
 /** The paging every list of the Sessions API shares; `q` is Lucene, so values from people go through escapeTerm. */
 export type Page = { q?: string; orderBy?: string; pageSize?: string; pageToken?: string };
 
@@ -20,8 +29,8 @@ const query = (p: Page) => {
 };
 
 /** Every row of a list, following nextPageToken to the end, for a read that must be whole. */
-export async function whole(get: (p: Page) => Promise<Json>, field: string, p: Page = {}): Promise<Json[]> {
-  const rows: Json[] = [];
+export async function whole<K extends string, T>(get: (p: Page) => Promise<Paged<K, T>>, field: K, p: Page = {}): Promise<T[]> {
+  const rows: T[] = [];
   for (let pageToken: string | undefined; ;) {
     const page = await get({ ...p, pageToken });
     rows.push(...page[field]);
@@ -38,19 +47,22 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
   const path = (key: string) => `sessions/${encodeURIComponent(key)}`;
   const under = (key?: string) => (key ? `${path(key)}/` : '');
 
-  async function call(route: string, method = 'GET', body?: object, token = adminToken): Promise<Json> {
+  async function call<T = unknown>(route: string, method = 'GET', body?: object, token = adminToken): Promise<T> {
     const headers = { ...(body && { 'content-type': 'application/json' }), ...(token && { authorization: `Bearer ${token}` }) };
     const res = await fetch(`${root}/${route}`, { method, headers, body: body && JSON.stringify(body) }).catch((e: Error) => {
       throw new ApiError(`cannot reach ${root}: ${e.cause instanceof Error ? e.cause.message : e.message}`, 0);
     });
-    const data = await res.json().catch(() => null);
-    if (!res.ok) throw new ApiError(data?.detail ?? data?.error ?? `HTTP ${res.status}`, res.status);
-    return data;
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    if (!res.ok) {
+      const msg = typeof data?.detail === 'string' ? data.detail : typeof data?.error === 'string' ? data.error : `HTTP ${res.status}`;
+      throw new ApiError(msg, res.status);
+    }
+    return data as T;
   }
 
   // Resolves with the first frame `want` returns a value for; a close or error before that rejects.
   // `ms` 0 waits without a deadline, for a stream that ends when the run does.
-  function socket<T>(key: string, onOpen: ((ws: WebSocket) => void) | undefined, want: (frame: Json) => T | undefined, ms = socketMs): Promise<T> {
+  function socket<T>(key: string, onOpen: ((ws: WebSocket) => void) | undefined, want: (frame: Frame) => T | undefined, ms = socketMs): Promise<T> {
     const url = new URL(`${root}/${path(key)}/ws`);
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
     return new Promise((resolve, reject) => {
@@ -61,8 +73,8 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
       ws.onerror = () => fail(`cannot reach ${url.origin}`);
       ws.onclose = () => fail('connection closed before the server answered');
       ws.onmessage = ({ data }) => {
-        const frame = JSON.parse(String(data));
-        if (frame.type === 'error') return fail(frame.error);
+        const frame = JSON.parse(String(data)) as Frame;
+        if (frame.type === 'error') return fail(frame.error ?? 'socket error');
         const got = want(frame);
         if (got === undefined) return;
         clearTimeout(timer);
@@ -74,17 +86,18 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
   }
 
   return {
-    sessions: (p: Page): Promise<Json> => call(`sessions${query(p)}`),
-    session: async (key: string): Promise<Json> => call(path(key)),
-    agents: async (): Promise<Json[]> => (await call('agents')).agents,
-    version: (): Promise<Json> => call('version'),
+    sessions: (p: Page): Promise<Paged<'sessions', SessionSummary>> => call(`sessions${query(p)}`),
+    session: async (key: string): Promise<SessionSummary> => call(path(key)),
+    agents: async (): Promise<AgentSummary[]> => (await call<{ agents: AgentSummary[] }>('agents')).agents,
+    version: (): Promise<unknown> => call('version'),
     /** Pending and past asks of one session, or of every session without a key. */
-    asks: (p: Page, key?: string): Promise<Json> => call(`${under(key)}asks${query(p)}`),
-    artifacts: (p: Page, key?: string): Promise<Json> => call(`${under(key)}artifacts${query(p)}`),
-    messages: async (key: string, limit: number): Promise<Array<{ role: string; text: string }>> => (await call(`${path(key)}/messages?limit=${limit}`)).messages,
-    exported: async (key: string): Promise<Json> => call(`${path(key)}/export`),
+    asks: (p: Page, key?: string): Promise<Paged<'asks', AskSummary>> => call(`${under(key)}asks${query(p)}`),
+    artifacts: (p: Page, key?: string): Promise<Paged<'artifacts', ArtifactSummary>> => call(`${under(key)}artifacts${query(p)}`),
+    messages: async (key: string, limit: number): Promise<Array<{ role: string; text: string }>> =>
+      (await call<{ messages: Array<{ role: string; text: string }> }>(`${path(key)}/messages?limit=${limit}`)).messages,
+    exported: async (key: string): Promise<unknown> => call(`${path(key)}/export`),
     resolve: (key: string, id: string, resolution: { choice: string; text?: string; reason?: string }) =>
-      call(`${path(key)}/asks/${encodeURIComponent(id)}`, 'PATCH', { resolution }),
+      call<{ state?: string }>(`${path(key)}/asks/${encodeURIComponent(id)}`, 'PATCH', { resolution }),
     abort: (key: string) => call(`${path(key)}/abort`, 'POST'),
     resume: (key: string) => call(`${path(key)}/resume`, 'POST'),
     rename: (key: string, title: string) => call(path(key), 'PATCH', { title }),
@@ -104,17 +117,17 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
       }
     },
     /** Calls `onFrame` for every view frame and resolves when the run is over (at once if none is running). */
-    follow: (key: string, onFrame: (items: any[] | undefined) => void) =>
-      socket<true>(key, undefined, (f) => (f.type !== 'view' ? undefined : (onFrame(f.items), f.live?.run === undefined ? true : undefined)), 0),
+    follow: (key: string, onFrame: (items: ViewItem[] | undefined) => void) =>
+      socket<true>(key, undefined, (f) => (f.type !== 'view' ? undefined : (onFrame(f.items as ViewItem[] | undefined), f.live?.run === undefined ? true : undefined)), 0),
     remove: (key: string) => call(path(key), 'DELETE'),
     /** The session's sealed versions as its socket sends them, with the judge's verdicts, which REST rows do not carry. */
-    ledger: (key: string) => socket<Json[]>(key, undefined, (f) => (f.type === 'artifacts' ? f.artifacts : undefined)),
+    ledger: (key: string) => socket<LedgerEntry[]>(key, undefined, (f) => (f.type === 'artifacts' ? f.artifacts : undefined)),
     /** A GET of an extension app's route, `route` starting with / and carrying its own query. It sends no bearer:
      * the app gateway takes one only as a session's launch credential and refuses the admin token with 401. */
-    app: (name: string, route: string): Promise<Json> => call(`apps/${encodeURIComponent(name)}${route}`, 'GET', undefined, ''),
+    app: (name: string, route: string): Promise<unknown> => call(`apps/${encodeURIComponent(name)}${route}`, 'GET', undefined, ''),
     /** Returns once the server accepts the message; the run is not streamed. A steer goes into the running turn instead of queueing behind it. */
     send: (key: string, input: string, whenBusy?: 'steer') =>
-      socket<{ submissionId: string; status: string }>(key, (ws) => ws.send(JSON.stringify({ type: 'input', input, whenBusy })), (f) => (f.type === 'accepted' ? f : undefined)),
+      socket<{ submissionId: string; status: string }>(key, (ws) => ws.send(JSON.stringify({ type: 'input', input, whenBusy })), (f) => (f.type === 'accepted' ? (f as { submissionId: string; status: string }) : undefined)),
     /** False when `id` is not a queued follow-up. The server acknowledges a withdraw only by pushing the queue without it. */
     // shortcut: a follow-up the run takes during the withdraw also leaves the queue and reads as withdrawn; fine until the socket acks withdraws.
     withdraw: (key: string, id: string) => {
@@ -122,7 +135,7 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
       let asked = false;
       return socket<boolean>(key, (ws) => (open = ws), (f) => {
         if (f.type !== 'queued') return undefined;
-        if (!f.items.some((i: { id: string }) => i.id === id)) return asked;
+        if (!((f.items ?? []) as Array<{ id: string }>).some((i) => i.id === id)) return asked;
         if (!asked) open.send(JSON.stringify({ type: 'withdraw', id }));
         asked = true;
         return undefined;

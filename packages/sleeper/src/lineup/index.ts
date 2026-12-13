@@ -1,5 +1,5 @@
 import { depsFromEnv } from '../deps.ts';
-import { lineupWorkflow, LINEUP_WORKFLOW, type LineupDeps } from './workflow.ts';
+import { lineupWorkflow, type LineupDeps } from './workflow.ts';
 
 export { buildCard, cardsKind, type LineupCard } from './card.ts';
 export { buildFacts, type Facts } from './facts.ts';

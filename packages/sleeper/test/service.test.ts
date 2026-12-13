@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { createSchedulesService } from '@quack/schedules';
 import { primeSessionEndpoint, serveApp } from '@quack/sdk';
 import { NotFound, createSleeperClient, createSleeperService, leagueDate, sessionClient, trendsFromEnv } from '../src/index.ts';
 import { ATTEMPTS, CONCURRENCY, TIMEOUT_MS } from '../src/client.ts';
@@ -44,7 +43,7 @@ test('a snapshot is taken and stored', async () => {
     assert.equal(taken.data.players['4034'].injury, 'Questionable');
     assert.deepEqual(await (await call('GET', '/leagues/L1/snapshots/2026-11-01')).json(), taken);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -63,7 +62,7 @@ test('a second snapshot on the same day is idempotent, and history lists newest 
     const { snapshots } = await (await call('GET', '/leagues/L1/snapshots')).json();
     assert.deepEqual(snapshots.map((s: { date: string }) => s.date), ['2026-11-02', '2026-11-01']);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -76,7 +75,7 @@ test('a malformed league id escape is a 400', async () => {
   try {
     assert.equal((await call('GET', '/leagues/bad%zz/snapshots')).status, 400);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -86,7 +85,7 @@ test('the page routes are relative to the mount: the league id, and an unknown p
     assert.equal((await call('GET', '/')).status, 501, 'no league configured');
     assert.equal((await call('GET', '/nope')).status, 404);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -179,7 +178,7 @@ test('the app serves its players dump from its day-long copy, and a session clie
     assert.equal(first['4034'].injury_status, 'Questionable');
     assert.equal(api.calls.filter((c) => c.path === '/v1/players/nfl').length, 1);
   } finally {
-    service.stop();
+    await service.stop();
   }
   const seen: string[] = [];
   t.mock.method(globalThis, 'fetch', async (u: string, init?: RequestInit) => (seen.push(`${u} ${new Headers(init?.headers).get('authorization')}`), reply(200, { '1': { first_name: 'A' } })));
@@ -219,6 +218,6 @@ test('upcoming runs follow the schedules pages to the last', async () => {
     assert.deepEqual(requested, ['', 't2']);
     assert.deepEqual(runs, [{ job: 'lineup', at: '2026-11-01T17:00:00Z' }, { job: 'trends', at: '2026-11-02T09:00:00Z' }]);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });

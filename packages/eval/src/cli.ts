@@ -162,7 +162,7 @@ const HANDLERS: Record<string, Handler> = {
     return { data, text: `captured ${data.id} (${data.hash.slice(0, 10)})` };
   },
   show: async (api, pos) => {
-    const run = await api<Record<string, unknown>>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}`);
+    const run = await api<{ id: string; name: string; track: string; status: string } & Record<string, unknown>>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}`);
     const { trials } = await api<{ trials: CliTrial[] }>('GET', `/runs/${encodeURIComponent(pos[0] ?? '')}/trials`);
     const tot = trials.reduce((s, t) => ({
       wall: s.wall + t.metrics.wallMs, in: s.in + (t.metrics.tokens?.input ?? 0),

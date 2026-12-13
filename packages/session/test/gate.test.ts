@@ -72,14 +72,18 @@ const rowOf = async (s: Open, id: string) => (await s.harness.snapshot(Approvals
 async function firstAsk(s: Open, seen: string[] = []): Promise<Approval & { id: string }> {
   await s.root.commit(async (tx) => { await tx.doc(Approvals, s.root.id); }, ctx);
   const watch = (await s.harness.watchDoc(Approvals, s.root.id, ctx))!;
-  return new Promise<Approval & { id: string }>((resolve) => {
-    const find = () => {
-      const hit = Object.entries(watch.value?.items ?? {}).find(([id, a]) => !a.verdict && !a.withdrawn && !seen.includes(id));
-      return hit ? { id: hit[0], ...hit[1] } : undefined;
-    };
-    if (find()) return resolve(find()!);
-    watch.start(async () => { if (find()) resolve(find()!); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<Approval & { id: string }>((resolve) => {
+      const find = () => {
+        const hit = Object.entries(watch.value?.items ?? {}).find(([id, a]) => !a.verdict && !a.withdrawn && !seen.includes(id));
+        return hit ? { id: hit[0], ...hit[1] } : undefined;
+      };
+      if (find()) return resolve(find()!);
+      watch.start(async () => { if (find()) resolve(find()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 
 test('a gated call waits across a restart, then runs once when approved', async () => {
@@ -353,7 +357,9 @@ for (const [whenBusy, racing] of EARLY) test(`a message (${whenBusy}) ${racing ?
     await session.submit('Approve this PR', 'run-s2');
     await running;
     // Racing, the gate's commit and the one queueing the message land in either order: the open-row read or the sweep sees the other.
-    const [sent] = await Promise.all([racing ? messageOf(http, 'wait, which PR?', whenBusy) : messageOf(http, 'wait, which PR?', whenBusy).finally(release), racing && release()]);
+    const sending = messageOf(http, 'wait, which PR?', whenBusy);
+    if (racing) release();
+    const sent = await (racing ? sending : sending.finally(release));
     assert.equal(sent.status, 202);
     assert.equal((await session.submit('Approve this PR', 'run-s2', true)).status, 'done');
     const rows = Object.entries((await session.harness.snapshot(Approvals, session.root.id, ctx))!.items);

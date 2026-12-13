@@ -23,7 +23,7 @@ async function setup(wrap: (f: typeof fetch) => typeof fetch = (f) => f) {
   cleanups.push(async () => { await store.close(); await rm(dir, { recursive: true, force: true }); });
   // The distributor as the app reaches it in process: the Sessions API over the catalog, called as the tailnet.
   const api = sessionsApi(catalog, { deleteSession: async () => 'deleted', answer: async () => true });
-  const fetch = wrap(inProcessFetch(async (req, res) => void ((await api(req, res, { kind: 'tailnet' })) || res.writeHead(404).end('{}'))));
+  const fetch = wrap(inProcessFetch(async (req, res) => { if (!(await api(req, res, { kind: 'tailnet' }))) res.writeHead(404).end('{}'); }));
   const app = await manifest.app!({ settings: {}, dbPath: ':memory:', distributorUrl: 'http://distributor.local', fetch, peerFetch: () => fetch, deployment: {}, env: {}, subscribe: () => () => {} });
   const server = serveApp(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -152,7 +152,8 @@ async function pages(url: string, query: string): Promise<string[][]> {
   return out;
 }
 const keys = (ids: string) => ids.split('').map((id) => `contracts:${id}`);
-const spy = (calls: string[]) => (f: typeof fetch): typeof fetch => (input, init) => (calls.push(String(input)), f(input, init));
+const urlOf = (input: Parameters<typeof fetch>[0]) => (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+const spy = (calls: string[]) => (f: typeof fetch): typeof fetch => (input, init) => (calls.push(urlOf(input)), f(input, init));
 
 test('GET /contracts pages by pageSize with no record skipped or repeated, and reads only the sessions of the page it returns', async () => {
   const calls: string[] = [];

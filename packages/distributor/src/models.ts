@@ -76,7 +76,7 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
     /** Records the session's pick for its next run (null clears it); a string is why the model is refused. */
     async setSessionModel(key: string, model: string | null): Promise<string | undefined> {
       if (!(await stat(sessionDir(key)).catch(() => null))) return `session ${key} has no directory on this host, so it has nowhere to keep a model`;
-      if (model === null) return void (await rm(join(sessionDir(key), MODEL_FILE), { force: true }));
+      if (model === null) { await rm(join(sessionDir(key), MODEL_FILE), { force: true }); return undefined; }
       const why = await refusal(model);
       if (why) return why;
       await writeAside(join(sessionDir(key), MODEL_FILE), model);

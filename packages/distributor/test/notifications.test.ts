@@ -255,7 +255,7 @@ async function namingSession() {
   const sent: string[] = [];
   const push = openPush({ dataDir: dir, now: () => NOW, title: async (k) => (await catalog.getSession(k))?.title, send: async (_s, p) => void sent.push(JSON.parse(p).title) });
   const route = eventsRoute(catalog, (k, events) => push.notify(k, events));
-  const fetcher = inProcessFetch(async (req, res) => void ((await route(req, res, key)) || res.writeHead(404).end()));
+  const fetcher = inProcessFetch(async (req, res) => { if (!(await route(req, res, key))) res.writeHead(404).end(); });
   const sender = await startLifecycleSender(session, { url: 'http://d', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {}, now: () => NOW });
   after(async () => { await sender.stop(); await session.close(); await catalog.close(); push.close(); });
   const server = createServer((req, res) => void push.routes(req, res));

@@ -120,7 +120,7 @@ async function seedSchedules(dataDir: string): Promise<void> {
     const res = await post(`http://unused/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(schedule) });
     if (!res.ok) throw new Error(`schedule seed failed: ${res.status} ${await res.text()}`);
   }
-  svc.stop();
+  await svc.stop();
 }
 
 async function seedDemo(url: string): Promise<void> {

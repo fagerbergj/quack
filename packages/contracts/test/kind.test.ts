@@ -3,13 +3,21 @@ import { test } from 'node:test';
 import { breakingChanges, guideAnchors, restKind, validateSpec } from '../src/index.ts';
 import { scheduleDocument, scheduleSpecV1, scheduleSpecV2, SLEEPER_PAGE } from './fixtures.ts';
 
+type Route = {
+  description?: string;
+  deprecated?: boolean;
+  requestBody?: unknown;
+  responses: Record<number, { description: string; content?: Record<string, { schema: Record<string, unknown> }> }>;
+};
+type Doc = { openapi: string; security?: unknown; paths: { '/apps/sleeper/schedule': { get: Route } } };
+
 const refs = { versioning: 'Keep the existing unversioned route, or add /v1?', time: 'How are run times written?' };
-const mutated = (change: (doc: any) => void) => {
-  const doc = structuredClone(scheduleDocument());
+const mutated = (change: (doc: Doc) => void) => {
+  const doc = structuredClone(scheduleDocument()) as unknown as Doc;
   change(doc);
   return doc;
 };
-const route = (doc: any) => doc.paths['/apps/sleeper/schedule'].get;
+const route = (doc: Doc) => doc.paths['/apps/sleeper/schedule'].get;
 
 test('extract reads an OpenAPI file in YAML or JSON', () => {
   assert.deepEqual(restKind.extract('openapi: 3.1.0\npaths: {}\n'), { openapi: '3.1.0', paths: {} });
@@ -18,12 +26,12 @@ test('extract reads an OpenAPI file in YAML or JSON', () => {
 
 test('check: the schedule document is clean, and each adjudicated rule catches its violation', async () => {
   assert.deepEqual(await restKind.check(scheduleDocument()), []);
-  const cases: Array<[string, (doc: any) => void]> = [
+  const cases: Array<[string, (doc: Doc) => void]> = [
     ['quack-openapi-31', (d) => { d.openapi = '3.0.3'; }],
-    ['quack-self-contained', (d) => { route(d).responses[502].content['application/problem+json'].schema.$ref = 'https://example.org/p.json'; }],
+    ['quack-self-contained', (d) => { route(d).responses[502].content!['application/problem+json'].schema.$ref = 'https://example.org/p.json'; }],
     ['quack-no-get-body', (d) => { route(d).requestBody = { content: { 'application/json': { schema: { type: 'object' } } } }; }],
     ['quack-registered-status', (d) => { route(d).responses[299] = { description: 'made up' }; }],
-    ['quack-object-top-level', (d) => { route(d).responses[200].content['application/json'].schema = { type: 'array', items: { type: 'string' } }; }],
+    ['quack-object-top-level', (d) => { route(d).responses[200].content!['application/json'].schema = { type: 'array', items: { type: 'string' } }; }],
     ['quack-problem-errors', (d) => { route(d).responses[502] = { description: 'plain', content: { 'application/json': { schema: { type: 'object' } } } }; }],
     ['quack-auth-recorded', (d) => { delete d.security; }],
     ['quack-deprecation-text', (d) => { route(d).deprecated = true; delete route(d).description; }],
@@ -37,7 +45,10 @@ test('check: the schedule document is clean, and each adjudicated rule catches i
 test('breakingChanges (oasdiff): a type change breaks, an added optional field does not, a removed optional field does', async () => {
   const types = await breakingChanges(scheduleDocument('iso'), scheduleDocument('epoch'));
   assert.deepEqual(types.map((b) => [b.id, b.operation, b.path]), [['response-property-type-changed', 'GET', '/apps/sleeper/schedule']]);
-  const added = mutated((d) => { route(d).responses[200].content['application/json'].schema.properties.runs.items.properties.note = { type: 'string' }; });
+  const added = mutated((d) => {
+    const runs = (route(d).responses[200].content!['application/json'].schema as { properties: { runs: { items: { properties: Record<string, unknown> } } } }).properties.runs;
+    runs.items.properties.note = { type: 'string' };
+  });
   assert.deepEqual(await breakingChanges(scheduleDocument(), added), []);
   assert.deepEqual((await breakingChanges(added, scheduleDocument())).map((b) => b.id), ['response-optional-property-removed']);
 });

@@ -78,7 +78,7 @@ test('POST /issues/:owner/:repo/:number/comments posts idempotently, strips ment
     emit: () => {},
     publicBaseUrl: 'https://quack.example.com/',
   });
-  extraCleanups.push(() => { void svc.stop(); });
+  extraCleanups.push(() => { svc.stop(); });
   const srv = serveApp(svc).listen(0, '127.0.0.1');
   await new Promise<void>((r) => { srv.once('listening', () => r()); });
   extraCleanups.push(() => srv.close());
@@ -139,7 +139,7 @@ test('GitHub /approve, /revise, and quack:implement webhooks resolve pending pro
     emit: (ev) => emitted.push(ev),
     publicBaseUrl: 'https://quack.example.com',
   });
-  extraCleanups.push(() => { void svc.stop(); });
+  extraCleanups.push(() => { svc.stop(); });
   const srv = serveApp(svc).listen(0, '127.0.0.1');
   await new Promise<void>((r) => { srv.once('listening', () => r()); });
   extraCleanups.push(() => srv.close());

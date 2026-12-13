@@ -5,7 +5,7 @@ import { defineContract } from '../src/action.ts';
 test('define_contract starts the contracts agent on the description in a session of its own', async () => {
   const sent: Array<{ url: string; body: Record<string, string> }> = [];
   const fakeFetch = (async (url: string, init: RequestInit) => {
-    sent.push({ url, body: JSON.parse(String(init.body)) });
+    sent.push({ url, body: JSON.parse(init.body as string) });
     return new Response('{}', { status: 202 });
   }) as unknown as typeof fetch;
   const started = await defineContract.start({ description: 'Define GET /x   for the page' }, { distributorUrl: 'http://d', fetch: fakeFetch, env: {} });

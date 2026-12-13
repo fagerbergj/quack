@@ -26,6 +26,17 @@ const tmp = async () => {
   return dir;
 };
 
+type AgentResponse = {
+  name?: string;
+  version?: number;
+  prompt?: string;
+  rubric?: unknown;
+  versions: Array<{ version: number; status: string }>;
+  agents: Array<{ name: string; status: string; [k: string]: unknown }>;
+  workflows: Array<Record<string, unknown>>;
+  definition: { retention: { idleDays?: number }; [k: string]: unknown };
+};
+
 // A distributor over `dataDir`, serving whatever `agentsDir` holds right now.
 async function start(dataDir: string, agentsDir: string, workflows: readonly WorkflowBundle[] = []) {
   const driver = processDriver({ command: [], dataDir, agentsDir, workflows, rubricFor: (names) => (names.includes('github') ? rubric : undefined) });
@@ -33,7 +44,7 @@ async function start(dataDir: string, agentsDir: string, workflows: readonly Wor
   await new Promise((r) => server.once('listening', r));
   cleanups.push(() => server.close());
   const url = (path: string) => `http://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
-  const get = async (path: string) => (await (await fetch(url(path))).json()) as Record<string, any>;
+  const get = async (path: string) => (await (await fetch(url(path))).json()) as AgentResponse;
   const post = (body: unknown, headers: Record<string, string> = { 'content-type': 'application/json' }) => fetch(url('/agents/reviewer/promote'), { method: 'POST', headers, body: JSON.stringify(body) });
   return { get, post, url };
 }

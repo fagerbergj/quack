@@ -1,5 +1,6 @@
 import { createMcpHandler, PageError, pageCursor, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
 import type { SleeperClient } from './client.ts';
+import type { LineupInput } from './lineup/facts.ts';
 import type { StartConfig } from './jobs.ts';
 import { startLineup } from './lineup/jobs.ts';
 import { startFinder } from './trades/jobs.ts';
@@ -142,7 +143,7 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
     const requestId = query.get('requestId') ?? undefined;
     if (requestId === '') throw new HttpError(400, 'requestId must not be empty');
     const n = week === null ? (await config.client.state()).week : Number(week);
-    const start = PAGE_JOBS[job as keyof typeof PAGE_JOBS] as (c: StartConfig, input: any) => ReturnType<typeof startLineup>;
+    const start = PAGE_JOBS[job as keyof typeof PAGE_JOBS] as (c: StartConfig, input: LineupInput) => ReturnType<typeof startLineup>;
     const r = await start({ distributorUrl: config.distributorUrl, fetch: config.fetch, now, requestId }, { league: config.league, week: n, owner: config.owner });
     if (!r.ok) throw new HttpError(502, `the distributor refused the job: HTTP ${r.status}`);
     return [202, { sessionKey: r.sessionKey }];

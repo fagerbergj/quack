@@ -26,7 +26,7 @@ const scenario: Scenario = {
         const main = page.locator('main');
         const del = () => main.getByRole('button', { name: `More for ${RETRO}` }).click().then(() => main.getByRole('menuitem', { name: 'Delete schedule' }).click());
         const deletes: string[] = [];
-        page.on('request', (r) => void (r.method() === 'DELETE' && deletes.push(r.url())));
+        page.on('request', (r) => { if (r.method() === 'DELETE') deletes.push(r.url()); });
         await page.goto(`${ctx.url}/#/schedules`);
         await del();
         await main.getByRole('link', { name: RETRO }).waitFor({ state: 'hidden', timeout: 10_000 });

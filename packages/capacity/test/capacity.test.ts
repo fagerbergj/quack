@@ -24,7 +24,7 @@ const direct = (t: LeaseLedger): LeaseClient => ({
   acquire: async (e, h, o) => (o?.ahead === undefined ? t.acquire(e, h) : t.wait(e, h, o.ahead, o.signal)),
   // A queued row is a lost lease to the gate, as the HTTP client reads the service's 409.
   heartbeat: async (e, h) => { const l = t.heartbeat(e, h); return l?.state === 'granted' ? l : undefined; },
-  release: async (e, h) => void t.release(e, h),
+  release: async (e, h) => { t.release(e, h); },
 });
 
 const notes: Record<string, ModelWait | null> = {};
@@ -36,7 +36,7 @@ function begin(g: CapacityGate) {
   void g.begin('swap').then(() => (state.granted = true));
   return state;
 }
-const bare = ({ expireTime: _, ...lease }: Lease) => lease;
+const bare = (lease: Lease): Omit<Lease, 'expireTime'> => { const rest = { ...lease }; delete rest.expireTime; return rest; };
 const heldBy = () => table.endpoints()[0].held;
 
 test('seven concurrent runs on capacity 6: six hold leases, the seventh waits and gets one when a run ends', async () => {
@@ -403,7 +403,7 @@ test('a handover accepted before the queued call aborts goes back to the run whe
   // An acquire sent on an aborted signal rejects in the same tick, as fetch does, so the call unwinds with the handover in hand.
   const client: LeaseClient = {
     acquire: (e, h, o) => (o?.signal?.aborted ? Promise.reject(o.signal.reason) : base.acquire(e, h, o)),
-    heartbeat: base.heartbeat,
+    heartbeat: (e, h) => base.heartbeat(e, h),
     release: async (e, h) => { await deferred; await base.release(e, h); },
   };
   const g = gate('s', client);
@@ -706,7 +706,7 @@ test('a call granted after the run ended gives its orphan slot back and leaves n
 
 test('a throwing run-end listener does not stop the others', () => {
   let heard = 0;
-  const offs = [onRunEnded(() => { throw new Error('listener'); }), onRunEnded(() => void heard++)];
+  const offs = [onRunEnded(() => { throw new Error('listener'); }), onRunEnded(() => { heard++; })];
   try {
     assert.doesNotThrow(() => runEnded());
   } finally {
@@ -997,7 +997,7 @@ test('a wrong method answers 405 with Allow, and an unknown route 404, both prob
 test('the gate\'s HTTP client speaks the routes: a queued or released lease is lost on heartbeat, any other failure throws', async () => {
   const { fetch, stop } = served({ swap: 1 });
   const seen: string[] = [];
-  const client = httpClient('http://capacity', 't', (input, init) => (seen.push(`${init?.method} ${String(input)}`), fetch(input, init)));
+  const client = httpClient('http://capacity', 't', (input, init) => (seen.push(`${init?.method} ${typeof input === 'string' || input instanceof URL ? input.toString() : input.url}`), fetch(input, init)));
   const holder = 'github:o/r#1';
   assert.equal((await client.acquire('swap', holder)).state, 'granted');
   assert.equal((await client.acquire('swap', 'other')).state, 'queued');

@@ -144,11 +144,15 @@ test('a writer stuck on a failed gate is released at the gate limit, and the ver
 async function untilApprovals<T>(s: Session, pick: (items: Record<string, Approval>) => T | undefined): Promise<T> {
   await s.root.commit(async (tx) => { await tx.doc(Approvals, s.root.id); }, BACKGROUND_CONTEXT);
   const watch = (await s.harness.watchDoc(Approvals, s.root.id, BACKGROUND_CONTEXT))!;
-  return new Promise<T>((resolve) => {
-    const hit = () => pick(watch.value?.items ?? {});
-    if (hit() !== undefined) return resolve(hit()!);
-    watch.start(async () => { const h = hit(); if (h !== undefined) resolve(h); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<T>((resolve) => {
+      const hit = () => pick(watch.value?.items ?? {});
+      if (hit() !== undefined) return resolve(hit()!);
+      watch.start(async () => { const h = hit(); if (h !== undefined) resolve(h); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 
 // A note kind whose politeness check runs only on approve, and a gated tool that publishes the sealed version 1.

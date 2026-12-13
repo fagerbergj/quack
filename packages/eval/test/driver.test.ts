@@ -9,13 +9,15 @@ import { stopChild, untilSettled } from '../src/index.ts';
 // Answers each POST with the next scripted [status, body]; 'drop' destroys the connection instead.
 async function runtimeStub(answers: Array<[number, unknown] | 'drop'>) {
   const ids: string[] = [];
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const c of req) raw += c;
-    ids.push(JSON.parse(raw).requestId);
-    const next = answers.length > 1 ? answers.shift()! : answers[0];
-    if (next === 'drop') return res.destroy();
-    res.writeHead(next[0], { 'content-type': 'application/json' }).end(JSON.stringify(next[1]));
+  const server = createServer((req, res) => {
+    void (async () => {
+      let raw = '';
+      for await (const c of req) raw += c;
+      ids.push(JSON.parse(raw).requestId);
+      const next = answers.length > 1 ? answers.shift()! : answers[0];
+      if (next === 'drop') return res.destroy();
+      res.writeHead(next[0], { 'content-type': 'application/json' }).end(JSON.stringify(next[1]));
+    })();
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   return { ids, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => (server.closeAllConnections(), server.close()) };

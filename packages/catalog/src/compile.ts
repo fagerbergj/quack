@@ -52,7 +52,7 @@ export type Ast = { kind: 'all' } | { kind: 'and' | 'or'; terms: Ast[] } | { kin
 function leaf(d: QueryDialect, col: string, n: Leaf): Fragment {
   switch (n.kind) {
     case 'match': return { sql: `${col} = ?`, params: [param(n.value)] };
-    case 'prefix': return { sql: `substr(${col}, 1, ?) = ?`, params: [[...n.value].length, n.value] };
+    case 'prefix': return { sql: `substr(${col}, 1, ?) = ?`, params: [Array.from(n.value).length, n.value] };
     case 'wildcard': return { sql: d.regex(col), params: [`^${globRegex(n.pattern)}$`] };
     case 'compare': return { sql: `${col} ${OPS[n.op]} ?`, params: [param(n.value)] };
     case 'range': {

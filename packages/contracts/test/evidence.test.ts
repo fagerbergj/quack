@@ -21,7 +21,7 @@ const inputsOf = (spec: ContractSpec, session: Partial<RecordedSession> = {}) =>
   const sealed = { kind: 'contract.spec', version: 1, hash: '', content, sealedAt: 10, verdict: null };
   return recordedSpecInputs({ docs: {}, artifacts: { 'contract.spec': [sealed] }, readFile: async () => undefined, ...session }, content);
 };
-const evidenceOf = async (spec: ContractSpec): Promise<Evidence> => (await buildEvidence(contractDeclaration, await inputsOf(spec))).evidence;
+const evidenceOf = async (spec: ContractSpec): Promise<Evidence> => buildEvidence(contractDeclaration, await inputsOf(spec)).evidence;
 const noSpace = (s: string) => s.replace(/\s+/g, '');
 
 test('openapi: one definition per operation and per named component, and the rest of the document apart', () => {

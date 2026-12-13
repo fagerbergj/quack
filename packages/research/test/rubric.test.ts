@@ -132,7 +132,7 @@ const MESSY = CLEAN
   .replace('- Flocks rest on lakes', '- In order to rest, flocks stop on lakes');
 const units = (md: string) => {
   const ev = buildEvidence(reportDeclaration, inputsOf(md, [], [])).evidence;
-  return Object.fromEntries(Object.keys(reportDeclaration.checks).map((id) => [id, ev[id].map((u) => `${u.id}: ${Object.values(u.state)[0]}`)]));
+  return Object.fromEntries(Object.keys(reportDeclaration.checks).map((id) => [id, ev[id].map((u) => `${u.id}: ${Object.values(u.state)[0] as string}`)]));
 };
 
 test('each style check asks one question per unit of its kind: the opening, sentences that could hold an inline list, long paragraphs, marked wordy phrases and mixed lists', () => {

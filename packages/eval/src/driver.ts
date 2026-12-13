@@ -48,11 +48,11 @@ function answerFor(q: OpenQuestion, recorded: string | undefined): { choice: str
 }
 
 // A 404 or 409 is an ask that closed or was withdrawn since it was listed, so it needs no answer.
-async function call({ url, token }: Runtime, path: string, signal: AbortSignal, body?: unknown): Promise<any> {
+async function call<T = unknown>({ url, token }: Runtime, path: string, signal: AbortSignal, body?: unknown): Promise<T | undefined> {
   const res = await fetch(`${url}${path}`, { method: body ? 'POST' : 'GET', headers: { ...(token && { authorization: `Bearer ${token}` }), [PRINCIPAL_HEADER]: PRINCIPAL }, body: body === undefined ? undefined : JSON.stringify(body), signal });
   if (res.status === 404 || res.status === 409) return undefined;
   if (!res.ok) throw new Error(`${path} answered HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return res.json();
+  return res.json() as Promise<T>;
 }
 
 // Answers the open questions, then decides the pending approvals; true when an approval no verdict covers ends the replay.
@@ -125,7 +125,7 @@ export async function stopChild(child: ChildProcess, graceMs = KILL_AFTER_MS, se
 }
 
 /** Runs `tool` once in a scripted one-tool session at `dir`: the judge's calls need a tool's api, so a session hosts them. */
-export async function driveTool(models: MutableModels, dir: string, tool: ToolRegistration<any, any>, requestId: string): Promise<void> {
+export async function driveTool(models: MutableModels, dir: string, tool: ToolRegistration, requestId: string): Promise<void> {
   const faux = fauxProvider({ provider: `driver-${requestId}`, models: [{ id: 'driver' }] });
   faux.setResponses([fauxAssistantMessage(fauxToolCall(tool.name, {}), { stopReason: 'toolUse' }), fauxAssistantMessage('done')]);
   models.setProvider(faux.provider);

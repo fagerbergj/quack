@@ -23,17 +23,18 @@ import type { TrendsDecision } from '../src/trends/card.ts';
 import { factsPrompt } from '../src/trends/workflow.ts';
 import { sleeperJudge } from './judge.ts';
 
-type Fixtures = Record<string, any>;
+type Fixtures = Record<string, unknown>;
 const lineup = JSON.parse(readFileSync(new URL('./fixtures/lineup.json', import.meta.url), 'utf8')) as Fixtures;
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = { league: 'L1', week: 9, owner: 'mallard' };
 const [TODAY, YESTERDAY] = ['2026-11-06', '2026-11-05'];
 
 // Yesterday Rob Rowe was healthy and Will Wing second on the depth chart; 400 is an unrostered back on the rise, 401 a retired one.
+const basePlayers = lineup['/v1/players/nfl'] as Record<string, Record<string, unknown>>;
 const dumpOn = (day: 'today' | 'yesterday') => ({
-  ...lineup['/v1/players/nfl'],
-  '102': { ...lineup['/v1/players/nfl']['102'], injury_status: day === 'today' ? 'Questionable' : null },
-  '104': { ...lineup['/v1/players/nfl']['104'], depth_chart_order: day === 'today' ? 1 : 2 },
+  ...basePlayers,
+  '102': { ...basePlayers['102'], injury_status: day === 'today' ? 'Questionable' : null },
+  '104': { ...basePlayers['104'], depth_chart_order: day === 'today' ? 1 : 2 },
   '400': { first_name: 'Fred', last_name: 'Fresh', team: 'KC', position: 'RB', injury_status: null },
   '401': { first_name: 'Rex', last_name: 'Retired', team: null, position: 'RB', injury_status: null },
   '402': { first_name: 'Lou', last_name: 'Lineman', team: 'KC', position: 'OL', injury_status: null },
@@ -120,7 +121,7 @@ test('a bad decision fails the card step instead of reaching the judge', async (
 const gate = async (id: string, f: TrendsFacts, c: unknown) => {
   const check = trendsRubric.criteria.flatMap((k) => k.checks).find((k) => k.id === id)!;
   const content = JSON.stringify(c);
-  return check.code!(content, (await buildEvidence(trendsDeclaration, trendsInputsOf(f, content))).evidence);
+  return check.code!(content, buildEvidence(trendsDeclaration, trendsInputsOf(f, content)).evidence);
 };
 
 test('no_bare_ids passes the good card and fails an item whose text carries a player id, not an add count or name', async () => {
@@ -152,7 +153,7 @@ test('the lookup tells apart two players who share name, position and team', asy
 test('the conflict check reads the item with its news and designation; the source check reads each linked item\'s source', async () => {
   const f = await factsOf(async () => [item]);
   const c = buildTrendsCard(f, decision);
-  const ev = (await buildEvidence(trendsDeclaration, trendsInputsOf(f, JSON.stringify(c)))).evidence;
+  const ev = buildEvidence(trendsDeclaration, trendsInputsOf(f, JSON.stringify(c))).evidence;
   const first = ev.conflict[0].state.item as unknown as { item: unknown; designations: Record<string, string>; news: Array<{ url: string }> };
   assert.deepEqual(Object.keys(first), ['item', 'since', 'news', 'designations']);
   assert.deepEqual([first.item, first.designations, first.news.map((n) => n.url)], [c.items[0], { 'Rob Rowe': 'Questionable' }, [item.url]]);
@@ -227,7 +228,7 @@ test('the schedules service lists one daily run after the snapshot, replaced by 
     assert.equal(trendsKey('L1', 9), 'sleeper:L1:9:trends');
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -247,7 +248,7 @@ test('the trends job starts on demand under the week session key, and a snapshot
     assert.equal((await (await call('/leagues/L1/snapshots/2026-11-06')).json() as { date: string }).date, '2026-11-06');
     assert.equal((await call('/leagues/L1/snapshots/2026-11-05')).status, 404);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -293,6 +294,6 @@ test('the page routes answer the configured league and start its lineup job', as
     assert.equal((await call('/jobs/lineup/runs?week=x', 'POST')).status, 400);
     assert.equal((await call('/jobs/lineup/runs')).status, 405);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });

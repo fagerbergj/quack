@@ -60,15 +60,17 @@ const reply: Record<string, unknown> = {
 
 // The home agent's credential as the distributor holds it: listings and process routes reach any session, but the
 // Sessions API's single-key reads answer 404 for every key but its own, and no test reads its own.
-const server = createServer(async (req, res) => {
-  const chunks: Buffer[] = [];
-  for await (const c of req) chunks.push(c);
-  const url = req.url ?? '';
-  calls.push({ method: req.method ?? '', url, body: Buffer.concat(chunks).toString() });
-  const foreign = req.method === 'GET' && /^\/sessions\/[^/?]+(\/(artifacts|asks))?(\?|$)/.test(url);
-  const found = foreign ? undefined : url.startsWith('/sessions?') ? sessionPage(url) : url.startsWith('/asks?') ? listing(url) : reply[`${req.method} ${url}`];
-  const post = req.method === 'POST' ? { ok: true } : undefined;
-  res.writeHead(found || post ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(found ?? post ?? { error: 'nope' }));
+const server = createServer((req, res) => {
+  void (async () => {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c);
+    const url = req.url ?? '';
+    calls.push({ method: req.method ?? '', url, body: Buffer.concat(chunks).toString() });
+    const foreign = req.method === 'GET' && /^\/sessions\/[^/?]+(\/(artifacts|asks))?(\?|$)/.test(url);
+    const found = foreign ? undefined : url.startsWith('/sessions?') ? sessionPage(url) : url.startsWith('/asks?') ? listing(url) : reply[`${req.method} ${url}`];
+    const post = req.method === 'POST' ? { ok: true } : undefined;
+    res.writeHead(found || post ? 200 : 404, { 'content-type': 'application/json' }).end(JSON.stringify(found ?? post ?? { error: 'nope' }));
+  })();
 });
 let base = '';
 before(async () => {

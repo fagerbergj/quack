@@ -53,7 +53,7 @@ test('a start answers 202 with only the session key, and the old flat path is go
     await problem(await call('POST', '/lineup'), 404);
     await problem(await call('POST', '/lineup?week=8'), 404);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -62,7 +62,7 @@ test('a refusal from the distributor is a 502 problem naming it, not an accepted
   try {
     await problem(await call('POST', '/jobs/lineup/runs'), 502, /refused.*409/);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -77,8 +77,8 @@ test('an unknown job is a 404, a bad week a 400, and an unconfigured deployment 
     await problem(await bare.call('POST', '/jobs/lineup/runs'), 501);
     await problem(await bare.call('GET', '/'), 501, /no league/);
   } finally {
-    service.stop();
-    bare.service.stop();
+    await service.stop();
+    await bare.service.stop();
   }
 });
 
@@ -95,7 +95,7 @@ test('a requestId is the submission id so a retry joins the first run; a call wi
     assert.deepEqual(new Set(submitted.map((s) => s.url)).size, 1, 'reruns share one session');
     await problem(await call('POST', '/jobs/waivers/runs?requestId='), 400, /requestId/);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -114,7 +114,7 @@ test('a wrong method on a known path is a 405 problem with Allow, and an unknown
     await problem(await call('GET', '/jobs/lineup'), 404);
     await problem(await call('GET', '/leagues/L1'), 404);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -137,7 +137,7 @@ test('the snapshot list is paged newest first, and the last page has no next tok
     const row = (await (await call('GET', '/leagues/L1/snapshots?pageSize=1')).json()) as { snapshots: Array<Record<string, unknown>> };
     assert.deepEqual(Object.keys(row.snapshots[0]!).sort(), ['date', 'takenAt']);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -151,7 +151,7 @@ test('a bad pageSize or an unissued pageToken is a 400 problem', async () => {
       await problem(await call('GET', `/leagues/L1/snapshots?pageToken=${token}`), 400, /pageToken/);
     }
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -170,7 +170,7 @@ test('taking today\'s snapshot answers 200 with the stored row either way, and a
     await problem(await call('GET', '/leagues/L1/snapshots/yesterday'), 404);
     await problem(await call('GET', '/leagues/bad%zz/snapshots'), 400);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -181,7 +181,7 @@ test('an upstream fault while taking a snapshot is a 502 problem', async () => {
   try {
     await problem(await fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}/leagues/L1/snapshots`, { method: 'POST' }), 502);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -195,6 +195,6 @@ test('a pre-v24 bare-date pageToken is a 400, and the trends history walks every
     assert.equal(all.length, 1001);
     assert.equal(new Set(all.map((s) => s.date)).size, 1001);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });

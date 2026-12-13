@@ -13,7 +13,7 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 export const factText = (f: unknown): string => (typeof f === 'string' ? f : isObj(f) && typeof f.text === 'string' ? f.text : '');
 const idOf = (f: unknown) => (isObj(f) && typeof f.id === 'string' ? f.id : undefined);
 // JSON Schema's maxLength counts code points; .length counts UTF-16 units.
-const points = (s: string) => [...s].length;
+const points = (s: string) => Array.from(s).length;
 
 type Entry = { list: string; at: string; raw: unknown; id?: string; text: string };
 const entriesOf = (intent: Partial<Record<string, unknown>> | undefined): Entry[] =>

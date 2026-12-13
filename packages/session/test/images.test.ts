@@ -43,9 +43,9 @@ test('a text-only model rejects the message', async () => {
 });
 
 test('the count and size caps are enforced', () => {
-  assert.match(String(parseImages(Array(MAX_IMAGES + 1).fill(image))), /at most 4 images/);
-  assert.match(String(parseImages([{ ...image, data: 'A'.repeat(3 * 1024 * 1024 + 1) }])), /over 3 MB/);
-  assert.match(String(parseImages([{ data: 'x', mimeType: 'image/gif' }])), /png, jpeg/);
+  assert.match(parseImages(Array(MAX_IMAGES + 1).fill(image)) as string, /at most 4 images/);
+  assert.match(parseImages([{ ...image, data: 'A'.repeat(3 * 1024 * 1024 + 1) }]) as string, /over 3 MB/);
+  assert.match(parseImages([{ data: 'x', mimeType: 'image/gif' }]) as string, /png, jpeg/);
   assert.equal((parseImages([image]) as unknown[]).length, 1);
 });
 

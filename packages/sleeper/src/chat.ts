@@ -2,7 +2,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { Artifacts } from '@quack/sdk';
 import { latestRun, type Chat, type Workflow } from '@quack/workflows';
-import type { SleeperClient } from './client.ts';
+import type { SleeperClient, SleeperPlayer } from './ports.ts';
 import { sessionClient, sessionNews } from './deps.ts';
 import type { NewsItem } from './lineup/facts.ts';
 import type { Searchable } from './news.ts';
@@ -53,12 +53,12 @@ export function chatTools(deps: ChatDeps): ToolRegistration[] {
     parameters: obj({ name: str({ minLength: 2 }) }, { open: true }),
     async execute(args, api) {
       const wanted = args.name.trim().toLowerCase();
-      const dump = (await deps.client.players()) as Record<string, Record<string, string | number | null>>;
-      const nameOf = (p: Record<string, string | number | null>) => String(p.full_name ?? [p.first_name, p.last_name].filter(Boolean).join(' '));
+      const dump = await deps.client.players();
+      const nameOf = (p: SleeperPlayer) => p.full_name ?? [p.first_name, p.last_name].filter(Boolean).join(' ');
       const found = Object.entries(dump).filter(([, p]) => nameOf(p).toLowerCase() === wanted).slice(0, 3);
       if (!found.length) return reply(`No player named ${args.name}.`, true);
       return reply(await Promise.all(found.map(async ([id, p]) => {
-        const news = deps.news ? await deps.news({ name: nameOf(p), team: p.team as string | null, pos: String(p.position) }, api.now()) : 'no news source is configured';
+        const news = deps.news ? await deps.news({ name: nameOf(p), team: p.team ?? null, pos: p.position ?? '' }, api.now()) : 'no news source is configured';
         return { id, name: nameOf(p), team: p.team, position: p.position, status: p.status, injury_status: p.injury_status, injury_body_part: p.injury_body_part, injury_notes: p.injury_notes, depth_chart_order: p.depth_chart_order, news };
       })));
     },

@@ -16,7 +16,7 @@ test('a batch whose seqs do not strictly increase is refused whole, never applie
   await catalog.publish('k', [{ seq: 1, id: 'session', at: 0, type: 'session.created', data: { agent: 'a', createdAt: 0 } }]);
   for (const seqs of [[2, 4, 3], [2, 2], [0, 2]]) {
     await assert.rejects(catalog.publish('k', seqs.map((n) => title(n, `t${n}`))), BatchError, String(seqs));
-    assert.deepEqual([await catalog.watermark('k'), (await catalog.getSession('k'))?.title], [1, undefined], `${seqs} applied nothing`);
+    assert.deepEqual([await catalog.watermark('k'), (await catalog.getSession('k'))?.title], [1, undefined], `${seqs.join(',')} applied nothing`);
   }
   assert.deepEqual(await catalog.publish('k', [title(2, 'two'), title(3, 'three')]), { acked: 3 });
 });

@@ -29,7 +29,7 @@ const UPPER = ['maximum', 'exclusiveMaximum', 'maxLength', 'maxItems', 'maxPrope
 // A bound that appears or moves inward rejects documents the old one accepted; a changed pattern cannot be compared, so it counts.
 function constraintBreaks(a: Schema, b: Schema, at: string): Break[] {
   const tighter = (k: string, lower: boolean) => typeof b[k] === 'number' && (typeof a[k] !== 'number' || (lower ? b[k] > a[k] : b[k] < a[k]));
-  const out = [...LOWER.filter((k) => tighter(k, true)), ...UPPER.filter((k) => tighter(k, false))].map((k) => brk('constraint-tightened', `${k} ${typeof a[k] === 'number' ? `moves from ${a[k]} to` : 'is now'} ${b[k]}, so documents the old bound accepted can be invalid`, `${at}/${k}`));
+  const out = [...LOWER.filter((k) => tighter(k, true)), ...UPPER.filter((k) => tighter(k, false))].map((k) => brk('constraint-tightened', `${k} ${typeof a[k] === 'number' ? `moves from ${a[k]} to` : 'is now'} ${b[k] as number}, so documents the old bound accepted can be invalid`, `${at}/${k}`));
   if (typeof b.pattern === 'string' && b.pattern !== a.pattern) out.push(brk('constraint-tightened', `pattern ${a.pattern === undefined ? 'is now' : 'changed to'} ${b.pattern}, so documents that matched before may not`, `${at}/pattern`));
   return out;
 }

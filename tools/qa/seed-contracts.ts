@@ -123,10 +123,14 @@ async function nextOpen<T extends JsonObject>(s: Session, doc: ConversationDocTo
   await s.root.commit(async (tx) => { await tx.doc(doc, s.root.id); }, ctx);
   const watch = (await s.harness.watchDoc(doc, s.root.id, ctx))!;
   const open = () => pick(watch.value);
-  return new Promise<string>((resolve) => {
-    if (open()) return resolve(open()!);
-    watch.start(async () => { if (open()) resolve(open()!); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<string>((resolve) => {
+      if (open()) return resolve(open()!);
+      watch.start(async () => { if (open()) resolve(open()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 
 const nextApproval = (s: Session) => nextOpen(s, Approvals, (v) => Object.entries(v?.items ?? {}).find(([, a]) => !a.verdict)?.[0]);

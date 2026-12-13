@@ -22,17 +22,19 @@ const libs = new Map<string, ts.SourceFile>();
 /** A program over in-memory files (keyed by absolute path); everything else comes from disk, with parsed libs shared across programs. */
 export function program(virtual: Record<string, string>, roots: string[]): ts.Program {
   const host = ts.createCompilerHost(OPTIONS, true);
-  const { getSourceFile, fileExists, readFile } = host;
+  const getSourceFile = host.getSourceFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  const readFile = host.readFile.bind(host);
   host.getSourceFile = (name, ...rest) => {
     if (name in virtual) return ts.createSourceFile(name, virtual[name], rest[0], true);
-    if (!libs.has(name)) libs.set(name, getSourceFile.call(host, name, ...rest)!);
+    if (!libs.has(name)) libs.set(name, getSourceFile(name, ...rest)!);
     return libs.get(name);
   };
-  host.fileExists = (name) => name in virtual || fileExists.call(host, name);
+  host.fileExists = (name) => name in virtual || fileExists(name);
   // The resolver skips a directory that does not exist, and DIR is never created.
-  const { directoryExists } = host;
-  host.directoryExists = (dir) => `${dir}/` === DIR || directoryExists!.call(host, dir);
-  host.readFile = (name) => virtual[name] ?? readFile.call(host, name);
+  const directoryExists = host.directoryExists!.bind(host);
+  host.directoryExists = (dir) => `${dir}/` === DIR || directoryExists(dir);
+  host.readFile = (name) => virtual[name] ?? readFile(name);
   return ts.createProgram(roots, OPTIONS, host);
 }
 

@@ -1,7 +1,7 @@
 import { compileWhere, ftsText, type Ast, type Param, type QueryDialect, type Table } from './compile.ts';
 import { keyset } from './keyset.ts';
 import type {
-  ActionWrite, ArtifactRow, AskRow, EventWrite, Json, ListOptions, ListPage, Principal, RunOutcome, SessionCatalogStore, SessionRow, SessionState, Write,
+  ActionWrite, ArtifactRow, AskRow, EventWrite, ListOptions, ListPage, Principal, RunOutcome, SessionCatalogStore, SessionRow, SessionState, Write,
 } from './port.ts';
 
 type Row = Record<string, unknown>;
@@ -25,7 +25,7 @@ const num = (v: unknown) => Number(v);
 // The ask states an answer may still land in.
 const OPEN = ['pending', 'checking'];
 const opt = (v: unknown) => (v === null || v === undefined ? undefined : v);
-const json = (v: unknown) => (v === null || v === undefined ? undefined : JSON.parse(String(v)));
+const json = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : undefined);
 
 function sessionRow(r: Row): SessionRow {
   return {

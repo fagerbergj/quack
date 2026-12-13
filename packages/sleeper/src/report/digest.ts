@@ -1,6 +1,7 @@
-import type { Json, SleeperClient } from '../client.ts';
+import type { SleeperClient } from '../client.ts';
 import { newsFor } from '../news.ts';
 import { ownerTeam, round2, UNAVAILABLE, type FactsDeps, type LineupInput, type NewsItem } from '../lineup/facts.ts';
+import type { LeagueSnap, SleeperMatchup, SleeperPlayers, SleeperRoster } from '../ports.ts';
 import { playerName, record, remainingWeeks, standings, teamNames, teamOf, weekPhase, type Standing } from './week.ts';
 
 /** Finished weeks a preview averages over. */
@@ -27,13 +28,13 @@ export type DigestFacts = {
 async function recentPoints(client: SleeperClient, league: string, latest: number): Promise<Array<Map<string, number>>> {
   const weeks = Array.from({ length: RECENT_WEEKS }, (_, i) => latest - i).filter((w) => w >= 1);
   const all = await Promise.all(weeks.map((w) => client.matchups(league, w)));
-  return all.map((ms) => new Map<string, number>(ms.flatMap((m: Json) => Object.entries<number>(m.players_points ?? {}))));
+  return all.map((ms) => new Map<string, number>(ms.flatMap((m) => Object.entries(m.players_points ?? {}))));
 }
 
-type Ctx = { dump: Json; playing: Set<string>; recent: Array<Map<string, number>>; mode: DigestFacts['mode'] };
+type Ctx = { dump: SleeperPlayers; playing: Set<string>; recent: Array<Map<string, number>>; mode: DigestFacts['mode'] };
 
-function side(ctx: Ctx, m: Json, names: Map<number, string>, rosters: Json[]): DigestSide {
-  const ids: string[] = (m.starters ?? []).filter((id: string) => id !== '0');
+function side(ctx: Ctx, m: SleeperMatchup, names: Map<number, string>, rosters: SleeperRoster[]): DigestSide {
+  const ids: string[] = (m.starters ?? []).filter((id) => id !== '0');
   const rows = ids.map((id) => {
     const inj: string | null = ctx.dump[id]?.injury_status ?? null;
     const team = teamOf(ctx.dump, id);
@@ -63,21 +64,21 @@ function sourceNote(mode: DigestFacts['mode'], week: number, recentCount: number
 }
 
 /** Every game's numbers, computed here; the model never sees a projection, only code-built figures (audit contradiction 1). */
-export async function buildDigestFacts(deps: FactsDeps, snap: Json, input: LineupInput, at: number): Promise<DigestFacts> {
+export async function buildDigestFacts(deps: FactsDeps, snap: LeagueSnap, input: LineupInput, at: number): Promise<DigestFacts> {
   const { league, users, rosters, state } = snap.data;
   const { client } = deps;
-  const [matchups, schedule, dump] = await Promise.all([client.matchups(input.league, input.week), client.schedule(league.season), client.players()]);
+  const [matchups, schedule, dump] = await Promise.all([client.matchups(input.league, input.week), client.schedule(league.season ?? ''), client.players()]);
   const phase = weekPhase(schedule, input.week, state.week);
   if (phase === 'live') throw new Error(`sleeper: week ${input.week} is in progress; the digest runs before its first kickoff or once its last game is final`);
   const mode = phase;
   const recent = mode === 'preview' ? await recentPoints(client, input.league, Math.min(input.week, state.week) - 1) : [];
-  const ctx: Ctx = { dump, mode, recent, playing: new Set(schedule.filter((g: Json) => g.week === input.week).flatMap((g: Json) => [g.home, g.away])) };
+  const ctx: Ctx = { dump, mode, recent, playing: new Set(schedule.filter((g) => g.week === input.week).flatMap((g) => [g.home, g.away])) };
   const names = teamNames(users, rosters);
   const mine = ownerTeam(snap, input.owner).roster.roster_id;
-  const groups = Map.groupBy(matchups.filter((m: Json) => m.matchup_id != null), (m: Json) => m.matchup_id as number);
+  const groups = Map.groupBy(matchups.filter((m) => m.matchup_id != null), (m) => m.matchup_id!);
   const games = [...groups].flatMap(([id, ms]): DigestGame[] => {
     if (ms.length !== 2) return [];
-    const sides = ms.sort((a: Json, b: Json) => a.roster_id - b.roster_id).map((m: Json) => side(ctx, m, names, rosters)) as [DigestSide, DigestSide];
+    const sides = ms.sort((a, b) => a.roster_id - b.roster_id).map((m) => side(ctx, m, names, rosters)) as [DigestSide, DigestSide];
     return [{ id, sides, margin: round2(Math.abs(sides[0].pts - sides[1].pts)), mine: sides.some((s) => s.rosterId === mine) }];
   });
   const table = standings(league, rosters, names);

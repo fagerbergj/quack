@@ -1,5 +1,5 @@
 import { rmSync } from 'node:fs';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { isDeepStrictEqual } from 'node:util';
 import { dockerApi, parseDockerHost, type DockerCall } from './docker-api.ts';
 import { sessionContainers, type SessionContainers } from './host-config.ts';
@@ -30,13 +30,14 @@ const deny = (reason: string, status?: number): never => {
 };
 const only = (url: URL, keys: string[]) => [...url.searchParams.keys()].forEach((k) => keys.includes(k) || deny(`query parameter ${k}`));
 const extra = (obj: Record<string, unknown>, keys: string[], at: string) => Object.keys(obj).forEach((k) => keys.includes(k) || deny(`${at}${k} is not allowed`));
-const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const shown = (v: unknown) => (v === undefined ? 'undefined' : typeof v === 'string' ? v : JSON.stringify(v));
 
 // An allow-list of keys, so Privileged, CapAdd, Devices, the host namespaces, extra networks and the rest are refused without naming each.
 function checkCreate(body: unknown, name: string, p: SessionContainers) {
   if (!isObject(body) || !isObject(body.HostConfig)) return deny('a create needs a JSON body with a HostConfig');
   extra(body, CREATE_KEYS, '');
-  if (body.Image !== p.image) deny(`image ${String(body.Image)} is not the session image`);
+  if (body.Image !== p.image) deny(`image ${shown(body.Image)} is not the session image`);
   const labels = body.Labels;
   if (!isObject(labels) || Object.keys(labels).join() !== SESSION_LABEL || typeof labels[SESSION_LABEL] !== 'string') deny(`Labels must be exactly ${SESSION_LABEL}`);
   const dir = name.startsWith(SESSION_PREFIX) ? name.slice(SESSION_PREFIX.length) : '';
@@ -44,10 +45,10 @@ function checkCreate(body: unknown, name: string, p: SessionContainers) {
   checkHost(body.HostConfig, dir, p);
 }
 
-function checkHost(host: Record<string, any>, dir: string, p: SessionContainers) {
+function checkHost(host: Record<string, unknown>, dir: string, p: SessionContainers) {
   extra(host, HOST_KEYS, 'HostConfig.');
-  if (host.Runtime !== p.runtime) deny(`runtime ${String(host.Runtime)} is not ${p.runtime}`);
-  if (host.NetworkMode !== p.network) deny(`network ${String(host.NetworkMode)} is not ${p.network}`);
+  if (host.Runtime !== p.runtime) deny(`runtime ${shown(host.Runtime)} is not ${p.runtime}`);
+  if (host.NetworkMode !== p.network) deny(`network ${shown(host.NetworkMode)} is not ${p.network}`);
   if (!Array.isArray(host.CapDrop) || !host.CapDrop.includes('ALL')) deny('HostConfig.CapDrop must include ALL');
   if (!Array.isArray(host.SecurityOpt) || host.SecurityOpt.length === 0 || !host.SecurityOpt.every((o: unknown) => o === 'no-new-privileges')) deny('HostConfig.SecurityOpt must hold only no-new-privileges');
   const allowedMount = (subpath: string) => isDeepStrictEqual({ Mounts: host.Mounts, Binds: host.Binds }, { Mounts: undefined, Binds: undefined, ...sessionMount(p.data, subpath) });
@@ -114,7 +115,7 @@ async function readBody(req: IncomingMessage) {
 
 /** A Docker Engine endpoint that serves only the calls the docker driver makes, for session containers only, and answers 403 to the rest. */
 export function dockerGate(p: SessionContainers, api: DockerCall) {
-  return createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const url = new URL(req.url ?? '/', 'http://gate');
       const call = await admit(api, p, req.method ?? '', url, await readBody(req));
@@ -126,7 +127,8 @@ export function dockerGate(p: SessionContainers, api: DockerCall) {
       if (status !== 404) console.warn(`docker gate: ${status === 403 ? 'denied' : 'failed'} ${req.method} ${req.url?.split('?')[0]}: ${(err as Error).message}`);
       if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify({ message: `docker gate: ${(err as Error).message}` }));
     }
-  });
+  };
+  return createServer((req, res) => { void handle(req, res); });
 }
 
 // node packages/distributor/src/docker-gate.ts, with the session settings the distributor uses, QUACK_GATE_UPSTREAM and QUACK_GATE_LISTEN (a port or a socket path).

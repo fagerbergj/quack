@@ -1,5 +1,5 @@
 import { depsFromEnv } from '../deps.ts';
-import { digestWorkflow, DIGEST_WORKFLOW, retroWorkflow, RETRO_WORKFLOW, type ReportDeps } from './workflow.ts';
+import { digestWorkflow, retroWorkflow, type ReportDeps } from './workflow.ts';
 
 export { buildDigestCard, buildDigestFacts, type DigestCard, type DigestFacts } from './digest.ts';
 export { buildRetroCard, buildRetroFacts, type RetroCard, type RetroFacts } from './retro.ts';

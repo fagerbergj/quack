@@ -19,8 +19,9 @@ async function listen(server: Server) {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 
+type CallBody = { repositories?: string[]; comments?: Array<{ path: string }>; event?: string; body?: string; commit_id?: string; draft?: boolean; query?: string; variables?: unknown; labels?: string[] };
 // A fake GitHub API that verifies the app JWT the way GitHub does: RS256 over header.body, issuer = app id.
-const calls: Array<{ method: string; path: string; auth: string; version?: string; body: any }> = [];
+const calls: Array<{ method: string; path: string; auth: string; version?: string; body?: CallBody }> = [];
 const review = (id: number, login: string, state: string, body = '', commit_id = 'abc1230000000000000000000000000000000000', node_id?: string) => ({ id, user: { login }, state, body, commit_id, ...(node_id ? { node_id } : {}), submitted_at: new Date(Date.UTC(2026, 0, 1, 0, 0, id)).toISOString() });
 // Out of order on purpose: pat's approval is listed before the request it supersedes. 100 older filler reviews push the rest onto page 2.
 const reviews = [
@@ -35,7 +36,7 @@ const reviews = [
 let graphqlErrors = false;
 let scopedLifeMs = 3600_000;
 let reviewCommentsDown = false;
-const posted15: any[] = [];
+const posted15: Array<{ id: number; user: { login: string }; state: string; body?: string; commit_id?: string; html_url: string }> = [];
 const thread = (isResolved: boolean, path: string, body: string, login = 'maria', databaseId?: number) => ({ isResolved, path, line: 4, originalLine: 4, comments: { nodes: [{ ...(databaseId !== undefined ? { databaseId } : {}), body, author: { login } }] } });
 const threads = [thread(false, 'app.ts', 'Off by one.'), thread(true, 'old.ts', 'Fixed already.')];
 // Newest first, as the service asks: page 1 is full of others' comments and the reply, page 2 holds the app's comment it answers.
@@ -50,73 +51,75 @@ function jwtValid(auth: string) {
   return ok && JSON.parse(Buffer.from(body, 'base64url').toString()).iss === '123';
 }
 const github = await listen(
-  createServer(async (req, res) => {
-    let raw = '';
-    for await (const c of req) raw += c;
-    const auth = String(req.headers.authorization);
-    calls.push({ method: req.method!, path: req.url!, auth, version: req.headers['x-github-api-version'] as string | undefined, body: raw ? JSON.parse(raw) : undefined });
-    const reply = (status: number, body: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
-    // GitHub's API is case-insensitive: a mixed-case owner reaches the same repository.
-    const url = req.url!.replace(/^\/repos\/ACME\//, '/repos/acme/');
-    if (url === '/app') return jwtValid(auth) ? reply(200, { slug: 'quack-app' }) : reply(401, {});
-    if (url === '/repos/acme/widgets/installation') return jwtValid(auth) ? reply(200, { id: 42 }) : reply(401, {});
-    if (url === '/repos/acme/other/installation') return jwtValid(auth) ? reply(200, { id: 42 }) : reply(401, {});
-    if (url === '/repos/acme/private/installation') return reply(404, { message: 'Not Found' });
-    // A request that names repositories is a session's credential, minted as `ghs_scoped_<repo>`; the service's own token has no body.
-    if (url === '/app/installations/42/access_tokens') {
-      const scope = calls.at(-1)!.body?.repositories?.[0];
-      return jwtValid(auth) ? reply(201, { token: scope ? `ghs_scoped_${scope}` : 'ghs_test', expires_at: new Date(Date.now() + (scope ? scopedLifeMs : 3600_000)).toISOString() }) : reply(401, {});
-    }
-    if (url === '/repos/acme/widgets/pulls/7' && req.method === 'PATCH') return reply(200, { number: 7, html_url: 'https://github.com/acme/widgets/pull/7' });
-    if (url === '/repos/acme/widgets/pulls/404' && req.method === 'PATCH') return reply(404, { message: 'Not Found' });
-    if (url === '/repos/acme/widgets/pulls/7' && auth === 'token ghs_test') return reply(200, { state: 'open', merged: false,number: 7, title: 't', body: 'Fixes #3', user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000', ref: 'fix' }, base: { ref: 'main' } });
-    const mirrored = { html_url: `https://github.com/acme/widgets/pull/${url.split('/').at(-1)}`, title: 'Fix the cache', base: { repo: { full_name: 'acme/widgets' } } };
-    if (url === '/repos/acme/widgets/pulls/9') return reply(200, { ...mirrored, number: 9, state: 'closed', merged: true, merged_at: '2026-11-01T00:00:00Z', closed_at: '2026-11-01T00:00:00Z' });
-    if (url === '/repos/acme/widgets/pulls/10') return reply(200, { ...mirrored, number: 10, state: 'closed', merged: false, merged_at: null, closed_at: '2026-11-02T00:00:00Z' });
-    if (url === '/repos/acme/widgets/pulls/11') return reply(200, { ...mirrored, number: 11, state: 'open', merged: false, merged_at: null, closed_at: null, updated_at: '2026-11-03T00:00:00Z' });
-    if (url === '/repos/acme/widgets/pulls/19') return reply(500, { message: 'Server Error' });
-    if (url === '/repos/acme/widgets/pulls/24') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
-    if (url === '/repos/acme/widgets/pulls/25') return reply(503, { message: 'unavailable' });
-    if (url === '/repos/acme/widgets/pulls/26') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
-    if (url === '/repos/acme/widgets/pulls/8' && auth === 'token ghs_test') return reply(200, { number: 8, title: 't', body: '', user: { login: 'dev' }, head: { sha: 'full111', ref: 'big' }, base: { ref: 'main', repo: { private: true } } });
-    // Every page full: a commit whose check runs never end.
-    if (url?.startsWith('/repos/acme/widgets/commits/full111/check-runs')) return reply(200, { check_runs: Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, status: 'completed', conclusion: 'success' })) });
-    if (url === '/repos/acme/widgets/issues/12' && auth === 'token ghs_test') return reply(200, { number: 12, title: 'Add TTL', body: 'b', state: 'open', user: { login: 'dev' }, labels: [{ name: 'bug' }] });
-    if (url === '/repos/acme/widgets/issues/9') return reply(200, { number: 9, pull_request: {} });
-    if (url === '/repos/acme/widgets' && auth === 'token ghs_test') return reply(200, { default_branch: 'trunk' });
-    if (url === '/repos/acme/widgets/pulls' && req.method === 'POST') return reply(201, { number: 13, html_url: 'https://github.com/acme/widgets/pull/13' });
-    if (url === '/repos/acme/widgets/pulls/7/files?per_page=100') return reply(200, [{ filename: 'src/a.ts', additions: 5, deletions: 2 }]);
-    if (url === '/repos/acme/widgets/issues/3') return reply(200, { number: 3, title: 'bug', body: 'b' });
-    const page = /^\/repos\/acme\/widgets\/commits\/abc1230000000000000000000000000000000000\/check-runs\?per_page=100&page=(\d+)$/.exec(url);
-    // 150 check runs: the only failing one is on the second page.
-    if (page) return reply(200, { check_runs: Array.from({ length: page[1] === '1' ? 100 : 50 }, (_, i) => ({ name: `c${page[1]}-${i}`, status: 'completed', conclusion: page[1] === '2' && i === 49 ? 'failure' : 'success' })) });
-    // GitHub refuses a whole review when one inline line is off the diff.
-    if (url === '/repos/acme/widgets/pulls/7/reviews' && calls.at(-1)!.body?.comments?.some((c: any) => c.path === 'gone.ts')) return reply(422, { message: 'Line could not be resolved' });
-    if (url === '/repos/acme/widgets/pulls/7/reviews' && calls.at(-1)!.body?.comments?.some((c: any) => c.path === 'down.ts')) return reply(503, { message: 'unavailable' });
-    if (url === '/repos/acme/widgets/pulls/7/reviews') return auth === 'token ghs_test' ? reply(200, { id: 9, html_url: 'https://github.com/acme/widgets/pull/7#review-9' }) : reply(401, {});
-    if (url === '/repos/acme/widgets/pulls/14') return reply(200, { number: 14, user: { login: 'Quack-App[bot]' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
-    if (url === '/repos/acme/widgets/pulls/14/reviews') return calls.at(-1)!.body.event === 'COMMENT' ? reply(200, { id: 10, html_url: 'https://github.com/acme/widgets/pull/14#review-10' }) : reply(422, { message: 'Can not approve your own pull request' });
-    const reviewPage = /^\/repos\/acme\/widgets\/pulls\/7\/reviews\?per_page=100&page=(\d+)$/.exec(url);
-    if (reviewPage) return reply(200, reviews.slice((Number(reviewPage[1]) - 1) * 100, Number(reviewPage[1]) * 100));
-    const commentPage = /^\/repos\/acme\/widgets\/pulls\/7\/comments\?sort=created&direction=desc&per_page=100&page=(\d+)$/.exec(url);
-    if (commentPage && reviewCommentsDown) return reply(503, { message: 'unavailable' });
-    if (commentPage && auth === 'token ghs_test') return reply(200, reviewComments.slice((Number(commentPage[1]) - 1) * 100, Number(commentPage[1]) * 100));
-    if (url === '/repos/acme/widgets/pulls/15' && req.method === 'GET') return reply(200, { number: 15, user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
-    if (url === '/repos/acme/widgets/pulls/15/reviews' && req.method === 'POST') {
-      const id = 100 + posted15.length;
-      posted15.push({ id, user: { login: 'quack-app[bot]' }, state: 'COMMENTED', body: calls.at(-1)!.body.body, commit_id: calls.at(-1)!.body.commit_id, html_url: `https://github.com/acme/widgets/pull/15#review-${id}` });
-      return reply(200, posted15.at(-1));
-    }
-    const page15 = /^\/repos\/acme\/widgets\/pulls\/15\/reviews\?per_page=100&page=(\d+)$/.exec(url);
-    if (page15) return reply(200, [...reviews.slice(0, 100), ...posted15].slice((Number(page15[1]) - 1) * 100, Number(page15[1]) * 100));
-    if (url === '/repos/acme/widgets/pulls/16' && auth === 'token ghs_test') return reply(200, { number: 16, title: 't', body: 'Fixes #17, closes #3', user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000', ref: 'fix' }, base: { ref: 'main' } });
-    if (url === '/repos/acme/widgets/pulls/18/reviews') return reply(422, { message: 'Unprocessable' });
-    if (url === '/repos/acme/widgets/pulls/28') return reply(200, { number: 28, user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
-    if (url === '/repos/acme/widgets/pulls/28/reviews') return reply(409, { message: 'Conflict' });
-    if (url === '/repos/acme/widgets/issues/17') return reply(410, { message: 'This issue was deleted' });
-    if (url === '/graphql' && graphqlErrors) return reply(200, { errors: [{ message: 'Resource not accessible by integration' }] });
-    if (url === '/graphql') return reply(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } });
-    reply(404, {});
+  createServer((req, res) => {
+    void (async () => {
+      let raw = '';
+      for await (const c of req) raw += c;
+      const auth = String(req.headers.authorization);
+      calls.push({ method: req.method!, path: req.url!, auth, version: req.headers['x-github-api-version'] as string | undefined, body: raw ? JSON.parse(raw) : undefined });
+      const reply = (status: number, body: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      // GitHub's API is case-insensitive: a mixed-case owner reaches the same repository.
+      const url = req.url!.replace(/^\/repos\/ACME\//, '/repos/acme/');
+      if (url === '/app') return jwtValid(auth) ? reply(200, { slug: 'quack-app' }) : reply(401, {});
+      if (url === '/repos/acme/widgets/installation') return jwtValid(auth) ? reply(200, { id: 42 }) : reply(401, {});
+      if (url === '/repos/acme/other/installation') return jwtValid(auth) ? reply(200, { id: 42 }) : reply(401, {});
+      if (url === '/repos/acme/private/installation') return reply(404, { message: 'Not Found' });
+      // A request that names repositories is a session's credential, minted as `ghs_scoped_<repo>`; the service's own token has no body.
+      if (url === '/app/installations/42/access_tokens') {
+        const scope = calls.at(-1)!.body?.repositories?.[0];
+        return jwtValid(auth) ? reply(201, { token: scope ? `ghs_scoped_${scope}` : 'ghs_test', expires_at: new Date(Date.now() + (scope ? scopedLifeMs : 3600_000)).toISOString() }) : reply(401, {});
+      }
+      if (url === '/repos/acme/widgets/pulls/7' && req.method === 'PATCH') return reply(200, { number: 7, html_url: 'https://github.com/acme/widgets/pull/7' });
+      if (url === '/repos/acme/widgets/pulls/404' && req.method === 'PATCH') return reply(404, { message: 'Not Found' });
+      if (url === '/repos/acme/widgets/pulls/7' && auth === 'token ghs_test') return reply(200, { state: 'open', merged: false,number: 7, title: 't', body: 'Fixes #3', user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000', ref: 'fix' }, base: { ref: 'main' } });
+      const mirrored = { html_url: `https://github.com/acme/widgets/pull/${url.split('/').at(-1)}`, title: 'Fix the cache', base: { repo: { full_name: 'acme/widgets' } } };
+      if (url === '/repos/acme/widgets/pulls/9') return reply(200, { ...mirrored, number: 9, state: 'closed', merged: true, merged_at: '2026-11-01T00:00:00Z', closed_at: '2026-11-01T00:00:00Z' });
+      if (url === '/repos/acme/widgets/pulls/10') return reply(200, { ...mirrored, number: 10, state: 'closed', merged: false, merged_at: null, closed_at: '2026-11-02T00:00:00Z' });
+      if (url === '/repos/acme/widgets/pulls/11') return reply(200, { ...mirrored, number: 11, state: 'open', merged: false, merged_at: null, closed_at: null, updated_at: '2026-11-03T00:00:00Z' });
+      if (url === '/repos/acme/widgets/pulls/19') return reply(500, { message: 'Server Error' });
+      if (url === '/repos/acme/widgets/pulls/24') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
+      if (url === '/repos/acme/widgets/pulls/25') return reply(503, { message: 'unavailable' });
+      if (url === '/repos/acme/widgets/pulls/26') return res.writeHead(429, { 'retry-after': '3600' }).end('{"message":"rate limited"}');
+      if (url === '/repos/acme/widgets/pulls/8' && auth === 'token ghs_test') return reply(200, { number: 8, title: 't', body: '', user: { login: 'dev' }, head: { sha: 'full111', ref: 'big' }, base: { ref: 'main', repo: { private: true } } });
+      // Every page full: a commit whose check runs never end.
+      if (url?.startsWith('/repos/acme/widgets/commits/full111/check-runs')) return reply(200, { check_runs: Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, status: 'completed', conclusion: 'success' })) });
+      if (url === '/repos/acme/widgets/issues/12' && auth === 'token ghs_test') return reply(200, { number: 12, title: 'Add TTL', body: 'b', state: 'open', user: { login: 'dev' }, labels: [{ name: 'bug' }] });
+      if (url === '/repos/acme/widgets/issues/9') return reply(200, { number: 9, pull_request: {} });
+      if (url === '/repos/acme/widgets' && auth === 'token ghs_test') return reply(200, { default_branch: 'trunk' });
+      if (url === '/repos/acme/widgets/pulls' && req.method === 'POST') return reply(201, { number: 13, html_url: 'https://github.com/acme/widgets/pull/13' });
+      if (url === '/repos/acme/widgets/pulls/7/files?per_page=100') return reply(200, [{ filename: 'src/a.ts', additions: 5, deletions: 2 }]);
+      if (url === '/repos/acme/widgets/issues/3') return reply(200, { number: 3, title: 'bug', body: 'b' });
+      const page = /^\/repos\/acme\/widgets\/commits\/abc1230000000000000000000000000000000000\/check-runs\?per_page=100&page=(\d+)$/.exec(url);
+      // 150 check runs: the only failing one is on the second page.
+      if (page) return reply(200, { check_runs: Array.from({ length: page[1] === '1' ? 100 : 50 }, (_, i) => ({ name: `c${page[1]}-${i}`, status: 'completed', conclusion: page[1] === '2' && i === 49 ? 'failure' : 'success' })) });
+      // GitHub refuses a whole review when one inline line is off the diff.
+      if (url === '/repos/acme/widgets/pulls/7/reviews' && calls.at(-1)!.body?.comments?.some((c) => c.path === 'gone.ts')) return reply(422, { message: 'Line could not be resolved' });
+      if (url === '/repos/acme/widgets/pulls/7/reviews' && calls.at(-1)!.body?.comments?.some((c) => c.path === 'down.ts')) return reply(503, { message: 'unavailable' });
+      if (url === '/repos/acme/widgets/pulls/7/reviews') return auth === 'token ghs_test' ? reply(200, { id: 9, html_url: 'https://github.com/acme/widgets/pull/7#review-9' }) : reply(401, {});
+      if (url === '/repos/acme/widgets/pulls/14') return reply(200, { number: 14, user: { login: 'Quack-App[bot]' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
+      if (url === '/repos/acme/widgets/pulls/14/reviews') return calls.at(-1)!.body?.event === 'COMMENT' ? reply(200, { id: 10, html_url: 'https://github.com/acme/widgets/pull/14#review-10' }) : reply(422, { message: 'Can not approve your own pull request' });
+      const reviewPage = /^\/repos\/acme\/widgets\/pulls\/7\/reviews\?per_page=100&page=(\d+)$/.exec(url);
+      if (reviewPage) return reply(200, reviews.slice((Number(reviewPage[1]) - 1) * 100, Number(reviewPage[1]) * 100));
+      const commentPage = /^\/repos\/acme\/widgets\/pulls\/7\/comments\?sort=created&direction=desc&per_page=100&page=(\d+)$/.exec(url);
+      if (commentPage && reviewCommentsDown) return reply(503, { message: 'unavailable' });
+      if (commentPage && auth === 'token ghs_test') return reply(200, reviewComments.slice((Number(commentPage[1]) - 1) * 100, Number(commentPage[1]) * 100));
+      if (url === '/repos/acme/widgets/pulls/15' && req.method === 'GET') return reply(200, { number: 15, user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
+      if (url === '/repos/acme/widgets/pulls/15/reviews' && req.method === 'POST') {
+        const id = 100 + posted15.length;
+        posted15.push({ id, user: { login: 'quack-app[bot]' }, state: 'COMMENTED', body: calls.at(-1)!.body?.body, commit_id: calls.at(-1)!.body?.commit_id, html_url: `https://github.com/acme/widgets/pull/15#review-${id}` });
+        return reply(200, posted15.at(-1));
+      }
+      const page15 = /^\/repos\/acme\/widgets\/pulls\/15\/reviews\?per_page=100&page=(\d+)$/.exec(url);
+      if (page15) return reply(200, [...reviews.slice(0, 100), ...posted15].slice((Number(page15[1]) - 1) * 100, Number(page15[1]) * 100));
+      if (url === '/repos/acme/widgets/pulls/16' && auth === 'token ghs_test') return reply(200, { number: 16, title: 't', body: 'Fixes #17, closes #3', user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000', ref: 'fix' }, base: { ref: 'main' } });
+      if (url === '/repos/acme/widgets/pulls/18/reviews') return reply(422, { message: 'Unprocessable' });
+      if (url === '/repos/acme/widgets/pulls/28') return reply(200, { number: 28, user: { login: 'dev' }, head: { sha: 'abc1230000000000000000000000000000000000' } });
+      if (url === '/repos/acme/widgets/pulls/28/reviews') return reply(409, { message: 'Conflict' });
+      if (url === '/repos/acme/widgets/issues/17') return reply(410, { message: 'This issue was deleted' });
+      if (url === '/graphql' && graphqlErrors) return reply(200, { errors: [{ message: 'Resource not accessible by integration' }] });
+      if (url === '/graphql') return reply(200, { data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } });
+      reply(404, {});
+    })();
   }),
 );
 
@@ -170,7 +173,7 @@ const mark = () => `\n\n<!-- quack-delivery: rq-${requests} -->`;
 const reviewAt = (target: string, body: unknown) => fetch(`${service}/pulls/${target}/reviews`, { method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer svc-secret' } });
 const postTo = ({ target = 'acme/widgets/7', ...body }: Record<string, unknown>) =>
   reviewAt(target as string, { requestId: `rq-${++requests}`, ...body }).then(async (r) => ({ status: r.status, body: await r.json() }));
-const problemShape = (b: any, status: number) => assert.deepEqual([b.type, b.status, b.title, typeof b.detail, b.error], ['about:blank', status, STATUS_CODES[status], 'string', b.detail]);
+const problemShape = (b: Record<string, unknown>, status: number) => assert.deepEqual([b.type, b.status, b.title, typeof b.detail, b.error], ['about:blank', status, STATUS_CODES[status], 'string', b.detail]);
 
 test('a pull request is opened with the installation token, mentions of the bot defanged', async () => {
   const open = (body: unknown) => fetch(`${service}/pulls/acme/widgets`, { method: 'POST', body: JSON.stringify(body), headers: { authorization: 'Bearer svc-secret' } }).then(async (r) => ({ status: r.status, body: await r.json() }));
@@ -187,7 +190,7 @@ test('a pull request is opened with the installation token, mentions of the bot 
   calls.length = 0;
   const drafted = await open({ head: 'quack/12-x', base: 'trunk', title: 'feat: x', body: 'ok', draft: true, labels: ['quack:review'] });
   assert.equal(drafted.status, 201);
-  assert.equal(calls.find((c) => c.path === '/repos/acme/widgets/pulls')?.body.draft, true);
+  assert.equal(calls.find((c) => c.path === '/repos/acme/widgets/pulls')?.body?.draft, true);
   assert.deepEqual(calls.find((c) => c.path === '/repos/acme/widgets/issues/13/labels')?.body, { labels: ['quack:review'] });
 });
 
@@ -228,7 +231,7 @@ test('a scoped token is never served for another repository, nor used for the se
   const widgets = await credential('https://github.com/acme/widgets');
   const other = await credential('https://github.com/acme/other.git');
   assert.deepEqual([widgets.body.token, other.body.token], ['ghs_scoped_widgets', 'ghs_scoped_other']);
-  assert.deepEqual(mints().map((c) => c.body.repositories), [['other']], 'widgets was cached; other minted for itself');
+  assert.deepEqual(mints().map((c) => c.body?.repositories), [['other']], 'widgets was cached; other minted for itself');
   assert.equal((await credential('https://github.com/acme/widgets')).body.token, 'ghs_scoped_widgets', 'and widgets is still its own');
 });
 
@@ -268,7 +271,7 @@ test('a sealed review is posted with the installation token, never handed to the
   assert.equal(posted.status, 201);
   assert.equal(posted.body.url, 'https://github.com/acme/widgets/pull/7#review-9');
   const sent = calls.findLast((c) => c.path.endsWith('/reviews'))!;
-  assert.match(sent.body.body, /^## Verdict\nrequest_changes\n\n<!-- quack-delivery: rq-\d+ -->$/);
+  assert.match(sent.body?.body ?? '', /^## Verdict\nrequest_changes\n\n<!-- quack-delivery: rq-\d+ -->$/);
   assert.deepEqual({ ...sent.body, body: undefined }, { event: 'REQUEST_CHANGES', body: undefined, commit_id: 'abc1230000000000000000000000000000000000' });
 });
 
@@ -281,8 +284,8 @@ test('posting a review minimizes the app\u2019s earlier ones with a node id; a p
     assert.equal((await postTo({ commitId: 'abc1230000000000000000000000000000000000', event: 'APPROVE', body: '## Verdict\napprove' })).status, 201);
     const minimized = calls.filter((c) => c.path === '/graphql');
     assert.equal(minimized.length, 1, 'the bot\u2019s other review has no node id; maria\u2019s is not the app\u2019s');
-    assert.match(minimized[0].body.query, /minimizeComment[\s\S]*OUTDATED/);
-    assert.deepEqual(minimized[0].body.variables, { id: 'node-bot-1' });
+    assert.match(minimized[0].body?.query ?? '', /minimizeComment[\s\S]*OUTDATED/);
+    assert.deepEqual(minimized[0].body?.variables, { id: 'node-bot-1' });
     assert.equal(minimized[0].auth, 'token ghs_test');
     assert.equal(minimized[0].version, undefined, 'GraphQL gets no REST version header');
   } finally {
@@ -309,8 +312,8 @@ test("an approve on the app's own pull request posts as a comment that leads wit
   const res = await postTo({ target: 'acme/widgets/14', commitId: 'abc1230000000000000000000000000000000000', event: 'APPROVE', body: '## Verdict\napprove' });
   assert.equal(res.status, 201);
   const sent = calls.findLast((c) => c.path.endsWith('/reviews'))!;
-  assert.equal(sent.body.event, 'COMMENT');
-  assert.match(sent.body.body, /^\*\*Verdict: approve\.\*\* .*\n\n## Verdict\napprove\n\n<!-- quack-delivery: rq-\d+ -->$/);
+  assert.equal(sent.body?.event, 'COMMENT');
+  assert.match(sent.body?.body ?? '', /^\*\*Verdict: approve\.\*\* .*\n\n## Verdict\napprove\n\n<!-- quack-delivery: rq-\d+ -->$/);
 });
 
 test("a PR edit sets the title and body with the installation token, mentions stripped", async () => {
@@ -333,13 +336,13 @@ test('a pull request record carries every check run, past the first page', async
   const res = await fetch(`${service}/pulls/acme/widgets/7`, { headers: { authorization: 'Bearer svc-secret' } });
   const pr = await res.json();
   assert.equal(pr.checks.length, 150);
-  assert.deepEqual(pr.checks.filter((c: any) => c.conclusion === 'failure').map((c: any) => c.name), ['c2-49']);
-  assert.deepEqual(pr.linkedIssues.map((i: any) => i.number), [3]);
+  assert.deepEqual(pr.checks.filter((c: { conclusion?: string; name?: string }) => c.conclusion === 'failure').map((c: { name?: string }) => c.name), ['c2-49']);
+  assert.deepEqual(pr.linkedIssues.map((i: { number: number }) => i.number), [3]);
 });
 
 test('a pull request record carries the open review feedback: latest human requests, unresolved threads only', async () => {
   const pr = await (await fetch(`${service}/pulls/acme/widgets/7`, { headers: { authorization: 'Bearer svc-secret' } })).json();
-  assert.deepEqual(pr.feedback.reviews.map((r: any) => [r.author, r.state, r.current]), [['maria', 'CHANGES_REQUESTED', false], ['lee', 'COMMENTED', true]]);
+  assert.deepEqual(pr.feedback.reviews.map((r: { author: string; state: string; current: boolean }) => [r.author, r.state, r.current]), [['maria', 'CHANGES_REQUESTED', false], ['lee', 'COMMENTED', true]]);
   assert.deepEqual(pr.feedback.comments, [{ author: 'maria', path: 'app.ts', line: 4, body: 'Off by one.' }]);
   assert.equal(pr.feedback.commentsError, undefined);
   assert.equal(calls.findLast((c) => c.path === '/graphql')!.version, undefined, 'GraphQL gets no REST version header');
@@ -450,7 +453,7 @@ test('a review delivery whose answer was lost is found on retry, not posted twic
   const review = { target: 'acme/widgets/15', commitId: 'abc1230000000000000000000000000000000000', event: 'REQUEST_CHANGES', body: '## Verdict\nrequest_changes', requestId: 'conv-1/v1' };
   const first = await postTo(review);
   assert.equal(first.status, 201);
-  assert.match(posted15[0].body, /\n\n<!-- quack-delivery: conv-1%2Fv1 -->$/);
+  assert.match(posted15[0].body ?? '', /\n\n<!-- quack-delivery: conv-1%2Fv1 -->$/);
   const again = await postTo(review);
   assert.deepEqual([again.status, again.body.url], [200, first.body.url]);
   assert.equal(posted15.length, 1, 'GitHub got one review');
@@ -461,7 +464,7 @@ test('a review delivery whose answer was lost is found on retry, not posted twic
 test('a deleted linked issue is absent from the record, not a failed read', async () => {
   const res = await fetch(`${service}/pulls/acme/widgets/16`, { headers: { authorization: 'Bearer svc-secret' } });
   assert.equal(res.status, 200);
-  assert.deepEqual((await res.json()).linkedIssues.map((i: any) => i.number), [3]);
+  assert.deepEqual((await res.json()).linkedIssues.map((i: { number: number }) => i.number), [3]);
 });
 
 test('the head route reads the pull request once, without its checks, reviews or issues', async () => {
@@ -475,7 +478,7 @@ test('the head route reads the pull request once, without its checks, reviews or
   assert.equal((await fetch(`${service}/pulls/acme/widgets/404/head`)).status, 404);
 });
 
-const mirror = (path: string) => fetch(`${service}/repos/${path}`).then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), body: (await r.json()) as any }));
+const mirror = (path: string) => fetch(`${service}/repos/${path}`).then(async (r) => ({ status: r.status, type: r.headers.get('content-type'), body: (await r.json()) as { state?: string; merged?: boolean; html_url?: string } }));
 const reads = (n: number) => calls.filter((c) => c.path === `/repos/acme/widgets/pulls/${n}`).length;
 
 // The first event off a stream, skipping keepalive comments.
@@ -526,7 +529,7 @@ test('a GitHub outage serves a stored PR as stale, with its Age; with nothing st
   writeFileSync(statesFile, JSON.stringify({ 'acme/widgets#24': { number: 24, state: 'open', merged: false, merged_at: null, closed_at: null, html_url: 'https://github.com/acme/widgets/pull/24', title: 't', checked } }));
   const svc = await listen(serveApp(createGithubService(githubApp({ appId: '123', privateKey, apiUrl: github }), { ...config, statesFile })));
   const stale = await fetch(`${svc}/repos/acme/widgets/pulls/24`);
-  assert.deepEqual([stale.status, ((await stale.json()) as any).state, stale.headers.get('warning')], [200, 'open', '110 - "Response is Stale"']);
+  assert.deepEqual([stale.status, ((await stale.json()) as { state?: string }).state, stale.headers.get('warning')], [200, 'open', '110 - "Response is Stale"']);
   assert.ok(Number(stale.headers.get('age')) >= 660, `age ${stale.headers.get('age')}`);
   const none = await fetch(`${svc}/repos/acme/widgets/pulls/25`);
   assert.deepEqual([none.status, none.headers.get('content-type')], [502, 'application/problem+json']);

@@ -111,7 +111,7 @@ async function marked() {
 
 // The rows as they were before context: no context map, no depth line and, on trade rows, no season rate.
 const bareTrades = (f: TradeFacts): TradeFacts => {
-  const side = <S extends TradeFacts['mine']>(s: S): S => ({ ...s, players: Object.fromEntries(Object.entries(s.players).map(([id, { ppg: _, ...p }]) => [id, p])) });
+  const side = <S extends TradeFacts['mine']>(s: S): S => ({ ...s, players: Object.fromEntries(Object.entries(s.players).map(([id, p]) => { const { ppg: _ppg, ...rest } = p; return [id, rest]; })) });
   return { ...f, context: {}, mine: side(f.mine), partners: f.partners.map(side) };
 };
 

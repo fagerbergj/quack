@@ -19,7 +19,7 @@ async function home(dbPath?: string, now: () => number = () => 0, onPost?: () =>
   if (!dbPath) dirs.push(join(path, '..'));
   const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
-    const url = String(input);
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (init?.method === 'POST') return sent.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') }), onPost ? onPost() : Response.json({ submissionId: '1', status: 'placed' });
     if (url.includes('/artifacts')) return Response.json({ artifacts: [{ kind: 'sleeper.waivers', version: 2, summary: 'Add Puka Nacua, drop a kicker' }] });
     return Response.json({ sessions: [{ title: 'Waivers week 9' }] });
@@ -101,10 +101,10 @@ test('a sent notice is pruned after 30 days and a started key after 90 idle days
   const second = await home(first.path, () => t);
   second.hear('research:live', ended('e2', 'succeeded'));
   await second.app.stop!();
-  assert.deepEqual(rows(first.path, 'notices').sort(), ['research:live\ne2'], 'the 60-day-old sent notice is gone');
+  assert.deepEqual(rows(first.path, 'notices').sort((a, b) => (a ?? '').localeCompare(b ?? '')), ['research:live\ne2'], 'the 60-day-old sent notice is gone');
   t += 40 * DAY;
   const third = await home(first.path, () => t);
-  third.app.start!();
+  void third.app.start!();
   await third.app.stop!();
   assert.deepEqual(rows(first.path, 'started'), ['research:live'], 'research:old idled 100 days; research:live ran 40 days ago');
   assert.deepEqual(rows(first.path, 'notices'), [], 'research:live notice was sent 40 days ago');
@@ -113,7 +113,7 @@ test('a sent notice is pruned after 30 days and a started key after 90 idle days
 test('a run.ended event arriving as a drain pass finishes is not stranded', async () => {
   const h = await home();
   await h.started('research:race');
-  h.app.start!();
+  void h.app.start!();
   // Recorded synchronously while start()'s empty drainOnce() has returned but its .finally() has not yet cleared draining.
   h.hear('research:race', ended('e1', 'succeeded'));
   await h.app.stop!();

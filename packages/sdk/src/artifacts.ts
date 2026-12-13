@@ -104,7 +104,7 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
   let again = await api.memo<boolean>(key, ctx);
   if (again === undefined) {
     again = await api.memo(key, last.final!.refused > 0, ctx);
-    await updateSealed(api, kind.kind, last.version, ctx, (sealed) => void sealed.final!.refused++);
+    await updateSealed(api, kind.kind, last.version, ctx, (sealed) => { sealed.final!.refused++; });
   }
   const said = again
     ? `${outcomeOf(kind, last)}. A second change after it was not sealed either, so this run is over.`

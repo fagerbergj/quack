@@ -25,7 +25,7 @@ async function setup() {
   const store = sqliteCatalog(join(dir, 'c.sqlite'), { currency: 'USD' });
   const catalog = createCatalog({ store, journal: fileJournal(join(dir, 'journal')), log: () => {} });
   const api = sessionsApi(catalog, { deleteSession: async () => 'deleted', answer: async () => true });
-  const fetch = inProcessFetch(async (req, res) => void ((await api(req, res, { kind: 'tailnet' })) || res.writeHead(404).end('{}')));
+  const fetch = inProcessFetch(async (req, res) => { if (!(await api(req, res, { kind: 'tailnet' }))) res.writeHead(404).end('{}'); });
   const clock = { now: Date.parse('2026-11-17T15:00:00Z') };
   let n = 0;
   const app = contractsApp({ settings: {}, dbPath: join(dir, 'app.sqlite'), distributorUrl: 'http://distributor.local', fetch, peerFetch: () => fetch, deployment: {}, env: {}, subscribe: () => () => {} }, { now: () => clock.now, newId: (p) => `${p}${++n}` });
@@ -56,7 +56,8 @@ async function setup() {
   return { catalog, url, clock, call, json, comment, seal, propose, publish };
 }
 type Stack = Awaited<ReturnType<typeof setup>>;
-const list = async (s: Stack, as: string, query = '') => (await s.json(s.call(as, 'GET', `/comments${query}`), 200)) as { comments: Array<Record<string, any>>; caller: unknown; nextPageToken?: string };
+type ListedComment = { id: string; body: string; state: string; review?: string; sentAt?: string; replies: Array<{ text: string }>; addressedIn?: number; outdated?: unknown };
+const list = async (s: Stack, as: string, query = '') => (await s.json(s.call(as, 'GET', `/comments${query}`), 200)) as { comments: ListedComment[]; caller: unknown; nextPageToken?: string };
 
 test('every comment and review route is a page route the gateway admits, and a session is refused on each', async () => {
   const s = await setup();

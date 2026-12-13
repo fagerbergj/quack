@@ -15,9 +15,17 @@ export const DEFAULT_URL = 'http://localhost:8080';
 
 export const configPath = (env: Env) => join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'quack', 'config.json');
 
-const valid = (c: any): c is Config =>
-  !!c && typeof c.servers === 'object' && !Array.isArray(c.servers) && (c.current === undefined || typeof c.current === 'string') &&
-  Object.values(c.servers).every((s: any) => typeof s?.url === 'string' && (s.token === undefined || typeof s.token === 'string'));
+const isSaved = (s: unknown): s is Saved =>
+  typeof s === 'object' && s !== null && typeof (s as Record<string, unknown>).url === 'string' &&
+  ((s as Record<string, unknown>).token === undefined || typeof (s as Record<string, unknown>).token === 'string');
+
+const valid = (c: unknown): c is Config => {
+  if (typeof c !== 'object' || c === null) return false;
+  const { servers, current } = c as Record<string, unknown>;
+  return typeof servers === 'object' && servers !== null && !Array.isArray(servers) &&
+    (current === undefined || typeof current === 'string') &&
+    Object.values(servers).every(isSaved);
+};
 
 /** A missing file reads as no servers; one that cannot be read or parsed is a ConfigError naming the file. */
 export async function readConfig(path: string): Promise<Config> {

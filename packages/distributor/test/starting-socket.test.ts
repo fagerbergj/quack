@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket as ServerSocket } from 'ws';
-import { nextFrame } from '../../session/test/ws-helpers.ts';
+import { nextFrame, type WsFrame } from '../../session/test/ws-helpers.ts';
 import { openCatalog, type Catalog } from '@quack/catalog';
 import { AgentError, createDistributor, openOutbox, processDriver, sessionHost, type HostDriver, type Launch, type Outbox } from '../src/index.ts';
 import { PERSON, PROXY_SECRET } from './fixtures/proxy.ts';
@@ -67,8 +67,9 @@ async function standIn() {
   let release = () => {};
   const gate = new Promise<void>((r) => (release = r));
   wss.on('connection', (s) => s.on('message', (d) => {
-    const frame = JSON.parse(String(d));
-    if (frame.type === 'input') (inputs.push({ ws: s, requestId: frame.requestId }), arrived());
+    const raw = Buffer.isBuffer(d) ? d.toString('utf8') : Array.isArray(d) ? Buffer.concat(d).toString('utf8') : Buffer.from(d).toString('utf8');
+    const frame = JSON.parse(raw) as { type?: string; requestId?: string };
+    if (frame.type === 'input') { inputs.push({ ws: s, requestId: frame.requestId! }); arrived(); }
   }));
   const launch: Launch = async () => (await gate, { url: `http://127.0.0.1:${(http.address() as AddressInfo).port}`, token: 't', stop: async () => {}, onExit: () => {} });
   const next = () => new Promise<void>((r) => (arrived = r));
@@ -91,7 +92,7 @@ test('a page on a stopped session opens on its recorded frames while the process
   const dataDir = await stoppedSession();
   const { page, close } = await serve(sessionHost({ dataDir, defaultAgent: '' }, never));
   const ws = page();
-  const seen: Record<string, any> = {};
+  const seen: Record<string, WsFrame> = {};
   try {
     await nextFrame(ws, (f) => ((seen[f.type] = f), ['view', 'queued', 'standing', 'artifacts'].every((t) => t in seen)));
     assert.match(JSON.stringify(seen.view.items), /echo: first/);

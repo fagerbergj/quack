@@ -22,12 +22,13 @@ import { closeCalls, teamNeeds, wideOwned, worth } from '../src/waivers/facts.ts
 import type { WaiverDecision } from '../src/waivers/card.ts';
 import { sleeperJudge } from './judge.ts';
 
-type Fixtures = Record<string, any>;
+type Fixtures = Record<string, unknown>;
 const base = JSON.parse(readFileSync(new URL('./fixtures/waivers.json', import.meta.url), 'utf8')) as Fixtures;
+const baseLeague = base['/v1/league/L1'] as { settings: Record<string, unknown> };
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = { league: 'L1', week: 9, owner: 'mallard' };
 
-const faab: Fixtures = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { ...base['/v1/league/L1'].settings, waiver_type: 2 } } };
+const faab: Fixtures = { ...base, '/v1/league/L1': { ...baseLeague, settings: { ...baseLeague.settings, waiver_type: 2 } } };
 
 const clientOf = (fixtures: Fixtures) => createSleeperClient({
   fetch: (async (input: string) => {
@@ -57,7 +58,7 @@ const card = async (fixtures: Fixtures = base, d?: WaiverDecision) => {
 const gate = async (id: string, f: WaiverFacts, c: unknown) => {
   const check = waiversRubric.criteria.flatMap((k) => k.checks).find((k) => k.id === id)!;
   const content = JSON.stringify(c);
-  return check.code!(content, (await buildEvidence(waiversDeclaration, waiversInputsOf(f, content))).evidence);
+  return check.code!(content, buildEvidence(waiversDeclaration, waiversInputsOf(f, content)).evidence);
 };
 const GATES = ['drop_ladder', 'widely_owned_accounted', 'no_bare_ids'];
 
@@ -87,7 +88,7 @@ test('FAAB shows only in a FAAB league, as what remains of the budget', async ()
 });
 
 test('an unknown waiver type fails the facts rather than guessing a currency', async () => {
-  const odd = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { waiver_type: 7 } } };
+  const odd = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 7 } } };
   await assert.rejects(factsOf(odd), /unknown waiver_type 7/);
 });
 
@@ -346,7 +347,7 @@ test('news is searched for close calls only and each row carries the links of it
 test('a claim\'s news check reads the card\'s row with the league currency, its news and both players\' designations', async () => {
   const f = { ...(await factsOf()), news: { '300': [item] } };
   const c = buildWaiversCard(f, rollingDecision);
-  const ev = (await buildEvidence(waiversDeclaration, waiversInputsOf(f, JSON.stringify(c)))).evidence;
+  const ev = buildEvidence(waiversDeclaration, waiversInputsOf(f, JSON.stringify(c))).evidence;
   const close = ev.close[0].state.row as unknown as { row: { why: string }; news: Array<{ url: string }>; designations: Record<string, string>; waiver_type: string };
   assert.deepEqual(Object.keys(close), ['row', 'week', 'waiver_type', 'my_priority', 'faab_left', 'teams', 'news', 'designations']);
   assert.deepEqual([close.row.why, close.news.map((n) => n.url), close.designations, close.waiver_type], [c.candidates[0].why, [item.url], { 'Felix Free': 'none', 'Dan Dash': 'none' }, 'rolling']);
@@ -419,7 +420,7 @@ test('a recorded waivers session scores through the eval adapter from its record
 
 test('the job decides from the live rosters, not a snapshot taken earlier in the day', async () => {
   // Since the morning snapshot, teal claimed Felix Free.
-  const rosters = base['/v1/league/L1/rosters'].map((r: any, i: number) => (i === 1 ? { ...r, players: [...r.players, '300'] } : r));
+  const rosters = (base['/v1/league/L1/rosters'] as Array<{ players: string[] }>).map((r, i) => (i === 1 ? { ...r, players: [...r.players, '300'] } : r));
   const live = { ...base, '/v1/league/L1/rosters': rosters };
   const d: WaiverDecision = { claims: [rollingDecision.claims[1]], passed: [], summary: 'Claim Wally Wire.' };
   const { record } = await runWaivers(live, d, undefined, base);
@@ -466,9 +467,9 @@ test('the schedules service lists the waivers run with its session key and deadl
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/waivers/L1', workflow: 'sleeper.waivers', times: ['2026-11-10T20:00:00.000Z'], deadline: '2026-11-11T07:00:00.000Z', sessionKey: 'sleeper:L1:9:waivers', input: JSON.stringify(INPUT) });
-    const noDay = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { waiver_type: 0 } } };
+    const noDay = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0 } } };
     assert.deepEqual(await registerWaiversSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
-    const unknown = { ...base, '/v1/league/L1': { ...base['/v1/league/L1'], settings: { waiver_type: 0, daily_waivers: 1 } } };
+    const unknown = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0, daily_waivers: 1 } } };
     const logged: unknown[] = [];
     const orig = console.error;
     console.error = (m: unknown) => void logged.push(m);
@@ -480,7 +481,7 @@ test('the schedules service lists the waivers run with its session key and deadl
     assert.match(String(logged[0]), /league L1 has daily waivers/);
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -502,11 +503,13 @@ test('the waivers job starts on demand under the week session key, beside the li
     assert.equal((await post('/jobs/waivers/runs?week=x')).status, 400);
     assert.equal((await post('/jobs/waivers/runs', 'GET')).status, 405);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
-async function withSchedules(run: (h: { url: string; list: () => Promise<any[]>; clock: { at: number }; fired: string[]; tick: () => Promise<void> }) => Promise<void>) {
+type ListedSchedule = { id: string; times: string[]; deadline?: string; sessionKey?: string; input?: string };
+
+async function withSchedules(run: (h: { url: string; list: () => Promise<ListedSchedule[]>; clock: { at: number }; fired: string[]; tick: () => Promise<void> }) => Promise<void>) {
   const clock = { at: AT };
   const fired: string[] = [];
   const fake = (async (u: string) => (fired.push(decodeURIComponent(u)), new Response('{}'))) as unknown as typeof fetch;
@@ -514,16 +517,19 @@ async function withSchedules(run: (h: { url: string; list: () => Promise<any[]>;
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const list = async () => (await (await fetch(url)).json()).schedules;
+  const list = async () => ((await (await fetch(url)).json()) as { schedules: ListedSchedule[] }).schedules;
   try {
     await run({ url, list, clock, fired, tick: () => schedules.tick() });
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 }
 const register = (url: string, fixtures: Fixtures, at: number) => registerWaiversSchedules({ url }, clientOf(fixtures), 'L1', 'mallard', () => at);
-const withSettings = (fx: Fixtures, settings: object, week = 9): Fixtures => ({ ...fx, '/v1/state/nfl': { ...fx['/v1/state/nfl'], week }, '/v1/league/L1': { ...fx['/v1/league/L1'], settings: { ...fx['/v1/league/L1'].settings, ...settings } } });
+const withSettings = (fx: Fixtures, settings: object, week = 9): Fixtures => {
+  const league = fx['/v1/league/L1'] as { settings: Record<string, unknown> };
+  return { ...fx, '/v1/state/nfl': { ...(fx['/v1/state/nfl'] as Record<string, unknown>), week }, '/v1/league/L1': { ...league, settings: { ...league.settings, ...settings } } };
+};
 
 test('re-registering after the NFL week rolls over leaves exactly one waivers entry, with the new week and input', async () => {
   await withSchedules(async ({ url, list }) => {

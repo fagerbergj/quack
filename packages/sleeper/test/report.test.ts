@@ -16,8 +16,8 @@ import { replayed } from './replayed.ts';
 import { openSession } from '@quack/session';
 import { outcomeOf, runWorkflow, startWorkflow, workflowExtension, type Workflow } from '@quack/workflows';
 import {
-  buildDigestCard, buildDigestFacts, buildRetroCard, buildRetroFacts, liveLeague, createSleeperClient, createSleeperService, digestDeclaration, digestInputsOf, digestKey, digestRubric, digestWorkflow, registerReportSchedules,
-  reportRuns, retroDeclaration, retroInputsOf, retroKey, retroRubric, retroWorkflow, type DigestCard, type DigestFacts, type RetroCard, type RetroFacts,
+  buildDigestCard, buildDigestFacts, buildRetroCard, buildRetroFacts, liveLeague, createSleeperClient, createSleeperService, digestDeclaration, digestInputsOf, digestKey, digestWorkflow, registerReportSchedules,
+  reportRuns, retroDeclaration, retroInputsOf, retroKey, retroWorkflow, type DigestCard, type DigestFacts, type RetroCard,
 } from '../src/index.ts';
 import type { DigestDecision } from '../src/report/digest.ts';
 import type { RetroDecision } from '../src/report/retro.ts';
@@ -25,18 +25,22 @@ import { round2 } from '../src/lineup/facts.ts';
 import { retroPrompt } from '../src/report/workflow.ts';
 import { sleeperJudge } from './judge.ts';
 
-const fixtures = JSON.parse(readFileSync(new URL('./fixtures/report.json', import.meta.url), 'utf8')) as Record<string, any>;
+type Fixtures = Record<string, unknown>;
+type GameFixture = { game_id: string; week: number; status?: string };
+const fixtures = JSON.parse(readFileSync(new URL('./fixtures/report.json', import.meta.url), 'utf8')) as Fixtures;
+const stateFixture = fixtures['/v1/state/nfl'] as Record<string, unknown>;
+const scheduleFixtures = fixtures['/schedule/nfl/regular/2026'] as GameFixture[];
 const AT = Date.parse('2026-11-10T09:00:00Z');
 const RECAP = { league: 'L1', week: 9, owner: 'mallard' };
 const PREVIEW = { league: 'L1', week: 10, owner: 'mallard' };
 
-const fetchOf = (fx: Record<string, any>, seen: string[] = []) => (async (input: string) => {
+const fetchOf = (fx: Fixtures, seen: string[] = []) => (async (input: string) => {
   const path = new URL(input).pathname;
   seen.push(path);
   return path in fx ? new Response(JSON.stringify(fx[path])) : new Response('null');
 }) as unknown as typeof fetch;
-const clientOf = (fx: Record<string, any>, seen: string[] = []) => createSleeperClient({ fetch: fetchOf(fx, seen), now: () => AT });
-const snapshotOf = (fx: Record<string, any>) => (league: string) => liveLeague(clientOf(fx), league);
+const clientOf = (fx: Fixtures, seen: string[] = []) => createSleeperClient({ fetch: fetchOf(fx, seen), now: () => AT });
+const snapshotOf = (fx: Fixtures) => (league: string) => liveLeague(clientOf(fx), league);
 type News = NonNullable<Parameters<typeof buildDigestFacts>[0]['news']>;
 // Dated six hours before the cutoff asked for, so it always precedes the row it is attached to.
 const newsStub: News = async (p, at) => [{ title: `${p.name} report`, url: `https://www.nfl.com/${p.name.replace(' ', '-')}`, date: new Date(at - 6 * 3_600_000).toISOString() }];
@@ -76,10 +80,10 @@ test('a preview sums each starter\'s recent average in code, counting a bye or a
 });
 
 test('a preview with no finished week shows 0 and says so, and a week in progress is refused', async () => {
-  const early = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], week: 1 }, '/v1/league/L1/matchups/1': fixtures['/v1/league/L1/matchups/10'], '/schedule/nfl/regular/2026': fixtures['/schedule/nfl/regular/2026'].map((g: any) => ({ ...g, week: g.week === 10 ? 1 : g.week })) };
+  const early = { ...fixtures, '/v1/state/nfl': { ...stateFixture, week: 1 }, '/v1/league/L1/matchups/1': fixtures['/v1/league/L1/matchups/10'], '/schedule/nfl/regular/2026': scheduleFixtures.map((g) => ({ ...g, week: g.week === 10 ? 1 : g.week })) };
   const f = await digestFacts({ ...PREVIEW, week: 1 }, early);
   assert.deepEqual([f.games[0].sides.map((s) => s.pts), f.sourceNote], [[0, 0], 'No finished weeks yet, so every side shows 0; the news carries the preview.']);
-  const live = { ...fixtures, '/schedule/nfl/regular/2026': fixtures['/schedule/nfl/regular/2026'].map((g: any) => (g.game_id === 'g100' ? { ...g, status: 'in_game' } : g)) };
+  const live = { ...fixtures, '/schedule/nfl/regular/2026': scheduleFixtures.map((g) => (g.game_id === 'g100' ? { ...g, status: 'in_game' } : g)) };
   await assert.rejects(digestFacts(PREVIEW, live), /week 10 is in progress/);
 });
 
@@ -141,26 +145,26 @@ test('a row is knowable only when the model cites a link the code attached that 
 test('the retro asks a signal only of knowable rows, hindsight only of the rest, and lessons one by one', async () => {
   const f = await retroFacts(fixtures, newsStub);
   const card = buildRetroCard(f, { misses: [{ index: 0, why: 'x', knowable: true, signalUrl: f.misses[0].news[0].url }], waiverMisses: [{ index: 0, why: 'y', knowable: false }], lessons: [], summary: 's' });
-  const ev = (await buildEvidence(retroDeclaration, retroInputsOf(f, JSON.stringify(card)))).evidence;
+  const ev = buildEvidence(retroDeclaration, retroInputsOf(f, JSON.stringify(card))).evidence;
   assert.deepEqual([ev.known.map((u) => u.id), ev.variance.map((u) => u.state.row)], [['known row1'], [{ why: 'y' }]]);
   assert.deepEqual(ev.lessons, [], 'no lessons, nothing to judge as actionable');
   assert.deepEqual(Object.keys(ev.card[0].state.card as object), ['summary', 'lessons', 'won', 'left', 'swings']);
-  const taught = (await buildEvidence(retroDeclaration, retroInputsOf(f, JSON.stringify({ ...card, lessons: ['Start the higher floor.', 'Bid early.'] })))).evidence;
+  const taught = buildEvidence(retroDeclaration, retroInputsOf(f, JSON.stringify({ ...card, lessons: ['Start the higher floor.', 'Bid early.'] }))).evidence;
   assert.deepEqual(taught.lessons.map((u) => u.state.lesson), ['Start the higher floor.', 'Bid early.']);
 });
 
 test('the preview news check reads each game\'s news and designations, and a recap has no news to check', async () => {
   const f = await digestFacts(PREVIEW, fixtures, newsStub);
-  const ev = (await buildEvidence(digestDeclaration, digestInputsOf(f, JSON.stringify(buildDigestCard(f, previewDecision))))).evidence;
+  const ev = buildEvidence(digestDeclaration, digestInputsOf(f, JSON.stringify(buildDigestCard(f, previewDecision)))).evidence;
   const preview = ev.preview[0].state.game as unknown as { mode: string; designations: Record<string, string> };
   assert.deepEqual(Object.keys(preview), ['game', 'mode', 'news', 'designations']);
   assert.deepEqual([ev.preview[0].id, preview.mode, preview.designations], ['preview game1', 'preview', { 'Wade Wide': 'Questionable' }]);
   assert.deepEqual(ev.games[0].state.game, { home: 'Mallard Mayhem 30', away: 'teal 26.67', margin: 3.33, note: previewDecision.notes[0].note });
   const recap = await digestFacts(RECAP, fixtures, newsStub);
-  assert.deepEqual((await buildEvidence(digestDeclaration, digestInputsOf(recap, JSON.stringify(buildDigestCard(recap, digestDecision))))).evidence.preview, []);
+  assert.deepEqual(buildEvidence(digestDeclaration, digestInputsOf(recap, JSON.stringify(buildDigestCard(recap, digestDecision)))).evidence.preview, []);
 });
 
-type Sim = { fx?: Record<string, any>; now?: () => number; setTimer?: SetTimer };
+type Sim = { fx?: Fixtures; now?: () => number; setTimer?: SetTimer };
 type Make = (deps: Parameters<typeof digestWorkflow>[0]) => Workflow;
 
 // Opens a faux-model session on the workflow and hands `drive` the harness to start and watch it.
@@ -246,7 +250,7 @@ test('the schedules service lists the two digest runs with their session keys an
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const week9 = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], week: 9 } };
+  const week9 = { ...fixtures, '/v1/state/nfl': { ...stateFixture, week: 9 } };
   try {
     // Seed a pre-existing retired retro schedule to confirm re-registration cleans it up.
     await fetch(`${url}/sleeper/retro/L1/9`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent: 'sleeper-retro', times: ['2026-11-10T06:15:00.000Z'], sessionKey: 'sleeper:L1:9:retro', input: JSON.stringify(RECAP) }) });
@@ -256,11 +260,11 @@ test('the schedules service lists the two digest runs with their session keys an
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 2);
     assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
-    const off = { ...week9, '/v1/state/nfl': { ...week9['/v1/state/nfl'], season_type: 'post' } };
+    const off = { ...week9, '/v1/state/nfl': { ...stateFixture, week: 9, season_type: 'post' } };
     assert.deepEqual(await registerReportSchedules({ url }, clientOf(off), 'L1', 'mallard'), []);
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -276,7 +280,7 @@ test('the digest starts on demand under its week session key and retired retro r
     assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?workflow=sleeper.digest']);
     assert.deepEqual(JSON.parse(calls[0].body.input), RECAP);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 
@@ -304,12 +308,17 @@ function fakeClock(start: number) {
     },
     advance(ms: number) {
       t += ms;
-      for (const x of [...timers]) if (x.at <= t) (timers.delete(x), x.fire());
+      for (const x of Array.from(timers)) {
+        if (x.at <= t) {
+          timers.delete(x);
+          x.fire();
+        }
+      }
     },
   };
 }
 
-const IN_PROGRESS = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], week: 9 }, '/schedule/nfl/regular/2026': fixtures['/schedule/nfl/regular/2026'].map((g: any) => (g.game_id === 'g93' ? { ...g, status: 'in_game' } : g)) };
+const IN_PROGRESS = { ...fixtures, '/v1/state/nfl': { ...stateFixture, week: 9 }, '/schedule/nfl/regular/2026': scheduleFixtures.map((g) => (g.game_id === 'g93' ? { ...g, status: 'in_game' } : g)) };
 const FINAL = { ...IN_PROGRESS, '/schedule/nfl/regular/2026': fixtures['/schedule/nfl/regular/2026'] };
 const MONDAY_NIGHT = Date.parse('2026-11-10T02:00:00Z');
 
@@ -351,7 +360,7 @@ test('a retro that never sees the week final fails at the run\'s deadline with a
 });
 
 test('a retro for an owner on bye has no opponent and says so, even with another team on bye', async () => {
-  const bye = { ...fixtures, '/v1/league/L1/matchups/9': fixtures['/v1/league/L1/matchups/9'].map((m: any) => (m.roster_id <= 2 ? { ...m, matchup_id: null } : m)) };
+  const bye = { ...fixtures, '/v1/league/L1/matchups/9': (fixtures['/v1/league/L1/matchups/9'] as Array<{ roster_id: number; matchup_id: number | null }>).map((m) => (m.roster_id <= 2 ? { ...m, matchup_id: null } : m)) };
   const f = await retroFacts(bye);
   assert.deepEqual([f.bye, f.opponent, f.opp, f.won], [true, null, null, false]);
   const prompt = retroPrompt(f);
@@ -377,7 +386,7 @@ test('a retro for a final week with no kickoff is refused loudly', async () => {
 });
 
 test('the ready step names a week with no kickoff instead of inventing a deadline', async () => {
-  for (const rows of [[], fixtures['/scores/nfl/regular/2026/9'].map((r: any) => ({ ...r, start_time: 0 }))]) {
+  for (const rows of [[], (fixtures['/scores/nfl/regular/2026/9'] as Array<Record<string, unknown>>).map((r) => ({ ...r, start_time: 0 }))]) {
     const fx = { ...IN_PROGRESS, '/scores/nfl/regular/2026/9': rows };
     const outcome = await withSession(retroWorkflow, {}, undefined, { fx, now: () => MONDAY_NIGHT }, (s, workflow) => runWorkflow(s.harness, s.root, workflow, JSON.stringify(RECAP)));
     assert.equal(outcome.status, 'failed');

@@ -151,7 +151,7 @@ test('parallel children each take a lease on the model endpoint, so a session ne
   const client: LeaseClient = {
     acquire: async (e, h, o) => { const r = o?.ahead === undefined ? table.acquire(e, h) : await table.wait(e, h, o.ahead, o.signal); peakHeld = Math.max(peakHeld, table.endpoints()[0]!.held.length); return r; },
     heartbeat: async (e, h) => table.heartbeat(e, h),
-    release: async (e, h) => void table.release(e, h),
+    release: async (e, h) => { table.release(e, h); },
   };
   const gate = new CapacityGate({ client, holder: 's', clock });
   const s = scripted([{ task: 'child-1' }, { task: 'child-2' }, { task: 'child-3' }], 2);

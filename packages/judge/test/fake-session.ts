@@ -1,7 +1,7 @@
 import { ReuseDoc } from '../src/reuse.ts';
 
 export type Clef = (row: string) => number | 'error';
-export type Judge = (row: string) => string | 'error';
+export type Judge = (row: string) => string;
 
 // One session's api as the judge sees it across rounds: the reuse store survives between calls, while each round
 // uses a memo of its own, as a new tool call does. The decision model answers a lone row by `clef`; the judge model by `judge`.

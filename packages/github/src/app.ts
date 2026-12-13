@@ -50,7 +50,7 @@ function rateLimitWait(res: Response, text: string, now: number): number | undef
   return res.status === 429 || /rate limit/i.test(text) ? SECONDARY_WAIT_MS : undefined;
 }
 
-type Reply = { status: number; json: any; link: string };
+type Reply = { status: number; json: unknown; link: string };
 
 // A GitHub App client: RS256 JWT for the app, then a cached installation token per repo, as v0 does.
 export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
@@ -108,17 +108,18 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
     if (known) return known;
     const { status, json } = await call('GET', `/repos/${owner}/${repo}/installation`, `Bearer ${appJwt()}`);
     if (status === 404) throw new NoInstallation(`the app is not installed on ${owner}/${repo}`);
-    installs.set(key, json.id);
-    return json.id;
+    const id = (json as { id: number }).id;
+    installs.set(key, id);
+    return id;
   }
 
   async function tokenFor(owner: string, repo: string): Promise<string> {
     const id = await installationFor(owner, repo);
     const cached = tokens.get(id);
     if (cached && Date.now() < cached.expires - TOKEN_SKEW_MS) return cached.token;
-    const { json } = await call('POST', `/app/installations/${id}/access_tokens`, `Bearer ${appJwt()}`);
+    const json = (await call('POST', `/app/installations/${id}/access_tokens`, `Bearer ${appJwt()}`)).json as { token?: string; expires_at?: string } | undefined;
     if (!json?.token) throw new Error(`installation ${id} returned no token`);
-    tokens.set(id, { token: json.token, expires: Date.parse(json.expires_at) });
+    tokens.set(id, { token: json.token, expires: Date.parse(json.expires_at ?? '') });
     return json.token;
   }
 
@@ -129,16 +130,16 @@ export function githubApp(config: AppConfig, fetchImpl: typeof fetch = fetch) {
     const key = `${id}/${owner}/${repo}`.toLowerCase();
     const cached = scoped.get(key);
     if (cached && Date.now() < cached.expires - TOKEN_SKEW_MS) return cached;
-    const { json } = await call('POST', `/app/installations/${id}/access_tokens`, `Bearer ${appJwt()}`, { repositories: [repo], permissions: { contents: 'write' } });
+    const json = (await call('POST', `/app/installations/${id}/access_tokens`, `Bearer ${appJwt()}`, { repositories: [repo], permissions: { contents: 'write' } })).json as { token?: string; expires_at?: string } | undefined;
     if (!json?.token) throw new Error(`installation ${id} returned no token`);
-    const minted = { token: String(json.token), expiresAt: String(json.expires_at), expires: Date.parse(json.expires_at) };
+    const minted = { token: String(json.token), expiresAt: String(json.expires_at), expires: Date.parse(json.expires_at ?? '') };
     scoped.set(key, minted);
     return minted;
   }
 
   let slugPromise: Promise<string> | undefined;
   // The app's own handle: users mention the bot as @<slug>, and its comments are authored by <slug>[bot].
-  const slug = () => (slugPromise ??= call('GET', '/app', `Bearer ${appJwt()}`).then((r) => String(r.json?.slug)).catch((err) => { slugPromise = undefined; throw err; }));
+  const slug = () => (slugPromise ??= call('GET', '/app', `Bearer ${appJwt()}`).then((r) => String((r.json as { slug?: string } | undefined)?.slug)).catch((err) => { slugPromise = undefined; throw err; }));
 
   return {
     tokenFor,

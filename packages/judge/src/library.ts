@@ -201,8 +201,10 @@ type Of<N extends string> = Extract<SelectorDecl, { name: N }>;
 // A declared cut is marked in the text, so the model knows it was shown part of the context.
 const cut = (s: string, max?: number) => (max !== undefined && s.length > max ? `${s.slice(0, max)}\n… (cut at ${max} characters)` : s);
 
+const scalar = (v: unknown) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined);
+
 function jsonPart(inputs: Inputs, chunk: Chunk, o: Of<'json'>): string {
-  const pointer = typeof o.pointer === 'object' ? String(at(chunk.meta, o.pointer.field) ?? '') : o.pointer ?? '';
+  const pointer = typeof o.pointer === 'object' ? (scalar(at(chunk.meta, o.pointer.field)) ?? '') : o.pointer ?? '';
   const step = (x: unknown, k: string) => (isObj(x) || Array.isArray(x) ? (x as Obj)[k.replaceAll('~1', '/').replaceAll('~0', '~')] : undefined);
   const part = pointer.split('/').slice(1).reduce<unknown>(step, JSON.parse(input(inputs, o.from)));
   const shown = o.pick && isObj(part) ? Object.fromEntries(o.pick.map((p) => [p, at(part, p)])) : part;
@@ -211,9 +213,9 @@ function jsonPart(inputs: Inputs, chunk: Chunk, o: Of<'json'>): string {
 
 /** The record a `join` looks up for an item: the item's `by` field, or its key, in the JSON object of the second input. */
 export function joined(inputs: Inputs, chunk: Chunk, o: Of<'join'>): unknown {
-  const key = o.by ? at(chunk.meta, o.by) : chunk.key;
+  const k = scalar(o.by ? at(chunk.meta, o.by) : chunk.key);
   const table = JSON.parse(input(inputs, o.from));
-  return key === undefined || !isObj(table) ? undefined : table[String(key)];
+  return k === undefined || !isObj(table) ? undefined : table[k];
 }
 
 const selectors: Record<string, Selector> = {

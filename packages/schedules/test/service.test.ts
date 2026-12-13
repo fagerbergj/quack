@@ -8,6 +8,8 @@ import { serveApp } from '@quack/sdk';
 import { createSchedulesService } from '../src/index.ts';
 
 type Call = { url: string; body: { input: string; requestId: string } };
+type ScheduleView = { id: string; lastRun: string | null; nextRun: string | null; missedRuns: string[]; source?: unknown; input?: string; workflow?: string };
+type ApiJson = { schedules: ScheduleView[]; nextPageToken?: string; status?: number; detail?: string; input?: string; workflow?: string; result?: { content: Array<{ text: string }> } };
 
 let clock = new Date('2026-01-01T00:00:00Z');
 let calls: Call[] = [];
@@ -38,13 +40,13 @@ async function start(dbPath: string, tickMs?: number) {
       return clock;
     }, fetch: fakeFetch, tickMs });
   const server = serveApp(svc).listen(0);
-  open.push({ stop: () => (server.close(), svc.stop()) });
+  open.push({ stop: () => { server.close(); void svc.stop(); } });
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const api = (method: string, path: string, body?: unknown) =>
     fetch(base + path, { method, body: body ? JSON.stringify(body) : undefined }).then(async (r) => {
       const text = await r.text();
-      return { status: r.status, type: r.headers.get('content-type'), allow: r.headers.get('allow'), text, json: (text ? JSON.parse(text) : undefined) as any };
+      return { status: r.status, type: r.headers.get('content-type'), allow: r.headers.get('allow'), text, json: (text ? JSON.parse(text) : undefined) as ApiJson };
     });
   return { svc, api, base };
 }
@@ -115,7 +117,7 @@ test('the default window is the next occurrence, and explicit times honor a dead
   await svc.tick();
   assert.deepEqual(calls.map((c) => c.body.requestId), ['schedule:two:2026-01-01T02:00:00.000Z']);
   const listed = (await api('GET', '/')).json.schedules;
-  assert.deepEqual(listed.map((s: any) => s.id), [], 'both one-shots are spent: once missed, two fired its last time');
+  assert.deepEqual(listed.map((s) => s.id), [], 'both one-shots are spent: once missed, two fired its last time');
   assert.deepEqual(calls.length, 1);
 });
 
@@ -136,7 +138,7 @@ test('a spent one-shot is deleted while its runs stay, so registering the same t
   await put(api, { ...once, id: 'later', times: ['2026-01-02T10:00:00Z'], deadline: '2026-01-02T12:00:00Z' });
   await put(api, daily);
   await svc.tick();
-  assert.deepEqual((await api('GET', '/')).json.schedules.map((s: any) => s.id), ['daily', 'later']);
+  assert.deepEqual((await api('GET', '/')).json.schedules.map((s) => s.id), ['daily', 'later']);
 });
 
 test('schedules and their history survive a restart', async () => {
@@ -240,12 +242,12 @@ test('an id with a slash travels as one percent-encoded segment', async () => {
 });
 
 test('the body is closed: an id or any unknown field is 400, as problem+json', async () => {
-  const { id, ...def } = daily;
+  const { id: _id, ...def } = daily;
   const { api } = await start(':memory:');
   for (const extra of [{ id: 'daily' }, { colour: 'red' }]) {
     const res = await api('PUT', '/daily', { ...def, ...extra });
     assert.deepEqual([res.status, res.type], [400, 'application/problem+json']);
-    assert.match(res.json.detail, /unknown field/);
+    assert.match(res.json.detail ?? '', /unknown field/);
   }
   assert.deepEqual((await api('GET', '/')).json.schedules, []);
 });
@@ -271,11 +273,11 @@ test('the list pages by id: pageSize, nextPageToken only until the last page, an
   const { api } = await start(':memory:');
   for (const id of ['c', 'a', 'd', 'b', 'e']) await put(api, { ...daily, id });
   const first = (await api('GET', '/?pageSize=2')).json;
-  assert.deepEqual(first.schedules.map((s: any) => s.id), ['a', 'b']);
+  assert.deepEqual(first.schedules.map((s) => s.id), ['a', 'b']);
   const second = (await api('GET', `/?pageSize=2&pageToken=${first.nextPageToken}`)).json;
-  assert.deepEqual(second.schedules.map((s: any) => s.id), ['c', 'd']);
+  assert.deepEqual(second.schedules.map((s) => s.id), ['c', 'd']);
   const last = (await api('GET', `/?pageSize=2&pageToken=${second.nextPageToken}`)).json;
-  assert.deepEqual([last.schedules.map((s: any) => s.id), 'nextPageToken' in last], [['e'], false]);
+  assert.deepEqual([last.schedules.map((s) => s.id), 'nextPageToken' in last], [['e'], false]);
   const whole = (await api('GET', '/?pageSize=5')).json;
   assert.equal('nextPageToken' in whole, false, 'a page that ends exactly at the end has no token');
   assert.equal((await api('GET', '/')).json.schedules.length, 5, 'the default size is 100');
@@ -292,7 +294,7 @@ test('a token minted before the sdk cursor still decodes', async () => {
   // A pageToken's shape is part of the API: a token already issued must still decode after any cursor change.
   const old = 'WyJzY2hlZHVsZXMiLCJuaWdodGx5Il0';
   assert.equal(Buffer.from(old, 'base64url').toString(), '["schedules","nightly"]');
-  assert.deepEqual((await api('GET', `/?pageToken=${old}`)).json.schedules.map((s: any) => s.id), ['oz', 'zed']);
+  assert.deepEqual((await api('GET', `/?pageToken=${old}`)).json.schedules.map((s) => s.id), ['oz', 'zed']);
 });
 
 test('the API rejects bad definitions and an oversized body', async () => {
@@ -370,10 +372,10 @@ test('a retention sweep whose distributor fetch fails is retried next tick, then
 
 test('a registration without an agent is a 400 naming the field', async () => {
   const { api } = await start(':memory:');
-  const { agent, ...noAgent } = daily;
+  const { agent: _agent, ...noAgent } = daily;
   const res = await put(api, noAgent);
   assert.equal(res.status, 400);
-  assert.match(res.json.detail, /agent/);
+  assert.match(res.json.detail ?? '', /agent/);
   assert.deepEqual((await api('GET', '/')).json.schedules, []);
 });
 
@@ -385,7 +387,7 @@ test('config-declared jobs validate cleanly, sync on boot, and leave API schedul
 
   const submissions: Array<{ url: string; body: { input: string } }> = [];
   const fetchStub = (async (url: string, init?: RequestInit) => {
-    submissions.push({ url, body: JSON.parse(String(init?.body)) });
+    submissions.push({ url, body: JSON.parse(typeof init?.body === 'string' ? init.body : '') });
     return { ok: true, status: 202, json: async () => ({}) };
   }) as unknown as typeof fetch;
   clock = new Date('2026-12-08T12:00:00Z');

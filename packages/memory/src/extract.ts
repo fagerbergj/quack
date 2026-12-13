@@ -218,27 +218,28 @@ function latestArtifact(
 type CardRecord = Record<string, unknown>;
 
 const asRecords = (v: unknown, max: number): CardRecord[] => (Array.isArray(v) ? (v.slice(0, max) as CardRecord[]) : []);
-const nestedName = (obj: unknown): string => String(((obj as CardRecord | undefined)?.name) ?? '');
+const strOf = (v: unknown, fallback = ''): string => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : fallback);
+const nestedName = (obj: unknown): string => strOf((obj as CardRecord | undefined)?.name);
 
 const CARD_FORMATTERS: Record<string, (card: CardRecord) => string[]> = {
   lineup: (card) => asRecords(card.starters, 10).flatMap((s) => {
     const name = nestedName(s.player);
-    return name ? [`- ${String(s.slot ?? '')}: ${name} (${String(s.action ?? 'start')}) — ${String(s.why ?? '')}`] : [];
+    return name ? [`- ${strOf(s.slot)}: ${name} (${strOf(s.action, 'start')}) — ${strOf(s.why)}`] : [];
   }),
   waivers: (card) => asRecords(card.candidates, 6).flatMap((c) => {
     const name = nestedName(c.player);
     const drop = nestedName((c.drop as CardRecord | undefined)?.player);
-    return name ? [`- #${String(c.rank ?? '')} Add ${name}${drop ? ` (drop ${drop})` : ''} — ${String(c.why ?? '')}`] : [];
+    return name ? [`- #${strOf(c.rank)} Add ${name}${drop ? ` (drop ${drop})` : ''} — ${strOf(c.why)}`] : [];
   }),
   retro: (card) => (Array.isArray(card.lessons) ? card.lessons.map((l) => `- Lesson: ${String(l)}`) : []),
   'trade-finder': (card) => asRecords(card.suggestions, 3).flatMap((s) => {
     const give = nestedName(s.give);
     const get = nestedName(s.get);
-    return give || get ? [`- Trade ${give || '?'} for ${get || '?'}: ${String(s.note ?? '')}`] : [];
+    return give || get ? [`- Trade ${give || '?'} for ${get || '?'}: ${strOf(s.note)}`] : [];
   }),
-  trends: (card) => asRecords(card.items, 8).flatMap((it) => (it.text ? [`- [${String(it.kind ?? 'news')}] ${String(it.text)}`] : [])),
-  digest: (card) => asRecords(card.games, 6).flatMap((g) => (g.note ? [`- ${String(g.note)}`] : [])),
-  history: (card) => asRecords(card.seasons, 6).map((sn) => `- ${String(sn.season ?? '')}: ${String(sn.wins ?? 0)}-${String(sn.losses ?? 0)}${sn.note ? ` — ${String(sn.note)}` : ''}`),
+  trends: (card) => asRecords(card.items, 8).flatMap((it) => (it.text ? [`- [${strOf(it.kind, 'news')}] ${strOf(it.text)}`] : [])),
+  digest: (card) => asRecords(card.games, 6).flatMap((g) => (g.note ? [`- ${strOf(g.note)}`] : [])),
+  history: (card) => asRecords(card.seasons, 6).map((sn) => `- ${strOf(sn.season)}: ${strOf(sn.wins, '0')}-${strOf(sn.losses, '0')}${sn.note ? ` — ${strOf(sn.note)}` : ''}`),
 };
 
 const cardHeadlineLines = (card: CardRecord): string[] => {

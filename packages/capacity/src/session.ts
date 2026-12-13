@@ -24,7 +24,7 @@ function reachable() {
 export function capacitySessionExtensions(config: CapacityConfig, gate?: CapacityGate): Extension[] {
   const holder = config.holder ?? randomUUID();
   if (!gate && !(config.serviceUrl && config.serviceToken)) return [];
-  const g = gate ?? new CapacityGate({ ...config, holder, client: httpClient(config.serviceUrl!, config.serviceToken!), setWait: modelWait.set });
+  const g = gate ?? new CapacityGate({ ...config, holder, client: httpClient(config.serviceUrl!, config.serviceToken!), setWait: (w) => modelWait.set(w) });
   onWaiting((n) => g.setWaiting(n > 0));
   // Direct completions (the judge, workflow model steps) bypass GenerationTask, so they take the same lease.
   gateGenerations({ before: (provider, signal, shared) => g.begin(provider, signal, shared), after: (call) => g.end(call as GatedCall) });

@@ -19,7 +19,7 @@ const listen = async (server: Server) => {
   return (server.address() as AddressInfo).port;
 };
 
-type Container = { Id: string; Name: string; Labels: Record<string, string>; body?: any };
+type Container = { Id: string; Name: string; Labels: Record<string, string>; body?: { Env?: string[]; [k: string]: unknown } };
 
 // A Docker Engine over HTTP that does whatever it is asked, so every refusal in these tests is the gate's.
 async function fakeDockerd() {
@@ -27,27 +27,29 @@ async function fakeDockerd() {
   const calls: string[] = [];
   const waiters = new Map<string, () => void>();
   let ids = 0;
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
-    const url = new URL(req.url!, 'http://d');
-    calls.push(`${req.method} ${url.pathname}${url.search}`);
-    const send = (status: number, json?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(json === undefined ? undefined : JSON.stringify(json));
-    if (url.pathname === '/containers/create') {
-      const c = { Id: `id${++ids}`, Name: url.searchParams.get('name')!, Labels: body.Labels ?? {}, body };
-      containers.set(c.Id, c);
-      return send(201, { Id: c.Id });
-    }
-    if (url.pathname.startsWith('/networks/')) return send(200, { Name: 'quack-sessions' });
-    if (url.pathname === '/containers/json') return send(200, [...containers.values()].map((c) => ({ Id: c.Id })));
-    const [, , ref, action] = url.pathname.split('/');
-    const c = [...containers.values()].find((x) => x.Id === ref || x.Name === ref);
-    if (!c) return send(404, { message: 'no such container' });
-    if (action === 'json') return send(200, { Id: c.Id, Config: { Labels: c.Labels } });
-    if (action === 'wait') return new Promise<void>((r) => waiters.set(c.Id, r)).then(() => send(200, { StatusCode: 0 }));
-    if (action !== 'start') containers.delete(c.Id), waiters.get(c.Id)?.();
-    return send(204);
+  const server = createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      const url = new URL(req.url!, 'http://d');
+      calls.push(`${req.method} ${url.pathname}${url.search}`);
+      const send = (status: number, json?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(json === undefined ? undefined : JSON.stringify(json));
+      if (url.pathname === '/containers/create') {
+        const c = { Id: `id${++ids}`, Name: url.searchParams.get('name')!, Labels: body.Labels ?? {}, body };
+        containers.set(c.Id, c);
+        return send(201, { Id: c.Id });
+      }
+      if (url.pathname.startsWith('/networks/')) return send(200, { Name: 'quack-sessions' });
+      if (url.pathname === '/containers/json') return send(200, [...containers.values()].map((c) => ({ Id: c.Id })));
+      const [, , ref, action] = url.pathname.split('/');
+      const c = [...containers.values()].find((x) => x.Id === ref || x.Name === ref);
+      if (!c) return send(404, { message: 'no such container' });
+      if (action === 'json') return send(200, { Id: c.Id, Config: { Labels: c.Labels } });
+      if (action === 'wait') return new Promise<void>((r) => waiters.set(c.Id, r)).then(() => send(200, { StatusCode: 0 }));
+      if (action !== 'start') { containers.delete(c.Id); waiters.get(c.Id)?.(); }
+      return send(204);
+    })();
   });
   const port = await listen(server);
   return { containers, calls, api: dockerApi({ host: '127.0.0.1', port }) };
@@ -83,7 +85,7 @@ test('the docker driver runs a session through the gate: network, list, create, 
   const driver = sessionHost({ dataDir }, launch);
   await driver.ensure('a');
   const [c] = [...dockerd.containers.values()];
-  const { Env, ...rest } = c!.body;
+  const { Env, ...rest } = c!.body!;
   assert.deepEqual({ ...rest, Env: ['PORT=8080'] }, good(), 'the tests below vary the body the driver really sends');
   assert.ok(Array.isArray(Env));
   await driver.stop('a');

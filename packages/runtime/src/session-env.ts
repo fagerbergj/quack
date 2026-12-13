@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { declaredEnv, deploymentEnv, parseDeployment, providerEnv, shellEnv, type DeploymentConfig } from '@quack/session';
+import { declaredEnv, deploymentEnv, parseDeployment, providerEnv, shellEnv } from '@quack/session';
 import { catalog, deploymentExtensions } from './catalog.ts';
 
 /** What a session process inherits from the host: toolchain basics, its model keys, and what its agent's extensions declare. */

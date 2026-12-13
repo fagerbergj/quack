@@ -2,7 +2,7 @@ import { appEndpoint, evalNowMs } from '@quack/sdk';
 import { createSleeperClient } from './client.ts';
 import { exaNews } from './news.ts';
 import type { LineupDeps } from './lineup/workflow.ts';
-import type { MarketFetch, NewsSearch, SleeperClient } from './ports.ts';
+import type { MarketFetch, NewsSearch, SleeperClient, SleeperPlayers } from './ports.ts';
 import { fantasyCalcMarket } from './signals.ts';
 
 type Env = Record<string, string | undefined>;
@@ -19,11 +19,11 @@ export function tryAppEndpoint() {
 /** A GET on the Sleeper app through the session's primed endpoint, captured when built or resolved lazily when called. */
 export function appGet() {
   const primed = tryAppEndpoint();
-  return async (path: string) => {
+  return async <T = unknown>(path: string): Promise<T> => {
     const { url, token } = primed ?? appEndpoint('sleeper');
     const res = await fetch(`${url}${path}`, { headers: { authorization: `Bearer ${token}` } });
     if (!res.ok) throw new Error(`sleeper service: ${path} returned ${res.status}`);
-    return res.json();
+    return (await res.json()) as T;
   };
 }
 
@@ -35,7 +35,7 @@ export function sessionClient(env: Env = process.env): SleeperClient {
   const baseUrl = env.QUACK_SLEEPER_API_URL || undefined;
   const key = `${primed ? `${primed.url}\n${primed.token}` : ''}\n${baseUrl ?? ''}`;
   const get = appGet();
-  if (!clients.has(key)) clients.set(key, createSleeperClient({ ...(baseUrl && { baseUrl }), now: () => evalNowMs(env), players: () => get('/players') }));
+  if (!clients.has(key)) clients.set(key, createSleeperClient({ ...(baseUrl && { baseUrl }), now: () => evalNowMs(env), players: () => get<SleeperPlayers>('/players') }));
   return clients.get(key)!;
 }
 

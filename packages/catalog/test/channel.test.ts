@@ -21,7 +21,7 @@ async function channel(store?: SessionCatalogStore, onApplied?: (res: ServerResp
   const catalog = createCatalog({ store: backing, journal: fileJournal(join(dir, 'journal')), log: () => {} });
   let current: ServerResponse | undefined;
   const route = eventsRoute(catalog, onApplied && ((_key, events) => onApplied(current!, events)));
-  const server = createServer(async (req, res) => { current = res; if (!(await route(req, res, 'sleeper:platinum:2'))) res.writeHead(418).end(); });
+  const server = createServer((req, res) => { current = res; void route(req, res, 'sleeper:platinum:2').then((hit) => { if (!hit) res.writeHead(418).end(); }); });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   cleanups.push(async () => { await new Promise((r) => server.close(r)); await backing.close(); await rm(dir, { recursive: true, force: true }); });
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/${encodeURIComponent('sleeper:platinum:2')}/events`;

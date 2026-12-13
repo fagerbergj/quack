@@ -1,7 +1,7 @@
-import type { Json, SleeperClient } from '../client.ts';
+import type { SleeperClient } from '../client.ts';
 import { basePlayer, contextLines, fetchWeekBundle } from '../context.ts';
 import { kickoffsByGame, UNAVAILABLE, voidGame } from '../games.ts';
-import type { MarketFetch, MarketMap } from '../ports.ts';
+import type { LeagueSnap, MarketFetch, MarketMap, SleeperGame, SleeperMatchup, SleeperPlayers, SleeperRoster, SleeperScore, SleeperUser, StatMap } from '../ports.ts';
 import { pickMarket, weatherAlert } from '../signals.ts';
 import { newsFor, type Searchable } from '../news.ts';
 import { bestLineup, fits, lineupSlots, numberSlots } from './slots.ts';
@@ -53,11 +53,11 @@ export const ptsKey = (rec: unknown) => (rec === 1 ? 'pts_ppr' : rec === 0.5 ? '
 export const round2 = (n: number) => Math.round(n * 100) / 100;
 
 /** One week's games by NFL team, joined on game_id so a missing score leaves the kickoff unknown rather than borrowing another game's. */
-function gamesByTeam(schedule: Json[], scores: Json[], week: number, at: number): Map<string, Game> {
+function gamesByTeam(schedule: SleeperGame[], scores: SleeperScore[], week: number, at: number): Map<string, Game> {
   const starts = kickoffsByGame(scores);
   const out = new Map<string, Game>();
   for (const g of schedule.filter((x) => x.week === week && !voidGame(x.status))) {
-    const start = starts.get(g.game_id);
+    const start = g.game_id ? starts.get(g.game_id) : undefined;
     const locked = g.status === 'in_game' || g.status === 'complete' || (start !== undefined && start <= at);
     const kickoff = start === undefined ? null : new Date(start).toISOString();
     out.set(g.home, { opponent: g.away, home: true, kickoff, locked, status: g.status ?? null });
@@ -66,24 +66,25 @@ function gamesByTeam(schedule: Json[], scores: Json[], week: number, at: number)
   return out;
 }
 
-function playerFact(id: string, dump: Json, proj: Json, key: string, games: Map<string, Game>): PlayerFact {
+function playerFact(id: string, dump: SleeperPlayers, proj: StatMap, key: string, games: Map<string, Game>): PlayerFact {
   const base = basePlayer(id, dump, proj, key);
   return { ...base, game: (base.team && games.get(base.team)) || null };
 }
 
 const usable = (p: PlayerFact) => !UNAVAILABLE.has(p.inj ?? '') && p.game !== null && !p.game.locked;
 
-export function ownerTeam(snap: Json, owner: string) {
+export function ownerTeam(snap: { data: { users: SleeperUser[]; rosters: SleeperRoster[] } }, owner: string) {
   const { users, rosters } = snap.data;
-  const user = users.find((u: Json) => [u.user_id, u.display_name, u.username].includes(owner));
-  const roster = user && rosters.find((r: Json) => r.owner_id === user.user_id);
-  if (!roster) throw new Error(`sleeper: no team for ${owner}`);
+  const user = users.find((u) => [u.user_id, u.display_name, u.username].includes(owner));
+  const roster = user && rosters.find((r) => r.owner_id === user.user_id);
+  if (!roster || !user) throw new Error(`sleeper: no team for ${owner}`);
   return { user, roster };
 }
 
 /** The slots this team fills, who is in them now, and which may still change. */
-function slotState(slotNames: string[], mine: Json, players: Record<string, PlayerFact>) {
-  const current = Object.fromEntries(slotNames.map((s, i) => [s, players[mine.starters[i]] ? (mine.starters[i] as string) : null]));
+function slotState(slotNames: string[], mine: SleeperMatchup, players: Record<string, PlayerFact>) {
+  const starters = mine.starters ?? [];
+  const current = Object.fromEntries(slotNames.map((s, i) => [s, players[starters[i]] ? starters[i] : null]));
   const open = slotNames.filter((s) => !current[s] || !players[current[s]!].game?.locked);
   const ids = Object.keys(players);
   const candidates = Object.fromEntries(open.map((s) => [s, ids.filter((id) => fits(s, players[id].pos) && usable(players[id])).sort((a, b) => players[b].proj - players[a].proj)]));
@@ -92,43 +93,52 @@ function slotState(slotNames: string[], mine: Json, players: Record<string, Play
   return { current, open, candidates };
 }
 
-export async function buildFacts(deps: FactsDeps, snap: Json, input: LineupInput, at: number): Promise<Facts> {
+const postureOf = (myProj: number, oppProj: number | null) => {
+  if (oppProj === null) return undefined;
+  const margin = round2(myProj - oppProj);
+  const label: 'favorite' | 'underdog' | 'even' = margin >= 10 ? 'favorite' : margin <= -10 ? 'underdog' : 'even';
+  return { label, margin };
+};
+
+const weatherFor = (ids: string[], players: Record<string, PlayerFact>, scores: SleeperScore[]) =>
+  Object.fromEntries(ids.flatMap((id) => {
+    const wx = players[id].team ? weatherAlert(scores, players[id].team!) : undefined;
+    return wx ? [[id, wx]] : [];
+  }));
+
+export async function buildFacts(deps: FactsDeps, snap: LeagueSnap, input: LineupInput, at: number): Promise<Facts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
   const [matchups, scores, { dump, proj, schedule, recent, rawMarket }] = await Promise.all([
-    deps.client.matchups(input.league, input.week), deps.client.scores(league.season, input.week), fetchWeekBundle(deps, league, input.week),
+    deps.client.matchups(input.league, input.week), deps.client.scores(league.season ?? '', input.week), fetchWeekBundle(deps, league, input.week),
   ]);
-  const mine = matchups.find((m: Json) => m.roster_id === roster.roster_id);
+  const mine = matchups.find((m) => m.roster_id === roster.roster_id);
   if (!mine) throw new Error(`sleeper: no week ${input.week} matchup for roster ${roster.roster_id}`);
-  const theirs = matchups.find((m: Json) => m.matchup_id === mine.matchup_id && m.roster_id !== mine.roster_id);
+  const theirs = matchups.find((m) => m.matchup_id === mine.matchup_id && m.roster_id !== mine.roster_id);
   const games = gamesByTeam(schedule, scores, input.week, at);
   const key = ptsKey(league.scoring_settings?.rec);
 
-  const slotNames = numberSlots(lineupSlots(league.roster_positions));
+  const slotNames = numberSlots(lineupSlots(league.roster_positions ?? []));
   const benched = new Set<string>([...(roster.reserve ?? []), ...(roster.taxi ?? [])]);
-  const ids: string[] = mine.players.filter((id: string) => id !== '0' && !benched.has(id));
+  const ids: string[] = (mine.players ?? []).filter((id) => id !== '0' && !benched.has(id));
   const players = Object.fromEntries(ids.map((id) => [id, playerFact(id, dump, proj, key, games)]));
   const { current, open, candidates } = slotState(slotNames, mine, players);
 
   const eligible = Object.values(players).filter((p) => !UNAVAILABLE.has(p.inj ?? ''));
   const baseline = bestLineup(slotNames, eligible.map((p) => ({ id: p.id, pos: p.pos, pts: p.proj }))).flatMap((id, i) => (id ? [{ slot: slotNames[i], id, name: players[id].name, pos: players[id].pos, proj: players[id].proj }] : []));
-  const opponentRoster = rosters.find((r: Json) => r.roster_id === theirs?.roster_id);
-  const record = (r: Json) => `${r?.settings?.wins ?? 0}-${r?.settings?.losses ?? 0}`;
-  const oppProj = theirs ? round2((theirs.starters as string[]).reduce((n, id) => n + (proj[id]?.[key] ?? 0), 0)) : null;
+  const opponentRoster = rosters.find((r) => r.roster_id === theirs?.roster_id);
+  const record = (r: SleeperRoster | undefined) => `${r?.settings?.wins ?? 0}-${r?.settings?.losses ?? 0}`;
+  const oppProj = theirs ? round2((theirs.starters ?? []).reduce((n, id) => n + (proj[id]?.[key] ?? 0), 0)) : null;
   const myProj = round2(baseline.reduce((n, b) => n + b.proj, 0));
   const market = pickMarket(rawMarket, ids);
-  const weather = Object.fromEntries(ids.flatMap((id) => {
-    const wx = players[id].team ? weatherAlert(scores, players[id].team!) : undefined;
-    return wx ? [[id, wx]] : [];
-  }));
-  const margin = oppProj === null ? null : round2(myProj - oppProj);
-  const posture = margin === null ? undefined : { label: (margin >= 10 ? 'favorite' : margin <= -10 ? 'underdog' : 'even') as 'favorite' | 'underdog' | 'even', margin };
+  const weather = weatherFor(ids, players, scores);
+  const posture = postureOf(myProj, oppProj);
   const facts: Facts = {
     league: input.league,
     week: input.week,
     team: user.metadata?.team_name ?? user.display_name,
     record: record(roster),
-    opponent: users.find((u: Json) => u.user_id === opponentRoster?.owner_id)?.display_name ?? null,
+    opponent: users.find((u) => u.user_id === opponentRoster?.owner_id)?.display_name ?? null,
     slots: slotNames.filter((s) => current[s] || candidates[s]?.length),
     current,
     open,

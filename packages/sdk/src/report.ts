@@ -40,7 +40,7 @@ const ITEM = /^(\s*)([-*]|\d+\.)\s/;
 type Item = { indent: number; lines: string[]; context: string[]; kids: number };
 type Parse = { items: Item[]; open: Item[]; para: string[]; intro: string[]; gap: boolean; fence: boolean };
 // A bullet ending in a colon (marks and emphasis aside) that has sub-bullets only introduces them: it is their context, not a finding.
-const leads = (i: Item) => i.kids > 0 && /:$/.test(i.lines.join(' ').replace(/\s*\[s\d+\]/g, '').replace(/[\s*_`]+$/, ''));
+const leads = (i: Item) => i.kids > 0 && i.lines.join(' ').replace(/\s*\[s\d+\]/g, '').replace(/[\s*_`]+$/, '').endsWith(':');
 
 function bullet(p: Parse, line: string, indent: number) {
   p.open = p.open.filter((o) => o.indent < indent);
@@ -57,10 +57,10 @@ function bullet(p: Parse, line: string, indent: number) {
 
 function readLine(p: Parse, line: string) {
   const m = ITEM.exec(line);
-  if (/^```/.test(line)) [p.fence, p.open] = [!p.fence, []];
-  else if (p.fence || /^\|/.test(line)) p.open = [];
+  if (line.startsWith('```')) [p.fence, p.open] = [!p.fence, []];
+  else if (p.fence || line.startsWith('|')) p.open = [];
   else if (m) bullet(p, line, m[1].length);
-  else if (/^#/.test(line)) [p.open, p.para, p.intro] = [[], [], []];
+  else if (line.startsWith('#')) [p.open, p.para, p.intro] = [[], [], []];
   else if (line.trim() && p.open.length && (!p.gap || /^\s{2}/.test(line))) p.open.at(-1)!.lines.push(line);
   else if (line.trim()) [p.open, p.para] = [[], p.gap ? [line] : [...p.para, line]];
   p.gap = !line.trim();

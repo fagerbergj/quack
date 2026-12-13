@@ -33,7 +33,7 @@ const fixture = async (name: 'notebook' | 'pdf' | 'broken') => new Uint8Array(aw
 
 // The service half's state, held in memory: what outlives a session is the topic list.
 function fakeService(topics: string[] = []): IngestService & { list: string[] } {
-  return { list: topics, pdf: async () => pdf(2), rmdoc: async () => fixture('pdf'), topics: async () => [...topics], addTopic: async (n) => void (topics.some((t) => t.toLowerCase() === n.toLowerCase()) || topics.push(n)) };
+  return { list: topics, pdf: async () => pdf(2), rmdoc: async () => fixture('pdf'), topics: async () => [...topics], addTopic: async (n) => { if (!topics.some((t) => t.toLowerCase() === n.toLowerCase())) topics.push(n); } };
 }
 
 type Answers = { topic: string; proposal?: string };
@@ -216,7 +216,7 @@ test('a failed export fails the render step naming the document and the upstream
 
 test('an unreachable service fails the render step as such, not as an rmfakecloud fault', async () => {
   const down = createIngestService('http://unreachable.test', 't', async () => { throw new TypeError('fetch failed'); });
-  const r = await ingest({ ...fakeService(), pdf: down.pdf }, { topic: NONE });
+  const r = await ingest({ ...fakeService(), pdf: (id) => down.pdf(id) }, { topic: NONE });
   assert.match(r.outcomes[0].status === 'failed' ? r.outcomes[0].error.message : '', /^the reMarkable service is unreachable: fetch failed/);
 });
 
@@ -324,11 +324,15 @@ test('a restart mid-transcribe resumes at the next page; the finished page is vi
     const a = await open(dir, scripted((n) => (n === 1 ? 'one' : 'hang')), workflow);
     await startWorkflow(a.harness, a.root, workflow, input, 'v1');
     const watch = (await a.harness.watchDoc(WorkflowDoc, a.root.id, ctx))!;
-    await new Promise<void>((resolve) => {
-      const check = async () => { if (watch.value && transcribing(watch.value)?.progress?.done === 1) resolve(); };
-      void check();
-      watch.start(check);
-    }).finally(() => watch.stop());
+    try {
+      await new Promise<void>((resolve) => {
+        const check = async () => { if (watch.value && transcribing(watch.value)?.progress?.done === 1) resolve(); };
+        void check();
+        watch.start(check);
+      });
+    } finally {
+      await watch.stop();
+    }
     await a.close();
 
     const second = scripted((n) => `again ${n}`);

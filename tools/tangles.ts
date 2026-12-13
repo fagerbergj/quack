@@ -20,7 +20,7 @@ const isStatic = (s: ts.Statement) => ts.isInterfaceDeclaration(s) || ts.isTypeA
 
 function importsOf(s: ts.ImportDeclaration, into: Facts['imports']) {
   const c = s.importClause;
-  if (!c || c.isTypeOnly || !ts.isStringLiteral(s.moduleSpecifier)) return;
+  if (!c || c.phaseModifier === ts.SyntaxKind.TypeKeyword || !ts.isStringLiteral(s.moduleSpecifier)) return;
   const spec = s.moduleSpecifier.text;
   if (c.name) into.set(c.name.text, { spec, name: 'default' });
   const b = c.namedBindings;

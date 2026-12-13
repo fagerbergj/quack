@@ -14,7 +14,7 @@ const NOW = Date.parse('2026-11-01T08:00:00Z');
 const d = (id: number, guid: string, minAgo: number, status_code: number, redelivery = false) => ({ id, guid, delivered_at: new Date(NOW - minAgo * 60_000).toISOString(), redelivery, status_code });
 
 // A fake GitHub: serves the delivery pages (Link header between them) and records redelivery requests.
-async function fakeGithub(pages: any[][], failPost = false) {
+async function fakeGithub(pages: Array<Array<ReturnType<typeof d>>>, failPost = false) {
   const posts: string[] = [];
   const server = createServer((req, res) => {
     if (req.method === 'POST') {

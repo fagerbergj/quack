@@ -9,15 +9,16 @@ const CONTRACT = { key: 'contracts:5f1e60fc-d8f3-463e-9460-4cc02763a40c', versio
 const read = (name: string) => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const schema = JSON.parse(read('cards-contract-v5.json'));
 const accepts = new Ajv2020({ strict: false, validateFormats: false }).compile(schema);
-const cards: Array<Record<string, any>> = read('cards.ndjson').trim().split('\n').map((l) => JSON.parse(l));
+type CardRecord = { kind: string; candidates?: Array<{ size: { kind: string } }>; seasons?: Array<{ cited?: unknown }>; [k: string]: unknown };
+const cards: CardRecord[] = read('cards.ndjson').trim().split('\n').map((l) => JSON.parse(l) as CardRecord);
 const KINDS = ['lineup', 'waivers', 'digest', 'retro', 'trade-finder', 'trends', 'history'];
 const first = (kind: string) => cards.find((c) => c.kind === kind)!;
 
 test(`the checked-in schema is ${CONTRACT.key} v${CONTRACT.version}, and the captured cards cover all seven kinds, both waiver sizes and a season with its cited draft`, () => {
   assert.equal(schema.title, 'Sleeper card');
   assert.deepEqual([...new Set(cards.map((c) => c.kind))].sort(), [...KINDS].sort());
-  assert.deepEqual([...new Set(cards.flatMap((c) => c.candidates ?? []).map((x: any) => x.size.kind))].sort(), ['faab', 'priority']);
-  assert.ok(cards.some((c) => c.seasons?.some((s: any) => s.cited)));
+  assert.deepEqual([...new Set(cards.flatMap((c) => c.candidates ?? []).map((x) => x.size.kind))].sort(), ['faab', 'priority']);
+  assert.ok(cards.some((c) => c.seasons?.some((s) => s.cited)));
 });
 
 test('every card a builder produced passes both the seal check and the contract schema', () => {
@@ -61,7 +62,7 @@ const REFUSED: Edit[] = [
 test('a card with a missing field, a wrong type or a value outside an enum is refused by the seal and by the schema, naming the field', () => {
   for (const e of REFUSED) {
     const card = structuredClone(first(e.kind));
-    const parent = e.path.slice(0, -1).reduce((o, k) => o[k], card as any);
+    const parent = e.path.slice(0, -1).reduce<Record<string | number, unknown>>((o, k) => o[k] as Record<string | number, unknown>, card);
     const last = e.path[e.path.length - 1];
     if (e.set === GONE) delete parent[last];
     else parent[last] = e.set;

@@ -86,21 +86,23 @@ const ROUTES: Array<[string, RegExp, (m: RegExpExecArray, q: URLSearchParams) =>
 ];
 
 before(async () => {
-  server = createServer(async (req, res) => {
-    const u = new URL(req.url!, 'http://x');
-    const path = decodeURIComponent(u.pathname);
-    const call = { method: req.method!, path, query: Object.fromEntries(u.searchParams), body: await readBody(req), auth: req.headers.authorization };
-    calls.push(call);
-    const reply = (status: number, body: object) => { res.writeHead(status, { 'content-type': status < 400 ? 'application/json' : 'application/problem+json' }); res.end(JSON.stringify(body)); };
-    if (path.endsWith('/invocations')) {
-      const body = call.body as { input: string; wait?: boolean };
-      return reply(body.wait ? 200 : 202, body.input === 'fail' ? { status: 'unanswered', reason: 'model_fault' } : body.wait ? { status: 'done', answer: 'final answer' } : { status: 'running' });
-    }
-    for (const [method, pattern, route] of ROUTES) {
-      const m = req.method === method ? pattern.exec(path) : null;
-      if (m) return reply(...route(m, u.searchParams));
-    }
-    reply(200, { key: 'ok' });
+  server = createServer((req, res) => {
+    void (async () => {
+      const u = new URL(req.url!, 'http://x');
+      const path = decodeURIComponent(u.pathname);
+      const call = { method: req.method!, path, query: Object.fromEntries(u.searchParams), body: await readBody(req), auth: req.headers.authorization };
+      calls.push(call);
+      const reply = (status: number, body: object) => { res.writeHead(status, { 'content-type': status < 400 ? 'application/json' : 'application/problem+json' }); res.end(JSON.stringify(body)); };
+      if (path.endsWith('/invocations')) {
+        const body = call.body as { input: string; wait?: boolean };
+        return reply(body.wait ? 200 : 202, body.input === 'fail' ? { status: 'unanswered', reason: 'model_fault' } : body.wait ? { status: 'done', answer: 'final answer' } : { status: 'running' });
+      }
+      for (const [method, pattern, route] of ROUTES) {
+        const m = req.method === method ? pattern.exec(path) : null;
+        if (m) return reply(...route(m, u.searchParams));
+      }
+      reply(200, { key: 'ok' });
+    })();
   });
   const wss = new WebSocketServer({ server });
   wss.on('connection', (ws) => {
@@ -116,7 +118,8 @@ before(async () => {
     ws.send(JSON.stringify({ type: 'queued', items: queue }));
     ws.send(JSON.stringify({ type: 'artifacts', artifacts: verdictless ? ledger.map((a) => ({ ...a, verdict: null })) : ledger }));
     ws.on('message', (d) => {
-      const frame = JSON.parse(String(d));
+      const raw = Buffer.isBuffer(d) ? d.toString('utf8') : Array.isArray(d) ? Buffer.concat(d).toString('utf8') : Buffer.from(d).toString('utf8');
+      const frame = JSON.parse(raw);
       frames.push(frame);
       // The session server answers a withdraw with no frame of its own; only the queue it pushes changes.
       if (frame.type === 'withdraw') return ws.send(JSON.stringify({ type: 'queued', items: (queue = queue.filter((q) => q.id !== frame.id)) }));
@@ -486,11 +489,13 @@ describe('quack', () => {
 
   it('an invoke retried after a dropped connection reuses its request id, and two invokes never share one', async () => {
     const ids: string[] = [];
-    const flaky = createServer(async (req, res) => {
-      ids.push((await readBody(req)).requestId);
-      if (ids.length === 1) return res.destroy();
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ status: 'done' }));
+    const flaky = createServer((req, res) => {
+      void (async () => {
+        ids.push((await readBody(req)).requestId);
+        if (ids.length === 1) return res.destroy();
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'done' }));
+      })();
     });
     await new Promise<void>((r) => flaky.listen(0, '127.0.0.1', r));
     const c = client(`http://127.0.0.1:${(flaky.address() as AddressInfo).port}`);

@@ -19,7 +19,7 @@ export async function breakingChanges(prev: unknown, next: unknown, bin = proces
     const found = JSON.parse(stdout || '[]') as Array<Break & { level: number }>;
     return found.filter((c) => c.level >= 2).map(({ id, text, operation, path }) => ({ id, text, operation, path }));
   } catch (err) {
-    throw new Error(`oasdiff failed (${bin}): ${(err as Error).message.split('\n')[0]}`);
+    throw new Error(`oasdiff failed (${bin}): ${(err as Error).message.split('\n')[0]}`, { cause: err });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

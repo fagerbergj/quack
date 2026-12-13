@@ -168,7 +168,7 @@ export function revisions(stream: Readonly<StreamDoc>, current: Logical[], log =
   let seq = stream.events.length;
   return current.flatMap((raw) => {
     const e = fitted(raw);
-    if (!e) return void log(`lifecycle: event ${raw.id} is over the ${EVENT_MAX_BYTES}-byte cap and was not recorded`), [];
+    if (!e) { log(`lifecycle: event ${raw.id} is over the ${EVENT_MAX_BYTES}-byte cap and was not recorded`); return []; }
     return stream.signatures[e.id] === signature(e) ? [] : [{ seq: ++seq, ...e }];
   });
 }

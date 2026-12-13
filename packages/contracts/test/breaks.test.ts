@@ -26,7 +26,7 @@ async function breakingNamed(compatibility: ContractSpec['compatibility']) {
   const next = sealed(2, spec(2, V2, compatibility), 10);
   const session = { docs: {}, artifacts: { 'contract.spec': [sealed(1, spec(1, V1), 1), next], 'contract.approved': [approved] }, readFile: async () => undefined } as unknown as RecordedSession;
   const inputs = await recordedSpecInputs(session, next.content);
-  return codeResults(contractRubric, next.content, (await buildEvidence(contractDeclaration, inputs)).evidence).find((r) => r.id === 'breaking_named')!;
+  return codeResults(contractRubric, next.content, buildEvidence(contractDeclaration, inputs).evidence).find((r) => r.id === 'breaking_named')!;
 }
 
 test('breaking_named fails a spec naming one of several checker breaks, listing the unnamed ones and the safe note that calls them safe', async () => {

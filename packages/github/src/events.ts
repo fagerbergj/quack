@@ -6,10 +6,10 @@ const MAX_STREAMS = 20;
 const RETRY_AFTER_S = 30;
 const KEEPALIVE_MS = 15_000;
 
-export type Timers = { setInterval: (fn: () => void, ms: number) => unknown; clearInterval: (t: any) => void };
+export type Timers<T = ReturnType<typeof setInterval>> = { setInterval: (fn: () => void, ms: number) => T; clearInterval: (t: T) => void };
 
 /** GET /events: the `pull_request` events the store publishes, as text/event-stream (https://html.spec.whatwg.org/multipage/server-sent-events.html). `stop` ends every stream. */
-export function pullEventStream(subscribe: (fn: (e: PullEvent) => void) => () => void, timers: Timers = globalThis) {
+export function pullEventStream<T = ReturnType<typeof setInterval>>(subscribe: (fn: (e: PullEvent) => void) => () => void, timers: Timers<T> = globalThis as unknown as Timers<T>) {
   const streams = new Set<() => void>();
   function handle(_req: IncomingMessage, res: ServerResponse) {
     if (streams.size >= MAX_STREAMS) {

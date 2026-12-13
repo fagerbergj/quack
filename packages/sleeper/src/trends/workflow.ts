@@ -2,7 +2,7 @@ import { arr, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
 import { defineWorkflow } from '@quack/workflows';
 import { CONTEXT_LEGEND, contextTail } from '../context.ts';
 import { newsLink, subjectNews } from '../news.ts';
-import type { Json } from '../client.ts';
+import type { StoredSnapshot } from '../ports.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
 import { buildTrendsCard, KINDS, TEXT_MAX, when, type TrendsDecision } from './card.ts';
 import { buildTrendsFacts, type SnapshotRef, type TrendsFacts } from './facts.ts';
@@ -13,9 +13,9 @@ export const TRENDS_WORKFLOW = 'sleeper.trends';
 
 /** The lineup wiring plus the service's snapshots, which the diff reads: today's (taken if missing) and the history. */
 export type TrendsDeps = LineupDeps & {
-  snapshot: (league: string) => Promise<Json>;
+  snapshot: (league: string) => Promise<StoredSnapshot>;
   history: (league: string) => Promise<SnapshotRef[]>;
-  snapshotOn: (league: string, date: string) => Promise<Json>;
+  snapshotOn: (league: string, date: string) => Promise<StoredSnapshot>;
 };
 
 const decisionSchema = obj({

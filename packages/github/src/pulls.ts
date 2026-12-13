@@ -17,8 +17,10 @@ export const MIRROR_PATH = /^\/repos\/([\w.-]+)\/([\w.-]+)\/pulls\/(\d+)$/;
 
 const keyOf = (fullName: string, number: number) => `${fullName.toLowerCase()}#${number}`;
 
+type PullLike = { number: number; state?: string; merged?: boolean; merged_at?: string | null; closed_at?: string | null; html_url: string; title: string };
+
 /** The mirrored subset of a GitHub pull request, from the REST response or a webhook payload. */
-export const pullOf = (pr: Record<string, any>): Pull => ({
+export const pullOf = (pr: PullLike): Pull => ({
   number: pr.number, state: pr.state === 'closed' ? 'closed' : 'open', merged: pr.merged === true,
   merged_at: pr.merged_at ?? null, closed_at: pr.closed_at ?? null, html_url: pr.html_url, title: pr.title,
 });
@@ -67,7 +69,7 @@ export function pullStates(file?: string, now: () => number = Date.now) {
     async read(app: GithubApp, owner: string, repo: string, number: number): Promise<Pull | undefined> {
       const e = entries[keyOf(`${owner}/${repo}`, number)];
       if (fresh(e)) return pullOf(e);
-      const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
+      const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json as (PullLike & { base?: { repo?: { full_name?: string } } }) | undefined;
       if (!pr) return undefined;
       const pull = pullOf(pr);
       write(pr.base?.repo?.full_name ?? `${owner}/${repo}`, pull);

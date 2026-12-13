@@ -26,7 +26,7 @@ function runtimeSpecs(path: string, text: string) {
     if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.moduleSpecifier.text.startsWith('.')) return [];
     const c = s.importClause;
     const named = c?.namedBindings && ts.isNamedImports(c.namedBindings) ? c.namedBindings.elements : undefined;
-    if (c?.isTypeOnly || (c && !c.name && named?.length && named.every((e) => e.isTypeOnly))) return [];
+    if (c?.phaseModifier === ts.SyntaxKind.TypeKeyword || (c && !c.name && named?.length && named.every((e) => e.isTypeOnly))) return [];
     return [{ spec: s.moduleSpecifier.text, line: sf.getLineAndCharacterOfPosition(s.getStart(sf)).line + 1 }];
   });
   specsCache.set(path, { text, specs });

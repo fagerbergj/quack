@@ -64,7 +64,7 @@ export function retryEngineBusy<P extends Provider>(provider: P): P {
 // `call` must hand the provider the `fetch` it gets, or Retry-After is never seen; an abort during the backoff rejects.
 export async function retryModelCall<T extends Reply>(model: string, call: (send: typeof fetch) => Promise<T>, signal?: AbortSignal, seams: RetrySeams = {}): Promise<T> {
   const { sleep = sleepFor, random = Math.random, fetch: send = globalThis.fetch, log = console.error } = seams;
-  let retryAfter: string | null = null;
+  let retryAfter: string | null;
   const watched: typeof fetch = async (input, init) => {
     const res = await send(input, init);
     retryAfter = res.ok ? null : res.headers.get('retry-after');

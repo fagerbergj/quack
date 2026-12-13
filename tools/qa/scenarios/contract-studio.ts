@@ -147,7 +147,7 @@ const scenario: Scenario = {
       try {
         const page = await context.newPage();
         const decisions: string[] = [];
-        page.on('request', (r) => void (r.method() === 'PATCH' && decisions.push(r.url())));
+        page.on('request', (r) => { if (r.method() === 'PATCH') decisions.push(r.url()); });
         await page.goto(`${ctx.url}/${SDK}`);
         const bar = paneOf(page, 'Contract').getByRole('region', { name: 'Approval' });
         await visible(bar.getByRole('button', { name: 'Approve', exact: true }));

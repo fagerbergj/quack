@@ -154,7 +154,7 @@ export function forwardOutput(src: Readable, dst: Writable, tap: (b: Buffer) => 
     }
     if (lines.length) write(lines.map((l) => `${prefix}${l}\n`).join(''));
   });
-  src.once('end', () => void (partial && write(`${prefix}${partial}\n`)));
+  src.once('end', () => { if (partial) write(`${prefix}${partial}\n`); });
 }
 
 // Runs `fn` after every earlier call for `key` in `chains` has settled.
@@ -210,7 +210,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
       if (typeof def?.name !== 'string' || typeof def.version !== 'number' || !SAFE_NAME.test(def.name)) return undefined;
       // A repo bundle is held to the strict contract before it is first pinned; stored versions are never re-checked.
       const bad = bundleProblems(def);
-      if (bad.length) return void console.error(`agent bundle ${path} is invalid and not offered:\n- ${bad.join('\n- ')}`);
+      if (bad.length) { console.error(`agent bundle ${path} is invalid and not offered:\n- ${bad.join('\n- ')}`); return undefined; }
       const id = `${def.name}@${def.version}`;
       if (!kept.has(id)) kept.set(id, store(def.name, def.version, dir).catch(() => void kept.delete(id)));
       await kept.get(id);
@@ -590,7 +590,7 @@ function processLauncher(opts: LauncherOptions): Launch {
       proc.kill('SIGKILL');
       // A failed spawn emits no `exit`, so the credential is revoked here too.
       if (token) opts.broker!.revoke(token);
-      throw new Error(`${(err as Error).message}; output: ${tail.trim() || '(none)'}`);
+      throw new Error(`${(err as Error).message}; output: ${tail.trim() || '(none)'}`, { cause: err });
     }
   };
 }

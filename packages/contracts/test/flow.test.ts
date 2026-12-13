@@ -62,11 +62,15 @@ type Open = Awaited<ReturnType<typeof open>>;
 async function first<D extends typeof Questions | typeof Approvals, T>(s: Open, def: D, pick: (v: unknown) => T | undefined): Promise<T> {
   await s.root.commit(async (tx) => { await tx.doc(def as never, s.root.id); }, ctx);
   const watch = (await s.harness.watchDoc(def as never, s.root.id, ctx))!;
-  return new Promise<T>((resolve) => {
-    const hit = () => pick(watch.value);
-    if (hit() !== undefined) return resolve(hit()!);
-    watch.start(async () => { if (hit() !== undefined) resolve(hit()!); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<T>((resolve) => {
+      const hit = () => pick(watch.value);
+      if (hit() !== undefined) return resolve(hit()!);
+      watch.start(async () => { if (hit() !== undefined) resolve(hit()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 const nextQuestion = (s: Open, seen: string[] = []) => first(s, Questions, (v) => {
   const fresh = pendingQuestions(v as never).filter((q) => !seen.includes(q.id));

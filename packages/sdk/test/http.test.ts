@@ -7,7 +7,7 @@ import { appEndpoint, inProcessFetch, invocationRequest, methodNotAllowed, prime
 async function serve(opts: Parameters<typeof serviceHttp>[0]) {
   const http = serviceHttp(opts);
   const server = createServer((req, res) => {
-    if (!http.authorized(req)) return void http.send(res, 401, { error: 'unauthorized' });
+    if (!http.authorized(req)) { http.send(res, 401, { error: 'unauthorized' }); return; }
     http.json(req).then((b) => http.send(res, 200, { b }), (e) => http.send(res, 400, { error: (e as Error).message }));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));

@@ -63,7 +63,7 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
 
     const exportFetches: string[] = [];
     const distributorFetch: typeof fetch = async (input) => {
-      const url = new URL(String(input));
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
       if (url.pathname === '/sessions') {
         const token = url.searchParams.get('pageToken');
         if (!token) {

@@ -15,7 +15,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { RECORDS } from '../src/orphans.ts';
 import { openCatalog } from '@quack/catalog';
 import { inProcessFetch } from '@quack/sdk';
-import { createDistributor, credentialBroker, forwardOutput, processDriver, sessionDirName, sessionHost, type HostDriver, type Launch } from '../src/index.ts';
+import { createDistributor, credentialBroker, forwardOutput, processDriver, sessionDirName, sessionHost, type Launch } from '../src/index.ts';
 import { PING_TIMEOUT_MS, PROXY_PROOF } from '../src/server.ts';
 import { PERSON, PROXY_SECRET } from './fixtures/proxy.ts';
 
@@ -824,10 +824,10 @@ test('a session process that never reports a port fails with its output', async 
   const hang = "console.log('loading models'); setInterval(() => {}, 1000);";
   // The deadline fires only once the line has been forwarded (the tail is taken before the write), so no clock decides whether it landed.
   let fire = () => {};
-  const write = process.stdout.write;
-  process.stdout.write = function (this: unknown, chunk: unknown, ...rest: unknown[]) {
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = function (chunk: unknown, ...rest: unknown[]) {
     if (String(chunk).includes('[research:hung] loading models')) fire();
-    return (write as (...a: unknown[]) => boolean).call(this, chunk, ...rest);
+    return (write as (...a: unknown[]) => boolean)(chunk, ...rest);
   } as typeof write;
   const driver = processDriver({ command: [process.execPath, '-e', hang], dataDir, defaultAgent: '', startTimeoutMs: 2_000, startTimer: (fn) => ((fire = fn), () => {}) });
   try {
@@ -954,7 +954,7 @@ test('sessions paused on a full sink all resume when it drains', async () => {
 
 test('the session hears the proxy\'s person or the tailnet as a principal beside its bearer, and an unproven identity is refused', async () => {
   const seen: string[] = [];
-  const session = createHttpServer((req, res) => { seen.push(`${req.headers.authorization} ${decodeURIComponent(String(req.headers['x-quack-principal']))} ${req.headers['x-authentik-username']}`); res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); }).listen(0);
+  const session = createHttpServer((req, res) => { seen.push(`${req.headers.authorization} ${decodeURIComponent(String(req.headers['x-quack-principal']))} ${String(req.headers['x-authentik-username'])}`); res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); }).listen(0);
   await new Promise((r) => session.once('listening', r));
   const url = `http://127.0.0.1:${(session.address() as AddressInfo).port}`;
   const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => '', rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => url, stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => 'launch-1' };

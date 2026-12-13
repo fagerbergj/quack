@@ -123,20 +123,23 @@ async function stream(session: Session, ws: WebSocket, caller: Caller) {
   await render(transcript.merge(watch.value));
   watch.start(async (call) => { if (call.kind === 'value') await render(transcript.merge(call.value)); });
   ws.on('close', () => void watch.stop());
-  ws.on('message', async (data) => {
-    const input = parseClient(data.toString());
-    const requestId = requestIdOf(data.toString());
-    if (typeof input === 'string') return ws.send(JSON.stringify({ type: 'error', error: input, requestId }));
+  ws.on('message', (data) => {
+    const raw = Buffer.isBuffer(data) ? data.toString('utf8') : Array.isArray(data) ? Buffer.concat(data).toString('utf8') : Buffer.from(data).toString('utf8');
+    const input = parseClient(raw);
+    const requestId = requestIdOf(raw);
+    if (typeof input === 'string') { ws.send(JSON.stringify({ type: 'error', error: input, requestId })); return; }
     // A rejection here would be unhandled, and Node ends the process on those, taking every viewer with it.
-    try {
-      if (input.type === 'earlier') return void (await render(await transcript.loadEarlier(BACKGROUND_CONTEXT)));
-      if (input.type === 'gap') return void (await render(await transcript.fillGap(input.gap, BACKGROUND_CONTEXT)));
-      if (input.type !== 'input') return void (await session.withdraw(input.id, input.type === 'steer', caller));
-      const result = await session.submit(input.input, input.requestId, false, input.whenBusy, input.images, typeof caller === 'object' ? caller : undefined);
-      ws.send(JSON.stringify({ type: 'accepted', ...result, requestId }));
-    } catch (err) {
-      ws.send(JSON.stringify({ type: 'error', error: err instanceof Error ? err.message : String(err), requestId }));
-    }
+    void (async () => {
+      try {
+        if (input.type === 'earlier') { await render(await transcript.loadEarlier(BACKGROUND_CONTEXT)); return; }
+        if (input.type === 'gap') { await render(await transcript.fillGap(input.gap, BACKGROUND_CONTEXT)); return; }
+        if (input.type !== 'input') { await session.withdraw(input.id, input.type === 'steer', caller); return; }
+        const result = await session.submit(input.input, input.requestId, false, input.whenBusy, input.images, typeof caller === 'object' ? caller : undefined);
+        ws.send(JSON.stringify({ type: 'accepted', ...result, requestId }));
+      } catch (err) {
+        ws.send(JSON.stringify({ type: 'error', error: err instanceof Error ? err.message : String(err), requestId }));
+      }
+    })();
   });
   // Queued for a model slot rides its own frame, a full snapshot like the rest.
   const sendWait = (waiting: ModelWait | null) => ws.readyState === ws.OPEN && ws.send(JSON.stringify({ type: 'waiting', waiting }));

@@ -229,7 +229,8 @@ test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', 
     readAbOutput: async (key) => `Artifact output for ${key}`,
   });
   const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
-  const routedFetch: typeof fetch = (url, init) => baseFetch(String(url).replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
+  const urlStr = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
+  const routedFetch: typeof fetch = (url, init) => baseFetch(urlStr(url).replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
   try {
     const { r1, r2 } = seedTwoRuns(app.store);
     const out: string[] = [];

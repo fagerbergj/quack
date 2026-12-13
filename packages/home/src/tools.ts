@@ -71,7 +71,7 @@ export async function readSession(d: Distributor, row: SessionRow, withMessages 
 const keyParam = str({ description: 'Session key from find_sessions' });
 
 /** The `start` tool: asks the person first (the gate shows the action's summary and the filled params), then calls the action. */
-function startTool(d: Distributor, actions: Action<any>[], ctx: ActionContext): ToolRegistration {
+function startTool(d: Distributor, actions: Action[], ctx: ActionContext): ToolRegistration {
   const menu = actions.map((a) => `- ${a.name}: ${a.summary}. Params ${JSON.stringify(a.params)}`).join('\n');
   const parameters = obj({ action: str({ description: 'Action name' }), params: map(unknown(), { description: 'The action params' }) }, { open: true });
   const inner = gated(defineTool({
@@ -106,7 +106,7 @@ function startTool(d: Distributor, actions: Action<any>[], ctx: ActionContext): 
   }) as ToolRegistration;
 }
 
-export function homeTools(d: Distributor, actions: Action<any>[], ctx: ActionContext): ToolRegistration[] {
+export function homeTools(d: Distributor, actions: Action[], ctx: ActionContext): ToolRegistration[] {
   const tools = [
     defineTool({
       name: 'find_sessions',

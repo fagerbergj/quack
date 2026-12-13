@@ -163,11 +163,13 @@ test('datasets, immutable versions, judge track execution, baselines, comparison
   }
 });
 
+const urlStr = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
+
 test('capture from distributor export, upstream sync to local dev server, and retention sweep', async () => {
   const sessionsDir = mkdtempSync(join(tmpdir(), 'quack-eval-sessions-'));
   let nowMs = Date.parse('2026-11-28T12:00:00Z');
   const exportFetch: typeof fetch = async (url) => {
-    if (String(url).endsWith('/export')) {
+    if (urlStr(url).endsWith('/export')) {
       return new Response(JSON.stringify({
         session: { key: 'test:s1', agent: 'reviewer', title: 'PR #101' },
         transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Review PR #101' }] }],
@@ -200,7 +202,7 @@ test('capture from distributor export, upstream sync to local dev server, and re
     adapters: [TEST_ADAPTER],
     now: () => new Date(nowMs),
     upstreamFetch: async (url, init) => {
-      seenUpstreamHosts.push(new URL(String(url)).host);
+      seenUpstreamHosts.push(new URL(urlStr(url)).host);
       return prodFetch(url, init);
     },
   });
@@ -268,7 +270,7 @@ test('durable scheduler recovers interrupted running trials and supports cancell
     app.store.updateRun(run.id, { status: 'running' });
     app.store.updateTrial(trial.id, { status: 'running' });
 
-    app.start!();
+    await app.start!();
     await app.waitIdle();
     assert.equal(app.store.getRun(run.id)?.status, 'completed');
 
@@ -287,8 +289,8 @@ test('durable scheduler recovers interrupted running trials and supports cancell
 test('langfuse one-way mirror posts datasets, OTLP traces, run links, scores, and never throws on outage', async () => {
   const calls: string[] = [];
   const okFetch: typeof fetch = async (url, init) => {
-    calls.push(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`);
-    if (String(url).includes('/api/public/v2/datasets/')) return new Response('', { status: 404 });
+    calls.push(`${init?.method ?? 'GET'} ${new URL(urlStr(url)).pathname}`);
+    if (urlStr(url).includes('/api/public/v2/datasets/')) return new Response('', { status: 404 });
     return new Response(JSON.stringify({ errors: [] }), { status: 200 });
   };
   const blobs = openBlobStore();
@@ -310,7 +312,7 @@ test('langfuse one-way mirror posts datasets, OTLP traces, run links, scores, an
 
 test('deployment model prices load automatically and transcript capture reconstructs research and github fixtures', async () => {
   const exportFetch: typeof fetch = async (url) => {
-    if (String(url).includes('research%3Ar1')) {
+    if (urlStr(url).includes('research%3Ar1')) {
       return new Response(JSON.stringify({
         session: { key: 'research:r1', agent: 'researcher', title: 'Lint research' },
         transcript: [
@@ -321,7 +323,7 @@ test('deployment model prices load automatically and transcript capture reconstr
         artifacts: [{ kind: 'test.artifact', version: 1, hash: 'h1', content: 'good report', sealedAt: 1000, verdict: null }],
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
-    if (String(url).includes('github%3A')) {
+    if (urlStr(url).includes('github%3A')) {
       return new Response(JSON.stringify({
         session: { key: 'github:acme/demo#42', agent: 'reviewer', title: 'Fix bug' },
         transcript: [
@@ -851,7 +853,7 @@ test('eval CLI exposes cancel, regrade, matrix, suite-delete, --rubric, and --sl
   const fakeFetch = (async (url: string, init?: RequestInit) => {
     const path = new URL(url).pathname.replace(/^\/apps\/eval/, '');
     const method = init?.method ?? 'GET';
-    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
     calls.push({ method, path, body });
     if (method === 'DELETE' && path === '/suites/s1') return new Response(null, { status: 204 });
     if (method === 'GET' && path === '/runs/r1') return Response.json({ id: 'r1', subject: { track: 'judge', artifactKind: 'research.report', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: null } });

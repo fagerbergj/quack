@@ -42,13 +42,14 @@ describe('memory session tools & per-turn search budget', () => {
       },
     };
 
+    const reqUrl = (input: Parameters<typeof fetch>[0]) => (typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
     const app = createMemoryApp(
       {
         settings: {},
         dbPath: ':memory:',
         distributorUrl: 'http://distributor.local',
         fetch: async (input) => {
-          const m = /^\/sessions\/([^/]+)\/export$/.exec(new URL(String(input)).pathname);
+          const m = /^\/sessions\/([^/]+)\/export$/.exec(new URL(reqUrl(input)).pathname);
           const found = m ? exportsByKey[decodeURIComponent(m[1]!)] : undefined;
           return found ? new Response(JSON.stringify(found), { status: 200 }) : new Response('{}', { status: 404 });
         },
@@ -66,7 +67,7 @@ describe('memory session tools & per-turn search budget', () => {
     let readRequests = 0;
     const rawFetch = inProcessFetch((req, res) => app.handle(req, res));
     const countingFetch: typeof fetch = async (input, init) => {
-      const path = new URL(String(input)).pathname;
+      const path = new URL(reqUrl(input)).pathname;
       if (path === '/search') searchRequests++;
       if (path.endsWith('/chunks')) readRequests++;
       return rawFetch(input, init);

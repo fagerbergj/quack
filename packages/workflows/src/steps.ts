@@ -99,7 +99,7 @@ async function converse<B = undefined>(step: Ask, c: StepContext, messages: Mess
       const error = err instanceof Error ? err.message : String(err);
       if (repairs >= REPAIR_TURNS) {
         await c.report({ cost, turns, usage });
-        throw new Error(`step ${step.name}: ${error}`);
+        throw new Error(`step ${step.name}: ${error}`, { cause: err });
       }
       messages.push(reply, { role: 'user', content: `That answer was rejected:\n${error}\nAnswer again with one corrected JSON object and nothing else.`, timestamp: c.api.now() });
     }

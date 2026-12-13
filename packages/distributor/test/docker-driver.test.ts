@@ -22,7 +22,8 @@ const listen = async (handler: Parameters<typeof createServer>[1]) => {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 };
 
-type Fake = { name: string; body: Record<string, any>; started: boolean; exit: () => void };
+type ContainerBody = { Image: string; Env: string[]; HostConfig: { Runtime: string; NetworkMode: string; Binds?: string[]; Mounts?: unknown[]; CapDrop: string[]; [k: string]: unknown }; [k: string]: unknown };
+type Fake = { name: string; body: ContainerBody; started: boolean; exit: () => void };
 
 // An in-memory Docker Engine: containers are records, and the session each one runs is a local server answering /ping.
 function fakeDocker(sessionUrl: string) {
@@ -37,7 +38,7 @@ function fakeDocker(sessionUrl: string) {
     const name = route.split('/')[2];
     if (method === 'POST' && route === '/containers/create') {
       const created = new URL(path, 'http://d').searchParams.get('name')!;
-      containers.set(created, { name: created, body: body as Record<string, any>, started: false, exit: () => { containers.delete(created); waiters.get(created)?.forEach((f) => f()); } });
+      containers.set(created, { name: created, body: body as ContainerBody, started: false, exit: () => { containers.delete(created); waiters.get(created)?.forEach((f) => f()); } });
       return { status: 201, body: { Id: created } };
     }
     if (method === 'POST' && route.endsWith('/start')) {
@@ -162,7 +163,7 @@ test('provider ids that sanitize alike get separate routes', () => {
 test('proxyKeyedServices proxies manifest-declared services including custom ones', async () => {
   const seen: string[] = [];
   const upstream = await listen((req, res) => {
-    seen.push(`${req.headers['x-api-key']} ${req.headers.authorization}`);
+    seen.push(`${String(req.headers['x-api-key'])} ${req.headers.authorization}`);
     res.end('{}');
   });
   const broker = credentialBroker();
@@ -223,7 +224,7 @@ test('the pinned agent definition and deployment config are addressed inside the
 test('the broker forwards with the real token for a live session token and refuses others', async () => {
   let seen = '';
   const upstream = await listen((req, res) => {
-    seen = `${req.method} ${req.url} ${req.headers.authorization} ${req.headers['x-api-key']}`;
+    seen = `${req.method} ${req.url} ${req.headers.authorization} ${String(req.headers['x-api-key'])}`;
     res.end('{"ok":true}');
   });
   const broker = credentialBroker();
@@ -248,7 +249,7 @@ test('the broker forwards with the real token for a live session token and refus
 test('the broker reaches http and https upstreams alike, trusting a CA it is given', async () => {
   const tls = { cert: await readFile(new URL('./fixtures/tls/cert.pem', import.meta.url)), key: await readFile(new URL('./fixtures/tls/key.pem', import.meta.url)) };
   const seen: string[] = [];
-  const answer: Parameters<typeof createServer>[1] = (req, res) => { seen.push(`${req.method} ${req.url} ${req.headers['x-api-key']}`); res.end('{"ok":true}'); };
+  const answer: Parameters<typeof createServer>[1] = (req, res) => { seen.push(`${req.method} ${req.url} ${String(req.headers['x-api-key'])}`); res.end('{"ok":true}'); };
   const secure = createTlsServer(tls, answer).listen(0, '127.0.0.1');
   await new Promise((r) => secure.once('listening', r));
   cleanups.push(() => void secure.close());
@@ -271,9 +272,11 @@ test('the broker reaches http and https upstreams alike, trusting a CA it is giv
 
 test('a request body over 1 MiB reaches the upstream intact, and the upstream\'s own status passes back', async () => {
   const received: Buffer[] = [];
-  const upstream = await listen(async (req, res) => {
-    for await (const c of req) received.push(c);
-    res.writeHead(413, { 'content-type': 'text/plain' }).end('upstream limit');
+  const upstream = await listen((req, res) => {
+    void (async () => {
+      for await (const c of req) received.push(c);
+      res.writeHead(413, { 'content-type': 'text/plain' }).end('upstream limit');
+    })();
   });
   const broker = credentialBroker();
   broker.register('PROVIDER_big', upstream, 'real');
@@ -287,7 +290,7 @@ test('a request body over 1 MiB reaches the upstream intact, and the upstream\'s
 test('a stopped session loses its token', async () => {
   const { driver, broker } = await setup();
   const minted: string[] = [];
-  const mint = broker.mint;
+  const mint = broker.mint.bind(broker);
   broker.mint = (key) => (minted.push(mint(key)), minted.at(-1)!);
   await driver.ensure('a');
   const front = await listen((req, res) => void broker.route(req, res).then(() => res.writableEnded || res.end()));
@@ -303,7 +306,7 @@ test('a dropped removal wait leaves the running session its token and its contai
   const { docker } = await setup();
   const broker = credentialBroker();
   let token = '';
-  const mint = broker.mint;
+  const mint = broker.mint.bind(broker);
   broker.mint = (key) => (token = mint(key));
   let dropWait: (err: Error) => void = () => {};
   let gateDown = true;
@@ -352,7 +355,7 @@ test('a container that exits while starting fails the start and leaves no token'
 test('a container that cannot be created fails the start and leaves no token', async () => {
   const { docker, broker } = await setup();
   let token = '';
-  const mint = broker.mint;
+  const mint = broker.mint.bind(broker);
   broker.mint = (key) => (token = mint(key));
   const refuse: DockerCall = async (method, path, body) => (path.startsWith('/containers/create') ? { status: 500, body: undefined } : docker.api(method, path, body));
   const dir = await mkdtemp(join(tmpdir(), 'quack-refused-'));
@@ -419,11 +422,10 @@ test('dockerApi speaks JSON to a TCP host such as a socket proxy', async () => {
 test('a model response streams through the broker as it is produced', async () => {
   let release!: () => void;
   const gate = new Promise<void>((r) => (release = r));
-  const upstream = await listen(async (_req, res) => {
+  const upstream = await listen((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     res.write('data: one\n\n');
-    await gate;
-    res.end('data: two\n\n');
+    void gate.then(() => { res.end('data: two\n\n'); });
   });
   const broker = credentialBroker();
   broker.register('PROVIDER_local', upstream, {});

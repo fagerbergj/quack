@@ -129,7 +129,7 @@ async function judgedFacts(specs: SealedArtifact[], approved: SealedArtifact[] =
   const session = { docs: { 'quack.approvals': { items: { a1: approval } } }, artifacts: { 'contract.spec': specs, 'contract.approved': approved }, readFile: async () => undefined } as unknown as RecordedSession;
   const judged = specs.at(-1)!.content;
   const inputs = await recordedSpecInputs(session, judged);
-  const results = codeResults(contractRubric, judged, (await buildEvidence(contractDeclaration, inputs)).evidence);
+  const results = codeResults(contractRubric, judged, buildEvidence(contractDeclaration, inputs).evidence);
   return { breaking: (JSON.parse(inputs.facts) as { breaking: unknown[] }).breaking, gate: results.find((r) => r.id === 'baseline_matches')!, results };
 }
 
@@ -158,7 +158,7 @@ test('a passed version whose proposal was withdrawn still uses its number, and a
     const next = sealed(2, { ...v1, version }, 30, null);
     const session = { docs: { 'quack.approvals': { items: { p1: withdrawn } } }, artifacts: { 'contract.spec': [sealed(1, v1, 10, passed), next] }, readFile: async () => undefined } as unknown as RecordedSession;
     const inputs = await recordedSpecInputs(session, next.content);
-    const r = codeResults(contractRubric, next.content, (await buildEvidence(contractDeclaration, inputs)).evidence).find((x) => x.id === 'version_matches')!;
+    const r = codeResults(contractRubric, next.content, buildEvidence(contractDeclaration, inputs).evidence).find((x) => x.id === 'version_matches')!;
     return [r.met, r.notes];
   };
   assert.deepEqual(await matches(1), [0, ['version is 1; this is spec version 2 (one more than the last delivered), so set version to 2']]);

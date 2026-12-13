@@ -51,7 +51,7 @@ function endpoint(provider?: string) {
   const models = createModels();
   models.setProvider(faux.provider);
   const m = faux.getModel();
-  return { down, tries, models, model: { provider: m.provider, modelId: m.id }, holdWith: (p?: Promise<void>) => (hold = p) };
+  return { down, tries, models, model: { provider: m.provider, modelId: m.id }, holdWith: (p?: Promise<void>) => { hold = p; } };
 }
 
 type Endpoint = ReturnType<typeof endpoint>;

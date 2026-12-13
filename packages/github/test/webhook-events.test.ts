@@ -156,7 +156,7 @@ test('webhook enriches github.pr.checks_completed with PR metadata and degrades 
     distributorUrl: 'http://distributor',
     emit: (ev) => emitted.push(ev),
   });
-  cleanups.push(() => { void svc.stop(); });
+  cleanups.push(() => { svc.stop(); });
   const srv = serveApp(svc).listen(0, '127.0.0.1');
   await new Promise<void>((r) => { srv.once('listening', () => r()); });
   cleanups.push(() => srv.close());

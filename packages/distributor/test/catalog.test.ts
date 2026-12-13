@@ -63,10 +63,10 @@ test('the first boot backfills existing sessions from their logs, seeds each str
   const session = await old.open();
   const posted: number[] = [];
   const route = eventsRoute(catalog);
-  const served = inProcessFetch(async (req, res) => void ((await route(req, res, 'sleeper:platinum:2:lineup')) || res.writeHead(404).end()));
+  const served = inProcessFetch(async (req, res) => { if (!(await route(req, res, 'sleeper:platinum:2:lineup'))) res.writeHead(404).end(); });
   const sender = await startLifecycleSender(session, {
     url: 'http://d', token: 't', key: 'sleeper:platinum:2:lineup', facts: () => sessionFacts(old.dir), setTimer: () => () => {},
-    fetch: async (url, init) => { posted.push(...JSON.parse(String(init?.body)).events.map((e: { seq: number }) => e.seq)); return served(url, init); },
+    fetch: async (url, init) => { const body = typeof init?.body === 'string' ? init.body : ''; posted.push(...JSON.parse(body).events.map((e: { seq: number }) => e.seq)); return served(url, init); },
   });
   const seeded = (await session.harness.snapshot(LifecycleStream, session.root.id, ctx))!;
   await sender.flush();
@@ -146,7 +146,7 @@ test('an approval whose call ended is withdrawn: a late answer is told why, the 
   const route = eventsRoute(catalog);
   const sender = await startLifecycleSender(session, {
     url: 'http://d', token: 't', key: 'idle', facts: async () => ({ agent: 'quack', version: null, createdAt: 0 }), setTimer: () => () => {},
-    fetch: inProcessFetch(async (req, res) => void ((await route(req, res, 'idle')) || res.writeHead(404).end())),
+    fetch: inProcessFetch(async (req, res) => { if (!(await route(req, res, 'idle'))) res.writeHead(404).end(); }),
   });
   cleanups.push(() => sender.stop());
   assert.equal((await catalog.getAsk('idle', 'orphan'))?.state, 'pending');

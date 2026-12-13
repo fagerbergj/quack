@@ -112,7 +112,7 @@ test('each finding is an item with its cited code, sorted by label, all sharing 
   const pr = { owner: 'acme', repo: 'widgets', number: 7, title: 't', body, baseRef: 'main', headSha: 'abc', checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }], linkedIssues: [{ number: 3, title: 'flag', body: 'we need a flag' }] };
   const api = { conversationId: 'c', snapshot: async () => ({ pr }), env: { exec: async () => ({ ok: true, value: { exitCode: 0 } }), readTextFile: async () => ({ ok: true, value: 'const a = 1;\nconst b = 2;\n' }) } };
   const inputs = await reviewInputs()(api as never, { content: review } as never, {} as never);
-  const built = await buildEvidence(reviewDeclaration, inputs);
+  const built = buildEvidence(reviewDeclaration, inputs);
   assert.deepEqual(built.evidence.blocking.map((u) => u.id), ['blocking 1']);
   assert.deepEqual(built.evidence.nonblocking.map((u) => u.id), ['nonblocking 2', 'nonblocking 3']);
   assert.deepEqual(built.evidence.blocking[0], { id: 'blocking 1', state: { finding: { text: 'blocking (defect): internal/eval/replay.go:214 adds cached_input to input, which already includes it.\n  ```go\n  total := in.Input\n  ```', citedCode: '(the cited lines do not exist)' } }, shared: { ci: 'ci=success' } });
@@ -302,7 +302,7 @@ test("every check is asked of Clef, and every unit the shared review fixtures bu
   const reviews = readdirSync(dir).filter((n) => n.endsWith('.md'));
   const asked = new Set<string>();
   for (const name of reviews) {
-    const built = await buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content: readFileSync(new URL(name, dir), 'utf8') } as never, {} as never));
+    const built = buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content: readFileSync(new URL(name, dir), 'utf8') } as never, {} as never));
     for (const [id, d] of checks) {
       for (const unit of built.evidence[d.scope]) {
         asked.add(id);
@@ -318,12 +318,13 @@ test('matches_cited_code asks about every path:line a finding cites, each excerp
   const files: Record<string, string> = { 'src/rubric.ts': 'a\nb\nwhole?: true\n', 'src/index.ts': 'x\ny\nnoteOf\n' };
   const api = { conversationId: 'c', snapshot: async () => undefined, env: { exec: async () => ({ ok: true, value: { exitCode: 0 } }), readTextFile: async (p: string) => (files[p.slice('repo/'.length)] ? { ok: true, value: files[p.slice('repo/'.length)] } : { ok: false }) } };
   const content = '## Takeaway\nx\n## Verdict\ncomment\n## Findings\n- suggestion: src/rubric.ts:3 — `whole` is unreachable since src/index.ts:3 never sets it (see github.com:443 and src/rubric.ts:3)\n- nit: gone.ts:9 — z\n';
-  const built = await buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content } as never, {} as never));
+  const built = buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content } as never, {} as never));
   assert.deepEqual(built.evidence.citation.map((u) => [u.id, (u.state.excerpt as { cite: string }).cite]), [['citation 1.1', 'src/rubric.ts:3'], ['citation 1.2', 'src/index.ts:3'], ['citation 2.1', 'gone.ts:9']], 'a mention that resolves to no file is dropped');
   assert.match((built.evidence.citation[1].state.excerpt as { code: string }).code, /3: noteOf/);
   assert.equal((built.evidence.citation[2].state.excerpt as { code: string }).code, '(the cited lines do not exist)', "a finding's own citation stays, so a missing line still fails");
   assert.deepEqual(built.groups?.citation, { 'citation 1.1': '1', 'citation 1.2': '1', 'citation 2.1': '2' });
-  assert.match(String(built.evidence.citation[0].shared?.finding), /^suggestion: src\/rubric\.ts:3 `whole` is unreachable/);
+  const finding = built.evidence.citation[0].shared?.finding;
+  assert.match(typeof finding === 'string' ? finding : '', /^suggestion: src\/rubric\.ts:3 `whole` is unreachable/);
   assert.equal(reviewDeclaration.checks.contradicted, undefined, 'a contradiction is the plainest excerpt that does not show the claim');
 });
 
@@ -501,7 +502,7 @@ test('an excerpt is sent once when the full path a finding cites and the short p
   const readTextFile = async (p: string) => (p === `repo/${full}` ? { ok: true, value: 'a\nb\nc\nd\ne\n' } : { ok: false });
   const api = { conversationId: 'c', snapshot: async () => undefined, env: { exec, readTextFile } };
   const content = `## Takeaway\nx\n## Verdict\ncomment\n## Findings\n- nit: ${full}:5 — same line as review.ts:5\n`;
-  const built = await buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content } as never, {} as never));
+  const built = buildEvidence(reviewDeclaration, await reviewInputs()(api as never, { content } as never, {} as never));
   assert.deepEqual(built.evidence.citation.map((u) => (u.state.excerpt as { cite: string }).cite), [`${full}:5`]);
 });
 
@@ -594,7 +595,7 @@ request_changes
 - nit: src/flag.ts:1 — rename verbose.
 `;
   const inputs = await reviewInputs()(api as never, { content } as never, {} as never);
-  const built = await buildEvidence(reviewDeclaration, inputs);
+  const built = buildEvidence(reviewDeclaration, inputs);
   const cites = code('claims_grounded', 'cites_existing_lines');
   assert.equal(cites(content, built.evidence).met, 1, 'approach findings without leading path:line pass cites_existing_lines');
   assert.deepEqual(JSON.parse(inputs.facts).findings, [{ id: '3', cited: true }], 'only Level 3 findings are line-gated');
@@ -606,7 +607,7 @@ request_changes
 
   const badInline = content.replace('- nit: src/flag.ts:1 — rename verbose.', '- nit: missing/file.ts:99 — bogus.');
   const badInputs = await reviewInputs()(api as never, { content: badInline } as never, {} as never);
-  const badBuilt = await buildEvidence(reviewDeclaration, badInputs);
+  const badBuilt = buildEvidence(reviewDeclaration, badInputs);
   assert.equal(cites(badInline, badBuilt.evidence).met, 0, 'Level 3 inline finding without valid line still fails');
 });
 

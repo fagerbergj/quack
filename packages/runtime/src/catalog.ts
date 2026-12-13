@@ -14,7 +14,7 @@ export async function loadManifests(list: string[] = extensionList()): Promise<E
   return Promise.all(list.map(async (spec) => (await import(spec.startsWith('.') ? pathToFileURL(join(root, spec)).href : spec)).manifest as ExtensionManifest));
 }
 
-const entry = (m: ExtensionManifest, workflows: ContributedWorkflows, actions: Action<any>[]): CatalogEntry => {
+const entry = (m: ExtensionManifest, workflows: ContributedWorkflows, actions: Action[]): CatalogEntry => {
   const { env } = m;
   return Object.assign((config: unknown) => m.session!(config, workflows, actions), { validate: m.validate, env: typeof env === 'function' ? (config: unknown) => env(config, workflows, actions) : env, requires: m.requires, optional: m.optional, configSource: m.configSource });
 };
@@ -40,9 +40,10 @@ export const crossSession = (definition: { extensions?: Record<string, unknown> 
   list.some((m) => m.crossSession && Object.hasOwn(definition?.extensions ?? {}, m.name));
 
 /** The apps a session's agent declares: an extension it selects by name or by a workflow it binds, one every session gets, and every actionable one for a cross-session agent. */
-export function declaredApps(definition: { extensions?: Record<string, any> } | null, list: ExtensionManifest[] = manifests): Set<string> {
+export function declaredApps(definition: { extensions?: Record<string, unknown> } | null, list: ExtensionManifest[] = manifests): Set<string> {
   const selected = definition?.extensions ?? {};
-  const workflow = typeof selected.workflows?.workflow === 'string' ? selected.workflows.workflow : '';
+  const wf = (selected.workflows as { workflow?: unknown } | undefined)?.workflow;
+  const workflow = typeof wf === 'string' ? wf : '';
   const allActions = crossSession(definition, list);
   const names = list.filter((m) => m.app && (m.deployment || m.name in selected || Boolean(workflow && m.workflows && Object.hasOwn(m.workflows, workflow)) || (allActions && m.actions?.length))).map((m) => m.name);
   return new Set(names);

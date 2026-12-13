@@ -68,7 +68,7 @@ async function post(opts: SenderOptions, batch: WireEvent[]): Promise<Outcome> {
   if ((res.status === 200 || res.status === 409) && Number.isSafeInteger(body.acked)) return { acked: body.acked as number };
   if (res.status === 413) return { split: true };
   // 400, 401 and 404 never recover by sending the same body again.
-  if (res.status === 400 || res.status === 401 || res.status === 404) return { refused: `${res.status} ${String(body.detail ?? '')}` };
+  if (res.status === 400 || res.status === 401 || res.status === 404) return { refused: `${res.status} ${typeof body.detail === 'string' ? body.detail : body.detail == null ? '' : JSON.stringify(body.detail)}` };
   return { retry: true };
 }
 
@@ -111,9 +111,9 @@ export async function startLifecycleSender(session: { harness: Harness; root: Co
       if (body === refused) return;
       const out = await post(opts, batch);
       if ('retry' in out) return retryLater();
-      if ('refused' in out) return void (refused = body, log(`lifecycle: the distributor refused events ${batch[0]!.seq}-${batch.at(-1)!.seq} permanently: ${out.refused}`));
+      if ('refused' in out) { refused = body; log(`lifecycle: the distributor refused events ${batch[0]!.seq}-${batch.at(-1)!.seq} permanently: ${out.refused}`); return; }
       if ('split' in out) {
-        if (batch.length === 1) return void (refused = body, log(`lifecycle: event ${batch[0]!.seq} is over the channel's body limit`));
+        if (batch.length === 1) { refused = body; log(`lifecycle: event ${batch[0]!.seq} is over the channel's body limit`); return; }
         limit = Math.floor(bytes(JSON.stringify({ events: batch })) / 2);
         continue;
       }

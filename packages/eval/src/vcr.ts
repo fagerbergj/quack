@@ -91,40 +91,42 @@ export async function startVcrServer(opts: {
     return `${parsed.pathname}${parsed.search}`;
   }
 
-  const server = createServer(async (req, res) => {
-    const method = (req.method ?? 'GET').toUpperCase();
-    const rawBody = await readReqBody(req);
-    const bHash = hashBody(rawBody);
-    const target = resolveTarget(req.url ?? '/');
-    if (opts.mode !== 'live') {
-      const hit = findEntry(entries, method, target, bHash, rawBody);
-      if (hit) return sendEntry(res, hit);
-    }
-    if (opts.mode === 'strict-offline') {
-      misses.push({ method, url: target });
-      const msg = JSON.stringify({ error: 'unrecorded eval request', method, url: target });
-      res.writeHead(599, { 'content-type': 'application/json' }).end(msg);
-      return;
-    }
-    if (!/^https?:\/\//.test(target)) {
-      res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `no upstream for ${target}` }));
-      return;
-    }
-    try {
-      const headers: Record<string, string> = {};
-      for (const name of ['content-type', 'accept', 'x-api-key', 'authorization']) {
-        const val = req.headers[name];
-        if (typeof val === 'string' && val) headers[name] = val;
+  const server = createServer((req, res) => {
+    void (async () => {
+      const method = (req.method ?? 'GET').toUpperCase();
+      const rawBody = await readReqBody(req);
+      const bHash = hashBody(rawBody);
+      const target = resolveTarget(req.url ?? '/');
+      if (opts.mode !== 'live') {
+        const hit = findEntry(entries, method, target, bHash, rawBody);
+        if (hit) return sendEntry(res, hit);
       }
-      const up = await doFetch(target, { method, headers, body: rawBody.length ? new Uint8Array(rawBody) : undefined });
-      const buf = Buffer.from(await up.arrayBuffer());
-      const contentType = up.headers.get('content-type') ?? 'application/octet-stream';
-      const entry: VcrEntry = { method, url: target, ...(bHash && { bodyHash: bHash }), status: up.status, contentType, body: buf.toString('base64'), encoding: 'base64' };
-      if (opts.mode === 'record') entries.push(entry);
-      sendEntry(res, entry);
-    } catch (err) {
-      res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: (err as Error).message }));
-    }
+      if (opts.mode === 'strict-offline') {
+        misses.push({ method, url: target });
+        const msg = JSON.stringify({ error: 'unrecorded eval request', method, url: target });
+        res.writeHead(599, { 'content-type': 'application/json' }).end(msg);
+        return;
+      }
+      if (!/^https?:\/\//.test(target)) {
+        res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: `no upstream for ${target}` }));
+        return;
+      }
+      try {
+        const headers: Record<string, string> = {};
+        for (const name of ['content-type', 'accept', 'x-api-key', 'authorization']) {
+          const val = req.headers[name];
+          if (typeof val === 'string' && val) headers[name] = val;
+        }
+        const up = await doFetch(target, { method, headers, body: rawBody.length ? new Uint8Array(rawBody) : undefined });
+        const buf = Buffer.from(await up.arrayBuffer());
+        const contentType = up.headers.get('content-type') ?? 'application/octet-stream';
+        const entry: VcrEntry = { method, url: target, ...(bHash && { bodyHash: bHash }), status: up.status, contentType, body: buf.toString('base64'), encoding: 'base64' };
+        if (opts.mode === 'record') entries.push(entry);
+        sendEntry(res, entry);
+      } catch (err) {
+        res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: (err as Error).message }));
+      }
+    })();
   }).listen(0, '127.0.0.1');
 
   await new Promise<void>((r) => server.once('listening', () => r()));

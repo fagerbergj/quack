@@ -22,7 +22,7 @@ type Review = ReviewRow & { state: ReviewState; ids: string[] };
 
 const LIMITS = { body: 1000, note: 2000, quote: 1000, perReview: 20, drafts: 100, reasonBytes: 60_000 };
 const STATES = ['draft', 'sent', 'answered', 'addressed', 'resolved'] as const;
-const points = (s: string) => [...s].length;
+const points = (s: string) => Array.from(s).length;
 const iso = (ms: number) => new Date(ms).toISOString();
 const who = (p: Principal) => JSON.stringify(p.kind === 'person' ? { kind: 'person', id: p.id } : { kind: 'tailnet' });
 
@@ -175,7 +175,7 @@ async function create(c: Call) {
   if (text === undefined || (anchor.on === 'guarantee' || anchor.on === 'nonGoal' ? text !== anchor.text : false)) refuse(400, `the anchor does not resolve in artifact ${artifact}`);
   const drafts = c.view.rows.filter((r) => r.author === c.mine && r.artifact === artifact && commentOf(c.view, r).state === 'draft').length;
   if (drafts >= LIMITS.drafts) refuse(400, `you have ${LIMITS.drafts} drafts on this version, the most it takes; send or delete some first`);
-  const row: Row = { id: c.newId('cmt_'), key: c.key, artifact, version: Number(spec!.spec.version) || 1, anchor: JSON.stringify(anchor), quote: [...text!].slice(0, LIMITS.quote).join(''), body, author: c.mine, created_at: c.now, resolved_at: null };
+  const row: Row = { id: c.newId('cmt_'), key: c.key, artifact, version: Number(spec!.spec.version) || 1, anchor: JSON.stringify(anchor), quote: Array.from(text!).slice(0, LIMITS.quote).join(''), body, author: c.mine, created_at: c.now, resolved_at: null };
   c.store.insert(row);
   return commentOf({ ...c.view, rows: [...c.view.rows, row] }, row);
 }

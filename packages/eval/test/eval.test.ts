@@ -162,12 +162,14 @@ test('a judged version reads a clone\'s files as its commit held them at the sea
 
 async function fakeLangfuse(answer: (method: string, path: string) => [number, unknown] | undefined = () => undefined) {
   const calls: Array<{ method: string; path: string; auth: string | undefined; body: unknown }> = [];
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const c of req) raw += c;
-    calls.push({ method: req.method!, path: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
-    const [status, body] = answer(req.method!, req.url!) ?? [200, {}];
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  const server = createServer((req, res) => {
+    void (async () => {
+      let raw = '';
+      for await (const c of req) raw += c;
+      calls.push({ method: req.method!, path: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
+      const [status, body] = answer(req.method!, req.url!) ?? [200, {}];
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    })();
   }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   after(() => server.close());

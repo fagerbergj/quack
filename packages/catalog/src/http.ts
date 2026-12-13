@@ -216,7 +216,7 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return (c) => (shape === '' ? one(req, keyOf(key), c) : sub(req, url, keyOf(key), rest, c));
   }
 
-  const watch = watchStream(catalog.subscribe, { hello: deps.build ?? (() => ({})), setTimer: deps.setTimer });
+  const watch = watchStream((fn) => catalog.subscribe(fn), { hello: () => deps.build?.() ?? {}, setTimer: deps.setTimer });
   // The stream reads as the session list does, so a caller that may list sessions may watch them.
   const watchRoute = (res: ServerResponse) => (caller: Caller) => (mayRead(caller), watch.open(res), STREAMED);
 

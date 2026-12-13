@@ -174,7 +174,8 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
   }
 
   async function addTopic(req: IncomingMessage): Promise<[number, unknown]> {
-    const name = String((await closedBody(req, ['name'])).name ?? '').trim().replace(/\s+/g, ' ');
+    const raw = (await closedBody(req, ['name'])).name;
+    const name = (typeof raw === 'string' ? raw : '').trim().replace(/\s+/g, ' ');
     if (!name || name.length > 40) throw new Reject(400, 'name must be 1 to 40 characters');
     const existing = store.topic(name);
     if (existing) return [200, { name: existing }];

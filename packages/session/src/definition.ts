@@ -111,8 +111,9 @@ function storeProblems(stores: unknown): string[] {
   if (!isObject(stores)) return ['stores must be an object'];
   return Object.entries(stores).flatMap(([name, s]) => {
     if (!isObject(s) || (s.kind !== 'sqlite' && s.kind !== 'postgres')) return [`stores.${name}.kind must be sqlite or postgres`];
-    const extra = Object.keys(s).filter((k) => k !== 'kind' && !(s.kind === 'postgres' && k === 'urlEnv')).map((k) => `stores.${name}.${k} is not a ${s.kind} store key`);
-    return s.kind === 'postgres' && typeof s.urlEnv !== 'string' ? [...extra, `stores.${name}.urlEnv must name the variable holding the postgres URL`] : extra;
+    const kind = s.kind;
+    const extra = Object.keys(s).filter((k) => k !== 'kind' && !(kind === 'postgres' && k === 'urlEnv')).map((k) => `stores.${name}.${k} is not a ${kind} store key`);
+    return kind === 'postgres' && typeof s.urlEnv !== 'string' ? [...extra, `stores.${name}.urlEnv must name the variable holding the postgres URL`] : extra;
   });
 }
 
@@ -122,7 +123,7 @@ function deployedExtensionProblems(extensions: unknown, stores: unknown): string
   return Object.entries(extensions).flatMap(([name, e]) => {
     if (!isObject(e)) return [`extensions.${name} must be an object`];
     const problems = Object.keys(e).filter((k) => !['store', 'settings'].includes(k)).map((k) => `extensions.${name}.${k} is not an extension key`);
-    if (e.store !== undefined && !(typeof e.store === 'string' && isObject(stores) && Object.hasOwn(stores, e.store))) problems.push(`extensions.${name}.store ${String(e.store)} is not in stores`);
+    if (e.store !== undefined && !(typeof e.store === 'string' && isObject(stores) && Object.hasOwn(stores, e.store))) problems.push(`extensions.${name}.store ${typeof e.store === 'string' ? e.store : JSON.stringify(e.store)} is not in stores`);
     if (e.settings !== undefined && !isObject(e.settings)) problems.push(`extensions.${name}.settings must be an object`);
     return problems;
   });
@@ -136,7 +137,7 @@ function catalogProblems(catalog: unknown, stores: unknown, extensions: unknown)
   if (catalog === undefined) return problems;
   if (!isObject(catalog)) return [...problems, 'catalog must be an object'];
   problems.push(...Object.keys(catalog).filter((k) => k !== 'store').map((k) => `catalog.${k} is not a catalog key`));
-  if (catalog.store !== undefined && !(typeof catalog.store === 'string' && isObject(stores) && Object.hasOwn(stores, catalog.store))) problems.push(`catalog.store ${String(catalog.store)} is not in stores`);
+  if (catalog.store !== undefined && !(typeof catalog.store === 'string' && isObject(stores) && Object.hasOwn(stores, catalog.store))) problems.push(`catalog.store ${typeof catalog.store === 'string' ? catalog.store : JSON.stringify(catalog.store)} is not in stores`);
   return problems;
 }
 
@@ -494,7 +495,7 @@ export async function loadAgent(path: string, deployment: DeploymentConfig, cata
   try {
     raw = JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
-    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
   const def = parseDefinition(raw, deployment, catalog, current, choice);
   const instructions = def.prompt ? readFileSync(resolve(dirname(path), def.prompt), 'utf8') : undefined;

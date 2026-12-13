@@ -8,7 +8,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxProvider } from '@earendil-works/pi-ai';
 import { openSession } from '../src/runtime.ts';
 import { createSessionServer } from '../src/server.ts';
-import { nextFrame } from './ws-helpers.ts';
+import { nextFrame, type WsFrame } from './ws-helpers.ts';
 
 const dir = await mkdtemp(join(tmpdir(), 'quack-live-window-'));
 after(() => rm(dir, { recursive: true, force: true }));
@@ -27,7 +27,7 @@ test('the first view holds the newest window and an earlier request pages the re
   const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`);
 
   const first = await nextFrame(ws, (f) => f.type === 'view');
-  const texts = (frame: any): string[] => frame.items.flatMap((i: any) => (i.kind === 'entry' ? [i.entry.model[0].content] : []));
+  const texts = (frame: WsFrame): string[] => frame.items.flatMap((i) => (i.kind === 'entry' && i.entry ? [i.entry.model[0].content] : []));
   assert.equal(first.items[0].kind, 'earlier');
   assert.equal(texts(first).at(-1), 'n120');
   assert.ok(texts(first).length <= 100);

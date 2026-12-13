@@ -13,7 +13,7 @@ export function readDeploymentFile(env: NodeJS.ProcessEnv = process.env): Deploy
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
-    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
 
