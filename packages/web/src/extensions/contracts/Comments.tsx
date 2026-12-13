@@ -4,9 +4,8 @@ import { MoreIcon } from '../../MoreIcon.tsx';
 import { useMedia } from '../../useDesktop.ts';
 import { useLoad } from '../../useLoad.ts';
 import { useMenu } from '../../useMenu.ts';
-import { prim, sec } from './Approval.tsx';
 import { anchorKey, AppError, readReason, createComment, deleteComment, editComment, getReview, isMe, listComments, prepareReview, releaseReview, resolveComment, whoName, type Anchor, type Comment, type Principal, type Review } from './comments.ts';
-import { Sheet } from './Review.tsx';
+import { prim, sec, Sheet } from './Sheet.tsx';
 
 /** A place a person can comment on, as the page names it: `tag` says which part of the page, `text` what it says there. */
 export type Target = { anchor: Anchor; tag: string; name: string; text?: string };

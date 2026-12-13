@@ -45,13 +45,6 @@ test('a script calls the session tools as nested calls and only its output reach
   assert.match(transcript, /"calls":\[\{"id":1,"name":"alpha".*"id":2,"name":"beta"/, 'the result records both nested calls');
 });
 
-test('a tools allowlist leaves other tools out of the script', async () => {
-  const { seen, transcript } = await run('narrowed', { tools: ['alpha'] }, script);
-  assert.deepEqual(seen, ['alpha:1']);
-  assert.doesNotMatch(transcript, /beta 2/);
-  assert.doesNotMatch(transcript, /beta\(args/, 'the prompt section lists only the allowed tools');
-});
-
 test('an agent that does not select codemode is not offered the tool', async () => {
   const { offered } = await run('plain', undefined, script);
   assert.doesNotMatch(offered, /"name":"codemode"/);

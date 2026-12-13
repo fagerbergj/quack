@@ -1,9 +1,9 @@
 import type { Json, SleeperClient } from '../client.ts';
-import { contextLines, fetchWeekBundle } from '../context.ts';
+import { basePlayer, contextLines, fetchWeekBundle } from '../context.ts';
 import { kickoffsByGame, UNAVAILABLE, voidGame } from '../games.ts';
 import type { MarketFetch, MarketMap } from '../ports.ts';
 import { pickMarket, weatherAlert } from '../signals.ts';
-import { newsFor, type Searchable } from './news.ts';
+import { newsFor, type Searchable } from '../news.ts';
 import { bestLineup, fits, lineupSlots, numberSlots } from './slots.ts';
 
 export type Game = { opponent: string; home: boolean; kickoff: string | null; locked: boolean; status: string | null };
@@ -67,18 +67,8 @@ function gamesByTeam(schedule: Json[], scores: Json[], week: number, at: number)
 }
 
 function playerFact(id: string, dump: Json, proj: Json, key: string, games: Map<string, Game>): PlayerFact {
-  const p = dump[id] ?? {};
-  const pos = p.position ?? '';
-  const team: string | null = p.team ?? (pos === 'DEF' ? id : null);
-  return {
-    id,
-    name: [p.first_name, p.last_name].filter(Boolean).join(' ') || id,
-    pos,
-    team,
-    inj: p.injury_status ?? null,
-    proj: round2(proj[id]?.[key] ?? 0),
-    game: (team && games.get(team)) || null,
-  };
+  const base = basePlayer(id, dump, proj, key);
+  return { ...base, game: (base.team && games.get(base.team)) || null };
 }
 
 const usable = (p: PlayerFact) => !UNAVAILABLE.has(p.inj ?? '') && p.game !== null && !p.game.locked;

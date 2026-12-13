@@ -1,11 +1,11 @@
 import type { JsonValue } from '@earendil-works/chord/json';
 import { arr, int, obj, str } from '@earendil-works/pi-schema';
 import { defineWorkflow, type StepContext, type Step } from '@quack/workflows';
-import { newsFor, newsLink, subjectNews } from '../lineup/news.ts';
+import { newsFor, newsLink, subjectNews } from '../news.ts';
 import { liveLeague } from '../snapshot.ts';
 import type { NewsItem } from '../lineup/facts.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
-import { cardsKind } from '../lineup/card.ts';
+import { cardsKind } from '../cards.ts';
 import { buildFinderCard, type FinderDecision } from './card.ts';
 import { buildTradeFacts, dealable, type FinderInput, type Side, type TradeFacts } from './facts.ts';
 import { tradeDeclaration, tradeInputs, tradeRubric } from './rubric.ts';

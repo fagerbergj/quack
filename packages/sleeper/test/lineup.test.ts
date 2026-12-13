@@ -20,7 +20,7 @@ import {
   type Facts, type LineupCard, type LineupDeps,
 } from '../src/index.ts';
 import { closeCalls } from '../src/lineup/facts.ts';
-import { clefSubject, subjectNews } from '../src/lineup/news.ts';
+import { clefSubject, subjectNews } from '../src/news.ts';
 import { bestLineup, numberSlots } from '../src/lineup/slots.ts';
 import { sleeperJudge } from './judge.ts';
 

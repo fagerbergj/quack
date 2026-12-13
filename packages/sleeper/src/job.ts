@@ -3,7 +3,7 @@ import type { JsonValue } from '@earendil-works/chord/json';
 import type { Schema } from '@earendil-works/pi-schema';
 import type { Declaration, Judged, Rubric } from '@quack/judge';
 import type { Step, StepContext } from '@quack/workflows';
-import { cardsKind } from './lineup/card.ts';
+import { cardsKind } from './cards.ts';
 import type { LineupInput } from './lineup/facts.ts';
 
 type JudgeDeps = { now?: () => number; pinnedFactsFile?: string };

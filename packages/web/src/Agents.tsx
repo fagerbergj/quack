@@ -69,29 +69,6 @@ function workflowGroups(workflows: WorkflowSummary[]): Array<{ prefix: string; i
   return [{ prefix: '', items: loose }, ...named.map(([prefix, items]) => ({ prefix, items }))].filter((g) => g.items.length);
 }
 
-type ProfileRowItem = { name: string; parent: string; version: number; status: 'draft' | 'promoted' };
-
-function profilesOf(agents: AgentSummary[]): ProfileRowItem[] {
-  return agents.flatMap((a) => (a.profiles ?? []).map((name) => ({ name, parent: a.name, version: a.version, status: a.status }))).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function ProfileRow({ p }: { p: ProfileRowItem }) {
-  const status = markOf(p.status);
-  const short = p.name.startsWith(`${p.parent}.`) ? p.name.slice(p.parent.length + 1) : p.name;
-  return (
-    <li>
-      <a href={`#/agents/${encodeURIComponent(p.name)}`} className="flex min-h-12 items-center gap-3 px-4 py-2 text-ink no-underline hover:bg-soft">
-        <span className="min-w-0 flex-1 text-[14.5px] font-semibold [overflow-wrap:anywhere]">
-          {short !== p.name && <span className="font-normal text-muted">{`${p.parent}.`}</span>}
-          {short}
-        </span>{' '}
-        <VersionMark version={p.version} {...status} />
-        <span aria-hidden="true" className="flex-none text-muted">›</span>
-      </a>
-    </li>
-  );
-}
-
 function WorkflowRow({ w, prefix }: { w: WorkflowSummary; prefix: string }) {
   return (
     <li>
@@ -111,12 +88,11 @@ function WorkflowRow({ w, prefix }: { w: WorkflowSummary; prefix: string }) {
   );
 }
 
-function Lead({ agents, profilesCount, workflowsCount, common: { model, all } }: { agents: AgentSummary[]; profilesCount: number; workflowsCount: number; common: ReturnType<typeof commonModel> }) {
+function Lead({ agents, workflowsCount, common: { model, all } }: { agents: AgentSummary[]; workflowsCount: number; common: ReturnType<typeof commonModel> }) {
   const promoted = agents.filter((a) => a.status === 'promoted').length;
   return (
     <p className="m-0 mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[13px] text-ink-2">
       <span>{count(agents.length, 'agent')}</span>
-      {profilesCount > 0 && <>{' '}{dot}{' '}<span>{count(profilesCount, 'profile')}</span></>}
       {workflowsCount > 0 && <>{' '}{dot}{' '}<span>{count(workflowsCount, 'workflow')}</span></>}
       {promoted > 0 && <>{' '}{dot}{' '}<span className="inline-flex items-center gap-1.5">{`${promoted} promoted`}{' '}<StatusMark mark="ok" label="Promoted: runs unattended" /></span></>}
       {model && <>{' '}{dot}{' '}<span>{all ? 'all' : 'most'} on {model === DEFAULT ? 'the default model' : <span className={chip}>{model}</span>}</span></>}
@@ -133,7 +109,6 @@ export function AgentList() {
   const { data, error } = useLoad(loadAgentCatalog, [], undefined);
   const value = data?.agents;
   const workflows = data?.workflows ?? [];
-  const profiles = value ? profilesOf(value) : [];
   const common = commonModel(value ?? []);
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-4 lg:py-8">
@@ -141,7 +116,7 @@ export function AgentList() {
         <h1 className="m-0 mb-3 hidden text-[19px] lg:block">Agents</h1>
         {error && <p role="alert" className="px-1 text-sm text-danger">Could not load agents: {error}</p>}
         {value?.length === 0 && workflows.length === 0 && <p className="px-1 text-sm text-muted">No agents yet.</p>}
-        {!!value?.length && <Lead agents={value} profilesCount={profiles.length} workflowsCount={workflows.length} common={common} />}
+        {!!value?.length && <Lead agents={value} workflowsCount={workflows.length} common={common} />}
         <div className="overflow-hidden rounded-[18px] border border-line bg-surface shadow-card empty:hidden">
           {value && agentGroups(value).map((g) => (
             <section key={g.prefix} aria-label={g.prefix ? `${g.prefix} agents` : 'Agents'}>
@@ -151,14 +126,6 @@ export function AgentList() {
           ))}
         </div>
       </div>
-      {profiles.length > 0 && (
-        <section aria-label="Isolated profiles">
-          <h2 className={label}>Profiles</h2>
-          <div className="overflow-hidden rounded-[18px] border border-line bg-surface shadow-card">
-            <ul className={list}>{profiles.map((p) => <ProfileRow key={p.name} p={p} />)}</ul>
-          </div>
-        </section>
-      )}
       {workflows.length > 0 && (
         <section aria-label="Workflows">
           <h2 className={label}>Workflows</h2>
@@ -176,7 +143,7 @@ export function AgentList() {
   );
 }
 
-const HIDDEN = new Set(['name', 'version', 'status', 'model', 'description', 'prompt', 'rubric', 'profiles']);
+const HIDDEN = new Set(['name', 'version', 'status', 'model', 'description', 'prompt', 'rubric']);
 
 function Value({ value }: { value: unknown }) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -291,38 +258,9 @@ function PromptCard({ agent }: { agent: AgentDetail }) {
   );
 }
 
-function ProfilesCard({ parent, profiles }: { parent: string; profiles: Record<string, unknown> }) {
-  const entries = Object.entries(profiles).filter((e): e is [string, Record<string, unknown>] => Boolean(e[1]) && typeof e[1] === 'object' && !Array.isArray(e[1]));
-  if (!entries.length) return null;
-  return (
-    <section className="overflow-hidden rounded-[18px] border border-line bg-surface shadow-card">
-      <h2 className="m-0 border-b border-line px-4 py-2.5 font-sans text-[15px] font-semibold">Profiles</h2>
-      <ul className={list}>
-        {entries.map(([key, spec]) => {
-          const full = `${parent}.${key}`;
-          const desc = typeof spec.description === 'string' ? spec.description : undefined;
-          return (
-            <li key={full}>
-              <a href={`#/agents/${encodeURIComponent(full)}`} className="flex min-h-12 items-center gap-3 px-4 py-2 text-ink no-underline hover:bg-soft">
-                <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="text-[14.5px] font-semibold [overflow-wrap:anywhere]"><span className="font-normal text-muted">{`${parent}.`}</span>{key}</span>
-                  {desc && ' '}
-                  {desc && <span className="truncate text-[12.5px] text-muted">{desc}</span>}
-                </span>
-                <span aria-hidden="true" className="flex-none text-muted">›</span>
-              </a>
-            </li>
-          );
-        })}
-      </ul>
-    </section>
-  );
-}
-
 function AgentHeader({ agent, isCurrent, onPromote }: { agent: AgentDetail; isCurrent: boolean; onPromote: () => void }) {
   const model = agent.definition.model;
   const description = agent.definition.description;
-  const parentName = agent.name.includes('.') ? agent.name.slice(0, agent.name.indexOf('.')) : undefined;
   return (
     <header className="flex flex-col gap-1.5 px-1">
       <div className="flex items-center gap-2">
@@ -331,26 +269,18 @@ function AgentHeader({ agent, isCurrent, onPromote }: { agent: AgentDetail; isCu
       </div>
       {typeof description === 'string' && <p className="m-0 text-[14px] text-ink-2">{description}</p>}
       <p className="m-0 text-[12.5px] text-muted [overflow-wrap:anywhere]">{typeof model === 'string' ? model : 'Default model'}</p>
-      {agent.status === 'draft' && isCurrent && (parentName ? (
-        <p className="m-0 mt-1 text-[13px] text-muted">
-          Promotion is inherited from <a href={`#/agents/${encodeURIComponent(parentName)}`} className="text-link no-underline hover:underline">{parentName}</a>.
-        </p>
-      ) : (
+      {agent.status === 'draft' && isCurrent && (
         <button type="button" onClick={onPromote} className="mt-1 min-h-11 cursor-pointer self-start rounded-full border-0 bg-ink px-5 text-[14px] font-medium text-on-ink hover:bg-ink-2">Promote</button>
-      ))}
+      )}
     </header>
   );
 }
-
-const profilesMapOf = (def: Record<string, unknown>) =>
-  def.profiles && typeof def.profiles === 'object' && !Array.isArray(def.profiles) ? (def.profiles as Record<string, unknown>) : undefined;
 
 export function AgentView({ name }: { name: string }) {
   const [version, setVersion] = useState<number>();
   const [confirming, setConfirming] = useState(false);
   const { data: agent, error, reload } = useLoad<AgentDetail | undefined>(() => getAgent(name, version), [name, version], undefined);
   const current = agent && Math.max(...agent.versions.map((v) => v.version));
-  const profiles = agent && profilesMapOf(agent.definition);
   const settings = agent ? Object.entries(agent.definition).filter(([k]) => !HIDDEN.has(k)) : [];
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-3 px-3 py-4 lg:py-8">
@@ -360,7 +290,6 @@ export function AgentView({ name }: { name: string }) {
         <>
           <AgentHeader agent={agent} isCurrent={agent.version === current} onPromote={() => setConfirming(true)} />
           <PromptCard agent={agent} />
-          {profiles && <ProfilesCard parent={agent.name} profiles={profiles} />}
           <section className={card}>
             <h2 className="m-0 mb-2 font-sans text-[15px] font-semibold">Rubric</h2>
             <Rubric rubric={agent.rubric} />

@@ -1,25 +1,8 @@
-import type { ArtifactKind } from '@quack/sdk';
 import type { Facts, Game, NewsItem, PlayerFact } from './facts.ts';
-import { cardProblems } from '../cards.ts';
 import { extractSnapTrend, marketRankLabel } from '../signals.ts';
 import { fits } from './slots.ts';
 
-/** The page reads every Sleeper job's result from this kind; `kind` inside the file says which card it is. */
-export const cardsKind: ArtifactKind = {
-  kind: 'sleeper.cards',
-  path: 'cards.json',
-  summarize(text) {
-    const c = JSON.parse(text) as { kind?: string; my_proj?: number; opp_proj?: number | null; summary?: string };
-    return c.kind === 'lineup' && typeof c.my_proj === 'number' && typeof c.opp_proj === 'number' ? `${c.my_proj} vs ${c.opp_proj} projected` : (c.summary ?? '');
-  },
-  validate(text) {
-    try {
-      return cardProblems(JSON.parse(text));
-    } catch {
-      return ['cards.json is not JSON'];
-    }
-  },
-};
+export { cardsKind } from '../cards.ts';
 
 export type PlayerRef = { id: string; name: string; pos: string; team: string | null; inj: string | null };
 export type RowSignals = { market_rank?: string; weather?: string; snap_trend?: string };

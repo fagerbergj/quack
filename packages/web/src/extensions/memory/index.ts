@@ -1,5 +1,7 @@
+import { lazy } from 'react';
 import { textArg, type Extension } from '../../extension.ts';
-import { Memory } from './Memory.tsx';
+
+const Memory = lazy(() => import('./Memory.tsx').then((m) => ({ default: m.Memory })));
 
 const ICON = 'M4 7h16M5 7v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7M3 4h18v3H3zM10 12h4';
 

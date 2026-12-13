@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from 'react';
+import type { SealedArtifact } from '../../api.ts';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
 import { NewsList, snapTone } from './parts.tsx';
@@ -248,4 +249,15 @@ export const whatIs = (r: Result) => (preview(r.job, r.card) ? 'Preview of the w
 export function Full({ r }: { r: Result }) {
   const Body = JOBS[r.job]?.View;
   return Body ? <Body c={r.card} /> : <Markdown text={(r.card.summary as string | undefined) ?? ''} />;
+}
+
+/** The card a sealed sleeper.cards artifact holds, or undefined when it is not JSON of a known kind. */
+export function cardOf(a: SealedArtifact): (Record<string, unknown> & { kind: string }) | undefined {
+  if (a.kind !== 'sleeper.cards') return undefined;
+  try {
+    const c = JSON.parse(a.content ?? '') as Record<string, unknown> | null;
+    return c && typeof c.kind === 'string' && Object.hasOwn(JOBS, c.kind) ? (c as Record<string, unknown> & { kind: string }) : undefined;
+  } catch {
+    return undefined;
+  }
 }

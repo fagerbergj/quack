@@ -1,50 +1,33 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expandProfiles, resolveWorkflowBundle, type WorkflowBundle } from './manifest.ts';
+import { resolveWorkflowBundle, type WorkflowBundle } from './manifest.ts';
 
-/** An agent bundle discovered on disk alongside its parsed aliases and expanded isolated profiles. */
+/** An agent bundle discovered on disk alongside its parsed aliases. */
 export type AgentBundleRecord = {
   name: string;
   dir: string;
   path: string;
   def: Record<string, unknown>;
   aliases: string[];
-  profiles: WorkflowBundle[];
 };
 
 /** Minimal agent shape accepted by `resolveTargetBundle` and `duplicateTargetProblems`. */
 export type TargetAgentLike = {
   name: string;
   aliases?: readonly string[];
-  profiles?: readonly WorkflowBundle[];
 };
 
-/** Result of resolving a target name across agents, profiles, and contributed workflows. */
+/** Result of resolving a target name across agents and contributed workflows. */
 export type ResolvedBundleTarget<A extends TargetAgentLike = AgentBundleRecord> =
   | { kind: 'agent'; name: string; bundle: A }
-  | { kind: 'profile' | 'workflow'; name: string; bundle: WorkflowBundle };
+  | { kind: 'workflow'; name: string; bundle: WorkflowBundle };
 
 const stringAliases = (raw: unknown): string[] =>
   Array.isArray(raw) ? raw.filter((a): a is string => typeof a === 'string') : [];
 
 const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-function readOptionalText(path: string | undefined): string {
-  if (!path) return '';
-  try { return readFileSync(path, 'utf8'); }
-  catch { return ''; }
-}
-
-/** Expands `profiles` for a bundle directory, reading `def.prompt` only when a profile sets `inheritPrompt: true`. */
-export function expandBundleProfiles(dir: string, def: Record<string, unknown>, statusOverride?: 'draft' | 'promoted'): WorkflowBundle[] {
-  const raw = def.profiles;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-  const needsPrompt = Object.values(raw as Record<string, { inheritPrompt?: boolean }>).some((p) => p?.inheritPrompt);
-  const basePrompt = readOptionalText(needsPrompt && typeof def.prompt === 'string' ? join(dir, def.prompt) : undefined);
-  return expandProfiles(statusOverride ? { ...def, status: statusOverride } : def, basePrompt);
-}
-
-/** Loads every parseable `<agentsDir>/<dir>/agent.json`, sorted deterministically by directory name, with expanded profiles. */
+/** Loads every parseable `<agentsDir>/<dir>/agent.json`, sorted deterministically by directory name. */
 export function loadAgentBundles(agentsDir: string, filter?: (def: Record<string, unknown>, path: string) => boolean): AgentBundleRecord[] {
   if (!existsSync(agentsDir)) return [];
   const entries = readdirSync(agentsDir, { withFileTypes: true })
@@ -60,12 +43,12 @@ export function loadAgentBundles(agentsDir: string, filter?: (def: Record<string
     catch { continue; }
     if (filter && !filter(def, path)) continue;
     const name = typeof def.name === 'string' ? def.name : entry.name;
-    out.push({ name, dir, path, def, aliases: stringAliases(def.aliases), profiles: expandBundleProfiles(dir, def) });
+    out.push({ name, dir, path, def, aliases: stringAliases(def.aliases) });
   }
   return out;
 }
 
-/** Resolves a target id by single precedence: exact agent name, agent alias, profile name/alias, then workflow name/alias. */
+/** Resolves a target id by single precedence: exact agent name, agent alias, then workflow name/alias. */
 export function resolveTargetBundle<A extends TargetAgentLike>(
   agents: readonly A[],
   workflows: readonly WorkflowBundle[],
@@ -73,8 +56,6 @@ export function resolveTargetBundle<A extends TargetAgentLike>(
 ): ResolvedBundleTarget<A> | undefined {
   const agent = agents.find((a) => a.name === name) ?? agents.find((a) => a.aliases?.includes(name));
   if (agent) return { kind: 'agent', name: agent.name, bundle: agent };
-  const profile = resolveWorkflowBundle(agents.flatMap((a) => a.profiles ?? []), name);
-  if (profile) return { kind: 'profile', name: profile.name, bundle: profile };
   const workflow = resolveWorkflowBundle(workflows, name);
   return workflow && { kind: 'workflow', name: workflow.name, bundle: workflow };
 }
@@ -82,7 +63,7 @@ export function resolveTargetBundle<A extends TargetAgentLike>(
 function claimList(
   owners: Map<string, string>,
   problems: string[],
-  kind: 'agent' | 'profile' | 'workflow',
+  kind: 'agent' | 'workflow',
   items: readonly { name: string; aliases?: readonly string[] }[],
 ) {
   for (const item of items) {
@@ -95,12 +76,11 @@ function claimList(
   }
 }
 
-/** Reports target or alias collisions across agents, their profiles, and contributed workflows. */
+/** Reports target or alias collisions across agents and contributed workflows. */
 export function duplicateTargetProblems(agents: readonly TargetAgentLike[], workflows: readonly WorkflowBundle[]): string[] {
   const owners = new Map<string, string>();
   const problems: string[] = [];
   claimList(owners, problems, 'agent', agents);
-  claimList(owners, problems, 'profile', agents.flatMap((a) => a.profiles ?? []));
   claimList(owners, problems, 'workflow', workflows);
   return problems;
 }

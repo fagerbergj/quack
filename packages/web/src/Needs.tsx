@@ -2,8 +2,9 @@ import { useState } from 'react';
 import { approvalOf, decideApproval, listAsks, questionOf, type Approval, type Ask } from './api.ts';
 import { useRunAgain } from './Failures.tsx';
 import { Args } from './JsonView.tsx';
+import { titleOf } from './kinds.ts';
 import { QuestionCard } from './Questions.tsx';
-import { age, failedLine, needId, titleOf, type Row } from './sessions.ts';
+import { age, failedLine, needId, type Row } from './sessions.ts';
 import { useLoad } from './useLoad.ts';
 
 const btn = 'min-h-11 cursor-pointer rounded-lg px-3 text-xs lg:min-h-0 lg:py-1';
