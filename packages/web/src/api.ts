@@ -17,7 +17,7 @@ export type Session = {
   pendingAsks: number; /** Asks a person answered whose answer the session is checking; they wait on no one. */ checkingAsks?: number; oldestAskAt?: string; waiting?: ModelWait; lastRun?: { outcome: 'succeeded' | 'denied' | 'failed' | 'aborted'; endedAt: string; failedSteps: Failure[] };
 };
 export const spendOf = (s: Pick<Session, 'cost' | 'tokens'>): Spend => ({ cost: Number(s.cost.amountMicros) / 1e6, tokens: s.tokens });
-export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string; profiles?: string[] };
+export type AgentSummary = { name: string; version: number; status: 'draft' | 'promoted'; model?: string; description?: string };
 export type WorkflowSummary = { name: string; description?: string; retention?: { idleDays: number }; aliases?: string[] };
 export type RubricCheck = { label?: string; weight?: number | 'gate' };
 export type AgentRubric = { criteria: Array<{ id: string; checks: RubricCheck[] }> };
@@ -78,7 +78,7 @@ export async function listWorkflows(): Promise<WorkflowSummary[]> {
 }
 export async function listTargets(): Promise<{ agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] }> {
   const [agents, workflows] = await Promise.all([listAgents(), listWorkflows()]);
-  const targets = [...new Set([...agents.flatMap((a) => [a.name, ...(a.profiles ?? [])]), ...workflows.map((w) => w.name)])].sort();
+  const targets = [...new Set([...agents.map((a) => a.name), ...workflows.map((w) => w.name)])].sort();
   return { agents, workflows, targets };
 }
 export const getAgent = async (name: string, version?: number) => json<AgentDetail>(await apiFetch(`agents/${encodeURIComponent(name)}${version === undefined ? '' : `?version=${version}`}`));

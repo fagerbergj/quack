@@ -5,14 +5,14 @@ import { dirname, join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
-import { duplicateTargetProblems, expandBundleProfiles, resolveTargetBundle, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
+import { duplicateTargetProblems, resolveTargetBundle, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
 import { keepVersion, readBundle, SAFE_NAME, STORE, versionDir, type AgentDetail, type RubricFor } from './agent-bundle.ts';
 
 export type AgentStatus = 'draft' | 'promoted';
-export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string; profiles?: string[] };
+export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string };
 export type WorkflowInfo = { name: string; description?: string; retention?: { idleDays: number }; aliases?: readonly string[] };
 export type AgentView = AgentDetail & { /** Every version the host holds a copy of, newest first: those it has loaded since the version store began, and those sessions pinned. */ versions: Array<{ version: number; status: AgentStatus }> };
 
@@ -101,7 +101,7 @@ export async function readSessionTrust(dataDir: string, key: string): Promise<Tr
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const readText = (path: string) => readFile(path, 'utf8').catch(() => undefined);
-const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; prompt?: unknown; profiles?: unknown; retention?: { idleDays?: unknown } } | null;
+const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; prompt?: unknown; retention?: { idleDays?: unknown } } | null;
 
 // Content hash of a bundle directory (minus its version.lock), so two copies of one agent version can be compared.
 export async function digest(dir: string): Promise<string> {
@@ -187,9 +187,9 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     await keepVersion(opts.dataDir, dir, opts.rubricFor);
     await firstDigest(name, version, await digest(dir));
   }
-  type RegistryEntry = AgentInfo & { path: string; retention?: unknown; aliases?: string[]; profileBundles?: WorkflowBundle[] };
+  type RegistryEntry = AgentInfo & { path: string; retention?: unknown; aliases?: string[] };
 
-  const toTargets = (all: readonly RegistryEntry[]) => all.map((entry) => ({ name: entry.name, aliases: entry.aliases, profiles: entry.profileBundles, entry }));
+  const toTargets = (all: readonly RegistryEntry[]) => all.map((entry) => ({ name: entry.name, aliases: entry.aliases, entry }));
   let lastDuplicateWarning = '';
 
   function warnDuplicates(entries: readonly RegistryEntry[]) {
@@ -216,11 +216,9 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
       await kept.get(id);
       const status: AgentStatus = def.status === 'promoted' || (await exists(join(versionDir(opts.dataDir, def.name, def.version), 'promoted'))) ? 'promoted' : 'draft';
       const aliases = Array.isArray(def.aliases) ? def.aliases.filter((a: unknown): a is string => typeof a === 'string') : undefined;
-      const profileBundles = expandBundleProfiles(dir, def as Record<string, unknown>, status);
       return {
         name: def.name, version: def.version, status, path, retention: def.retention?.idleDays,
         ...(aliases?.length && { aliases }),
-        ...(profileBundles.length && { profiles: profileBundles.map((p) => p.name), profileBundles }),
         ...(typeof def.model === 'string' && { model: def.model }),
         ...(typeof def.description === 'string' && { description: def.description }),
       };
@@ -440,7 +438,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     return url;
   }
 
-  const agents = async () => (await registry()).map(({ name, version, status, model, description, profiles }) => ({ name, version, status, ...(model && { model }), ...(description && { description }), ...(profiles?.length && { profiles }) }));
+  const agents = async () => (await registry()).map(({ name, version, status, model, description }) => ({ name, version, status, ...(model && { model }), ...(description && { description }) }));
   const workflows = async (): Promise<WorkflowInfo[]> => workflowList.map(({ name, description, retention, aliases }) => ({ name, ...(description && { description }), ...(retention && { retention }), ...(aliases?.length && { aliases: [...aliases] }) }));
 
   function synthesizedView(wf: WorkflowBundle, version?: number): AgentView | undefined {
@@ -452,7 +450,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
   }
 
   // Stored versions come first (they carry the rubric); a version only a session pinned fills in beneath.
-  // An unversioned lookup of a retired alias, profile, or workflow resolves to its canonical target so retention and promotion checks follow it.
+  // An unversioned lookup of a retired alias or workflow resolves to its canonical target so retention and promotion checks follow it.
   async function agent(name: string, version?: number): Promise<AgentView | undefined> {
     if (!SAFE_NAME.test(name)) return undefined;
     const exact = (await registry()).find((a) => a.name === name);
