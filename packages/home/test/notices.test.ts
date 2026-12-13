@@ -14,13 +14,13 @@ const ended = (id: string, outcome: 'succeeded' | 'failed', failedSteps: Array<{
   ({ seq: 9, id, at: 0, type: 'run.ended', data: { run: 1, outcome, failedSteps } });
 
 // The distributor as Home's app reaches it in process: one session row and its newest artifact, and the invocations it is sent.
-async function home(dbPath?: string, now: () => number = () => 0) {
+async function home(dbPath?: string, now: () => number = () => 0, onPost?: () => Response) {
   const path = dbPath ?? join(await mkdtemp(join(tmpdir(), 'quack-home-app-')), 'home.sqlite');
   if (!dbPath) dirs.push(join(path, '..'));
   const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const url = String(input);
-    if (init?.method === 'POST') return sent.push({ url, body: JSON.parse(String(init.body)) }), Response.json({ submissionId: '1', status: 'placed' });
+    if (init?.method === 'POST') return sent.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') }), onPost ? onPost() : Response.json({ submissionId: '1', status: 'placed' });
     if (url.includes('/artifacts')) return Response.json({ artifacts: [{ kind: 'sleeper.waivers', version: 2, summary: 'Add Puka Nacua, drop a kicker' }] });
     return Response.json({ sessions: [{ title: 'Waivers week 9' }] });
   };
@@ -125,4 +125,19 @@ test('a run.ended event arriving as a drain pass finishes is not stranded', asyn
   } finally {
     db.close();
   }
+});
+
+test('a permanent 4xx on one notice does not head-of-line block later notices, and /started accepts query strings', async () => {
+  let attempt = 0;
+  const h = await home(undefined, undefined, () => {
+    attempt++;
+    return new Response(attempt === 1 ? 'bad' : 'ok', { status: attempt === 1 ? 400 : 200 });
+  });
+  const qs = await h.call('http://app/started?v=1', { method: 'POST', body: JSON.stringify({ key: 'research:a' }) });
+  assert.equal(qs.status, 200);
+  await h.started('research:b');
+  h.hear('research:a', ended('e1', 'succeeded'));
+  h.hear('research:b', ended('e2', 'succeeded'));
+  await h.app.stop!();
+  assert.equal(attempt, 2, 'second notice should still be delivered after first gets permanent 400');
 });

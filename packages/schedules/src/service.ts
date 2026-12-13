@@ -92,7 +92,7 @@ function resolveActionParams(params: ActionParams | undefined, vars: Record<stri
   return out;
 }
 
-export function createSchedulesService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; stop(): void } {
+export function createSchedulesService(config: ServiceConfig): App & { tick(): Promise<void>; dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult>; stop(): Promise<void> } {
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
   const store = openSchedulesStore(config.dbPath);
@@ -259,12 +259,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const targetKey = renderStrictTemplate(s.sessionKey!, vars)?.trim();
     if (!targetKey) return;
     const scopedVars = { ...vars, sessionKey: targetKey };
-    const dedupeKey = s.dedupeKey ? renderTemplate(s.dedupeKey, scopedVars) : event.id;
+    const dedupeKey = s.dedupeKey ? renderStrictTemplate(s.dedupeKey, scopedVars) : event.id;
     if (!dedupeKey || store.hasRun(s.id, dedupeKey)) return;
     if (!(await checkSessionGate(s, targetKey, dedupeKey, out))) return;
 
     const maxRounds = s.on?.when?.maxRounds;
-    const roundKey = maxRounds ? renderTemplate(s.on?.when?.roundKey ?? '{{sessionKey}}', scopedVars) : undefined;
+    const roundKey = maxRounds ? renderStrictTemplate(s.on?.when?.roundKey ?? '{{sessionKey}}', scopedVars) : undefined;
+    if (maxRounds && !roundKey) return;
     if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
       store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
       out.capped++;
@@ -285,7 +286,19 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     store.setLink(`pr:${m[1]}#${m[2]}`, session, now().toISOString(), { prUrl: d.link, kind: d.kind });
   }
 
-  async function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
+  const inflight = new Set<Promise<unknown>>();
+  function track<T>(p: Promise<T>): Promise<T> {
+    inflight.add(p);
+    const done = () => { inflight.delete(p); };
+    p.then(done, done);
+    return p;
+  }
+
+  function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
+    return track(dispatchEventInner(session, event));
+  }
+
+  async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
     if (event.type === 'run.ended' && session) await drainPending(session);
     const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
@@ -332,7 +345,8 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const deleted: string[] = [];
     const refused: Array<{ key: string; status: number }> = [];
     for (const key of due) {
-      const r = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(key)}`, { method: 'DELETE', headers: { authorization: `Bearer ${config.distributorToken}` } });
+      const headers = config.distributorToken ? { authorization: `Bearer ${config.distributorToken}` } : undefined;
+      const r = await doFetch(`${config.distributorUrl}/sessions/${encodeURIComponent(key)}`, { method: 'DELETE', ...(headers && { headers }) });
       if (r.ok) deleted.push(key);
       else refused.push({ key, status: r.status });
     }
@@ -360,7 +374,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const s = JSON.parse(r.def) as Schedule;
     return {
       ...s,
-      lastRun: s.on ? store.lastFiredAt(r.id) : (store.runsOf(r.id, 'fired').at(-1) ?? null),
+      lastRun: s.on ? store.lastFiredAt(r.id) : store.lastFiredOccurrence(r.id),
       nextRun: s.enabled === false ? null : (nextAfter(s, now())?.toISOString() ?? null),
       missedRuns: store.runsOf(r.id, 'missed'),
       ...(s.on && { rounds: store.listRounds(r.id) }),
@@ -475,10 +489,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   let timer: NodeJS.Timeout | undefined;
   let stopped = false;
   const loop = (): Promise<void> =>
-    tick()
+    track(tick())
       .catch((err) => console.error(`schedules: tick failed: ${err}`))
       .finally(() => {
-        if (!stopped) timer = setTimeout(loop, config.tickMs ?? 10_000);
+        if (!stopped) {
+          timer = setTimeout(() => { void loop(); }, config.tickMs ?? 10_000);
+          timer.unref();
+        }
       });
   return {
     handle,
@@ -489,7 +506,11 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       stopped = true;
       clearTimeout(timer);
       unsubscribe?.();
-      store.close();
+      if (inflight.size === 0) {
+        store.close();
+        return Promise.resolve();
+      }
+      return Promise.allSettled(inflight).then(() => { store.close(); });
     },
   };
 }
