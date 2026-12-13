@@ -3,13 +3,13 @@ import type { SealedArtifact } from './api.ts';
 import { JsonView, parseJson } from './JsonView.tsx';
 
 /** Draws an extension's rendering of an artifact; if it throws, a plain fallback shows instead of taking the session view down. */
-export class ArtifactBoundary extends Component<{ artifact: SealedArtifact; children: ReactNode }, { failed: boolean }> {
-  override state = { failed: false };
+export class ArtifactBoundary extends Component<{ artifact: SealedArtifact; children: ReactNode }, { failed: boolean; artifact: SealedArtifact }> {
+  override state = { failed: false, artifact: this.props.artifact };
   static getDerivedStateFromError() {
     return { failed: true };
   }
-  override componentDidUpdate(prev: { artifact: SealedArtifact }) {
-    if (this.state.failed && prev.artifact !== this.props.artifact) this.setState({ failed: false });
+  static getDerivedStateFromProps(props: { artifact: SealedArtifact }, state: { failed: boolean; artifact: SealedArtifact }) {
+    return props.artifact !== state.artifact ? { failed: false, artifact: props.artifact } : null;
   }
   override render() {
     if (!this.state.failed) return this.props.children;

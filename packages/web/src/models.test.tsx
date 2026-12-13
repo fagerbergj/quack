@@ -8,7 +8,7 @@ const MODELS = { models: [{ name: 'local/flash', contextWindow: 262144 }, { name
 
 useHarness(() => ({ 'GET /sessions': { sessions: [] }, 'GET /agents': { agents: [] }, 'GET /asks': { asks: [] }, 'GET /models': MODELS }));
 
-const patches = (path: string) => fetchMock.mock.calls.filter(([url, init]) => url === path && init?.method === 'PATCH').map(([, init]) => JSON.parse(String(init!.body)));
+const patches = (path: string) => fetchMock.mock.calls.filter(([url, init]) => url === path && init?.method === 'PATCH').map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : ''));
 
 function openSession() {
   location.hash = '#/s/ui%3Au1';

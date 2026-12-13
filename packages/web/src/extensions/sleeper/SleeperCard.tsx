@@ -10,7 +10,7 @@ import type { Result } from './week.ts';
 export function SleeperCard({ a, card }: { a: SealedArtifact; card: Record<string, unknown> }) {
   const key = useContext(SessionKeyContext) ?? '';
   if (card.kind === 'lineup') return <LineupCard card={card as unknown as Card} artifact={a} sessionKey={key} />;
-  const r: Result = { key, week: card.week as number, job: String(card.kind), running: false, artifact: a, card };
+  const r: Result = { key, week: card.week as number, job: typeof card.kind === 'string' ? card.kind : '', running: false, artifact: a, card };
   const title = titleOf(r);
   return (
     <article aria-label={title} className="overflow-hidden rounded-[22px] border border-line bg-surface shadow-card">

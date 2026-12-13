@@ -1,14 +1,54 @@
 import type { ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb } from '../../Markdown.tsx';
-import { snapTone, weekday } from './parts.tsx';
+import { snapTone, weekday, type News } from './parts.tsx';
 
-type Card = Record<string, any>;
+export type CardData = Record<string, unknown>;
+export type PlayerRef = { id?: string; name: string; pos: string | null; team?: string | null; inj?: string | null };
+export type RecordRow = { wins: number; losses: number; ties?: number };
+export type WaiverSize = { kind: string; bid?: number; pct?: number };
+export type WaiverDrop = { player: PlayerRef; role?: string };
+export type WaiverCandidateData = {
+  rank: number; player: PlayerRef; proj: number; owned_pct?: number | null; bye?: number | null;
+  breakout?: boolean; market_rank?: string; snap_trend?: string; playoff_sched?: string;
+  size?: WaiverSize; drop?: WaiverDrop; why: string; news?: News;
+};
+export type WaiversCard = {
+  summary: string; waiver_type: string; faab_left?: number | null; my_priority?: number | null; teams?: number;
+  candidates: WaiverCandidateData[]; also_checked?: Array<{ player: PlayerRef; why: string }>;
+};
+export type TradeDeal = { partner?: { team: string }; give?: { name: string }; get?: { name: string }; note: string; news?: News };
+export type TradesCard = { summary: string; suggestions?: TradeDeal[] };
+export type TrendItem = { kind: string; player?: PlayerRef; text: string; link?: string; source?: string };
+export type TrendsCard = { summary: string; since?: string; items?: TrendItem[]; source_note?: string };
+type Side = { team: string; pts: number };
+export type DigestGame = { id: string | number; mine?: boolean; home: Side; away: Side; note: string };
+export type StandingRow = RecordRow & { rosterId: string | number; rank: number; team: string; in_playoff_line?: boolean };
+export type DigestCard = {
+  summary: string; past?: boolean; games?: DigestGame[];
+  playoff_line?: { remaining_weeks?: number | null; standings: StandingRow[] }; source_note?: string;
+};
+export type MissRow = {
+  swing?: number; pts?: number; over_pts?: number; better?: { name: string }; started?: { name: string };
+  name?: string; over_name?: string; knowable?: boolean; why: string;
+};
+export type RetroCard = {
+  bye?: boolean; summary?: string; won?: boolean; started: number; opp?: number | null; opponent?: string;
+  best: number; left: number; misses?: MissRow[]; waiver_misses?: MissRow[]; lessons?: string[];
+};
+export type CitedPick = { pick: number; player: PlayerRef; drafted_as: number; finished: number; verdict: string };
+export type SeasonWeek = { week?: number; result?: string | null; started?: number; opp?: number | null; left?: number; best?: number };
+export type SeasonRow = RecordRow & {
+  season: string | number; in_progress?: boolean; champion?: string; pf_rank?: number; pa_rank?: number;
+  eff?: number | null; left_total: number; draft?: Array<{ verdict: string }>; note?: string; cited?: CitedPick[]; weeks?: SeasonWeek[];
+};
+export type HistoryCard = { summary: string; seasons?: SeasonRow[] };
+
 /** A job's closed card: its own shape, drawn from the card fields alone. `team` is the user's team, when the page knows it. */
-export type Shape = { c: Card; team?: string };
+export type Shape = { c: CardData; team?: string };
 
 export const pts = (n: number) => String(Math.round(n * 100) / 100);
-export const record = (s: Card) => `${s.wins}-${s.losses}${s.ties ? `-${s.ties}` : ''}`;
+export const record = (s: RecordRow) => `${s.wins}-${s.losses}${s.ties ? `-${s.ties}` : ''}`;
 // Trend text carries Sleeper player ids ("4881 Lamar Jackson: ..."), which mean nothing to a reader.
 export const unid = (t: string) => t.replace(/\b(?!(?:19|20)\d{2}(?!\d))\d{4,5}(?:\/\d{4,5})*:?\s+(?=[A-Z])/g, '').replace(/\b\d{4,5}(?:\/\d{4,5})+:?\s*/g, '');
 export const KINDS: Record<string, string> = { injury: 'Injuries & practice', waiver: 'Wire & breakouts', news: 'Role shifts', note: 'Notes' };
@@ -23,23 +63,33 @@ const Bar = ({ pct, tone }: { pct: number; tone: string }) => (
 const Swatch = ({ tone }: { tone: string }) => <span aria-hidden="true" className={`mr-1.5 inline-block h-2.5 w-2.5 rounded-[3px] ${tone}`} />;
 const big = 'font-display font-semibold tabular-nums tracking-[-0.02em]';
 
-function waiverMeta(c: Card): string | undefined {
+function waiverMeta(raw: CardData): string | undefined {
+  const c = raw as WaiversCard;
   if (c.waiver_type === 'faab') return c.faab_left != null ? `$${c.faab_left} FAAB left` : undefined;
   return c.my_priority == null ? undefined : `Priority ${c.my_priority} of ${c.teams}`;
 }
 
 /** The header line beside a closed card's title. */
-export const metas: Record<string, (c: Card) => string | undefined> = {
+export const metas: Record<string, (c: CardData) => string | undefined> = {
   waivers: waiverMeta,
   // A bare date is midday UTC so it names the same day in the league zone.
-  trends: (c) => (c.since ? `Since ${weekday(Date.parse(`${c.since}T12:00:00Z`))}` : undefined),
-  digest: (c) => (c.playoff_line?.remaining_weeks == null ? undefined : `${plural(c.playoff_line.remaining_weeks, 'week')} to the playoffs`),
-  history: (c) => (c.seasons ? plural(c.seasons.length, 'season') : undefined),
+  trends: (raw) => {
+    const c = raw as TrendsCard;
+    return c.since ? `Since ${weekday(Date.parse(`${c.since}T12:00:00Z`))}` : undefined;
+  },
+  digest: (raw) => {
+    const c = raw as DigestCard;
+    return c.playoff_line?.remaining_weeks == null ? undefined : `${plural(c.playoff_line.remaining_weeks, 'week')} to the playoffs`;
+  },
+  history: (raw) => {
+    const c = raw as HistoryCard;
+    return c.seasons ? plural(c.seasons.length, 'season') : undefined;
+  },
 };
 
-export const faabBid = (x: Card): string | undefined => (x.size?.kind === 'faab' ? `$${x.size.bid} FAAB (${x.size.pct}%)` : undefined);
+export const faabBid = (x: Pick<WaiverCandidateData, 'size'>): string | undefined => (x.size?.kind === 'faab' ? `$${x.size.bid} FAAB (${x.size.pct}%)` : undefined);
 
-function Claim({ x }: { x: Card }) {
+function Claim({ x }: { x: WaiverCandidateData }) {
   const drop = x.drop;
   const bid = faabBid(x);
   return (
@@ -65,7 +115,8 @@ function Claim({ x }: { x: Card }) {
   );
 }
 
-function Waivers({ c }: Shape) {
+function Waivers({ c: raw }: Shape) {
+  const c = raw as WaiversCard;
   const top = c.candidates?.[0];
   const also = c.also_checked?.length ?? 0;
   return (
@@ -79,9 +130,10 @@ function Waivers({ c }: Shape) {
 
 const DOWN = /^(out|ir|doubtful|pup|sus)/i;
 const dirs = { down: ['↓', 'bg-danger-bg text-danger'], up: ['↑', 'bg-success-bg text-success'], flat: ['?', 'bg-soft text-muted'] } as const;
-const dirOf = (i: Card) => (i.kind === 'waiver' ? dirs.up : DOWN.test(i.player?.inj ?? '') ? dirs.down : dirs.flat);
+type NamedTrendItem = TrendItem & { player: PlayerRef };
+const dirOf = (i: NamedTrendItem) => (i.kind === 'waiver' ? dirs.up : DOWN.test(i.player.inj ?? '') ? dirs.down : dirs.flat);
 
-function Chips({ items }: { items: Card[] }) {
+function Chips({ items }: { items: NamedTrendItem[] }) {
   return (
     <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
       {items.map((i, n) => {
@@ -107,7 +159,7 @@ export function addsOf(text: string): number | undefined {
 }
 const short = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
-function Adds({ rows }: { rows: Array<{ i: Card; n: number }> }) {
+function Adds({ rows }: { rows: Array<{ i: NamedTrendItem; n: number }> }) {
   const ranked = rows.toSorted((a, b) => b.n - a.n);
   const top = ranked[0]?.n || 1;
   return (
@@ -123,25 +175,25 @@ function Adds({ rows }: { rows: Array<{ i: Card; n: number }> }) {
   );
 }
 
-function TrendGroup({ kind, items }: { kind: string; items: Card[] }) {
+function TrendGroup({ kind, items }: { kind: string; items: NamedTrendItem[] }) {
   const rows = items.map((i) => ({ i, n: addsOf(i.text ?? '') }));
   const chart = kind === 'waiver' && rows.every((r) => r.n !== undefined);
   return (
     <section className="flex flex-col gap-1.5">
       <Label>{chart ? `${KINDS.waiver} · adds` : (KINDS[kind] ?? sentence(kind))}</Label>
-      {chart ? <Adds rows={rows as Array<{ i: Card; n: number }>} /> : <Chips items={items} />}
+      {chart ? <Adds rows={rows as Array<{ i: NamedTrendItem; n: number }>} /> : <Chips items={items} />}
     </section>
   );
 }
 
-function Trends({ c }: Shape) {
-  const items: Card[] = (c.items ?? []).filter((i: Card) => i.player?.name);
+function Trends({ c: raw }: Shape) {
+  const c = raw as TrendsCard;
+  const items = (c.items ?? []).filter((i): i is NamedTrendItem => Boolean(i.player?.name));
   const kinds = [...new Set(items.map((i) => String(i.kind)))];
   if (!kinds.length) return c.summary ? <Blurb text={c.summary} /> : null;
   return <>{kinds.map((k) => <TrendGroup key={k} kind={k} items={items.filter((i) => i.kind === k)} />)}</>;
 }
 
-type Side = { team: string; pts: number };
 const fixed = (n: number) => Number(n).toFixed(2);
 
 function Team({ s, lead, proj, right }: { s: Side; lead: boolean; proj: boolean; right?: boolean }) {
@@ -154,8 +206,8 @@ function Team({ s, lead, proj, right }: { s: Side; lead: boolean; proj: boolean;
   );
 }
 
-function Scoreline({ g, team, proj }: { g: Card; team?: string; proj: boolean }) {
-  const [me, them] = (same(g.away.team, team) ? [g.away, g.home] : [g.home, g.away]) as [Side, Side];
+function Scoreline({ g, team, proj }: { g: DigestGame; team?: string; proj: boolean }) {
+  const [me, them] = same(g.away.team, team) ? [g.away, g.home] : [g.home, g.away];
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2.5 rounded-2xl bg-soft p-3.5">
       <Team s={me} lead={me.pts >= them.pts} proj={proj} />
@@ -165,13 +217,13 @@ function Scoreline({ g, team, proj }: { g: Card; team?: string; proj: boolean })
   );
 }
 
-function Games({ games, proj }: { games: Card[]; proj: boolean }) {
+function Games({ games, proj }: { games: DigestGame[]; proj: boolean }) {
   return (
     <section className="flex flex-col gap-1.5">
       <Label>{proj ? 'Other games · projected' : 'Other games'}</Label>
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[12.5px]">
         {games.map((g) => {
-          const [a, b] = (g.home.pts >= g.away.pts ? [g.home, g.away] : [g.away, g.home]) as [Side, Side];
+          const [a, b] = g.home.pts >= g.away.pts ? [g.home, g.away] : [g.away, g.home];
           return (
             <li key={g.id} className="grid grid-cols-[minmax(0,1fr)_auto_auto_minmax(0,1fr)] items-center gap-2 whitespace-nowrap">
               <span className="truncate text-right font-semibold">{a.team.trim()}</span>
@@ -189,7 +241,7 @@ function Games({ games, proj }: { games: Card[]; proj: boolean }) {
 const cut = "flex items-center gap-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-warning before:flex-1 before:border-t-[1.5px] before:border-dashed before:border-warning before:content-[''] after:flex-1 after:border-t-[1.5px] after:border-dashed after:border-warning after:content-['']";
 
 // The line falls after the last team inside it, and only when someone sits below.
-function Ladder({ rows, team }: { rows: Card[]; team?: string }) {
+function Ladder({ rows, team }: { rows: StandingRow[]; team?: string }) {
   const last = rows.findLastIndex((s) => s.in_playoff_line);
   return (
     <ol aria-label="Standings" className="m-0 flex list-none flex-col p-0 text-[12.5px]">
@@ -204,8 +256,9 @@ function Ladder({ rows, team }: { rows: Card[]; team?: string }) {
 }
 
 // A preview's numbers are projections and say so; a recap (past) is the same shape with final scores.
-function Digest({ c, team }: Shape) {
-  const games: Card[] = c.games ?? [];
+function Digest({ c: raw, team }: Shape) {
+  const c = raw as DigestCard;
+  const games = c.games ?? [];
   const mine = games.find((g) => g.mine);
   const proj = c.past === false;
   const others = games.filter((g) => g !== mine);
@@ -221,13 +274,13 @@ function Digest({ c, team }: Shape) {
 }
 
 type Swing = { d: number; text: string; why: string };
-const known = (m: Card) => (m.knowable ? 'knowable' : 'not knowable');
-const swings = (c: Card): Swing[] => [
-  ...(c.misses ?? []).map((m: Card) => ({ d: m.swing, text: `${m.better?.name} over ${m.started?.name}`, why: `lineup · ${known(m)}` })),
-  ...(c.waiver_misses ?? []).map((m: Card) => ({ d: m.pts - m.over_pts, text: `${m.name} over ${m.over_name}`, why: `waiver · ${known(m)}` })),
+const known = (m: MissRow) => (m.knowable ? 'knowable' : 'not knowable');
+const swings = (c: RetroCard): Swing[] => [
+  ...(c.misses ?? []).map((m) => ({ d: m.swing ?? 0, text: `${m.better?.name} over ${m.started?.name}`, why: `lineup · ${known(m)}` })),
+  ...(c.waiver_misses ?? []).map((m) => ({ d: (m.pts ?? 0) - (m.over_pts ?? 0), text: `${m.name} over ${m.over_name}`, why: `waiver · ${known(m)}` })),
 ].sort((a, b) => b.d - a.d).slice(0, 3);
 
-function Swings({ c }: Shape) {
+function Swings({ c }: { c: RetroCard }) {
   const top = swings(c);
   if (!top.length) return null;
   return (
@@ -248,11 +301,12 @@ function Swings({ c }: Shape) {
 
 const bench = 'bg-[repeating-linear-gradient(135deg,var(--color-mark)_0_4px,transparent_4px_8px)]';
 
-function Retro({ c }: Shape) {
+function Retro({ c: raw }: Shape) {
+  const c = raw as RetroCard;
   if (c.bye) return <Blurb text={c.summary ?? 'Bye week.'} />;
   const pct = (n: number) => `${c.best > 0 ? (n / c.best) * 100 : 0}%`;
   const played = c.opp != null;
-  const against = [played && `to ${pts(c.opp)}`, c.opponent && `vs ${c.opponent}`].filter(Boolean).join(' ');
+  const against = [played && `to ${pts(c.opp!)}`, c.opponent && `vs ${c.opponent}`].filter(Boolean).join(' ');
   return (
     <>
       <p className="m-0 flex flex-wrap items-baseline gap-x-2.5">
@@ -275,9 +329,9 @@ function Retro({ c }: Shape) {
 
 const RESULT: Record<string, string> = { W: 'bg-success', L: 'bg-danger/50', T: 'bg-muted' };
 
-function Season({ s }: { s: Card }) {
-  const weeks: Card[] = s.weeks ?? [];
-  const cells = Array.from({ length: Math.max(14, weeks.length) }, (_, i) => weeks[i]?.result as string | undefined);
+function Season({ s }: { s: SeasonRow }) {
+  const weeks = s.weeks ?? [];
+  const cells = Array.from({ length: Math.max(14, weeks.length) }, (_, i) => weeks[i]?.result ?? undefined);
   return (
     <li className="grid grid-cols-[auto_3.2em_minmax(0,1fr)_3.4em] items-center gap-2.5 whitespace-nowrap text-[12.5px]">
       <span className={`font-semibold ${s.in_progress ? 'text-accent-ink' : ''}`}>{s.season}</span>
@@ -290,10 +344,11 @@ function Season({ s }: { s: Card }) {
   );
 }
 
-function History({ c }: Shape) {
+function History({ c: raw }: Shape) {
+  const c = raw as HistoryCard;
   return (
     <>
-      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">{(c.seasons ?? []).map((s: Card) => <Season key={s.season} s={s} />)}</ul>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">{(c.seasons ?? []).map((s) => <Season key={s.season} s={s} />)}</ul>
       <p aria-hidden="true" className="m-0 flex flex-wrap justify-between gap-x-3 text-[12px] text-muted">
         <span><Swatch tone="bg-success" />Win <Swatch tone="ml-2 bg-danger/50" />Loss</span>
         <span>Lineup efficiency</span>
@@ -302,10 +357,11 @@ function History({ c }: Shape) {
   );
 }
 
-function Trades({ c }: Shape) {
+function Trades({ c: raw }: Shape) {
+  const c = raw as TradesCard;
   return (
     <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[13px]">
-      {(c.suggestions ?? []).map((d: Card, i: number) => (
+      {(c.suggestions ?? []).map((d, i) => (
         <li key={i} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span className="font-medium">{d.partner?.team}</span>
           <span className="text-ink-2"><span className="sr-only">Give </span>{d.give?.name} <span aria-hidden="true">⇄</span><span className="sr-only">, get</span> {d.get?.name}</span>

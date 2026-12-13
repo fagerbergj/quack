@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
 
 const KEY = 'quack.split.chat';
 export const CHAT_MIN = 320;
@@ -23,6 +23,14 @@ export function useSplit() {
   const row = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; w: number }>(undefined);
   const [width, setWidth] = useState(read);
+  const [rowWidth, setRowWidth] = useState<number>();
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setRowWidth(el.clientWidth || undefined));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const total = () => row.current?.clientWidth || undefined;
   const set = (w: number, save: boolean) => {
     const next = clampChat(w, total());
@@ -35,10 +43,11 @@ export function useSplit() {
     e.preventDefault();
     set(to, true);
   };
-  const move = (e: PointerEvent, save: boolean) => void (drag.current && set(drag.current.w + e.clientX - drag.current.x, save));
-  const t = total();
+  const move = (e: PointerEvent, save: boolean) => {
+    if (drag.current) set(drag.current.w + e.clientX - drag.current.x, save);
+  };
   const separator = {
-    role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize the chat', 'aria-valuemin': CHAT_MIN, 'aria-valuenow': width, 'aria-valuemax': t && t - PANE_MIN, tabIndex: 0,
+    role: 'separator', 'aria-orientation': 'vertical', 'aria-label': 'Resize the chat', 'aria-valuemin': CHAT_MIN, 'aria-valuenow': width, 'aria-valuemax': rowWidth && rowWidth - PANE_MIN, tabIndex: 0,
     onKeyDown: keys,
     onPointerDown: (e: PointerEvent<HTMLElement>) => { e.currentTarget.setPointerCapture?.(e.pointerId); drag.current = { x: e.clientX, w: width }; },
     onPointerMove: (e: PointerEvent) => move(e, false),

@@ -24,7 +24,7 @@ export async function loadRows(q?: string): Promise<Row[]> {
 export function useWorkspaceData() {
   const [rows, setRows] = useState<Row[]>();
   const [error, setError] = useState('');
-  const [now, setNow] = useState(Date.now());
+  const [now, setNow] = useState(Date.now);
   const [served, setServed] = useState<Version>();
   // A person's own change re-reads here without reopening the stream.
   const reload = useRef(() => {});
@@ -49,7 +49,12 @@ export function useWorkspaceData() {
       es.onopen = () => void refresh();
       es.addEventListener('changed', () => void refresh());
       es.addEventListener('hello', (m) => setServed(JSON.parse(m.data) as Version));
-      es.onerror = () => { if (es?.readyState === EventSource.CLOSED) (void probeSignIn(), (retry = setTimeout(open, REOPEN_MS))); };
+      es.onerror = () => {
+        if (es?.readyState === EventSource.CLOSED) {
+          void probeSignIn();
+          retry = setTimeout(open, REOPEN_MS);
+        }
+      };
     };
     reload.current = () => void refresh();
     void refresh();

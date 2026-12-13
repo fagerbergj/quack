@@ -30,7 +30,7 @@ export function agentGroups(agents: AgentSummary[]): Array<{ prefix: string; age
 
 /** The model more than half the agents run on, if any: the lead names it and a row names its own only when it differs; with none, every row names its own. */
 export function commonModel(agents: AgentSummary[]): { model?: string; all: boolean } {
-  const [model, xs = []] = [...Map.groupBy(agents, modelOf)].sort(([, x], [, y]) => y.length - x.length)[0] ?? [];
+  const [model, xs] = [...Map.groupBy(agents, modelOf)].sort(([, x], [, y]) => y.length - x.length)[0] ?? [undefined, []];
   return { model: xs.length * 2 > agents.length ? model : undefined, all: xs.length === agents.length };
 }
 

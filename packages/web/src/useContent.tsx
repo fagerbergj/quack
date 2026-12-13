@@ -36,15 +36,15 @@ export function useContent(sessionKey: string, a: SealedArtifact | undefined): C
   useEffect(() => {
     if (!missing || !key || kind === undefined || version === undefined || hash === undefined) return;
     let current = true;
-    loadContent(sessionKey, { kind, version, hash }).then(
+    void loadContent(sessionKey, { kind, version, hash }).then(
       () => current && setOutcome({ key, error: '' }),
       (e: unknown) => current && setOutcome({ key, error: e instanceof Error ? e.message : String(e) }),
     );
-    return () => void (current = false);
+    return () => { current = false; };
   }, [sessionKey, key, kind, version, hash, missing, tick]);
   const content = a?.content ?? (key ? kept.get(key) : undefined);
   const error = content === undefined && outcome && outcome.key === key ? outcome.error : '';
-  return { content, loading: missing && content === undefined && !error, error, retry: () => (setOutcome(undefined), setTick((t) => t + 1)) };
+  return { content, loading: missing && content === undefined && !error, error, retry: () => { setOutcome(undefined); setTick((t) => t + 1); } };
 }
 
 /** What stands in for a version's content until it is there: a plain loading line, or the failure with a retry. */

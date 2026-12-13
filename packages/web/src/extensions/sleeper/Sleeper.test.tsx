@@ -51,7 +51,8 @@ const card = async (name: string) => within(await screen.findByRole('article', {
 test('a card shows as soon as its own read lands, while a slow session is still booting', async () => {
   const stub = vi.mocked(fetch);
   const real = stub.getMockImplementation()!;
-  stub.mockImplementation((url, init) => (String(url).includes(encodeURIComponent(':history')) ? new Promise<Response>(() => {}) : real(url, init)));
+  const urlOf = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
+  stub.mockImplementation((url, init) => (urlOf(url).includes(encodeURIComponent(':history')) ? new Promise<Response>(() => {}) : real(url, init)));
   page();
   expect(await screen.findByRole('article', { name: 'Week 8 waivers' })).toBeInTheDocument();
   expect(screen.queryByRole('article', { name: 'League history' })).toBeNull();

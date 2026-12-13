@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState, type SubmitEvent } from 'react';
 import { Button, Card, EmptyState, Field, ListCard, PageHeader, Section, Select } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { captureCase, createDataset, getDatasetVersions, patchCase, pinDatasetVersion, type Dataset, type DatasetVersion, type EvalCase, type EvalTrack } from './api.ts';
@@ -16,7 +16,7 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
 
   const { versions, drafts } = detail;
 
-  const onCapture = async (e: FormEvent) => {
+  const onCapture = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!sessionKey.trim()) return;
     try {
@@ -85,7 +85,7 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
                 <Select
                   compact
                   aria-label={`Label for ${c.title}`}
-                  value={ds.track === 'agent' ? String(c.labels.quality ?? '') : c.labels.expectedPassed === undefined ? '' : c.labels.expectedPassed ? 'pass' : 'fail'}
+                  value={ds.track === 'agent' ? (typeof c.labels.quality === 'string' ? c.labels.quality : '') : c.labels.expectedPassed === undefined ? '' : c.labels.expectedPassed ? 'pass' : 'fail'}
                   onChange={(e) => setQuality(c, e.target.value)}
                 >
                   <option value="">Unlabeled</option>
@@ -127,7 +127,7 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
 
   const selected = datasets.find((d) => d.id === selectedId) ?? datasets[0];
 
-  const onCreate = async (e: FormEvent) => {
+  const onCreate = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
     try {

@@ -36,7 +36,7 @@ function open(status: string, comments: Comment[] = [], approvals: object[] = [p
   return screen.queryByRole('region', { name: 'Contract' }) ?? screen.getByRole('tabpanel', { name: /^Contract/ });
 }
 const bar = () => screen.getByRole('region', { name: 'Approval' });
-const sent = (method: string) => fetchMock.mock.calls.filter(([u, i]) => i?.method === method && String(u).startsWith(APP.slice(1)) || (method === 'PATCH' && String(u).includes('/asks/'))).map(([u, i]) => [String(u), i?.body && JSON.parse(String(i.body))]);
+const sent = (method: string) => fetchMock.mock.calls.filter(([u, i]) => i?.method === method && String(u).startsWith(APP.slice(1)) || (method === 'PATCH' && String(u).includes('/asks/'))).map(([u, i]) => [String(u), i?.body && JSON.parse(typeof i.body === 'string' ? i.body : '')]);
 
 test('with a mouse, a route, a field and a change row offer Comment on hover or focus, and the sheet adds a draft the bar then counts', async () => {
   pointer(false);

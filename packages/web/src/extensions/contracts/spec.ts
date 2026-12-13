@@ -18,9 +18,11 @@ export type ContractSpec = {
 };
 
 // An OpenAPI document is walked loosely; the backend lane's checks own its validity.
-export type Json = { [k: string]: any };
+export type Json = Record<string, unknown>;
 
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null;
+export const asJson = (v: unknown): Json | undefined => (isObject(v) ? v : undefined);
+export const jsonContent = (part: unknown): Json | undefined => asJson(asJson(asJson(part)?.content)?.['application/json']);
 export const factText = (f: Fact) => (typeof f === 'string' ? f : f.text);
 
 /** The spec's own version, from the row's outcome ("v3", "v3 typescript") that the seal stores, so no content is read. */
@@ -44,8 +46,8 @@ export type Operation = { method: string; path: string; ptr: string; op: Json };
 const METHODS = ['get', 'put', 'post', 'delete', 'patch'];
 
 export function operations(doc: Json): Operation[] {
-  return Object.entries((doc.paths ?? {}) as Json).flatMap(([path, item]) =>
-    METHODS.filter((m) => item[m]).map((m) => ({ method: m.toUpperCase(), path, ptr: ptr('paths', path, m), op: item[m] as Json })),
+  return Object.entries((doc.paths ?? {}) as Record<string, Json>).flatMap(([path, item]) =>
+    METHODS.filter((m) => isObject(item[m])).map((m) => ({ method: m.toUpperCase(), path, ptr: ptr('paths', path, m), op: item[m] as Json })),
   );
 }
 
@@ -55,7 +57,7 @@ export function resolve(doc: Json, schema: Json | undefined, at: string, seen: s
   const ref = schema.$ref;
   if (typeof ref !== 'string' || !ref.startsWith('#/')) return { schema, ptr: at };
   if (seen.includes(ref)) return undefined;
-  const target = ref.slice(2).split('/').map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~')).reduce<Json | undefined>((n, k) => n?.[k], doc);
+  const target = ref.slice(2).split('/').map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~')).reduce<Json | undefined>((n, k) => asJson(n?.[k]), doc);
   return resolve(doc, target, ref.slice(1), [...seen, ref]);
 }
 
@@ -101,16 +103,16 @@ const cycleRow = (name: string, type: string, depth: number, ptr: string): Field
 export function fields(doc: Json, schema: Json | undefined, at: string, depth = 0, seen: string[] = []): Field[] {
   const top = step(doc, schema, at, seen);
   if (!top || 'cycle' in top) return [];
-  const items = top.r.schema.type === 'array' ? step(doc, top.r.schema.items, `${top.r.ptr}/items`, top.seen) : undefined;
+  const items = top.r.schema.type === 'array' ? step(doc, asJson(top.r.schema.items), `${top.r.ptr}/items`, top.seen) : undefined;
   if (items && 'cycle' in items) return [cycleRow('each item', items.cycle, depth, `${top.r.ptr}/items`)];
   const base = items ?? top;
-  const required = new Set<string>(base.r.schema.required ?? []);
-  return Object.entries((base.r.schema.properties ?? {}) as Json).flatMap(([name, child]) => {
+  const required = new Set<string>(Array.isArray(base.r.schema.required) ? (base.r.schema.required as string[]) : []);
+  return Object.entries((base.r.schema.properties ?? {}) as Record<string, Json>).flatMap(([name, child]) => {
     const own = `${base.r.ptr}/properties/${esc(name)}`;
     const c = step(doc, child, own, base.seen);
     if (!c) return [];
     if ('cycle' in c) return [{ ...cycleRow(name, c.cycle, depth, own), required: required.has(name) }];
-    const f: Field = { name, type: typeOf(c.r.schema), required: required.has(name), desc: c.r.schema.description, depth, ptr: own, facts: facts(c.r.schema) };
+    const f: Field = { name, type: typeOf(c.r.schema), required: required.has(name), desc: c.r.schema.description as string | undefined, depth, ptr: own, facts: facts(c.r.schema) };
     return [f, ...fields(doc, c.r.schema, own, depth + 1, c.seen)];
   });
 }
@@ -120,8 +122,8 @@ export function paramFields(doc: Json, o: Operation): Field[] {
   return ((o.op.parameters ?? []) as Json[]).flatMap((raw, i) => {
     const p = resolve(doc, raw, `${o.ptr}/parameters/${i}`);
     if (!p) return [];
-    const s = resolve(doc, p.schema.schema, `${p.ptr}/schema`)?.schema ?? {};
-    return [{ name: p.schema.name, type: p.schema.schema ? typeOf(s) : 'string', required: Boolean(p.schema.required), desc: p.schema.description, depth: 0, ptr: p.ptr, where: p.schema.in, facts: facts(s) }];
+    const s = resolve(doc, asJson(p.schema.schema), `${p.ptr}/schema`)?.schema ?? {};
+    return [{ name: p.schema.name as string, type: p.schema.schema ? typeOf(s) : 'string', required: Boolean(p.schema.required), desc: p.schema.description as string | undefined, depth: 0, ptr: p.ptr, where: p.schema.in as string | undefined, facts: facts(s) }];
   });
 }
 
@@ -136,12 +138,13 @@ export function restPointers(doc: Json, ops: Operation[]): Set<string> {
   };
   for (const o of ops) {
     out.add(o.ptr);
-    if (Object.keys((o.op.security?.[0] ?? {}) as Json).length) out.add(`${o.ptr}/security`);
+    const sec = Array.isArray(o.op.security) ? asJson(o.op.security[0]) : undefined;
+    if (Object.keys(sec ?? {}).length) out.add(`${o.ptr}/security`);
     for (const f of paramFields(doc, o)) out.add(f.ptr);
-    schema((o.op.requestBody?.content?.['application/json'] as Json | undefined)?.schema, `${o.ptr}/requestBody/${JSON_SCHEMA}`);
-    for (const [code, res] of Object.entries((o.op.responses ?? {}) as Json)) {
+    schema(asJson(jsonContent(o.op.requestBody)?.schema), `${o.ptr}/requestBody/${JSON_SCHEMA}`);
+    for (const [code, res] of Object.entries((o.op.responses ?? {}) as Record<string, Json>)) {
       out.add(`${o.ptr}/responses/${code}`);
-      schema((res.content?.['application/json'] as Json | undefined)?.schema, `${o.ptr}/responses/${code}/${JSON_SCHEMA}`);
+      schema(asJson(jsonContent(res)?.schema), `${o.ptr}/responses/${code}/${JSON_SCHEMA}`);
     }
   }
   return out;

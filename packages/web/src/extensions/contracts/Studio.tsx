@@ -268,7 +268,8 @@ export function ContractStudio({ sessionKey, artifacts, approvals, running, deci
   const versions = useMemo(() => artifacts.filter((a) => a.kind === 'contract.spec').map((a) => ({ a, n: specVersion(a) ?? a.version })), [artifacts]);
   const newest = versions.at(-1);
   // Only the newest version carries its content on the socket; one that cannot be drawn is no contract yet.
-  const spec = useMemo(() => (newest?.a.content === undefined ? undefined : parseSpec(newest.a.content)), [newest?.a.content]);
+  const newestContent = newest?.a.content;
+  const spec = useMemo(() => (newestContent === undefined ? undefined : parseSpec(newestContent)), [newestContent]);
   // Every spec has a stand once the read answers; until then nothing is.
   const status = useMemo(() => (newest && stand(newest.a) ? (v: Version) => stand(v.a) as ReturnType<StatusOf> : undefined), [newest, stand]);
   const rejected = useRejection(sessionKey, newest?.a.version ?? 0, !!newest && status?.(newest).state === 'changes_requested');

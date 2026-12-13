@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { checkFailed, type Check, type Verdict } from './api.ts';
 import { byWhom, CheckRow, Mark } from './CheckList.tsx';
 
@@ -71,17 +71,23 @@ const doneSummary = (done: Live['checks']) => {
 export const STILL_MS = 120_000;
 const doneOf = (c: LiveCheck) => (c.units ?? 0) - (c.waiting ?? 0) - (c.escalating ?? 0);
 
-// When each running check last gained an answer; a still check sends nothing, so a 15 s tick re-reads the clock.
+// When each running check last gained an answer (at 15 s tick granularity); a still check sends nothing, so the tick re-reads the clock.
 function useStill(running: LiveCheck[]): (c: LiveCheck) => boolean {
-  const seen = useRef(new Map<string, { done: number; at: number }>());
-  const [, tick] = useReducer((n: number) => n + 1, 0);
+  const [now, setNow] = useState(Date.now);
+  const [seen, setSeen] = useState(() => new Map(running.map((c) => [keyOf(c), { done: doneOf(c), at: now }])));
   useEffect(() => {
-    const t = setInterval(tick, 15_000);
+    const t = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(t);
   }, []);
-  const now = Date.now();
-  for (const c of running) if (seen.current.get(keyOf(c))?.done !== doneOf(c)) seen.current.set(keyOf(c), { done: doneOf(c), at: now });
-  return (c) => c.waiting !== undefined && now - seen.current.get(keyOf(c))!.at >= STILL_MS;
+  if (running.some((c) => seen.get(keyOf(c))?.done !== doneOf(c))) {
+    const next = new Map(seen);
+    for (const c of running) if (next.get(keyOf(c))?.done !== doneOf(c)) next.set(keyOf(c), { done: doneOf(c), at: now });
+    setSeen(next);
+  }
+  return (c) => {
+    const s = seen.get(keyOf(c));
+    return c.waiting !== undefined && s !== undefined && s.done === doneOf(c) && now - s.at >= STILL_MS;
+  };
 }
 
 const pct = (k: number, n: number) => `${(100 * k) / Math.max(n, 1)}%`;

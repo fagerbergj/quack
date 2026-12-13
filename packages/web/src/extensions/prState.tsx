@@ -65,7 +65,9 @@ function pullStream(set: Dispatch<SetStateAction<Shown>>) {
   let holders = 0;
   function hold() {
     if (!holders++ && !es && !retry) open();
-    return () => void (--holders || close());
+    return () => {
+      if (!--holders) close();
+    };
   }
   // Badges on screen want their state: read now, or once the stream opens if it is still connecting.
   function want(key: string) {
@@ -83,11 +85,11 @@ function pullStream(set: Dispatch<SetStateAction<Shown>>) {
 /** Live states for the PR badges on screen: each is read from the github app's GitHub mirror and kept current by one shared stream of its pull_request events. Archived sessions are not read. */
 export function PrStates({ rows, children }: { rows: Row[] | undefined; children: ReactNode }) {
   const [shown, setShown] = useState<Shown>({ pulls: {}, error: '' });
-  const live = useRef<ReturnType<typeof pullStream>>(null);
-  live.current ??= pullStream(setShown);
-  useEffect(() => () => live.current?.close(), []);
+  const [live] = useState(() => pullStream(setShown));
+  useEffect(() => () => live.close(), [live]);
   const listed = useMemo(() => new Set((rows ?? []).filter((r) => r.state !== 'archived').map((r) => r.key)), [rows]);
-  return <PrStateContext value={{ ...shown, hold: live.current.hold, want: live.current.want, listed }}>{children}</PrStateContext>;
+  const value = useMemo(() => ({ ...shown, hold: live.hold, want: live.want, listed }), [shown, live, listed]);
+  return <PrStateContext value={value}>{children}</PrStateContext>;
 }
 
 /** Says so above the list when PR states could not be read, instead of leaving rows without a badge. */

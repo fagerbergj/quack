@@ -1,5 +1,5 @@
 import { escapeTerm } from '@quack/sdk/query';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { listAllArtifacts, type Artifact, type SealedArtifact } from './api.ts';
 import { artifactHref, type ListRow } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
@@ -130,13 +130,15 @@ export function ArtifactList({ rows, now }: { rows: Row[] | undefined; now: numb
   const [text, setText] = useState('');
   const [values, setValues] = useState<FilterValues>({});
   const q = artifactQuery(text, values, now);
-  const { data: items, error: listError } = useLoad<Artifact[] | undefined>(() => listAllArtifacts(q), [q], undefined);
+  const { data: loadedList, error: listError } = useLoad<{ q: string; items: Artifact[] } | undefined>(async () => ({ q, items: await listAllArtifacts(q) }), [q], undefined);
+  const items = loadedList?.items;
   // Read again when a session starts, ends or changes state, which is when a contract's version can move.
   const shape = (rows ?? []).map((r) => `${r.key}:${r.state}:${r.pendingAsks}`).join(',');
   const { data: loaded } = useLoad(() => loadRows(rows ?? []), [shape], NO_ROWS);
   // The kind menu remembers what the unfiltered list held, so choosing a kind keeps the others on offer.
-  const [kinds, setKinds] = useState<string[]>([]);
-  useEffect(() => void (items && !q && setKinds([...new Set(items.map((a) => a.kind))].sort())), [items]);
+  const [unfiltered, setUnfiltered] = useState<Artifact[]>();
+  if (loadedList && !loadedList.q && loadedList.items !== unfiltered) setUnfiltered(loadedList.items);
+  const kinds = unfiltered ? [...new Set(unfiltered.map((a) => a.kind))].sort() : [];
   const days = Map.groupBy(items ? entriesOf(items, rows, loaded) : [], (e) => dayLabel(e.at, now));
   return (
     <div className="mx-auto w-full max-w-[960px] px-4 pt-4 pb-10 sm:px-6 lg:pt-8">

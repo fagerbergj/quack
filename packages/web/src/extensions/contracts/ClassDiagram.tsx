@@ -1,7 +1,7 @@
 import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useMedia } from '../../useDesktop.ts';
 import { aimAt, defaultFocus, focusView, type Box, type Focused } from './class-model.ts';
@@ -125,11 +125,13 @@ const READABLE = 0.6, INSET = 16, CONTROLS = 56, TALL = 420;
 
 function useWidth(el: RefObject<HTMLDivElement | null>) {
   const [w, setW] = useState(0);
-  useEffect(() => {
-    if (!el.current) return;
+  useLayoutEffect(() => {
+    const node = el.current;
+    if (!node) return;
+    const measure = () => setW(node.clientWidth);
+    measure();
     const ro = new ResizeObserver(([e]) => setW(e!.contentRect.width));
-    ro.observe(el.current);
-    setW(el.current.clientWidth);
+    ro.observe(node);
     return () => ro.disconnect();
   }, [el]);
   return w;
@@ -193,7 +195,20 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
   const [sel, setSel] = useState<string>();
   const [tip, setTip] = useState<{ name: string; at: DOMRect }>();
   const pointer = useRef<string>(undefined);
-  useEffect(() => setFocus((f) => (f && decls.some((d) => d.name === f) ? f : defaultFocus(decls))), [decls]);
+  const [prevDecls, setPrevDecls] = useState(decls);
+  if (decls !== prevDecls) {
+    setPrevDecls(decls);
+    setFocus((f) => (f && decls.some((d) => d.name === f) ? f : defaultFocus(decls)));
+  }
+  const [prevAim, setPrevAim] = useState(review.aim);
+  if (review.aim !== prevAim) {
+    setPrevAim(review.aim);
+    const n = aimAt(decls, review.aim?.ptr);
+    if (n) {
+      setFocus(n);
+      setSel(undefined);
+    }
+  }
   // A fixed tooltip would drift from its box as anything scrolls, so a scroll hides it.
   useEffect(() => {
     if (!tip) return;
@@ -202,27 +217,35 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
     return () => removeEventListener('scroll', hide, true);
   }, [tip]);
   const section = useRef<HTMLElement>(null);
+  const aim = review.aim;
+  const aimTarget = aimAt(decls, aim?.ptr);
   useEffect(() => {
-    const n = aimAt(decls, review.aim?.ptr);
-    if (n) (setFocus(n), setSel(undefined));
-    if (n && review.aim?.look) section.current?.scrollIntoView?.({ block: 'start' });
-  }, [review.aim]);
+    if (aimTarget && aim?.look) section.current?.scrollIntoView?.({ block: 'start' });
+  }, [aim, aimTarget]);
   const view = useMemo(() => (focus ? focusView(decls, focus) : { boxes: [], edges: [] }), [decls, focus]);
   const flow = useFlow(view, review.items);
   const tipId = useId(), note = useId();
+  const { show } = review;
   // A touch selects first and centres on a second tap; a mouse or key centres at once. A press on the centred box goes to the spec.
   const acts = useMemo<Act>(() => ({
     sel, tipId, tipFor: tip?.name,
-    focus: (n) => (setFocus(n), setSel(undefined)),
+    focus: (n) => {
+      setFocus(n);
+      setSel(undefined);
+    },
     tip: (n, el) => setTip(n && el ? { name: n, at: el.getBoundingClientRect() } : undefined),
     pick: (n) => {
       const touch = !!pointer.current && pointer.current !== 'mouse';
       pointer.current = undefined;
       if (touch && sel !== n) return setSel(n);
-      if (n !== focus) return (setFocus(n), setSel(touch ? n : undefined));
-      review.show(`/${n}`);
+      if (n !== focus) {
+        setFocus(n);
+        setSel(touch ? n : undefined);
+        return;
+      }
+      show(`/${n}`);
     },
-  }), [sel, focus, tip, tipId, review.show]);
+  }), [sel, focus, tip, tipId, show]);
   const frame = useRef<HTMLDivElement>(null);
   // On a touch screen one finger scrolls the page past the diagram; it moves by taps (select, centre) and the zoom buttons instead.
   const touch = useMedia('(pointer: coarse)');

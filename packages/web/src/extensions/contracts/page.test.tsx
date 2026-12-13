@@ -99,7 +99,7 @@ test('New contract asks for the description and starts the contracts agent', asy
   await userEvent.click(screen.getByRole('button', { name: 'Start' }));
   expect(calls).toHaveLength(1);
   expect(calls[0]![0]).toMatch(/^sessions\/contracts%3A[0-9a-f-]{36}\/invocations\?agent=quack$/);
-  expect(JSON.parse(String(calls[0]![1].body))).toMatchObject({ input: 'GET /x for the page', title: 'GET /x for the page' });
+  expect(JSON.parse(typeof calls[0]![1].body === 'string' ? calls[0]![1].body : '')).toMatchObject({ input: 'GET /x for the page', title: 'GET /x for the page' });
   expect(location.hash).toMatch(/^#\/s\/contracts%3A/);
 });
 

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject, type SubmitEvent } from 'react';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
@@ -60,7 +60,7 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   const [label, setLabel] = useState(account.label);
   const [busy, setBusy] = useState(false);
 
-  const saveLabel = async (e: FormEvent) => {
+  const saveLabel = async (e: SubmitEvent) => {
     e.preventDefault();
     setBusy(true);
     try {

@@ -34,9 +34,9 @@ test('a re-check round credits answers reused from an earlier version to that ve
 test('a running check that gains no answer for 2 minutes reads "Waiting…" until its count moves again', () => {
   vi.useFakeTimers();
   const { rerender } = render(<CheckProgress checks={[running({ settled: { clef: 10 }, escalating: 2, waiting: 48 })]} />);
-  act(() => vi.advanceTimersByTime(STILL_MS - 15_000));
+  act(() => { vi.advanceTimersByTime(STILL_MS - 15_000); });
   expect(screen.getByText('10/60')).toBeInTheDocument();
-  act(() => vi.advanceTimersByTime(15_000));
+  act(() => { vi.advanceTimersByTime(15_000); });
   expect(screen.getByText('Waiting…')).toBeInTheDocument();
   expect(screen.getByRole('listitem')).toHaveAttribute('title', expect.stringMatching(/^No new answer for 2 min\. 10 of 60 done/));
   expect(screen.getByText(/^No new answer for 2 min\./, { selector: '.sr-only' })).toBeInTheDocument();

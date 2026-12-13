@@ -11,7 +11,7 @@ export function useMenu() {
   useEffect(() => {
     if (!open) return;
     itemsIn(root.current)[0]?.focus();
-    const away = (e: PointerEvent) => void (root.current?.contains(e.target as Node) || setOpen(false));
+    const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener('pointerdown', away);
     return () => document.removeEventListener('pointerdown', away);
   }, [open]);

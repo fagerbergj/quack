@@ -55,7 +55,7 @@ async function offered() {
   await userEvent.keyboard('{Escape}');
   return items;
 }
-const posts = () => fetchMock.mock.calls.filter(([, i]) => i?.method === 'PATCH').map(([u, i]) => [String(u), JSON.parse(String(i!.body))]);
+const posts = () => fetchMock.mock.calls.filter(([, i]) => i?.method === 'PATCH').map(([u, i]) => [String(u), JSON.parse(typeof i?.body === 'string' ? i.body : '')]);
 
 const crumbs = (d: { changes: Array<{ mark: string; crumb: string; rows: unknown[] }> }) => d.changes.map((c) => `${c.mark} ${c.crumb}`);
 
@@ -72,7 +72,8 @@ test('the breadcrumb names where a change is: route › parameter › part, sche
   const doc = (desc: string) => ({ ...s, document: { paths: { '/contracts/{key}': { get: { parameters: [{ name: 'key', in: 'path', required: true, description: desc, schema: { type: 'string' } }], responses: {} } } } } });
   expect(crumbs(diffUnits(units(doc('A key no session answers for')), units(doc('A key that does not start with contracts:'))))).toEqual(['changed GET /contracts/{key} › key › description']);
   const json = settings as ContractSpec;
-  const d = json.document as { properties: Record<string, any> };
+  type SettingsDoc = { properties: { leagueId?: unknown; notify: { properties: { notifyTime: Record<string, unknown> } } & Record<string, unknown> } & Record<string, unknown> };
+  const d = json.document as SettingsDoc;
   const nested = { ...json, document: { ...d, properties: { ...d.properties, notify: { ...d.properties.notify, properties: { notifyTime: { ...d.properties.notify.properties.notifyTime, description: 'When the digest goes out.' } } } } } };
   expect(crumbs(diffUnits(units(json), units(nested)))).toEqual(['changed notify › notifyTime › description']);
   const { leagueId: _, ...rest } = d.properties;
@@ -558,7 +559,8 @@ test('a save that failed its checks is marked failed, in the chat as in the menu
 });
 
 // What the session sends now: only the newest version of a kind carries its content.
-const thin = (artifacts: SealedArtifact[]) => artifacts.map((a, i) => (a.kind === 'contract.spec' && artifacts.findLastIndex((x) => x.kind === 'contract.spec') !== i ? (({ content: _, ...row }) => row)(a) : a));
+const dropContent = (a: SealedArtifact) => { const { content: _, ...row } = a; return row; };
+const thin = (artifacts: SealedArtifact[]) => artifacts.map((a, i) => (a.kind === 'contract.spec' && artifacts.findLastIndex((x) => x.kind === 'contract.spec') !== i ? dropContent(a) : a));
 const CONTENT = `sessions/${KEY}/artifacts`;
 const contentReads = () => fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith(CONTENT));
 const olderRows = () => byVersion([{ session: 'contracts:s1', kind: 'contract.spec', version: 1, hash: 'h1', content: JSON.stringify(v1), sealedAt: '2026-01-01T00:00:00Z' }]);

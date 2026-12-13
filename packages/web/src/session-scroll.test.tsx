@@ -19,7 +19,7 @@ function layout(scroller: HTMLElement) {
   const box = { top: 0, height: 1000, client: 400 };
   Object.defineProperty(scroller, 'scrollHeight', { get: () => box.height, configurable: true });
   Object.defineProperty(scroller, 'clientHeight', { get: () => box.client, configurable: true });
-  Object.defineProperty(scroller, 'scrollTop', { get: () => box.top, set: (v: number) => (box.top = v), configurable: true });
+  Object.defineProperty(scroller, 'scrollTop', { get: () => box.top, set: (v: number) => { box.top = v; }, configurable: true });
   return box;
 }
 
@@ -37,32 +37,32 @@ const scrollTo = (scroller: HTMLElement, box: { top: number }, top: number) => a
 
 test('a session opens at its newest message even when content above loads late', async () => {
   const { box } = await open();
-  await grow(box, 3000);
+  grow(box, 3000);
   expect(box.top).toBe(3000);
-  await grow(box, 5000);
+  grow(box, 5000);
   expect(box.top).toBe(5000);
   expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
 });
 
 test('scrolled up, new messages do not move the reader, and Jump to latest returns to the bottom', async () => {
   const { ws, scroller, box } = await open();
-  await grow(box, 3000);
-  await scrollTo(scroller, box, 500);
-  await grow(box, 3200);
+  grow(box, 3000);
+  scrollTo(scroller, box, 500);
+  grow(box, 3200);
   expect(box.top).toBe(500);
   act(() => ws.frame(view({ run: true })));
   const jump = await screen.findByRole('button', { name: 'Jump to latest' });
   await userEvent.click(jump);
   expect(box.top).toBe(3200);
   expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();
-  await grow(box, 3600);
+  grow(box, 3600);
   expect(box.top).toBe(3600);
 });
 
 test('a viewport shrink or mobile tab unhide that fires scroll before ResizeObserver stays pinned to the bottom', async () => {
   const { scroller, box } = await open();
   // Simulated browser-clamped bottom: scrollHeight 1000, clientHeight 400, scrollTop 600.
-  await scrollTo(scroller, box, 600);
+  scrollTo(scroller, box, 600);
   // Keyboard opens: clientHeight shrinks and scroll fires before ResizeObserver runs.
   act(() => { box.client = 200; scroller.dispatchEvent(new Event('scroll')); });
   expect(screen.queryByRole('button', { name: 'Jump to latest' })).toBeNull();

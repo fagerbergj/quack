@@ -43,7 +43,7 @@ export const github: Extension = {
   session: {
     label: 'review', match: (r) => prOf(r.key) !== undefined, icon: 'M3.5 6a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M15.5 18a2.5 2.5 0 1 0 5 0a2.5 2.5 0 1 0-5 0M6 8.5v11M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5', tint: BLUE,
     name: (r) => {
-      const { repo, name, number } = prOf(r.key)!;
+      const { name, number } = prOf(r.key)!;
       const full = prTitle(r, name);
       return { title: cut(full), full, num: `#${number}`, ...(r.multiRepo && { repo: name }) };
     },

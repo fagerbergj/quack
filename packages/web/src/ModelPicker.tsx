@@ -27,7 +27,7 @@ function sourceOf(now: SessionModel, runs: string, settingsModel: string | undef
 }
 
 // The picker sits in the composer's form, where Enter on a focused control would send the draft.
-const keepDraft = (e: KeyboardEvent) => void (e.key === 'Enter' && e.preventDefault());
+const keepDraft = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
 
 /** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */
 export function ModelPicker({ sessionKey }: { sessionKey: string }) {

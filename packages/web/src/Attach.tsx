@@ -58,7 +58,10 @@ export function useAttachments(initial: Img[] = []) {
     handlers: {
       onPaste: (e: ClipboardEvent) => {
         const files = [...e.clipboardData.files];
-        if (files.some((f) => f.type.startsWith('image/'))) (e.preventDefault(), void add(files));
+        if (files.some((f) => f.type.startsWith('image/'))) {
+          e.preventDefault();
+          void add(files);
+        }
       },
       onDragOver: (e: DragEvent) => e.preventDefault(),
       onDrop: (e: DragEvent) => (e.preventDefault(), void add([...e.dataTransfer.files])),

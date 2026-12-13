@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type SubmitEvent } from 'react';
 import { Button, Card, EmptyState, Field, ListCard, Select, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
 import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './format.ts';
@@ -37,7 +37,7 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
   const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
   const armCount = picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1);
 
-  const launch = async (e: FormEvent) => {
+  const launch = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!picked.length) return setError('Select at least one model for the matrix run.');
     const targetAgent = agent.trim();
@@ -133,7 +133,7 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
 
   const { matching, chosenId: chosenDs } = pickPinnedDataset(datasets, track, datasetId);
 
-  const onCreate = async (e: FormEvent) => {
+  const onCreate = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!name.trim() || !chosenDs) return;
     const mins = Number(timeoutMin);

@@ -82,8 +82,9 @@ export async function listTargets(): Promise<{ agents: AgentSummary[]; workflows
   return { agents, workflows, targets };
 }
 export const getAgent = async (name: string, version?: number) => json<AgentDetail>(await apiFetch(`agents/${encodeURIComponent(name)}${version === undefined ? '' : `?version=${version}`}`));
-export const promoteAgent = async (name: string, version: number) =>
-  void (await json(await apiFetch(`agents/${encodeURIComponent(name)}/promote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) })));
+export const promoteAgent = async (name: string, version: number) => {
+  await json(await apiFetch(`agents/${encodeURIComponent(name)}/promote`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) }));
+};
 // Verdicts sealed before checks carried a label have none; their id reads well enough.
 const named = (a: SealedArtifact): SealedArtifact =>
   a.verdict ? { ...a, verdict: { ...a.verdict, checks: a.verdict.checks.map((c) => ({ ...c, label: c.label ?? c.id.replace(/_/g, ' ') })) } } : a;
@@ -112,12 +113,13 @@ export const conversationMessages = async (key: string, conversation: string, li
   json<ConversationMessages>(await apiFetch(`${base(key)}/messages?conversation=${encodeURIComponent(conversation)}&limit=${limit}`));
 // Records a session's caller attached to its invocations (a PR's files and checks); empty when there are none.
 export const getMeta = async (key: string) => (await json<{ meta: Array<Record<string, unknown>> }>(await apiFetch(`${base(key)}/meta`))).meta;
-const housekeep = async (path: string, method: string, body: object) =>
-  void (await json(await apiFetch(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })));
+const housekeep = async (path: string, method: string, body: object) => {
+  await json(await apiFetch(path, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+};
 export const renameSession = (key: string, title: string) => housekeep(base(key), 'PATCH', { title });
 // Unarchiving returns the session to stopped; the server refuses to archive a running one.
 export const archiveSession = (key: string, archived: boolean) => housekeep(base(key), 'PATCH', { state: archived ? 'archived' : 'stopped' });
-export const deleteSession = async (key: string) => void (await json(await apiFetch(base(key), { method: 'DELETE' })));
+export const deleteSession = async (key: string) => { await json(await apiFetch(base(key), { method: 'DELETE' })); };
 
 /** A model a session may run: `name` is provider/model. */
 export type ModelInfo = { name: string; contextWindow?: number; images?: boolean; reasoning?: boolean };
@@ -139,8 +141,8 @@ export const setSessionModel = async (key: string, model: string | null) => {
 export const setDefaultModel = (model: string | null) => housekeep('settings', 'PATCH', { defaultModel: model });
 /** Where the session downloads as one JSON file; a plain link, so the browser saves it. */
 export const exportUrl = (key: string) => `${base(key)}/export`;
-export const abortRun = async (key: string) => void (await json(await apiFetch(`${base(key)}/abort`, { method: 'POST' })));
-export const resumeRun = async (key: string) => void (await json(await apiFetch(`${base(key)}/resume`, { method: 'POST' })));
+export const abortRun = async (key: string) => { await json(await apiFetch(`${base(key)}/abort`, { method: 'POST' })); };
+export const resumeRun = async (key: string) => { await json(await apiFetch(`${base(key)}/resume`, { method: 'POST' })); };
 
 /** A question an extension escalated to a person; `askedAt` is when it was asked. */
 export type Question = { id: string; question: string; options: string[]; evidence: string | null; askedAt: number; header?: string | null; title?: string | null; detail?: string | null; optionDescriptions?: Record<string, string>; suggested?: number | null; freeText?: boolean };
@@ -160,7 +162,7 @@ export const questionOf = (a: Ask): Question => ({ question: '', options: [], ..
 export type Resolution = { choice: string; text?: string; reason?: string };
 const resolveAsk = (key: string, id: string, resolution: Resolution) =>
   apiFetch(`${base(key)}/asks/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution }) });
-export const answerQuestion = async (key: string, id: string, resolution: Resolution) => void (await json(await resolveAsk(key, id, resolution)));
+export const answerQuestion = async (key: string, id: string, resolution: Resolution) => { await json(await resolveAsk(key, id, resolution)); };
 
 const STEERED = "the request was withdrawn: a person's message reached the run while it waited";
 

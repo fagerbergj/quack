@@ -95,11 +95,13 @@ const signedOut: Fetch = async (_url, init) => {
 };
 const keyThen = (rest: Fetch): Fetch => async (url, init) => (url === 'push/key' ? key() : rest(url, init));
 
+const bodyOf = (init?: RequestInit) => (typeof init?.body === 'string' ? init.body : '');
+
 test('turning notifications on subscribes and stores the subscription on the server', async () => {
   const { calls } = settings(keyThen(ok));
   await press('Turn on');
   await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeInTheDocument());
-  expect(calls.map(([url, init]) => [url, init?.body && JSON.parse(String(init.body)), init?.redirect])).toEqual([
+  expect(calls.map(([url, init]) => [url, init?.body && JSON.parse(bodyOf(init)), init?.redirect])).toEqual([
     ['push/key', undefined, 'manual'],
     ['push/subscribe', { subscription: { endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } } }, 'manual'],
   ]);
@@ -151,7 +153,7 @@ test.each([
 test('a test push posts this device, and a failed one says which step and what to do', async () => {
   const { calls } = settings(ok, { subscribed: true });
   await press('Send a test');
-  await waitFor(() => expect(calls.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([['push/test', { endpoint: 'https://push.example/1' }]]));
+  await waitFor(() => expect(calls.map(([url, init]) => [url, JSON.parse(bodyOf(init))])).toEqual([['push/test', { endpoint: 'https://push.example/1' }]]));
   expect(screen.queryByRole('alert')).toBeNull();
   vi.stubGlobal('fetch', problem('this device is not subscribed'));
   await press('Send a test');

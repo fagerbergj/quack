@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import type { Approval, SealedArtifact } from './api.ts';
 import type { Marking, StandOf } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
@@ -32,12 +32,19 @@ export function useStanding(sessionKey: string, items: SealedArtifact[], approva
   const kinds = [...new Set(items.map((a) => a.kind))];
   // The approvals come as a new array every render; only which are open, and which are being approved, re-reads and re-marks, so transcript rows stay put.
   const open = approvals.map((p) => (p.approving ? `${p.id}:approving` : p.id)).join();
+  const [kept, setKept] = useState({ open, approvals });
+  if (kept.open !== open) setKept({ open, approvals });
+  const stableApprovals = kept.open === open ? kept.approvals : approvals;
   const { data } = useLoad(async () => {
-    const read = await Promise.all(kinds.flatMap((k) => EXTENSIONS.map((e) => e.standing?.(sessionKey, k)?.then((f) => (f ? [[k, f] as const] : [])) ?? [])));
+    const tasks = kinds.flatMap((k) => EXTENSIONS.flatMap((e) => {
+      const p = e.standing?.(sessionKey, k);
+      return p ? [p.then((f) => (f ? [[k, f] as const] : []))] : [];
+    }));
+    const read = await Promise.all(tasks);
     const owned = read.flat();
     return owned.length ? new Map(owned) : NO_STANDING;
   }, [sessionKey, kinds.join(), items.length, open, running], NO_STANDING);
-  const stand = useCallback((a: SealedArtifact) => data.get(a.kind)?.(a, approvals), [data, open]);
+  const stand = useCallback((a: SealedArtifact) => data.get(a.kind)?.(a, stableApprovals), [data, stableApprovals]);
   const markOf = useCallback<MarkOf>((a) => stand(a) ?? byVerdict(a), [stand]);
   return { stand, markOf };
 }

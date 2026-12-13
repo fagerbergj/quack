@@ -94,7 +94,7 @@ const REPORT = {
 const sentBody = (method: string, path: string) => {
   const hit = fetchMock.mock.calls.find(([u, init]) => String(u) === path && (init?.method ?? 'GET') === method);
   expect(hit, `expected ${method} ${path}`).toBeDefined();
-  return hit?.[1]?.body ? JSON.parse(String(hit[1].body)) : undefined;
+  return typeof hit?.[1]?.body === 'string' ? JSON.parse(hit[1].body) : undefined;
 };
 
 function openMenuItem(menuLabel: string, itemLabel: string) {
