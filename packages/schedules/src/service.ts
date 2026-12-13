@@ -294,7 +294,10 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     return p;
   }
 
+  let stopped = false;
+
   function dispatchEvent(session: string, event: LoopEvent): Promise<EventDispatchResult> {
+    if (stopped) return Promise.resolve({ matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 });
     return track(dispatchEventInner(session, event));
   }
 
@@ -487,7 +490,6 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   }
 
   let timer: NodeJS.Timeout | undefined;
-  let stopped = false;
   const loop = (): Promise<void> =>
     track(tick())
       .catch((err) => console.error(`schedules: tick failed: ${err}`))
@@ -510,7 +512,10 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
         store.close();
         return Promise.resolve();
       }
-      return Promise.allSettled(inflight).then(() => { store.close(); });
+      return (async () => {
+        while (inflight.size > 0) await Promise.allSettled(inflight);
+        store.close();
+      })();
     },
   };
 }

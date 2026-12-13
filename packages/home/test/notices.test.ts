@@ -135,6 +135,10 @@ test('a permanent 4xx on one notice does not head-of-line block later notices, a
   });
   const qs = await h.call('http://app/started?v=1', { method: 'POST', body: JSON.stringify({ key: 'research:a' }) });
   assert.equal(qs.status, 200);
+  const badJson = await h.call('http://app/started', { method: 'POST', body: '{not-json' });
+  assert.equal(badJson.status, 400);
+  const tooBig = await h.call('http://app/started', { method: 'POST', body: 'x'.repeat(1_048_577) });
+  assert.equal(tooBig.status, 413);
   await h.started('research:b');
   h.hear('research:a', ended('e1', 'succeeded'));
   h.hear('research:b', ended('e2', 'succeeded'));

@@ -102,6 +102,7 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
         body = (await http.json(req)) as { key?: unknown } | null;
       } catch (err) {
         if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
+        return sendProblem(res, 400, 'body must be JSON');
       }
       if (typeof body?.key !== 'string' || !isSessionKey(body.key)) return sendProblem(res, 400, 'key must be a session key');
       touch.run(body.key, now());
