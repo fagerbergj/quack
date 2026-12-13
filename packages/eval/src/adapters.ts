@@ -1,8 +1,11 @@
+import type { JsonObject } from '@earendil-works/pi-durable';
 import type { EvalAdapter, ExtensionManifest } from '@quack/sdk';
 import { buildEvidence, codeResults, score, type Declaration, type Rubric } from '@quack/judge';
 import { asJudged, type SessionRecord } from './record.ts';
-import type { EvalServices } from './replay.ts';
-import type { Blocks } from './report.ts';
+
+export type EvalService = { env: Record<string, string>; captured: unknown[]; close: () => Promise<void> };
+export type EvalServices = Record<string, (pin: JsonObject) => Promise<EvalService>>;
+export type Blocks = (finals: Record<string, string>) => boolean | undefined;
 
 // An older ref may lack an extension this tree lists (its module exports no manifest yet); it contributes no adapters.
 export const adaptersOf = (manifests: Array<ExtensionManifest | undefined>): EvalAdapter[] => manifests.flatMap((m) => m?.evalAdapters ?? []);
