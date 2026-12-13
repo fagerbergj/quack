@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Approval } from './api.ts';
 import { ApprovalCard } from './Needs.tsx';
 
@@ -10,7 +10,11 @@ export function useApprovals(pending: Approval[]) {
 }
 
 function ActiveApprovals({ sessionKey, title, items, decide }: { sessionKey: string; title: string; items: Approval[]; decide: (id: string) => void }) {
-  const [now] = useState(Date.now);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, []);
   return (
     <>
       {items.map((a) => <ApprovalCard key={a.id} sessionKey={sessionKey} title={title} a={a} now={now} done={() => decide(a.id)} />)}

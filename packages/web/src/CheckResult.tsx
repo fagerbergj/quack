@@ -71,7 +71,7 @@ const doneSummary = (done: Live['checks']) => {
 export const STILL_MS = 120_000;
 const doneOf = (c: LiveCheck) => (c.units ?? 0) - (c.waiting ?? 0) - (c.escalating ?? 0);
 
-// When each running check last gained an answer; a still check sends nothing, so a 15 s tick re-reads the clock.
+// When each running check last gained an answer (at 15 s tick granularity); a still check sends nothing, so the tick re-reads the clock.
 function useStill(running: LiveCheck[]): (c: LiveCheck) => boolean {
   const [now, setNow] = useState(Date.now);
   const [seen, setSeen] = useState(() => new Map(running.map((c) => [keyOf(c), { done: doneOf(c), at: now }])));
