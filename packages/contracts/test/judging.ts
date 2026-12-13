@@ -1,7 +1,7 @@
 import type { TestContext } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
-import { replayJudge } from '@quack/eval';
-import { buildEvidence, rejudge, type Verdict } from '@quack/judge';
+import { runJudgeTrial, type BlobStore } from '@quack/eval';
+import { buildEvidence } from '@quack/judge';
 import { contractDeclaration, manifest, recordedSpecInputs, type ContractSpec } from '../src/index.ts';
 import { fakeClef } from './clef.ts';
 
@@ -24,12 +24,14 @@ export async function judged(t: TestContext, spec: ContractSpec, checks: string[
   models.setProvider(faux.provider);
   const clef = await fakeClef(t, pick);
   models.setProvider(clef.provider);
-  let verdict: Verdict | undefined;
-  const capture: typeof rejudge = async (...args) => (verdict = await rejudge(...args));
-  await replayJudge({
-    cases: [{ case: 'spec', kind: 'contract.spec', checks, content: JSON.stringify(spec), inputs: await inputsOf(spec) }],
-    arms: [{ label: 'clef', adapters: manifest.evalAdapters!, rejudge: capture, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }],
-    repeat: 1, concurrency: 1, models, judgeModel: { provider: 'judge', modelId: 'j' },
-  });
-  return { check: (id: string) => verdict!.checks.find((k) => k.id === id)!, asked: clef.requests.flatMap((r) => Object.values(r.questions)), requests: clef.requests };
+  const inputsJson = JSON.stringify(await inputsOf(spec));
+  const blobs = { getText: () => inputsJson } as unknown as BlobStore;
+  const { verdict, metrics } = await runJudgeTrial(
+    { id: 'c', datasetId: 'd', hash: 'h', title: 'spec', track: 'judge', tags: [], body: { artifactKind: 'contract.spec', checks, versions: [{ version: 1, content: JSON.stringify(spec), evidenceInputsBlob: 'inline' }] }, labels: {}, provenance: { capturedAt: '' }, draft: false, createdAt: '' },
+    { track: 'judge', artifactKind: 'contract.spec', judgeModel: { provider: 'judge', modelId: 'j' }, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } },
+    { track: 'judge' },
+    { adapters: manifest.evalAdapters!, models, blobs, rateOf: () => undefined },
+    'spec',
+  );
+  return { check: (id: string) => verdict!.checks.find((k) => k.id === id)!, asked: clef.requests.flatMap((r) => Object.values(r.questions)), requests: clef.requests, metrics };
 }
