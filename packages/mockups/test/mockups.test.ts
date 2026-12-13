@@ -273,3 +273,17 @@ test('mockupEvalAdapter rubric checks HTML validity, landmark anchors, and Malla
   const weak = score(mockupRubric, codeResults(mockupRubric, bare, evidence));
   assert.ok(weak.gatesFailed.includes('structure.landmarks_tagged'));
 });
+
+test('mockupsApp returns 503 problem+json when the catalog is unavailable', async () => {
+  const failingFetch = (async () => new Response('down', { status: 500 })) as unknown as typeof fetch;
+  const app = mockupsApp({ distributorUrl: 'http://dist.test', dataDir: '/tmp', fetch: failingFetch, settings: {}, logger: { info() {}, warn() {}, error() {} } } as never);
+  let status = 0;
+  let body = '';
+  const res = {
+    writeHead(code: number) { status = code; return res; },
+    end(chunk?: string) { if (chunk) body += chunk; },
+  } as unknown as ServerResponse;
+  await app.handle({ method: 'GET', url: '/mockups', headers: {} } as IncomingMessage, res);
+  assert.equal(status, 503);
+  assert.match((JSON.parse(body) as { detail: string }).detail, /catalog is unavailable/);
+});

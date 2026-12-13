@@ -8,7 +8,7 @@ import type { SealedArtifact } from './api.ts';
 import { ArtifactView, paneVersions } from './ArtifactPane.tsx';
 import { byVersion, Fail, fetchMock, routes, useHarness } from './test-harness.ts';
 import { artifactCard, artifactName } from './Artifacts.tsx';
-import { loadContent } from './useContent.tsx';
+import { loadContent, useContent } from './useContent.tsx';
 
 useHarness(() => ({}));
 
@@ -74,4 +74,32 @@ test('a row without content never throws where a name, a card or a posted line i
   expect(artifactName(bare('contract.spec', 'v3'))).toBe('Spec');
   expect(artifactName(bare('sleeper.cards'))).toBe('Result');
   for (const kind of ['github.review', 'contract.spec', 'sleeper.cards']) expect(artifactCard(bare(kind))).toBeUndefined();
+});
+
+test('two sessions with the same fallback hash key never collide in the content cache', async () => {
+  routes['GET /sessions/mockups%3Aa/artifacts'] = byVersion([
+    { session: 'mockups:a', kind: 'mockup.html', version: 1, hash: 'v1', content: '<h1>Session A</h1>', sealedAt: '2026-01-01T00:00:00Z' },
+  ]);
+  routes['GET /sessions/mockups%3Ab/artifacts'] = byVersion([
+    { session: 'mockups:b', kind: 'mockup.html', version: 1, hash: 'v1', content: '<h1>Session B</h1>', sealedAt: '2026-01-01T00:00:00Z' },
+  ]);
+  const a = await loadContent('mockups:a', { kind: 'mockup.html', version: 1, hash: 'v1' });
+  const b = await loadContent('mockups:b', { kind: 'mockup.html', version: 1, hash: 'v1' });
+  expect(a).toBe('<h1>Session A</h1>');
+  expect(b).toBe('<h1>Session B</h1>');
+});
+
+test('useContent settles without re-fetching when callers pass a fresh artifact object each render', async () => {
+  routes[LIST] = new Fail(500, { title: 'Server Error', detail: 'gone' });
+  let renders = 0;
+  function InlineCaller() {
+    renders++;
+    const c = useContent('gh:1', { kind: 'github.review', version: 1, hash: 'h1', sealedAt: 1, verdict: null });
+    return <p>{c.error || c.content || (c.loading ? 'loading' : 'idle')}</p>;
+  }
+  const { rerender } = render(<InlineCaller />);
+  expect(await screen.findByText('gone')).toBeInTheDocument();
+  rerender(<InlineCaller />);
+  expect(reads()).toHaveLength(1);
+  expect(renders).toBeLessThan(10);
 });

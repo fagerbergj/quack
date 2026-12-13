@@ -4,7 +4,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import type { Approval, SealedArtifact } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
 import { studioFor } from '../../slots.tsx';
-import { fetchMock, routes, useHarness } from '../../test-harness.ts';
+import { Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
+import { mockupRows } from './api.ts';
 import { buildPreviewDoc } from './MockupFrame.tsx';
 import { Mockups } from './Mockups.tsx';
 import { formatMockupReview, parseMockupReview } from './review.ts';
@@ -222,5 +223,38 @@ describe('Mockup Studio extension', () => {
     const newerContract: SealedArtifact = { kind: 'contract.spec', version: 1, hash: 'c1', content: '{}', sealedAt: ARTIFACT_V1.sealedAt + 5000, verdict: null };
     expect(studioFor('s:feature-1', [ARTIFACT_V1, newerContract])?.label).toBe('Contract');
     expect(studioFor('mockups:empty', [])?.label).toBe('Mockup');
+  });
+
+  test('MockupStudio preserves draft comments when decideApproval returns false (already decided / 409) and mockupRows excludes archived sessions', async () => {
+    const user = userEvent.setup();
+    const decided = vi.fn();
+    routes['PATCH /sessions/mockups%3Am1/asks/app-1'] = new Fail(409, { detail: 'already decided' });
+    render(
+      <MockupStudio
+        sessionKey="mockups:m1"
+        artifacts={[ARTIFACT_V1]}
+        approvals={[PROPOSAL_V1]}
+        running={false}
+        decided={decided}
+        questions={[]}
+        activity=""
+        stand={() => ({ mark: 'you', status: 'Waiting on you', state: 'proposed' })}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Comment' }));
+    await user.click(screen.getByRole('button', { name: 'Add general note' }));
+    await user.type(screen.getByPlaceholderText(/What should change here/i), 'Keep this draft');
+    await user.click(screen.getByRole('button', { name: 'Add comment' }));
+    await user.click(screen.getByRole('button', { name: 'Request changes (1)' }));
+    await user.click(screen.getByRole('button', { name: 'Send 1 comment' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no longer waiting/i);
+    expect(screen.getByText('Keep this draft')).toBeInTheDocument();
+    expect(decided).not.toHaveBeenCalled();
+
+    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+    const archived = { key: 'mockups:old', agent: 'quack', state: 'archived', createdAt: '', lastActivity: '', pendingAsks: 0, cost: { currencyCode: 'USD', amountMicros: '0' }, tokens, failures: [], multiRepo: false, spend: { cost: 0, tokens } } as Row;
+    expect(mockupRows([archived], new Map())).toEqual([]);
   });
 });

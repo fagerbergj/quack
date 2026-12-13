@@ -6,18 +6,20 @@ const NOTICE = 'A session you started ended';
 const report = '## Summary\nExample.com is a reserved example domain.\n## Assumptions\nNone.\n## Findings\n- Example.com is reserved for use in documents. [s1]\n';
 const text = (m: { content?: unknown }) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''));
 
-// Home starts research on the person's ask and acknowledges the notice; the researcher fetches, writes and submits a report; a request without tools is the judge.
+// Home starts research on the person's ask and acknowledges the notice; the researcher loads deferred tools, fetches, writes and submits a report; a request without tools is the judge.
 const script: FakeScript = ({ messages = [], tools = [] }) => {
   const names = tools.map((t) => t.function?.name);
   const last = messages.at(-1);
   if (!names.length) return { content: JSON.stringify({ choice: 'yes', confidence: 1, reason: 'qa' }) };
-  if (names.includes('start')) {
+  const isHome = messages.some((m) => m.role === 'user' && (text(m).includes('research what example.com is for') || text(m).includes(NOTICE)));
+  if (isHome) {
     if (last?.role === 'tool') return { content: 'Started; I will tell you when it finishes.' };
     if (text(last ?? {}).includes(NOTICE)) return { content: `Heard: ${text(last!).split('\n')[0]}` };
     return { tool: { name: 'start', arguments: { action: 'research_question', params: { question: 'What is example.com for?' } } } };
   }
   const result = last?.role === 'tool' ? text(last) : '';
-  if (!result) return { tool: { name: 'web_fetch', arguments: { urls: ['https://example.com/'] } } };
+  if (!names.includes('web_fetch')) return { tool: { name: 'tool_search', arguments: { query: 'web_fetch submit_report' } } };
+  if (!result || result.includes('web_fetch')) return { tool: { name: 'web_fetch', arguments: { urls: ['https://example.com/'] } } };
   if (/passed\.|Stop: this run is over|revision limit is reached/.test(result)) return { content: 'Done.' };
   if (/\[s1\]|failed/.test(result)) return { tool: { name: 'write', arguments: { path: 'artifacts/report.md', content: report } } };
   return { tool: { name: 'submit_report', arguments: {} } };

@@ -145,7 +145,7 @@ export function mockupsApp(ctx: AppContext): App {
     return [...prefixed, ...extras];
   }
 
-  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const path = new URL(req.url ?? '', 'http://x').pathname;
     if (req.method !== 'GET') return sendProblem(res, 405, `${req.method} is not allowed`);
     // A session's call reads only the caller's own mockup; a credential-free page read keeps the catalog listing.
@@ -177,6 +177,14 @@ export function mockupsApp(ctx: AppContext): App {
       mockup: mockupRecordOf(key, sess.title, data.artifacts, data.asks),
       versions: mockupVersionsOf(data.artifacts, data.asks),
     });
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      await route(req, res);
+    } catch (err) {
+      sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   return { handle };

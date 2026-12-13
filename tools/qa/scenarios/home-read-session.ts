@@ -7,11 +7,12 @@ const ANSWER = 'The sky is blue because air scatters short wavelengths most.';
 
 // The home agent calls read_session on the key its input names (with messages when it says so) and answers with the result. The researcher only
 // answers, never submitting a report, so its run ends failed at the turn ceiling; the seeded session carries a sealed one.
-const script: FakeScript = ({ messages = [], tools = [] }) => {
+const script: FakeScript = ({ messages = [] }) => {
   const last = messages.at(-1);
-  if (!tools.some((t) => t.function?.name === 'read_session')) return { content: ANSWER };
-  if (last?.role === 'tool') return { content: `Read: ${String(last.content)}` };
-  const words = String(last?.content).split(' ');
+  if (last?.role === 'tool') return { content: `Read: ${typeof last.content === 'string' ? last.content : JSON.stringify(last.content ?? '')}` };
+  const body = typeof last?.content === 'string' ? last.content : '';
+  if (!body.startsWith('read ')) return { content: ANSWER };
+  const words = body.split(' ');
   return { tool: { name: 'read_session', arguments: { key: words.at(-1), ...(words.includes('messages') && { messages: true }) } } };
 };
 

@@ -1,4 +1,4 @@
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 
 /** One top-level definition of a contract document; `id` is its JSON pointer, or METHOD path for an operation. Text for typescript.
  * `name` is how a choice's decision would mention it (a key, a path, an export), and `pointer` where a choice's pointer would name it. */
