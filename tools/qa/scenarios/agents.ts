@@ -17,7 +17,7 @@ const scenario: Scenario = {
       await page.goto(`${ctx.url}/#/agents`);
       const main = page.getByRole('main');
       await visible(main.getByRole('link', { name: /quack/ }).getByRole('img', { name: 'Promoted: runs unattended' }));
-      await visible(main.getByRole('region', { name: 'sleeper workflows' }).getByRole('link', { name: /digest/ }));
+      await visible(main.getByRole('region', { name: 'Workflows' }).getByRole('link', { name: /digest/ }));
       if (await main.getByRole('link').getByText(/^(Draft|Promoted)$/).count()) throw new Error('a row prints its status');
       // Most agents pin no model, so the lead names the default once and only the pinned row names its model.
       await visible(main.getByText(/most on the default model/));

@@ -28,7 +28,10 @@ test('every package has a layer', () => {
 
 test('every workspace package.json is copied in Dockerfile before npm ci', () => {
   const dockerfile = readFileSync(join(import.meta.dirname, '..', 'Dockerfile'), 'utf8');
-  const missing = readdirSync(packages).filter((p) => !dockerfile.includes(`COPY packages/${p}/package.json packages/${p}/`));
+  const npmCi = dockerfile.indexOf('RUN npm ci');
+  assert.ok(npmCi > 0, 'Dockerfile must run npm ci');
+  const beforeInstall = dockerfile.slice(0, npmCi);
+  const missing = readdirSync(packages).filter((p) => !beforeInstall.includes(`COPY packages/${p}/package.json packages/${p}/`));
   assert.deepEqual(missing, []);
 });
 

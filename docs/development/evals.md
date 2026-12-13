@@ -71,7 +71,7 @@ node packages/eval/src/replay-judge.ts \
 ### Replay options
 
 - **Arm syntax (`label=ref[:decision-model][:reuse]`)** - `.` loads this working tree; any git ref loads `packages/judge`, `packages/sdk`, and extensions from that ref. Append `:none` or `:provider/model` to override the decision model, and `:reuse` to judge multi-version sessions sequentially with item reuse.
-- **Case file (`cases.json`)** - Array of `{ case, kind, checks?, units?, session?, version?, content?, evidence?, inputs? }`. Use `node tools/reviewer-cases.ts <inputs|evidence> <tree> <lab-dir> <number:version>...` to build inline `github.review` cases from exported sessions.
+- **Case file (`cases.json`)** - Array of `{ case, kind, checks?, units?, session?, version?, content?, evidence?, inputs? }`. Use `node tools/reviewer-cases.ts <tree> <lab-dir> <number:version>...` to build inline `github.review` cases from exported sessions.
 - **Decision-only triage (`--decision-only`)** - Queries only the decision model (never the judge model) and groups escalated items by cause (`declared`, `unsure`, `pass-only-no`, `over-window`, `refused`, `outage`).
 - **Escalation budget (`--budget`)** - Computes `escalated / (clef + escalated)` per check, flags checks above 10% as `UNHEALTHY`, and exits non-zero when unhealthy. Re-print tables from a saved log with `replay-judge.ts --table rows.jsonl --budget`.
 - **Hand labels (`--expect labels.json`)** - Scores labeled units (`{ case: { unitId: { flag } } }`) as `caught`, `passed-by-clef`, or `false-flag-cleared`.
