@@ -83,8 +83,8 @@ test('two sessions with the same fallback hash key never collide in the content 
   routes['GET /sessions/mockups%3Ab/artifacts'] = byVersion([
     { session: 'mockups:b', kind: 'mockup.html', version: 1, hash: 'v1', content: '<h1>Session B</h1>', sealedAt: '2026-01-01T00:00:00Z' },
   ]);
-  const a = await loadContent('mockups:a', { kind: 'mockup.html', version: 1, hash: 'v1', sealedAt: 0, verdict: null });
-  const b = await loadContent('mockups:b', { kind: 'mockup.html', version: 1, hash: 'v1', sealedAt: 0, verdict: null });
+  const a = await loadContent('mockups:a', { kind: 'mockup.html', version: 1, hash: 'v1' });
+  const b = await loadContent('mockups:b', { kind: 'mockup.html', version: 1, hash: 'v1' });
   expect(a).toBe('<h1>Session A</h1>');
   expect(b).toBe('<h1>Session B</h1>');
 });
