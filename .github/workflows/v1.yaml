@@ -26,13 +26,10 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
       - run: npm run knip
+      - run: npm run lint:ts:all
       # Gates only lines this change touches.
       - if: github.event_name == 'pull_request'
         run: npm run sloplint -- diff origin/${{ github.base_ref }}
-      - if: github.event_name == 'pull_request'
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: npm run lint:ts -- "origin/${BASE_REF}"
       - if: github.event_name == 'pull_request'
         uses: astral-sh/setup-uv@v10.4.2
       - if: github.event_name == 'pull_request'
