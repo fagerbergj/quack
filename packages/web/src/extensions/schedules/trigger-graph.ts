@@ -1,4 +1,3 @@
-import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import type { EventTriggerDef, ScheduleItem } from './api.ts';
 
 const UPPER_WORDS = new Set(['pr', 'ci', 'ui', 'api', 'id', 'sdlc', 'qa']);
@@ -236,32 +235,45 @@ export function buildTriggerGraph(items: ScheduleItem[]): TriggerGraphModel {
   };
 }
 
-const elk = new ELK();
-const ELK_OPTIONS: Record<string, string> = {
-  'elk.algorithm': 'layered',
-  'elk.direction': 'RIGHT',
-  'elk.edgeRouting': 'ORTHOGONAL',
-  'elk.spacing.nodeNode': '26',
-  'elk.layered.spacing.nodeNodeBetweenLayers': '88',
-};
+const NODE_GAP = 26;
+const LAYER_GAP = 88;
 
-/** Places the Event -> Trigger -> Target graph left to right via ELK layered layout. */
-export async function layoutTriggerGraph(model: TriggerGraphModel): Promise<{
+function placeColumn(nodes: ReadonlyArray<{ id: string; height: number }>, x: number, totalHeight: number, positions: Map<string, { x: number; y: number }>) {
+  const colHeight = nodes.reduce((sum, n, i) => sum + n.height + (i > 0 ? NODE_GAP : 0), 0);
+  let y = Math.max(0, Math.round((totalHeight - colHeight) / 2));
+  for (const n of nodes) {
+    positions.set(n.id, { x, y });
+    y += n.height + NODE_GAP;
+  }
+}
+
+const columnHeight = (nodes: ReadonlyArray<{ height: number }>) =>
+  nodes.reduce((sum, n, i) => sum + n.height + (i > 0 ? NODE_GAP : 0), 0);
+
+/** Places the fixed 3-layer Event -> Trigger -> Target graph left to right with barycenter vertical ordering. */
+export function layoutTriggerGraph(model: TriggerGraphModel): Promise<{
   positions: Map<string, { x: number; y: number }>;
   width: number;
   height: number;
 }> {
   const allNodes = [...model.events, ...model.triggers, ...model.targets];
-  if (!allNodes.length) return { positions: new Map(), width: 0, height: 0 };
-  const elkEdges = model.edges.map(({ id, source, target }) => ({ id, sources: [source], targets: [target] }));
-  const graph: ElkNode = {
-    id: 'triggers-root',
-    layoutOptions: ELK_OPTIONS,
-    children: allNodes.map(({ id, width, height }) => ({ id, width, height })),
-    edges: elkEdges,
-  };
-  const laid = await elk.layout(graph);
+  if (!allNodes.length) return Promise.resolve({ positions: new Map(), width: 0, height: 0 });
+  const eventRank = new Map(model.events.map((e, i) => [e.id, i]));
+  const orderedTriggers = model.triggers.toSorted((a, b) => {
+    const ra = eventRank.get(`event:${a.schedule.on?.event ?? ''}`) ?? 0;
+    const rb = eventRank.get(`event:${b.schedule.on?.event ?? ''}`) ?? 0;
+    return ra - rb || a.id.localeCompare(b.id);
+  });
+  const triggerRank = new Map(orderedTriggers.map((t, i) => [t.schedule.id, i]));
+  const avgRank = (ids: readonly string[]) =>
+    ids.reduce((s, id) => s + (triggerRank.get(id) ?? 0), 0) / Math.max(ids.length, 1);
+  const orderedTargets = model.targets.toSorted((a, b) => avgRank(a.triggerIds) - avgRank(b.triggerIds) || a.label.localeCompare(b.label));
+
+  const height = Math.max(columnHeight(model.events), columnHeight(orderedTriggers), columnHeight(orderedTargets));
   const positions = new Map<string, { x: number; y: number }>();
-  for (const child of laid.children ?? []) positions.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
-  return { positions, width: laid.width ?? 0, height: laid.height ?? 0 };
+  placeColumn(model.events, 0, height, positions);
+  placeColumn(orderedTriggers, EVENT_WIDTH + LAYER_GAP, height, positions);
+  placeColumn(orderedTargets, EVENT_WIDTH + TRIGGER_WIDTH + LAYER_GAP * 2, height, positions);
+  const width = EVENT_WIDTH + TRIGGER_WIDTH + TARGET_WIDTH + LAYER_GAP * 2;
+  return Promise.resolve({ positions, width, height });
 }

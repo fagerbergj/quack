@@ -13,6 +13,13 @@ export type StandOf = (a: SealedArtifact, approvals: Approval[]) => Stand | unde
 /** The session an artifact is shown from, for links that open it on its own page. */
 export const SessionKeyContext = createContext<string | undefined>(undefined);
 
+/** Session naming injected by the shell so extension pages never import the core registry back. */
+export type SessionNaming = { titleOf: (s: Nameable) => string; iconOf: (s: Nameable) => string };
+export const SessionNamingContext = createContext<SessionNaming>({
+  titleOf: (s) => s.title ?? s.key,
+  iconOf: () => 'M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6',
+});
+
 /** An artifact's own page: one kind of one session, at a version or else its newest. */
 export const artifactHref = (sessionKey: string, kind: string, version?: number) =>
   `#/s/${encodeURIComponent(sessionKey)}/a/${encodeURIComponent(kind)}${version === undefined ? '' : `?v=${version}`}`;
@@ -80,8 +87,6 @@ export type Extension = {
   rail?: ComponentType<{ sessionKey: string; title: string; opening?: string; meta: readonly Record<string, unknown>[] }>;
   /** An outside page for a session, shown as a header link. */
   link?: (key: string) => { url: string; label: string } | undefined;
-  /** Judge unit ids that stand for the whole artifact; a note prefixed with one needs no chip (verdicts sealed before `scope` was recorded). */
-  wholeUnits?: string[];
   /** Groups sessions (a repo, say); the group shows in titles only when sessions span more than one. */
   scope?: (key: string) => string | undefined;
   /** A nav entry under Apps and the page it opens. */

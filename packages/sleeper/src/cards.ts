@@ -1,3 +1,5 @@
+import type { ArtifactKind } from '@quack/sdk';
+
 /** The seal-time shape of a sleeper.cards card: contracts:5f1e60fc-d8f3-463e-9460-4cc02763a40c v5. Objects stay open; `'key?'` marks an optional field. */
 type Prim = 'string' | 'number' | 'integer' | 'boolean';
 type Spec =
@@ -127,3 +129,20 @@ export function cardProblems(card: unknown): string[] {
   walk(spec, card, 'card', out);
   return out;
 }
+
+/** The page reads every Sleeper job's result from this kind; `kind` inside the file says which card it is. */
+export const cardsKind: ArtifactKind = {
+  kind: 'sleeper.cards',
+  path: 'cards.json',
+  summarize(text) {
+    const c = JSON.parse(text) as { kind?: string; my_proj?: number; opp_proj?: number | null; summary?: string };
+    return c.kind === 'lineup' && typeof c.my_proj === 'number' && typeof c.opp_proj === 'number' ? `${c.my_proj} vs ${c.opp_proj} projected` : (c.summary ?? '');
+  },
+  validate(text) {
+    try {
+      return cardProblems(JSON.parse(text));
+    } catch {
+      return ['cards.json is not JSON'];
+    }
+  },
+};

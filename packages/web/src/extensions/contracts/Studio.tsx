@@ -6,14 +6,15 @@ import { SessionKeyContext, type Stand, type StudioProps } from '../../extension
 import { ContentState, useContent, type Content } from '../../useContent.tsx';
 import { useLoad } from '../../useLoad.ts';
 import { FollowNewest, iconButton, VersionMenu, type VersionItem } from '../../VersionMenu.tsx';
-import { ApproveSheet, AskSheet, heldLabel, prim, sec, unchecked, useDecide, type Break, type Pending } from './Approval.tsx';
+import { ApproveSheet, AskSheet, heldLabel, unchecked, useDecide, type Break, type Pending } from './Approval.tsx';
 import { CommentsProvider, DraftsLine, StrandedLine, useComments } from './Comments.tsx';
 import { reasonText } from './comments.ts';
 import { Decided, Progress } from './Progress.tsx';
 import { DiffContext, diffUnits, units, type Diff } from './diff.ts';
 import { JsonSchemaView } from './JsonSchemaView.tsx';
 import { RestView } from './RestView.tsx';
-import { ReviewContext, Sheet, Stepper, useStepper } from './Review.tsx';
+import { ReviewContext, Stepper, useStepper } from './Review.tsx';
+import { prim, sec, Sheet } from './Sheet.tsx';
 import { changeItems, markBreaks, type Item } from './review.ts';
 import { parseSpec, specVersion, type ContractSpec } from './spec.ts';
 import { offered, type VersionStatus } from './status.ts';

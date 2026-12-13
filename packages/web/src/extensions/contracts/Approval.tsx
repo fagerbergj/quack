@@ -2,9 +2,10 @@ import { useId, useState } from 'react';
 import { decideApproval, type Approval, type ApprovalChecks, type Verdict } from '../../api.ts';
 import { CheckResult } from '../../CheckResult.tsx';
 import { Inline } from './Info.tsx';
-import { Glyph, Sheet } from './Review.tsx';
+import { Glyph } from './Review.tsx';
 import { lede, type Item } from './review.ts';
 import { label } from './Sections.tsx';
+import { prim, sec, Sheet } from './Sheet.tsx';
 import { listedBreaks, type ContractSpec, type Listed } from './spec.ts';
 
 /** One break the contracts app's code checker found between the approved version and this one. */
@@ -75,10 +76,6 @@ function Checker({ spec, found }: { spec: ContractSpec; found: Break[] }) {
     </div>
   );
 }
-
-const btn = 'min-h-11 cursor-pointer rounded-full px-4 text-[14px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
-export const prim = `${btn} border-0 bg-ink text-on-ink hover:bg-ink-2`;
-export const sec = `${btn} border border-line bg-surface text-ink hover:bg-soft`;
 
 type Decide = (decision: 'approve' | 'reject', reason?: string) => Promise<boolean>;
 

@@ -3,10 +3,10 @@ import { escapeTerm } from '@quack/sdk/query';
 import { useRef, useState, type SubmitEvent } from 'react';
 import { listSessions, startSession } from './api.ts';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
-import { look } from './kinds.ts';
+import { look, titleOf } from './kinds.ts';
 import { Pond } from './Pond.tsx';
 import { Needs } from './Needs.tsx';
-import { age, group, pendingInput, titleOf, type Row } from './sessions.ts';
+import { age, group, pendingInput, type Row } from './sessions.ts';
 import { composerKeyDown } from './composer.ts';
 
 const HOME_AGENT = 'quack';

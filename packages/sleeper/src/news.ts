@@ -1,9 +1,9 @@
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { limiter, type DecisionModelRef } from '@quack/judge';
-import type { NewsSearch, Searchable, SubjectCheck } from '../ports.ts';
-import type { NewsItem } from './facts.ts';
+import type { NewsSearch, Searchable, SubjectCheck } from './ports.ts';
+import type { NewsItem } from './lineup/facts.ts';
 
-export type { Searchable, SubjectCheck } from '../ports.ts';
+export type { Searchable, SubjectCheck } from './ports.ts';
 
 export const NEWS_WINDOW_MS = 72 * 3_600_000;
 const PER_PLAYER = 3;

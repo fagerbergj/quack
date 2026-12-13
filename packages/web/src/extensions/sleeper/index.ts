@@ -1,8 +1,9 @@
+import { createElement, lazy } from 'react';
 import { plain, type Extension } from '../../extension.ts';
-import { createElement } from 'react';
-import { JOBS, jobTitle, parseKey } from './cards.tsx';
-import { Sleeper } from './Sleeper.tsx';
-import { SleeperCard, cardOf } from './SleeperCard.tsx';
+import { cardOf, JOBS, jobTitle, parseKey } from './cards.tsx';
+import { SleeperCard } from './SleeperCard.tsx';
+
+const Sleeper = lazy(() => import('./Sleeper.tsx').then((m) => ({ default: m.Sleeper })));
 
 // Only a key that parsed reaches these.
 const jobOf = (key: string) => parseKey(key)!;
@@ -16,7 +17,6 @@ export const sleeper: Extension = {
     const card = cardOf(a);
     return card && createElement(SleeperCard, { key: a.hash, a, card });
   },
-  wholeUnits: ['card', 'facts'],
   // A lineup's summary is its projected score, so the row shows that alone.
   listRow: ([a]) => {
     const m = a && parseKey(a.session)?.job === 'lineup' ? SCORE.exec(a.summary ?? '') : null;

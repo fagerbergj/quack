@@ -1,15 +1,15 @@
 import type { ReactNode } from 'react';
-import { checkFailed, shortOf, type Check } from './api.ts';
-import { EXTENSIONS } from './extensions/index.ts';
+import { checkFailed, shortOf, type Check, type SealedArtifact } from './api.ts';
 import { Blurb } from './Markdown.tsx';
+import { StatusIcon } from './StatusIcon.tsx';
 
-// The judge prefixes a note with the unit it judged ("RB2: ..."); a prefix equal to the check's scope names the whole artifact, so it adds nothing.
-const wholeUnits = () => EXTENSIONS.flatMap((e) => e.wholeUnits ?? []);
+// The judge prefixes a note with the unit it judged ("RB2: ..."); a prefix equal to the check's scope (or legacy whole-artifact ids) adds nothing.
+const WHOLE_UNITS = ['review', 'card', 'facts'];
 const UNIT = /^([A-Za-z0-9_.-]{1,12}): ([\s\S]*)$/;
 
 export function Note({ text, scope }: { text: string; scope?: string }) {
   const m = UNIT.exec(text);
-  const unit = m && m[1] !== scope && !wholeUnits().includes(m[1]!) ? m[1] : undefined;
+  const unit = m && m[1] !== scope && !WHOLE_UNITS.includes(m[1]!) ? m[1] : undefined;
   const body = m ? m[2]! : text;
   return (
     <div className="flex flex-col items-start gap-1">
@@ -102,4 +102,24 @@ export function FailedCheck({ check }: { check: Check }) {
       <CheckRow check={check} />
     </div>
   );
+}
+
+// A failed check is a status line naming the checks that missed; a pass draws nothing here, its tick sits on the title (TitleTick).
+export function Verdict({ artifact }: { artifact: SealedArtifact }) {
+  const v = artifact.verdict;
+  if (!v || v.passed) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5 text-[12px]">
+      <div className="flex items-center gap-2"><StatusIcon verdict={v} /><span className="font-medium text-ink-2">Didn't pass its checks</span></div>
+      {v.checks.filter(checkFailed).map((c) => <FailedCheck key={`${c.criterion}.${c.id}`} check={c} />)}
+    </div>
+  );
+}
+
+/** A passed double-check as a green tick beside a card's title; checks it partly missed are named in its alt text. */
+export function TitleTick({ artifact }: { artifact: SealedArtifact }) {
+  const v = artifact.verdict;
+  if (!v?.passed) return null;
+  const missed = v.checks.filter(checkFailed).map((c) => c.label);
+  return <StatusIcon verdict={v} label={missed.length ? `Double-checked; partly missed: ${missed.join('; ')}` : undefined} />;
 }
