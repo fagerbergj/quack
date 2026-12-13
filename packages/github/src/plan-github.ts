@@ -30,7 +30,7 @@ const isBotComment = (c: IssueComment, slug: string) => String(c.user?.login ?? 
 async function minimizeEarlierPlans(app: GithubApp, target: { owner: string; repo: string }, slug: string, earlier: IssueComment[], keepId: unknown) {
   const outdated = earlier.filter((c) => isBotComment(c, slug) && typeof c.node_id === 'string' && c.node_id && c.id !== keepId && typeof c.body === 'string' && c.body.includes(PLAN_TAG));
   await Promise.all(outdated.map((c) => app.asInstallation(target.owner, target.repo, 'POST', '/graphql', { query: MINIMIZE_COMMENT, variables: { id: c.node_id } })
-    .then(({ json }) => { if (json?.errors) console.warn(`github: could not minimize plan comment ${c.id}: ${json.errors[0]?.message ?? 'unknown error'}`); })
+    .then(({ json }) => { const g = json as { errors?: Array<{ message?: string }> } | undefined; if (g?.errors) console.warn(`github: could not minimize plan comment ${c.id}: ${g.errors[0]?.message ?? 'unknown error'}`); })
     .catch((err) => console.warn(`github: could not minimize plan comment ${c.id}:`, err))));
 }
 
@@ -54,9 +54,9 @@ export async function postIssueComment(
   const slug = await app.slug();
   const planTag = input.kind === 'plan' ? `\n${PLAN_TAG}` : '';
   const body = stripMentions(input.body, slug) + studioLink(publicBaseUrl, input.sessionKey) + planTag + mark;
-  const { json } = await app.asInstallation(target.owner, target.repo, 'POST', path, { body });
-  if (input.kind === 'plan') await minimizeEarlierPlans(app, target, slug, existing, json?.id);
-  return { status: 201, id: json?.id, url: json?.html_url };
+  const created = (await app.asInstallation(target.owner, target.repo, 'POST', path, { body })).json as IssueComment | undefined;
+  if (input.kind === 'plan') await minimizeEarlierPlans(app, target, slug, existing, created?.id);
+  return { status: 201, id: created?.id, url: created?.html_url };
 }
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');

@@ -8,7 +8,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { defineExtension, defineTask, defineTool, type Extension } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog } from '@quack/catalog';
-import { Approvals, Artifacts, EVENT_MAX_BYTES, Questions, eventBytes, inProcessFetch, SessionTitle, setDefaultSessionTitle } from '@quack/sdk';
+import { Approvals, Artifacts, EVENT_MAX_BYTES, Questions, eventBytes, inProcessFetch, SessionTitle, setDefaultSessionTitle, type Question } from '@quack/sdk';
 import { currentEvents, LifecycleStream, openSession, readStream, revisions, sessionFacts, startLifecycleSender } from '../src/index.ts';
 
 const cleanups: Array<() => Promise<unknown>> = [];
@@ -82,7 +82,7 @@ async function harness(key = KEY, setup: Setup = {}) {
   const route = eventsRoute(catalog);
   // The channel as the distributor serves it, behind a switch that plays the distributor's outages.
   const gate = { mode: 'up' as 'up' | 'down' | 'unauthorized' | 'small', posts: [] as string[] };
-  const served = inProcessFetch(async (req, res) => void ((await route(req, res, key)) || res.writeHead(404).end()));
+  const served = inProcessFetch(async (req, res) => { if (!(await route(req, res, key))) res.writeHead(404).end(); });
   // Delivery is observable without a wall-clock wait: `arrived` is the first POST starting, `nextPost()` the next one served.
   let arrive = () => {};
   const arrived = new Promise<void>((r) => { arrive = r; });
@@ -96,10 +96,11 @@ async function harness(key = KEY, setup: Setup = {}) {
     return res;
   };
   const send: typeof fetch = async (url, init) => {
-    gate.posts.push(String(init?.body));
+    const body = typeof init?.body === 'string' ? init.body : '';
+    gate.posts.push(body);
     if (gate.mode === 'down') return new Response('{}', { status: 503 });
     if (gate.mode === 'unauthorized') return new Response('{"detail":"revoked"}', { status: 401 });
-    if (gate.mode === 'small' && JSON.parse(String(init?.body)).events.length > 2) return new Response('{}', { status: 413 });
+    if (gate.mode === 'small' && JSON.parse(body).events.length > 2) return new Response('{}', { status: 413 });
     return served(url, init);
   };
   const timers: Array<() => void> = [];
@@ -125,8 +126,8 @@ test('a flush withdraws an approval whose call ended, and the catalog cancels it
   assert.equal((await h.session.harness.snapshot(Approvals, h.session.root.id, ctx))!.items.orphan!.withdrawn?.reason, 'task_ended');
 });
 
-const question = { question: 'Which?', options: ['x'], evidence: null, askedAt: 5, answer: null, closed: false };
-const commitQuestions = (h: Awaited<ReturnType<typeof harness>>, fn: (items: Record<string, typeof question | any>) => void) => h.session.root.commit(async (tx) => fn((await tx.doc(Questions, h.session.root.id)).items), ctx);
+const question: Question = { question: 'Which?', options: ['x'], evidence: null, askedAt: 5, answer: null, closed: false };
+const commitQuestions = (h: Awaited<ReturnType<typeof harness>>, fn: (items: Record<string, Question>) => void) => h.session.root.commit(async (tx) => fn((await tx.doc(Questions, h.session.root.id)).items), ctx);
 
 test('a question and its answer committed with no run event reach the catalog without a timer firing', async () => {
   const h = await harness();

@@ -34,7 +34,7 @@ test('gates run in registration order, and every pass note comes back in that or
 
 test('the first continue or deny wins and the later gates do not run', async (t) => {
   let later = 0;
-  withGates(t, async () => ({ kind: 'continue', feedback: 'fix the verdict line' }), async () => void later++);
+  withGates(t, async () => ({ kind: 'continue', feedback: 'fix the verdict line' }), async () => { later++; });
   const err = await runSealGates(taskApi().api, sealed, BACKGROUND_CONTEXT).catch((e) => e);
   assert.ok(err instanceof SealRefused);
   assert.deepEqual(err.verdict, { kind: 'continue', feedback: 'fix the verdict line' });

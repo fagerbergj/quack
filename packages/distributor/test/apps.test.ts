@@ -24,7 +24,7 @@ const broker = credentialBroker();
 const granted = new Set(['demo']);
 const gateway = appsGateway({ demo, other: { ...demo, pages: [] } }, broker.sessionOf, async (key) => (key === 'allowed' ? granted : new Set()));
 
-const server = createServer(async (req, res) => { if (!(await gateway(req, res))) res.writeHead(404).end('other'); }).listen(0);
+const server = createServer((req, res) => { void gateway(req, res).then((hit) => { if (!hit) res.writeHead(404).end('other'); }); }).listen(0);
 await new Promise((r) => server.once('listening', r));
 closers.push(() => server.close());
 const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

@@ -107,7 +107,7 @@ const failures = async (s: Opened['session']) => failedRows(await s.harness.snap
 const answered = async (s: Opened['session']) => (await s.messages(5)).some((m) => m.text === 'Paris');
 
 async function awaitWatch(watch: { start: (cb: () => Promise<void>) => void; stop: () => Promise<unknown> }, check: () => Promise<boolean>) {
-  if (await check()) return void (await watch.stop());
+  if (await check()) { await watch.stop(); return; }
   await new Promise<void>((resolve) => {
     watch.start(async () => { if (await check()) resolve(); });
   });

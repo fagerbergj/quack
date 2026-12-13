@@ -153,12 +153,14 @@ async function startEvalBridge(o: BridgeContext) {
   const brokerToken = broker.mint(o.sessionKey);
   const prefix = `/d/${randomBytes(12).toString('hex')}/`;
   const doubles = new Map<string, string>();
-  const server = createServer(async (req, res) => {
-    if (await broker.route(req, res)) return;
-    const hit = parseDoubleRoute(req.url ?? '', prefix);
-    const target = hit ? doubles.get(hit.idx) : undefined;
-    if (target && hit) return void (await forwardLoopback(req, res, target, hit.rest));
-    res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'not found' }));
+  const server = createServer((req, res) => {
+    void (async () => {
+      if (await broker.route(req, res)) return;
+      const hit = parseDoubleRoute(req.url ?? '', prefix);
+      const target = hit ? doubles.get(hit.idx) : undefined;
+      if (target && hit) { await forwardLoopback(req, res, target, hit.rest); return; }
+      res.writeHead(404, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'not found' }));
+    })();
   });
   await new Promise<void>((r) => server.listen(0, o.bindHost, r));
   const bridgeUrl = `http://${o.bindHost}:${(server.address() as AddressInfo).port}`;

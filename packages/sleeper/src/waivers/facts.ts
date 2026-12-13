@@ -1,10 +1,10 @@
-import { NotFound, type Json, type SleeperClient } from '../client.ts';
+import { NotFound, type SleeperClient } from '../client.ts';
 import { contextLines, faDepth, fetchWeekBundle, starterBar } from '../context.ts';
 import { CLOSE_GAP, ownerTeam, POSITIONS, ptsKey, round2, UNAVAILABLE, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { TRENDING_LIMIT } from '../trends/facts.ts';
 import { newsFor, type Searchable } from '../lineup/news.ts';
 import { fits, lineupSlots } from '../lineup/slots.ts';
-import type { MarketFetch, MarketMap } from '../ports.ts';
+import type { LeagueSnap, MarketFetch, MarketMap, SleeperGame, SleeperPlayers, SleeperResearch, SleeperRoster, SleeperUser, StatMap } from '../ports.ts';
 import { leagueActivity, pickMarket, scanBreakouts, type BreakoutSignal, type TeamActivity } from '../signals.ts';
 
 export type WaiverType = 'rolling' | 'reverse_standings' | 'faab';
@@ -69,14 +69,14 @@ export const BYE_LEAD = 2;
 export const STREAMED = new Set(['K', 'DEF']);
 
 /** Each NFL team's bye: the schedule week it has no game. */
-export function byeWeeks(schedule: Json[]): Map<string, number> {
+export function byeWeeks(schedule: SleeperGame[]): Map<string, number> {
   const weeks = [...new Set<number>(schedule.map((g) => g.week))];
   const playing = new Map<string, Set<number>>();
   for (const g of schedule) for (const t of [g.home, g.away]) playing.set(t, (playing.get(t) ?? new Set()).add(g.week));
   return new Map([...playing].flatMap(([t, w]): Array<[string, number]> => { const bye = weeks.find((x) => !w.has(x)); return bye === undefined ? [] : [[t, bye]]; }));
 }
 
-export function wplayer(id: string, dump: Json, proj: Json, key: string, byes: Map<string, number>): WPlayer {
+export function wplayer(id: string, dump: SleeperPlayers, proj: StatMap, key: string, byes: Map<string, number>): WPlayer {
   const p = dump[id] ?? {};
   const pos = p.position ?? '';
   const team: string | null = p.team ?? (pos === 'DEF' ? id : null);
@@ -84,13 +84,15 @@ export function wplayer(id: string, dump: Json, proj: Json, key: string, byes: M
 }
 
 /** `wplayer` with the season rate from `stats`, when he has played. */
-export function valued(id: string, dump: Json, proj: Json, key: string, byes: Map<string, number>, stats: Json): Valued {
+export function valued(id: string, dump: SleeperPlayers, proj: StatMap, key: string, byes: Map<string, number>, stats: StatMap): Valued {
   const s = stats[id];
-  return { ...wplayer(id, dump, proj, key, byes), ...(s?.gp > 0 && Number.isFinite(s[key]) ? { ppg: round2(s[key] / s.gp) } : {}) };
+  const val = s?.[key];
+  const gp = s?.gp ?? 0;
+  return { ...wplayer(id, dump, proj, key, byes), ...(gp > 0 && typeof val === 'number' && Number.isFinite(val) ? { ppg: round2(val / gp) } : {}) };
 }
 
 /** Season totals, or none before the season has any. */
-export const seasonStats = (client: SleeperClient, season: string): Promise<Json> => client.seasonStats(season).catch((e) => { if (e instanceof NotFound) return {}; throw e; });
+export const seasonStats = (client: SleeperClient, season: string): Promise<StatMap> => client.seasonStats(season).catch((e) => { if (e instanceof NotFound) return {}; throw e; });
 
 /** The best worth among the healthy free agents bucketed at `pos`, null when none has one. The buckets, not every free agent, so a one-game rate with no role is not the bar. */
 export function replacementWorth(f: Pick<WaiverFacts, 'free' | 'buckets'>, pos: string): number | null {
@@ -105,7 +107,7 @@ export function overReplacement(f: Pick<WaiverFacts, 'free' | 'buckets'>, p: Val
   return w === null || r === null ? null : round2(w - r);
 }
 
-const settingsOf = (r: Json) => r.settings ?? {};
+const settingsOf = (r: SleeperRoster) => r.settings ?? {};
 
 /** Positions short of the starting slots (plus a skill-position backup), and the weeks a bye leaves the team short. */
 export function teamNeeds(players: WPlayer[], slots: string[], positions: string[], week: number): Pick<TeamRow, 'needs' | 'byes'> {
@@ -124,10 +126,10 @@ export function teamNeeds(players: WPlayer[], slots: string[], positions: string
   return { needs, byes };
 }
 
-function teamRows(rosters: Json[], users: Json[], deps: { type: WaiverType; budget: number; slots: string[]; positions: string[]; week: number; mineId: number; wp: (id: string) => WPlayer }): TeamRow[] {
+function teamRows(rosters: SleeperRoster[], users: SleeperUser[], deps: { type: WaiverType; budget: number; slots: string[]; positions: string[]; week: number; mineId: number; wp: (id: string) => WPlayer }): TeamRow[] {
   return rosters.map((r) => {
     const benched = new Set<string>([...(r.reserve ?? []), ...(r.taxi ?? [])]);
-    const players = (r.players ?? []).filter((id: string) => !benched.has(id)).map(deps.wp);
+    const players = (r.players ?? []).filter((id) => !benched.has(id)).map(deps.wp);
     const user = users.find((u) => u.user_id === r.owner_id);
     return {
       rosterId: r.roster_id,
@@ -140,10 +142,10 @@ function teamRows(rosters: Json[], users: Json[], deps: { type: WaiverType; budg
   });
 }
 
-function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id: string) => Valued, trending: Map<string, number>, research: Json, cut: number, extraIds: string[] = []) {
+function freeAgents(dump: SleeperPlayers, taken: Set<string>, positions: string[], wp: (id: string) => Valued, trending: Map<string, number>, research: SleeperResearch, cut: number, extraIds: string[] = []) {
   const free: Record<string, FreeAgent> = {};
-  for (const [id, p] of Object.entries<Json>(dump)) {
-    if (taken.has(id) || p.active === false || !positions.includes(p.position)) continue;
+  for (const [id, p] of Object.entries(dump)) {
+    if (taken.has(id) || p.active === false || !p.position || !positions.includes(p.position)) continue;
     const w = wp(id);
     if (w.team) free[id] = { ...w, owned: research[id]?.owned ?? null, adds: trending.get(id) ?? null };
   }
@@ -158,14 +160,15 @@ function freeAgents(dump: Json, taken: Set<string>, positions: string[], wp: (id
   return { free, buckets, widely };
 }
 
-export async function buildWaiverFacts(deps: WaiverDeps, snap: Json, input: LineupInput, at: number): Promise<WaiverFacts> {
+export async function buildWaiverFacts(deps: WaiverDeps, snap: LeagueSnap, input: LineupInput, at: number): Promise<WaiverFacts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
+  const season = league.season ?? '';
   const [{ dump, proj, schedule, recent, rawMarket }, adds, research, stats, activity] = await Promise.all([
     fetchWeekBundle(deps, league, input.week),
     deps.client.trending('add', 24, TRENDING_LIMIT),
-    deps.client.research(league.season, input.week),
-    seasonStats(deps.client, league.season),
+    deps.client.research(season, input.week),
+    seasonStats(deps.client, season),
     leagueActivity(deps.client, input.league, input.week),
   ]);
   const type = WAIVER_TYPES[league.settings?.waiver_type ?? 0];
@@ -173,16 +176,16 @@ export async function buildWaiverFacts(deps: WaiverDeps, snap: Json, input: Line
   const key = ptsKey(league.scoring_settings?.rec);
   const byes = byeWeeks(schedule);
   const wp = (id: string): Valued => valued(id, dump, proj, key, byes, stats);
-  const slots = lineupSlots(league.roster_positions);
+  const slots = lineupSlots(league.roster_positions ?? []);
   const positions = POSITIONS.filter((pos) => slots.some((s) => fits(s, pos)));
   const budget = league.settings?.waiver_budget ?? 0;
   const table = teamRows(rosters, users, { type, budget, slots, positions, week: input.week, mineId: roster.roster_id, wp });
-  const taken = new Set<string>(rosters.flatMap((r: Json) => r.players ?? []));
+  const taken = new Set<string>(rosters.flatMap((r) => r.players ?? []));
   const starters = new Set<string>(roster.starters ?? []);
   const ir = new Set<string>(roster.reserve ?? []);
-  const mine = Object.fromEntries((roster.players as string[]).filter((id) => dump[id]).map((id) => [id, { ...wp(id), role: ir.has(id) ? 'ir' : starters.has(id) ? 'starter' : 'bench' } as Mine]));
-  const breakouts = scanBreakouts(recent.weeks, dump, taken, research, key, 4).filter((b) => positions.includes(dump[b.playerId]?.position));
-  const fa = freeAgents(dump, taken, positions, wp, new Map(adds.map((t: Json) => [t.player_id, t.count])), research, wideOwned(rosters.length), breakouts.map((b) => b.playerId));
+  const mine = Object.fromEntries((roster.players ?? []).filter((id) => dump[id]).map((id) => [id, { ...wp(id), role: ir.has(id) ? 'ir' : starters.has(id) ? 'starter' : 'bench' } as Mine]));
+  const breakouts = scanBreakouts(recent.weeks, dump, taken, research, key, 4).filter((b) => positions.includes(dump[b.playerId]?.position ?? ''));
+  const fa = freeAgents(dump, taken, positions, wp, new Map(adds.map((t) => [t.player_id, t.count])), research, wideOwned(rosters.length), breakouts.map((b) => b.playerId));
   const shownIds = [...Object.values(fa.buckets).flat(), ...Object.keys(mine)];
   const market = pickMarket(rawMarket, shownIds);
   const playoffStart = Number(league.settings?.playoff_week_start ?? 15);

@@ -96,7 +96,7 @@ test('one item\'s arms never run at once, whatever the concurrency', async () =>
     const live = new Set<string>();
     const overlaps: string[] = [];
     const { results } = await eachArm(['i1', 'i2', 'i3'], ['base', 'cand'], concurrency, async ({ item, arm }) => {
-      if ([...live].some((l) => l.startsWith(item) || concurrency === 1)) overlaps.push(`${item} ${arm} with ${[...live]}`);
+      if ([...live].some((l) => l.startsWith(item) || concurrency === 1)) overlaps.push(`${item} ${arm} with ${[...live].join(',')}`);
       live.add(`${item} ${arm}`);
       await new Promise((r) => setImmediate(r));
       live.delete(`${item} ${arm}`);

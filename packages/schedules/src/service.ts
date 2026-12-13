@@ -478,7 +478,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     tick()
       .catch((err) => console.error(`schedules: tick failed: ${err}`))
       .finally(() => {
-        if (!stopped) timer = setTimeout(loop, config.tickMs ?? 10_000);
+        if (!stopped) timer = setTimeout(() => { void loop(); }, config.tickMs ?? 10_000);
       });
   return {
     handle,

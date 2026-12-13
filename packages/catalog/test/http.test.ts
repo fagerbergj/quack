@@ -39,9 +39,9 @@ beforeEach(async () => {
   timers.clear();
   route = sessionsApi(catalog, api);
   // The listener in front names the caller; tests pass it in a header.
-  const server = createServer(async (req, res) => {
+  const server = createServer((req, res) => {
     const caller = JSON.parse(String(req.headers['x-caller'] ?? '{"kind":"person","id":"jason"}')) as Caller;
-    if (!(await route(req, res, caller))) res.writeHead(418).end();
+    void route(req, res, caller).then((hit) => { if (!hit) res.writeHead(418).end(); });
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -75,7 +75,7 @@ test('the session list is one keyset page of v8 rows: Money as a decimal string,
     key: 'sleeper:platinum:2', agent: 'quack', title: 'Title 1', state: 'idle', createdAt: '2026-11-01T00:00:00.001Z', lastActivity: '2026-11-01T00:00:00.001Z',
     cost: { currencyCode: 'USD', amountMicros: '9007199254740993' }, tokens: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 }, pendingAsks: 0, checkingAsks: 0,
   });
-  const next = await call('GET', `/sessions?pageSize=2&orderBy=createdAt&pageToken=${first.body.nextPageToken}`);
+  const next = await call('GET', `/sessions?pageSize=2&orderBy=createdAt&pageToken=${first.body.nextPageToken as string}`);
   assert.deepEqual((next.body.sessions as Array<{ key: string }>).map((r) => r.key), ['sleeper:platinum:1']);
   const league = await call('GET', `/sessions?q=${encodeURIComponent(`key:${escapeTerm('sleeper:platinum:')}*`)}`);
   assert.deepEqual((league.body.sessions as Array<{ key: string }>).map((r) => r.key).sort(), ['sleeper:platinum:1', 'sleeper:platinum:2']);
@@ -89,13 +89,13 @@ test('a stopped session waiting to retry its model endpoint carries that wait; a
   await catalog.stopped('review:monorepo');
   await catalog.stopped('sleeper:platinum:1');
   const list = (await call('GET', '/sessions')).body.sessions as Array<{ key: string; state: string; waiting?: unknown }>;
-  assert.deepEqual(list.map((r) => [r.key, r.state, r.waiting]).sort(), [['review:monorepo', 'stopped', retrying], ['sleeper:platinum:1', 'stopped', undefined], ['sleeper:platinum:2', 'idle', undefined]]);
+  assert.deepEqual([...list].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((r) => [r.key, r.state, r.waiting]), [['review:monorepo', 'stopped', retrying], ['sleeper:platinum:1', 'stopped', undefined], ['sleeper:platinum:2', 'idle', undefined]]);
 });
 
 test('a running session queued for a model slot carries its wait; an idle one never does', async () => {
   deps.waits = { 'review:monorepo': { since: 5, ahead: 1, provider: 'local' }, 'sleeper:platinum:1': { since: 5, ahead: 0, provider: 'local' } };
   const list = (await call('GET', '/sessions')).body.sessions as Array<{ key: string; waiting?: unknown }>;
-  assert.deepEqual(list.map((r) => [r.key, r.waiting]).sort(), [['review:monorepo', { since: 5, ahead: 1, provider: 'local' }], ['sleeper:platinum:1', undefined], ['sleeper:platinum:2', undefined]]);
+  assert.deepEqual([...list].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((r) => [r.key, r.waiting]), [['review:monorepo', { since: 5, ahead: 1, provider: 'local' }], ['sleeper:platinum:1', undefined], ['sleeper:platinum:2', undefined]]);
   assert.deepEqual((await call('GET', '/sessions/review:monorepo')).body.waiting, { since: 5, ahead: 1, provider: 'local' });
 });
 
@@ -105,7 +105,7 @@ test('a bad q, pageSize, orderBy or pageToken is a 400 problem', async () => {
   assert.match(String(bad.body.detail), /escape .* or quote/);
   for (const q of ['pageSize=0', 'pageSize=1001', 'pageSize=x', 'orderBy=sealedAt', 'pageToken=bogus', 'q=nope:1']) assert.equal((await call('GET', `/sessions?${q}`)).status, 400, q);
   const page = await call('GET', '/sessions?pageSize=1');
-  assert.equal((await call('GET', `/sessions?pageSize=1&q=state:idle&pageToken=${page.body.nextPageToken}`)).status, 400, 'a token is bound to its q');
+  assert.equal((await call('GET', `/sessions?pageSize=1&q=state:idle&pageToken=${page.body.nextPageToken as string}`)).status, 400, 'a token is bound to its q');
 });
 
 test('a session credential reaches its own key, and a cross-session list only with the grant; elsewhere it is not found', async () => {

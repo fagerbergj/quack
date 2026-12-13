@@ -182,8 +182,9 @@ type Route = [RegExp, (c: RouteCtx) => Promise<void> | void];
 
 function resolveRunInputs(store: EvalStore, raw: JsonBody) {
   const track = requireTrack(raw.track);
-  const ds = store.getDataset(requireString(raw.datasetId, 'datasetId'));
-  if (!ds) throw new NotFound(`no such dataset: ${raw.datasetId}`);
+  const datasetId = requireString(raw.datasetId, 'datasetId');
+  const ds = store.getDataset(datasetId);
+  if (!ds) throw new NotFound(`no such dataset: ${datasetId}`);
   if (ds.track !== track) throw new BadRequest(`dataset ${ds.name} is track "${ds.track}", not "${track}"`);
   const version = raw.datasetVersion === 'latest' || raw.datasetVersion === undefined ? ds.latestVersion : Number(raw.datasetVersion);
   if (!Number.isInteger(version) || version < 1) throw new BadRequest(`dataset ${ds.name} has no pinned version ${version}`);
@@ -432,13 +433,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   const routes: Route[] = [
     [/^\/datasets$/, async ({ method, url, req, res }) => {
-      if (method === 'GET') return void send(res, 200, { datasets: store.listDatasets((url.searchParams.get('track') as EvalTrack | null) ?? undefined) });
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method === 'GET') return send(res, 200, { datasets: store.listDatasets((url.searchParams.get('track') as EvalTrack | null) ?? undefined) });
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       send(res, 201, store.createDataset({ name: requireString(b.name, 'name'), track: requireTrack(b.track), description: typeof b.description === 'string' ? b.description : '' }));
     }],
     [/^\/datasets\/([^/]+)\/versions\/(\d+)$/, ({ method, match, res }) => {
-      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const ds = needDataset(match[1]);
       const ver = Number(match[2]);
       const v = store.listVersions(ds.id).find((x) => x.version === ver);
@@ -447,13 +448,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/datasets\/([^/]+)\/versions$/, async ({ method, match, req, res }) => {
       const ds = needDataset(match[1]);
-      if (method === 'GET') return void send(res, 200, { versions: store.listVersions(ds.id), drafts: store.listDraftCases(ds.id) });
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method === 'GET') return send(res, 200, { versions: store.listVersions(ds.id), drafts: store.listDraftCases(ds.id) });
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       send(res, 201, store.pinVersion(ds.id, typeof b.note === 'string' ? b.note : '', Array.isArray(b.caseHashes) ? b.caseHashes : undefined));
     }],
     [/^\/datasets\/([^/]+)\/hydrate-bundles$/, async ({ method, match, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const ds = needDataset(match[1]);
       const b = await readJson(req);
       if (!settings.allowHostPaths && (b.gitRepoDir || b.repoDirs)) {
@@ -476,9 +477,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method === 'GET') {
         const ver = url.searchParams.get('version');
         const cases = ver ? store.getVersionCases(ds.id, Number(ver)) : [...store.listDraftCases(ds.id), ...(ds.latestVersion ? store.getVersionCases(ds.id, ds.latestVersion) : [])];
-        return void send(res, 200, { cases });
+        return send(res, 200, { cases });
       }
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       validateCaseBody(ds.track, b.body);
       send(res, 201, store.addDraftCase({
@@ -489,7 +490,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/datasets\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needDataset(match[1])) : methodNotAllowed(res, 'GET'))],
     [/^\/cases\/capture$/, async ({ method, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const b = await readJson(req);
       if (!settings.allowHostPaths && (b.exportFile || b.sessionDir || b.gitRepoDir)) {
         throw new BadRequest('exportFile, sessionDir, and gitRepoDir require eval.settings.allowHostPaths');
@@ -504,21 +505,21 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method === 'GET') {
         const c = store.getCaseByHash(h);
         if (!c) throw new NotFound('no such case');
-        return void send(res, 200, c);
+        return send(res, 200, c);
       }
-      if (method !== 'PATCH') return void methodNotAllowed(res, 'GET, PATCH');
+      if (method !== 'PATCH') return methodNotAllowed(res, 'GET, PATCH');
       const updated = store.patchDraftCase(h, await readJson(req));
       if (!updated) throw new NotFound('no such case');
       send(res, 200, updated);
     }],
     [/^\/blobs\/([0-9a-f]{64})$/, ({ method, match, res }) => {
-      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const buf = isBlobHash(match[1]!) ? blobs.get(match[1]!) : undefined;
       if (!buf) throw new NotFound('no such blob');
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': buf.length }).end(buf);
     }],
     [/^\/sync$/, async ({ method, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const b = await readJson(req);
       const upstreamUrl = resolveAllowedUrl(b.upstreamUrl, settings.upstreamUrl, settings.allowHostPaths, 'upstreamUrl');
       if (!upstreamUrl) throw new BadRequest('upstreamUrl is required in eval.settings.upstreamUrl');
@@ -526,8 +527,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, await syncFromUpstream({ upstreamUrl, token, datasetIdOrName: requireString(b.dataset, 'dataset'), version: b.version ? Number(b.version) : undefined, baselineRunId: typeof b.baselineRunId === 'string' ? b.baselineRunId : undefined }, store, blobs, deps.upstreamFetch ?? fetch));
     }],
     [/^\/suites$/, async ({ method, req, res }) => {
-      if (method === 'GET') return void send(res, 200, { suites: store.listSuites() });
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method === 'GET') return send(res, 200, { suites: store.listSuites() });
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       const track = requireTrack(b.track);
       send(res, 201, store.putSuite({
@@ -537,22 +538,22 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }));
     }],
     [/^\/suites\/([^/]+)\/run$/, async ({ method, match, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const s = needSuite(match[1]);
       const b = await readJson(req);
       send(res, 201, startRun({ ...suiteRunBase(s, b), name: b.name ?? s.name }));
     }],
     [/^\/suites\/([^/]+)$/, ({ method, match, res }) => {
-      if (method === 'GET') return void send(res, 200, needSuite(match[1]));
-      if (method !== 'DELETE') return void methodNotAllowed(res, 'GET, DELETE');
+      if (method === 'GET') return send(res, 200, needSuite(match[1]));
+      if (method !== 'DELETE') return methodNotAllowed(res, 'GET, DELETE');
       if (!store.deleteSuite(needSuite(match[1]).id)) throw new NotFound('no such suite');
       res.writeHead(204).end();
     }],
     [/^\/runs$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {
-        return void send(res, 200, { runs: store.listRuns({ track: (url.searchParams.get('track') as EvalTrack | null) ?? undefined, suiteId: url.searchParams.get('suiteId') ?? undefined, datasetId: url.searchParams.get('datasetId') ?? undefined, baselineOnly: url.searchParams.get('baselineOnly') === 'true' }) });
+        return send(res, 200, { runs: store.listRuns({ track: (url.searchParams.get('track') as EvalTrack | null) ?? undefined, suiteId: url.searchParams.get('suiteId') ?? undefined, datasetId: url.searchParams.get('datasetId') ?? undefined, baselineOnly: url.searchParams.get('baselineOnly') === 'true' }) });
       }
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       send(res, 201, startRun(await readJson(req)));
     }],
     [/^\/runs\/([^/]+)\/watch$/, (c) => (c.method === 'GET' ? watchRun(c) : methodNotAllowed(c.res, 'GET'))],
@@ -561,20 +562,20 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       : methodNotAllowed(res, 'GET'))],
     [/^\/runs\/([^/]+)\/cancel$/, ({ method, match, res }) => (method === 'POST' ? send(res, 200, scheduler.cancel(needRun(match[1]).id)) : methodNotAllowed(res, 'POST'))],
     [/^\/runs\/([^/]+)\/baseline$/, async ({ method, match, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const b = await readJson(req);
       send(res, 200, store.setBaseline(needRun(match[1]).id, b.isBaseline !== false, typeof b.tag === 'string' ? b.tag : undefined));
     }],
     [/^\/runs\/([^/]+)\/regrade$/, async ({ method, match, req, res }) => {
-      if (method !== 'POST') return void methodNotAllowed(res, 'POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const b = await readJson(req);
       send(res, 201, regradeRun(needRun(match[1]), b.criteria as EvalCriteria | undefined, b.subject as EvalSubject | undefined));
     }],
     [/^\/runs\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needRun(match[1])) : methodNotAllowed(res, 'GET'))],
     [/^\/sessions\/(.+)$/, async ({ method, match, res }) => (method === 'GET' ? send(res, 200, await readEvalSession(decodeParam(match[1]))) : methodNotAllowed(res, 'GET'))],
     [/^\/comparisons$/, async ({ method, req, res }) => {
-      if (method === 'GET') return void send(res, 200, { comparisons: store.listComparisons() });
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method === 'GET') return send(res, 200, { comparisons: store.listComparisons() });
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       const [base, cand] = [needRun(requireString(b.baselineRunId, 'baselineRunId')), needRun(requireString(b.candidateRunId, 'candidateRunId'))];
       const caseMap = new Map([...store.getVersionCases(base.datasetId, base.datasetVersion), ...store.getVersionCases(cand.datasetId, cand.datasetVersion)].map((c) => [c.hash, c]));
@@ -582,13 +583,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now, prefs)));
     }],
     [/^\/comparisons\/([^/]+)\/markdown$/, ({ method, match, res }) => {
-      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const cmp = store.getComparison(decodeParam(match[1]));
       if (!cmp) throw new NotFound('no such comparison');
       res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8' }).end(renderComparisonMarkdown(cmp));
     }],
     [/^\/comparisons\/([^/]+)$/, ({ method, match, res }) => {
-      if (method !== 'GET') return void methodNotAllowed(res, 'GET');
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const cmp = store.getComparison(decodeParam(match[1]));
       if (!cmp) throw new NotFound('no such comparison');
       send(res, 200, cmp);
@@ -598,9 +599,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/matrix$/, async ({ method, req, res }) => (method === 'POST' ? send(res, 201, { runs: startMatrix(await readJson(req)) }) : methodNotAllowed(res, 'POST'))],
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {
-        return void send(res, 200, { preferences: store.listPreferences({ datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined }) });
+        return send(res, 200, { preferences: store.listPreferences({ datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined }) });
       }
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       send(res, 201, recordPreference(await readJson(req)));
     }],
     [/^\/ab$/, async ({ method, url, req, res }) => {
@@ -610,9 +611,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
         const [left, right] = [needRun(leftRunId), needRun(rightRunId)];
         if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
         const prefs = store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id });
-        return void send(res, 200, summarizeAbBySource(left.id, right.id, prefs));
+        return send(res, 200, summarizeAbBySource(left.id, right.id, prefs));
       }
-      if (method !== 'POST') return void methodNotAllowed(res, 'GET, POST');
+      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       const [left, right] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
       if (left.id === right.id) throw new BadRequest('leftRunId and rightRunId must be different runs');
@@ -635,7 +636,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
     [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {
-      if (method !== 'PUT') return void methodNotAllowed(res, 'PUT');
+      if (method !== 'PUT') return methodNotAllowed(res, 'PUT');
       const b = await readJson(req);
       send(res, 200, store.putRate({
         provider: decodeParam(match[1]), modelId: decodeParam(match[2]),

@@ -1,6 +1,6 @@
-import type { Json } from '../client.ts';
 import { ownerTeam, POSITIONS, ptsKey, round2, type FactsDeps, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { bestLineup, fits, lineupSlots, numberSlots } from '../lineup/slots.ts';
+import type { LeagueSnap, SleeperLeagueSettings, SleeperPlayers, StatMap } from '../ports.ts';
 import { nextProcessing } from '../waivers/jobs.ts';
 import { kickoffs, playerName, teamNames, teamOf, weekPhase } from './week.ts';
 
@@ -26,15 +26,15 @@ function pairSwaps(ins: Scored[], outs: Slot[]): Array<{ slot: Slot; better: Sco
 }
 
 /** The last waiver run at or before an instant, so a waiver miss is judged on what was knowable then. */
-function lastProcessing(settings: Json, by: number): number | null {
+function lastProcessing(settings: SleeperLeagueSettings | undefined, by: number): number | null {
   let last: number | null = null;
   for (let n = nextProcessing(by - 8 * DAY, settings ?? {}); n !== null && n <= by; n = nextProcessing(n, settings ?? {})) last = n;
   return last;
 }
 
-function freeAgentHits(starters: Slot[], stats: Json, rostered: Set<string>, dump: Json, key: string): Array<Scored & { team: string | null; over: Slot }> {
-  const hits = Object.entries<Json>(stats).flatMap(([id, s]) => {
-    const pos = dump[id]?.position;
+function freeAgentHits(starters: Slot[], stats: StatMap, rostered: Set<string>, dump: SleeperPlayers, key: string): Array<Scored & { team: string | null; over: Slot }> {
+  const hits = Object.entries(stats).flatMap(([id, s]) => {
+    const pos = dump[id]?.position ?? '';
     if (rostered.has(id) || !POSITIONS.includes(pos)) return [];
     const weakest = starters.filter((o) => o.id && fits(o.slot, pos)).sort((a, b) => a.pts - b.pts)[0];
     const pts = s?.[key] ?? 0;
@@ -44,23 +44,25 @@ function freeAgentHits(starters: Slot[], stats: Json, rostered: Set<string>, dum
 }
 
 /** Every figure of the retro, computed here from the final matchup: the model only explains them. */
-export async function buildRetroFacts(deps: FactsDeps, snap: Json, input: LineupInput): Promise<RetroFacts> {
+export async function buildRetroFacts(deps: FactsDeps, snap: LeagueSnap, input: LineupInput): Promise<RetroFacts> {
   const { league, users, rosters, state } = snap.data;
   const { client } = deps;
   const { roster } = ownerTeam(snap, input.owner);
-  const schedule = await client.schedule(league.season);
+  const season = league.season ?? '';
+  const schedule = await client.schedule(season);
   if (weekPhase(schedule, input.week, state.week) !== 'recap') throw new Error(`sleeper: week ${input.week} is not final; the retro runs after its last game`);
-  const [matchups, dump, scores, stats] = await Promise.all([client.matchups(input.league, input.week), client.players(), client.scores(league.season, input.week), client.stats(league.season, input.week)]);
-  const mine = matchups.find((m: Json) => m.roster_id === roster.roster_id);
+  const [matchups, dump, scores, stats] = await Promise.all([client.matchups(input.league, input.week), client.players(), client.scores(season, input.week), client.stats(season, input.week)]);
+  const mine = matchups.find((m) => m.roster_id === roster.roster_id);
   if (!mine) throw new Error(`sleeper: no week ${input.week} matchup for roster ${roster.roster_id}`);
   // A bye has a null matchup_id, which would otherwise match another team on bye.
-  const theirs = mine.matchup_id == null ? null : matchups.find((m: Json) => m.matchup_id === mine.matchup_id && m.roster_id !== mine.roster_id);
+  const theirs = mine.matchup_id == null ? null : matchups.find((m) => m.matchup_id === mine.matchup_id && m.roster_id !== mine.roster_id);
   const key = ptsKey(league.scoring_settings?.rec);
-  const slotNames = numberSlots(lineupSlots(league.roster_positions));
+  const slotNames = numberSlots(lineupSlots(league.roster_positions ?? []));
   const pts: Record<string, number> = mine.players_points ?? {};
   const scored = (id: string): Scored => ({ id, name: playerName(dump, id), pos: dump[id]?.position ?? '', pts: pts[id] ?? 0 });
-  const started: Slot[] = slotNames.map((slot, i) => ({ slot, id: mine.starters[i] && mine.starters[i] !== '0' ? (mine.starters[i] as string) : null, pts: pts[mine.starters[i]] ?? 0 }));
-  const bestIds = bestLineup(slotNames, mine.players.filter((id: string) => id !== '0').map((id: string) => ({ id, pos: dump[id]?.position ?? '', pts: pts[id] ?? 0 }))).filter((id): id is string => id !== null);
+  const starters = mine.starters ?? [];
+  const started: Slot[] = slotNames.map((slot, i) => ({ slot, id: starters[i] && starters[i] !== '0' ? starters[i] : null, pts: pts[starters[i]] ?? 0 }));
+  const bestIds = bestLineup(slotNames, (mine.players ?? []).filter((id) => id !== '0').map((id) => ({ id, pos: dump[id]?.position ?? '', pts: pts[id] ?? 0 }))).filter((id): id is string => id !== null);
   const startedIds = new Set(started.map((s) => s.id));
   const ins = bestIds.filter((id) => !startedIds.has(id)).map(scored).sort((a, b) => b.pts - a.pts);
   const outs = started.filter((s) => s.id && !bestIds.includes(s.id));
@@ -80,14 +82,16 @@ export async function buildRetroFacts(deps: FactsDeps, snap: Json, input: Lineup
     const before = Math.min(kick.get(teamOf(dump, better.id) ?? '') ?? first, kick.get(teamOf(dump, out.id) ?? '') ?? first);
     return { slot: slot.slot, started: out, better, swing: round2(better.pts - out.pts), before: new Date(before).toISOString(), news: await search(before, better, out) };
   }));
-  const rostered = new Set<string>(matchups.flatMap((m: Json) => m.players ?? []));
+  const rostered = new Set<string>(matchups.flatMap((m) => m.players ?? []));
   const waiverMisses = await Promise.all(freeAgentHits(started, stats, rostered, dump, key).map(async (h): Promise<WaiverMiss> => ({
     player: { id: h.id, name: h.name, pos: h.pos, pts: h.pts, team: h.team },
     over: { slot: h.over.slot, name: playerName(dump, h.over.id!), pts: h.over.pts },
     before: new Date(waiverRun).toISOString(),
     news: await search(waiverRun, h),
   })));
-  return { league: input.league, week: input.week, team: teamNames(users, rosters).get(roster.roster_id)!, opponent: theirs ? (teamNames(users, rosters).get(theirs.roster_id) ?? null) : null, bye: mine.matchup_id == null, started: round2(mine.points ?? 0), opp: theirs ? round2(theirs.points ?? 0) : null, won: !!theirs && mine.points > theirs.points, best, left: round2(best - (mine.points ?? 0)), misses, waiverMisses };
+  const minePts = mine.points ?? 0;
+  const theirsPts = theirs?.points ?? 0;
+  return { league: input.league, week: input.week, team: teamNames(users, rosters).get(roster.roster_id)!, opponent: theirs ? (teamNames(users, rosters).get(theirs.roster_id) ?? null) : null, bye: mine.matchup_id == null, started: round2(minePts), opp: theirs ? round2(theirsPts) : null, won: !!theirs && minePts > theirsPts, best, left: round2(best - minePts), misses, waiverMisses };
 }
 
 export type RetroCard = {

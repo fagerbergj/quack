@@ -188,7 +188,7 @@ const scenario: Scenario = {
         const page = await context.newPage();
         // Opening the session starts its process again; the contracts hook then has the passed version put up once more.
         await page.goto(`${ctx.url}/#/s/${encodeURIComponent(RESTARTED)}`);
-        const fresh = await pendingFor(ctx.url, 1, RESTARTED, stale.id);
+        await pendingFor(ctx.url, 1, RESTARTED, stale.id);
         let ask = stale;
         for (let i = 0; i < 60 && ask.state !== 'cancelled'; i++, await new Promise((r) => setTimeout(r, 500))) ask = (await (await fetch(`${route(ctx.url, RESTARTED)}/asks/${encodeURIComponent(stale.id)}`)).json()) as Ask;
         const { pendingAsks } = (await (await fetch(route(ctx.url, RESTARTED))).json()) as { pendingAsks: number };

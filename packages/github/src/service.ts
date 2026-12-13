@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendProblem, serviceHttp, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
-import { allCheckRuns, allReviews, reviewFeedback } from './feedback.ts';
+import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
 import { pullEventStream } from './events.ts';
 import { MIRROR_PATH, pullOf, pullStates } from './pulls.ts';
 import type { AutoMergeSettings } from './settings.ts';
@@ -87,10 +87,12 @@ const baseFor = (bases: Record<string, string> | undefined, owner: string, repo:
 
 type States = ReturnType<typeof pullStates>;
 
+type WebhookPayload = { action?: string; pull_request?: Parameters<typeof pullOf>[0]; repository?: { full_name?: string } };
+
 // A close or reopen only updates the PR's mirrored state; it never emits a trigger event.
-function recordState(states: States, event: string | undefined, p: Record<string, any>): boolean {
+function recordState(states: States, event: string | undefined, p: WebhookPayload): boolean {
   const pr = p.pull_request;
-  if (event !== 'pull_request' || !pr || !['closed', 'reopened'].includes(p.action)) return false;
+  if (event !== 'pull_request' || !pr || !p.action || !['closed', 'reopened'].includes(p.action) || !p.repository?.full_name) return false;
   states.write(p.repository.full_name, pullOf(pr), p.action);
   return true;
 }
@@ -168,10 +170,10 @@ function reviewRequest(r: unknown) {
 }
 
 // Whether a GitHub object was authored by this app's bot, case-insensitively.
-const isBot = (v: any, slug: string) => String(v?.user?.login).toLowerCase() === `${slug}[bot]`.toLowerCase();
+const isBot = (v: { user?: { login?: string } | null } | null | undefined, slug: string) => String(v?.user?.login).toLowerCase() === `${slug}[bot]`.toLowerCase();
 
 // The review a request already posted, found by the mark in its body: a retry after a lost answer or a crash posts nothing twice. Also hands back the PR's whole review list, so the caller need not refetch it.
-async function postedBefore(app: GithubApp, t: Target, slug: string, mark: string): Promise<{ repeat: any; earlier: any[] }> {
+async function postedBefore(app: GithubApp, t: Target, slug: string, mark: string): Promise<{ repeat: GithubReview | undefined; earlier: GithubReview[] }> {
   const reviews = await allReviews(app, t.owner, t.repo, `/repos/${t.owner}/${t.repo}/pulls/${t.number}`, Infinity);
   return { repeat: reviews.find((v) => isBot(v, slug) && String(v.body ?? '').includes(mark.trim())), earlier: reviews };
 }
@@ -179,26 +181,35 @@ async function postedBefore(app: GithubApp, t: Target, slug: string, mark: strin
 const MINIMIZE_OUTDATED = 'mutation($id: ID!) { minimizeComment(input: { subjectId: $id, classifier: OUTDATED }) { minimizedComment { isMinimized } } }';
 
 // The bot's own earlier reviews are outdated once a new one posts; best-effort, since the new review is what counts.
-async function minimizeOutdated(app: GithubApp, t: Target, slug: string, earlier: any[], id: unknown) {
+async function minimizeOutdated(app: GithubApp, t: Target, slug: string, earlier: GithubReview[], id: unknown) {
   const items = earlier.filter((v) => isBot(v, slug) && typeof v.node_id === 'string' && v.node_id && v.id !== id && String(v.body ?? '').trim());
   await Promise.all(items.map((v) => app.asInstallation(t.owner, t.repo, 'POST', '/graphql', { query: MINIMIZE_OUTDATED, variables: { id: v.node_id } })
-    .then(({ json }) => { if (json?.errors) console.warn(`could not minimize review ${v.id}: ${json.errors[0]?.message ?? 'unknown error'}`); })
+    .then(({ json }) => { const g = json as { errors?: Array<{ message?: string }> } | undefined; if (g?.errors) console.warn(`could not minimize review ${v.id}: ${g.errors[0]?.message ?? 'unknown error'}`); })
     .catch((err) => console.warn(`could not minimize review ${v.id}:`, err))));
 }
 
 const FULL_SHA = /^[0-9a-f]{40}$/;
 type ReviewRequest = NonNullable<ReturnType<typeof reviewRequest>>;
+type LivePrPayload = {
+  title?: string;
+  body?: string | null;
+  state?: string;
+  merged?: boolean;
+  user?: { login?: string } | null;
+  head: { sha: string; ref: string; repo?: { full_name?: string } | null };
+  base: { ref: string; repo?: { private?: boolean } | null };
+};
 
 // Runs after the repeat lookup, not in reviewRequest: a repeat answers the first post whatever its commitId.
 // The post's author rule, decided from the PR as GitHub has it right before the post; undefined once a refusal is sent.
 async function livePull(res: ServerResponse, app: GithubApp, t: Target, slug: string, r: ReviewRequest): Promise<{ own: boolean } | undefined> {
-  if (r.commitId !== undefined && !FULL_SHA.test(r.commitId)) return void sendProblem(res, 400, 'commitId must be a full 40-character lowercase sha');
+  if (r.commitId !== undefined && !FULL_SHA.test(r.commitId)) { sendProblem(res, 400, 'commitId must be a full 40-character lowercase sha'); return; }
   if (r.commitId === undefined && r.event === 'COMMENT') return { own: false }; // GitHub takes a comment from anyone, so no read.
-  const pr = (await app.asInstallation(t.owner, t.repo, 'GET', `/repos/${t.owner}/${t.repo}/pulls/${t.number}`)).json;
+  const pr = (await app.asInstallation(t.owner, t.repo, 'GET', `/repos/${t.owner}/${t.repo}/pulls/${t.number}`)).json as LivePrPayload | undefined;
   if (r.commitId !== undefined) {
-    if (!pr) return void sendProblem(res, 404, 'no such pull request');
+    if (!pr) { sendProblem(res, 404, 'no such pull request'); return; }
     const liveHead = pr.head.sha;
-    if (liveHead !== r.commitId) return void sendProblem(res, 409, `commitId ${r.commitId} is not the live head of ${t.owner}/${t.repo}#${t.number}; the live head is ${liveHead}`, { liveHead });
+    if (liveHead !== r.commitId) { sendProblem(res, 409, `commitId ${r.commitId} is not the live head of ${t.owner}/${t.repo}#${t.number}; the live head is ${liveHead}`, { liveHead }); return; }
   }
   return { own: r.event !== 'COMMENT' && isBot(pr, slug) };
 }
@@ -222,12 +233,12 @@ async function postReview(req: IncomingMessage, res: ServerResponse, app: Github
     ...(inline.length ? { comments: inline.map((c) => ({ path: c.path, line: c.line, side: 'RIGHT', body: stripMentions(c.body, slug) })) } : {}),
   });
   // GitHub answers 422 when an inline line is off the diff; only then does the review go as written, findings in the body. Outages are the caller's to retry.
-  const { json } = await post(r.body, r.comments).catch((err) => {
+  const posted = (await post(r.body, r.comments).catch((err) => {
     if (!r.comments.length || !(err instanceof GithubError) || err.status !== 422) throw err;
     return post(r.fallbackBody ?? r.body, []);
-  });
-  await minimizeOutdated(app, t, slug, earlier, json?.id);
-  send(res, 201, { id: json?.id, url: json?.html_url });
+  })).json as { id?: number; html_url?: string } | undefined;
+  await minimizeOutdated(app, t, slug, earlier, posted?.id);
+  send(res, 201, { id: posted?.id, url: posted?.html_url });
 }
 
 // A deleted issue answers 410 (a missing one 404, which reads as no body): either is no linked issue, not a failed read.
@@ -236,28 +247,30 @@ const gone = (err: unknown) => {
   throw err;
 };
 
+type IssuePayload = { number: number; title?: string; body?: string | null; pull_request?: unknown; user?: { login?: string } | null; state?: string; labels?: Array<string | { name?: string }> };
+
 /** What a review needs to know about a pull request, read with the app's token on the session's behalf. */
 async function prFacts(app: GithubApp, owner: string, repo: string, number: number) {
-  const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
+  const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json as LivePrPayload | undefined;
   if (!pr) return undefined;
-  const checks = { check_runs: await allCheckRuns(app, owner, repo, pr.head.sha) };
-  const closes = closedIssues(pr.body);
-  const issues = await Promise.all(closes.map((n) => app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/issues/${n}`).then((r) => r.json, gone)));
+  const checkRuns = await allCheckRuns(app, owner, repo, pr.head.sha);
+  const closes = closedIssues(pr.body ?? undefined);
+  const issues = await Promise.all(closes.map((n) => app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/issues/${n}`).then((r) => r.json as IssuePayload | undefined, gone)));
   return {
     owner, repo, number, title: pr.title, body: pr.body ?? '', author: pr.user?.login,
     state: pr.merged ? 'merged' : pr.state === 'closed' ? 'closed' : 'open',
     headSha: pr.head.sha, headRef: pr.head.ref, baseRef: pr.base.ref, headRepo: pr.head.repo?.full_name ?? '',
-    checks: (checks?.check_runs ?? []).map((c: any) => ({ name: c.name, status: c.status, conclusion: c.conclusion })),
-    linkedIssues: issues.filter(Boolean).map((i: any) => ({ number: i.number, title: i.title, body: i.body ?? '' })),
+    checks: checkRuns.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion })),
+    linkedIssues: issues.filter((i): i is IssuePayload => Boolean(i)).map((i) => ({ number: i.number, title: i.title, body: i.body ?? '' })),
   };
 }
 
 // An issue the session may implement: its text, labels and the branch to cut from.
 async function issueRoute(res: ServerResponse, app: GithubApp, owner: string, repo: string, number: number, base?: string) {
-  const issue = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/issues/${number}`)).json;
+  const issue = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/issues/${number}`)).json as IssuePayload | undefined;
   if (!issue || issue.pull_request) return sendProblem(res, 404, 'no such issue');
-  const baseRef = base ?? (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}`)).json?.default_branch;
-  send(res, 200, { owner, repo, number, title: issue.title, body: issue.body ?? '', author: issue.user?.login ?? null, state: issue.state, labels: (issue.labels ?? []).map((l: any) => (typeof l === 'string' ? l : l.name)), baseRef });
+  const baseRef = base ?? ((await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}`)).json as { default_branch?: string } | undefined)?.default_branch;
+  send(res, 200, { owner, repo, number, title: issue.title, body: issue.body ?? '', author: issue.user?.login ?? null, state: issue.state, labels: (issue.labels ?? []).map((l) => (typeof l === 'string' ? l : l.name)), baseRef });
 }
 
 type OpenPrBody = { head: string; base: string; title: string; body: string; draft?: boolean; labels?: string[] };
@@ -276,13 +289,13 @@ async function openPullRequest(req: IncomingMessage, res: ServerResponse, app: G
   if (!r) return sendProblem(res, 400, 'need head, base, a non-empty title, a body, optional draft boolean and labels array, and no other fields');
   const slug = await app.slug();
   const payload = { head: r.head, base: r.base, title: stripMentions(r.title, slug), body: stripMentions(r.body, slug), ...(r.draft && { draft: true }) };
-  const { json } = await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/pulls`, payload);
-  if (json?.number && r.labels?.length) {
-    await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/issues/${json.number}/labels`, { labels: r.labels }).catch((err) => {
-      console.warn(`github: could not apply autoLabel to ${owner}/${repo}#${json.number}: ${String(err)}`);
+  const created = (await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/pulls`, payload)).json as { number?: number; html_url?: string } | undefined;
+  if (created?.number && r.labels?.length) {
+    await app.asInstallation(owner, repo, 'POST', `/repos/${owner}/${repo}/issues/${created.number}/labels`, { labels: r.labels }).catch((err) => {
+      console.warn(`github: could not apply autoLabel to ${owner}/${repo}#${created.number}: ${String(err)}`);
     });
   }
-  send(res, 201, { number: json?.number, url: json?.html_url });
+  send(res, 201, { number: created?.number, url: created?.html_url });
 }
 
 // Rewrites a pull request's title and body from the description its approver saw; the session never holds the token.
@@ -290,15 +303,15 @@ async function editPullRequest(req: IncomingMessage, res: ServerResponse, app: G
   const r = await readJson(req);
   if (!closed(r, ['title', 'body']) || !nonEmpty(r.title) || typeof r.body !== 'string') return sendProblem(res, 400, 'need a non-empty title and a body, and no other fields');
   const slug = await app.slug();
-  const { json } = await app.asInstallation(owner, repo, 'PATCH', `/repos/${owner}/${repo}/pulls/${number}`, { title: stripMentions(r.title, slug), body: stripMentions(r.body, slug) });
+  const edited = (await app.asInstallation(owner, repo, 'PATCH', `/repos/${owner}/${repo}/pulls/${number}`, { title: stripMentions(r.title, slug), body: stripMentions(r.body, slug) })).json as { html_url?: string } | undefined;
   // GitHub's 404 comes back as no body; a vanished pull request is not an edit.
-  if (!json?.html_url) return sendProblem(res, 404, 'no such pull request');
-  send(res, 200, { url: json.html_url });
+  if (!edited?.html_url) return sendProblem(res, 404, 'no such pull request');
+  send(res, 200, { url: edited.html_url });
 }
 
 // The live head and description alone: one read, for callers that only check whether the PR moved.
 async function pullHead(res: ServerResponse, app: GithubApp, owner: string, repo: string, number: number) {
-  const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json;
+  const pr = (await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls/${number}`)).json as LivePrPayload | undefined;
   if (!pr) return sendProblem(res, 404, 'no such pull request');
   send(res, 200, {
     headSha: pr.head.sha, body: pr.body ?? '',
@@ -394,7 +407,7 @@ async function createRoute(req: IncomingMessage, res: ServerResponse, app: Githu
 /** GitHub App HTTP service: verifies webhooks and emits domain events, mirrors PR states, and proxies installation-scoped GitHub calls. */
 export function createGithubService(app: GithubApp, config: ServiceConfig): Omit<App, 'stop'> & { stop(): void } {
   const states = pullStates(config.statesFile);
-  const events = pullEventStream(states.subscribe);
+  const events = pullEventStream((fn) => states.subscribe(fn));
   return {
     stop: () => { events.stop(); },
     invokeAction: async (name, params) => {

@@ -95,7 +95,10 @@ export function contractsApp(ctx: AppContext, seams: { now?: () => number; newId
   // One catalog page of live contract sessions; createdAt never moves (ties fall to the key), so the keyset holds while sessions run.
   async function sessions(q: string, pageSize: number, token: string) {
     const res = await ctx.fetch(`${ctx.distributorUrl}/sessions?q=${encodeURIComponent(q)}&orderBy=createdAt&pageSize=${pageSize}${token && `&pageToken=${encodeURIComponent(token)}`}`);
-    if (res.status === 400) throw new BadRequest(String(((await res.json().catch(() => ({}))) as { detail?: unknown }).detail ?? 'bad request'));
+    if (res.status === 400) {
+      const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
+      throw new BadRequest(typeof body.detail === 'string' || typeof body.detail === 'number' ? String(body.detail) : 'bad request');
+    }
     if (!res.ok) throw new Error(`/sessions answered ${res.status}`);
     return (await res.json()) as { sessions?: Array<{ key: string; title?: string }>; nextPageToken?: string };
   }

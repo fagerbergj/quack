@@ -43,9 +43,10 @@ describe('buildFtsQuery & embeddings', () => {
 
     const calls: Array<{ url: string; auth: string | null; count: number }> = [];
     const fakeFetch: typeof fetch = async (input, init) => {
-      const body = JSON.parse(String(init?.body)) as { input: string[] };
+      const body = JSON.parse(typeof init?.body === 'string' ? init.body : '') as { input: string[] };
       const headers = new Headers(init?.headers);
-      calls.push({ url: String(input), auth: headers.get('authorization'), count: body.input.length });
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      calls.push({ url, auth: headers.get('authorization'), count: body.input.length });
       const data = body.input.map((_, i) => ({ index: i, embedding: [i + 1, 0.5] })).reverse();
       return new Response(JSON.stringify({ data }), { status: 200 });
     };

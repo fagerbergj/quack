@@ -401,7 +401,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     if (agent && !(await driver.sameAgent(info.agent, agent))) {
       throw new AgentError(409, `session runs agent ${info.agent}, not ${agent}`);
     }
-    sendExport(info, await driver.exported(key).catch((err) => void console.error(`session ${key}: export from its store failed: ${err.message}`)), res);
+    sendExport(info, await driver.exported(key).catch((err) => { console.error(`session ${key}: export from its store failed: ${err.message}`); return undefined; }), res);
   }
 
   async function listing(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -553,8 +553,8 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     if (!who) return sendProblem(res, 401, 'identity header without the proxy\'s proof');
     void route(req, res, who);
   });
-  if (opts.refuse) server.on('connection', (socket) => void (opts.refuse!(socket.remoteAddress) && socket.destroy()));
-  server.on('upgrade', async (req, socket, head) => {
+  if (opts.refuse) server.on('connection', (socket) => { if (opts.refuse!(socket.remoteAddress)) socket.destroy(); });
+  const handleUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const target = sessionPath(req.url);
     const who = principalOf(req, opts.proxySecret);
     if (!target || target.path !== '/ws' || !who) return socket.destroy();
@@ -569,7 +569,8 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     } catch {
       socket.destroy();
     }
-  });
+  };
+  server.on('upgrade', (req, socket, head) => { void handleUpgrade(req, socket, head); });
   const pages = pageSockets();
   // The agent was checked against the binding before a page opens, so starting needs none; each use counts as activity for the idle sweep.
   const started = async (key: string, who?: Principal) => {
@@ -613,7 +614,7 @@ function sessionListener(route: (req: IncomingMessage, res: ServerResponse, who:
     const key = token === undefined ? undefined : auth?.sessionOf(token);
     return key === undefined ? undefined : { key, crossSession: await auth!.crossSession(key) };
   };
-  const server = createServer(async (req, res) => {
+  const handle = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const who = await caller(req);
       if (!who) return sendProblem(res, 401, 'unauthorized');
@@ -631,6 +632,7 @@ function sessionListener(route: (req: IncomingMessage, res: ServerResponse, who:
     } catch (err) {
       sendProblem(res, 502, err instanceof Error ? err.message : String(err));
     }
-  });
+  };
+  const server = createServer((req, res) => { void handle(req, res); });
   return server.on('upgrade', (_req, socket) => socket.destroy());
 }

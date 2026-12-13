@@ -92,15 +92,21 @@ export function person(signal?: AbortSignal): Resolver {
       }, ctx);
       const watch = await api.watchDoc(Questions, api.conversationId, ctx);
       if (!watch) throw new Error('question state is unavailable');
-      const answer = await whileWaiting(() => new Promise<NonNullable<Question['answer']>>((resolve, reject) => {
-        const stop = signal ?? ctx.abortSignal;
-        const found = () => watch.value?.items[id]?.answer;
-        const now = found();
-        if (now) return resolve({ ...now });
-        if (stop?.aborted) return reject(stop.reason);
-        stop?.addEventListener('abort', () => reject(stop.reason), { once: true });
-        watch.start(async () => { const a = found(); if (a) resolve({ ...a }); });
-      }).finally(() => watch.stop()));
+      const answer = await whileWaiting(async () => {
+        try {
+          return await new Promise<NonNullable<Question['answer']>>((resolve, reject) => {
+            const stop = signal ?? ctx.abortSignal;
+            const found = () => watch.value?.items[id]?.answer;
+            const now = found();
+            if (now) return resolve({ ...now });
+            if (stop?.aborted) return reject(stop.reason);
+            stop?.addEventListener('abort', () => reject(stop.reason), { once: true });
+            watch.start(async () => { const a = found(); if (a) resolve({ ...a }); });
+          });
+        } finally {
+          await watch.stop();
+        }
+      });
       return { choice: answer.choice, confidence: 1, reason: `answered by ${principalName(answer.by)}`, ...(answer.note && { note: answer.note }), ...(answer.text && { text: answer.text }) };
     },
   };

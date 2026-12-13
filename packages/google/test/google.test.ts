@@ -121,8 +121,8 @@ test('OAuth connect/callback, multi-account status/update/disconnect, token cach
   let firstApi401 = true;
   const revoked: string[] = [];
   const fakeGoogle: typeof fetch = (async (input, init) => {
-    const url = String(input);
-    const body = String(init?.body ?? '');
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const body = typeof init?.body === 'string' ? init.body : '';
     if (url.startsWith('https://oauth2.googleapis.com/token')) {
       const params = new URLSearchParams(body);
       if (params.get('grant_type') === 'authorization_code') {
@@ -230,9 +230,9 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
   const sentRequests: Array<{ method: string; url: string; body?: unknown }> = [];
   let stateSeq = 0;
   const fakeGoogle: typeof fetch = (async (input, init) => {
-    const url = String(input);
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const method = init?.method ?? 'GET';
-    const rawBody = init?.body ? String(init.body) : undefined;
+    const rawBody = typeof init?.body === 'string' ? init.body : undefined;
     const auth = new Headers(init?.headers).get('authorization');
     if (url.startsWith('https://oauth2.googleapis.com/token')) {
       const code = new URLSearchParams(rawBody ?? '').get('code');
@@ -358,11 +358,15 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       await s.root.commit(async (tx) => { await tx.doc(Approvals, s.root.id); }, ctx);
       const watch = (await s.harness.watchDoc(Approvals, s.root.id, ctx))!;
       const openOf = () => Object.entries(watch.value?.items ?? {}).filter(([, a]) => !a.verdict && !a.withdrawn).map(([id, a]) => ({ id, ...a }));
-      return new Promise<Array<Approval & { id: string }>>((resolve) => {
-        const hit = openOf();
-        if (hit.length) return resolve(hit);
-        watch.start(async () => { const rows = openOf(); if (rows.length) resolve(rows); });
-      }).finally(() => watch.stop());
+      try {
+        return await new Promise<Array<Approval & { id: string }>>((resolve) => {
+          const hit = openOf();
+          if (hit.length) return resolve(hit);
+          watch.start(async () => { const rows = openOf(); if (rows.length) resolve(rows); });
+        });
+      } finally {
+        await watch.stop();
+      }
     };
     try {
       await s.submit('archive reminder and add todo event', 'r-1');

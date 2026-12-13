@@ -23,20 +23,57 @@ export const MAX_THREAD_REPLIES = 5;
 
 const THREADS = `query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`;
 
+export type GithubReview = {
+  id?: number;
+  node_id?: string;
+  html_url?: string;
+  state?: string;
+  submitted_at?: string;
+  commit_id?: string;
+  body?: string | null;
+  user?: { login?: string } | null;
+};
+
+export type GithubReviewComment = {
+  id: number;
+  in_reply_to_id?: number;
+  path: string;
+  line?: number | null;
+  original_line?: number | null;
+  commit_id?: string;
+  original_commit_id?: string;
+  created_at: string;
+  body?: string | null;
+  user?: { login?: string } | null;
+};
+
+type ThreadNode = {
+  isResolved?: boolean;
+  path: string;
+  line?: number | null;
+  originalLine?: number | null;
+  comments?: { nodes?: Array<{ databaseId?: number; body: string; author?: { login?: string } | null }> };
+};
+
+type ThreadsResponse = {
+  data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: ThreadNode[] } } } };
+  errors?: Array<{ message?: string }>;
+};
+
 /** Each reviewer's latest review that still asks for something; an approval clears the reviewer's earlier request. */
-export function openReviews(reviews: any[], headSha: string): ReviewFeedback['reviews'] {
-  const latest = new Map<string, any>();
+export function openReviews(reviews: GithubReview[], headSha: string): ReviewFeedback['reviews'] {
+  const latest = new Map<string, GithubReview>();
   for (const r of [...reviews].sort((a, b) => String(a.submitted_at ?? '').localeCompare(String(b.submitted_at ?? '')))) {
     const counts = r.state === 'CHANGES_REQUESTED' || r.state === 'APPROVED' || (r.state === 'COMMENTED' && r.body?.trim());
     if (counts && r.user?.login) latest.set(r.user.login, r);
   }
   return [...latest.values()].filter((r) => r.state !== 'APPROVED')
-    .map((r) => ({ author: r.user.login, state: r.state, commit: r.commit_id, current: r.commit_id === headSha, body: r.body ?? '' }));
+    .map((r) => ({ author: r.user!.login!, state: r.state as 'CHANGES_REQUESTED' | 'COMMENTED', commit: r.commit_id ?? '', current: r.commit_id === headSha, body: r.body ?? '' }));
 }
 
 // Resolution exists only in GraphQL. shortcut: the first 100 threads; a busier PR shows its oldest.
 async function openComments(app: GithubApp, owner: string, repo: string, number: number): Promise<{ comments: ReviewFeedback['comments']; resolvedIds: Set<number> }> {
-  const { json } = await app.asInstallation(owner, repo, 'POST', '/graphql', { query: THREADS, variables: { owner, repo, n: number } });
+  const json = (await app.asInstallation(owner, repo, 'POST', '/graphql', { query: THREADS, variables: { owner, repo, n: number } })).json as ThreadsResponse | undefined;
   const nodes = json?.data?.repository?.pullRequest?.reviewThreads?.nodes;
   if (json?.errors?.length || !nodes) throw new Error(json?.errors?.[0]?.message ?? 'no review threads returned');
   const resolvedIds = new Set<number>();
@@ -51,8 +88,8 @@ async function openComments(app: GithubApp, owner: string, repo: string, number:
 }
 
 /** `login`'s top-level review comments, newest first, each with its newest replies; GitHub points every reply at the thread's first comment. */
-export function ownThreads(comments: any[], login: string, maxThreads = MAX_OWN_THREADS, maxReplies = MAX_THREAD_REPLIES): { threads: OwnThread[]; cut: number } {
-  const byAt = (a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at));
+export function ownThreads(comments: GithubReviewComment[], login: string, maxThreads = MAX_OWN_THREADS, maxReplies = MAX_THREAD_REPLIES): { threads: OwnThread[]; cut: number } {
+  const byAt = (a: GithubReviewComment, b: GithubReviewComment) => String(b.created_at).localeCompare(String(a.created_at));
   const mine = comments.filter((c) => !c.in_reply_to_id && String(c.user?.login).toLowerCase() === login.toLowerCase()).sort(byAt);
   const threads = mine.slice(0, maxThreads).map((c) => {
     const replies = comments.filter((r) => r.in_reply_to_id === c.id).sort(byAt);
@@ -68,10 +105,10 @@ export function ownThreads(comments: any[], login: string, maxThreads = MAX_OWN_
 const MAX_REVIEW_PAGES = 30;
 const MAX_COMMENT_PAGES = 10;
 
-async function allPages(app: GithubApp, owner: string, repo: string, path: string, maxPages: number): Promise<any[]> {
-  const all: any[] = [];
+async function allPages<T>(app: GithubApp, owner: string, repo: string, path: string, maxPages: number): Promise<T[]> {
+  const all: T[] = [];
   for (let page = 1; page <= maxPages; page++) {
-    const batch = (await app.asInstallation(owner, repo, 'GET', `${path}per_page=100&page=${page}`)).json ?? [];
+    const batch = ((await app.asInstallation(owner, repo, 'GET', `${path}per_page=100&page=${page}`)).json ?? []) as T[];
     all.push(...batch);
     if (batch.length < 100) break;
   }
@@ -79,7 +116,7 @@ async function allPages(app: GithubApp, owner: string, repo: string, path: strin
 }
 
 // Every page, since the list is oldest first and the newest review is the one that counts. shortcut: 3,000 reviews unless maxPages says more.
-export const allReviews = (app: GithubApp, owner: string, repo: string, base: string, maxPages = MAX_REVIEW_PAGES) => allPages(app, owner, repo, `${base}/reviews?`, maxPages);
+export const allReviews = (app: GithubApp, owner: string, repo: string, base: string, maxPages = MAX_REVIEW_PAGES) => allPages<GithubReview>(app, owner, repo, `${base}/reviews?`, maxPages);
 
 const MAX_CHECK_PAGES = 10;
 
@@ -96,7 +133,7 @@ export async function allCheckRuns(app: GithubApp, owner: string, repo: string, 
 }
 
 // Newest first, so the page cap drops the oldest. shortcut: 1,000 comments; a reply whose thread start is older is not shown.
-const reviewComments = (app: GithubApp, owner: string, repo: string, base: string) => allPages(app, owner, repo, `${base}/comments?sort=created&direction=desc&`, MAX_COMMENT_PAGES);
+const reviewComments = (app: GithubApp, owner: string, repo: string, base: string) => allPages<GithubReviewComment>(app, owner, repo, `${base}/comments?sort=created&direction=desc&`, MAX_COMMENT_PAGES);
 
 export async function reviewFeedback(app: GithubApp, owner: string, repo: string, number: number, headSha: string): Promise<ReviewFeedback> {
   const found: ReviewFeedback = { reviews: openReviews(await allReviews(app, owner, repo, `/repos/${owner}/${repo}/pulls/${number}`), headSha), comments: [] };

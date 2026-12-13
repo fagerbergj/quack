@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, type Extension } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts } from '@quack/sdk';
 import { findingItems } from '@quack/sdk/report';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
-import { readSession, replayJudge } from '@quack/eval';
+import { readSession } from '@quack/eval';
 import { manifest as judgeManifest, type Inputs, type JudgeConfig } from '@quack/judge';
 import { formatResults, htmlToText, isPublicAddress, manifest, reportInputs, researchSessionExtensions, safeGet, sourceText, SourcesDoc, validateReport } from '../src/index.ts';
 
@@ -24,8 +24,8 @@ after(async () => {
   await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
 });
 
-async function listen(handler: Parameters<typeof createServer>[1]) {
-  const server = createServer(handler).listen(0);
+async function listen(handler: (req: IncomingMessage, res: ServerResponse) => unknown) {
+  const server = createServer((req, res) => { void handler(req, res); }).listen(0);
   servers.push(server);
   await new Promise((r) => server.once('listening', r));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -136,7 +136,7 @@ async function run(config: Parameters<typeof researchSessionExtensions>[0] & Jud
 test('a run searches, fetches HTML and PDF, records each fetch and search hit, and a report linking a page it never retrieved is sent back', async () => {
   await withExaKey('test-key', async () => {
     const base = await web();
-    const searches: any[] = [];
+    const searches: unknown[] = [];
     const { done, seen, session } = await run({ exaUrl: await exa(searches) }, (step) => [
       call('web_search', { queries: ['do ducks fly'], count: 2 }),
       step(call('web_fetch', { urls: [`${base}/page`] })),
@@ -162,7 +162,7 @@ test('a run searches, fetches HTML and PDF, records each fetch and search hit, a
     assert.ok(sources!.sources[0].fetchedAt > 0);
     assert.deepEqual(sources!.found!.map((f) => f.url), ['https://example.org/ducks', 'https://example.org/bare'], 'each search hit, once');
     const kinds = (await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT))!.kinds['research.report'];
-    assert.deepEqual(kinds.versions.map((v) => (v.verdict as any).passed), [false, true]);
+    assert.deepEqual(kinds.versions.map((v) => (v.verdict as { passed?: boolean })?.passed), [false, true]);
     await session.close();
   });
 });

@@ -1,8 +1,8 @@
-import type { Json, SleeperClient } from '../client.ts';
+import type { SleeperClient } from '../client.ts';
 import { contextLines, fetchWeekBundle } from '../context.ts';
 import { ownerTeam, POSITIONS, ptsKey, UNAVAILABLE, type LineupInput } from '../lineup/facts.ts';
 import { fits, lineupSlots } from '../lineup/slots.ts';
-import type { MarketFetch, MarketMap } from '../ports.ts';
+import type { LeagueSnap, MarketFetch, MarketMap, SleeperPlayers, SleeperRoster, SleeperUser } from '../ports.ts';
 import { leagueActivity, pickMarket, scanRosterMovers, type TeamActivity } from '../signals.ts';
 import { byeWeeks, COVER, seasonStats, STREAMED, teamNeeds, valued, worth, type Bye, type Valued } from '../waivers/facts.ts';
 
@@ -60,22 +60,22 @@ function surplusOf(players: Valued[], slots: string[]): string[] {
   });
 }
 
-const points = (r: Json) => (r.settings?.fpts ?? 0) + (r.settings?.fpts_decimal ?? 0) / 100;
-const recordOf = (r: Json) => `${r.settings?.wins ?? 0}-${r.settings?.losses ?? 0}${r.settings?.ties ? `-${r.settings.ties}` : ''}`;
+const points = (r: SleeperRoster) => (r.settings?.fpts ?? 0) + (r.settings?.fpts_decimal ?? 0) / 100;
+const recordOf = (r: SleeperRoster) => `${r.settings?.wins ?? 0}-${r.settings?.losses ?? 0}${r.settings?.ties ? `-${r.settings.ties}` : ''}`;
 
 /** Roster id to 1-based standing: wins, then points for. */
-function standings(rosters: Json[]): Map<number, number> {
+function standings(rosters: SleeperRoster[]): Map<number, number> {
   const order = [...rosters].sort((a, b) => (b.settings?.wins ?? 0) - (a.settings?.wins ?? 0) || points(b) - points(a) || a.roster_id - b.roster_id);
   return new Map(order.map((r, i) => [r.roster_id, i + 1]));
 }
 
-type Ctx = { users: Json[]; slots: string[]; positions: string[]; week: number; ranks: Map<number, number>; playoffTeams: number; dump: Json; wp: (id: string) => Valued };
+type Ctx = { users: SleeperUser[]; slots: string[]; positions: string[]; week: number; ranks: Map<number, number>; playoffTeams: number; dump: SleeperPlayers; wp: (id: string) => Valued };
 
-function sideOf(r: Json, c: Ctx): Side {
+function sideOf(r: SleeperRoster, c: Ctx): Side {
   const user = c.users.find((u) => u.user_id === r.owner_id);
   const off = new Set<string>([...(r.reserve ?? []), ...(r.taxi ?? [])]);
   const starters = new Set<string>(r.starters ?? []);
-  const ids: string[] = (r.players ?? []).filter((id: string) => c.dump[id]);
+  const ids: string[] = (r.players ?? []).filter((id) => c.dump[id]);
   const players = Object.fromEntries(ids.map((id) => [id, { ...c.wp(id), role: off.has(id) ? 'ir' : starters.has(id) ? 'starter' : 'bench' } as TPlayer]));
   const active = Object.values(players).filter((p) => p.role !== 'ir');
   const rank = c.ranks.get(r.roster_id)!;
@@ -92,20 +92,20 @@ function sideOf(r: Json, c: Ctx): Side {
   };
 }
 
-export async function buildTradeFacts(deps: TradeDeps, snap: Json, input: FinderInput): Promise<TradeFacts> {
+export async function buildTradeFacts(deps: TradeDeps, snap: LeagueSnap, input: FinderInput): Promise<TradeFacts> {
   const { league, users, rosters } = snap.data;
   const { user, roster } = ownerTeam(snap, input.owner);
   const [{ dump, proj, schedule, recent, rawMarket }, stats, activity] = await Promise.all([
     fetchWeekBundle(deps, league, input.week),
-    seasonStats(deps.client, league.season),
+    seasonStats(deps.client, league.season ?? ''),
     leagueActivity(deps.client, input.league, input.week),
   ]);
   const byes = byeWeeks(schedule);
   const key = ptsKey(league.scoring_settings?.rec);
-  const slots = lineupSlots(league.roster_positions);
+  const slots = lineupSlots(league.roster_positions ?? []);
   const playoffTeams = league.settings?.playoff_teams ?? Math.ceil(rosters.length / 2);
   const ctx: Ctx = { users, slots, positions: POSITIONS.filter((p) => slots.some((s) => fits(s, p))), week: input.week, ranks: standings(rosters), playoffTeams, dump, wp: (id) => valued(id, dump, proj, key, byes, stats) };
-  const sides: Side[] = rosters.map((r: Json) => sideOf(r, ctx));
+  const sides: Side[] = rosters.map((r) => sideOf(r, ctx));
   const mine = sides.find((s) => s.rosterId === roster.roster_id)!;
   const partners = sides.filter((s) => s !== mine);
   const shownIds = [...Object.keys(mine.players), ...partners.flatMap((p) => p.surplus)];

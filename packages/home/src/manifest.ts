@@ -2,7 +2,7 @@ import { appEndpoint, type Action, type ExtensionManifest } from '@quack/sdk';
 import { homeSessionExtensions } from './index.ts';
 import { homeApp } from './notices.ts';
 
-const envOf = (actions: Action<any>[]) => [...new Set(actions.flatMap((a) => a.env ?? []))];
+const envOf = (actions: Action[]) => [...new Set(actions.flatMap((a) => a.env ?? []))];
 
 /** A fetch that presents the session's launch credential, which the distributor's session listener requires; a caller's own credential is kept. */
 export function withCredential(token: string, doFetch: typeof fetch = fetch): typeof fetch {

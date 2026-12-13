@@ -10,10 +10,9 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { obj } from '@earendil-works/pi-schema';
 import { defineDoc, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import { artifactsExtension, attachVerdict, MODEL_RETRY, seal, type ArtifactKind } from '@quack/sdk';
+import { artifactsExtension, attachVerdict, MODEL_RETRY, seal, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
 import { defineWorkflow, runWorkflow, workflowExtension } from '@quack/workflows';
 import { openSession, outageRetry } from '@quack/session';
-import type { EvalAdapter } from '@quack/sdk';
 import { asJudged, itemFrom, langfuse, publish, readSession, replay, replayJudge, scoresOf, summarize, type ReplayResult, type SessionRecord } from '../src/index.ts';
 import { REPLAY_OUTAGE_HOURS } from '../src/replay.ts';
 
@@ -70,8 +69,8 @@ test('a recorded session reads back without resuming it, and becomes a dataset i
 
   const item = itemFrom(record, { agent: 'noter', served: new Set(['acme.world']), label: 'bad' });
   assert.deepEqual(item.input, { inputs: ['Write the note.'], pins: { 'acme.world': { seen: 'pr head abc' } }, asks: { answers: [], verdicts: [] } }, 'extension docs are pinned; pi and quack bookkeeping are not');
-  assert.deepEqual((item.expectedOutput as any).artifacts['test.note'], { version: 1, content: 'v1 note', score: 0.9, passed: true, limitReached: false });
-  assert.equal((item.metadata as any).label, 'bad');
+  assert.deepEqual((item.expectedOutput as { artifacts: Record<string, unknown> }).artifacts['test.note'], { version: 1, content: 'v1 note', score: 0.9, passed: true, limitReached: false });
+  assert.equal((item.metadata as { label?: string }).label, 'bad');
   assert.equal(item.id, itemFrom(record, { agent: 'noter', served: new Set(['acme.world']) }).id, 'the id follows the inputs, so re-adding a session replaces its item');
 });
 
@@ -182,13 +181,15 @@ test('a judge replay of an earlier version shows its adapter the session only up
 });
 
 async function fakeLangfuse(answer: (method: string, path: string) => [number, unknown] | undefined = () => undefined) {
-  const calls: Array<{ method: string; path: string; auth: string | undefined; body: any }> = [];
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const c of req) raw += c;
-    calls.push({ method: req.method!, path: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
-    const [status, body] = answer(req.method!, req.url!) ?? [200, {}];
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+  const calls: Array<{ method: string; path: string; auth: string | undefined; body: unknown }> = [];
+  const server = createServer((req, res) => {
+    void (async () => {
+      let raw = '';
+      for await (const c of req) raw += c;
+      calls.push({ method: req.method!, path: req.url!, auth: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined });
+      const [status, body] = answer(req.method!, req.url!) ?? [200, {}];
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    })();
   }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   after(() => server.close());
@@ -226,14 +227,17 @@ test('a replay is published as a trace with its scores and linked into the run',
   assert.deepEqual(scores, { checker_score: 0.95, passed: 1, revisions: 2, turns: 7, seconds: 42, input_tokens: 1000, output_tokens: 20, delivered: 1, answered: 1 });
   const [otel, ingest, link] = calls;
   assert.equal(otel.path, '/api/public/otel/v1/traces', 'the trace goes over OpenTelemetry, the only trace path Langfuse v4 events_only accepts');
-  const span = otel.body.resourceSpans[0].scopeSpans[0].spans[0];
+  type OtelBody = { resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ traceId: string; attributes: Array<{ key: string; value: { stringValue: string } }> }> }> }> };
+  const span = (otel.body as OtelBody).resourceSpans[0].scopeSpans[0].spans[0];
   assert.match(span.traceId, /^[0-9a-f]{32}$/);
-  const attrs = Object.fromEntries(span.attributes.map((a: any) => [a.key, a.value.stringValue]));
+  const attrs = Object.fromEntries(span.attributes.map((a) => [a.key, a.value.stringValue]));
   assert.equal(attrs['langfuse.trace.name'], 'eval candidate-a');
   assert.deepEqual(JSON.parse(attrs['langfuse.observation.input']), { inputs: ['x'], pins: {} }, 'the item is the input');
   assert.equal(JSON.parse(attrs['langfuse.observation.output']).artifacts['github.review'], 'v2', 'the final version is the output');
-  assert.equal(ingest.body.batch.some((e: any) => e.type === 'trace-create'), false);
-  assert.deepEqual(ingest.body.batch.map((e: any) => [e.body.name, e.body.value, e.body.traceId === span.traceId]).slice(0, 2), [['checker_score', 0.95, true], ['passed', 1, true]]);
+  type IngestBody = { batch: Array<{ type: string; body: { name: string; value: number; traceId: string } }> };
+  const batch = (ingest.body as IngestBody).batch;
+  assert.equal(batch.some((e) => e.type === 'trace-create'), false);
+  assert.deepEqual(batch.map((e) => [e.body.name, e.body.value, e.body.traceId === span.traceId]).slice(0, 2), [['checker_score', 0.95, true], ['passed', 1, true]]);
   assert.deepEqual(link.body, { runName: 'candidate-a', datasetItemId: 'item-1', traceId: span.traceId });
 });
 
@@ -292,7 +296,7 @@ test('a researcher session becomes an item that replays against the live web, be
   const record = { inputs: ['What is X?'], outcome: { status: 'pending' }, turns: 1, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts: {}, docs: { 'research.sources': sources, 'quack.workflow': {} }, runs: [] } as SessionRecord;
   const item = itemFrom(record, { agent: 'researcher', served: new Set(['github.pr']) });
   assert.deepEqual(item.input, { inputs: ['What is X?'], pins: {}, asks: { answers: [], verdicts: [] } });
-  assert.deepEqual((item.metadata as any).unpinned, ['research.sources'], 'the item says plainly what a replay reads live');
+  assert.deepEqual((item.metadata as { unpinned?: string[] }).unpinned, ['research.sources'], 'the item says plainly what a replay reads live');
   // The replay gets as far as starting a runtime (which exits on this stub) rather than refusing the item.
   const stub = encodeURIComponent('process.stderr.write("Error: started\\n");process.exit(1)');
   const r = await replay(item, { deployment: '/dev/null', agent: '/dev/null', env: { NODE_OPTIONS: `--import=data:text/javascript,${stub}` } }, []);

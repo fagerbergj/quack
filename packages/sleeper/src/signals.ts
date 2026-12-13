@@ -1,5 +1,8 @@
 import { voidGame } from './games.ts';
-import type { Json, MarketFetch, MarketMap, MarketOpts, MarketValue, SleeperClient } from './ports.ts';
+import type {
+  MarketFetch, MarketMap, MarketOpts, MarketValue, SleeperClient, SleeperGame, SleeperLeague,
+  SleeperPlayers, SleeperResearch, SleeperScore, SleeperScoreMeta, SleeperTransaction, StatMap, StatRow,
+} from './ports.ts';
 
 const MARKET_TTL_MS = 6 * 60 * 60_000;
 const MARKET_TIMEOUT_MS = 10_000;
@@ -9,12 +12,12 @@ const DOME_TYPES = new Set(['dome', 'retractable_dome']);
 const BAD_WX = /\b(rain|snow|storm|shower|sleet|blizzard|thunderstorm|drizzle|hail)\b/i;
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
-const sum = (rows: Json[], f: (s: Json) => number) => rows.reduce((n, s) => n + (f(s) || 0), 0);
-const snapPctOf = (s: Json): number | null => (s?.tm_off_snp > 0 ? Math.round((100 * (s.off_snp ?? 0)) / s.tm_off_snp) : null);
-const touchesOf = (s: Json) => (s?.rush_att ?? 0) + (s?.rec ?? 0);
+const sum = (rows: StatRow[], f: (s: StatRow) => number | undefined) => rows.reduce((n, s) => n + (f(s) || 0), 0);
+const snapPctOf = (s: StatRow | undefined): number | null => ((s?.tm_off_snp ?? 0) > 0 ? Math.round((100 * (s?.off_snp ?? 0)) / s!.tm_off_snp!) : null);
+const touchesOf = (s: StatRow | undefined) => (s?.rush_att ?? 0) + (s?.rec ?? 0);
 
 /** Derives FantasyCalc league parameters from a Sleeper league object. */
-export function marketOptsFromLeague(league: Json): MarketOpts {
+export function marketOptsFromLeague(league: SleeperLeague): MarketOpts {
   const slots: string[] = Array.isArray(league?.roster_positions) ? league.roster_positions : [];
   const qbSlots = slots.filter((p) => p === 'QB' || p === 'SUPER_FLEX').length;
   const rec = league?.scoring_settings?.rec;
@@ -27,19 +30,21 @@ export function marketOptsFromLeague(league: Json): MarketOpts {
 }
 
 /** Fetches consensus ROS values for a league when a market adapter is wired; fails open to `{}`. */
-export const fetchMarketFor = (market: MarketFetch | undefined, league: Json | undefined): Promise<MarketMap> =>
+export const fetchMarketFor = (market: MarketFetch | undefined, league: SleeperLeague | undefined): Promise<MarketMap> =>
   market && league ? market(marketOptsFromLeague(league)).catch(() => ({})) : Promise.resolve({});
 
 /** Filters a full market map down to the given player ids. */
 export const pickMarket = (raw: MarketMap, ids: string[]): MarketMap =>
   Object.fromEntries(ids.flatMap((id) => (raw[id] ? [[id, raw[id]]] : [])));
 
+type FantasyCalcRow = { player?: { sleeperId?: unknown }; value?: unknown; overallRank?: unknown; positionRank?: unknown; trend30Day?: unknown };
+
 function parseFantasyCalc(rows: unknown): MarketMap {
   if (!Array.isArray(rows)) return {};
   const out: MarketMap = {};
-  for (const row of rows as Json[]) {
+  for (const row of rows as FantasyCalcRow[]) {
     const id = row?.player?.sleeperId;
-    if (typeof id !== 'string' || !id || !Number.isFinite(row?.value)) continue;
+    if (typeof id !== 'string' || !id || typeof row?.value !== 'number' || !Number.isFinite(row.value)) continue;
     out[id] = {
       value: Math.round(row.value),
       overallRank: Number(row.overallRank) || 0,
@@ -108,11 +113,11 @@ export const extractPlayoffTag = (line: string | undefined): string | undefined 
 };
 
 /** Finds a team's game metadata in Sleeper's scores payload. */
-export const scoreMeta = (scores: Json[], team: string): Json | undefined =>
+export const scoreMeta = (scores: SleeperScore[], team: string): SleeperScoreMeta | undefined =>
   scores.find((s) => s.metadata?.home_team === team || s.metadata?.away_team === team)?.metadata;
 
 /** Flags outdoor games with wind >= 15 mph, precipitation/storms, or freezing temps; undefined for domes or calm games. */
-export function weatherAlert(scores: Json[], team: string): string | undefined {
+export function weatherAlert(scores: SleeperScore[], team: string): string | undefined {
   const g = scoreMeta(scores, team);
   if (!g) return undefined;
   const dome = String(g.stadium_details?.type ?? '').toLowerCase();
@@ -129,7 +134,7 @@ export function weatherAlert(scores: Json[], team: string): string | undefined {
 }
 
 /** Implied win probability from Sleeper's moneyline metadata (0-100 percentage, or American odds outside that range), e.g. "win 68%". */
-export function winProbTag(scores: Json[], team: string): string | undefined {
+export function winProbTag(scores: SleeperScore[], team: string): string | undefined {
   const ml = Number(scoreMeta(scores, team)?.moneyline?.[team]);
   if (!Number.isFinite(ml) || ml === 0) return undefined;
   const pct = ml > 0 && ml <= 100 ? ml / 100 : ml < 0 ? (-ml / (-ml + 100)) : (100 / (ml + 100));
@@ -137,7 +142,7 @@ export function winProbTag(scores: Json[], team: string): string | undefined {
 }
 
 /** Usage summary with snap trajectory (when latest game moved >= 10pp from prior avg) plus RZ targets / air yards. */
-export function usageSummary(pos: string, rows: Json[]): string[] {
+export function usageSummary(pos: string, rows: StatRow[]): string[] {
   const out: string[] = [];
   const team = sum(rows, (s) => s.tm_off_snp);
   if (team > 0 && pos !== 'K') {
@@ -159,12 +164,12 @@ export function usageSummary(pos: string, rows: Json[]): string[] {
 }
 
 /** Playoff-week schedule strength (playoffStart..17) from DvP ranks; emits only when notably easy (>=22) or tough (<=11). */
-export function playoffSchedule(team: string, pos: string, schedule: Json[], week: number, playoffStart: number, ranks: Map<string, number>): string | undefined {
+export function playoffSchedule(team: string, pos: string, schedule: SleeperGame[], week: number, playoffStart: number, ranks: Map<string, number>): string | undefined {
   if (!playoffStart || week < 9 || ranks.size < 16) return undefined;
   const start = Math.max(week, playoffStart);
   const opps = schedule
     .filter((g) => g.week >= start && g.week <= 17 && !voidGame(g.status) && (g.home === team || g.away === team))
-    .map((g) => (g.home === team ? g.away : g.home) as string);
+    .map((g) => (g.home === team ? g.away : g.home));
   const vals = opps.map((o) => ranks.get(o)).filter((n): n is number => n !== undefined);
   if (!vals.length) return undefined;
   const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
@@ -206,14 +211,14 @@ const hasVolumeBreakout = (pos: string, tch: number, tgt: number, rz: number) =>
 
 function breakoutCandidate(
   id: string,
-  s: Json,
+  s: StatRow,
   pos: string,
-  priorWeeks: Array<{ week: number; stats: Json }>,
+  priorWeeks: Array<{ week: number; stats: StatMap }>,
   owned: number | null,
   key: string,
 ): { score: number; row: BreakoutSignal } | null {
   const snap = snapPctOf(s) ?? 0;
-  const priors = priorWeeks.map((w) => w.stats[id]).filter((x) => x?.gp > 0 && x.tm_off_snp > 0);
+  const priors = priorWeeks.map((w) => w.stats[id]).filter((x): x is StatRow => Boolean(x && (x.gp ?? 0) > 0 && (x.tm_off_snp ?? 0) > 0));
   const priorSnap = priors.length ? Math.round((100 * sum(priors, (x) => x.off_snp)) / sum(priors, (x) => x.tm_off_snp)) : null;
   const delta = priorSnap !== null ? snap - priorSnap : 0;
   const tgt = s.rec_tgt ?? 0;
@@ -231,10 +236,10 @@ function breakoutCandidate(
 
 /** Scans unrostered NFL players in the latest stats week for hidden usage breakouts (snap surges or high volume while under-owned). */
 export function scanBreakouts(
-  weeks: Array<{ week: number; stats: Json }>,
-  dump: Json,
+  weeks: Array<{ week: number; stats: StatMap }>,
+  dump: SleeperPlayers,
   rostered: Set<string>,
-  research: Json,
+  research: SleeperResearch,
   key: string,
   limit = 6,
 ): BreakoutSignal[] {
@@ -242,9 +247,9 @@ export function scanBreakouts(
   if (!latest || typeof latest !== 'object') return [];
   const priorWeeks = weeks.slice(1, 4);
   const scored: Array<{ score: number; row: BreakoutSignal }> = [];
-  for (const [id, s] of Object.entries<Json>(latest)) {
+  for (const [id, s] of Object.entries(latest)) {
     const p = dump[id];
-    if (!p || rostered.has(id) || p.active === false || !p.team || !BREAKOUT_POS.has(p.position) || !(s?.gp > 0)) continue;
+    if (!p || !s || rostered.has(id) || p.active === false || !p.team || !p.position || !BREAKOUT_POS.has(p.position) || !((s.gp ?? 0) > 0)) continue;
     const hit = breakoutCandidate(id, s, p.position, priorWeeks, research?.[id]?.owned ?? null, key);
     if (hit) scored.push(hit);
   }
@@ -253,9 +258,9 @@ export function scanBreakouts(
 
 export type RosterMover = { playerId: string; direction: 'up' | 'down' | 'buy_low' | 'sell_high'; summary: string };
 
-const volOf = (pos: string, s: Json) => (pos === 'RB' ? touchesOf(s) : (s.rec_tgt ?? 0));
+const volOf = (pos: string, s: StatRow) => (pos === 'RB' ? touchesOf(s) : (s.rec_tgt ?? 0));
 
-function snapShift(id: string, pos: string, played: Json[]): RosterMover | null {
+function snapShift(id: string, pos: string, played: StatRow[]): RosterMover | null {
   const snap = snapPctOf(played[0]);
   const prior = played.slice(1, 4);
   const priorTeam = sum(prior, (x) => x.tm_off_snp);
@@ -271,7 +276,7 @@ function snapShift(id: string, pos: string, played: Json[]): RosterMover | null 
   return null;
 }
 
-function efficiencyShift(id: string, pos: string, played: Json[], key: string): RosterMover | null {
+function efficiencyShift(id: string, pos: string, played: StatRow[], key: string): RosterMover | null {
   const sample = played.slice(0, 3);
   if (sample.length < 2) return null;
   const unit = pos === 'RB' ? 'tch' : 'tgt';
@@ -296,16 +301,16 @@ function efficiencyShift(id: string, pos: string, played: Json[], key: string): 
 /** Scans a roster's skill players for meaningful snap/volume shifts and buy-low/sell-high usage gaps. */
 export function scanRosterMovers(
   rosterIds: string[],
-  weeks: Array<{ week: number; stats: Json }>,
-  dump: Json,
+  weeks: Array<{ week: number; stats: StatMap }>,
+  dump: SleeperPlayers,
   key: string,
 ): RosterMover[] {
   if (!weeks.length) return [];
   const out: RosterMover[] = [];
   for (const id of rosterIds) {
     const pos = dump[id]?.position;
-    if (!SKILL_POS.has(pos)) continue;
-    const played = weeks.map((w) => w.stats[id]).filter((s) => s?.gp > 0);
+    if (!pos || !SKILL_POS.has(pos)) continue;
+    const played = weeks.map((w) => w.stats[id]).filter((s): s is StatRow => Boolean(s && (s.gp ?? 0) > 0));
     if (!played.length) continue;
     const mover = snapShift(id, pos, played) ?? efficiencyShift(id, pos, played, key);
     if (mover) out.push(mover);
@@ -316,7 +321,7 @@ export function scanRosterMovers(
 export type TeamActivity = { claims: number; avgBid: number | null; maxBid: number | null; trades: number };
 type Acc = Map<number, { claims: number; bids: number[]; trades: number }>;
 
-function tallyTransaction(acc: Acc, tx: Json): void {
+function tallyTransaction(acc: Acc, tx: SleeperTransaction): void {
   if (tx?.status !== 'complete') return;
   const touch = (id: number) => {
     if (!acc.has(id)) acc.set(id, { claims: 0, bids: [], trades: 0 });
@@ -324,7 +329,8 @@ function tallyTransaction(acc: Acc, tx: Json): void {
   };
   if (tx.type === 'trade') for (const rid of tx.roster_ids ?? []) touch(Number(rid)).trades++;
   if (tx.type !== 'waiver' && tx.type !== 'free_agent') return;
-  const bid = tx.type === 'waiver' && Number.isFinite(tx.settings?.waiver_bid) && tx.settings.waiver_bid > 0 ? Number(tx.settings.waiver_bid) : null;
+  const rawBid = tx.settings?.waiver_bid;
+  const bid = tx.type === 'waiver' && typeof rawBid === 'number' && Number.isFinite(rawBid) && rawBid > 0 ? rawBid : null;
   for (const rid of tx.roster_ids ?? []) {
     const entry = touch(Number(rid));
     entry.claims++;

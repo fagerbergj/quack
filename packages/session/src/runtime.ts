@@ -323,7 +323,7 @@ export async function openSession(opts: { dir: string; models: MutableModels; ag
       const record = wait ? await submission.wait(ctx) : await submission.status(ctx);
       const submissionId = String(record.id);
       if (record.status === 'done') return { submissionId, status: 'done', answer: await answerText(record.answer) };
-      if (record.status === 'unanswered') return { submissionId, status: 'unanswered', reason: String(record.reason), detail: record.detail === undefined ? undefined : String(record.detail) };
+      if (record.status === 'unanswered') return { submissionId, status: 'unanswered', reason: String(record.reason), detail: record.detail === undefined ? undefined : typeof record.detail === 'string' ? record.detail : JSON.stringify(record.detail) };
       return { submissionId, status: record.status };
     },
     resume: async () => (await resume?.({ harness, root })) ?? (await resumeModelFault(root, harness)),

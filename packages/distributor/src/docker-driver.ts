@@ -63,7 +63,7 @@ async function readConfig(path: string) {
   try {
     return JSON.parse(await readFile(path, 'utf8'));
   } catch (err) {
-    throw new Error(`QUACK_CONFIG ${path} is unreadable: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`QUACK_CONFIG ${path} is unreadable: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
 

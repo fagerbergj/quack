@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
-import type { JsonObject } from '@earendil-works/pi-durable';
 import type { Context } from '@earendil-works/chord/context';
 import { obj, opt, str, unknown } from '@earendil-works/pi-schema';
-import { defineDoc, defineExtension, defineTool, LiveDoc, ROOT_CONVERSATION_ID, wrapTool, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable';
+import { defineDoc, defineExtension, defineTool, LiveDoc, ROOT_CONVERSATION_ID, wrapTool, type JsonObject, type ToolExecutionApi, type ToolExecutionResult, type ToolRegistration } from '@earendil-works/pi-durable';
 import { createBashTool, createEditTool, createWriteTool } from '@earendil-works/pi-durable/tools';
 import { assertSealFits } from './channel.ts';
 import { runSealGates, SealRefused } from './gates.ts';
@@ -105,7 +104,7 @@ async function refuseAfterFinal(api: ToolExecutionApi, kind: ArtifactKind, last:
   let again = await api.memo<boolean>(key, ctx);
   if (again === undefined) {
     again = await api.memo(key, last.final!.refused > 0, ctx);
-    await updateSealed(api, kind.kind, last.version, ctx, (sealed) => void sealed.final!.refused++);
+    await updateSealed(api, kind.kind, last.version, ctx, (sealed) => { sealed.final!.refused++; });
   }
   const said = again
     ? `${outcomeOf(kind, last)}. A second change after it was not sealed either, so this run is over.`

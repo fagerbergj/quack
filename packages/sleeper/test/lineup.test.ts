@@ -62,7 +62,7 @@ async function goodCard(): Promise<{ f: Facts; card: LineupCard }> {
 const gate = async (id: string, f: Facts, card: unknown) => {
   const check = lineupRubric.criteria.flatMap((c) => c.checks).find((c) => c.id === id)!;
   const content = JSON.stringify(card);
-  return check.code!(content, (await buildEvidence(lineupDeclaration, lineupInputsOf(f, content))).evidence);
+  return check.code!(content, buildEvidence(lineupDeclaration, lineupInputsOf(f, content)).evidence);
 };
 const GATES = ['every_slot_decided', 'no_locked_swap', 'no_bare_ids'];
 
@@ -282,7 +282,7 @@ test('the schedules service lists the week with the lineup session key and deadl
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/lineup/L1/9/sun', times: ['2026-11-08T14:00:00.000Z'], deadline: '2026-11-08T17:00:00.000Z', sessionKey: 'sleeper:L1:9:lineup' });
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -302,7 +302,7 @@ test('a lineup registered after its Wednesday run time but before the deadline s
     assert.deepEqual(fired, ['http://d/sessions/sleeper:L1:9:lineup/invocations?workflow=sleeper.lineup']);
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -325,8 +325,8 @@ test('the lineup job starts on demand under the week session key, each click its
     assert.equal((await post(service, '/jobs/lineup/runs?week=x')).status, 400);
     assert.equal((await post(bare, '/jobs/lineup/runs')).status, 501);
   } finally {
-    service.stop();
-    bare.stop();
+    await service.stop();
+    await bare.stop();
   }
 });
 
@@ -495,7 +495,7 @@ test('a row carries the news of its starter and of the player replaced, attached
 test('a row\'s judge evidence carries its news and each player\'s designation, and baseline-named is asked of changed rows only', async () => {
   const f = { ...(await facts()), news: { '103': [item] } };
   const card = buildCard(f, decision);
-  const ev = (await buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card)))).evidence;
+  const ev = buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card))).evidence;
   const rb2 = ev.news.find((u) => u.id === 'news RB2')!.state.close as unknown as {
     slot: string; week: number; row: Record<string, unknown>; incumbent: Record<string, unknown>; baseline: Record<string, unknown>; news: Array<{ url: string }>; designations: Record<string, string>;
   };
@@ -509,10 +509,10 @@ test('a row\'s judge evidence carries its news and each player\'s designation, a
   assert.deepEqual(rb2.designations, { 'Dan Dash': 'none', 'Rob Rowe': 'Questionable' });
   assert.deepEqual(ev.news.map((u) => u.id), ['news RB2']);
   // The locked kicker is asked nothing, and the card agrees with the baseline everywhere, so no row is asked to name the baseline it beats.
-  assert.ok(!Object.values(ev).flat().some((u) => / K$/.test(u.id)));
+  assert.ok(!Object.values(ev).flat().some((u) => u.id.endsWith(' K')));
   assert.deepEqual(ev.differs, []);
   const other = buildCard(f, { ...decision, slots: decision.slots.map((s) => (s.slot === 'RB2' ? { ...s, playerId: '101' } : s.slot === 'RB1' ? { ...s, playerId: '103' } : s)) });
-  assert.deepEqual((await buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(other)))).evidence.differs, []);
+  assert.deepEqual(buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(other))).evidence.differs, []);
 });
 
 // Week 9's FLEX row, as prod sealed it: its why cites Hubbard's trade-candidate report, which the card attaches to RB2.
@@ -534,7 +534,7 @@ test('a row\'s news check sees the reports of every player its why names, each o
     { slot: 'RB2', playerId: hubbard.id, why: "16.8 proj, best remaining RB/WR/TE after dedicated slots filled; 'bankable volume' (Yahoo); no designation; vs DEN." },
     { slot: 'FLEX', playerId: irving.id, why: '17.56 proj over Hubbard 16.8; Bucs top NFL rushing (168.6 yd/g, AP); Irving primary RB, Hubbard trade-candidate news (Yahoo); matches baseline.' },
   ] });
-  const ev = (await buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card)))).evidence;
+  const ev = buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card))).evidence;
   const shown = (slot: string) => (ev.news.find((u) => u.id === `news ${slot}`)!.state.close as { news: Array<{ player: string; url: string }> }).news.map((n) => [n.player, n.url]);
   assert.deepEqual(shown('FLEX'), [['Bucky Irving', ap.url], ['Chuba Hubbard', volume.url], ['Chuba Hubbard', trade.url]]);
   // RB2's why names only Hubbard, whose reports the row already carries.
@@ -546,7 +546,7 @@ test('a start the baseline does not make is asked to name the baseline player, w
   // A baseline that keeps Rowe at RB2, so the card's Dash swap goes against it.
   const f = { ...real, baseline: real.baseline.map((b) => (b.slot === 'RB2' ? { ...b, id: '102', name: real.players['102'].name, proj: real.players['102'].proj } : b)) };
   const card = buildCard(f, decision);
-  const ev = (await buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card)))).evidence;
+  const ev = buildEvidence(lineupDeclaration, lineupInputsOf(f, JSON.stringify(card))).evidence;
   const rows = ev.differs.map((u) => ({ id: u.id, ...(u.state.row as { incumbent: { name: string }; baseline: { name: string } }) }));
   assert.deepEqual(rows.map((r) => [r.id, r.incumbent.name, r.baseline.name]), [['differs RB2', 'Rob Rowe', 'Rob Rowe']]);
 });

@@ -102,7 +102,7 @@ test('meta records arriving together all land, one per id, and leave no temp fil
   after(() => rm(own, { recursive: true, force: true }));
   const session = await openSession({ dir: own, ...fakeModels() });
   await Promise.all(['files', 'checks', 'files', 'labels'].map((id, i) => session.recordMeta({ id, n: i })));
-  assert.deepEqual((await session.meta()).map((r) => [r.id, r.n]).sort(), [['checks', 1], ['files', 2], ['labels', 3]]);
+  assert.deepEqual([...(await session.meta()) as Array<{ id: string; n: number }>].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((r) => [r.id, r.n]), [['checks', 1], ['files', 2], ['labels', 3]]);
   assert.deepEqual((await readdir(own)).filter((f) => f.startsWith('meta')), ['meta.json']);
   await session.close();
 });

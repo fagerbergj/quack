@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { after, test } from 'node:test';
@@ -24,8 +24,10 @@ const PASSWORD = 'hunter2-secret';
 let token = '';
 let logins = 0;
 let notes = { version: 3, lastModified: '2026-10-01T10:00:00Z' };
+const asyncServer = (fn: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>) => createServer((req, res) => { void fn(req, res); });
+
 const rm = await listen(
-  createServer(async (req, res) => {
+  asyncServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
     if (req.method === 'POST' && req.url === '/ui/api/login') {
@@ -95,7 +97,7 @@ const until = (ready: () => boolean) => new Promise<void>((resolve) => {
   check();
 });
 const distributor = await listen(
-  createServer(async (req, res) => {
+  asyncServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
     const url = new URL(req.url!, 'http://x');
@@ -116,16 +118,17 @@ const service = createRemarkableService({
   onSettle: () => settledDocs.shift()?.(),
 });
 const base = await listen(serveApp(service));
-const call = (method: string, path: string, body?: unknown, auth = 'Bearer svc-secret') =>
+type TreeNode = { id: string; name: string; version: string; modified: string; folder: boolean; state?: string; error?: string; children?: TreeNode[] };
+const call = (method: string, path: string, body?: unknown) =>
   fetch(base + path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
 // Each notebook as the page sees it, with its ingest state; a settled ingest shows here.
-const docs = async (url = base) => (((await (await fetch(`${url}/`)).json()) as any).tree as any[]).flatMap((e) => (e.folder ? e.children : [e]));
-const doc = async (id: string, url = base) => (await docs(url)).find((d) => d.id === id);
+const docs = async (url = base) => ((await (await fetch(`${url}/`)).json()) as { tree: TreeNode[] }).tree.flatMap((e) => (e.folder ? (e.children ?? []) : [e]));
+const doc = async (id: string, url = base) => (await docs(url)).find((d) => d.id === id)!;
 
 test('picker data carries id, name, version, modified and state', async () => {
-  const { tree } = (await (await call('GET', '/')).json()) as any;
+  const { tree } = (await (await call('GET', '/')).json()) as { tree: TreeNode[] };
   assert.deepEqual(tree[0], { id: 'n1', name: 'Notes', version: '3', modified: '2026-10-01T10:00:00Z', folder: false, state: 'new' });
-  assert.equal(tree[1].children[0].name, 'Plan');
+  assert.equal(tree[1].children![0].name, 'Plan');
 });
 
 test('ingest submits one request per document at remarkable:<id>, and an unchanged document reuses its request id', async () => {
@@ -207,7 +210,7 @@ test('a restart resubmits pending items with the same request id and the documen
   const held: Array<(status: number) => void> = [];
   const waiters = new Set<() => void>();
   const slow = await listen(
-    createServer(async (req, res) => {
+    asyncServer(async (req, res) => {
       let raw = '';
       for await (const c of req) raw += c;
       requests.push(JSON.parse(raw).requestId);
@@ -293,7 +296,7 @@ test('an unreachable distributor settles the item failed', async () => {
   await down.settled();
   const got = await doc('n1', downBase);
   assert.equal(got.state, 'failed');
-  assert.match(got.error, /distributor unreachable/);
+  assert.match(got.error ?? '', /distributor unreachable/);
 });
 
 test('an unanswered session records the workflow failure detail on the document', async () => {
@@ -315,10 +318,11 @@ async function stub(client: Partial<Parameters<typeof createRemarkableService>[0
   return { svc, url: await listen(serveApp(svc)) };
 }
 const listed = (...ids: string[]) => async () => ids.map((id) => ({ id, name: id, version: '1', modified: '' }));
+type Problem = { status: number; type: string; title: string; detail: string; error: string; ids?: string[] };
 const problem = async (res: Response, status: number) => {
   assert.equal(res.status, status);
   assert.equal(res.headers.get('content-type'), 'application/problem+json');
-  const p = (await res.json()) as any;
+  const p = (await res.json()) as Problem;
   assert.equal(p.status, status);
   assert.equal(p.error, p.detail);
   assert.ok(p.type && p.title && p.detail);
@@ -382,7 +386,7 @@ test('a 502, a 504 or a reset mid-wait resubmits the same request id with backof
   const requests: string[] = [];
   const script = ['502', '504', 'reset', '200'];
   const flaky = await listen(
-    createServer(async (req, res) => {
+    asyncServer(async (req, res) => {
       let raw = '';
       for await (const c of req) raw += c;
       requests.push(JSON.parse(raw).requestId);
@@ -413,18 +417,18 @@ test('a requestId returns the original batch without requeueing, across a restar
   const post = (url: string, body: object) => fetch(`${url}/ingest`, { method: 'POST', body: JSON.stringify(body) });
   const first = start();
   const firstUrl = await listen(serveApp(first));
-  const a = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k1' })).json()) as any;
+  const a = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k1' })).json()) as { batch: string };
   await first.settled();
-  const again = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k1' })).json()) as any;
+  const again = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k1' })).json()) as { batch: string };
   assert.equal(again.batch, a.batch);
-  const other = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k2' })).json()) as any;
+  const other = (await (await post(firstUrl, { ids: ['n2'], requestId: 'k2' })).json()) as { batch: string };
   assert.notEqual(other.batch, a.batch);
   await first.stop();
 
   const second = start();
   const secondUrl = await listen(serveApp(second));
   const n = submitted.length;
-  assert.equal(((await (await post(secondUrl, { ids: ['n2'], requestId: 'k1' })).json()) as any).batch, a.batch);
+  assert.equal(((await (await post(secondUrl, { ids: ['n2'], requestId: 'k1' })).json()) as { batch: string }).batch, a.batch);
   assert.equal(submitted.length, n, 'the resubmission queued nothing');
   await second.stop();
 });
@@ -441,7 +445,7 @@ test('two concurrent requests with one requestId share one batch', async () => {
   const post = () => fetch(`${url}/ingest`, { method: 'POST', body: JSON.stringify({ ids: ['n2'], requestId: 'race' }) });
   const answers = await Promise.all([post(), post()]);
   assert.deepEqual(answers.map((r) => r.status), [202, 202]);
-  const [a, b] = (await Promise.all(answers.map((r) => r.json()))) as any[];
+  const [a, b] = (await Promise.all(answers.map((r) => r.json()))) as Array<{ batch: string }>;
   assert.equal(a.batch, b.batch);
 });
 
@@ -458,7 +462,7 @@ test('topics are paged by name with a token, and a bad pageSize or token is a 40
   const { url } = await stub();
   const add = (name: string) => fetch(`${url}/topics`, { method: 'POST', body: JSON.stringify({ name }) });
   for (const n of ['pear', 'Apple', 'cherry', 'banana']) await add(n);
-  const get = async (q = '') => (await (await fetch(`${url}/topics${q}`)).json()) as any;
+  const get = async (q = '') => (await (await fetch(`${url}/topics${q}`)).json()) as { topics: string[]; nextPageToken?: string };
   assert.deepEqual(await get(), { topics: ['Apple', 'banana', 'cherry', 'pear'] });
   const one = await get('?pageSize=3');
   assert.deepEqual(one.topics, ['Apple', 'banana', 'cherry']);

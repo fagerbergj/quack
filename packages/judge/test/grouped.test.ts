@@ -9,7 +9,7 @@ import { sessionApi } from './fake-session.ts';
 
 // Each pair is [item, group, evidence?]: the item's piece is its group's claim, the evidence goes on its shared context.
 registerSplitter('test.grouped.pairs', (inputs) => (JSON.parse(inputs.pairs) as Array<[string, unknown, string?]>).map(([id, g, ev]) => ({
-  id, text: JSON.stringify({ id, claim: `claim ${g}` }), meta: { g, ...(ev === undefined ? {} : { chunk: ev }), ...(id.startsWith('drop') ? { drop: true } : {}) },
+  id, text: JSON.stringify({ id, claim: `claim ${typeof g === 'string' || typeof g === 'number' ? g : JSON.stringify(g)}` }), meta: { g, ...(ev === undefined ? {} : { chunk: ev }), ...(id.startsWith('drop') ? { drop: true } : {}) },
 })));
 registerSelector('test.grouped.keep', (_i, c) => (c.meta?.drop ? undefined : { value: '', matches: 0 }));
 
@@ -189,7 +189,7 @@ test('a round whose items all escalate puts one judge-model call in flight on th
       await new Promise((r) => setImmediate(r));
       return provider;
     },
-    after: (held) => void (held && flight.now--),
+    after: (held) => { if (held) flight.now--; },
   });
   const { api, seen } = sessionApi(clef, () => said('no'));
   await round(api, optsOf(declOf(grouped('any', 'share')), [['a1', 'A'], ['b1', 'B'], ['c1', 'C'], ['d1', 'D']]));
@@ -252,7 +252,7 @@ test('a progress write that fails, the first one included, leaves the round to f
 test('a host that declines the background timer does not freeze progress: the next poke past the second sends', async () => {
   const sent: Progress[] = [];
   let asked = 0;
-  const { done, entered, gate, clock } = liveRound(async (p) => void sent.push(structuredClone(p)), () => void asked++);
+  const { done, entered, gate, clock } = liveRound(async (p) => void sent.push(structuredClone(p)), () => { asked++; });
   await entered;
   assert.equal(sent.length, 2);
   clock.t = 1000;

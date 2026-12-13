@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { CURRENT_AGENT_FILE, withCurrentExtensions, type Catalog } from '@quack/session';
-import { createDistributor, sessionDirName, sessionHost, type Launch } from '../src/index.ts';
+import { createDistributor, sessionHost, type Launch } from '../src/index.ts';
 
 const cleanups: Array<() => unknown> = [];
 after(async () => {

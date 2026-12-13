@@ -98,9 +98,11 @@ test('each job\'s rows are handed over as it finishes, so a run that fails later
 
 // A stand-in for Clef on its wire format, so an arm's decision model is really asked.
 async function fakeClef(t: TestContext, probability: number) {
-  const server = createServer(async (req, res) => {
-    for await (const _ of req);
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers: { q0: { type: 'noul', noul: probability } }, usage: { input_tokens: 1, output_tokens: 0 } }));
+  const server = createServer((req, res) => {
+    void (async () => {
+      for await (const _ of req);
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers: { q0: { type: 'noul', noul: probability } }, usage: { input_tokens: 1, output_tokens: 0 } }));
+    })();
   }).listen(0);
   await new Promise((r) => server.once('listening', r));
   const key = process.env.QUACK_CLEF_KEY;
@@ -121,7 +123,7 @@ test('arms that differ only in decision model: the decision-model arm answers fr
   assert.match(out[5], /^- base: requests 1 \(j 1\); items decision model 0, escalated 1, reused 0;/);
   assert.match(out[6], /^- clef: requests 1 \(clef 1\); items decision model 1, escalated 0, reused 0;/, 'a decision-model request counts under its model');
   assert.equal(out[10], '- a helpful: base 1; clef 0');
-  assert.deepEqual(result.rows.map((r) => [r.arm, r.rubric, r.criterion, r.route]).sort(), [['base', 'acme@1', 'c', 'not-asked'], ['clef', 'acme@1', 'c', 'asked']], 'rows name their rubric and criterion, so same-named checks stay apart, and whether the arm asked the decision model');
+  assert.deepEqual(result.rows.map((r) => [r.arm, r.rubric, r.criterion, r.route] as const).sort((a, b) => a[0].localeCompare(b[0])), [['base', 'acme@1', 'c', 'not-asked'], ['clef', 'acme@1', 'c', 'asked']], 'rows name their rubric and criterion, so same-named checks stay apart, and whether the arm asked the decision model');
 });
 
 test('a row marks a check declared off the decision model', async () => {
@@ -243,7 +245,7 @@ test('an arm from another tree judges with that tree\'s judge and SDK, so each a
   models.setProvider(faux.provider);
   const arms: Arm[] = [{ label: 'here', adapters: [adapter('Is it helpful, arm here?')] }, { label: 'there', adapters: [adapter('Is it helpful, arm there?')], rejudge: there.rejudge }];
   await replayJudge({ cases: [cases[0]], arms, repeat: 1, concurrency: 1, models, judgeModel });
-  assert.deepEqual(seen.sort(), [['here', false, undefined], ['there', true, 0.25]]);
+  assert.deepEqual(seen.sort((a, b) => a[0].localeCompare(b[0])), [['here', false, undefined], ['there', true, 0.25]]);
   assert.ok(there.adapters.length, 'the other tree\'s extensions load beside its engine');
 });
 
@@ -305,15 +307,17 @@ test('an export report reads recorded causes: the rate is theirs, outages are sh
 
 // A Clef stand-in that answers each question of a request by the unit's text and the question, so every item gets its own probability.
 async function clefBy(t: TestContext, p: (text: string, instructions: string) => number, status = 200) {
-  const server = createServer(async (req, res) => {
-    let raw = '';
-    for await (const chunk of req) raw += chunk;
-    type Piece = { piece: { text: string } };
-    const body = JSON.parse(raw) as { state: Partial<Piece> & { items?: Piece[] }; questions: Record<string, { instructions: string }> };
-    // A packed request names its items in `items` and each question's item by index.
-    const text = (q: string) => body.state.piece?.text ?? body.state.items![Number(/items\[(\d+)\]/.exec(q)![1])].piece.text;
-    const answers = Object.fromEntries(Object.entries(body.questions).map(([q, v]) => [q, { type: 'noul', noul: p(text(v.instructions), v.instructions) }]));
-    res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? { answers, usage: { input_tokens: 1, output_tokens: 0 } } : { error: 'refused' }));
+  const server = createServer((req, res) => {
+    void (async () => {
+      let raw = '';
+      for await (const chunk of req) raw += chunk;
+      type Piece = { piece: { text: string } };
+      const body = JSON.parse(raw) as { state: Partial<Piece> & { items?: Piece[] }; questions: Record<string, { instructions: string }> };
+      // A packed request names its items in `items` and each question's item by index.
+      const text = (q: string) => body.state.piece?.text ?? body.state.items![Number(/items\[(\d+)\]/.exec(q)![1])].piece.text;
+      const answers = Object.fromEntries(Object.entries(body.questions).map(([q, v]) => [q, { type: 'noul', noul: p(text(v.instructions), v.instructions) }]));
+      res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(status === 200 ? { answers, usage: { input_tokens: 1, output_tokens: 0 } } : { error: 'refused' }));
+    })();
   }).listen(0);
   await new Promise((r) => server.once('listening', r));
   const key = process.env.QUACK_CLEF_KEY;

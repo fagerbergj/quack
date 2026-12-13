@@ -1,5 +1,5 @@
 import { depsFromEnv } from '../deps.ts';
-import { waiversWorkflow, WAIVERS_WORKFLOW, type WaiversDeps } from './workflow.ts';
+import { waiversWorkflow, type WaiversDeps } from './workflow.ts';
 
 export { buildWaiversCard, type WaiversCard } from './card.ts';
 export { buildWaiverFacts, type WaiverFacts } from './facts.ts';

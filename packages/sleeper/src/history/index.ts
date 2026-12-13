@@ -1,5 +1,5 @@
 import { depsFromEnv } from '../deps.ts';
-import { historyWorkflow, HISTORY_WORKFLOW, type HistoryDeps } from './workflow.ts';
+import { historyWorkflow, type HistoryDeps } from './workflow.ts';
 
 export { buildHistoryCard, type HistoryCard } from './card.ts';
 export { buildHistoryFacts, DEFINITIONS, REACH_STEAL_GAP, verdictOf, type HistoryFacts } from './facts.ts';

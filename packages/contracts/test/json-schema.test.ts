@@ -3,8 +3,11 @@ import { test } from 'node:test';
 import { guideAnchors, jsonSchemaKind, kinds, lintJsonSchema, schemaBreaks, validateSpec } from '../src/index.ts';
 import { settingsSchema, settingsSpec } from './fixtures.ts';
 
-const mutated = (change: (s: any) => void) => {
-  const s: any = structuredClone(settingsSchema());
+type Prop = { type?: string | string[]; description?: string; enum?: string[]; $ref?: string; properties?: Record<string, Prop>; minLength?: number };
+type Schema = { $schema?: string; additionalProperties?: boolean; required: string[]; properties: Record<string, Prop>; [k: string]: unknown };
+
+const mutated = (change: (s: Schema) => void) => {
+  const s = structuredClone(settingsSchema()) as unknown as Schema;
   change(s);
   return s;
 };
@@ -39,10 +42,13 @@ test('check names each mechanical problem with its path', async () => {
 });
 
 test('an if/then/else branch only constrains its parent object, so the object rules skip it', async () => {
+  const THEN = 'then' as const;
   const conditional = mutated((s) => {
-    s.if = { properties: { mode: { const: 'auto' } }, required: ['mode'] };
-    s.then = { required: ['leagueId'], properties: { leagueId: { minLength: 1 } } };
-    s.else = { properties: { leagueId: { type: 'object', properties: { x: {} } } } };
+    Object.assign(s, {
+      if: { properties: { mode: { const: 'auto' } }, required: ['mode'] },
+      [THEN]: { required: ['leagueId'], properties: { leagueId: { minLength: 1 } } },
+      else: { properties: { leagueId: { type: 'object', properties: { x: {} } } } },
+    });
   });
   assert.deepEqual(await lintJsonSchema(conditional), []);
 });
@@ -54,7 +60,7 @@ test('check reports an invalid or non-compiling schema', async () => {
 });
 
 test('diff reports removal, new required, narrowing and closing, each with a reason', async () => {
-  const change = (s: any) => {
+  const change = (s: Schema) => {
     delete s.properties.notifyTime;
     s.required.push('mode');
     s.properties.mode.enum = ['LINEUP'];
@@ -70,7 +76,7 @@ test('diff reports removal, new required, narrowing and closing, each with a rea
 test('diff treats additions and widening as safe', async () => {
   const next = mutated((s) => {
     s.properties.extra = { type: 'string', description: 'new optional' };
-    s.properties.mode.enum.push('ALERTS');
+    s.properties.mode.enum!.push('ALERTS');
     s.properties.leagueId.type = ['string', 'null'];
   });
   assert.deepEqual(await schemaBreaks(settingsSchema(), next), []);

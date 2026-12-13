@@ -74,7 +74,7 @@ for (const [name, app] of Object.entries(mounted)) {
   });
 }
 const drain = async () => {
-  await Promise.all(Object.values(mounted).map((app) => app.stop?.()));
+  await Promise.all(Object.values(mounted).map((app) => Promise.resolve(app.stop?.())));
   await server.drain();
 };
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

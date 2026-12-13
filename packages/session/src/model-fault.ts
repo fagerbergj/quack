@@ -116,13 +116,15 @@ export async function watchModelFaults(harness: Harness, root: Conversation, log
     const f = live?.runFailure;
     if (!f) {
       if (!live?.run) retrying = false;
-      return void (await setRow(root, null, Number(live?.run?.taskId) || 0));
+      await setRow(root, null, Number(live?.run?.taskId) || 0);
+      return;
     }
     if (f.reason !== 'model_error' || String(f.taskId) === seen) return;
     seen = String(f.taskId);
     if (isAbort(f.detail) && !retrying && !live?.run) {
       retrying = true;
-      return void (await root.submit({ type: 'continue' }, ctx));
+      await root.submit({ type: 'continue' }, ctx);
+      return;
     }
     retrying = false;
     await setRow(root, failureText(f.detail, setup), Number(f.taskId) || 0);

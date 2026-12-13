@@ -225,11 +225,16 @@ export class CapacityGate {
   #beat(lease: Held, granted: Lease) {
     if (!granted.expireTime) return;
     const ms = Math.max(MIN_BEAT_MS, (Date.parse(granted.expireTime) - this.#o.clock.now()) / 3);
-    lease.stopBeat = this.#o.clock.setTimer(async () => {
+    lease.stopBeat = this.#o.clock.setTimer(() => {
       // A failed beat reads as alive: the service being down must not cost the lease.
-      const next = await this.#o.client.heartbeat(lease.endpoint, this.#holder(lease)).catch(() => granted);
-      if (!next) return void (this.#remove(lease), this.#o.log(`capacity: lost the ${lease.endpoint} lease; the next generation asks again`));
-      if (this.#leases.includes(lease)) this.#beat(lease, next);
+      void this.#o.client.heartbeat(lease.endpoint, this.#holder(lease)).catch(() => granted).then((next) => {
+        if (!next) {
+          this.#remove(lease);
+          this.#o.log(`capacity: lost the ${lease.endpoint} lease; the next generation asks again`);
+          return;
+        }
+        if (this.#leases.includes(lease)) this.#beat(lease, next);
+      });
     }, ms);
   }
 
@@ -286,7 +291,7 @@ export class CapacityGate {
           return taken;
         }
         if (r === undefined || r === 'cut') return undefined;
-        if (!this.#leases.includes(lease)) return void (await this.#orphaned(lease));
+        if (!this.#leases.includes(lease)) { await this.#orphaned(lease); return undefined; }
         if (r.state === 'granted') {
           lease.granted = true;
           this.#beat(lease, r);
@@ -327,6 +332,6 @@ export function httpClient(url: string, token: string, doFetch: typeof fetch = f
   return {
     acquire: async (e, h, o) => (await call('PUT', e, h, '', o))!,
     heartbeat: (e, h) => call('POST', e, h, ':heartbeat'),
-    release: async (e, h) => void (await call('DELETE', e, h)),
+    release: async (e, h) => { await call('DELETE', e, h); },
   };
 }

@@ -55,8 +55,9 @@ const PAGE_ATTEMPTS = 3;
 
 /** Pages transcribed for one document version; they outlive the run, so a retry asks the model again only for the pages that failed. */
 export const PagesDoc = defineDoc<{ of: string | null; pages: Record<string, string> }>({ kind: 'remarkable.pages', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ of: null, pages: {} }), checkpointWhen: () => false });
+const docOf = (c: StepContext) => JSON.parse(c.input as string) as Doc;
 const versionOf = (c: StepContext) => {
-  const d = JSON.parse(String(c.input)) as Doc;
+  const d = docOf(c);
   return `${d.id}@${d.version}`;
 };
 
@@ -181,7 +182,6 @@ async function propose(c: StepContext, sleep: (ms: number, signal?: AbortSignal)
 
 /** Ingest (RMK-2, RMK-3): render pages, transcribe each, classify by topic, then seal the transcript. */
 export function ingestWorkflow(deps: IngestDeps) {
-  const doc = (c: StepContext) => JSON.parse(String(c.input)) as Doc;
   const resolvers = (describe: (o: string) => string) => [...(deps.decisionModel ? [decisionModelChoice(deps.decisionModel, describe)] : []), agentModel];
   return defineWorkflow({
     name: INGEST_WORKFLOW,
@@ -190,7 +190,7 @@ export function ingestWorkflow(deps: IngestDeps) {
         name: 'render',
         kind: 'code',
         run: async (c) => {
-          const { id, name } = doc(c);
+          const { id, name } = docOf(c);
           // A dead link to the service is not an rmfakecloud fault; keep the two apart for triage.
           const fetching = (what: string) => (err: Error): never => {
             throw err.message.startsWith(UNREACHABLE) ? err : new Error(`rmfakecloud could not ${what} ${name}: ${err.message}`);
@@ -220,7 +220,7 @@ export function ingestWorkflow(deps: IngestDeps) {
           const topic = step<string>(c, 'name');
           const transcript: Transcript = {
             kind: 'remarkable.transcript',
-            document: doc(c),
+            document: docOf(c),
             topic,
             pages: step<string[]>(c, 'transcribe').map((t, i) => ({ page: i + 1, text: t })),
           };

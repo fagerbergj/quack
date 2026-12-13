@@ -37,11 +37,15 @@ const doc = async (s: Open) => (await s.harness.snapshot(WorkflowDoc, s.root.id,
 async function asked(s: Open) {
   await s.root.commit(async (tx) => { await tx.doc(Questions, s.root.id); }, ctx);
   const watch = (await s.harness.watchDoc(Questions, s.root.id, ctx))!;
-  return new Promise<ReturnType<typeof pendingQuestions>>((resolve) => {
-    const open = () => pendingQuestions(watch.value);
-    if (open().length) return resolve(open());
-    watch.start(async () => { if (open().length) resolve(open()); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<ReturnType<typeof pendingQuestions>>((resolve) => {
+      const open = () => pendingQuestions(watch.value);
+      if (open().length) return resolve(open());
+      watch.start(async () => { if (open().length) resolve(open()); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 
 const note: ArtifactKind = { kind: 'test.note', path: 'note.md' };
@@ -70,7 +74,7 @@ test('a code, model and code workflow completes, records its steps and seals its
 
 // Prod's runtime mounts the lifecycle sender, and with it a task-graph watch, right after the session opens (runtime/src/main.ts).
 async function withSender(s: Open, dir: string) {
-  const acking = (async (_url, init) => Response.json({ acked: JSON.parse(String(init!.body)).events.at(-1).seq })) as typeof fetch;
+  const acking = (async (_url, init) => Response.json({ acked: JSON.parse(init!.body as string).events.at(-1).seq })) as typeof fetch;
   const sender = await startLifecycleSender(s, { url: 'http://distributor', token: 't', key: 'k', facts: () => sessionFacts(dir), fetch: acking, setTimer: () => () => {}, sweep: s.withdrawEnded });
   return { ...s, close: async () => { await sender.stop(); await s.close(); } };
 }

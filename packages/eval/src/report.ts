@@ -40,9 +40,9 @@ export async function publish(lf: Langfuse, runName: string, r: ReplayResult, bl
   const output = { outcome: r.record.outcome, artifacts: Object.fromEntries(Object.entries(r.record.artifacts).map(([k, v]) => [k, v.at(-1)?.content ?? null])), captured: r.captured, error: r.error ?? null };
   const endMs = Date.now();
   await lf.trace({ traceId, name: `eval ${runName}`, input: r.item.input, output, startMs: endMs - r.seconds * 1000, endMs });
-  await lf.ingest([
-    ...Object.entries(scores).map(([name, value]) => ({ id: `${traceId}-${name}`, type: 'score-create', body: { id: `${traceId}-${name}`, traceId, name, value, dataType: 'NUMERIC' } })),
-  ]);
+  await lf.ingest(
+    Object.entries(scores).map(([name, value]) => ({ id: `${traceId}-${name}`, type: 'score-create', body: { id: `${traceId}-${name}`, traceId, name, value, dataType: 'NUMERIC' } })),
+  );
   await lf.linkRun({ runName, datasetItemId: r.item.id, traceId });
   return scores;
 }

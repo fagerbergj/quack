@@ -24,7 +24,7 @@ import { newsFor } from '../src/lineup/news.ts';
 import { refusedRun } from './refused.ts';
 import { sleeperJudge } from './judge.ts';
 
-type Fixtures = Record<string, any>;
+type Fixtures = Record<string, unknown>;
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures/trades.json', import.meta.url), 'utf8')) as Fixtures;
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const FINDER = { league: 'L1', week: 9, owner: 'mallard' };
@@ -60,7 +60,7 @@ test('the partner table holds record, standing, stance, needs and surplus from t
 
 test('a starter on bye is kept, not surplus, and the deal swing is by worth, not this week\'s projection', async () => {
   // Felix Free stands in for Bucky Irving in his week-10 bye: 0 projected, 17.81 a game. Cal Carry is the real spare back.
-  const proj = fixtures['/v1/projections/nfl/regular/2026/9'];
+  const proj = fixtures['/v1/projections/nfl/regular/2026/9'] as Record<string, unknown>;
   const fx = { ...fixtures, '/v1/projections/nfl/regular/2026/9': { ...proj, '300': { pts_ppr: 0 } }, '/v1/stats/nfl/regular/2026': { '300': { gp: 10, pts_ppr: 178.1 }, '400': { gp: 10, pts_ppr: 61 } } };
   const f = await buildTradeFacts({ client: clientOf(fx) }, await snapshotOf(fx)('L1'), FINDER);
   assert.deepEqual(f.partners[0].surplus, ['400']);
@@ -92,7 +92,7 @@ test('a bad finder decision fails the card step instead of reaching the judge', 
 test('the news check reads each row\'s news and designations; the partner check reads each suggestion with its partner row', async () => {
   const f = await factsOf();
   const c = buildFinderCard(f, finderDecision, { '110': [item] });
-  const ev = (await buildEvidence(tradeDeclaration, tradeInputsOf(f, JSON.stringify(c)))).evidence;
+  const ev = buildEvidence(tradeDeclaration, tradeInputsOf(f, JSON.stringify(c))).evidence;
   const row = ev.news[0].state.row as unknown as { deal: Record<string, unknown>; news: unknown[]; designations: Record<string, string>; league_teams: number; partner: Record<string, unknown> };
   assert.deepEqual(Object.keys(row), ['deal', 'news', 'designations', 'league_teams', 'you', 'partner']);
   assert.deepEqual(Object.keys(row.partner), ['team', 'record', 'stance', 'needs', 'surplus']);
@@ -101,7 +101,7 @@ test('the news check reads each row\'s news and designations; the partner check 
   assert.deepEqual(Object.keys(s.partner), ['team', 'record', 'stance', 'needs', 'bye_holes']);
   assert.deepEqual([s.partner.team, s.partner.needs, s.note], ['Pintail Pride', { RB: 3, WR: 2, K: 1, DEF: 1 }, finderDecision.suggestions[0].note]);
   // News is searched for every dealable player, so a row without any is a job with no source; it is not asked about news.
-  assert.deepEqual((await buildEvidence(tradeDeclaration, tradeInputsOf(f, JSON.stringify(buildFinderCard(f, finderDecision, {}))))).evidence.news, []);
+  assert.deepEqual(buildEvidence(tradeDeclaration, tradeInputsOf(f, JSON.stringify(buildFinderCard(f, finderDecision, {})))).evidence.news, []);
 });
 
 test('news is searched once per player and skipped when there is no source', async () => {
@@ -187,15 +187,16 @@ test('the schedules service lists the finder run once however often it registers
     const { schedules: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: ids[0], workflow: 'sleeper.trade-finder', times: ['2026-11-11T10:00:00.000Z'], deadline: '2026-11-18T10:00:00.000Z', sessionKey: 'sleeper:L1:9:trade-finder', input: JSON.stringify(FINDER) });
-    const noDay = { ...fixtures, '/v1/league/L1': { ...fixtures['/v1/league/L1'], settings: { waiver_type: 0 } } };
+    const league = fixtures['/v1/league/L1'] as { settings: Record<string, unknown> };
+    const noDay = { ...fixtures, '/v1/league/L1': { ...league, settings: { waiver_type: 0 } } };
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
-    const offseason = { ...fixtures, '/v1/state/nfl': { ...fixtures['/v1/state/nfl'], season_type: 'off' } };
+    const offseason = { ...fixtures, '/v1/state/nfl': { ...(fixtures['/v1/state/nfl'] as Record<string, unknown>), season_type: 'off' } };
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(offseason), 'L1', 'mallard', now), []);
-    const pastDeadline = { ...fixtures, '/v1/league/L1': { ...fixtures['/v1/league/L1'], settings: { ...fixtures['/v1/league/L1'].settings, trade_deadline: 8 } } };
+    const pastDeadline = { ...fixtures, '/v1/league/L1': { ...league, settings: { ...league.settings, trade_deadline: 8 } } };
     assert.deepEqual(await registerFinderSchedules({ url }, clientOf(pastDeadline), 'L1', 'mallard', now), [], 'skips scheduling once the trade deadline has passed');
   } finally {
     schedulesServer.close();
-    schedules.stop();
+    await schedules.stop();
   }
 });
 
@@ -214,7 +215,7 @@ test('the finder starts on demand under the week key', async () => {
     assert.equal((await post('/jobs/trade-finder/runs', 'GET')).status, 405);
     assert.equal(calls.length, 1);
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 

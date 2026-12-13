@@ -49,8 +49,13 @@ type Open = Awaited<ReturnType<typeof openWith>>;
 
 // The five documents as the store holds them, read back after the real writers ran.
 async function read(s: Open) {
-  const at = (d: unknown) => s.harness.snapshot(d as never, s.root.id, ctx) as Promise<any>;
-  return { artifacts: await at(Artifacts), approvals: await at(Approvals), questions: await at(Questions), failures: await at(Failures), workflow: await at(WorkflowDoc) };
+  return {
+    artifacts: (await s.harness.snapshot(Artifacts, s.root.id, ctx))!,
+    approvals: (await s.harness.snapshot(Approvals, s.root.id, ctx))!,
+    questions: (await s.harness.snapshot(Questions, s.root.id, ctx))!,
+    failures: (await s.harness.snapshot(Failures, s.root.id, ctx))!,
+    workflow: (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!,
+  };
 }
 function accepts(name: keyof typeof DOCS, doc: unknown) {
   assert.equal(DOCS[name](doc), true, `${name}: ${JSON.stringify(DOCS[name].errors)}`);
@@ -58,17 +63,21 @@ function accepts(name: keyof typeof DOCS, doc: unknown) {
 }
 
 // Resolves with the first value `pick` finds in a document; touching it first lets it be watched before anything has written it.
-async function first<T>(s: Open, d: unknown, pick: (v: any) => T | undefined): Promise<T> {
+async function first<T>(s: Open, d: typeof Questions | typeof Approvals | typeof Failures, pick: (v: unknown) => T | undefined): Promise<T> {
   await s.root.commit(async (tx) => { await tx.doc(d as never, s.root.id); }, ctx);
   const watch = (await s.harness.watchDoc(d as never, s.root.id, ctx))!;
-  return new Promise<T>((resolve) => {
-    const hit = () => pick(watch.value);
-    if (hit() !== undefined) return resolve(hit()!);
-    watch.start(async () => { if (hit() !== undefined) resolve(hit()!); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<T>((resolve) => {
+      const hit = () => pick(watch.value);
+      if (hit() !== undefined) return resolve(hit()!);
+      watch.start(async () => { if (hit() !== undefined) resolve(hit()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
-const nextQuestion = (s: Open, seen: string[] = []) => first(s, Questions, (v) => pendingQuestions(v).find((q) => !seen.includes(q.id)));
-const nextApproval = (s: Open, seen: string[] = []) => first(s, Approvals, (v) => Object.entries<{ verdict: unknown }>(v?.items ?? {}).find(([k, a]) => !a.verdict && !seen.includes(k))?.[0]);
+const nextQuestion = (s: Open, seen: string[] = []) => first(s, Questions, (v) => pendingQuestions(v as Parameters<typeof pendingQuestions>[0]).find((q) => !seen.includes(q.id)));
+const nextApproval = (s: Open, seen: string[] = []) => first(s, Approvals, (v) => Object.entries((v as { items?: Record<string, { verdict: unknown }> } | undefined)?.items ?? {}).find(([k, a]) => !a.verdict && !seen.includes(k))?.[0]);
 const text = (c: Msgs) => { const m = c.messages.at(-1)!.content; return typeof m === 'string' ? m : (m as Array<{ text?: string }>).map((p) => p.text ?? '').join(''); };
 // The judge's single ("Decision: ...") and batched ("Evidence: ...") questions all get yes; other requests take the next scripted step.
 const judged = (script: Step[]): Step[] => {
@@ -112,14 +121,14 @@ test('a contract session writes judged and final artifacts, an empty summary, ap
   await second;
   const docs = await read(s);
   assert.equal(docs.questions.items[open.id].closed, true);
-  assert.deepEqual(docs.questions.items[q.id].answer.by, tailnet);
+  assert.deepEqual(docs.questions.items[q.id].answer!.by, tailnet);
   const versions = docs.artifacts.kinds['contract.spec'].versions;
-  assert.ok(versions.some((v: any) => v.final) && versions.every((v: any) => v.verdict), 'judged, and final once it passed');
-  assert.ok(Object.values<any>(docs.artifacts.kinds).some((k) => k.versions.some((v: any) => v.summary === '')), 'a rejection with no reason reconciles to an empty summary');
-  assert.deepEqual(Object.values<any>(docs.approvals.items).map((a) => a.verdict.by.kind), ['tailnet', 'person']);
+  assert.ok(versions.some((v) => v.final) && versions.every((v) => v.verdict), 'judged, and final once it passed');
+  assert.ok(Object.values(docs.artifacts.kinds).some((k) => k.versions.some((v) => v.summary === '')), 'a rejection with no reason reconciles to an empty summary');
+  assert.deepEqual(Object.values(docs.approvals.items).map((a) => (a.verdict!.by as { kind: string }).kind), ['tailnet', 'person']);
   for (const name of ['artifacts', 'approvals', 'questions'] as const) accepts(name, docs[name]);
   // A withdrawn row as the SDK writes it, beside rows that predate the field.
-  const unanswered = { ...Object.values<any>(docs.approvals.items)[0], verdict: null, executing: false, done: false };
+  const unanswered = { ...Object.values(docs.approvals.items)[0], verdict: null, executing: false, done: false };
   const withdrawn = { items: { ...docs.approvals.items, w: unanswered } };
   assert.deepEqual(withdrawApprovals(withdrawn, (id) => id === 'w', { at: 9, reason: 'superseded', supersededBy: 'contract.spec:2' }), ['w']);
   accepts('approvals', withdrawn);
@@ -142,7 +151,7 @@ test('a workflow run, finished or aborted while waiting on a person, writes work
   assert.equal(await answerQuestion(done.root, asked.id, 'Pollard', tailnet, ctx), 'ok');
   assert.equal((await finished).status, 'completed');
   const ok = await read(done);
-  assert.deepEqual(ok.workflow.steps.map((r: any) => r.status), ['done', 'done']);
+  assert.deepEqual(ok.workflow.steps.map((r) => r.status), ['done', 'done']);
   assert.deepEqual(ok.workflow.steps[0].progress, { done: 1, total: 2 });
   for (const name of ['artifacts', 'questions', 'failures', 'workflow'] as const) accepts(name, ok[name]);
   await done.close();
@@ -154,7 +163,7 @@ test('a workflow run, finished or aborted while waiting on a person, writes work
   await stopped.harness.abortTask(Number(id) as never, ctx);
   await ended;
   const aborted = await read(stopped);
-  assert.deepEqual(aborted.workflow.steps.map((r: any) => r.status), ['done', 'aborted']);
+  assert.deepEqual(aborted.workflow.steps.map((r) => r.status), ['done', 'aborted']);
   accepts('workflow', aborted.workflow);
   accepts('failures', aborted.failures);
   await stopped.close();
@@ -165,14 +174,17 @@ test('the failure rows the runtime writes, runaway and model, pass the schema', 
   const loop = await openWith(Array.from({ length: 20 }, (_, n) => call('probe', { n })), [defineExtension({ name: 'probe', tools: [probe] })], { turnCeiling: 3 });
   await loop.submit('go', 'loop', true);
   const runaway = (await read(loop)).failures;
-  assert.match(runaway.items.runaway.error, /more than 3 model turns/);
+  assert.match(runaway.items.runaway.error ?? '', /more than 3 model turns/);
   accepts('failures', runaway);
   await loop.close();
 
   const broken = await openWith([fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 invalid request' })], []);
   await broken.submit('hi', 'model', true);
-  const model = await first(broken, Failures, (v) => (v?.items?.model?.error ? v : undefined));
-  assert.match(model.items.model.error, /400/);
+  const model = await first(broken, Failures, (v) => {
+    const f = v as Awaited<ReturnType<typeof read>>['failures'] | undefined;
+    return f?.items?.model?.error ? f : undefined;
+  });
+  assert.match(model.items.model.error ?? '', /400/);
   accepts('failures', model);
   await broken.close();
 });

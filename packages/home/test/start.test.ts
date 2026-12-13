@@ -47,11 +47,15 @@ const openApprovals = (doc: { items: Record<string, Approval> } | null) =>
 async function pendingAll(session: Awaited<ReturnType<typeof homeSession>>, count: number) {
   await session.root.commit(async (tx) => { await tx.doc(Approvals, session.root.id); }, BACKGROUND_CONTEXT);
   const watch = (await session.harness.watchDoc(Approvals, session.root.id, BACKGROUND_CONTEXT))!;
-  return new Promise<Array<Approval & { id: string }>>((resolve) => {
-    const hit = () => { const items = openApprovals(watch.value); return items.length >= count ? items : undefined; };
-    if (hit()) return resolve(hit()!);
-    watch.start(async () => { if (hit()) resolve(hit()!); });
-  }).finally(() => watch.stop());
+  try {
+    return await new Promise<Array<Approval & { id: string }>>((resolve) => {
+      const hit = () => { const items = openApprovals(watch.value); return items.length >= count ? items : undefined; };
+      if (hit()) return resolve(hit()!);
+      watch.start(async () => { if (hit()) resolve(hit()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
 }
 const pending = async (session: Awaited<ReturnType<typeof homeSession>>) => (await pendingAll(session, 1))[0]!;
 
@@ -89,7 +93,11 @@ test('start asks first, showing the summary and filled params, and runs the acti
 
 test("an approved start records the session's key with Home's app, which reports its run's end", async () => {
   const posts: string[] = [];
-  const recording: typeof fetch = async (input, init) => (posts.push(`${String(input)} ${String(init?.body)}`), Response.json({ ok: true }));
+  const recording: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    posts.push(`${url} ${typeof init?.body === 'string' ? init.body : ''}`);
+    return Response.json({ ok: true });
+  };
   const session = await homeSessionWith(recording, callStart(), fauxAssistantMessage('Started.'));
   await session.submit('ping x', 'r3');
   const item = await pending(session);

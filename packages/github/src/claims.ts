@@ -32,7 +32,7 @@ export async function sessionRuns(api: ToolExecutionApi, ctx: Context): Promise<
   do {
     const page = await api.commit((tx) => tx.scanEntries({ conversationId: api.conversationId, order: 'ascending' }, 200, cursor), ctx);
     for (const m of page.items.flatMap((e) => e.model ?? [])) {
-      if (m.role === 'assistant') for (const c of m.content) if (c.type === 'toolCall' && c.name === 'bash') commands.set(c.id, String((c.arguments as { command?: unknown }).command ?? ''));
+      if (m.role === 'assistant') for (const c of m.content) if (c.type === 'toolCall' && c.name === 'bash') { const cmd = (c.arguments as { command?: unknown }).command; commands.set(c.id, typeof cmd === 'string' ? cmd : ''); }
       if (m.role === 'toolResult' && commands.has(m.toolCallId)) runs.push({ command: commands.get(m.toolCallId)!, failed: m.isError });
     }
     cursor = page.next;

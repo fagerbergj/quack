@@ -291,7 +291,11 @@ async function modelResults(api: ToolExecutionApi, opts: JudgeOptions, built: Bu
   settings.hold.expect(items);
   live?.poke();
   // The round's model calls ride the session's own capacity slot.
-  await inSessionSlot(() => Promise.all(pack(items, opts.decisionModel?.maxInputTokens).map((group) => answerItems(api, settings, group, ctx, tally, need)))).finally(() => live?.stop());
+  try {
+    await inSessionSlot(() => Promise.all(pack(items, opts.decisionModel?.maxInputTokens).map((group) => answerItems(api, settings, group, ctx, tally, need))));
+  } finally {
+    await live?.stop();
+  }
   return plans.map(finalize);
 }
 

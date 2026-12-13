@@ -25,8 +25,8 @@ const decode = (segment: string) => {
   return decoded;
 };
 
-export function createCapacityService(config: ServiceConfig): App & { stop(): void } {
-  const ledger = new LeaseLedger({ dbPath: config.dbPath, capacity: config.capacity, ttlMs: config.leaseTtlMs ?? 30_000, now: config.now ?? Date.now, setTimer: config.setTimer ?? realClock.setTimer });
+export function createCapacityService(config: ServiceConfig): Omit<App, 'stop'> & { stop(): void } {
+  const ledger = new LeaseLedger({ dbPath: config.dbPath, capacity: config.capacity, ttlMs: config.leaseTtlMs ?? 30_000, now: config.now ?? Date.now, setTimer: config.setTimer ?? ((fn, ms) => realClock.setTimer(fn, ms)) });
 
   // `ahead` is the place the client last saw: the acquire is held until that changes. A client that hangs up drops its place.
   async function acquire(endpoint: string, holder: string, ahead: string | null, res: ServerResponse) {

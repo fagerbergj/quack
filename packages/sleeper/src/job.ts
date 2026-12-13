@@ -39,7 +39,7 @@ export function cardSteps<F, D>(deps: JudgeDeps, job: CardJob<F, D>): Step[] {
       run: async (c) => {
         const pinned = pinnedFacts(deps);
         if (pinned !== undefined) return pinned;
-        return (await job.facts(c, JSON.parse(String(c.input)) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
+        return (await job.facts(c, JSON.parse(c.input as string) as LineupInput, deps.now ? deps.now() : c.api.now())) as unknown as JsonValue;
       },
     },
     { name: 'card', kind: 'judged', artifact: cardsKind, schema: job.schema, prompt: (c) => job.prompt(facts(c)), card: (c, d) => job.card(facts(c), d as unknown as D), judge: (c) => judgeOf(facts(c)) },

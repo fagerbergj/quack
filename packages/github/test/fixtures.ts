@@ -53,14 +53,19 @@ export async function listen(server: Server) {
 export async function answerApproval(session: Awaited<ReturnType<typeof openSession>>, decision: 'approve' | 'reject') {
   await session.root.commit(async (tx) => { await tx.doc(Approvals, session.root.id); }, BACKGROUND_CONTEXT);
   const watch = (await session.harness.watchDoc(Approvals, session.root.id, BACKGROUND_CONTEXT))!;
-  const pending = await new Promise<Approval & { id: string }>((resolve) => {
-    const find = () => {
-      const hit = Object.entries(watch.value?.items ?? {}).find(([, a]) => !a.verdict && !a.withdrawn);
-      return hit ? { id: hit[0], ...hit[1] } : undefined;
-    };
-    if (find()) return resolve(find()!);
-    watch.start(async () => { if (find()) resolve(find()!); });
-  }).finally(() => watch.stop());
+  let pending: Approval & { id: string };
+  try {
+    pending = await new Promise<Approval & { id: string }>((resolve) => {
+      const find = () => {
+        const hit = Object.entries(watch.value?.items ?? {}).find(([, a]) => !a.verdict && !a.withdrawn);
+        return hit ? { id: hit[0], ...hit[1] } : undefined;
+      };
+      if (find()) return resolve(find()!);
+      watch.start(async () => { if (find()) resolve(find()!); });
+    });
+  } finally {
+    await watch.stop();
+  }
   await resolveApproval(session.root, pending.id, { decision, by: { kind: 'person', name: 'operator' }, reason: decision === 'reject' ? 'not now' : undefined }, BACKGROUND_CONTEXT);
   return pending;
 }
@@ -69,40 +74,42 @@ export async function answerApproval(session: Awaited<ReturnType<typeof openSess
 /** With `issue`, number 12 is that issue: /pulls/12 is a 404 and /issues/12 returns it; POST /pulls records the opened pull request in `opened`. */
 /** A repeated `requestId` answers the first post, as the service does; `loseFirstReview` records the first post, then answers 502 as a lost reply would. */
 export async function fakeService(head: string, extra: Record<string, unknown> = {}, issue?: Record<string, unknown>, faults: { loseFirstReview?: boolean } = {}) {
-  const posted: any[] = [];
-  const opened: any[] = [];
-  const edited: any[] = [];
+  const posted: Array<{ requestId: string; commitId?: string; event?: string; body: string; fallbackBody?: string; comments: Array<{ path: string; line: number; body: string }> }> = [];
+  const opened: Array<{ head: string; base: string; title: string; body: string; draft?: boolean; labels?: string[] }> = [];
+  const edited: Array<{ path?: string; title: string; body: string }> = [];
   const comments: Array<{ body: string; requestId: string; sessionKey?: string }> = [];
   const url = await listen(
-    createServer(async (req, res) => {
-      if (req.headers.authorization !== 'Bearer svc') return res.writeHead(401).end('{}');
-      let raw = '';
-      for await (const c of req) raw += c;
-      if (req.url?.startsWith('/git-credential')) return res.writeHead(200).end(JSON.stringify({ username: 'x-access-token', token: 'ghs_from_service', expiresAt: '2099-01-01T00:00:00Z' }));
-      if (req.method === 'PATCH') {
-        edited.push({ path: req.url, ...JSON.parse(raw) });
-        return res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
-      }
-      if (req.url === '/pulls/acme/widgets' && req.method === 'POST') {
-        opened.push(JSON.parse(raw));
-        return res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
-      }
-      if (issue && req.url === '/pulls/acme/widgets/12') return res.writeHead(404).end('{}');
-      if (issue && req.url === '/issues/acme/widgets/12') return res.writeHead(200).end(JSON.stringify(issue));
-      if (issue && req.url === '/issues/acme/widgets/12/comments' && req.method === 'POST') {
-        const c = JSON.parse(raw);
-        comments.push(c);
-        return res.writeHead(201).end(JSON.stringify({ id: comments.length, url: `https://github.com/acme/widgets/issues/12#issuecomment-${comments.length}` }));
-      }
-      if (req.url === '/pulls/acme/widgets/7/reviews') {
-        const r = JSON.parse(raw);
-        const repeat = posted.some((p) => p.requestId === r.requestId);
-        posted.push(r);
-        if (faults.loseFirstReview && posted.length === 1) return res.writeHead(502).end('{"error":"github POST: socket hang up"}');
-        return res.writeHead(repeat ? 200 : 201).end(JSON.stringify({ id: 9, url: 'https://github.com/acme/widgets/pull/7#pullrequestreview-9' }));
-      }
-      const pr = { owner: 'acme', repo: 'widgets', number: 7, title: 'Bump a', body: 'Fixes #3', author: 'dev', state: 'open', headSha: head, headRef: 'bump', baseRef: 'main', checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }], linkedIssues: [{ number: 3, title: 'a should be 2', body: 'It is 1.' }], ...extra };
-      res.writeHead(200).end(JSON.stringify(pr));
+    createServer((req, res) => {
+      void (async () => {
+        if (req.headers.authorization !== 'Bearer svc') return res.writeHead(401).end('{}');
+        let raw = '';
+        for await (const c of req) raw += c;
+        if (req.url?.startsWith('/git-credential')) return res.writeHead(200).end(JSON.stringify({ username: 'x-access-token', token: 'ghs_from_service', expiresAt: '2099-01-01T00:00:00Z' }));
+        if (req.method === 'PATCH') {
+          edited.push({ path: req.url, ...JSON.parse(raw) });
+          return res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
+        }
+        if (req.url === '/pulls/acme/widgets' && req.method === 'POST') {
+          opened.push(JSON.parse(raw));
+          return res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
+        }
+        if (issue && req.url === '/pulls/acme/widgets/12') return res.writeHead(404).end('{}');
+        if (issue && req.url === '/issues/acme/widgets/12') return res.writeHead(200).end(JSON.stringify(issue));
+        if (issue && req.url === '/issues/acme/widgets/12/comments' && req.method === 'POST') {
+          const c = JSON.parse(raw);
+          comments.push(c);
+          return res.writeHead(201).end(JSON.stringify({ id: comments.length, url: `https://github.com/acme/widgets/issues/12#issuecomment-${comments.length}` }));
+        }
+        if (req.url === '/pulls/acme/widgets/7/reviews') {
+          const r = JSON.parse(raw);
+          const repeat = posted.some((p) => p.requestId === r.requestId);
+          posted.push(r);
+          if (faults.loseFirstReview && posted.length === 1) return res.writeHead(502).end('{"error":"github POST: socket hang up"}');
+          return res.writeHead(repeat ? 200 : 201).end(JSON.stringify({ id: 9, url: 'https://github.com/acme/widgets/pull/7#pullrequestreview-9' }));
+        }
+        const pr = { owner: 'acme', repo: 'widgets', number: 7, title: 'Bump a', body: 'Fixes #3', author: 'dev', state: 'open', headSha: head, headRef: 'bump', baseRef: 'main', checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }], linkedIssues: [{ number: 3, title: 'a should be 2', body: 'It is 1.' }], ...extra };
+        res.writeHead(200).end(JSON.stringify(pr));
+      })();
     }),
   );
   return { url, posted, opened, edited, comments };

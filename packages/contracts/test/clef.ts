@@ -22,22 +22,24 @@ function readAs(state: Packed, instructions: string): string {
 export async function fakeClef(t: TestContext, pick: (instructions: string) => string | undefined = () => undefined, yes: (instructions: string, state: unknown) => number = () => 0.95) {
   const asked: string[][] = [];
   const requests: ClefRequest[] = [];
-  const server = createServer(async (req, res) => {
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const { state, questions: raw } = JSON.parse(body) as { state: Packed; questions: Record<string, Sent> };
-    const questions = Object.keys(raw);
-    const sent = Object.fromEntries(questions.map((q) => [q, { ...raw[q], instructions: readAs(state, raw[q].instructions ?? '') }]));
-    asked.push(questions);
-    requests.push({ state, questions: Object.fromEntries(questions.map((q) => [q, sent[q].instructions])) });
-    const choice = (q: Sent) => {
-      const options = Object.keys(q.criteria).sort();
-      const first = pick(q.instructions ?? '') ?? options[0];
-      const rest = options.filter((o) => o !== first);
-      return { type: 'choice', choice: first, confidence: 0.95, probabilities: Object.fromEntries([[first, 0.95], ...rest.map((k) => [k, 0.05 / rest.length])]) };
-    };
-    const answers = Object.fromEntries(questions.map((q) => [q, sent[q].type === 'choice' ? choice(sent[q]) : { type: 'noul', noul: yes(sent[q].instructions ?? '', state) }]));
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 1, output_tokens: 0 } }));
+  const server = createServer((req, res) => {
+    void (async () => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { state, questions: raw } = JSON.parse(body) as { state: Packed; questions: Record<string, Sent> };
+      const questions = Object.keys(raw);
+      const sent = Object.fromEntries(questions.map((q) => [q, { ...raw[q], instructions: readAs(state, raw[q].instructions ?? '') }]));
+      asked.push(questions);
+      requests.push({ state, questions: Object.fromEntries(questions.map((q) => [q, sent[q].instructions])) });
+      const choice = (q: Sent) => {
+        const options = Object.keys(q.criteria).sort();
+        const first = pick(q.instructions ?? '') ?? options[0];
+        const rest = options.filter((o) => o !== first);
+        return { type: 'choice', choice: first, confidence: 0.95, probabilities: Object.fromEntries([[first, 0.95], ...rest.map((k) => [k, 0.05 / rest.length])]) };
+      };
+      const answers = Object.fromEntries(questions.map((q) => [q, sent[q].type === 'choice' ? choice(sent[q]) : { type: 'noul', noul: yes(sent[q].instructions ?? '', state) }]));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 1, output_tokens: 0 } }));
+    })();
   }).listen(0);
   await new Promise((r) => server.once('listening', r));
   const key = process.env.QUACK_CLEF_KEY;

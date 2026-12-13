@@ -31,13 +31,15 @@ const PITFALLS = /contradict this finding|fail to name something that goes wrong
 const clefUnits: string[] = [];
 async function fakeClef() {
   return `${await listen(
-    createServer(async (req, res) => {
-      let raw = '';
-      for await (const c of req) raw += c;
-      const { state, questions } = JSON.parse(raw);
-      clefUnits.push(Object.keys(state).join('+'));
-      const answers = Object.fromEntries(Object.entries(questions as Record<string, { instructions: string }>).map(([q, { instructions }]) => [q, { type: 'noul', noul: PITFALLS.test(instructions) ? 0.04 : 0.96 }]));
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 300, output_tokens: 0 } }));
+    createServer((req, res) => {
+      void (async () => {
+        let raw = '';
+        for await (const c of req) raw += c;
+        const { state, questions } = JSON.parse(raw);
+        clefUnits.push(Object.keys(state).join('+'));
+        const answers = Object.fromEntries(Object.entries(questions as Record<string, { instructions: string }>).map(([q, { instructions }]) => [q, { type: 'noul', noul: PITFALLS.test(instructions) ? 0.04 : 0.96 }]));
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 300, output_tokens: 0 } }));
+      })();
     }),
   )}/v1`;
 }
@@ -119,11 +121,11 @@ test('a passing submit posts the checked version once, returns the link, and a r
   assert.deepEqual(service.posted[0], { commitId: head, event: 'APPROVE', body: inlined, requestId: service.posted[0].requestId, fallbackBody: unanchored, comments: [{ path: 'app.ts', line: 1, body: '**nit**: a named constant would say why the value is 2.' }] });
 
   const doc = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
-  const verdict = doc!.kinds['github.review'].versions[0].verdict as any;
+  const verdict = doc!.kinds['github.review'].versions[0].verdict as { passed: boolean; checks: Array<{ resolvers: Record<string, unknown> }> };
   assert.equal(verdict.passed, true);
   assert.deepEqual(doc!.kinds['github.review'].versions[0].links, [{ label: 'Posted', url: URL7 }]);
-  const resolvers = new Set(verdict.checks.flatMap((c: any) => Object.keys(c.resolvers)));
-  assert.deepEqual([...resolvers].sort(), ['clef', 'code'], 'Clef passes every item, so nothing escalates');
+  const resolvers = new Set(verdict.checks.flatMap((c) => Object.keys(c.resolvers)));
+  assert.deepEqual([...resolvers].sort((a, b) => a.localeCompare(b)), ['clef', 'code'], 'Clef passes every item, so nothing escalates');
   assert.ok(clefUnits.includes('context+items'), 'findings are packed with the CI result they share');
   await session.close();
 });

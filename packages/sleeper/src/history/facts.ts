@@ -1,6 +1,7 @@
-import { NotFound, type Json, type SleeperClient } from '../client.ts';
+import { NotFound, type SleeperClient } from '../client.ts';
 import { ownerTeam, ptsKey, round2, type LineupInput } from '../lineup/facts.ts';
 import { bestLineup, lineupSlots } from '../lineup/slots.ts';
+import type { SleeperDraftPick, SleeperLeague, SleeperMatchup, SleeperPlayers, SleeperRoster, SleeperRosterSettings } from '../ports.ts';
 
 /** Position-rank gap at which a pick counts as a reach or a steal: sleeper_history's rule in v0, the one definition (audit contradiction 2). */
 export const REACH_STEAL_GAP = 5;
@@ -49,14 +50,14 @@ export function verdictOf(draftedAs: number, finished: number): Verdict {
   return gap >= REACH_STEAL_GAP ? 'reach' : gap <= -REACH_STEAL_GAP ? 'steal' : 'as_expected';
 }
 
-const pts = (settings: Json, field: string) => (settings?.[field] ?? 0) + (settings?.[`${field}_decimal`] ?? 0) / 100;
+const pts = (settings: SleeperRosterSettings | undefined, field: string) => (settings?.[field] ?? 0) + (settings?.[`${field}_decimal`] ?? 0) / 100;
 const settled = <T>(p: Promise<T[]>): Promise<T[]> => p.catch((e) => { if (e instanceof NotFound) return []; throw e; });
 
 /** The league and the seasons before it, newest first; a missing older season ends the chain. */
-async function chain(client: SleeperClient, id: string, back: number): Promise<Json[]> {
-  const out: Json[] = [];
+async function chain(client: SleeperClient, id: string, back: number): Promise<SleeperLeague[]> {
+  const out: SleeperLeague[] = [];
   for (let next: string | null = id; next && out.length < back; ) {
-    const league: Json | undefined = await client.league(next).catch((e) => { if (e instanceof NotFound && out.length) return undefined; throw e; });
+    const league: SleeperLeague | undefined = await client.league(next).catch((e) => { if (e instanceof NotFound && out.length) return undefined; throw e; });
     if (!league) break;
     out.push(league);
     next = league.previous_league_id && league.previous_league_id !== '0' ? league.previous_league_id : null;
@@ -65,52 +66,54 @@ async function chain(client: SleeperClient, id: string, back: number): Promise<J
 }
 
 /** 1-based rank of a roster by a number: first place has the most when `high`, the least otherwise. */
-function rankOf(rosters: Json[], id: number, value: (r: Json) => number, high: boolean): number {
+function rankOf(rosters: SleeperRoster[], id: number, value: (r: SleeperRoster) => number, high: boolean): number {
   const mine = value(rosters.find((r) => r.roster_id === id)!);
   return 1 + rosters.filter((r) => (high ? value(r) > mine : value(r) < mine)).length;
 }
 
 const resultOf = (mine: number, opp: number): 'W' | 'L' | 'T' => (mine > opp ? 'W' : mine < opp ? 'L' : 'T');
 
-function weekFigure(week: number, league: Json, mine: Json, opp: Json | undefined, dump: Json): WeekFigure {
+function weekFigure(week: number, league: SleeperLeague, mine: SleeperMatchup, opp: SleeperMatchup | undefined, dump: SleeperPlayers): WeekFigure {
   const points: Record<string, number> = mine.players_points ?? {};
-  const pool = (mine.players ?? []).map((id: string) => ({ id, pos: dump[id]?.position ?? '', pts: points[id] ?? 0 }));
-  const best = round2(bestLineup(lineupSlots(league.roster_positions), pool).reduce((n, id) => n + (id ? points[id] ?? 0 : 0), 0));
-  const result = opp ? resultOf(mine.points, opp.points) : null;
-  return { week, result, started: round2(mine.points), best, left: round2(best - mine.points), opp: opp ? round2(opp.points) : null, close_loss: result === 'L' && opp!.points - mine.points < CLOSE_LOSS_MARGIN };
+  const pool = (mine.players ?? []).map((id) => ({ id, pos: dump[id]?.position ?? '', pts: points[id] ?? 0 }));
+  const best = round2(bestLineup(lineupSlots(league.roster_positions ?? []), pool).reduce((n, id) => n + (id ? points[id] ?? 0 : 0), 0));
+  const minePts = mine.points ?? 0;
+  const oppPts = opp?.points ?? 0;
+  const result = opp ? resultOf(minePts, oppPts) : null;
+  return { week, result, started: round2(minePts), best, left: round2(best - minePts), opp: opp ? round2(oppPts) : null, close_loss: result === 'L' && oppPts - minePts < CLOSE_LOSS_MARGIN };
 }
 
 /** Regular-season weeks only: wins and losses in Sleeper's roster settings stop where the playoffs start. */
-function lastWeek(league: Json, currentWeek: number): number {
+function lastWeek(league: SleeperLeague, currentWeek: number): number {
   const playoffs = league.settings?.playoff_week_start;
   const played = league.status === 'complete' ? LAST_WEEK : currentWeek - 1;
   return Math.min(played, playoffs ? playoffs - 1 : LAST_WEEK);
 }
 
-async function weekFigures(client: SleeperClient, league: Json, rosterId: number, dump: Json, currentWeek: number): Promise<WeekFigure[]> {
+async function weekFigures(client: SleeperClient, league: SleeperLeague, rosterId: number, dump: SleeperPlayers, currentWeek: number): Promise<WeekFigure[]> {
   const last = lastWeek(league, currentWeek);
-  const all = await Promise.all(Array.from({ length: Math.max(last, 0) }, (_, i) => settled(client.matchups(league.league_id, i + 1))));
-  return all.flatMap((matchups: Json[], i) => {
+  const all = await Promise.all(Array.from({ length: Math.max(last, 0) }, (_, i) => settled(client.matchups(league.league_id ?? '', i + 1))));
+  return all.flatMap((matchups, i) => {
     const mine = matchups.find((m) => m.roster_id === rosterId);
     const opp = mine && matchups.find((m) => m.matchup_id === mine.matchup_id && m.roster_id !== rosterId);
     return mine ? [weekFigure(i + 1, league, mine, opp, dump)] : [];
   });
 }
 
-const position = (pick: Json): string => pick.metadata?.position ?? '';
-const nameOf = (pick: Json) => [pick.metadata?.first_name, pick.metadata?.last_name].filter(Boolean).join(' ') || pick.player_id;
+const position = (pick: SleeperDraftPick): string => pick.metadata?.position ?? '';
+const nameOf = (pick: SleeperDraftPick) => [pick.metadata?.first_name, pick.metadata?.last_name].filter(Boolean).join(' ') || pick.player_id;
 
 /** Rank of every pick within its position under `order`. */
-function positionalRanks(picks: Json[], order: (a: Json, b: Json) => number): Map<string, number> {
+function positionalRanks(picks: SleeperDraftPick[], order: (a: SleeperDraftPick, b: SleeperDraftPick) => number): Map<string, number> {
   const byPos = Map.groupBy(picks, position);
   return new Map([...byPos].flatMap(([, group]) => [...group].sort(order).map((p, i): [string, number] => [p.player_id, i + 1])));
 }
 
-async function draftFigures(client: SleeperClient, league: Json, rosterId: number): Promise<DraftFigure[] | null> {
+async function draftFigures(client: SleeperClient, league: SleeperLeague, rosterId: number): Promise<DraftFigure[] | null> {
   if (league.status !== 'complete' || !league.draft_id) return null;
-  const [picks, stats] = await Promise.all([client.draftPicks(league.draft_id) as Promise<Json[]>, client.seasonStats(league.season)]);
+  const [picks, stats] = await Promise.all([client.draftPicks(league.draft_id), client.seasonStats(league.season ?? '')]);
   const key = ptsKey(league.scoring_settings?.rec);
-  const total = (p: Json): number => stats[p.player_id]?.[key] ?? 0;
+  const total = (p: SleeperDraftPick): number => stats[p.player_id]?.[key] ?? 0;
   const drafted = positionalRanks(picks, (a, b) => a.pick_no - b.pick_no);
   const finished = positionalRanks([...picks].sort((a, b) => a.pick_no - b.pick_no), (a, b) => total(b) - total(a));
   return picks.filter((p) => p.roster_id === rosterId).sort((a, b) => a.pick_no - b.pick_no).map((p) => {
@@ -119,24 +122,25 @@ async function draftFigures(client: SleeperClient, league: Json, rosterId: numbe
   });
 }
 
-async function champion(client: SleeperClient, league: Json, names: Map<number, string>): Promise<string | null> {
-  const bracket: Json[] = await settled(client.winnersBracket(league.league_id));
+async function champion(client: SleeperClient, league: SleeperLeague, names: Map<number, string>): Promise<string | null> {
+  const bracket = await settled(client.winnersBracket(league.league_id ?? ''));
   const final = bracket.find((m) => m.p === 1 && m.w != null);
-  return final ? names.get(final.w) ?? null : null;
+  return final ? names.get(final.w!) ?? null : null;
 }
 
-async function seasonOf(client: SleeperClient, league: Json, owner: string, dump: Json, currentWeek: number): Promise<SeasonFigures | null> {
-  const [users, rosters] = await Promise.all([client.users(league.league_id), client.rosters(league.league_id)]);
+async function seasonOf(client: SleeperClient, league: SleeperLeague, owner: string, dump: SleeperPlayers, currentWeek: number): Promise<SeasonFigures | null> {
+  const leagueId = league.league_id ?? '';
+  const [users, rosters] = await Promise.all([client.users(leagueId), client.rosters(leagueId)]);
   const found = (() => { try { return ownerTeam({ data: { users, rosters } }, owner); } catch { return null; } })();
   if (!found) return null;
   const { roster } = found;
   const s = roster.settings ?? {};
-  const names = new Map<number, string>(rosters.map((r: Json) => { const u = users.find((x: Json) => x.user_id === r.owner_id); return [r.roster_id, u?.metadata?.team_name ?? u?.display_name ?? `roster ${r.roster_id}`]; }));
+  const names = new Map<number, string>(rosters.map((r) => { const u = users.find((x) => x.user_id === r.owner_id); return [r.roster_id, u?.metadata?.team_name ?? u?.display_name ?? `roster ${r.roster_id}`]; }));
   const weeks = await weekFigures(client, league, roster.roster_id, dump, currentWeek);
   const ppts = pts(s, 'ppts');
   return {
-    season: league.season,
-    league_id: league.league_id,
+    season: league.season ?? '',
+    league_id: leagueId,
     in_progress: league.status !== 'complete',
     wins: s.wins ?? 0,
     losses: s.losses ?? 0,
@@ -160,6 +164,6 @@ export async function buildHistoryFacts(client: SleeperClient, input: HistoryInp
   const seasons = (await Promise.all(leagues.map((l) => seasonOf(client, l, input.owner, dump, state.week)))).filter((s): s is SeasonFigures => s !== null);
   if (!seasons.length) throw new Error(`sleeper: no team for ${input.owner} in any season of league ${input.league}`);
   const users = await client.users(input.league);
-  const mine = users.find((u: Json) => [u.user_id, u.display_name, u.username].includes(input.owner));
+  const mine = users.find((u) => [u.user_id, u.display_name, u.username].includes(input.owner));
   return { league: input.league, week: input.week, team: mine?.metadata?.team_name ?? mine?.display_name ?? input.owner, definitions: DEFINITIONS, seasons };
 }

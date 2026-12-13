@@ -26,7 +26,7 @@ const scenario: Scenario = {
   name: 'home-read-session',
   stack: { script, seed: 'artifacts' },
   async run(ctx) {
-    await ctx.step('a researcher session runs on the fake model', async () => void (await invoke(ctx.url, RESEARCH, 'researcher', 'Why is the sky blue?')));
+    await ctx.step('a researcher session runs on the fake model', async () => { await invoke(ctx.url, RESEARCH, 'researcher', 'Why is the sky blue?'); });
     // The seeded report's text leads the read, and messages come only on request.
     const reads = [[SEEDED, `read ${SEEDED}`, (a: string) => a.startsWith('Read: --- research.report v1 ---\n## Short answer\n') && !a.includes('Last messages')],
       [RESEARCH, `read messages ${RESEARCH}`, (a: string) => a.includes(`Last messages:\n- assistant: ${ANSWER}`)]] as const;

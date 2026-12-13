@@ -8,6 +8,7 @@ import { kickoffTimes } from '../games.ts';
 import { cardSteps } from '../job.ts';
 import { round2, type FactsDeps, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
+import type { LeagueSnap } from '../ports.ts';
 import { RECAP_LAG_MS, RECAP_STALE_MS } from './jobs.ts';
 import { buildDigestCard, buildDigestFacts, type DigestDecision, type DigestFacts } from './digest.ts';
 import { buildRetroCard, buildRetroFacts, type RetroDecision, type RetroFacts } from './retro.ts';
@@ -27,7 +28,7 @@ type Spec<F, D> = {
   /** Whether the week is in a state this job can report on; otherwise the run sleeps and looks again. */
   ready: (phase: Phase) => boolean;
   rubric: Rubric;
-  facts: (deps: FactsDeps, snap: any, input: LineupInput, at: number) => Promise<F>;
+  facts: (deps: FactsDeps, snap: LeagueSnap, input: LineupInput, at: number) => Promise<F>;
   schema: Schema;
   prompt: (f: F) => string;
   card: (f: F, d: D) => object;
@@ -37,7 +38,7 @@ type Spec<F, D> = {
 
 /** facts (code), one model decision, a sealed card (code), then the judge's verdict on it: the lineup job's shape. */
 function reportWorkflow<F, D>(deps: ReportDeps, spec: Spec<F, D>) {
-  const input = (c: StepContext) => JSON.parse(String(c.input)) as LineupInput;
+  const input = (c: StepContext) => JSON.parse(c.input as string) as LineupInput;
   return defineWorkflow({
     name: spec.name,
     steps: [
@@ -48,7 +49,8 @@ function reportWorkflow<F, D>(deps: ReportDeps, spec: Spec<F, D>) {
         run: async (c) => {
           const i = input(c);
           const { league, state } = (await liveLeague(deps.client, i.league)).data;
-          const [schedule, scores] = await Promise.all([deps.client.schedule(league.season), deps.client.scores(league.season, i.week)]);
+          const season = league.season ?? '';
+          const [schedule, scores] = await Promise.all([deps.client.schedule(season), deps.client.scores(season, i.week)]);
           const phase = weekPhase(schedule, i.week, state.week);
           if (spec.ready(phase)) return { phase };
           const now = deps.now ? deps.now() : c.api.now();

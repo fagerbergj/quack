@@ -57,7 +57,7 @@ export function finderWorkflow(deps: TradeJobDeps) {
     run: async (c) => {
       const pinned = pinnedFacts(deps);
       if (pinned !== undefined) return pinned;
-      const i = JSON.parse(String(c.input)) as FinderInput;
+      const i = JSON.parse(c.input as string) as FinderInput;
       return (await buildTradeFacts({ client: deps.client, market: deps.market }, await liveLeague(deps.client, i.league), i)) as unknown as JsonValue;
     },
   };

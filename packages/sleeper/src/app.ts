@@ -20,7 +20,7 @@ export function sleeperApp(ctx: AppContext): App {
   const service = createSleeperService({ dbPath, client, distributorUrl, owner, league, schedules, fetch, emit });
   const timers: NodeJS.Timeout[] = [];
   return {
-    handle: service.handle,
+    handle: (req, res) => service.handle(req, res),
     start() {
       if (pollIntervalMs > 0) {
         const poll = () => void service.sync().catch((err) => console.error(`sleeper: sync failed: ${(err as Error).message}`));
@@ -29,15 +29,15 @@ export function sleeperApp(ctx: AppContext): App {
       }
       if (!owner) return;
       // A week's lineup runs depend on its kickoffs, which Sleeper publishes near the week, so re-register every few hours (idempotent).
-      const register = (fn: typeof registerLineupSchedules) => () => fn(schedules, client, league, owner).catch((err) => console.error(`${err.message}; will retry`));
+      const register = (fn: typeof registerLineupSchedules) => () => { void fn(schedules, client, league, owner).catch((err) => console.error(`${err.message}; will retry`)); };
       for (const job of [register(registerLineupSchedules), register(registerWaiversSchedules), register(registerFinderSchedules), register(registerTrendsSchedules), register(registerReportSchedules)]) {
-        void job();
+        job();
         timers.push(setInterval(job, REREGISTER_MS).unref());
       }
     },
     stop() {
       timers.forEach(clearInterval);
-      service.stop();
+      return service.stop();
     },
   };
 }

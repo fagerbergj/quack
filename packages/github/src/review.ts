@@ -1,7 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { Inputs } from '@quack/judge';
-import type { ArtifactKind, SealedArtifact } from '@quack/sdk';
+import type { ArtifactKind } from '@quack/sdk';
 import { LABELS, parseReview, VERDICTS, type Finding } from '@quack/sdk/review';
 import { PullRequestDoc } from './checkout.ts';
 

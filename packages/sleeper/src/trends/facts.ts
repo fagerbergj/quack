@@ -1,8 +1,8 @@
-import type { Json, SleeperClient } from '../client.ts';
+import type { SleeperClient } from '../client.ts';
 import { contextLines, fetchRecent } from '../context.ts';
 import { POSITIONS, ptsKey, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { newsFor, type Searchable } from '../lineup/news.ts';
-import type { MarketFetch } from '../ports.ts';
+import type { MarketFetch, SleeperGame, SleeperLeague, SleeperPlayer, SleeperPlayers, SleeperResearch, SleeperTrending, SnapshotPlayer, StoredSnapshot } from '../ports.ts';
 import { fetchMarketFor, scanBreakouts, scanRosterMovers, type BreakoutSignal, type RosterMover } from '../signals.ts';
 
 /** A player as the trends job names him; `depth` is Sleeper's depth_chart_order. */
@@ -38,7 +38,7 @@ export type SnapshotRef = { date: string; takenAt: string };
 export type TrendsFactsDeps = {
   client: SleeperClient;
   history: (league: string) => Promise<SnapshotRef[]>;
-  snapshotOn: (league: string, date: string) => Promise<Json>;
+  snapshotOn: (league: string, date: string) => Promise<StoredSnapshot>;
   news?: (p: Searchable, at: number) => Promise<NewsItem[]>;
   market?: MarketFetch;
 };
@@ -48,13 +48,13 @@ export const TOP_TRENDING = 5;
 /** Searches per run: each costs an Exa call, prioritized across roster moves, changes, breakouts and trending adds. */
 export const MAX_SEARCHED = 12;
 
-const named = (p: Json) => [p.first_name, p.last_name].filter(Boolean).join(' ');
+const named = (p: SleeperPlayer) => [p.first_name, p.last_name].filter(Boolean).join(' ');
 const WATCH_INJ = new Set(['Questionable', 'Doubtful']);
 
 /** Injury and depth moves of players rostered on both days; a newly rostered player has no yesterday to move from. */
-export function diffSnapshots(prev: Json, cur: Json): Change[] {
+export function diffSnapshots(prev: StoredSnapshot['data'], cur: StoredSnapshot['data']): Change[] {
   const out: Change[] = [];
-  for (const [id, now] of Object.entries<Json>(cur.players)) {
+  for (const [id, now] of Object.entries(cur.players)) {
     const was = prev.players[id];
     if (!was) continue;
     if ((was.injury ?? null) !== (now.injury ?? null)) out.push({ playerId: id, field: 'injury', from: was.injury ?? null, to: now.injury ?? null });
@@ -63,24 +63,24 @@ export function diffSnapshots(prev: Json, cur: Json): Change[] {
   return out.sort((a, b) => Number(b.field === 'injury') - Number(a.field === 'injury') || a.playerId.localeCompare(b.playerId));
 }
 
-function trendingFree(trending: Json[], dump: Json, rostered: Set<string>): Trending[] {
+function trendingFree(trending: SleeperTrending[], dump: SleeperPlayers, rostered: Set<string>): Trending[] {
   return trending
-    .filter((t) => !rostered.has(t.player_id) && dump[t.player_id]?.team && POSITIONS.includes(dump[t.player_id].position))
+    .filter((t) => !rostered.has(t.player_id) && dump[t.player_id]?.team && POSITIONS.includes(dump[t.player_id]?.position ?? ''))
     .slice(0, TOP_TRENDING)
     .map((t) => ({ playerId: t.player_id, adds: t.count }));
 }
 
-function ownerIds(data: Json, owner: string): string[] {
-  const user = (data.users ?? []).find((u: Json) => [u.user_id, u.display_name, u.username].includes(owner));
-  const roster = user && (data.rosters ?? []).find((r: Json) => r.owner_id === user.user_id);
+function ownerIds(data: StoredSnapshot['data'], owner: string): string[] {
+  const user = (data.users ?? []).find((u) => [u.user_id, u.display_name, u.username].includes(owner));
+  const roster = user && (data.rosters ?? []).find((r) => r.owner_id === user.user_id);
   return Array.isArray(roster?.players) ? roster.players : [];
 }
 
-function toPlayer(id: string, p: { name: string; position?: string; team?: string; injury?: string; depth?: number }): TrendPlayer {
+function toPlayer(id: string, p: SnapshotPlayer): TrendPlayer {
   return { id, name: p.name, pos: p.position ?? null, team: p.team ?? null, inj: p.injury ?? null, depth: p.depth ?? null };
 }
 
-function searchQueue(ownerSet: Set<string>, changes: Change[], movers: RosterMover[], breakouts: BreakoutSignal[], rising: Trending[], snapPlayers: Json): string[] {
+function searchQueue(ownerSet: Set<string>, changes: Change[], movers: RosterMover[], breakouts: BreakoutSignal[], rising: Trending[], snapPlayers: Record<string, SnapshotPlayer>): string[] {
   const mineWatch = [...ownerSet].filter((id) => WATCH_INJ.has(snapPlayers?.[id]?.injury ?? ''));
   const ordered = [
     ...changes.filter((c) => ownerSet.has(c.playerId)).map((c) => c.playerId),
@@ -93,9 +93,9 @@ function searchQueue(ownerSet: Set<string>, changes: Change[], movers: RosterMov
   return [...new Set(ordered)].slice(0, MAX_SEARCHED);
 }
 
-async function loadSeasonData(deps: TrendsFactsDeps, league: Json | undefined, week: number) {
-  const season: string | undefined = league?.season;
-  if (!season) return { recent: { weeks: [], scores: [] }, schedule: [] as Json[], research: {} as Json, market: {} };
+async function loadSeasonData(deps: TrendsFactsDeps, league: SleeperLeague | undefined, week: number) {
+  const season = league?.season;
+  if (!season) return { recent: { weeks: [], scores: [] }, schedule: [] as SleeperGame[], research: {} as SleeperResearch, market: {} };
   const [recent, schedule, research, market] = await Promise.all([
     fetchRecent(deps.client, season, week),
     deps.client.schedule(season).catch(() => []),
@@ -106,8 +106,8 @@ async function loadSeasonData(deps: TrendsFactsDeps, league: Json | undefined, w
 }
 
 function collectPlayers(
-  snap: Json,
-  dump: Json,
+  snap: StoredSnapshot,
+  dump: SleeperPlayers,
   myIds: string[],
   changes: Change[],
   movers: RosterMover[],
@@ -117,7 +117,7 @@ function collectPlayers(
   const players: Record<string, TrendPlayer> = {};
   const addDump = (id: string) => {
     const p = dump[id];
-    if (p && !players[id]) players[id] = toPlayer(id, { ...p, name: named(p) || id, injury: p.injury_status, depth: p.depth_chart_order });
+    if (p && !players[id]) players[id] = toPlayer(id, { name: named(p) || id, position: p.position, team: p.team, injury: p.injury_status, depth: p.depth_chart_order });
   };
   for (const c of changes) players[c.playerId] = toPlayer(c.playerId, snap.data.players[c.playerId]);
   for (const id of myIds) if (WATCH_INJ.has(snap.data.players?.[id]?.injury ?? '')) players[id] = toPlayer(id, snap.data.players[id]);
@@ -128,15 +128,16 @@ function collectPlayers(
 }
 
 /** Today's snapshot diff, owner roster role shifts, hidden unrostered breakouts, rising free agents, and dated news explaining why. */
-export async function buildTrendsFacts(deps: TrendsFactsDeps, snap: Json, input: LineupInput, at: number): Promise<TrendsFacts> {
-  const earlier = (await deps.history(input.league)).find((h) => h.date < snap.date);
+export async function buildTrendsFacts(deps: TrendsFactsDeps, snap: StoredSnapshot, input: LineupInput, at: number): Promise<TrendsFacts> {
+  const date = snap.date ?? '';
+  const earlier = (await deps.history(input.league)).find((h) => h.date < date);
   const [prev, dump, trending, extra] = await Promise.all([
     earlier ? deps.snapshotOn(input.league, earlier.date) : Promise.resolve(undefined),
     deps.client.players(),
     deps.client.trending('add', 24, TRENDING_LIMIT),
     loadSeasonData(deps, snap.data.league, input.week),
   ]);
-  const rostered = new Set<string>((snap.data.rosters ?? []).flatMap((r: Json) => r.players ?? []));
+  const rostered = new Set<string>((snap.data.rosters ?? []).flatMap((r) => r.players ?? []));
   const myIds = ownerIds(snap.data, input.owner);
   const key = ptsKey(snap.data.league?.scoring_settings?.rec);
   const changes = prev ? diffSnapshots(prev.data, snap.data) : [];
@@ -152,7 +153,7 @@ export async function buildTrendsFacts(deps: TrendsFactsDeps, snap: Json, input:
     .filter((id) => players[id])
     .map((id) => ({ ...players[id], pos: players[id].pos ?? '' }));
   const facts: TrendsFacts = {
-    league: input.league, week: input.week, date: snap.date, since: earlier?.date ?? null,
+    league: input.league, week: input.week, date, since: earlier?.date ?? null,
     changes, trending: rising, players, news: {},
     ...(myIds.length && { ownerRoster: myIds }),
     ...(rosterMovers.length && { rosterMovers }),

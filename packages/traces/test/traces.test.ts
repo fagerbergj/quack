@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createServer, type IncomingMessage } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -10,8 +10,7 @@ import { num, obj, str } from '@earendil-works/pi-schema';
 import { observeGeneration, onGeneration } from '@quack/sdk';
 import { manifest as judgeManifest } from '@quack/judge';
 import { defineWorkflow, runWorkflow, workflowExtension } from '@quack/workflows';
-import { agentSpec } from '@quack/session';
-import { openSession } from '@quack/session';
+import { agentSpec, openSession } from '@quack/session';
 import { tracesFromEnv, tracesSessionExtensions } from '../src/index.ts';
 import { generationSpan, remember, Sender } from '../src/session.ts';
 
@@ -22,11 +21,14 @@ type OtlpSpan = { traceId: string; startTimeUnixNano: string; endTimeUnixNano: s
 type Otlp = { auth: string | undefined; version: string | undefined; spans: OtlpSpan[] };
 const attrs = (span: OtlpSpan) => Object.fromEntries(span.attributes.map((a) => [a.key, a.value.stringValue]));
 
+const onRequest = (fn: (req: IncomingMessage, res: ServerResponse) => Promise<void>) =>
+  createServer((req, res) => { void fn(req, res); });
+
 // A fake Langfuse: `first` resolves with the first OTLP request; `status` and `reply` are what it answers.
 async function fakeLangfuse(status = 200, reply = '{}') {
   let resolve!: (r: Otlp) => void;
   const first = new Promise<Otlp>((r) => (resolve = r));
-  const server = createServer(async (req: IncomingMessage, res) => {
+  const server = onRequest(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
     assert.equal(req.url, '/api/public/otel/v1/traces');
@@ -129,7 +131,7 @@ test('the queue keeps the newest 200 spans and sends them in batches of 20', asy
   const gate = new Promise<void>((r) => (release = r));
   let done!: () => void;
   const finished = new Promise<void>((r) => (done = r));
-  const server = createServer(async (req, res) => {
+  const server = onRequest(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
     const { spans } = JSON.parse(text).resourceSpans[0].scopeSpans[0];
@@ -154,7 +156,7 @@ test('the queue keeps the newest 200 spans and sends them in batches of 20', asy
 async function collectingLangfuse() {
   const spans: OtlpSpan[] = [];
   const waiters: Array<[number, () => void]> = [];
-  const server = createServer(async (req, res) => {
+  const server = onRequest(async (req, res) => {
     let text = '';
     for await (const chunk of req) text += chunk;
     spans.push(...JSON.parse(text).resourceSpans[0].scopeSpans[0].spans);

@@ -464,7 +464,7 @@ test('a packed request states a question asked of several items once and maps ev
   const items = [{ unit: { id: 'guarantee one ~ part', shared, state: { text: 'one' } }, checks: [a, b] }, ...['two', 'three'].map((t) => ({ unit: { id: `guarantee ${t} ~ part`, shared, state: { text: t } }, checks: [a] }))];
   // The decision model passes exactly the pairs below, read from the request alone.
   const holds = new Set(['one | Does the part make it hold?', 'three | Does the part make it hold?', 'two | Is it named?']);
-  let sent: any;
+  let sent!: Parameters<typeof readRequest>[0];
   const api = callApi(async () => ({ stopReason: 'stop', answers: Object.fromEntries(Object.entries(readRequest(sent)).map(([q, read]) => [q, { type: 'bool', probability: holds.has(read) ? 0.95 : 0.05 }])) }));
   const classify = api.models.classify;
   api.models.classify = ((_m: unknown, req: never) => ((sent = req), classify())) as never;

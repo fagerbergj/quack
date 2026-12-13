@@ -75,10 +75,10 @@ const hostAddress = () => new Promise<string>((resolve, reject) => {
   s.on('error', reject).connect(53, '1.1.1.1', () => (resolve(s.address().address), s.close()));
 });
 
-async function must(api: DockerCall, method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown) {
+async function must<T = unknown>(api: DockerCall, method: 'GET' | 'POST' | 'DELETE', path: string, body?: unknown): Promise<T> {
   const res = await api(method, path, body);
   assert.ok(res.status < 300, `${method} ${path} answered ${res.status}: ${JSON.stringify(res.body)}`);
-  return res.body as any;
+  return res.body as T;
 }
 
 test('a live session, launched through the docker gate, reaches public hosts only through the egress proxy, and never a private address or the host',{ skip: !image || !runtime }, async () => {
@@ -90,9 +90,9 @@ test('a live session, launched through the docker gate, reaches public hosts onl
   const closers: Array<() => void> = [];
   try {
     await must(api, 'POST', `/images/create?fromImage=${encodeURIComponent(PROXY_IMAGE)}`);
-    const sessions = (await must(api, 'POST', '/networks/create', { Name: `${tag}-sessions`, Internal: true, Options: { 'com.docker.network.bridge.gateway_mode_ipv4': 'isolated' } })).Id as string;
-    const egress = (await must(api, 'POST', '/networks/create', { Name: `${tag}-egress` })).Id as string;
-    const subnet: string = (await must(api, 'GET', `/networks/${sessions}`)).IPAM.Config[0].Subnet;
+    const sessions = (await must<{ Id: string }>(api, 'POST', '/networks/create', { Name: `${tag}-sessions`, Internal: true, Options: { 'com.docker.network.bridge.gateway_mode_ipv4': 'isolated' } })).Id;
+    const egress = (await must<{ Id: string }>(api, 'POST', '/networks/create', { Name: `${tag}-egress` })).Id;
+    const subnet = (await must<{ IPAM: { Config: Array<{ Subnet: string }> } }>(api, 'GET', `/networks/${sessions}`)).IPAM.Config[0].Subnet;
     assert.ok(isIPv4(subnet.split('/')[0]!), `the session network's first subnet must be IPv4 to place the proxy in it, not ${subnet}`);
     const [proxyIp, gateway] = ['250', '1'].map((n) => subnet.split('/')[0]!.replace(/\d+$/, n));
     const ip = await hostAddress();
@@ -102,7 +102,7 @@ test('a live session, launched through the docker gate, reaches public hosts onl
       NetworkingConfig: { EndpointsConfig: { [egress]: {}, [sessions]: { IPAMConfig: { IPv4Address: proxyIp } } } },
     });
     await must(api, 'POST', `/containers/${tag}-proxy/start`);
-    const published = (await must(api, 'GET', `/containers/${tag}-proxy/json`)).NetworkSettings.Ports['3128/tcp'][0].HostPort as string;
+    const published = (await must<{ NetworkSettings: { Ports: Record<string, Array<{ HostPort: string }>> } }>(api, 'GET', `/containers/${tag}-proxy/json`)).NetworkSettings.Ports['3128/tcp'][0].HostPort;
     const dir = join(dataDir, sessionDirName('net'));
     await mkdir(dir);
     await chmod(dir, 0o777);

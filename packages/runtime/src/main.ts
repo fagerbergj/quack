@@ -14,7 +14,7 @@ function readJson(path: string) {
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (err) {
-    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`reading ${path}: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
 }
 // Taken first, before a resumed run can start a shell; extensions reach their apps through the primed endpoint as the agent loads.

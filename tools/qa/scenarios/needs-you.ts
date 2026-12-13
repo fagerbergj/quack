@@ -16,7 +16,7 @@ const scenario: Scenario = {
         const page = await context.newPage();
         const errors: string[] = [];
         page.on('pageerror', (e) => errors.push(e.message));
-        page.on('console', (m) => void (m.type() === 'error' && errors.push(m.text())));
+        page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
         await page.goto(`${ctx.url}/#/`);
         const card = page.getByRole('main').getByRole('region', { name: 'Needs you' }).getByRole('region', { name: 'Question' }).filter({ hasText: 'Should self-hosting cost count' });
         await visible(card);

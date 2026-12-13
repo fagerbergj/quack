@@ -134,8 +134,8 @@ export type AppContext = {
 /** What an extension package exports as `manifest`. `session` installs it for agents selecting `name` (every session if `deployment`); `env` is what it reads from the process. */
 export type ExtensionManifest = {
   name: string;
-  session?: (config: unknown, workflows: ContributedWorkflows, actions: Action<any>[]) => Extension[] | Promise<Extension[]>;
-  env?: readonly string[] | ((config: unknown, workflows: ContributedWorkflows, actions: Action<any>[]) => readonly string[]);
+  session?: (config: unknown, workflows: ContributedWorkflows, actions: Action[]) => Extension[] | Promise<Extension[]>;
+  env?: readonly string[] | ((config: unknown, workflows: ContributedWorkflows, actions: Action[]) => readonly string[]);
   /** Where a reopened session reads this extension's config: `'pinned'` (default) keeps the session's snapshot; `'current'` follows its agent's current bundle. */
   configSource?: 'pinned' | 'current';
   /** Problems with an agent's config for this extension, given the deployment; empty when it is fine. */
@@ -154,7 +154,7 @@ export type ExtensionManifest = {
   /** Extensions it uses when the agent also enables them (judge: results are checked); loaded before it, never added. */
   optional?: string[];
   workflows?: ContributedWorkflows;
-  actions?: Action<any>[];
+  actions?: Action[];
   /** The event types the app's `subscribe` receives; absent means this extension's own namespace only. */
   listen?: readonly string[];
   /** Whether agents selecting this extension get cross-session access and grants for every actionable app. */

@@ -254,19 +254,21 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const b = await readJson(req);
       const updated = db.updateAccount(email, { ...(typeof b.label === 'string' && { label: b.label }), ...(b.isDefault === true && { isDefault: true }) });
       if (!updated) throw httpErr(404, 'no such Google account');
-      return void sendJson(res, 200, { account: toPublicAccount(updated) });
+      sendJson(res, 200, { account: toPublicAccount(updated) });
+      return;
     }
     if (req.method === 'DELETE') {
       const removed = db.removeAccount(email);
       if (!removed) throw httpErr(404, 'no such Google account');
       tokens.invalidate(removed.email);
       await tokens.revoke(removed.refreshToken);
-      return void sendJson(res, 200, { removed: removed.email });
+      sendJson(res, 200, { removed: removed.email });
+      return;
     }
     methodNotAllowed(res, 'PATCH, DELETE');
   };
 
-  const routes: Array<[string | '*', RegExp, RouteHandler]> = [
+  const routes: Array<[string, RegExp, RouteHandler]> = [
     ['GET', /^\/status$/, (req, res) => sendJson(res, 200, { configured, missingEnv, redirectUri: resolveRedirectUri(settings, ctx.env, req), accounts: db.listAccounts().map(toPublicAccount) })],
     ['POST', /^\/sync$/, async (_req, res) => sendJson(res, 200, await watcher.sync())],
     ['GET', /^\/accounts$/, (_req, res) => sendJson(res, 200, { accounts: db.listAccounts().map(toPublicAccount) })],

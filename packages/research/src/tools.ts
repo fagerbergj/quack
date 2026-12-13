@@ -84,7 +84,7 @@ const batch = (what: string) => arr(str(), { minItems: 1, maxItems: MAX_BATCH, d
 
 /** Results in input order, at most CONCURRENCY running at once; fn must catch its own failures so one item cannot fail the batch. */
 async function mapLimit<T, R>(items: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  const out = Array.from<R>({ length: items.length });
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
     while (next < items.length) {

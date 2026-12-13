@@ -168,7 +168,7 @@ test('takes a model outage window in hours, and refuses one that is not a bounde
 
 test('collects the problems each selected extension reports for its own config', () => {
   const deployment = parseDeployment({ defaultModel: 'local/omni', providers: { local: { baseUrl: 'http://127.0.0.1:1/v1', models: { omni: { contextWindow: 8192, maxTokens: 512 } } } } });
-  const entry = Object.assign(() => [], { validate: (config: unknown, d: unknown) => [`bad ${JSON.stringify(config)} ${Object.keys((d as typeof deployment).providers)}`] });
+  const entry = Object.assign(() => [], { validate: (config: unknown, d: unknown) => [`bad ${JSON.stringify(config)} ${Object.keys((d as typeof deployment).providers).join(',')}`] });
   const agent = (extensions: object) => ({ name: 'v', version: 1, model: 'local/omni', extensions });
   assert.throws(() => parseDefinition(agent({ picky: { a: 1 } }), deployment, { picky: entry }), /bad {"a":1} local/);
   assert.doesNotThrow(() => parseDefinition(agent({}), deployment, { picky: entry }));

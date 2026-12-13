@@ -18,7 +18,7 @@ const numbered = (text: string) => { let n = 0; return text.replace(/\?/g, () =>
 const values = (params: Param[]) => params.map((p) => (typeof p === 'bigint' ? p.toString() : p));
 const over = (c: pg.Pool | pg.PoolClient): Sql => ({
   all: async (text, params = []) => (await c.query(numbered(text), values(params))).rows,
-  run: async (text, params = []) => void (await c.query(numbered(text), values(params))),
+  run: async (text, params = []) => { await c.query(numbered(text), values(params)); },
 });
 
 /** The catalog on PostgreSQL; a session's writes serialize on an advisory lock keyed by the session. */

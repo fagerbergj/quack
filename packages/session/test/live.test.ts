@@ -100,7 +100,7 @@ test('a failed submit is an error frame, and the session keeps streaming', async
   const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`);
   await nextFrame(ws, () => true);
 
-  const submit = session.submit;
+  const submit = session.submit.bind(session);
   session.submit = async () => { throw new Error('storage unavailable'); };
   const failed = nextFrame(ws, (f) => f.type === 'error');
   ws.send(JSON.stringify({ type: 'input', input: 'hello' }));

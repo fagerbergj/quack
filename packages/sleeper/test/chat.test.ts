@@ -28,7 +28,7 @@ after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))
 // The model plays the job (a decision, then yes to every judge question) or the chat: it calls `tool` once, then answers with what the tool returned.
 function open(chatTool?: { name: string; args: Record<string, string> }) {
   const seen: Array<{ system: string; tools: string[] }> = [];
-  const step: FauxResponseStep = (c, options) => {
+  const step: FauxResponseStep = (c) => {
     const last = c.messages.at(-1)!;
     const asked = typeof last.content === 'string' ? last.content : '';
     if (/Decide every open slot/.test(asked)) return fauxAssistantMessage(JSON.stringify(decision));

@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { escapeTerm } from '@quack/sdk/query';
-import { ApiError, client, whole, type Client, type Page } from './api.ts';
+import { ApiError, client, whole, type ArtifactSummary, type AskSummary, type Client, type LedgerEntry, type Page, type SessionSummary, type VerdictCheck } from './api.ts';
 import { configPath, DEFAULT_URL, readConfig, target, writeConfig, type Config, type Target } from './servers.ts';
 
 type Out = { stdout: (s: string) => void; stderr: (s: string) => void };
@@ -29,7 +29,7 @@ const STATES: Record<string, string> = {
 const usageError = (m: string) => new ApiError(m, -1);
 const ok = (data: unknown): Result => ({ data, text: 'ok' });
 const and = (...terms: Array<string | false | undefined>) => terms.filter(Boolean).join(' AND ') || undefined;
-const listed = (data: any, text: string): Result => ({ data, text, next: data.nextPageToken && `--page-token ${data.nextPageToken}` });
+const listed = (data: { nextPageToken?: string }, text: string): Result => ({ data, text, next: data.nextPageToken && `--page-token ${data.nextPageToken}` });
 
 const page = (o: Opts, q?: string): Page => ({ q, orderBy: o['order-by'], pageSize: o['page-size'], pageToken: o['page-token'] });
 
@@ -41,7 +41,7 @@ function table(rows: Array<Array<string | number | undefined>>, head: string[]):
 
 
 // A read of a key the distributor does not know answers 404, so check first for a clear message.
-async function known(c: Client, key: string): Promise<any> {
+async function known(c: Client, key: string): Promise<SessionSummary> {
   try {
     return await c.session(key);
   } catch (e) {
@@ -54,7 +54,7 @@ async function sessions(c: Client, pos: string[], o: Opts): Promise<Result> {
   if (o.state && !Object.hasOwn(STATES, o.state)) throw usageError(`--state must be one of ${Object.keys(STATES).join(', ')}`);
   const q = and(pos.length ? `(${pos.join(' ')})` : '-state:archived', o.state && STATES[o.state], o.agent && `agent:${escapeTerm(o.agent)}`);
   const data = await c.sessions(page(o, q));
-  const list: any[] = data.sessions;
+  const list = data.sessions;
   if (o.keys) return listed(data, list.map((s) => s.key).join('\n'));
   return listed(data, table(list.map((s) => [s.key, s.agent, s.state, s.pendingAsks, s.title, s.lastActivity]), ['KEY', 'AGENT', 'STATE', 'ASKS', 'TITLE', 'LAST ACTIVITY']));
 }
@@ -65,14 +65,14 @@ const textOf = (content: unknown): string =>
 const messagesOf = (items: Array<{ entry?: { model?: Array<{ role: string; content: unknown }> } }>) =>
   items.flatMap((i) => i.entry?.model ?? []).filter((m) => m.role !== 'toolResult' && textOf(m.content)).map((m) => ({ role: m.role, text: textOf(m.content) }));
 
-const askRow = (a: any) => [a.id, a.type, a.createdAt, a.toolCall?.tool ?? a.prompt?.question];
+const askRow = (a: AskSummary) => [a.id, a.type, a.createdAt, a.toolCall?.tool ?? a.prompt?.question];
 
 // The judge's rule: a gate or positive check fails when not fully met, a pitfall (negative weight) when it showed up.
-const checkFailed = (c: any) => c.met !== null && (c.weight === 'gate' || c.weight > 0 ? c.met < 1 : c.met > 0);
+const checkFailed = (c: VerdictCheck) => c.met !== null && (c.weight === 'gate' || c.weight > 0 ? c.met < 1 : c.met > 0);
 const oneLine = (s: string, max = 120) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
 // The ledger's null is both a judge at work and a kind nobody judges, so only a verdict given is shown.
-function verdictsOf(newest: any[], ledger: any[]) {
+function verdictsOf(newest: ArtifactSummary[], ledger: LedgerEntry[]) {
   const verdicts = newest.flatMap((a) => {
     const verdict = ledger.find((l) => l.kind === a.kind && l.version === a.version)?.verdict;
     return verdict ? [{ kind: a.kind, version: a.version, verdict }] : [];
@@ -80,7 +80,7 @@ function verdictsOf(newest: any[], ledger: any[]) {
   const lines = verdicts.length ? [] : ['none'];
   lines.push(...verdicts.flatMap(({ kind, version, verdict: v }) => [
     [`${kind} v${version}`, v.passed ? 'passed' : v.limitReached ? `failed, released at the ${v.cap === 'gates' ? 'gate' : 'revision'} limit` : 'failed', `score ${+v.score.toFixed(2)}`, v.rubric, v.gatesFailed?.length && `gates failed: ${v.gatesFailed.join(', ')}`].filter(Boolean).join('  '),
-    ...v.checks.filter(checkFailed).map((c: any) => `  ${c.criterion}.${c.id}: ${oneLine(c.notes?.[0] ?? c.label ?? '')}`),
+    ...v.checks.filter(checkFailed).map((c) => `  ${c.criterion}.${c.id}: ${oneLine(c.notes?.[0] ?? c.label ?? '')}`),
   ]));
   return { verdicts, lines };
 }
@@ -92,7 +92,7 @@ async function summary(c: Client, key: string, n: number, judged?: boolean): Pro
     judged ? c.ledger(key) : undefined,
   ]);
   // The list is newest first, so a kind's first row is its newest version.
-  const newest = new Map<string, any>();
+  const newest = new Map<string, ArtifactSummary>();
   for (const a of artifacts) if (!newest.has(a.kind)) newest.set(a.kind, a);
   const judgedBy = ledger && verdictsOf([...newest.values()], ledger);
   const lines = [
@@ -171,7 +171,7 @@ async function withdraw(c: Client, [key, id]: string[]): Promise<Result> {
 
 async function asks(c: Client, pos: string[], o: Opts): Promise<Result> {
   const data = await c.asks(page(o, and('state:pending', pos.length > 0 && `(${pos.join(' ')})`)), o.session);
-  return listed(data, table(data.asks.map((a: any) => [a.session, ...askRow(a)]), ['SESSION', 'ID', 'TYPE', 'ASKED', 'WHAT']));
+  return listed(data, table(data.asks.map((a) => [a.session, ...askRow(a)]), ['SESSION', 'ID', 'TYPE', 'ASKED', 'WHAT']));
 }
 
 async function answer(c: Client, [key, id, ...choice]: string[], o: Opts): Promise<Result> {
@@ -188,7 +188,7 @@ const decide = (choice: 'approve' | 'reject'): Command => ({
 
 async function artifacts(c: Client, [key]: string[], o: Opts): Promise<Result> {
   const data = await c.artifacts(page(o), key);
-  return listed(data, table(data.artifacts.map((a: any) => [a.session, a.kind, `v${a.version}`, a.sealedAt, a.summary]), ['SESSION', 'KIND', 'VERSION', 'SEALED', 'SUMMARY']));
+  return listed(data, table(data.artifacts.map((a) => [a.session, a.kind, `v${a.version}`, a.sealedAt, a.summary]), ['SESSION', 'KIND', 'VERSION', 'SEALED', 'SUMMARY']));
 }
 
 // The list is newest first, so one row is the newest version, or the one --version names.
@@ -197,17 +197,19 @@ async function artifact(c: Client, [key, kind]: string[], o: Opts): Promise<Resu
   const q = and(`kind:${escapeTerm(kind)}`, o.version && `version:${escapeTerm(o.version)}`);
   const [found] = (await c.artifacts({ q, pageSize: '1' }, key)).artifacts;
   if (!found) throw new ApiError(`no ${kind} artifact${o.version ? ` version ${o.version}` : ''} in ${key}`, 404);
-  return { data: found, text: found.content };
+  return { data: found, text: found.content ?? '' };
 }
 
 // A body that is one list of flat rows, and at most a page token besides, reads as a table; anything else prints as JSON.
-function rowsTable(data: any): string | undefined {
-  const { nextPageToken: _next, ...rest } = data && typeof data === 'object' && !Array.isArray(data) ? data : { list: data };
+function rowsTable(data: unknown): string | undefined {
+  const record = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : { list: data };
+  const { nextPageToken: _next, ...rest } = record;
   const lists = Object.values(rest);
-  const rows = lists.length === 1 && Array.isArray(lists[0]) ? (lists[0] as any[]) : undefined;
-  if (!rows?.length || !rows.every((r) => r && typeof r === 'object' && Object.values(r).every((v) => v === null || typeof v !== 'object'))) return undefined;
+  const rows = lists.length === 1 && Array.isArray(lists[0]) ? lists[0] : undefined;
+  if (!rows?.length || !rows.every((r): r is Record<string, unknown> => !!r && typeof r === 'object' && Object.values(r).every((v) => v === null || typeof v !== 'object'))) return undefined;
   const head = [...new Set(rows.flatMap((r) => Object.keys(r)))];
-  return table(rows.map((r) => head.map((h) => r[h])), head.map((h) => h.toUpperCase()));
+  const cell = (v: unknown) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined);
+  return table(rows.map((r) => head.map((h) => cell(r[h]))), head.map((h) => h.toUpperCase()));
 }
 
 // Generic over every extension app: the path is the app's own, query included, so no app needs a command of its own.
@@ -215,7 +217,8 @@ async function app(c: Client, [name, route]: string[]): Promise<Result> {
   if (!name || !route) throw usageError('usage: quack app <name> <path>');
   const data = await c.app(name, route.startsWith('/') ? route : `/${route}`);
   if (data === null) throw new ApiError(`${name} answered ${route} with no JSON`, -1);
-  const next = data.nextPageToken && `add pageToken=${encodeURIComponent(data.nextPageToken)} to the path`;
+  const token = typeof data === 'object' && 'nextPageToken' in data && typeof data.nextPageToken === 'string' ? data.nextPageToken : undefined;
+  const next = token && `add pageToken=${encodeURIComponent(token)} to the path`;
   return { data, text: rowsTable(data) ?? JSON.stringify(data, null, 2), next };
 }
 
@@ -245,7 +248,8 @@ async function exportSession(c: Client, [key, file]: string[]): Promise<Result> 
 async function probe(c: Client, url: string): Promise<string> {
   const v = await c.version();
   if (!v || typeof v !== 'object' || !('commit' in v)) throw new ApiError(`${url} answered /version, but not as a quack distributor`, -1);
-  return v.commit ? `${String(v.commit).slice(0, 12)}${v.builtAt ? ` built ${v.builtAt}` : ''}` : 'unknown (a dev build)';
+  const { commit, builtAt } = v as { commit?: string; builtAt?: string };
+  return commit ? `${String(commit).slice(0, 12)}${builtAt ? ` built ${builtAt}` : ''}` : 'unknown (a dev build)';
 }
 
 async function edit(env: Env, change: (config: Config) => void) {

@@ -7,8 +7,7 @@ import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
-import { Artifacts, seal, type ArtifactKind } from '@quack/sdk';
-import type { DispatchingExtension } from '@quack/sdk';
+import { Artifacts, seal, type ArtifactKind, type DispatchingExtension } from '@quack/sdk';
 import { createSessionServer, openSession } from '@quack/session';
 import { defineWorkflow, latestRun, outcomeOf, WorkflowDoc, workflowSessionExtensions } from '../src/index.ts';
 
@@ -26,7 +25,7 @@ const echo = defineWorkflow({
       kind: 'code',
       run: async (c) => {
         if (c.input === 'bad') throw new Error('boom');
-        await c.api.env!.writeFile('note.md', String(c.input), ctx);
+        await c.api.env!.writeFile('note.md', typeof c.input === 'string' ? c.input : JSON.stringify(c.input), ctx);
         await seal(c.api, note, ctx);
         return c.input;
       },

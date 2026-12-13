@@ -1,5 +1,5 @@
 import type { AppContext, EventCatalogEntry } from '@quack/sdk';
-import type { Json, SleeperClient } from './ports.ts';
+import type { SleeperClient, SleeperRoster, SleeperState, SleeperTransaction, SleeperUser } from './ports.ts';
 import type { Store } from './store.ts';
 
 /** All domain event hooks emitted by `@quack/sleeper`. */
@@ -20,7 +20,7 @@ export type SleeperWatcherDeps = {
 
 export type SleeperSyncResult = { weekChanged: boolean; transactions: number; injuries: number };
 
-function ownerRosterOf(users: Json[], rosters: Json[], owner: string | undefined): { rosterId?: number; players: string[] } {
+function ownerRosterOf(users: SleeperUser[], rosters: SleeperRoster[], owner: string | undefined): { rosterId?: number; players: string[] } {
   if (!owner) return { players: [] };
   const target = owner.toLowerCase();
   const user = users.find((u) => String(u?.username ?? '').toLowerCase() === target || String(u?.display_name ?? '').toLowerCase() === target);
@@ -40,7 +40,7 @@ function parseJsonMap(raw: string | undefined): Record<string, string> {
   }
 }
 
-function syncWeek(deps: SleeperWatcherDeps, state: Json, seeded: boolean, at: number): boolean {
+function syncWeek(deps: SleeperWatcherDeps, state: SleeperState, seeded: boolean, at: number): boolean {
   const season = String(state?.season ?? '');
   const week = Number(state?.week ?? 0);
   const seasonType = String(state?.season_type ?? '');
@@ -62,7 +62,7 @@ function syncWeek(deps: SleeperWatcherDeps, state: Json, seeded: boolean, at: nu
 
 const countKeys = (v: unknown) => (v && typeof v === 'object' ? Object.keys(v as Record<string, unknown>).length : 0);
 
-function emitTransaction(deps: SleeperWatcherDeps, tx: Json, txId: string, week: number, ownerRosterId: number | undefined, at: number) {
+function emitTransaction(deps: SleeperWatcherDeps, tx: SleeperTransaction, txId: string, week: number, ownerRosterId: number | undefined, at: number) {
   const rosterIds = Array.isArray(tx.roster_ids) ? tx.roster_ids.filter((n: unknown): n is number => typeof n === 'number') : [];
   deps.emit?.({
     id: `sleeper:tx:${deps.league}:${txId}`,
@@ -81,7 +81,7 @@ async function syncTransactions(deps: SleeperWatcherDeps, week: number, ownerRos
   if (!deps.client.transactions || week < 1) return 0;
   const txSeedKey = `tx_seeded:${deps.league}`;
   const txSeeded = deps.store.getState(txSeedKey) === '1';
-  const txs = ((await deps.client.transactions(deps.league, week)) ?? []) as Json[];
+  const txs = (await deps.client.transactions(deps.league, week)) ?? [];
   let emitted = 0;
   for (const tx of txs) {
     const txId = String(tx?.transaction_id ?? '');
@@ -99,7 +99,7 @@ async function syncTransactions(deps: SleeperWatcherDeps, week: number, ownerRos
 
 async function syncInjuries(deps: SleeperWatcherDeps, playerIds: string[], week: number, seeded: boolean, at: number): Promise<number> {
   if (!playerIds.length) return 0;
-  const allPlayers = (await deps.client.players()) as Record<string, { full_name?: string; position?: string; team?: string; injury_status?: string | null }>;
+  const allPlayers = await deps.client.players();
   const key = `injuries:${deps.league}`;
   const prev = parseJsonMap(deps.store.getState(key));
   const next: Record<string, string> = {};
@@ -142,7 +142,7 @@ export function createSleeperWatcher(deps: SleeperWatcherDeps) {
       deps.owner ? deps.client.rosters(deps.league) : Promise.resolve([]),
     ]);
     const week = Number(nfl?.week ?? 0);
-    const { rosterId, players } = ownerRosterOf(users as Json[], rosters as Json[], deps.owner);
+    const { rosterId, players } = ownerRosterOf(users, rosters, deps.owner);
     const weekChanged = syncWeek(deps, nfl, seeded, at);
     const transactions = await syncTransactions(deps, week, rosterId, at);
     const injuries = await syncInjuries(deps, players, week, seeded, at);

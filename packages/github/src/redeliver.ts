@@ -94,7 +94,7 @@ export function startRedelivery(app: GithubApp, file: string, log: Pick<Console,
       .then((n) => n > 0 && log.info(`github: redelivered ${n} webhook deliveries that never reached the service`))
       .catch((err) => log.warn(`github: webhook redelivery sweep failed: ${String(err)}`));
   void sweep();
-  const timer = setInterval(sweep, EVERY_MS);
+  const timer = setInterval(() => { void sweep(); }, EVERY_MS);
   timer.unref();
   return () => clearInterval(timer);
 }

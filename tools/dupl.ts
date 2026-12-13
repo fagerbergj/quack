@@ -42,7 +42,7 @@ const touches = (s: number, e: number, rs: Range[] | 'all') => rs === 'all' || r
 
 /** The window's smallest period: the least p with toks[i] === toks[i + p] across it, from the KMP failure function. */
 function period(toks: Tok[], at: number): number {
-  const fail = new Array<number>(MIN_TOKENS).fill(0);
+  const fail = Array.from({ length: MIN_TOKENS }, () => 0);
   for (let i = 1; i < MIN_TOKENS; i++) {
     let k = fail[i - 1];
     while (k > 0 && toks[at + i].id !== toks[at + k].id) k = fail[k - 1];

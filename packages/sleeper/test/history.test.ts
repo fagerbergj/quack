@@ -14,14 +14,14 @@ import { openSession } from '@quack/session';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { runWorkflow, workflowExtension } from '@quack/workflows';
 import {
-  buildHistoryCard, buildHistoryFacts, createSleeperClient, createSleeperService, DEFINITIONS, historyDeclaration, historyInputsOf, historyKey, historyRubric, historyWorkflow, verdictOf,
-  type HistoryCard, type HistoryFacts,
+  buildHistoryCard, buildHistoryFacts, createSleeperClient, createSleeperService, DEFINITIONS, historyDeclaration, historyInputsOf, historyKey, historyWorkflow, verdictOf,
+  type HistoryCard,
 } from '../src/index.ts';
 import type { HistoryDecision } from '../src/history/card.ts';
 import { refusedRun } from './refused.ts';
 import { sleeperJudge } from './judge.ts';
 
-type Fixtures = Record<string, any>;
+type Fixtures = Record<string, unknown>;
 const fixtures = JSON.parse(readFileSync(new URL('./fixtures/history.json', import.meta.url), 'utf8')) as Fixtures;
 const INPUT = { league: 'H2', week: 3, owner: 'mallard' };
 
@@ -62,7 +62,7 @@ test('reach and steal use one rule: position-rank gap of five between drafted-as
 });
 
 test('a season the owner did not play is skipped, and a league with none fails', async () => {
-  const gone = { ...fixtures, '/v1/league/H1/rosters': fixtures['/v1/league/H1/rosters'].filter((r: any) => r.roster_id !== 1) };
+  const gone = { ...fixtures, '/v1/league/H1/rosters': (fixtures['/v1/league/H1/rosters'] as Array<{ roster_id: number }>).filter((r) => r.roster_id !== 1) };
   assert.deepEqual((await factsOf(INPUT, gone)).seasons.map((s) => s.season), ['2026']);
   await assert.rejects(factsOf({ ...INPUT, owner: 'nobody' }), /no team for nobody/);
 });
@@ -88,7 +88,7 @@ test('a note names the picks it discusses and the card shows their figures from 
 
 test('a row\'s judge evidence carries that season\'s figures and its note; a season with no note has no row', async () => {
   const f = await factsOf();
-  const ev = (await buildEvidence(historyDeclaration, historyInputsOf(f, JSON.stringify(buildHistoryCard(f, decision))))).evidence;
+  const ev = buildEvidence(historyDeclaration, historyInputsOf(f, JSON.stringify(buildHistoryCard(f, decision)))).evidence;
   assert.deepEqual([ev.row.map((u) => u.id), ev.notes.map((u) => u.id)], [['row season2025'], ['notes season2025']]);
   const row = ev.row[0].state.row as unknown as { figures: { record: string; weeks: unknown[]; draft: Array<{ verdict: string }> }; note: string };
   assert.deepEqual([row.figures.record, row.figures.weeks.length, row.figures.draft.map((p) => p.verdict), row.note], ['2-1', 3, ['as_expected', 'reach', 'steal'], decision.seasons[0].text]);
@@ -149,7 +149,7 @@ test('the history job starts on demand under the week key, and is never schedule
     assert.equal(calls.length, 1);
     assert.equal(historyKey('H2', 3), 'sleeper:H2:3:history');
   } finally {
-    service.stop();
+    await service.stop();
   }
 });
 

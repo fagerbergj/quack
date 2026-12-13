@@ -79,7 +79,7 @@ test("a gate that finds problems at approval.approving rejects the approval by t
   const res = await tool.execute({ body: 'hi' } as never, api as never, ctx);
   const row = (await api.watchDoc()).value.items['1']!;
   assert.deepEqual([row.verdict?.decision, row.verdict?.by, row.verdict?.reason, row.approving], ['reject', { kind: 'checks' }, 'v1 misses the intent', null]);
-  assert.deepEqual([res.isError, (res.output?.[0] as { text: string }).text], [true, 'Not approved: the checks found problems:\nv1 misses the intent']);
+  assert.deepEqual([res.isError, (res.output?.[0] as { text?: string } | undefined)?.text], [true, 'Not approved: the checks found problems:\nv1 misses the intent']);
   assert.equal(counts().ran, 0);
 });
 

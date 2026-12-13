@@ -54,12 +54,13 @@ test('HTTP VCR replays recorded responses offline, rejects misses with 599, and 
   }
 
   let seenHeaders: Record<string, string> = {};
+  const urlStr = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
   const recorder = await startVcrServer({
     mode: 'record',
     upstreamBase: { sleeper: 'https://api.sleeper.app' },
     fetchImpl: async (url, init) => {
       seenHeaders = (init?.headers ?? {}) as Record<string, string>;
-      return new Response(JSON.stringify({ week: 12, url: String(url) }), { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(JSON.stringify({ week: 12, url: urlStr(url) }), { status: 200, headers: { 'content-type': 'application/json' } });
     },
   });
   try {
@@ -251,7 +252,7 @@ test('runAgentTrial in record mode persists recorded VCR entries to blobs, survi
       {
         adapters: [], blobs, deployment: { providers: {} } as never, models: createModels(),
         rateOf: () => undefined, agentsDir: sessionsDir, sessionsDir,
-        vcrFetch: async (url) => new Response(JSON.stringify({ url: String(url), ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
+        vcrFetch: async (url) => new Response(JSON.stringify({ url: typeof url === 'string' ? url : url instanceof URL ? url.href : url.url, ok: true }), { status: 200, headers: { 'content-type': 'application/json' } }),
         executeTrial: async (ctx) => {
           capturedSessionDir = ctx.sessionDir;
           const res = await fetch(`${ctx.env.QUACK_FANTASYCALC_URL}/values`);
@@ -310,7 +311,7 @@ test('quack eval CLI manages datasets, rates, runs, baselines, and markdown comp
     }),
   });
   const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
-  const routedFetch: typeof fetch = (url, init) => baseFetch(String(url).replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
+  const routedFetch: typeof fetch = (url, init) => baseFetch((typeof url === 'string' ? url : url instanceof URL ? url.href : url.url).replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
   const runCmd = async (args: string[]) => {
     const out: string[] = [];
     const err: string[] = [];

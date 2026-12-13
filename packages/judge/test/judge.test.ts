@@ -13,7 +13,7 @@ import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { Artifacts, artifactsExtension, gateGenerations, seal, type ArtifactKind } from '@quack/sdk';
 import { openSession } from '@quack/session';
-import { check, feedback, progressOf, report, score, settled, undecidedMessage, type CheckResult, type Declaration, type Inputs, type JudgeOptions, type Plan, type Rubric } from '../src/index.ts';
+import { check, feedback, progressOf, report, score, settled, undecidedMessage, type CheckResult, type Declaration, type Inputs, type JudgeOptions, type Plan, type Rubric, type Verdict } from '../src/index.ts';
 
 const dirs: string[] = [];
 const servers: Array<() => void> = [];
@@ -25,14 +25,16 @@ after(async () => {
 // A stand-in for Clef speaking its real wire format; probability decides per question text and unit, as Clef never sees a check id.
 const clefCalls: Array<{ unit: string; questions: string[] }> = [];
 async function fakeClef(probability: (question: string, unit: string) => number) {
-  const server = createServer(async (req, res) => {
-    let body = '';
-    for await (const chunk of req) body += chunk;
-    const { state, questions } = JSON.parse(body);
-    const unit = state.finding?.id ?? 'review';
-    clefCalls.push({ unit, questions: Object.keys(questions) });
-    const answers = Object.fromEntries(Object.entries(questions as Record<string, { instructions: string }>).map(([q, { instructions }]) => [q, { type: 'noul', noul: probability(instructions, unit) }]));
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 100, output_tokens: 0 } }));
+  const server = createServer((req, res) => {
+    void (async () => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { state, questions } = JSON.parse(body);
+      const unit = state.finding?.id ?? 'review';
+      clefCalls.push({ unit, questions: Object.keys(questions) });
+      const answers = Object.fromEntries(Object.entries(questions as Record<string, { instructions: string }>).map(([q, { instructions }]) => [q, { type: 'noul', noul: probability(instructions, unit) }]));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 100, output_tokens: 0 } }));
+    })();
   }).listen(0);
   await new Promise((r) => server.once('listening', r));
   servers.push(() => server.close());
@@ -109,7 +111,7 @@ async function run(baseUrl: string | undefined, maxInputTokens: number, response
   const done = await session.submit('Review the PR.', request, true);
   const doc = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
   await session.close();
-  return { dir, done, versions: doc!.kinds['github.review'].versions.map((v) => v.verdict as any) };
+  return { dir, done, versions: doc!.kinds['github.review'].versions.map((v) => v.verdict as Verdict | null) };
 }
 
 const tool = (name: string, args: Record<string, string>) => fauxAssistantMessage(fauxToolCall(name, args), { stopReason: 'toolUse' });
@@ -135,18 +137,18 @@ test('a failed gate sends the version back without asking a model; on the next, 
   off();
   assert.equal(done.status === 'done' && done.answer, 'Submitted v2.');
   assert.ok(shared.length > 0 && shared.every(Boolean), 'the judge\'s escalations run under the session\'s own slot');
-  assert.deepEqual(versions[0].gatesFailed, ['structured_verdict.verdict_present']);
-  assert.equal(versions[0].passed, false);
-  assert.deepEqual(versions[0].checks.filter((c: any) => c.deferred === 'gate').map((c: any) => c.id), ['takeaway_actionable', 'says_why', 'preference_only'], 'the failed gate left the model checks unasked');
+  assert.deepEqual(versions[0]!.gatesFailed, ['structured_verdict.verdict_present']);
+  assert.equal(versions[0]!.passed, false);
+  assert.deepEqual(versions[0]!.checks.filter((c) => c.deferred === 'gate').map((c) => c.id), ['takeaway_actionable', 'says_why', 'preference_only'], 'the failed gate left the model checks unasked');
 
-  const v2 = versions[1];
+  const v2 = versions[1]!;
   assert.equal(v2.passed, true);
   assert.equal(v2.score, 1);
-  const says = v2.checks.find((c: any) => c.id === 'says_why');
+  const says = v2.checks.find((c) => c.id === 'says_why')!;
   assert.deepEqual(says.resolvers, { clef: 1, worker: 1 }, 'f1 by Clef, f2 escalated');
   assert.deepEqual(says.escalated, { unsure: 1 }, 'f2 left Clef unsure; f1 settled there');
   assert.equal(says.met, 1);
-  const preference = v2.checks.find((c: any) => c.id === 'preference_only');
+  const preference = v2.checks.find((c) => c.id === 'preference_only')!;
   assert.equal(preference.units, 1, 'only the blocking finding');
   assert.deepEqual(preference.resolvers, { clef: 1 }, 'p = 0.2 is taken as given, not escalated');
   assert.ok(clefCalls.some((c) => c.unit === 'f1' && c.questions.length === 1), 'each scope sends its own unit');
@@ -158,15 +160,15 @@ test('a unit over the decision model cap skips it and every check escalates', as
   const content = '## Takeaway\nLooks good.\n## Verdict\napprove\n## Findings\n- nit: src/y.ts:3 rename\n';
   const { versions } = await run(baseUrl, 10, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), yes, yes, fauxAssistantMessage('Done.')]);
   assert.equal(clefCalls.length, 0);
-  assert.ok(versions[0].checks.filter((c: any) => c.resolvers.worker).length >= 2);
-  assert.equal(versions[0].passed, true);
+  assert.ok(versions[0]!.checks.filter((c) => c.resolvers.worker).length >= 2);
+  assert.equal(versions[0]!.passed, true);
 });
 
 test('a version judged before the session had a decision model keeps its verdict when submitted again with one, asking no model', async () => {
   clefCalls.length = 0;
   const content = '## Takeaway\nLooks good.\n## Verdict\napprove\n## Findings\n- nit: src/y.ts:3 rename\n';
   const first = await run(undefined, 8192, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), yes, yes, fauxAssistantMessage('Done.')]);
-  assert.equal(first.versions[0].passed, true);
+  assert.equal(first.versions[0]!.passed, true);
   // The worker's script has no judge answers left, so any escalation would fail the round.
   const again = await run(await fakeClef(() => 0.95), 8192, [tool('submit_review', {}), fauxAssistantMessage('Still v1.')], first.dir, 'review-2');
   assert.equal(again.done.status === 'done' && again.done.answer, 'Still v1.');
@@ -196,7 +198,7 @@ test('a check with multiple units prefixes each note with its unit id', async ()
   const no = fauxAssistantMessage('{"choice": "no", "confidence": 0.9, "reason": "too long"}');
   const content = '## Takeaway\nLooks good.\n## Verdict\napprove\n## Findings\n- nit: src/y.ts:3 rename\n';
   const { versions } = await run(undefined, 10, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), no, no, fauxAssistantMessage('Done.')]);
-  const notes = (id: string) => versions[0].checks.find((c: any) => c.id === id).notes;
+  const notes = (id: string) => versions[0]!.checks.find((c) => c.id === id)!.notes;
   assert.deepEqual(notes('takeaway_actionable'), ['review: too long']);
   assert.deepEqual(notes('says_why'), ['finding f1: too long']);
 });
@@ -205,7 +207,7 @@ test('a pitfall keeps the reason where it is present, a met check keeps none', a
   const yes = (reason: string) => fauxAssistantMessage(`{"choice": "yes", "confidence": 0.9, "reason": "${reason}"}`);
   const content = '## Takeaway\nFix the loop.\n## Verdict\nrequest changes\n## Findings\n- blocking: src/y.ts:3 I prefer tabs\n';
   const { versions } = await run(undefined, 10, [tool('write', { path: 'artifacts/review.md', content }), tool('submit_review', {}), yes('one sentence'), yes('says why'), yes('only taste'), fauxAssistantMessage('Done.')]);
-  const notes = (id: string) => versions[0].checks.find((c: any) => c.id === id).notes;
+  const notes = (id: string) => versions[0]!.checks.find((c) => c.id === id)!.notes;
   assert.deepEqual([notes('takeaway_actionable'), notes('says_why'), notes('preference_only')], [[], [], ['blocking f1: only taste']]);
 });
 

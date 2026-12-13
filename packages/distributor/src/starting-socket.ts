@@ -22,10 +22,12 @@ type Page = { send(frame: object): void; queued(): void };
 export type OpenSession = (key: string, by?: Principal) => Promise<{ url: string; headers: Record<string, string> }>;
 export type OutboxDeps = { outbox: Outbox; open: OpenSession; setTimer?: SetTimer; now?: () => number; log?: (line: string) => void };
 
+const rawText = (data: RawData): string => (Buffer.isBuffer(data) ? data.toString('utf8') : Array.isArray(data) ? Buffer.concat(data).toString('utf8') : Buffer.from(data).toString('utf8'));
+
 // A session's frame, or undefined for one that is not JSON: a sandboxed session must not be able to throw in the distributor.
 function parsed(data: RawData): Frame | undefined {
   try {
-    return JSON.parse(String(data)) ?? undefined;
+    return JSON.parse(rawText(data)) ?? undefined;
   } catch {
     return undefined;
   }
@@ -151,7 +153,7 @@ export function sessionOutbox(d: OutboxDeps) {
 
     for (const frame of frames as Array<{ type?: string; items?: Queued[] }>) {
       if (frame.type !== 'queued') send(frame);
-      else (recorded = frame.items ?? []), self.queued();
+      else { recorded = frame.items ?? []; self.queued(); }
     }
 
     function queue(input: Extract<ReturnType<typeof parseClient>, { type: 'input' }>) {
@@ -166,7 +168,7 @@ export function sessionOutbox(d: OutboxDeps) {
 
     // Send now on a failed row retries it. A row on its way cannot be taken back; one already delivered has left the outbox, so the list catches up.
     function unqueue(kind: 'withdraw' | 'steer', requestId: string) {
-      if (kind === 'steer' && d.outbox.retry(key, requestId)) return void (changed(key), flush(key));
+      if (kind === 'steer' && d.outbox.retry(key, requestId)) { changed(key); flush(key); return; }
       if (kind === 'steer') return send({ type: 'error', error: 'Queued messages go to the session as soon as it starts.' });
       if (inFlight.get(key) === requestId) return send({ type: 'error', error: 'That message is already on its way to the session.' });
       if (d.outbox.remove(key, requestId)) return changed(key);
@@ -182,8 +184,9 @@ export function sessionOutbox(d: OutboxDeps) {
 
     function fromPage(data: RawData, binary: boolean) {
       if (session && !d.outbox.pending(key)) return session.send(data, { binary });
-      const input = parseClient(String(data));
-      if (typeof input === 'string') return send({ type: 'error', error: input, requestId: requestIdOf(String(data)) });
+      const raw = rawText(data);
+      const input = parseClient(raw);
+      if (typeof input === 'string') return send({ type: 'error', error: input, requestId: requestIdOf(raw) });
       if (input.type === 'input') return queue(input);
       if ((input.type === 'withdraw' || input.type === 'steer') && input.id.startsWith(ROW)) return unqueue(input.type, input.id.slice(ROW.length));
       if (session) session.send(data, { binary });

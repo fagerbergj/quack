@@ -19,7 +19,7 @@ function sectionProblem(text: string, sections: Section[], s: string): string[] 
   const n = sections.filter((x) => x.name === s).length;
   if (n > 1) return [`"${heading(s)}" appears ${n} times; a report has one "${heading(s)}" section, so merge them`];
   if (n) return [];
-  const near = fenced(text).filter(([line, code]) => !code && /^#/.test(line) && line.replace(/^#+/, '').trim().toLowerCase().startsWith(s)).map(([line]) => `"${line.trim()}"`);
+  const near = fenced(text).filter(([line, code]) => !code && line.startsWith('#') && line.replace(/^#+/, '').trim().toLowerCase().startsWith(s)).map(([line]) => `"${line.trim()}"`);
   if (!near.length) return [`missing a "${heading(s)}" section`];
   return [`missing a "${heading(s)}" section: the heading must read exactly "${heading(s)}", once, and ${near.join(', ')} ${near.length > 1 ? 'do' : 'does'} not count`];
 }

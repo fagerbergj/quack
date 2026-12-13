@@ -5,7 +5,7 @@ import { researchQuestion } from '../src/action.ts';
 test('research_question starts the researcher on the question in a session of its own', async () => {
   const sent: Array<{ url: string; body: Record<string, string> }> = [];
   const fakeFetch = (async (url: string, init: RequestInit) => {
-    sent.push({ url, body: JSON.parse(String(init.body)) });
+    sent.push({ url, body: JSON.parse(init.body as string) });
     return new Response('{}', { status: 202 });
   }) as unknown as typeof fetch;
   const started = await researchQuestion.start({ question: 'Why is   the sky blue?' }, { distributorUrl: 'http://d', fetch: fakeFetch, env: {} });

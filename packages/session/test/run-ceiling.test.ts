@@ -41,7 +41,7 @@ test('a run past its turn ceiling is ended and recorded as a failure the session
 });
 
 test('a run within the ceiling is untouched, and a later run clears an earlier ceiling failure', async () => {
-  const { session, faux } = await open('within', 3, [...Array.from({ length: 10 }, (_, i) => step(i))]);
+  const { session, faux } = await open('within', 3, Array.from({ length: 10 }, (_, i) => step(i)));
   await session.submit('go', 'within-1', true);
   assert.equal((await failures(session)).length, 1);
   faux.setResponses([step(100), fauxAssistantMessage('Done.')]);

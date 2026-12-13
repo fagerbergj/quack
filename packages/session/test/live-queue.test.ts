@@ -79,7 +79,7 @@ test('a follow-up sent during a run is queued on the server: a reload sees it, t
   await fetch(`http://127.0.0.1:${port}/invocations`, { method: 'POST', body: JSON.stringify({ input: 'go' }) });
   const [question] = (await asked).questions;
 
-  const queued = (w: WebSocket, texts: string[]) => nextFrame(w, (f) => f.type === 'queued' && JSON.stringify(f.items.map((i: any) => i.text)) === JSON.stringify(texts));
+  const queued = (w: WebSocket, texts: string[]) => nextFrame(w, (f) => f.type === 'queued' && JSON.stringify(f.items.map((i) => i.text)) === JSON.stringify(texts));
   const first = queued(ws, ['later']);
   ws.send(JSON.stringify({ type: 'input', input: 'later', whenBusy: 'followUp' }));
   const [item] = (await first).items;

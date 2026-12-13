@@ -89,7 +89,7 @@ test('a submission naming another agent is refused while a run is open', async (
       if (msg.type === 'standing' && msg.approvals?.length) { ws.close(); resolve(); }
     });
   });
-  const ping = await fetch(`${base}/sessions/${encodeURIComponent(key)}/ping`).then((r) => r.json()) as Record<string, any>;
+  const ping = await fetch(`${base}/sessions/${encodeURIComponent(key)}/ping`).then((r) => r.json()) as Record<string, unknown>;
   assert.equal(ping.waitingOnHuman, true);
 
   assert.equal((await invoke(key, { input: 'fix' }, 'implementer')).status, 409);

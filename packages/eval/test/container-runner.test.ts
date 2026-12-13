@@ -26,29 +26,31 @@ async function fakeGate(policy: SessionContainers) {
   const waiters = new Map<string, () => void>();
   const containers = new Map<string, { Id: string; Name: string; Labels: Record<string, string> }>();
   let ids = 0;
-  const dockerd = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown> : undefined;
-    const url = new URL(req.url!, 'http://d');
-    const send = (status: number, json?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(json === undefined ? undefined : JSON.stringify(json));
-    if (url.pathname === '/containers/create') {
-      const name = url.searchParams.get('name')!;
-      const c = { Id: `id${++ids}`, Name: name, Labels: (body?.Labels as Record<string, string>) ?? {} };
-      containers.set(c.Id, c);
-      created.push({ name, body: body ?? {} });
-      return send(201, { Id: c.Id });
-    }
-    const [, , ref, action] = url.pathname.split('/');
-    const c = [...containers.values()].find((x) => x.Id === ref || x.Name === ref);
-    if (!c) return send(404, { message: 'no such container' });
-    if (action === 'json') return send(200, { Id: c.Id, Config: { Labels: c.Labels } });
-    if (action === 'wait') return new Promise<void>((r) => waiters.set(c.Id, r)).then(() => send(200, { StatusCode: 0 }));
-    if (action !== 'start') {
-      containers.delete(c.Id);
-      waiters.get(c.Id)?.();
-    }
-    return send(204);
+  const dockerd = createServer((req, res) => {
+    void (async () => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown> : undefined;
+      const url = new URL(req.url!, 'http://d');
+      const send = (status: number, json?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(json === undefined ? undefined : JSON.stringify(json));
+      if (url.pathname === '/containers/create') {
+        const name = url.searchParams.get('name')!;
+        const c = { Id: `id${++ids}`, Name: name, Labels: (body?.Labels as Record<string, string>) ?? {} };
+        containers.set(c.Id, c);
+        created.push({ name, body: body ?? {} });
+        return send(201, { Id: c.Id });
+      }
+      const [, , ref, action] = url.pathname.split('/');
+      const c = [...containers.values()].find((x) => x.Id === ref || x.Name === ref);
+      if (!c) return send(404, { message: 'no such container' });
+      if (action === 'json') return send(200, { Id: c.Id, Config: { Labels: c.Labels } });
+      if (action === 'wait') return new Promise<void>((r) => waiters.set(c.Id, r)).then(() => send(200, { StatusCode: 0 }));
+      if (action !== 'start') {
+        containers.delete(c.Id);
+        waiters.get(c.Id)?.();
+      }
+      return send(204);
+    })();
   });
   const dPort = await listen(dockerd);
   const gPort = await listen(dockerGate(policy, dockerApi({ host: '127.0.0.1', port: dPort })));
@@ -79,25 +81,27 @@ test('runContainerTrial launches via docker-gate with eval-sessions subpath, pro
   const policy: SessionContainers = { image: 'quack:pinned', runtime: 'runsc', network: 'quack-sessions', data: { volume: 'quack-data' } };
   const gate = await fakeGate(policy);
 
-  const runtimePort = await listen(createServer(async (req, res) => {
-    if (req.url === '/ping') return void res.writeHead(200).end('ok');
-    if (req.url === '/invocations') {
-      // Simulate the sandboxed container calling both the proxied model provider and the bridged eval double.
-      const envEntries = (gate.created.at(-1)!.body.Env as string[]).map((e) => {
-        const i = e.indexOf('=');
-        return [e.slice(0, i), e.slice(i + 1)] as const;
-      });
-      capturedEnv = Object.fromEntries(envEntries);
-      const dep = JSON.parse(readFileSync(join(sessionDir, 'deployment.json'), 'utf8')) as { providers: { local: { baseUrl: string } } };
-      await fetch(`${dep.providers.local.baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${capturedEnv.QUACK_LOCAL_API_KEY}` }, body: '{}' });
-      await fetch(`${capturedEnv.QUACK_SESSION_LISTENER_URL}/apps/github/pulls/o/r/1`);
-      if (capturedEnv.QUACK_LAUNCH_TOKEN_FILE) {
-        const mode = statSync(join(sessionDir, '.eval-quack_launch_token_file')).mode & 0o777;
-        assert.equal(mode, 0o600);
+  const runtimePort = await listen(createServer((req, res) => {
+    void (async () => {
+      if (req.url === '/ping') return void res.writeHead(200).end('ok');
+      if (req.url === '/invocations') {
+        // Simulate the sandboxed container calling both the proxied model provider and the bridged eval double.
+        const envEntries = (gate.created.at(-1)!.body.Env as string[]).map((e) => {
+          const i = e.indexOf('=');
+          return [e.slice(0, i), e.slice(i + 1)] as const;
+        });
+        capturedEnv = Object.fromEntries(envEntries);
+        const dep = JSON.parse(readFileSync(join(sessionDir, 'deployment.json'), 'utf8')) as { providers: { local: { baseUrl: string } } };
+        await fetch(`${dep.providers.local.baseUrl}/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${capturedEnv.QUACK_LOCAL_API_KEY}` }, body: '{}' });
+        await fetch(`${capturedEnv.QUACK_SESSION_LISTENER_URL}/apps/github/pulls/o/r/1`);
+        if (capturedEnv.QUACK_LAUNCH_TOKEN_FILE) {
+          const mode = statSync(join(sessionDir, '.eval-quack_launch_token_file')).mode & 0o777;
+          assert.equal(mode, 0o600);
+        }
+        return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'done', answer: 'ok' }));
       }
-      return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'done', answer: 'ok' }));
-    }
-    res.writeHead(404).end();
+      res.writeHead(404).end();
+    })();
   }));
 
   const hostEnv: NodeJS.ProcessEnv = {

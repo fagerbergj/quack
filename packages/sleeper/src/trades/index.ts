@@ -1,5 +1,5 @@
 import { depsFromEnv } from '../deps.ts';
-import { finderWorkflow, FINDER_WORKFLOW, type TradeJobDeps } from './workflow.ts';
+import { finderWorkflow, type TradeJobDeps } from './workflow.ts';
 
 export { buildFinderCard, type FinderCard } from './card.ts';
 export { buildTradeFacts, type TradeFacts } from './facts.ts';

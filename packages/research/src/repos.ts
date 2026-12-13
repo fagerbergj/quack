@@ -91,12 +91,12 @@ const inside = (root: string, target: string) => {
 };
 
 async function isContainedInRepo(api: ToolExecutionApi, ref: RepoRef, ctx: Context): Promise<boolean> {
-  const canonical = api.env?.canonicalPath;
-  if (typeof canonical !== 'function') return true;
+  const env = api.env;
+  if (typeof env?.canonicalPath !== 'function') return true;
   const [root, repoRoot, target] = await Promise.all([
-    canonical.call(api.env, '.', ctx),
-    canonical.call(api.env, `repos/${ref.owner}/${ref.repo}`, ctx),
-    canonical.call(api.env, ref.path, ctx),
+    env.canonicalPath('.', ctx),
+    env.canonicalPath(`repos/${ref.owner}/${ref.repo}`, ctx),
+    env.canonicalPath(ref.path, ctx),
   ]);
   if (!root.ok || !repoRoot.ok || !target.ok) return false;
   if (!inside(root.value, repoRoot.value) || !inside(repoRoot.value, target.value)) return false;
