@@ -97,7 +97,7 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
     async handle(req, res) {
       const { pathname } = new URL(req.url ?? '', 'http://x');
       if (req.method !== 'POST' || pathname !== '/started') return sendProblem(res, 404, 'not found');
-      let body: { key?: unknown } | null = null;
+      let body: { key?: unknown } | null;
       try {
         body = (await http.json(req)) as { key?: unknown } | null;
       } catch (err) {
