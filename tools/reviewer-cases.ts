@@ -5,9 +5,9 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
-const USAGE = `usage: node tools/reviewer-cases.ts <inputs|evidence> <tree> <lab-dir> <number:version>...
+const USAGE = `usage: node tools/reviewer-cases.ts <tree> <lab-dir> <number:version>...
   <lab-dir>/exports/<number>.json is \`quack export github:<owner>/<repo>#<number>\`; the cases go to <lab-dir>/cases.json.
-  <tree> is the checkout whose reviewInputs builds them; evidence mode needs a tree still judged by reviewEvidence (rubric v6).`;
+  <tree> is the checkout whose reviewInputs builds them.`;
 
 type Check = { name: string; status: string; conclusion: string | null };
 
@@ -69,8 +69,8 @@ function apiFor(pr: unknown) {
   return { conversationId: 'c', snapshot: async () => ({ pr }), env: { exec, readTextFile } };
 }
 
-async function main([mode, tree, lab, ...specs]: string[]) {
-  if (!['inputs', 'evidence'].includes(mode) || !tree || !lab || !specs.length) throw new Error(USAGE);
+async function main([tree, lab, ...specs]: string[]) {
+  if (!tree || !lab || !specs.length) throw new Error(USAGE);
   const review = await import(join(tree, 'packages/github/src/review.ts'));
   const file = join(lab, 'cases.json');
   const cases: Array<Record<string, unknown>> = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
@@ -81,8 +81,7 @@ async function main([mode, tree, lab, ...specs]: string[]) {
     const dir = treeAt(lab, tree, name, pr);
     const sealed = { kind: 'github.review', version: Number(v), content: art.content };
     const c = cases.find((x) => x.case === name) ?? cases[cases.push({ case: name, kind: 'github.review', content: art.content }) - 1];
-    if (mode === 'inputs') c.inputs = await review.reviewInputs(dir)(apiFor(pr), sealed, {});
-    else c.evidence = await review.reviewEvidence(dir)(apiFor(pr), sealed, {});
+    c.inputs = await review.reviewInputs(dir)(apiFor(pr), sealed, {});
     console.log(name, art.outcome, art.verdict?.passed ? 'passed' : 'failed', `against ${pr.baseRef}`);
   }
   writeFileSync(file, JSON.stringify(cases, null, 1));

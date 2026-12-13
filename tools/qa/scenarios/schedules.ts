@@ -39,8 +39,8 @@ const scenario: Scenario = {
         if (deletes.length !== 1) throw new Error(`expected one DELETE, saw ${JSON.stringify(deletes)}`);
         const list = (await (await fetch(`${ctx.url}/apps/schedules`)).json()) as { schedules: Array<{ id: string; source?: string }> };
         if (list.schedules.map((s) => s.id).join() !== 'daily-digest' || 'source' in list.schedules[0]!) throw new Error(`unexpected list ${JSON.stringify(list)}`);
-        const put = await fetch(`${ctx.url}/apps/schedules/daily-digest`, { method: 'PUT', body: '{}' });
-        if (put.status !== 401) throw new Error(`a credential-free PUT answered ${put.status}, not the gateway's 401`);
+        const ev = await fetch(`${ctx.url}/apps/schedules/events`, { method: 'POST', body: '{}' });
+        if (ev.status !== 401) throw new Error(`a credential-free POST /events answered ${ev.status}, not the gateway's 401`);
       } finally {
         await context.close();
       }

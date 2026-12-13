@@ -35,8 +35,8 @@ export type StackOpts = {
 export type Stack = { url: string; dataDir: string; stop(): Promise<void> };
 
 const SAMPLE_SCHEDULES = [
-  { id: 'daily-digest', agent: 'sleeper-digest', sessionKey: 'sched:daily-digest', input: 'Post the morning digest', cron: '0 8 * * *', tz: 'America/New_York' },
-  { id: 'weekly-retro', agent: 'sleeper-retro', sessionKey: 'sched:weekly-retro', input: 'Write the weekly retro', cron: '0 9 * * 1', tz: 'America/New_York' },
+  { id: 'daily-digest', workflow: 'sleeper.digest', sessionKey: 'sched:daily-digest', input: 'Post the morning digest', cron: '0 8 * * *', tz: 'America/New_York' },
+  { id: 'weekly-retro', workflow: 'sleeper.retro', sessionKey: 'sched:weekly-retro', input: 'Write the weekly retro', cron: '0 9 * * 1', tz: 'America/New_York' },
 ];
 
 const DEMO_REVIEW = '# Review of PR 42\n\nApprove. The retry backoff now caps at 30 seconds and the tests cover the cap.\n\n- nit: rename `waitMs` to `backoffMs`\n';
