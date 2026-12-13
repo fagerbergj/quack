@@ -7,6 +7,7 @@ RUN go install github.com/oasdiff/oasdiff@v1.34.0
 FROM node:26.14-trixie-slim AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY packages/capacity/package.json packages/capacity/
 COPY packages/catalog/package.json packages/catalog/
 COPY packages/cli/package.json packages/cli/
 COPY packages/contracts/package.json packages/contracts/
@@ -18,15 +19,15 @@ COPY packages/home/package.json packages/home/
 COPY packages/judge/package.json packages/judge/
 COPY packages/memory/package.json packages/memory/
 COPY packages/mockups/package.json packages/mockups/
+COPY packages/remarkable/package.json packages/remarkable/
 COPY packages/research/package.json packages/research/
 COPY packages/runtime/package.json packages/runtime/
-COPY packages/remarkable/package.json packages/remarkable/
 COPY packages/schedules/package.json packages/schedules/
-COPY packages/capacity/package.json packages/capacity/
-COPY packages/subagent/package.json packages/subagent/
-COPY packages/sleeper/package.json packages/sleeper/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/session/package.json packages/session/
+COPY packages/sleeper/package.json packages/sleeper/
+COPY packages/subagent/package.json packages/subagent/
+COPY packages/traces/package.json packages/traces/
 COPY packages/web/package.json packages/web/
 COPY packages/workflows/package.json packages/workflows/
 # The postinstall patches liqe's grammar (packages/catalog's query parser), so its script comes first.
@@ -50,8 +51,6 @@ COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
 WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
-# @quack/contracts nests typescript@6 for its runtime JS compiler API while root node_modules carries TS 7 tsc.
-COPY --from=deps /app/packages/contracts/node_modules packages/contracts/node_modules
 COPY . .
 COPY --from=web /app/packages/web/dist /app/web
 # npm ci runs before the sources exist, so it links no bin for the workspace CLI.

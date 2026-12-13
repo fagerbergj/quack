@@ -18,3 +18,10 @@ CLAUDE.md
 packages/web/dist
 .env
 *.log
+test-fixtures
+.lintdec
+lintdec.yaml
+knip.json
+.oxlintrc.json
+mypy.ini
+ruff.toml

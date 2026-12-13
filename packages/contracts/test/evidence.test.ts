@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import { buildEvidence, type Evidence } from '@quack/judge';
 import type { RecordedSession } from '@quack/sdk';
 import { contractDeclaration, kinds, recordedSpecInputs, type ContractSpec } from '../src/index.ts';

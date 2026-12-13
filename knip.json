@@ -35,7 +35,6 @@
       "ignoreDependencies": [
         "@quack/contracts",
         "@quack/eval",
-        "@quack/github",
         "@quack/google",
         "@quack/home",
         "@quack/judge",
@@ -43,7 +42,6 @@
         "@quack/mockups",
         "@quack/remarkable",
         "@quack/research",
-        "@quack/schedules",
         "@quack/sleeper",
         "@quack/subagent",
         "@quack/traces",

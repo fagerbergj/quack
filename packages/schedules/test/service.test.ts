@@ -866,4 +866,60 @@ test('schedules MCP lists and upserts action triggers without requiring session 
   assert.match(upserted, /Created schedule "mcp\/auto-merge"/);
 });
 
+test('session event triggers skip unresolved dedupeKey/roundKey templates, omit Bearer undefined on retention DELETE, and stop() drains in-flight dispatch', async () => {
+  const deleteAuths: Array<string | undefined> = [];
+  let releaseDispatch!: () => void;
+  const inflightFetch = (async (url: string, init?: RequestInit) => {
+    if (url.includes('/sessions?')) return { ok: true, status: 200, json: async () => ({ sessions: [{ key: 's:old', agent: 'quack', lastActivity: '2026-01-01T00:00:00Z' }] }) };
+    if (url.includes('/agents/')) return { ok: true, status: 200, json: async () => ({ definition: { retention: { idleDays: 30 } } }) };
+    if (init?.method === 'DELETE') {
+      const headers = init.headers as Record<string, string> | undefined;
+      deleteAuths.push(headers?.authorization);
+      return { ok: true, status: 204, json: async () => ({}) };
+    }
+    if (url.includes('s%3A2')) await new Promise<void>((r) => { releaseDispatch = r; });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    retentionSweep: true,
+    now: () => new Date('2026-12-12T00:00:00Z'),
+    fetch: inflightFetch,
+    jobs: {
+      'strict-dedupe': {
+        agent: 'quack',
+        on: { event: 'custom.ping', when: { maxRounds: 2, roundKey: 'r:{{missingField}}' } },
+        sessionKey: 's:1',
+        dedupeKey: 'd:{{missingField}}',
+        input: 'hi',
+      },
+      'in-flight': {
+        agent: 'quack',
+        on: { event: 'custom.slow' },
+        sessionKey: 's:2',
+        input: 'slow',
+      },
+    },
+  });
+
+  // Retention DELETE must omit Authorization when distributorToken is absent.
+  await svc.tick();
+  assert.deepEqual(deleteAuths, [undefined]);
+
+  // Unresolved dedupeKey / roundKey must not collapse to empty strings and fire.
+  const skipped = await svc.dispatchEvent('', { seq: 1, id: 'e-1', at: 1, type: 'custom.ping', data: {} });
+  assert.equal(skipped.fired, 0, 'unresolved dedupeKey/roundKey must skip firing');
+
+  // Calling stop() while an event dispatch is awaiting fetch must wait before closing SQLite.
+  const pending = svc.dispatchEvent('', { seq: 2, id: 'e-2', at: 2, type: 'custom.slow', data: {} });
+  await new Promise((r) => setImmediate(r));
+  const stopping = Promise.resolve(svc.stop());
+  releaseDispatch();
+  const out = await pending;
+  await stopping;
+  assert.equal(out.fired, 1);
+});
+
 

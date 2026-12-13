@@ -68,6 +68,8 @@ export async function redeliverFailed(app: GithubApp, store: Store, o: { now?: (
   const sent = o.sent ?? new Map<string, number>();
   const since = Math.max(store.read() ?? 0, (o.now ?? Date.now)() - WINDOW_MS);
   const ds = await deliveriesSince(app, since);
+  const active = new Set(ds.map((d) => d.guid));
+  for (const guid of sent.keys()) if (!active.has(guid)) sent.delete(guid);
   let mark = Math.max(since, ...ds.map(at));
   let n = 0;
   for (const d of failedDeliveries(ds, sent)) {

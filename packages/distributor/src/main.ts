@@ -34,7 +34,8 @@ const deployment = readDeploymentFile();
 // The catalog's store is the one the deployment file's catalog.store names, otherwise catalog.sqlite in the data dir.
 const catalog = openCatalog({ dataDir, store: catalogStore(deployment) });
 const broker = credentialBroker();
-const models = sessionModels({ dataDir, deployment: parseDeployment(deployment) });
+const parsedDeployment = parseDeployment(deployment);
+const models = sessionModels({ dataDir, deployment: parsedDeployment });
 const manifests = await loadManifests();
 
 // A process that exits, stopped or crashed, is the catalog's stopped; the session cannot report its own end.
@@ -43,7 +44,7 @@ const publicExtensions = new Set(manifests.filter((m) => m.trust === 'public').m
 const { driver, refuse, listenAddress, ready } = await sessionDriver(process.env, { dataDir, agentsDir: process.env.QUACK_AGENTS_DIR, workflows: workflowBundles(manifests), rubricFor: rubricFrom(manifests), defaultModel: async () => (await models.settings()).defaultModel, publicExtensions, runtime, sessionPort, broker, proxiedServices: defaultServices, onExit: stopped });
 // Before any session starts, so each log has one owner while its stream is seeded.
 await ready;
-const backfilled = await backfillCatalog(catalog, dataDir, priceOf(parseDeployment(deployment)));
+const backfilled = await backfillCatalog(catalog, dataDir, priceOf(parsedDeployment));
 if (backfilled !== undefined) console.log(`catalog: backfilled ${backfilled} sessions from their logs`);
 const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key), 'utf8').then(JSON.parse, () => null);
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
@@ -74,7 +75,7 @@ for (const [name, app] of Object.entries(mounted)) {
   });
 }
 const drain = async () => {
-  await Promise.all(Object.values(mounted).map((app) => Promise.resolve(app.stop?.())));
+  await Promise.allSettled(Object.values(mounted).map(async (app) => app.stop?.()));
   await server.drain();
 };
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

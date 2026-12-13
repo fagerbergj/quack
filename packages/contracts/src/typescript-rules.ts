@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import ts from 'typescript-compiler';
 import type { Finding } from './rest-rules.ts';
 
 // A directory under the package, so module resolution climbs to the workspace's node_modules; nothing is written there.

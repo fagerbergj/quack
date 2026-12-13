@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, inProcessFetch, methodNotAllowed, safeDecode, sendProblem, type App, type AppContext } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, inProcessFetch, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
 import { createCalendarClient } from './calendar.ts';
 import { openGoogleDb, toPublicAccount, type AccountRecord } from './db.ts';
 import { createGmailClient, type AuthFetcher } from './gmail.ts';
@@ -76,15 +76,11 @@ function renderPopupCallbackHtml(result: { connected?: string; error?: string },
 </html>`;
 }
 
+const http = serviceHttp({ maxBody: MAX_BODY_BYTES });
+
 async function readJson(req: IncomingMessage): Promise<JsonBody> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of req) {
-    bytes += chunk.length;
-    if (bytes > MAX_BODY_BYTES) throw httpErr(413, 'request body too large');
-    chunks.push(chunk);
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  const buf = await http.readBody(req).catch((err) => { throw tooLarge(err) ? httpErr(413, 'request body too large') : err; });
+  const raw = buf.toString('utf8').trim();
   if (!raw) return {};
   try {
     const parsed: unknown = JSON.parse(raw);

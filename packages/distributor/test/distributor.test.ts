@@ -973,3 +973,16 @@ test('the session hears the proxy\'s person or the tailnet as a principal beside
   await new Promise((r) => server.close(r));
   await new Promise((r) => session.close(r));
 });
+
+test('oversized invocation bodies return 413 Payload Too Large', async () => {
+  const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => '', rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => 'http://127.0.0.1:1', stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => 'launch-1' };
+  const server = createDistributor(driver, { idleMs: 60_000 }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    const big = await fetch(`${base}/sessions/k1/invocations`, { method: 'POST', body: 'x'.repeat(1_100_000) });
+    assert.equal(big.status, 413);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
+});

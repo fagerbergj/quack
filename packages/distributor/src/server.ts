@@ -142,7 +142,7 @@ function principalOf(req: IncomingMessage, secret: string | undefined): Principa
 
 function errorStatus(err: unknown): number {
   if (err instanceof AgentError) return err.status;
-  return err instanceof Error && err.message === 'body too large' ? 400 : 502;
+  return err instanceof Error && err.message === 'body too large' ? 413 : 502;
 }
 
 const MAX_TIMER_MS = 2 ** 31 - 1;
@@ -292,11 +292,12 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     for (const key of waits.keys()) if (!running.includes(key) && !(wakeTimers.has(key) && waits.get(key)?.error)) waits.delete(key);
     for (const key of running) {
       try {
-        const { status, wake, waiting } = await ping(key);
+        const pinged = await ping(key);
+        const { status, wake, waiting } = pinged;
         if (waiting) waits.set(key, waiting);
         else waits.delete(key);
         await mark(key, status === 'HealthyBusy', wake?.at);
-        if (await restartForPick(key)) continue;
+        if (await restartForPick(key, pinged)) continue;
         if (!idle(key)) continue;
         // Re-checked after the ping, and requests wait out a stop in flight, so none reaches a dying process.
         if (status !== 'Healthy' || !idle(key)) continue;
@@ -310,11 +311,11 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   }
 
   // A watching page holds no restart off: its socket reconnects to the new process. True when it stopped the process.
-  async function restartForPick(key: string): Promise<boolean> {
+  async function restartForPick(key: string, pinged?: Ping): Promise<boolean> {
     if (!repicked.has(key)) return false;
     if (!driver.running().includes(key)) return repicked.delete(key), false;
     // A sleep or a run parked in its outage backoff is still a run, so it keeps its model until it ends.
-    const { status, waitingOnHuman, wake, waiting } = await ping(key);
+    const { status, waitingOnHuman, wake, waiting } = pinged ?? (await ping(key));
     if (status !== 'Healthy' || waitingOnHuman || wake?.at !== undefined || waiting?.error) return false;
     repicked.delete(key);
     await stopSession(key, wake?.at);
@@ -446,7 +447,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   // Only work refuses a delete: a run in flight, a sleep with a wake time, a person's pending decision. An idle process, or a page watching it, is stopped first.
   // Marked in `removing` before the first await, so new requests wait for the delete; ones already proxied end when the process stops.
   async function removeChecked(key: string): Promise<'deleted' | 'absent' | { refused: string }> {
-    await stopping.get(key);
+    await stopping.get(key)?.catch(() => {});
     const live = driver.running().includes(key);
     const busy = live && (await ping(key).then((p) => p.status === 'HealthyBusy', () => true));
     const why = busy ? 'is running'
