@@ -8,7 +8,7 @@ import type { SealedArtifact } from './api.ts';
 import { ArtifactView, paneVersions } from './ArtifactPane.tsx';
 import { byVersion, Fail, fetchMock, routes, useHarness } from './test-harness.ts';
 import { artifactCard, artifactName } from './Artifacts.tsx';
-import { loadContent } from './useContent.tsx';
+import { loadContent, useContent } from './useContent.tsx';
 
 useHarness(() => ({}));
 
@@ -87,4 +87,19 @@ test('two sessions with the same fallback hash key never collide in the content 
   const b = await loadContent('mockups:b', { kind: 'mockup.html', version: 1, hash: 'v1', sealedAt: 0, verdict: null });
   expect(a).toBe('<h1>Session A</h1>');
   expect(b).toBe('<h1>Session B</h1>');
+});
+
+test('useContent settles without re-fetching when callers pass a fresh artifact object each render', async () => {
+  routes[LIST] = new Fail(500, { title: 'Server Error', detail: 'gone' });
+  let renders = 0;
+  function InlineCaller() {
+    renders++;
+    const c = useContent('gh:1', { kind: 'github.review', version: 1, hash: 'h1', sealedAt: 1, verdict: null });
+    return <p>{c.error || c.content || (c.loading ? 'loading' : 'idle')}</p>;
+  }
+  const { rerender } = render(<InlineCaller />);
+  expect(await screen.findByText('gone')).toBeInTheDocument();
+  rerender(<InlineCaller />);
+  expect(reads()).toHaveLength(1);
+  expect(renders).toBeLessThan(10);
 });

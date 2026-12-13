@@ -249,7 +249,7 @@ describe('Mockup Studio extension', () => {
     await user.click(screen.getByRole('button', { name: 'Request changes (1)' }));
     await user.click(screen.getByRole('button', { name: 'Send 1 comment' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/already settled/i);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/no longer waiting/i);
     expect(screen.getByText('Keep this draft')).toBeInTheDocument();
     expect(decided).not.toHaveBeenCalled();
 

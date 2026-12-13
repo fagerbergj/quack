@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { versionContent, type SealedArtifact } from './api.ts';
 
-// A sealed version never changes, so its content is kept per session+version+hash for the page's life; concurrent readers share one request.
+// A sealed version never changes, so its content is kept per session+kind+version+hash for the page's life; concurrent readers share one request.
 const kept = new Map<string, string>();
 const pending = new Map<string, Promise<string>>();
 const cacheKey = (sessionKey: string, a: Pick<SealedArtifact, 'kind' | 'version' | 'hash'>) => `${sessionKey}\0${a.kind}\0${a.version}\0${a.hash}`;
@@ -10,7 +10,7 @@ const cacheKey = (sessionKey: string, a: Pick<SealedArtifact, 'kind' | 'version'
 export const forgetContent = () => (kept.clear(), pending.clear());
 
 /** The content of one sealed version, from the Sessions API; the live socket carries it for a kind's newest version only. */
-export function loadContent(sessionKey: string, a: SealedArtifact): Promise<string> {
+export function loadContent(sessionKey: string, a: Pick<SealedArtifact, 'kind' | 'version' | 'hash'>): Promise<string> {
   const key = cacheKey(sessionKey, a);
   const hit = kept.get(key);
   if (hit !== undefined) return Promise.resolve(hit);
@@ -29,19 +29,22 @@ export function useContent(sessionKey: string, a: SealedArtifact | undefined): C
   const [outcome, setOutcome] = useState<{ key: string; error: string }>();
   const [tick, setTick] = useState(0);
   const key = a ? cacheKey(sessionKey, a) : undefined;
-  const need = a?.content === undefined ? a : undefined;
+  const kind = a?.kind;
+  const version = a?.version;
+  const hash = a?.hash;
+  const missing = a !== undefined && a.content === undefined;
   useEffect(() => {
-    if (!need || !key) return;
+    if (!missing || !key || kind === undefined || version === undefined || hash === undefined) return;
     let current = true;
-    loadContent(sessionKey, need).then(
+    loadContent(sessionKey, { kind, version, hash }).then(
       () => current && setOutcome({ key, error: '' }),
       (e: unknown) => current && setOutcome({ key, error: e instanceof Error ? e.message : String(e) }),
     );
     return () => void (current = false);
-  }, [sessionKey, key, need, tick]);
+  }, [sessionKey, key, kind, version, hash, missing, tick]);
   const content = a?.content ?? (key ? kept.get(key) : undefined);
   const error = content === undefined && outcome && outcome.key === key ? outcome.error : '';
-  return { content, loading: Boolean(need) && content === undefined && !error, error, retry: () => (setOutcome(undefined), setTick((t) => t + 1)) };
+  return { content, loading: missing && content === undefined && !error, error, retry: () => (setOutcome(undefined), setTick((t) => t + 1)) };
 }
 
 /** What stands in for a version's content until it is there: a plain loading line, or the failure with a retry. */

@@ -192,7 +192,7 @@ function ApprovalBar({
       const reason = decision === 'reject' ? formatMockupReview(note, comments) : undefined;
       const ok = await decideApproval(sessionKey, proposal.id, decision, reason);
       if (!ok) {
-        setErr('This proposal was already settled.');
+        setErr('This proposal is no longer waiting on you.');
         return;
       }
       if (decision === 'reject') {
