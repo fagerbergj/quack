@@ -1,5 +1,4 @@
-import type { ReactNode } from 'react';
-import { ClassDiagram } from './ClassDiagram.tsx';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { DRAWN } from './class-model.ts';
 import { CommentButton, docTarget, type Target } from './Comments.tsx';
 import { choicesAt, Info } from './Info.tsx';
@@ -65,13 +64,15 @@ function Card({ d, names, usedBy, choices }: { d: Decl; names: Set<string>; used
   );
 }
 
+const ClassDiagram = lazy(() => import('./ClassDiagram.tsx').then((m) => ({ default: m.ClassDiagram })));
+
 /** A code contract of any language, once parsed into declarations: its types as a class diagram, then the changes, then every declaration as a card. */
 export function CodeContract({ model, choices, changes }: { model: Model; choices: Choice[]; changes: ReactNode }) {
   const names = new Set(model.decls.map((d) => d.name));
   const usedBy = (n: string) => model.decls.filter((d) => d.uses.includes(n)).map((d) => d.name);
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <ClassDiagram decls={model.decls} />
+      <Suspense fallback={null}><ClassDiagram decls={model.decls} /></Suspense>
       {changes}
       <section aria-label="Declarations" className="flex min-w-0 flex-col gap-5 rounded-[18px] border border-line bg-surface p-4">
         {model.imports.length > 0 && <p className="m-0 text-xs text-muted">Names from elsewhere: {model.imports.map((i) => `${i.names.join(', ')} (${i.from})`).join('; ')}</p>}

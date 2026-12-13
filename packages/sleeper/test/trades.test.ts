@@ -20,7 +20,7 @@ import {
 } from '../src/index.ts';
 import type { FinderDecision } from '../src/trades/card.ts';
 import { dealable } from '../src/trades/facts.ts';
-import { newsFor } from '../src/lineup/news.ts';
+import { newsFor } from '../src/news.ts';
 import { refusedRun } from './refused.ts';
 import { sleeperJudge } from './judge.ts';
 

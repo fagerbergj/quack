@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
-import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
-import { replayJudge } from '@quack/eval';
 import { buildEvidence, type Evidence } from '@quack/judge';
 import type { RecordedSession } from '@quack/sdk';
-import { contractDeclaration, kinds, manifest, recordedSpecInputs, type ContractSpec } from '../src/index.ts';
-import { fakeClef } from './clef.ts';
+import { contractDeclaration, kinds, recordedSpecInputs, type ContractSpec } from '../src/index.ts';
 import { scheduleSpecV1 } from './fixtures.ts';
+import { judged } from './judging.ts';
 
 
 // Approved contracts as they were sealed: two whole specs, and two documents whose specs are not kept here.
@@ -69,21 +67,10 @@ test("a choice's whys are the writer's account: an unanswered question, a missin
 });
 
 test('the lifecycle spec asks the judge model each guarantee and the decision model nothing', async (t) => {
-  const judge = fauxProvider({ provider: 'judge', models: [{ id: 'j' }] });
-  judge.setResponses(Array.from({ length: 20 }, () => () => fauxAssistantMessage(JSON.stringify({ choice: 'yes', confidence: 0.9, reason: 'the evidence shows it' }))));
-  const models = createModels();
-  models.setProvider(judge.provider);
-  const clef = await fakeClef(t, () => 'no');
-  models.setProvider(clef.provider);
-  const content = JSON.stringify(lifecycle);
-  const inputs = await inputsOf(lifecycle);
-  const { rows } = await replayJudge({
-    cases: [{ case: 'lifecycle', kind: 'contract.spec', checks: ['meets_intent'], content, inputs }],
-    arms: [{ label: 'clef', adapters: manifest.evalAdapters!, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }],
-    repeat: 1, concurrency: 1, models, judgeModel: { provider: 'judge', modelId: 'j' },
-  });
+  const { check, asked, metrics } = await judged(t, lifecycle, ['meets_intent'], () => 'no', { choice: 'yes', reason: 'the evidence shows it' });
   const ev = await evidenceOf(lifecycle);
-  assert.deepEqual(rows.map((r) => [r.check, r.met, r.clef, r.esc]), [['meets_intent', 1, 0, ev.guarantee.length]]);
+  const k = check('meets_intent');
+  assert.deepEqual([k.id, k.met, metrics.clefSettled, metrics.escalated], ['meets_intent', true, 0, ev.guarantee.length]);
   assert.deepEqual(Object.keys(ev), ['facts', 'guarantee'], 'no definition, purpose or non-goal scope is split');
-  assert.equal(clef.asked.flat().length, 0);
+  assert.equal(asked.length, 0);
 });

@@ -1,27 +1,16 @@
 import { useContext } from 'react';
 import type { SealedArtifact } from '../../api.ts';
 import { SessionKeyContext } from '../../extension.ts';
-import { Full, JOBS, titleOf } from './cards.tsx';
+import { Full, titleOf } from './cards.tsx';
 import { TitleTick, Verdict } from './parts.tsx';
-import { LineupCard, type Card } from './Sleeper.tsx';
+import { LineupCard, type Card } from './LineupCard.tsx';
 import type { Result } from './week.ts';
 
-/** The card a sealed sleeper.cards artifact holds, or undefined when it is not JSON of a known kind. */
-export function cardOf(a: SealedArtifact): Record<string, any> | undefined {
-  if (a.kind !== 'sleeper.cards') return undefined;
-  try {
-    const c = JSON.parse(a.content ?? '') as Record<string, any> | null;
-    return c && Object.hasOwn(JOBS, c.kind) ? c : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 // Shape mismatches throw while drawing; ArtifactBoundary then shows the JSON tree.
-export function SleeperCard({ a, card }: { a: SealedArtifact; card: Record<string, any> }) {
+export function SleeperCard({ a, card }: { a: SealedArtifact; card: Record<string, unknown> }) {
   const key = useContext(SessionKeyContext) ?? '';
-  if (card.kind === 'lineup') return <LineupCard card={card as Card} artifact={a} sessionKey={key} />;
-  const r: Result = { key, week: card.week, job: card.kind, running: false, artifact: a, card };
+  if (card.kind === 'lineup') return <LineupCard card={card as unknown as Card} artifact={a} sessionKey={key} />;
+  const r: Result = { key, week: card.week as number, job: String(card.kind), running: false, artifact: a, card };
   const title = titleOf(r);
   return (
     <article aria-label={title} className="overflow-hidden rounded-[22px] border border-line bg-surface shadow-card">

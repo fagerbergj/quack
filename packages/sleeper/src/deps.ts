@@ -1,6 +1,6 @@
 import { appEndpoint, evalNowMs } from '@quack/sdk';
 import { createSleeperClient } from './client.ts';
-import { exaNews } from './lineup/news.ts';
+import { exaNews } from './news.ts';
 import type { LineupDeps } from './lineup/workflow.ts';
 import type { MarketFetch, NewsSearch, SleeperClient, SleeperPlayers } from './ports.ts';
 import { fantasyCalcMarket } from './signals.ts';

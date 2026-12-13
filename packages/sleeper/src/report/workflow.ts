@@ -2,7 +2,7 @@ import type { Schema } from '@earendil-works/pi-schema';
 import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import type { Declaration, Inputs, Rubric } from '@quack/judge';
 import { defineWorkflow, Wait, type StepContext } from '@quack/workflows';
-import { newsLink, subjectNews } from '../lineup/news.ts';
+import { newsLink, subjectNews } from '../news.ts';
 import { liveLeague } from '../snapshot.ts';
 import { kickoffTimes } from '../games.ts';
 import { cardSteps } from '../job.ts';

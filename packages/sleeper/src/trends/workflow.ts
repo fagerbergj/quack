@@ -1,7 +1,7 @@
 import { arr, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
 import { defineWorkflow } from '@quack/workflows';
 import { CONTEXT_LEGEND, contextTail } from '../context.ts';
-import { newsLink, subjectNews } from '../lineup/news.ts';
+import { newsLink, subjectNews } from '../news.ts';
 import type { StoredSnapshot } from '../ports.ts';
 import type { LineupDeps } from '../lineup/workflow.ts';
 import { buildTrendsCard, KINDS, TEXT_MAX, when, type TrendsDecision } from './card.ts';

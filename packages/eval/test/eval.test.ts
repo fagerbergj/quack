@@ -10,11 +10,10 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { obj } from '@earendil-works/pi-schema';
 import { defineDoc, defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import { artifactsExtension, attachVerdict, MODEL_RETRY, seal, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
+import { artifactsExtension, attachVerdict, seal, type ArtifactKind } from '@quack/sdk';
 import { defineWorkflow, runWorkflow, workflowExtension } from '@quack/workflows';
-import { openSession, outageRetry } from '@quack/session';
-import { asJudged, itemFrom, langfuse, publish, readSession, replay, replayJudge, scoresOf, summarize, type ReplayResult, type SessionRecord } from '../src/index.ts';
-import { REPLAY_OUTAGE_HOURS } from '../src/replay.ts';
+import { openSession } from '@quack/session';
+import { asJudged, langfuse, readSession } from '../src/index.ts';
 
 const dirs: string[] = [];
 after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
@@ -55,7 +54,7 @@ async function recordedSession(notes = ['v1 note']) {
   return dir;
 }
 
-test('a recorded session reads back without resuming it, and becomes a dataset item with its world pinned', async () => {
+test('a recorded session reads back without resuming it, with workspace reads confined to the workspace', async () => {
   const dir = await recordedSession();
   const record = await readSession(dir);
   assert.deepEqual(record.inputs, ['Write the note.']);
@@ -66,12 +65,7 @@ test('a recorded session reads back without resuming it, and becomes a dataset i
   assert.deepEqual(record.outcome, { status: 'done', answer: 'Noted.' });
   assert.equal(record.turns, 3);
   assert.deepEqual(record.artifacts['test.note'].map((v) => [v.version, v.content, v.verdict]), [[1, 'v1 note', { score: 0.9, passed: true, limitReached: false }]]);
-
-  const item = itemFrom(record, { agent: 'noter', served: new Set(['acme.world']), label: 'bad' });
-  assert.deepEqual(item.input, { inputs: ['Write the note.'], pins: { 'acme.world': { seen: 'pr head abc' } }, asks: { answers: [], verdicts: [] } }, 'extension docs are pinned; pi and quack bookkeeping are not');
-  assert.deepEqual((item.expectedOutput as { artifacts: Record<string, unknown> }).artifacts['test.note'], { version: 1, content: 'v1 note', score: 0.9, passed: true, limitReached: false });
-  assert.equal((item.metadata as { label?: string }).label, 'bad');
-  assert.equal(item.id, itemFrom(record, { agent: 'noter', served: new Set(['acme.world']) }).id, 'the id follows the inputs, so re-adding a session replaces its item');
+  assert.deepEqual(record.docs['acme.world'], { seen: 'pr head abc' });
 });
 
 test('readSession rolls up turns and token usage from subagent conversations while keeping inputs and outcome root-only', async () => {
@@ -166,20 +160,6 @@ test('a judged version reads a clone\'s files as its commit held them at the sea
   assert.equal(await judged.readFile!('../repo/src/a.ts'), undefined, 'nothing outside the workspace');
 });
 
-test('a judge replay of an earlier version shows its adapter the session only up to that version, so equal content later is not mistaken for it', async () => {
-  const dir = await recordedSession(['A', 'B', 'A']);
-  const seen: number[][] = [];
-  const rubric = { name: 'n', version: 1, threshold: 0.5, criteria: [{ id: 'c', checks: [{ id: 'k', label: 'k', weight: 'gate' as const, code: () => ({ met: 1 }) }] }] };
-  const adapter: EvalAdapter = { kind: 'test.note', judge: { rubric, declaration: { scopes: {}, checks: {} }, inputs: async (s) => (seen.push(s.artifacts['test.note'].map((v) => v.version)), {}) } };
-  const judge = fauxProvider({ provider: 'judge', models: [{ id: 'j' }] });
-  const models = createModels();
-  models.setProvider(judge.provider);
-  const cases = [{ case: 'first', kind: 'test.note', session: dir, version: 1 }, { case: 'last', kind: 'test.note', session: dir }];
-  await replayJudge({ cases, arms: [{ label: 'a', adapters: [adapter] }], repeat: 1, concurrency: 1, models, judgeModel: { provider: 'judge', modelId: 'j' } });
-  // Cases are prepared concurrently, so the order they are seen in is not fixed.
-  assert.deepEqual(seen.sort((a, b) => a.length - b.length), [[1], [1, 2, 3]]);
-});
-
 async function fakeLangfuse(answer: (method: string, path: string) => [number, unknown] | undefined = () => undefined) {
   const calls: Array<{ method: string; path: string; auth: string | undefined; body: unknown }> = [];
   const server = createServer((req, res) => {
@@ -210,95 +190,7 @@ test('datasets are created once, items upsert, and every page of items is read',
   assert.deepEqual(calls[2].body, { datasetName: 'reviewer bench', id: 'a', input: 1 });
 });
 
-const result: ReplayResult = {
-  item: { id: 'item-1', input: { inputs: ['x'], pins: {} } },
-  seconds: 42,
-  record: { inputs: ['x'], outcome: { status: 'done', answer: 'ok' }, turns: 7, usage: { input: 100, output: 20, cacheRead: 900 }, docs: {}, runs: [],
-    artifacts: { 'github.review': [{ kind: 'github.review', version: 1, hash: 'h', content: 'v1', sealedAt: 0, verdict: { score: 0.6, passed: false } }, { kind: 'github.review', version: 2, hash: 'h2', content: 'v2', sealedAt: 0, verdict: { score: 0.95, passed: true } }] } },
-  captured: [{ event: 'APPROVE' }],
-  codeScores: {},
-  asks: [],
-  stopped: false,
-};
-
-test('a replay is published as a trace with its scores and linked into the run', async () => {
-  const { calls, client } = await fakeLangfuse();
-  const scores = await publish(client, 'candidate-a', result);
-  assert.deepEqual(scores, { checker_score: 0.95, passed: 1, revisions: 2, turns: 7, seconds: 42, input_tokens: 1000, output_tokens: 20, delivered: 1, answered: 1 });
-  const [otel, ingest, link] = calls;
-  assert.equal(otel.path, '/api/public/otel/v1/traces', 'the trace goes over OpenTelemetry, the only trace path Langfuse v4 events_only accepts');
-  type OtelBody = { resourceSpans: Array<{ scopeSpans: Array<{ spans: Array<{ traceId: string; attributes: Array<{ key: string; value: { stringValue: string } }> }> }> }> };
-  const span = (otel.body as OtelBody).resourceSpans[0].scopeSpans[0].spans[0];
-  assert.match(span.traceId, /^[0-9a-f]{32}$/);
-  const attrs = Object.fromEntries(span.attributes.map((a) => [a.key, a.value.stringValue]));
-  assert.equal(attrs['langfuse.trace.name'], 'eval candidate-a');
-  assert.deepEqual(JSON.parse(attrs['langfuse.observation.input']), { inputs: ['x'], pins: {} }, 'the item is the input');
-  assert.equal(JSON.parse(attrs['langfuse.observation.output']).artifacts['github.review'], 'v2', 'the final version is the output');
-  type IngestBody = { batch: Array<{ type: string; body: { name: string; value: number; traceId: string } }> };
-  const batch = (ingest.body as IngestBody).batch;
-  assert.equal(batch.some((e) => e.type === 'trace-create'), false);
-  assert.deepEqual(batch.map((e) => [e.body.name, e.body.value, e.body.traceId === span.traceId]).slice(0, 2), [['checker_score', 0.95, true], ['passed', 1, true]]);
-  assert.deepEqual(link.body, { runName: 'candidate-a', datasetItemId: 'item-1', traceId: span.traceId });
-});
-
 test('an ingestion that partly fails is an error, not a silent gap in the experiment', async () => {
   const { client } = await fakeLangfuse((_m, path) => (path === '/api/public/ingestion' ? [207, { successes: [], errors: [{ id: 'x-passed', status: 400, message: 'bad body' }] }] : undefined));
-  await assert.rejects(publish(client, 'run', result), /langfuse ingest: 1 of 9 events failed; first x-passed: 400 bad body/);
-});
-
-test('a runtime that exits at startup ends the replay at once with its error, not at the deadline', async () => {
-  const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, { deployment: '/nonexistent/deployment.json', agent: '/nonexistent/agent.json' }, []);
-  assert.match(r.error ?? '', /^runtime exited with 1: .*nonexistent\/deployment\.json/);
-  assert.deepEqual(r.record.outcome, { status: 'pending' });
-});
-
-test('a runtime killed by a signal also ends the replay at once', async () => {
-  const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, { deployment: '/dev/null', agent: '/dev/null', env: { NODE_OPTIONS: '--import=data:text/javascript,process.kill(process.pid,9)' } }, []);
-  assert.match(r.error ?? '', /^runtime exited with SIGKILL/);
-  assert.deepEqual(r.record.outcome, { status: 'pending' });
-});
-
-test('every replay spawns its runtime with a session key of its own: the item id plus a per-run suffix', async () => {
-  const report = 'process.stderr.write(`Error: key ${process.env.QUACK_SESSION_KEY}\\n`);process.exit(1)';
-  const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, { deployment: '/dev/null', agent: '/dev/null', env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(report)}` } }, []);
-  assert.match(r.error ?? '', /key eval:x:[0-9a-f]{8}$/);
-});
-
-test('every replay spawns its runtime with a short model outage window, so a dead model fails the item instead of parking for hours', async () => {
-  const report = 'process.stderr.write(`Error: window ${process.env.QUACK_MODEL_OUTAGE_HOURS}\\n`);process.exit(1)';
-  const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, { deployment: '/dev/null', agent: '/dev/null', env: { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(report)}` } }, []);
-  assert.match(r.error ?? '', new RegExp(`window ${REPLAY_OUTAGE_HOURS}$`));
-  assert.ok(outageRetry(REPLAY_OUTAGE_HOURS).maxRetries <= MODEL_RETRY.maxRetries);
-});
-
-test('a labelled case scores whether the replay blocked it, so a passing review that misses a known defect still counts as a miss', () => {
-  const withLabel = (label: string, content: string): ReplayResult => ({ ...result, item: { ...result.item, metadata: { label } }, record: { ...result.record, artifacts: { 'github.review': [{ ...result.record.artifacts['github.review'][1], content }] } } });
-  const blocks = (f: Record<string, string>) => f['github.review'].includes('request_changes');
-  assert.equal(scoresOf(withLabel('bad', 'request_changes'), blocks).caught, 1);
-  assert.equal(scoresOf(withLabel('bad', 'approve'), blocks).caught, 0);
-  assert.equal(scoresOf(withLabel('good', 'request_changes'), blocks).false_block, 1);
-  assert.equal(scoresOf(withLabel('good', 'approve'), blocks).false_block, 0);
-  assert.equal('caught' in scoresOf(result, blocks), false, 'an unlabelled case has no catch score');
-});
-
-test('a run summary counts catches and false blocks only over the cases labelled for them', () => {
-  const rows: Record<string, number>[] = [
-    { caught: 1, passed: 1, turns: 10, seconds: 100, input_tokens: 5 },
-    { caught: 0, passed: 1, turns: 30, seconds: 300, input_tokens: 9 },
-    { false_block: 1, passed: 0, turns: 20, seconds: 200, input_tokens: 7 },
-    { passed: 1, turns: 40, seconds: 400, input_tokens: 1 },
-  ];
-  assert.equal(summarize(rows), 'caught 1/2 bad, false blocks 1/1 good, passed 3/4, median turns 30, median seconds 300, median input_tokens 7');
-});
-
-test('a researcher session becomes an item that replays against the live web, because no service can serve its recorded fetches', async () => {
-  const sources = { sources: [{ id: 's1', url: 'https://example.com/a', fetchedAt: 5, hash: 'h1', chars: 40 }] };
-  const record = { inputs: ['What is X?'], outcome: { status: 'pending' }, turns: 1, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts: {}, docs: { 'research.sources': sources, 'quack.workflow': {} }, runs: [] } as SessionRecord;
-  const item = itemFrom(record, { agent: 'researcher', served: new Set(['github.pr']) });
-  assert.deepEqual(item.input, { inputs: ['What is X?'], pins: {}, asks: { answers: [], verdicts: [] } });
-  assert.deepEqual((item.metadata as { unpinned?: string[] }).unpinned, ['research.sources'], 'the item says plainly what a replay reads live');
-  // The replay gets as far as starting a runtime (which exits on this stub) rather than refusing the item.
-  const stub = encodeURIComponent('process.stderr.write("Error: started\\n");process.exit(1)');
-  const r = await replay(item, { deployment: '/dev/null', agent: '/dev/null', env: { NODE_OPTIONS: `--import=data:text/javascript,${stub}` } }, []);
-  assert.match(r.error ?? '', /runtime exited with 1: Error: started/);
+  await assert.rejects(client.ingest([{ id: 'x-passed', type: 'score-create', body: { id: 'x-passed', traceId: 't', name: 'passed', value: 1 } }]), /langfuse ingest: 1 of 1 events failed; first x-passed: 400 bad body/);
 });

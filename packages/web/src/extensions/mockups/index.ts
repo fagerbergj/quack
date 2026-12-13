@@ -1,10 +1,11 @@
-import { createElement } from 'react';
+import { createElement, lazy } from 'react';
 import type { SealedArtifact } from '../../api.ts';
 import { BLUE, plain, type Extension } from '../../extension.ts';
 import { VersionMark } from '../../StatusIcon.tsx';
 import { mockupRecords, mockupRowOf, mockupVersions, standOf } from './api.ts';
-import { Mockups } from './Mockups.tsx';
 import { ApprovedMockup, ChangesRequestedCard, MockupStudio, StandaloneMockup } from './Studio.tsx';
+
+const Mockups = lazy(() => import('./Mockups.tsx').then((m) => ({ default: m.Mockups })));
 
 const KIND = 'mockup.html';
 const NAMES: Record<string, string> = { 'mockup.approved': 'Approval', 'mockup.changes': 'Changes requested' };

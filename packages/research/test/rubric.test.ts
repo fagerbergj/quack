@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createModels, fauxProvider } from '@earendil-works/pi-ai';
-import { replayJudge } from '@quack/eval';
-import { buildEvidence, CONFIDENT_ONLY, decisionModelTokens, rejudge, type Verdict } from '@quack/judge';
+import { runJudgeTrial, type BlobStore } from '@quack/eval';
+import { buildEvidence, CONFIDENT_ONLY, decisionModelTokens, type Verdict } from '@quack/judge';
 import { fakeClef } from '../../contracts/test/clef.ts';
 import { inputsOf, manifest, reportDeclaration, researchRubric, type SourceRecord } from '../src/index.ts';
 import { linksOf, linksRetrieved, pageKey, type FetchLog } from '../src/links.ts';
@@ -169,12 +169,15 @@ async function judged(t: Parameters<typeof fakeClef>[0], md: string): Promise<Ve
   models.setProvider(fauxProvider({ provider: 'judge', models: [{ id: 'j' }] }).provider);
   const clef = await fakeClef(t, undefined, flawed);
   models.setProvider(clef.provider);
-  let verdict: Verdict | undefined;
-  await replayJudge({
-    cases: [{ case: 'ducks', kind: 'research.report', content: md, inputs: inputsOf(md, [{ id: 's1', url: 'https://birds.test/mallards', fetchedAt: 1, hash: 'h' }], []) }],
-    arms: [{ label: 'clef', adapters: manifest.evalAdapters!, rejudge: async (...a) => (verdict = await rejudge(...a)), decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }],
-    repeat: 1, concurrency: 1, models, judgeModel: { provider: 'judge', modelId: 'j' },
-  });
+  const inputsJson = JSON.stringify(inputsOf(md, [{ id: 's1', url: 'https://birds.test/mallards', fetchedAt: 1, hash: 'h' }], []));
+  const blobs = { getText: () => inputsJson } as unknown as BlobStore;
+  const { verdict } = await runJudgeTrial(
+    { id: 'c', datasetId: 'd', hash: 'h', title: 'ducks', track: 'judge', tags: [], body: { artifactKind: 'research.report', versions: [{ version: 1, content: md, evidenceInputsBlob: 'inline' }] }, labels: {}, provenance: { capturedAt: '' }, draft: false, createdAt: '' },
+    { track: 'judge', artifactKind: 'research.report', judgeModel: { provider: 'judge', modelId: 'j' }, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } },
+    { track: 'judge' },
+    { adapters: manifest.evalAdapters!, models, blobs, rateOf: () => undefined },
+    'ducks',
+  );
   return verdict!;
 }
 

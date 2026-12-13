@@ -1,7 +1,7 @@
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
-import { CAUSES, CONFIDENT_ONLY, PASS_ONLY, passingOptions, type Cause, type CheckDecl } from '@quack/judge';
+import { CONFIDENT_ONLY, PASS_ONLY, passingOptions, type Cause, type CheckDecl } from '@quack/judge';
 
-export { CAUSES, type Cause };
+export type { Cause };
 
 /** An item under decision-only: the decision model's pass or standing no, `held` when a CONFIDENT_ONLY check's item was unsure, an escalation (unanswered) by cause, or `unasked` once its check had decided. */
 export type Outcome = 'pass' | 'no' | 'held' | Cause | 'unasked';

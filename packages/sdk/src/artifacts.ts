@@ -328,10 +328,31 @@ export function createDeliverArtifactTool(kinds?: ArtifactKind[]): ToolRegistrat
   }) as ToolRegistration;
 }
 
-const fileWraps = (getKinds: () => ArtifactKind[]) => [
-  wrapTool(createWriteTool() as ToolRegistration, (t) => validateAfter(t, getKinds)),
-  wrapTool(createEditTool() as ToolRegistration, (t) => validateAfter(t, getKinds)),
-  wrapTool(createBashTool() as ToolRegistration, (t) => trackBashWrites(t, getKinds)),
+type KindSource = () => ArtifactKind[];
+const ARTIFACT_SOURCES = Symbol('quack.artifact.sources');
+type TrackedTool = ToolRegistration & { [ARTIFACT_SOURCES]?: KindSource[] };
+
+function dedupeKinds(sources: readonly KindSource[]): ArtifactKind[] {
+  const byKind = new Map<string, ArtifactKind>();
+  for (const get of sources) for (const k of get()) byKind.set(k.kind, k);
+  return [...byKind.values()];
+}
+
+// Coalesces multiple artifact extensions onto one wrapper per tool so write/edit/bash validate and commit each kind once.
+function wrapOnce(tool: ToolRegistration, getKinds: KindSource, build: (base: ToolRegistration, all: KindSource) => ToolRegistration): ToolRegistration {
+  const existing = (tool as TrackedTool)[ARTIFACT_SOURCES];
+  if (existing) {
+    existing.push(getKinds);
+    return tool;
+  }
+  const sources: KindSource[] = [getKinds];
+  return Object.assign(build(tool, () => dedupeKinds(sources)), { [ARTIFACT_SOURCES]: sources });
+}
+
+const fileWraps = (getKinds: KindSource) => [
+  wrapTool(createWriteTool() as ToolRegistration, (t) => wrapOnce(t, getKinds, validateAfter)),
+  wrapTool(createEditTool() as ToolRegistration, (t) => wrapOnce(t, getKinds, validateAfter)),
+  wrapTool(createBashTool() as ToolRegistration, (t) => wrapOnce(t, getKinds, trackBashWrites)),
 ];
 
 /** Root-only delivery extension exposing `artifact_schema` and `deliver_artifact` (plus file write/edit/bash validation wrappers for file-backed kinds). */

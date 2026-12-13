@@ -19,15 +19,9 @@ export { createScheduler, type RunScheduler, type SchedulerOptions, type TrialEx
 export { settingsProblems, type EvalSettings } from './settings.ts';
 export type * from './types.ts';
 
-// Preserved helpers used by extension test suites (@quack/contracts, @quack/research, @quack/sleeper).
-export { itemFrom, type Label } from './dataset.ts';
+// Shared session/driver/adapter helpers used by extension test suites and the eval service.
 export { langfuse, type DatasetItem, type Langfuse, type LangfuseConfig } from './langfuse.ts';
 export { asJudged, readSession, type SessionRecord } from './record.ts';
-export { candidateAt, replay, type Candidate, type EvalService, type EvalServices, type ItemInput, type ReplayResult } from './replay.ts';
-export { publish, scoresOf, summarize, type Blocks } from './report.ts';
-export { adaptersOf, adapterScores, blocksOf, servicesOf } from './adapters.ts';
-export { countsOf, tally } from './escalation-report.ts';
+export { adaptersOf, adapterScores, blocksOf, servicesOf, type Blocks, type EvalService, type EvalServices } from './adapters.ts';
 export { outcomes, type Outcome } from './decision-only.ts';
-export { armAt, budget, causesOf, loadArm, packagesTar, replayJudge, table, type Arm, type Case, type Row } from './judge-replay.ts';
 export { drive, driveTool, stopChild, untilSettled, type Answered, type Invocation, type Policy, type Settled, type Verdict } from './driver.ts';
-export { eachArm, eachItem, type Failure } from './pool.ts';

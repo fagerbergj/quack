@@ -1,5 +1,5 @@
 import type { SleeperClient } from '../client.ts';
-import { newsFor } from '../lineup/news.ts';
+import { newsFor } from '../news.ts';
 import { ownerTeam, round2, UNAVAILABLE, type FactsDeps, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import type { LeagueSnap, SleeperMatchup, SleeperPlayers, SleeperRoster } from '../ports.ts';
 import { playerName, record, remainingWeeks, standings, teamNames, teamOf, weekPhase, type Standing } from './week.ts';

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { expandProfiles } from '@quack/sdk';
 import { declaredEnv, deploymentEnv, resolveExtensions } from '@quack/session';
 import { catalog, crossSession, declaredApps, deploymentExtensions, loadManifests, buildCatalog, manifests } from '../src/catalog.ts';
 
@@ -29,13 +28,13 @@ test('the manifest-built catalog has the old entry names and deployment env', ()
   assert.deepEqual(deploymentEnv(deploymentExtensions), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY']);
 });
 
-const shippedDefs = () => readdirSync(agentsDir).flatMap((dir) => {
-  const def = JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')) as Record<string, unknown>;
-  return [{ name: dir, def }, ...expandProfiles(def).map((p) => ({ name: p.name, def: p.definition }))];
-});
+const shippedDefs = () => readdirSync(agentsDir).map((dir) => ({
+  name: dir,
+  def: JSON.parse(readFileSync(fileURLToPath(new URL(`${dir}/agent.json`, agentsDir)), 'utf8')) as Record<string, unknown>,
+}));
 
 // Gates run in install order, so an agent whose judged work a later gate delivers must install the judge first.
-test('every shipped agent and profile that enables the judge installs it before the extensions that deliver what it judges', () => {
+test('every shipped agent that enables the judge installs it before the extensions that deliver what it judges', () => {
   const judged = shippedDefs().filter(({ def }) => 'judge' in ((def.extensions as Record<string, unknown>) ?? {}));
   const names = judged.map((j) => j.name);
   assert.ok(names.includes('quack'), `judged agents: ${names.join(', ')}`);

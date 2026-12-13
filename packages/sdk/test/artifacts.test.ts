@@ -166,3 +166,56 @@ test('unsubmitted names deliver_artifact when a kind omits a dedicated legacy su
   assert.match(msg, /Call deliver_artifact \(type: "test\.mockup"\)/);
   assert.doesNotMatch(msg, /undefined/);
 });
+
+test('composing artifactDeliveryExtension with multiple artifactsExtension wraps write/edit/bash once without duplicate reads or errors', async () => {
+  const kindA: ArtifactKind = {
+    kind: 'test.dedupe.a',
+    path: 'artifacts/a.md',
+    validate: (text) => (text.startsWith('# ') ? [] : ['missing heading']),
+  };
+  const kindB: ArtifactKind = {
+    kind: 'test.dedupe.b',
+    path: 'artifacts/b.md',
+    validate: (text) => (text.trim().length > 0 ? [] : ['empty']),
+  };
+
+  type Wrap = { tool: string; wrap: (t: ToolRegistration) => ToolRegistration };
+  const exts = [artifactDeliveryExtension(), artifactsExtension([kindA]), artifactsExtension([kindB])] as unknown as Array<{ wraps?: Wrap[] }>;
+  const compose = (name: string, base: ToolRegistration) =>
+    exts.flatMap((e) => e.wraps ?? []).filter((w) => w.tool === name).reduce((t, w) => w.wrap(t), base);
+
+  let reads = 0;
+  let commits = 0;
+  const files: Record<string, string> = { 'artifacts/a.md': 'no heading', 'artifacts/b.md': 'ok' };
+  const doc = { kinds: {} as Record<string, { versions: SealedArtifact[]; written?: { hash: string; input: string } }> };
+  const baseApi = callApi(doc).api;
+  const api = {
+    ...baseApi,
+    commit: async (change: (tx: unknown) => unknown) => {
+      commits++;
+      return change({ doc: async () => doc });
+    },
+    env: {
+      readTextFile: async (p: string) => {
+        reads++;
+        return p in files ? { ok: true, value: files[p] } : { ok: false, error: { message: 'ENOENT' } };
+      },
+    },
+  } as unknown as ToolExecutionApi;
+
+  const baseWrite = { name: 'write', execute: async () => ({ output: [{ type: 'text', text: 'wrote' }] }) } as unknown as ToolRegistration;
+  const wrappedWrite = compose('write', baseWrite);
+  const writeRes = await wrappedWrite.execute({ path: 'artifacts/a.md' }, api, BACKGROUND_CONTEXT);
+  const notes = (writeRes.output ?? []).filter((p): p is { type: 'text'; text: string } => p.type === 'text' && p.text.includes('missing heading'));
+  assert.equal(notes.length, 1, 'validation note should be appended once');
+  assert.equal(reads, 1, 'write wrapper should read the file once');
+  assert.equal(commits, 1, 'write wrapper should commit written hash once');
+
+  reads = 0;
+  commits = 0;
+  const baseBash = { name: 'bash', execute: async () => ({ output: [{ type: 'text', text: 'ran' }] }) } as unknown as ToolRegistration;
+  const wrappedBash = compose('bash', baseBash);
+  await wrappedBash.execute({ command: 'echo hi' }, api, BACKGROUND_CONTEXT);
+  assert.equal(commits, 1, 'bash wrapper should commit changed hashes once');
+  assert.equal(doc.kinds['test.dedupe.b']?.written?.hash?.length, 64);
+});

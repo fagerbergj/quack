@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { test, type TestContext } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { decide, gated, person } from '@quack/sdk';
 import { createSessionServer, openSession } from '@quack/session';
-import { candidateAt, drive, eachArm, itemFrom, replay, type Answered, type Policy, type SessionRecord } from '../src/index.ts';
+import { drive, type Answered, type Policy } from '../src/index.ts';
 
 const ask = defineTool({
   name: 'ask', description: 'Ask the person', parameters: obj({}, { open: true }), replay: 'safe',
@@ -78,45 +75,4 @@ test('an agent that asks nothing runs every input to the end', async (t) => {
   const s = await served(t, ['One.', 'Two.']);
   assert.deepEqual(await run(s.url, ['a', 'b'], { verdicts: ['stop'] }), { stopped: false, log: [] });
   assert.match(s.seen[1], /"b"/);
-});
-
-test('a recorded session keeps its answers in the order asked and its verdicts on decided approvals', () => {
-  const q = (question: string, askedAt: number, choice: string | null) => ({ question, options: [], evidence: null, askedAt, answer: choice === null ? null : { choice, by: 'x', at: 0 }, closed: false });
-  const a = (requestedAt: number, verdict: { decision: string; reason: string | null } | null, withdrawn = false) => ({ tool: 'propose', args: {}, requestedAt, verdict: verdict && { ...verdict, by: 'x', at: 0 }, executing: false, done: false, withdrawn: withdrawn ? { at: 0, reason: 'superseded', supersededBy: null } : null });
-  const docs = {
-    'quack.questions': { items: { b: q('second', 2, 'no'), a: q('first', 1, 'yes'), c: q('open', 3, null) } },
-    'quack.approvals': { items: { y: a(2, { decision: 'reject', reason: 'Say why.' }), x: a(1, { decision: 'approve', reason: null }), z: a(3, null, true), w: a(4, null) } },
-  };
-  const record = { inputs: ['go', 'more'], outcome: { status: 'pending' }, turns: 0, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts: {}, docs, runs: [] } as unknown as SessionRecord;
-  assert.deepEqual((itemFrom(record, { agent: 'c', served: new Set() }).input as { asks: Policy }).asks, { answers: ['yes', 'no'], verdicts: ['approve', { reject: 'Say why.' }] });
-});
-
-test('one item\'s arms never run at once, whatever the concurrency', async () => {
-  for (const concurrency of [1, 2]) {
-    const live = new Set<string>();
-    const overlaps: string[] = [];
-    const { results } = await eachArm(['i1', 'i2', 'i3'], ['base', 'cand'], concurrency, async ({ item, arm }) => {
-      if ([...live].some((l) => l.startsWith(item) || concurrency === 1)) overlaps.push(`${item} ${arm} with ${[...live].join(',')}`);
-      live.add(`${item} ${arm}`);
-      await new Promise((r) => setImmediate(r));
-      live.delete(`${item} ${arm}`);
-      return `${item} ${arm}`;
-    });
-    assert.deepEqual(overlaps, [], `concurrency ${concurrency}`);
-    assert.equal(results.length, 6);
-  }
-});
-
-const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
-
-test('an arm at a ref replays on that ref\'s agent bundle and guides over this tree\'s runtime', async () => {
-  const show = (path: string) => execFileSync('git', ['show', `HEAD:${path}`], { cwd: ROOT, encoding: 'utf8' });
-  const c = candidateAt('HEAD', '/nonexistent/deployment.json', join(ROOT, 'agents/quack/agent.json'), [join(ROOT, 'packages/contracts/skills')]);
-  assert.equal(readFileSync(c.agent, 'utf8'), show('agents/quack/agent.json'));
-  assert.equal(readFileSync(join(c.runtime!, '../../../contracts/skills/rest.md'), 'utf8'), show('packages/contracts/skills/rest.md'));
-  // The copied runtime loads far enough to read its deployment, so its modules resolve inside the copy.
-  const r = await replay({ id: 'x', input: { inputs: ['go'], pins: {} } }, c, []);
-  assert.match(r.error ?? '', /nonexistent\/deployment\.json/);
-  assert.throws(() => candidateAt('HEAD', 'd', 'agents/quack/agent.json', [join(ROOT, 'agents')]), /guides must be directories under packages\//);
-  assert.deepEqual(candidateAt('.', 'd', 'a', ['packages/x']), { deployment: 'd', agent: 'a' });
 });

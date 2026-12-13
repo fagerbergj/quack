@@ -1,7 +1,7 @@
 import type { EvalAdapter, RecordedSession } from '@quack/sdk';
 import type { HistoryFacts } from './history/facts.ts';
 import { historyDeclaration, historyInputsOf, historyRubric } from './history/rubric.ts';
-import { cardsKind } from './lineup/card.ts';
+import { cardsKind } from './cards.ts';
 import type { Facts } from './lineup/facts.ts';
 import { lineupDeclaration, lineupInputsOf, lineupRubric } from './lineup/rubric.ts';
 import type { DigestFacts } from './report/digest.ts';

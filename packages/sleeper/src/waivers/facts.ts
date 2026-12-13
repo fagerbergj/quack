@@ -1,8 +1,8 @@
 import { NotFound, type SleeperClient } from '../client.ts';
-import { contextLines, faDepth, fetchWeekBundle, starterBar } from '../context.ts';
+import { basePlayer, contextLines, faDepth, fetchWeekBundle, starterBar } from '../context.ts';
 import { CLOSE_GAP, ownerTeam, POSITIONS, ptsKey, round2, UNAVAILABLE, type LineupInput, type NewsItem } from '../lineup/facts.ts';
 import { TRENDING_LIMIT } from '../trends/facts.ts';
-import { newsFor, type Searchable } from '../lineup/news.ts';
+import { newsFor, type Searchable } from '../news.ts';
 import { fits, lineupSlots } from '../lineup/slots.ts';
 import type { LeagueSnap, MarketFetch, MarketMap, SleeperGame, SleeperPlayers, SleeperResearch, SleeperRoster, SleeperUser, StatMap } from '../ports.ts';
 import { leagueActivity, pickMarket, scanBreakouts, type BreakoutSignal, type TeamActivity } from '../signals.ts';
@@ -77,10 +77,8 @@ export function byeWeeks(schedule: SleeperGame[]): Map<string, number> {
 }
 
 export function wplayer(id: string, dump: SleeperPlayers, proj: StatMap, key: string, byes: Map<string, number>): WPlayer {
-  const p = dump[id] ?? {};
-  const pos = p.position ?? '';
-  const team: string | null = p.team ?? (pos === 'DEF' ? id : null);
-  return { id, name: [p.first_name, p.last_name].filter(Boolean).join(' ') || id, pos, team, inj: p.injury_status ?? null, proj: round2(proj[id]?.[key] ?? 0), bye: (team && byes.get(team)) || null };
+  const base = basePlayer(id, dump, proj, key);
+  return { ...base, bye: (base.team && byes.get(base.team)) || null };
 }
 
 /** `wplayer` with the season rate from `stats`, when he has played. */
