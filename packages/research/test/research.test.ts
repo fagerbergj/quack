@@ -13,7 +13,7 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts } from '@quack/sdk';
 import { findingItems } from '@quack/sdk/report';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
-import { readSession, replayJudge } from '@quack/eval';
+import { readSession } from '@quack/eval';
 import { manifest as judgeManifest, type Inputs, type JudgeConfig } from '@quack/judge';
 import { formatResults, htmlToText, isPublicAddress, manifest, reportInputs, researchSessionExtensions, safeGet, sourceText, SourcesDoc, validateReport } from '../src/index.ts';
 

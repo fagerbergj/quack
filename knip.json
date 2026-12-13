@@ -21,9 +21,7 @@
     },
     "packages/eval": {
       "entry": [
-        "src/main.ts",
-        "src/replay-judge.ts",
-        "src/escalation-report.ts"
+        "src/main.ts"
       ]
     },
     "packages/runtime": {

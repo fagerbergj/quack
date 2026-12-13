@@ -509,10 +509,10 @@ describe('Evals', () => {
     }));
   });
 
-  test('populates eval-target-list datalist with agents, profiles, and workflows', async () => {
+  test('populates eval-target-list datalist with agents and workflows', async () => {
     const baseFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted', profiles: ['quack.reviewer', 'quack.implementer'] }] });
+      if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
       if (url === 'workflows') return Response.json({ workflows: [{ name: 'sleeper.lineup' }] });
       return baseFetch(url, init);
     });
@@ -525,6 +525,6 @@ describe('Evals', () => {
     const agentInput = screen.getByLabelText('Agent');
     expect(agentInput).toHaveAttribute('list', 'eval-target-list');
     const options = Array.from(document.querySelectorAll('#eval-target-list option')).map((o) => o.getAttribute('value'));
-    expect(options).toEqual(['quack', 'quack.implementer', 'quack.reviewer', 'sleeper.lineup']);
+    expect(options).toEqual(['quack', 'sleeper.lineup']);
   });
 });

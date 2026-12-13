@@ -62,3 +62,9 @@ export function sessionTitle(s: Nameable): SessionTitle {
   const scope = EXTENSIONS.map((e) => e.scope?.(s.key)).find(Boolean);
   return { repo: n.repo, number: n.num, text: n.title, full: n.full, icon: kind.icon, tint: kind.tint, kind: kind.label, scope };
 }
+
+// The display title as one string, e.g. "#1927 Add retries"; the full key stays in the row's tooltip.
+export function titleOf(s: Nameable): string {
+  const t = sessionTitle(s);
+  return [t.repo, t.number, t.text].filter(Boolean).join(' ');
+}

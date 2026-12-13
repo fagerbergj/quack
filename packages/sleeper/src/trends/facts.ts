@@ -1,7 +1,7 @@
 import type { Json, SleeperClient } from '../client.ts';
 import { contextLines, fetchRecent } from '../context.ts';
 import { POSITIONS, ptsKey, type LineupInput, type NewsItem } from '../lineup/facts.ts';
-import { newsFor, type Searchable } from '../lineup/news.ts';
+import { newsFor, type Searchable } from '../news.ts';
 import type { MarketFetch } from '../ports.ts';
 import { fetchMarketFor, scanBreakouts, scanRosterMovers, type BreakoutSignal, type RosterMover } from '../signals.ts';
 

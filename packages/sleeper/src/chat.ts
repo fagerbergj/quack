@@ -5,7 +5,7 @@ import { latestRun, type Chat, type Workflow } from '@quack/workflows';
 import type { SleeperClient } from './client.ts';
 import { sessionClient, sessionNews } from './deps.ts';
 import type { NewsItem } from './lineup/facts.ts';
-import type { Searchable } from './lineup/news.ts';
+import type { Searchable } from './news.ts';
 
 export const CHAT_PROMPT = `You answer follow-up questions about one Sleeper football job: its latest result and the facts it was built from.
 

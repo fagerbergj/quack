@@ -111,7 +111,7 @@ function SessionInfo({ sessionKey, agent, created, activity }: { sessionKey: str
   const [updated, setUpdated] = useState<{ key: string; data: SessionModel } | null>(null);
   useEffect(() => onSessionModelChange((key, data) => { if (key === sessionKey) setUpdated({ key, data }); }), [sessionKey]);
   const current = updated?.key === sessionKey ? updated.data : loaded;
-  const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent || a.profiles?.includes(agent ?? ''))?.model;
+  const model = current.resolvedModel ?? current.model ?? agents.find((a) => a.name === agent)?.model;
   if (!agent && !created) return null;
   const [provider, id] = model?.includes('/') ? [model.slice(0, model.indexOf('/')), model.slice(model.indexOf('/') + 1)] : [undefined, model];
   const rows: Array<[string, ReactNode]> = [

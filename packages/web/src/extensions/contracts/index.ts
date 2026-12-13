@@ -1,12 +1,13 @@
-import { createElement } from 'react';
+import { createElement, lazy } from 'react';
 import type { SealedArtifact } from '../../api.ts';
 import { BLUE, plain, type Extension } from '../../extension.ts';
 import { ChangesAsked } from './Comments.tsx';
-import { Contracts } from './Contracts.tsx';
 import { parseSpec, specVersion } from './spec.ts';
 import { VersionMark } from '../../StatusIcon.tsx';
 import { contractOf, contractRecords, contractVersions, specNumbers, standOf } from './status.ts';
 import { ApprovedSpec, ContractStudio, Standalone } from './Studio.tsx';
+
+const Contracts = lazy(() => import('./Contracts.tsx').then((m) => ({ default: m.Contracts })));
 
 const KIND = 'contract.spec';
 // Open braces, a contract's declared shape; spaced to the full 24-unit width like the other nav icons.

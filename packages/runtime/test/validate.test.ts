@@ -108,13 +108,11 @@ test('validate checks contributed workflow specs and resolves legacy workflow sn
   assert.match(bad.failures[0]!, /workflow:bad\.wf.*unknown extension bogus/s);
 });
 
-test('validate checks agent profiles and resolves legacy pinned snapshots against profile aliases', async () => {
+test('validate resolves legacy pinned snapshots against agent aliases and checks skills and target collisions', async () => {
   const parent = {
     name: 'quack', version: 20, status: 'promoted', prompt: 'prompt.md',
-    extensions: { coding: {} },
-    profiles: {
-      reviewer: { aliases: ['reviewer'], extensions: { coding: {}, skills: { only: ['research'], preload: ['research'] } } },
-    },
+    aliases: ['reviewer'],
+    extensions: { coding: {}, skills: { only: ['research'], preload: ['research'] } },
   };
   const legacyReviewer = { name: 'reviewer', version: 10, model: 'local/gone', prompt: 'prompt.md', extensions: { coding: {} } };
   const o = layout({
@@ -126,15 +124,10 @@ test('validate checks agent profiles and resolves legacy pinned snapshots agains
   });
   const r = await validate({ ...o, fetch: noList, workflows: [] });
   assert.deepEqual(r.failures, []);
-  assert.equal(r.loaded, 3, 'validates parent agent, its profile, and the legacy pinned snapshot');
-
-  const badParent = { ...parent, profiles: { broken: { extensions: { bogus: {} } } } };
-  const bad = await validate({ ...layout({ 'deployment.json': config, 'agents/quack/agent.json': badParent, 'agents/quack/prompt.md': 'x' }), fetch: noList, workflows: [] });
-  assert.equal(bad.failures.length, 1);
-  assert.match(bad.failures[0]!, /profile:quack\.broken.*unknown extension bogus/s);
+  assert.equal(r.loaded, 2, 'validates parent agent and the legacy pinned snapshot');
 
   // Unknown skill names in only/exclude/preload and colliding target/alias names fail validation.
-  const badSkill = { ...parent, profiles: { reviewer: { extensions: { skills: { preload: ['nonexistent-skill'] } } } } };
+  const badSkill = { ...parent, extensions: { coding: {}, skills: { preload: ['nonexistent-skill'] } } };
   const skillRes = await validate({ ...layout({ 'deployment.json': config, 'agents/quack/agent.json': badSkill, 'agents/quack/prompt.md': 'x' }), fetch: noList, workflows: [] });
   assert.equal(skillRes.failures.length, 1);
   assert.match(skillRes.failures[0]!, /skills\.preload references unknown skill "nonexistent-skill"/);

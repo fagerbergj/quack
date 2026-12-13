@@ -4,7 +4,7 @@ import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
-import { eachItem, stopChild, untilSettled } from '../src/index.ts';
+import { stopChild, untilSettled } from '../src/index.ts';
 
 // Answers each POST with the next scripted [status, body]; 'drop' destroys the connection instead.
 async function runtimeStub(answers: Array<[number, unknown] | 'drop'>) {
@@ -82,13 +82,4 @@ test('a child that exits on SIGTERM is not killed, and its deadline is cancelled
   await stopChild(child, 7_000, () => () => void (cancelled = true));
   assert.deepEqual(signals, ['SIGTERM']);
   assert.equal(cancelled, true);
-});
-
-test('one failing item is reported while its siblings keep their results', async () => {
-  const { results, failures } = await eachItem([1, 2, 3, 4], 2, async (n) => {
-    if (n === 2) throw new Error('publish 503');
-    return n * 10;
-  });
-  assert.deepEqual(results.sort(), [10, 30, 40]);
-  assert.deepEqual(failures.map((f) => [f.item, f.error.message]), [[2, 'publish 503']]);
 });

@@ -31,7 +31,23 @@ export async function fetchWeekBundle(deps: { client: SleeperClient; market?: Ma
 }
 
 const r1 = (n: number) => Math.round(n * 10) / 10;
+const r2 = (n: number) => Math.round(n * 100) / 100;
 const sum = (rows: Json[], f: (s: Json) => number) => rows.reduce((n, s) => n + (f(s) || 0), 0);
+
+/** Common player identity and weekly projection shared by lineup and waiver facts. */
+export function basePlayer(id: string, dump: Json, proj: Json, key: string) {
+  const p = dump[id] ?? {};
+  const pos: string = p.position ?? '';
+  const team: string | null = p.team ?? (pos === 'DEF' ? id : null);
+  return {
+    id,
+    name: [p.first_name, p.last_name].filter(Boolean).join(' ') || id,
+    pos,
+    team,
+    inj: (p.injury_status ?? null) as string | null,
+    proj: r2(proj[id]?.[key] ?? 0),
+  };
+}
 
 /** Rank 1-32 of each defense against `pos`, by Sleeper's per-game fantasy points allowed to it (PPR), fewest first. */
 export function dvpRanks(weeks: Recent['weeks'], pos: string): Map<string, number> {

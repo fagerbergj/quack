@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { SealedArtifact } from '../api.ts';
 import { Markdown } from '../Markdown.tsx';
-import { TitleTick, Verdict } from './sleeper/parts.tsx';
+import { TitleTick, Verdict } from '../CheckList.tsx';
 import { parseReview, type Finding, type Item, type Review } from './review.ts';
 
 const VERDICT: Record<string, { label: string; tone: string; band: string }> = {

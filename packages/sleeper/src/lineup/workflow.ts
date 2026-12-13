@@ -1,7 +1,7 @@
 import { arr, obj, str } from '@earendil-works/pi-schema';
 import type { DecisionModelRef } from '@quack/judge';
 import { defineWorkflow } from '@quack/workflows';
-import { newsLink, subjectNews } from './news.ts';
+import { newsLink, subjectNews } from '../news.ts';
 import type { SleeperClient } from '../client.ts';
 import { liveLeague } from '../snapshot.ts';
 import { buildCard, type Decision } from './card.ts';

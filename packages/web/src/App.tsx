@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { AgentsRoute } from './Agents.tsx';
 import { ArtifactPage, parseArtifactRoute } from './ArtifactPage.tsx';
 import { ArtifactList } from './ArtifactList.tsx';
@@ -8,7 +8,9 @@ import { Shell, type Route } from './Shell.tsx';
 import { Settings } from './Settings.tsx';
 import { SessionList } from './SessionList.tsx';
 import { SignInBanner } from './SignInBanner.tsx';
+import { SessionNamingContext, type SessionNaming } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
+import { sessionTitle, titleOf } from './kinds.ts';
 import { ExtensionProviders } from './slots.tsx';
 import { useDesktop } from './useDesktop.ts';
 import { useUpdates } from './useUpdates.ts';
@@ -56,6 +58,8 @@ const trimSlash = (h: string) => (h !== '#/' && h.endsWith('/') ? h.slice(0, -1)
 // On desktop the list lives in the sidebar, except on #/sessions itself, where it is the page.
 const listInSidebar = (desktop: boolean, nav: Route, open: boolean) => desktop && (open || nav !== 'sessions');
 
+const NAMING: SessionNaming = { titleOf, iconOf: (s) => sessionTitle(s).icon };
+
 export function App() {
   const raw = useHash();
   const hash = trimSlash(raw);
@@ -69,17 +73,19 @@ export function App() {
   const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} />;
   const inSidebar = listInSidebar(desktop, nav, Boolean(session));
   return (
-    <ExtensionProviders rows={data.rows}>
-      <Shell route={nav} bare={Boolean(session)} sidebar={inSidebar ? list : undefined} banner={<SignInBanner />}>
-        {full ? <ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} />
-          : Page ? <Page rows={data.rows} />
-          : nav === 'more' ? <More />
-          : nav === 'design' && import.meta.env.DEV ? <Design />
-          : nav === 'settings' ? <Settings />
-          : nav === 'agents' ? <AgentsRoute hash={hash} />
-          : nav === 'artifacts' ? <ArtifactList rows={data.rows} now={data.now} />
-          : <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />}
-      </Shell>
-    </ExtensionProviders>
+    <SessionNamingContext.Provider value={NAMING}>
+      <ExtensionProviders rows={data.rows}>
+        <Shell route={nav} bare={Boolean(session)} sidebar={inSidebar ? list : undefined} banner={<SignInBanner />}>
+          {full ? <ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} />
+            : Page ? <Suspense fallback={null}><Page rows={data.rows} /></Suspense>
+            : nav === 'more' ? <More />
+            : nav === 'design' && import.meta.env.DEV ? <Design />
+            : nav === 'settings' ? <Settings />
+            : nav === 'agents' ? <AgentsRoute hash={hash} />
+            : nav === 'artifacts' ? <ArtifactList rows={data.rows} now={data.now} />
+            : <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />}
+        </Shell>
+      </ExtensionProviders>
+    </SessionNamingContext.Provider>
   );
 }

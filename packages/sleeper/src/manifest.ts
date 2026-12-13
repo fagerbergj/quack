@@ -7,7 +7,7 @@ import { runJob } from './action.ts';
 import { withChat } from './chat.ts';
 import { HISTORY_WORKFLOW, historyFromEnv } from './history/index.ts';
 import { LINEUP_WORKFLOW, lineupFromEnv } from './lineup/index.ts';
-import { cardsKind } from './lineup/card.ts';
+import { cardsKind } from './cards.ts';
 import { DIGEST_WORKFLOW, digestFromEnv, RETRO_WORKFLOW, retroFromEnv } from './report/index.ts';
 import { FINDER_WORKFLOW, finderFromEnv } from './trades/index.ts';
 import { TRENDS_WORKFLOW, trendsFromEnv } from './trends/index.ts';
