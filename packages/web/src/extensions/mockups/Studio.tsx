@@ -190,7 +190,11 @@ function ApprovalBar({
     setBusy(decision);
     try {
       const reason = decision === 'reject' ? formatMockupReview(note, comments) : undefined;
-      await decideApproval(sessionKey, proposal.id, decision, reason);
+      const ok = await decideApproval(sessionKey, proposal.id, decision, reason);
+      if (!ok) {
+        setErr('This proposal was already settled.');
+        return;
+      }
       if (decision === 'reject') {
         onClearComments();
         setNote('');

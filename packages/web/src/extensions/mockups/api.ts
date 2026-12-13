@@ -1,4 +1,4 @@
-import { apiFetch, json, startSession, type Approval, type SealedArtifact } from '../../api.ts';
+import { apiFetch, json, listAll, startSession, type Approval, type SealedArtifact } from '../../api.ts';
 import type { Marking, StandOf } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
 import type { Mark as RowMark } from '../../StatusIcon.tsx';
@@ -39,8 +39,8 @@ const MARKS: Record<MockupVersionStatus, Marking & { state: string }> = {
 /** Fetches all active Mockup Studio session summaries from the mockups app. */
 export async function mockupRecords(): Promise<ReadonlyMap<string, MockupRecord>> {
   try {
-    const res = await json<{ mockups?: MockupRecord[] }>(await apiFetch('apps/mockups/mockups'));
-    return new Map((res.mockups ?? []).map((m) => [m.key, m]));
+    const items = await listAll<MockupRecord>('apps/mockups/mockups', 'mockups');
+    return new Map(items.map((m) => [m.key, m]));
   } catch {
     return new Map();
   }
@@ -84,5 +84,5 @@ export function mockupRowOf(row: Row, rec: MockupRecord | undefined): MockupRowI
 }
 
 export function mockupRows(rows: Row[], records: ReadonlyMap<string, MockupRecord>): MockupRowItem[] {
-  return rows.filter((r) => r.key.startsWith('mockups:') || records.has(r.key)).map((r) => mockupRowOf(r, records.get(r.key)));
+  return rows.filter((r) => r.state !== 'archived' && (r.key.startsWith('mockups:') || records.has(r.key))).map((r) => mockupRowOf(r, records.get(r.key)));
 }
