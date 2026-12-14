@@ -24,7 +24,7 @@ const HOST_TRACKING: Array<[RegExp, ReadonlySet<string>]> = [
   [/(?:^|\.)reddit\.com$/i, new Set(['rdt', 'share_id', 'context'])],
 ];
 
-const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>()]+/gi;
+const URL_IN_TEXT = /\bhttps?:\/\/[^\s<>()"'`]+/gi;
 const TRAILING_PUNCT = /[.,;:!?)]+$/;
 
 let nextPasteId = 0;
@@ -63,7 +63,8 @@ export function cleanTrackingUrlsInText(text: string): string {
   return text.replace(URL_IN_TEXT, (token) => {
     const trailing = TRAILING_PUNCT.exec(token)?.[0] ?? '';
     const core = trailing ? token.slice(0, -trailing.length) : token;
-    return `${cleanTrackingUrl(core).url}${trailing}`;
+    const cleaned = cleanTrackingUrl(core);
+    return cleaned.stripped > 0 ? `${cleaned.url}${trailing}` : token;
   });
 }
 
@@ -95,7 +96,10 @@ export function parseStandaloneUrl(raw: string): { url: string; label: string; s
   return { url: cleaned.url, label: formatUrlChipLabel(cleaned.url), stripped: cleaned.stripped };
 }
 
-export const countLines = (text: string): number => text.replace(/\r\n?/g, '\n').split('\n').length;
+export const countLines = (text: string): number => {
+  if (!text) return 0;
+  return text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').length;
+};
 export const isLargePaste = (text: string): boolean => countLines(text) >= LARGE_LINES || text.length >= LARGE_CHARS;
 
 export function pastedBlockLabel(block: Pick<PastedBlock, 'text' | 'lines'>): string {
@@ -106,7 +110,7 @@ export function pastedBlockLabel(block: Pick<PastedBlock, 'text' | 'lines'>): st
 export function composeDraft(input: string, links: readonly PastedLink[], blocks: readonly PastedBlock[]): string {
   const parts: string[] = [];
   if (input.trim()) parts.push(input.trim());
-  for (const b of blocks) if (b.text.trim()) parts.push(b.text);
+  for (const b of blocks) if (b.text.trim()) parts.push(b.text.trimEnd());
   if (links.length) parts.push(links.map((l) => l.url).join('\n'));
   return parts.join('\n\n');
 }
@@ -170,7 +174,15 @@ export function usePaste() {
   const updateBlock = useCallback((id: string, text: string) => {
     setBlocks((prev) => prev.map((b) => (b.id === id ? { ...b, text, lines: countLines(text) } : b)));
   }, []);
-  const toggleExpand = useCallback((id: string) => setExpandedId((cur) => (cur === id ? null : id)), []);
+  const pruneEmpty = useCallback((id: string) => {
+    setBlocks((prev) => prev.filter((b) => b.id !== id || b.text.trim().length > 0));
+  }, []);
+  const toggleExpand = useCallback((id: string) => {
+    setExpandedId((cur) => {
+      if (cur) pruneEmpty(cur);
+      return cur === id ? null : id;
+    });
+  }, [pruneEmpty]);
   const clear = useCallback(() => {
     setLinks([]);
     setBlocks([]);
@@ -187,6 +199,7 @@ export function usePaste() {
     removeLink,
     removeBlock,
     updateBlock,
+    pruneEmpty,
     toggleExpand,
     clear,
   };

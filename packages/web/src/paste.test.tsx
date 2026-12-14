@@ -2,7 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import { Markdown } from './Markdown.tsx';
-import { cleanTrackingUrl, cleanTrackingUrlsInText, composeDraft, formatUrlChipLabel, parseStandaloneUrl } from './paste.ts';
+import { cleanTrackingUrl, cleanTrackingUrlsInText, composeDraft, countLines, formatUrlChipLabel, parseStandaloneUrl } from './paste.ts';
 import { Composer } from './SessionComposer.tsx';
 
 afterEach(() => vi.restoreAllMocks());
@@ -37,11 +37,40 @@ test('cleanTrackingUrl strips universal and host-specific tracking params while 
   expect(cleanTrackingUrlsInText('Check https://shop.example/item?utm_medium=email&color=blue.')).toBe(
     'Check https://shop.example/item?color=blue.',
   );
+  // Quoted URLs and JSON snippets keep quotes intact; clean URLs are never needlessly rewritten.
+  expect(cleanTrackingUrlsInText('see "https://example.com/x" end')).toBe('see "https://example.com/x" end');
+  expect(cleanTrackingUrlsInText('{"url": "https://example.com/x?utm_source=n", "ok": true}')).toBe(
+    '{"url": "https://example.com/x", "ok": true}',
+  );
+  expect(cleanTrackingUrlsInText("see 'https://example.com/y?fbclid=1' and `https://example.com`")).toBe(
+    "see 'https://example.com/y' and `https://example.com`",
+  );
+  expect(countLines('a\nb\n')).toBe(2);
   expect(formatUrlChipLabel('https://www.github.com/fagerbergj/quack/pull/2714')).toBe('github.com/fagerbergj/quack/pull/2714');
   expect(parseStandaloneUrl('see https://example.com')).toBeUndefined();
-  expect(composeDraft('Look at this', [{ id: '1', url: 'https://example.com/a', label: 'example.com/a', stripped: 1 }], [{ id: '2', text: 'line1\nline2', lines: 2 }])).toBe(
+  expect(composeDraft('Look at this', [{ id: '1', url: 'https://example.com/a', label: 'example.com/a', stripped: 1 }], [{ id: '2', text: 'line1\nline2\n', lines: 2 }])).toBe(
     'Look at this\n\nline1\nline2\n\nhttps://example.com/a',
   );
+});
+
+test('Composer splices short pasted text with tracking URLs cleaned at the caret and drops empty edited blocks', async () => {
+  const send = vi.fn(async () => true);
+  render(<Composer sessionKey="ui:test" state="open" busy={false} send={send} queued={[]} unqueue={vi.fn()} onStop={vi.fn(async () => undefined)} />);
+
+  const textarea = screen.getByLabelText('Message') as HTMLTextAreaElement;
+  await userEvent.type(textarea, 'Look:  done');
+  textarea.setSelectionRange(6, 6);
+  pasteText(textarea, 'see "https://example.com/p?utm_source=x&id=7"');
+  expect(textarea).toHaveValue('Look: see "https://example.com/p?id=7" done');
+
+  // Trailing newline on a 6-line paste still counts as 6 lines, and clearing the block prunes it on collapse.
+  pasteText(textarea, '1\n2\n3\n4\n5\n6\n');
+  const chip = screen.getByRole('button', { name: '[6 lines pasted]' });
+  await userEvent.click(chip);
+  const editor = screen.getByLabelText('Pasted text [6 lines pasted]');
+  fireEvent.change(editor, { target: { value: '   ' } });
+  await userEvent.click(screen.getByRole('button', { name: 'Collapse (Ctrl+X)' }));
+  expect(screen.queryByRole('button', { name: /pasted\]/ })).not.toBeInTheDocument();
 });
 
 test('Composer turns pasted links into cleaned link chips and sends the stripped URL', async () => {

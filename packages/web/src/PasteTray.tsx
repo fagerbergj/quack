@@ -94,8 +94,9 @@ export function PasteTray({ paste }: { paste: PasteState }) {
             aria-label={`Pasted text ${pastedBlockLabel(expanded)}`}
             value={expanded.text}
             onChange={(e) => paste.updateBlock(expanded.id, e.target.value)}
+            onBlur={() => paste.pruneEmpty(expanded.id)}
             onKeyDown={(e) => {
-              if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'x' && (e.currentTarget.selectionStart ?? 0) === (e.currentTarget.selectionEnd ?? 0)) {
+              if (!e.nativeEvent.isComposing && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'x' && (e.currentTarget.selectionStart ?? 0) === (e.currentTarget.selectionEnd ?? 0)) {
                 e.preventDefault();
                 paste.toggleExpand(expanded.id);
               }
