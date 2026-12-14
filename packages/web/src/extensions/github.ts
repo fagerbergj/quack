@@ -5,14 +5,12 @@ import { headMeta, parseOpening, PrCard, type PrMeta } from './PrCard.tsx';
 import { PR_ARTIFACT_KIND, PrArtifactCard } from './PrArtifactCard.tsx';
 import { PrSection } from './PrRail.tsx';
 import { PrChip, PrStates, PrStatesNotice, prUrl } from './prState.tsx';
+import { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND } from './planKinds.ts';
 import { prOf } from './pulls.ts';
 import { parseReview } from './review.ts';
 import { reviewCard } from './ReviewCard.tsx';
 import { reviewRow } from './reviewRow.tsx';
 
-const PLAN_KIND = 'github.plan';
-const PLAN_APPROVED_KIND = 'github.plan.approved';
-const PLAN_CHANGES_KIND = 'github.plan.changes';
 const loadPlanStudio = () => import('./PlanStudio.tsx');
 const PlanStudio = lazyPick(loadPlanStudio, 'PlanStudio');
 const PlanCard = lazyPick(loadPlanStudio, 'PlanCard');

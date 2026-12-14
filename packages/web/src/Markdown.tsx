@@ -7,8 +7,11 @@ import remarkGfm from 'remark-gfm';
 type HighlightFn = (lang: string, code: string) => Element['children'] | undefined;
 let loadedHighlight: HighlightFn | undefined;
 let highlightPromise: Promise<HighlightFn> | undefined;
-const loadHighlight = () => (highlightPromise ??= import('./highlight.ts').then((m) => (loadedHighlight = m.highlightCode)));
-const HAS_FENCE = /```|~~~/;
+const loadHighlight = () => (highlightPromise ??= import('./highlight.ts').then(
+  (m) => (loadedHighlight = m.highlightCode),
+  (err) => { highlightPromise = undefined; throw err; },
+));
+const HAS_FENCE = /^\s*(?:`{3,}|~{3,})/m;
 
 const codeText = (node: Element): string => node.children.map((c) => (c.type === 'text' ? (c as Text).value : codeText(c as Element))).join('');
 
@@ -65,7 +68,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   useEffect(() => {
     if (!needsHl || hl) return;
     let active = true;
-    void loadHighlight().then((fn) => { if (active) setHl(() => fn); });
+    void loadHighlight().then((fn) => { if (active) setHl(() => fn); }).catch(() => undefined);
     return () => { active = false; };
   }, [needsHl, hl]);
   const rehypePlugins = useMemo(

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import type { Approval, SealedArtifact } from '../api.ts';
 import { formatPlanFeedback, parsePlanFeedback, parsePlanMarkdown, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PlanCard, PlanDecisionCard, PlanStudio } from './PlanStudio.tsx';
+import { github } from './github.ts';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -171,4 +172,25 @@ test('PlanStudio displays judge rubric check results when the plan carries a ver
     />,
   );
   expect(screen.getByText('Double-check passed')).toBeInTheDocument();
+});
+
+test('github extension matches implementation.plan artifact kinds and lazily renders plan cards', async () => {
+  expect(github.studio?.kinds).toEqual(['implementation.plan']);
+  const plan: SealedArtifact = { kind: 'implementation.plan', version: 1, hash: 'h1', content: PLAN_MD, sealedAt: 100 };
+  const approved: SealedArtifact = { kind: 'implementation.plan.approved', version: 1, hash: 'h2', content: JSON.stringify({ version: 1, note: 'Looks good' }), sealedAt: 200 };
+  const changes: SealedArtifact = { kind: 'implementation.plan.changes', version: 1, hash: 'h3', content: JSON.stringify({ version: 1, note: 'Fix retry cap' }), sealedAt: 300 };
+
+  expect(github.artifact?.(plan, false)).toEqual({ name: 'Plan' });
+  expect(github.artifact?.(approved, false)).toEqual({ name: 'Plan approved' });
+  expect(github.artifact?.(changes, false)).toEqual({ name: 'Plan changes' });
+
+  const planCard = github.card?.(plan);
+  expect(planCard).toBeTruthy();
+  render(<>{planCard}</>);
+  expect(await screen.findByRole('heading', { name: 'Add webhook retry queue' })).toBeInTheDocument();
+
+  const decisionCard = github.card?.(approved);
+  expect(decisionCard).toBeTruthy();
+  render(<>{decisionCard}</>);
+  expect(await screen.findByText('Plan approved · v1')).toBeInTheDocument();
 });
