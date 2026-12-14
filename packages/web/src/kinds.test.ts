@@ -21,6 +21,9 @@ test('a review opened before titles were recorded reads the PR title after "Titl
   const old = 'Review pull request fagerbergj/quack#1918 (label quack:review). Title: feat(v1): Inbox and Artifacts screens on the core';
   expect(text(sessionTitle(s('github:fagerbergj/quack#1918', { title: old })))).toBe('#1918 Inbox and Artifacts screens on the core');
   expect(text(sessionTitle(s('github:fagerbergj/quack#1919', { title: 'Review pull request fagerbergj/quack#1919 (label quack:review).' })))).toBe('#1919 quack');
+  expect(text(sessionTitle(s('github:fagerbergj/quack#2718', { title: 'Review fagerbergj/quack#2718: feat(distributor,web): dismiss notifications' })))).toBe('#2718 Dismiss notifications');
+  const skill = 'Load the pr-review skill and review pull request fagerbergj/quack#2719 (label quack:review). Title: fix: restore PR card';
+  expect(text(sessionTitle(s('github:fagerbergj/quack#2719', { title: skill })))).toBe('#2719 Restore PR card');
 });
 
 test('the repo shows as a prefix only when the loaded reviews span more than one repo', () => {

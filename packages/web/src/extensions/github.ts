@@ -16,12 +16,13 @@ const PlanStudio = lazyPick(loadPlanStudio, 'PlanStudio');
 const PlanCard = lazyPick(loadPlanStudio, 'PlanCard');
 const PlanDecisionCard = lazyPick(loadPlanStudio, 'PlanDecisionCard');
 
-// Sessions opened before titles were recorded carry the trigger prompt as their title; the PR's own title follows "Title: ".
-const TRIGGER = /^Review pull request .*? Title: (.+)$/s;
+// Trigger prompts and schedule titles carry a "Review owner/repo#n: " or "... Title: " prefix; strip it so the PR's own title leads.
+const TRIGGER = /^(?:(?:Load the [\w-]+ skill and )?(?:re-)?review (?:Dependabot )?pull request .*? Title: |Review [^#\s]+#\d+:\s*)(.+)$/is;
+const BARE_TRIGGER = /^(?:Load the [\w-]+ skill and )?(?:re-)?review (?:Dependabot )?pull request /i;
 const CC_PREFIX = /^\w+(\([^)]*\))?!?:\s*/;
 
 function prTitle(r: Nameable, fallback: string): string {
-  const t = (r.title && TRIGGER.exec(r.title)?.[1]) || (r.title?.startsWith('Review pull request ') ? '' : r.title) || '';
+  const t = (r.title && TRIGGER.exec(r.title)?.[1]) || (r.title && BARE_TRIGGER.test(r.title) ? '' : r.title) || '';
   return t.replace(CC_PREFIX, '') ? sentence(t.replace(CC_PREFIX, '')) : fallback;
 }
 

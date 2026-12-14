@@ -85,6 +85,44 @@ test('the opening text parses, with or without a head line', () => {
   expect(parseOpening('Please look at this')).toBeUndefined();
 });
 
+test('skill-prefixed review, re-review, Dependabot, and URL-only openings all parse into PrCard data', () => {
+  const labeled = [
+    'Load the pr-review skill and review pull request fagerbergj/quack#2718 (label quack:review).',
+    'Title: feat(distributor,web): dismiss notifications',
+    'Head: 8fc6260914e on feat/notification-actions-and-dismiss; base: main',
+    '',
+    '## Summary',
+    'Improves notifications.',
+  ].join('\n');
+  expect(parseOpening(labeled)).toEqual({
+    repo: 'fagerbergj/quack',
+    number: '2718',
+    why: 'label quack:review',
+    title: 'feat(distributor,web): dismiss notifications',
+    head: '8fc6260914e',
+    headRef: 'feat/notification-actions-and-dismiss',
+    baseRef: 'main',
+    body: '## Summary\nImproves notifications.',
+  });
+
+  const reReview = 'Load the pr-review skill and re-review pull request o/r#9 (new commits pushed to a quack:review PR).\nTitle: Fix bug\nHead: deadbeef on fix/x; base: main';
+  expect(parseOpening(reReview)).toMatchObject({ repo: 'o/r', number: '9', why: 'new commits pushed to a quack:review PR', title: 'Fix bug', head: 'deadbeef', headRef: 'fix/x', baseRef: 'main', body: '' });
+
+  const dependabot = 'Load the pr-review skill and review Dependabot pull request o/r#12 (GitHub Actions CI passed).\nTitle: Bump vitest\nHead: abc1234 on dependabot/npm/vitest; base: main\nURL: https://github.com/o/r/pull/12';
+  expect(parseOpening(dependabot)).toMatchObject({ repo: 'o/r', number: '12', why: 'GitHub Actions CI passed', title: 'Bump vitest', head: 'abc1234', headRef: 'dependabot/npm/vitest', baseRef: 'main', body: '' });
+
+  const fromHome = 'Load the pr-review skill and review pull request o/r#7 (requested from home).\nURL: https://github.com/o/r/pull/7';
+  const parsedHome = parseOpening(fromHome)!;
+  expect(parsedHome).toMatchObject({ repo: 'o/r', number: '7', why: 'requested from home', title: '', head: undefined, body: '' });
+
+  const withMeta = render(<PrCard o={parsedHome} meta={{ id: 'h1', title: 'Meta title' }} />);
+  expect(within(withMeta.container).getByRole('heading', { name: 'Meta title' })).toBeInTheDocument();
+  withMeta.unmount();
+
+  render(<PrCard o={parsedHome} />);
+  expect(screen.getByRole('heading', { name: '#7' })).toBeInTheDocument();
+});
+
 test('the opening card shows the PR with collapsible description, changes, checks and linked issue', () => {
   render(<PrCard o={parseOpening(OPENING)!} meta={META} />);
   const card = screen.getByRole('region', { name: 'Pull request' });

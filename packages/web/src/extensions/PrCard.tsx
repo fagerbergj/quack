@@ -9,12 +9,12 @@ export type PrMeta = {
 };
 export type Opening = { repo: string; number: string; why: string; title: string; head?: string; headRef?: string; baseRef?: string; body: string };
 
-// The trigger text the reviewer is given (github webhook.ts); the head line is absent when a comment started the review.
-const OPENING = /^Review pull request ([^#\s]+)#(\d+) \((.*?)\)\.\nTitle: (.*)\n(?:Head: (\S+) on (.*?); base: (.*)\n)?\n([\s\S]*)$/;
+// The trigger text the reviewer is given (legacy webhook or skill-prefixed schedule/action); Head, Title, URL and body are optional.
+const OPENING = /^(?:Load the [\w-]+ skill and )?(?:re-)?review (?:Dependabot )?pull request ([^#\s]+)#(\d+) \((.*?)\)\.\n(?:Title: (.*)\n?)?(?:Head: (\S+) on (.*?); base: (.*)\n?)?(?:URL: \S+\n?)?(?:\n([\s\S]*))?$/i;
 
 export function parseOpening(text: string): Opening | undefined {
-  const m = OPENING.exec(text);
-  return m ? { repo: m[1]!, number: m[2]!, why: m[3]!, title: m[4]!, head: m[5], headRef: m[6], baseRef: m[7], body: m[8]!.trim() } : undefined;
+  const m = OPENING.exec(text.replace(/\r\n/g, '\n'));
+  return m ? { repo: m[1]!, number: m[2]!, why: m[3]!, title: m[4] ?? '', head: m[5], headRef: m[6], baseRef: m[7], body: (m[8] ?? '').trim() } : undefined;
 }
 
 /** The meta record of the head a review was opened on; a review started by a comment has no head in its text and takes the newest. */
@@ -110,7 +110,7 @@ export function PrCard({ o, meta }: { o: Opening; meta?: PrMeta }) {
           <span className="min-w-0 flex-1 truncate">{`${o.repo} · ${o.why}`}</span>
           <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-h-11 flex-none items-center px-1 lg:min-h-0">GitHub ↗</a>
         </span>
-        <h2 className="m-0 text-[17px] leading-snug">{o.title}</h2>
+        <h2 className="m-0 text-[17px] leading-snug">{o.title || meta?.title || `#${o.number}`}</h2>
         {(o.headRef || o.baseRef) && (
           <span className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-2">
             {o.headRef && <span className={chip}>{o.headRef}</span>}
