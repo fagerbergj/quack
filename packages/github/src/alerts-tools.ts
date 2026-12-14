@@ -106,7 +106,9 @@ export function dismissDependabotAlertTool(config: SessionConfig): ToolRegistrat
       if (comment.length > MAX_DISMISS_COMMENT) {
         return reply(`comment is ${comment.length} characters; GitHub allows at most ${MAX_DISMISS_COMMENT}. Trim it and call dismiss_dependabot_alert again.`, true);
       }
-      return inner.execute({ ...args, comment } as never, api, ctx);
+      const approvalSummary = `Dismiss Dependabot alert #${args.number} (${args.reason.replace(/_/g, ' ')}) on ${args.repository}`;
+      const preview = [{ title: 'GitHub dismissal comment', subtitle: comment }];
+      return inner.execute({ ...args, comment, approvalSummary, preview } as never, api, ctx);
     },
   }) as ToolRegistration;
 }

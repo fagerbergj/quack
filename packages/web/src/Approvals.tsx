@@ -17,7 +17,7 @@ function ActiveApprovals({ sessionKey, title, items, decide }: { sessionKey: str
   }, []);
   return (
     <>
-      {items.map((a) => <ApprovalCard key={a.id} sessionKey={sessionKey} title={title} a={a} now={now} done={() => decide(a.id)} />)}
+      {items.map((a) => <ApprovalCard key={a.id} sessionKey={sessionKey} title={title} a={a} now={now} done={() => decide(a.id)} inSession />)}
     </>
   );
 }

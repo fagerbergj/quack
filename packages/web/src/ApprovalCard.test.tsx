@@ -37,3 +37,57 @@ test('ApprovalCard renders approvalSummary and a scannable expandable preview li
   expect(within(details).queryByText('preview')).toBeNull();
   expect(within(details).getByText('me@gmail.com')).toBeInTheDocument();
 });
+
+test('ApprovalCard splits long labeled summaries into readable body sections and hides redundant session link inside a session', () => {
+  const longSummary = 'Dependency path: packages/web depends on @a2ui/react. Reachability: only validates internal cards. Upstream status: latest @a2ui still uses zod 3.';
+  render(
+    <ApprovalCard
+      sessionKey="dependabot-alert:fagerbergj/quack#21"
+      title="Dependabot alert #21 (zod)"
+      a={{
+        id: 'ask-2',
+        tool: 'dismiss_dependabot_alert',
+        args: { repository: 'fagerbergj/quack', number: 21, reason: 'tolerable_risk', summary: longSummary },
+        requestedAt: 1_700_000_000_000,
+      }}
+      now={1_700_000_000_000}
+      done={vi.fn()}
+      inSession
+    />,
+  );
+
+  expect(screen.getByRole('heading', { name: 'Dismiss dependabot alert' })).toBeInTheDocument();
+  expect(screen.getByText('Dependency path:')).toBeInTheDocument();
+  expect(screen.getByText('Reachability:')).toBeInTheDocument();
+  expect(screen.getByText('Upstream status:')).toBeInTheDocument();
+  expect(screen.queryByRole('link', { name: 'Dependabot alert #21 (zod)' })).toBeNull();
+});
+
+test('ApprovalCard shows approvalSummary as headline and summary as body when both are provided', () => {
+  render(
+    <ApprovalCard
+      sessionKey="dependabot-alert:fagerbergj/quack#21"
+      title="Dependabot alert #21 (zod)"
+      a={{
+        id: 'ask-3',
+        tool: 'dismiss_dependabot_alert',
+        args: {
+          repository: 'fagerbergj/quack',
+          number: 21,
+          reason: 'tolerable_risk',
+          approvalSummary: 'Dismiss Dependabot alert #21 (tolerable risk) on fagerbergj/quack',
+          summary: 'Only used internally by A2UI.',
+          preview: [{ title: 'GitHub dismissal comment', subtitle: 'Nested under @a2ui only.' }],
+        },
+        requestedAt: 1_700_000_000_000,
+      }}
+      now={1_700_000_000_000}
+      done={vi.fn()}
+    />,
+  );
+
+  expect(screen.getByRole('heading', { name: 'Dismiss Dependabot alert #21 (tolerable risk) on fagerbergj/quack' })).toBeInTheDocument();
+  expect(screen.getByText('Only used internally by A2UI.')).toBeInTheDocument();
+  expect(screen.getByText('Nested under @a2ui only.')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Dependabot alert #21 (zod)' })).toBeInTheDocument();
+});
