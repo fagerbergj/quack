@@ -36,7 +36,7 @@ async function fetchAgentStatus(distributorUrl: string, agent: string, doFetch: 
   const { agents } = (await res.json()) as { agents: Array<{ name: string; status: string }> };
   const listed = agents.find((a) => a.name === agent);
   if (listed) return listed.status;
-  // Profiles and aliases resolve via GET /agents/<name>; 404 is definitive, while 5xx/network errors retry.
+  // Legacy aliases resolve via GET /agents/<name>; 404 is definitive, while 5xx/network errors retry.
   const detail = await doFetch(`${distributorUrl}/agents/${encodeURIComponent(agent)}`);
   if (detail.status === 404) return undefined;
   if (!detail.ok) throw new Error(`HTTP ${detail.status}`);

@@ -587,7 +587,7 @@ test('artifact.delivered for github.pr automatically registers pr:<repo>#<num> -
     fetch: fetchStub,
     jobs: {
       'sdlc/review-to-fix': {
-        agent: 'quack.implementer',
+        agent: 'quack',
         on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' } },
         sessionKey: '{{linkedSession}}',
         input: 'Fix PR {{fullRepo}}#{{number}}',
@@ -613,7 +613,7 @@ test('artifact.delivered for github.pr automatically registers pr:<repo>#<num> -
     data: { fullRepo: 'acme/app', number: 42, state: 'changes_requested' },
   });
   assert.equal(out.fired, 1);
-  assert.match(sent[0]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack\.implementer&trust=public/);
+  assert.match(sent[0]!.url, /impl%3Aacme%2Fapp%2310\/invocations\?agent=quack&trust=public/);
   assert.equal(sent[0]!.body.input, 'Fix PR acme/app#42');
 });
 

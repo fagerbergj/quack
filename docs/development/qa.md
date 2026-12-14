@@ -43,7 +43,7 @@ node tools/qa/stack.ts down
 
 | Scenario | Checks |
 | --- | --- |
-| `agents` | Lists shipped bundles plus a QA-only pinned agent at 1280 and 400 px, grouped `sleeper-*` heading, accessible status marks, and zero horizontal overflow. |
+| `agents` | Lists shipped bundles plus a QA-only pinned agent at 1280 and 400 px, the `Workflows` region, accessible status marks, and zero horizontal overflow. |
 | `artifact-panes` | Renders review, report, contract, and Sleeper panes beside chat at 1280/1920/400 px, keyboard divider resize persistence, back/forward navigation, and PR chip hit area. |
 | `capacity` | Verifies `/apps/capacity` holds a lease while a model call runs, releases it on completion, returns 401 without credentials, and returns 404 on `/apps/slots/`. |
 | `capacity-waiting` | Queues two sessions at capacity 1, checks `Waiting…` state and pause marks in the UI and API, and verifies release clears the wait. |

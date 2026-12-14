@@ -1,6 +1,6 @@
 # Configure schedules and daily briefings
 
-This guide explains how to configure `@quack/schedules` for recurring cron jobs (such as the `daily-briefing` agent) and daily idle-session retention cleanup.
+This guide explains how to configure `@quack/schedules` for recurring cron jobs (such as the daily briefing on `quack`), event-driven triggers, and daily idle-session retention cleanup.
 
 ## Prerequisites
 
@@ -19,11 +19,11 @@ Declare static schedules under `extensions.schedules.settings.jobs`. On boot, `@
         "retentionSweep": true,
         "jobs": {
           "daily-briefing": {
-            "agent": "daily-briefing",
+            "agent": "quack",
             "cron": "0 7 * * *",
             "tz": "America/Chicago",
             "sessionKey": "briefing:daily",
-            "input": "Prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
+            "input": "Load the daily-briefing skill and prepare today's daily life briefing: calendar, actionable inbox emails, and forgotten todos/deadlines."
           }
         }
       }
@@ -42,8 +42,12 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 | `workflow` | One of `agent` or `workflow` | Contributed workflow ID to run directly (for example, `sleeper.lineup`). |
 | `sessionKey` | Yes | Target session key (for example, `briefing:daily`). |
 | `input` | Yes | Prompt text submitted to the session on each occurrence. |
-| `cron` | One of `cron` or `times` | Standard 5-field cron expression. |
-| `times` | One of `cron` or `times` | Array of explicit ISO-8601 timestamps for one-shot runs. |
+| `cron` | One of `cron`, `times`, or `on` | Standard 5-field cron expression. |
+| `times` | One of `cron`, `times`, or `on` | Array of explicit ISO-8601 timestamps for one-shot runs. |
+| `on` | One of `cron`, `times`, or `on` | Event-trigger filter (`{ "event": "...", "match"?: { ... }, "when"?: { "sessionExists"?: true } }`) subscribed to the distributor event bus. |
+| `action` | No | Direct trigger action (for example, `github.automerge`) invoked in place of starting a session. |
+| `trust` | No | Optional trust ceiling (`"public"` or `"private"`) applied to sessions started by this trigger. |
+| `whenBusy` | No | How to deliver an event trigger to a busy session (`"queue"` or `"steer"`). |
 | `tz` | No | IANA timezone for `cron` evaluation (defaults to `UTC`; wall-clock times follow DST transitions). |
 | `deadline` | No | ISO-8601 cutoff after which a missed occurrence is recorded as missed instead of fired. |
 
@@ -51,7 +55,7 @@ Every job under `jobs.<id>` accepts these fields (validated by `packages/schedul
 
 - **Idempotent submission** - Each occurrence uses a deterministic request ID (`schedule:<id>:<iso-time>`), so retries never double-fire.
 - **Catch-up after downtime** - When the distributor restarts after downtime, `@quack/schedules` fires the newest occurrence still before its deadline (the next occurrence by default) and records older occurrences as `missed`.
-- **Daily briefing sources** - `agents/daily-briefing` combines `google` and `memory`. If a source is not yet connected, it notes that in one line and briefs from the available sources.
+- **Daily briefing sources** - `agents/quack` loads `skills/daily-briefing/SKILL.md` with its deferred `google` and `memory` extensions. If a source is not yet connected, it notes that in one line and briefs from the available sources.
 
 ## Step 2: Enable idle session retention sweep
 
@@ -65,4 +69,4 @@ Open **Schedules** (`#/schedules`) in the web UI to view every registered schedu
 
 - **Validate schedule syntax** - Run `node packages/runtime/src/validate.ts` against your `deployment.json` and confirm `0 failed` (invalid cron expressions, bad timezones, or unknown job fields fail validation).
 - **Check live registration** - Run `quack app schedules /` and verify `daily-briefing` appears with the expected `nextRun` UTC timestamp.
-- **Trigger a manual test run** - Run `quack new --agent daily-briefing --key briefing:test "Prepare a test briefing."` and inspect the output with `quack show briefing:test`.
+- **Trigger a manual test run** - Run `quack new --agent quack --key briefing:test "Load the daily-briefing skill and prepare a test briefing."` and inspect the output with `quack show briefing:test`.

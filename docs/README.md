@@ -23,7 +23,7 @@ This index organizes Quack's user, operator, and contributor documentation by au
 
 - [Architecture overview](development/architecture.md) - How the distributor, isolated session containers, credential broker, extension layers, and judge gates fit together.
 - [Building extensions](development/building-extensions.md) - Scaffold a workspace extension, wire manifests and web routes, and satisfy repo boundary and lint gates.
-- [Running evaluations](development/evals.md) - Run agent and judge evals through `/apps/eval` (`quack eval` and `#/evals`) and standalone replay scripts.
+- [Running evaluations](development/evals.md) - Run agent and judge evals through `/apps/eval` (`quack eval` and `#/evals`).
 - [QA rig](development/qa.md) - Run and author Playwright end-to-end UI scenarios against a throwaway local stack.
 
 ## Operations

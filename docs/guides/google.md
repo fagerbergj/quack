@@ -5,8 +5,8 @@ This guide explains how to configure the multi-account `@quack/google` extension
 ## Security model
 
 - **Credential isolation** - OAuth client secrets and refresh tokens stay inside the distributor process and SQLite store (`google.db`). Sandboxed session containers reach Gmail and Calendar only through `/apps/google/*` and never read raw tokens.
-- **Approval-gated mutations** - Every tool that modifies Gmail or Calendar pauses for human approval showing the resolved target account email before executing.
-- **Read-only automated briefings & person-clicked dashboard actions** - The scheduled `daily-briefing` agent never calls Gmail or Calendar mutation tools directly; it only attaches interactive A2UI buttons. Direct human-clicked dashboard triage routes (`POST /apps/google/gmail/modify` and `POST /apps/google/gmail/trash`) are exposed as UI page routes protected by the same reverse-proxy / forward-auth boundary as `#/google` (matching `@quack/schedules`), while agent-initiated writes stay credentialed and approval-gated.
+- **Approval-gated consequential mutations** - Destructive or external mutations (`gmail_trash`, `gmail_unsubscribe`, and all Calendar create/update/delete tools) pause for human approval showing the resolved target account email and human-readable summary/previews before executing. Reversible Gmail organization tools (`gmail_create_label`, `gmail_modify_labels`, `gmail_create_draft`) run without pausing.
+- **Read-only automated briefings & person-clicked dashboard actions** - Scheduled daily briefings on `quack` (`skills/daily-briefing/SKILL.md`) never call Gmail or Calendar mutation tools directly; they attach interactive A2UI buttons. Direct human-clicked dashboard triage routes (`POST /apps/google/gmail/modify` and `POST /apps/google/gmail/trash`) are exposed as UI page routes protected by the same reverse-proxy / forward-auth boundary as `#/google` (matching `@quack/schedules`).
 - **No outbound send or RSVP tools** - `@quack/google` exposes draft creation, inbox triage, and personal calendar CRUD (`sendUpdates=none` on create, update, and delete). It omits email sending, RSVP, and external calendar attendees.
 - **Prompt-injection fencing** - Email search snippets and full message bodies are wrapped in untrusted-content markers so the model treats external email text as data.
 
@@ -83,7 +83,7 @@ Restart the distributor after updating environment variables. If either variable
 
 ## Using Google tools in Quack
 
-Both the Home assistant (`agents/quack`) and the scheduled briefing agent (`agents/daily-briefing`) include `@quack/google`.
+The single unified agent (`agents/quack`) includes `@quack/google` as a deferred extension (loaded on demand or via `skills/daily-briefing/SKILL.md` and `skills/inbox-management/SKILL.md`).
 
 ### Multi-account behavior
 
@@ -102,9 +102,11 @@ Both the Home assistant (`agents/quack`) and the scheduled briefing agent (`agen
 | `calendar_events` | No | Lists calendar events in a time window, merged chronologically across accounts. |
 | `calendar_freebusy` | No | Checks busy intervals across calendars in a time window. |
 | `render_ui` | No | Validates and seals an interactive A2UI v1.0 dashboard (`a2ui.surface` artifact) rendered in the session and pinned on `#/google` for `briefing:daily`. |
-| `gmail_create_draft` | Yes | Saves a Gmail draft in the target account. |
-| `gmail_modify_labels` | Yes | Adds or removes labels on a message or thread (for example, removing `INBOX` to archive or `UNREAD` to mark read). |
-| `gmail_trash` | Yes | Moves a message or thread to Gmail Trash (recoverable for 30 days). |
+| `gmail_create_label` | No | Creates a user Gmail label (idempotent if it already exists). |
+| `gmail_create_draft` | No | Saves a Gmail draft in the target account (reversible; never sends email). |
+| `gmail_modify_labels` | No | Adds or removes non-destructive labels on messages or threads (for example, removing `INBOX` to archive or `UNREAD` to mark read; rejects `TRASH` and `SPAM`). |
+| `gmail_trash` | Yes | Moves one or more messages (`messageIds` up to 100) or a thread to Gmail Trash (recoverable for 30 days). |
+| `gmail_unsubscribe` | Yes | Sends an RFC 8058 one-click unsubscribe POST for a message whose headers advertise one-click unsubscribe (falls back to returning manual links/mailto). |
 | `calendar_create_event` | Yes | Creates a personal calendar event (`sendUpdates=none`). |
 | `calendar_update_event` | Yes | Updates fields on an existing calendar event (`sendUpdates=none`). |
 | `calendar_delete_event` | Yes | Deletes a calendar event (`sendUpdates=none`). |
@@ -113,7 +115,7 @@ Both the Home assistant (`agents/quack`) and the scheduled briefing agent (`agen
 
 - **Check app status** - Run `quack app google /status` and confirm `"configured": true` and every connected account appears under `"accounts"` with `"lastError": null`.
 - **Check read fan-out** - Ask Quack in Home: `"What is on my calendar for the next 3 days?"` and confirm events appear from all connected accounts.
-- **Check approval gate** - Ask Quack to create a test Gmail draft and confirm an approval card appears showing the resolved account email before anything is written to Gmail.
+- **Check approval gate** - Ask Quack to trash a test message or create a test calendar event and confirm an approval card appears showing the resolved account email and readable summary before anything is modified.
 
 ## Troubleshooting
 
