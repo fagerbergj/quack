@@ -3,8 +3,6 @@ import { lazyPick } from '../../extension.ts';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-
-const A2uiSurfaceCard = lazyPick(() => import('./A2uiSurfaceCard.tsx'), 'A2uiSurfaceCard');
 import {
   BRIEFING_SESSION_KEY,
   connectGoogleUrl,
@@ -16,6 +14,8 @@ import {
   updateGoogleAccount,
   type GoogleAccount,
 } from './api.ts';
+
+const A2uiSurfaceCard = lazyPick(() => import('./A2uiSurfaceCard.tsx'), 'A2uiSurfaceCard');
 
 type OAuthNotice = { connected?: string; error?: string };
 

@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
-import { jobTitle, parseKey } from './meta.ts';
+import { JOB_META, jobTitle, parseKey, type JobMeta } from './meta.ts';
 import { NewsList, snapTone } from './parts.tsx';
 import {
   faabBid, KINDS, SHAPES, metas, pts, record, unid,
@@ -204,19 +204,19 @@ function History({ c: raw }: { c: CardData }) {
 
 /** One Sleeper job: its `label` wherever the job itself is named, the `title` of a week's result (Week 9 recap), the line under that title in
  * a past week, its running line, its colour on the week strip, its closed card (Shape, meta beside the title, width) and its opened View. */
-type Job = {
-  label: string; title?: (week: number) => string; what: string; run: string; tone: string; View?: ComponentType<{ c: CardData }>;
+type Job = JobMeta & {
+  what: string; tone: string; View?: ComponentType<{ c: CardData }>;
   Shape?: ComponentType<Shape>; meta?: (c: CardData) => string | undefined; width?: (c: CardData) => 'wide' | 'quiet' | undefined;
 };
 
 export const JOBS: Record<string, Job> = {
-  lineup: { label: 'Lineup', what: 'Your starters and bench', run: 'Checking your lineup', tone: 'bg-link' },
-  waivers: { label: 'Waivers', what: 'Claims for the week', run: 'Looking at waivers', tone: 'bg-warning', View: Waivers, Shape: SHAPES.waivers, meta: metas.waivers },
-  'trade-finder': { label: 'Trade finder', what: 'Deals worth asking about', run: 'Looking for trades', tone: 'bg-success', View: Trades, Shape: SHAPES.trades, width: (c) => ((c as TradesCard).suggestions?.length ? undefined : 'quiet') },
-  trends: { label: 'Scout', what: 'Role shifts, breakouts & early news', run: 'Scouting roster & wire', tone: 'bg-info', View: Trends, Shape: SHAPES.trends, meta: metas.trends },
-  digest: { label: 'Recap', what: 'League recap', run: 'Writing the recap', tone: 'bg-muted', View: Recap, Shape: SHAPES.digest, meta: metas.digest, width: () => 'wide' },
-  retro: { label: 'Retro', what: 'Your lineup calls, looked back on', run: 'Writing the retro', tone: 'bg-muted', View: Retro, Shape: SHAPES.retro },
-  history: { label: 'League history', title: () => 'League history', what: 'Your seasons so far', run: 'Reading league history', tone: 'bg-info', View: History, Shape: SHAPES.history, meta: metas.history },
+  lineup: { ...JOB_META.lineup, what: 'Your starters and bench', tone: 'bg-link' },
+  waivers: { ...JOB_META.waivers, what: 'Claims for the week', tone: 'bg-warning', View: Waivers, Shape: SHAPES.waivers, meta: metas.waivers },
+  'trade-finder': { ...JOB_META['trade-finder'], what: 'Deals worth asking about', tone: 'bg-success', View: Trades, Shape: SHAPES.trades, width: (c) => ((c as TradesCard).suggestions?.length ? undefined : 'quiet') },
+  trends: { ...JOB_META.trends, what: 'Role shifts, breakouts & early news', tone: 'bg-info', View: Trends, Shape: SHAPES.trends, meta: metas.trends },
+  digest: { ...JOB_META.digest, what: 'League recap', tone: 'bg-muted', View: Recap, Shape: SHAPES.digest, meta: metas.digest, width: () => 'wide' },
+  retro: { ...JOB_META.retro, what: 'Your lineup calls, looked back on', tone: 'bg-muted', View: Retro, Shape: SHAPES.retro },
+  history: { ...JOB_META.history, what: 'Your seasons so far', tone: 'bg-info', View: History, Shape: SHAPES.history, meta: metas.history },
 };
 export const ORDER = Object.keys(JOBS);
 // Retro is retired from the current week and job menu, but stays readable in past weeks.
