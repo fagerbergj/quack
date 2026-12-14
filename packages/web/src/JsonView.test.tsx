@@ -23,3 +23,12 @@ test('plain text still renders as markdown', () => {
   render(<Content text={'# Title\n\nbody'} />);
   expect(screen.getByRole('heading', { name: 'Title' })).toBeInTheDocument();
 });
+
+test('large primitive arrays start folded and render values without stacked index headers', () => {
+  render(<Content text={JSON.stringify({ messageIds: ['id-1', 'id-2', 'id-3', 'id-4', 'id-5', 'id-6'] })} />);
+  const details = screen.getByText('messageIds', { selector: 'span' }).closest('details') as HTMLDetailsElement;
+  expect(details.open).toBe(false);
+  expect(screen.getByText('6 items')).toBeInTheDocument();
+  expect(screen.getByText('id-1')).toBeInTheDocument();
+  expect(screen.queryByText('0', { selector: 'span' })).toBeNull();
+});

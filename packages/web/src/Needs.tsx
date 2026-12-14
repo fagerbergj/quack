@@ -7,14 +7,58 @@ import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
 import { useLoad } from './useLoad.ts';
 
-const btn = 'min-h-11 cursor-pointer rounded-lg px-3 text-xs lg:min-h-0 lg:py-1';
+const btn = 'min-h-11 cursor-pointer rounded-lg px-3.5 text-[13px] lg:min-h-0 lg:py-1.5';
 const prim = `${btn} bg-ink font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-50`;
-const card = 'flex flex-col gap-2 rounded-2xl border p-3.5';
+const card = 'flex flex-col gap-3 rounded-2xl border p-4';
+const PREVIEW_LIMIT = 6;
 
-// A one-line `summary` in an approval's args is its human description.
+type PreviewItem = { title: string; subtitle?: string };
+
+// A one-line `approvalSummary` (or `summary`) in an approval's args is its human description.
 export function describe(args: unknown): string | undefined {
-  const s = (args as { summary?: unknown } | null | undefined)?.summary;
+  const rec = args as { approvalSummary?: unknown; summary?: unknown } | null | undefined;
+  const s = typeof rec?.approvalSummary === 'string' && rec.approvalSummary.trim() ? rec.approvalSummary : rec?.summary;
   return typeof s === 'string' && s.trim() ? s.trim() : undefined;
+}
+
+function previewOf(args: unknown): PreviewItem[] {
+  const raw = (args as { preview?: unknown } | null | undefined)?.preview;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((x) => {
+    if (!x || typeof x !== 'object' || typeof (x as { title?: unknown }).title !== 'string') return [];
+    const sub = (x as { subtitle?: unknown }).subtitle;
+    return [{ title: (x as { title: string }).title, ...(typeof sub === 'string' && sub.trim() && { subtitle: sub.trim() }) }];
+  });
+}
+
+function rawArgs(args: unknown): unknown {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const { approvalSummary: _s, preview: _p, ...rest } = args as Record<string, unknown>;
+  return rest;
+}
+
+function ApprovalPreview({ items }: { items: PreviewItem[] }) {
+  const [all, setAll] = useState(false);
+  if (!items.length) return null;
+  const shown = all ? items : items.slice(0, PREVIEW_LIMIT);
+  const more = items.length - shown.length;
+  return (
+    <div className="flex flex-col gap-1.5">
+      <ul className={`m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-surface p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
+        {shown.map((item, i) => (
+          <li key={i} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
+            <span className="truncate text-[13.5px] font-medium text-ink" title={item.title}>{item.title}</span>
+            {item.subtitle && <span className="truncate text-[12px] text-ink-2" title={item.subtitle}>{item.subtitle}</span>}
+          </li>
+        ))}
+      </ul>
+      {items.length > PREVIEW_LIMIT && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="min-h-9 self-start cursor-pointer border-0 bg-transparent p-0 text-[12.5px] text-link hover:underline lg:min-h-0">
+          {all ? 'Show fewer' : `Show all ${items.length} items (+${more} more)`}
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** One pending approval, answerable in place; `done` runs once the server has the decision or says it was already made. */
@@ -31,20 +75,28 @@ export function ApprovalCard({ sessionKey, title, a, now, done }: { sessionKey: 
     void decideApproval(sessionKey, a.id, decision, decision === 'reject' ? reason.trim() : undefined).then(done, (e: Error) => setError(e.message)).finally(() => setBusy(undefined));
   };
   const what = describe(a.args);
+  const preview = previewOf(a.args);
+  const detailsArgs = rawArgs(a.args);
   const href = `#/s/${encodeURIComponent(sessionKey)}`;
   return (
     <section id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`${card} border-warning/40 bg-warm`}>
       <div className="flex items-start gap-3">
-        <span className="flex min-w-0 flex-1 flex-col gap-1">
-          {what ? <span className="text-[14.5px] font-semibold [overflow-wrap:anywhere]">{what}</span> : <a href={href} className="text-[14.5px] font-semibold text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
-          {what && <a href={href} className="line-clamp-2 text-[13px] text-link max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          {what ? <span className="text-[14.5px] leading-snug font-semibold text-ink [overflow-wrap:anywhere]">{what}</span> : <a href={href} className="text-[14.5px] leading-snug font-semibold text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
+          {what && <a href={href} className="line-clamp-2 text-[12.5px] text-link max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
         </span>
-        <time className="whitespace-nowrap text-[13px] tabular-nums text-muted">{age(new Date(a.requestedAt).toISOString(), now)}</time>
+        <time className="whitespace-nowrap text-[12.5px] tabular-nums text-ink-2">{age(new Date(a.requestedAt).toISOString(), now)}</time>
       </div>
+      <ApprovalPreview items={preview} />
       <details className="text-[13px] text-ink-2">
-        <summary className="flex min-h-11 cursor-pointer items-center text-link">Details</summary>
-        <p className="m-0 font-mono text-[12px] text-ink">{a.tool}</p>
-        {a.args !== undefined && <Args value={a.args} />}
+        <summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 text-link lg:min-h-7 [&::-webkit-details-marker]:hidden">
+          <span aria-hidden="true" className="text-[10px]">▸</span>
+          Details
+        </summary>
+        <div className="mt-1.5 flex flex-col gap-1.5">
+          <p className="m-0 font-mono text-[12px] text-ink-2">{a.tool}</p>
+          {detailsArgs !== undefined && <Args value={detailsArgs} />}
+        </div>
       </details>
       {rejecting && (
         <label className="flex flex-col gap-1 text-[13px] text-ink-2">

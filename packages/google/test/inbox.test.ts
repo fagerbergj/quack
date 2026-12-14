@@ -213,17 +213,31 @@ test('inbox tools paginate search, create labels idempotently, batch modify with
     try {
       await s.submit('triage inbox', 'r-1');
 
-      // First approval MUST be gmail_trash (create_label, modify_labels, create_draft ran automatically).
+      // First approval MUST be gmail_trash (create_label, modify_labels, create_draft ran automatically) with enriched summary & email previews.
       let open = await waitForApproval();
       assert.equal(open[0]!.tool, 'gmail_trash');
-      assert.deepEqual((open[0]!.args as { messageIds: string[] }).messageIds, ['m-1', 'm-2']);
+      const trashArgs = open[0]!.args as { messageIds: string[]; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
+      assert.deepEqual(trashArgs.messageIds, ['m-1', 'm-2']);
+      assert.equal(trashArgs.approvalSummary, 'Move 2 emails to Trash (me@gmail.com)');
+      assert.deepEqual(trashArgs.preview, [
+        { title: '50% off today', subtitle: 'deals@store.example' },
+        { title: 'Issue 99', subtitle: 'news@blog.example' },
+      ]);
       await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
 
-      // Next three approvals are gmail_unsubscribe (one-click, manual link, no header).
-      for (const expectedId of ['m-1', 'm-2', 'm-3']) {
+      // Next three approvals are gmail_unsubscribe (one-click, manual link, no header) with enriched sender/target previews.
+      const expectedSummaries = [
+        'Unsubscribe from deals@store.example (me@gmail.com)',
+        'Unsubscribe from news@blog.example (me@gmail.com)',
+        'Unsubscribe from alex@example.com (me@gmail.com)',
+      ];
+      for (const [idx, expectedId] of (['m-1', 'm-2', 'm-3'] as const).entries()) {
         open = await waitForApproval();
         assert.equal(open[0]!.tool, 'gmail_unsubscribe');
-        assert.equal((open[0]!.args as { messageId: string }).messageId, expectedId);
+        const unsubArgs = open[0]!.args as { messageId: string; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
+        assert.equal(unsubArgs.messageId, expectedId);
+        assert.equal(unsubArgs.approvalSummary, expectedSummaries[idx]);
+        if (expectedId === 'm-1') assert.match(unsubArgs.preview?.[0]?.subtitle ?? '', /One-click POST → store\.example/);
         await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
       }
 

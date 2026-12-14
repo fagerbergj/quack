@@ -162,6 +162,18 @@ export type SearchPage = { messages: MessageSummary[]; nextPageToken?: string };
 export type GmailClient = ReturnType<typeof createGmailClient>;
 
 const SEARCH_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
+const PREVIEW_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date';
+const PREVIEW_MAX = 50;
+
+export type MessagePreview = { id: string; from: string; subject: string; date: string };
+
+const toPreview = (m: RawMessage): MessagePreview => ({
+  id: m.id,
+  from: headerOf(m.payload?.headers, 'From'),
+  subject: headerOf(m.payload?.headers, 'Subject'),
+  date: headerOf(m.payload?.headers, 'Date'),
+});
+
 const UNSUB_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
 
 /** Gmail REST v1 client backed by an authenticated fetcher. */
@@ -252,6 +264,23 @@ export function createGmailClient(call: AuthFetcher) {
       const headers = msg.payload?.headers;
       const unsubscribe = parseUnsubscribeHeaders(headerOf(headers, 'List-Unsubscribe'), headerOf(headers, 'List-Unsubscribe-Post'));
       return { account, messageId: msg.id, from: headerOf(headers, 'From'), subject: headerOf(headers, 'Subject'), ...(unsubscribe && { unsubscribe }) };
+    },
+    async preview(account: string, opts: { messageId?: string; threadId?: string; messageIds?: string[] }): Promise<MessagePreview[]> {
+      if (opts.messageIds?.length) {
+        const ids = normalizeBatchIds(opts.messageIds).slice(0, PREVIEW_MAX);
+        const rows = await mapBounded(ids, META_CONCURRENCY, (id) =>
+          call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(id)}?${PREVIEW_META_QUERY}`).then(toPreview, () => ({ id, from: '', subject: id, date: '' })),
+        );
+        return rows;
+      }
+      if (opts.threadId) {
+        const thread = await call<{ messages?: RawMessage[] }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}?${PREVIEW_META_QUERY}`);
+        const first = thread.messages?.[0];
+        return first ? [toPreview(first)] : [];
+      }
+      if (!opts.messageId) return [];
+      const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}?${PREVIEW_META_QUERY}`);
+      return [toPreview(msg)];
     },
   };
 }
