@@ -148,6 +148,28 @@ async function decided(api: ToolExecutionApi, id: string, item: Approval, ctx: C
 /** `subject` names the sealed artifact version an approval of these arguments decides on, so the approval.approving gates check it. */
 export type GatedOptions = { subject?: (args: JsonValue) => { kind: string; version: number } | undefined };
 
+/** Optional auto-permissions evaluator called before waiting on a person; returns an approve verdict or undefined to fail closed to human approval. */
+export type AutoApprover = (id: string, approval: Approval, api: ToolExecutionApi, ctx: Context) => Promise<Verdict | undefined>;
+
+let autoApprover: AutoApprover | undefined;
+
+/** Registers the session's auto-permissions evaluator (one per session process); returns an unsubscriber. */
+export function registerAutoApprover(fn: AutoApprover): () => void {
+  autoApprover = fn;
+  return () => { if (autoApprover === fn) autoApprover = undefined; };
+}
+
+async function tryAutoApprove(api: ToolExecutionApi, id: string, toolName: string, fresh: JsonValue, ctx: Context): Promise<Verdict | null> {
+  if (!autoApprover) return null;
+  const candidate: Approval = { tool: toolName, args: fresh, requestedAt: api.now(), verdict: null, executing: false, done: false };
+  const verdict = await autoApprover(id, candidate, api, ctx).catch((e: unknown) => {
+    ctx.abortSignal?.throwIfAborted();
+    console.error(`auto-approve: failed closed to person for ${toolName}: ${e instanceof Error ? e.message : String(e)}`);
+    return undefined;
+  });
+  return verdict?.decision === 'approve' ? plain(verdict) : null;
+}
+
 // A gated tool waits durably for a verdict before it runs (GATE-5..8). Replay-safe: a rerun after a crash finds its approval by task id,
 // unless it came back with other arguments: a verdict on the first ones must not run these.
 export function gated<P extends object>(tool: ToolRegistration<P>, opts: GatedOptions = {}): ToolRegistration<P> {
@@ -156,18 +178,28 @@ export function gated<P extends object>(tool: ToolRegistration<P>, opts: GatedOp
     replay: 'safe',
     async execute(args, api, ctx) {
       const id = String(api.taskId);
+      const fresh = plain(args) as JsonValue;
       // An approval the lifecycle channel could not carry is refused here, never truncated: the agent sees why.
-      const size = eventBytes(`ask:open:${id}`, 'ask.opened', approvalOpenedData(id, tool.name, plain(args) as JsonValue, api.now()));
+      const size = eventBytes(`ask:open:${id}`, 'ask.opened', approvalOpenedData(id, tool.name, fresh, api.now()));
       if (size > EVENT_MAX_BYTES) return errorResult(`${tool.name} was not run: its arguments are ${size} bytes as an approval, over the ${EVENT_MAX_BYTES}-byte cap; send less.`);
+      const subject = opts.subject?.(fresh);
+      let autoVerdict: Verdict | null = null;
+      if (autoApprover && !subject) {
+        const existing = await api.commit(async (tx) => {
+          const row = (await tx.doc(Approvals, api.conversationId)).items[id];
+          return row ? plain(row) : undefined;
+        }, ctx);
+        // Evaluate auto-permissions before opening a pending row so an auto-approved call never flashes as waiting on the person.
+        if (!existing) autoVerdict = await tryAutoApprove(api, id, tool.name, fresh, ctx);
+      }
       const item = await api.commit(async (tx) => {
         const conversation = await tx.conversation(api.conversationId);
         const doc = await tx.doc(Approvals, api.conversationId);
-        const fresh = plain(args) as JsonValue;
         withdrawApprovals(doc, (k, a) => k === id && !isDeepStrictEqual(a.args, fresh), { at: api.now(), reason: 'arguments_changed', supersededBy: null });
-        const subject = opts.subject?.(fresh);
         doc.items[id] ??= { tool: tool.name, args: fresh, requestedAt: api.now(), verdict: null, executing: false, done: false, ...(subject && { subject }) };
         // A message queued before the row opened (or before a restart reran this call) withdraws it at once; a child's rows are left alone.
         if (conversation && !conversation.owner && !conversation.parent) await withdrawForMessages(tx, api.conversationId, doc, api.now(), { pick: (k) => k === id });
+        if (autoVerdict && !doc.items[id].withdrawn && !doc.items[id].verdict) doc.items[id].verdict = autoVerdict;
         return plain(doc.items[id]);
       }, ctx);
       if (item.executing && !item.done) return errorResult(`${tool.name} was interrupted after approval and was not re-run.`);

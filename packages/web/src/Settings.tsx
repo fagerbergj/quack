@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { BottomBarSetting } from './BottomBarSetting.tsx';
 import { ModelSetting } from './ModelSetting.tsx';
 import { NotificationsSetting } from './NotificationsSetting.tsx';
+import { PermissionsSetting } from './PermissionsSetting.tsx';
 import { storedTheme, THEME_KEY } from './Shell.tsx';
 import { shortCommit, useVersion } from './useVersion.ts';
 
@@ -65,6 +66,7 @@ export function Settings() {
         ))}
       </fieldset>
       <ModelSetting />
+      <PermissionsSetting />
       <NotificationsSetting />
       <BottomBarSetting />
       <About />

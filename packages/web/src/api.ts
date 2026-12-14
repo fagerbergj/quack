@@ -125,8 +125,10 @@ export const deleteSession = async (key: string) => { await json(await apiFetch(
 export type ModelInfo = { name: string; contextWindow?: number; images?: boolean; reasoning?: boolean };
 /** The available models, and `defaultModel`, what a session runs when neither it nor its agent names one. */
 export const listModels = async () => json<{ models: ModelInfo[]; defaultModel?: string }>(await apiFetch('models'));
-/** The session's own pick (`model`, absent when it has none) and the model its next run resolves to, the agent's own included. */
-export type SessionModel = { model?: string; resolvedModel?: string };
+/** How a session handles gated tool approvals. */
+export type PermissionsMode = 'ask' | 'auto';
+/** The session's own pick (`model`, absent when it has none) and the model its next run resolves to, plus permissions mode. */
+export type SessionModel = { model?: string; resolvedModel?: string; permissions?: PermissionsMode; resolvedPermissions?: PermissionsMode };
 const sessionModelListeners = new Set<(key: string, next: SessionModel) => void>();
 export function onSessionModelChange(fn: (key: string, next: SessionModel) => void): () => void {
   sessionModelListeners.add(fn);
@@ -138,7 +140,11 @@ export const setSessionModel = async (key: string, model: string | null) => {
   for (const fn of sessionModelListeners) fn(key, next);
   return next;
 };
+export const setSessionPermissions = async (key: string, permissions: PermissionsMode | null) =>
+  json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissions }) }));
+export const getSettings = async () => json<{ defaultModel?: string; defaultPermissions?: PermissionsMode }>(await apiFetch('settings'));
 export const setDefaultModel = (model: string | null) => housekeep('settings', 'PATCH', { defaultModel: model });
+export const setDefaultPermissions = (mode: PermissionsMode | null) => housekeep('settings', 'PATCH', { defaultPermissions: mode });
 /** Where the session downloads as one JSON file; a plain link, so the browser saves it. */
 export const exportUrl = (key: string) => `${base(key)}/export`;
 export const abortRun = async (key: string) => { await json(await apiFetch(`${base(key)}/abort`, { method: 'POST' })); };
@@ -150,7 +156,7 @@ type Prompt = Omit<Question, 'id' | 'askedAt' | 'evidence' | 'freeText'> & { evi
 /** An approval or a question of one session, as the Sessions API lists them. */
 export type Ask = {
   session: string; id: string; type: 'approval' | 'question'; state: 'pending' | 'checking' | 'resolved' | 'cancelled'; createdAt: string; resolvedAt?: string;
-  resolution?: { by: { kind: 'person'; id: string } | { kind: 'tailnet' } | { kind: 'checks' }; choice: string; text?: string; reason?: string };
+  resolution?: { by: { kind: 'person'; id: string } | { kind: 'tailnet' } | { kind: 'checks' } | { kind: 'auto' }; choice: string; text?: string; reason?: string };
   toolCall?: { tool: string; args: unknown }; prompt?: Prompt;
 };
 /** Asks across sessions, oldest first, or one session's; `state:pending` is everything waiting on a person. */

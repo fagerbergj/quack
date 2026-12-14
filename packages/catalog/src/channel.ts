@@ -28,8 +28,8 @@ const optStr = (o: Obj, k: string, what: string) => (o[k] === null ? undefined :
 const strings = (v: unknown) => Array.isArray(v) && v.every((s) => typeof s === 'string');
 
 function principal(v: unknown, what: string) {
-  need(isObj(v) && (v.kind === 'tailnet' || v.kind === 'checks' || (v.kind === 'person' && typeof v.id === 'string' && v.id !== '')), `${what}.by must be a person with an id, the tailnet or the checks`);
-  return (v as Obj).kind === 'person' ? { kind: 'person' as const, id: (v as Obj).id as string } : { kind: (v as Obj).kind as 'tailnet' | 'checks' };
+  need(isObj(v) && (v.kind === 'tailnet' || v.kind === 'checks' || v.kind === 'auto' || (v.kind === 'person' && typeof v.id === 'string' && v.id !== '')), `${what}.by must be a person with an id, the tailnet, the checks, or auto`);
+  return (v as Obj).kind === 'person' ? { kind: 'person' as const, id: (v as Obj).id as string } : { kind: (v as Obj).kind as 'tailnet' | 'checks' | 'auto' };
 }
 
 function money(v: unknown, what: string) {
