@@ -1,4 +1,5 @@
 // Session models: what the deployment's providers offer, the Settings default, and each session's own pick, all kept in the data dir.
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
@@ -6,6 +7,7 @@ import { isModelRef } from '@quack/catalog';
 import { isPermissionsMode, principalName, sendProblem, serviceHttp, type PermissionsMode, type Principal } from '@quack/sdk';
 import { availableModels, DEFAULT_PERMISSIONS_FILE, discoverModels, MODEL_FILE, PERMISSIONS_FILE, resolveModel, type DeploymentConfig } from '@quack/session';
 import { sessionDirName } from './process-driver.ts';
+import { inTurn } from './session-io.ts';
 
 /** Runtime settings a person changes on the Settings page, in the data dir so they outlive restarts and need no deployment edit. */
 export type Settings = { defaultModel?: string; defaultPermissions?: PermissionsMode };
@@ -20,18 +22,30 @@ export type ModelInfo = { name: string; contextWindow?: number; images?: boolean
 
 export type SessionModels = ReturnType<typeof sessionModels>;
 
-// Written aside and renamed, so a crash mid-write never leaves a torn file for the next read.
+// Written aside with a unique temp name and renamed, so concurrent writes never race on the same temp file.
 async function writeAside(path: string, text: string) {
-  await writeFile(`${path}.tmp`, text);
-  await rename(`${path}.tmp`, path);
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, text);
+    await rename(tmp, path);
+  } catch (err) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw err;
+  }
 }
 
 /** `fetch` is the seam discovery calls each provider's `GET /models` through, `now` the clock its cache reads; a provider that cannot list falls back to its hand-written models. */
 export function sessionModels(opts: { dataDir: string; deployment: DeploymentConfig; fetch?: typeof fetch; now?: () => number }) {
   const now = opts.now ?? Date.now;
   const settingsPath = join(opts.dataDir, SETTINGS_FILE);
+  const settingsLocks = new Map<string, Promise<unknown>>();
   const sessionDir = (key: string) => join(opts.dataDir, sessionDirName(key));
   const settings = (): Promise<Settings> => readFile(settingsPath, 'utf8').then((t) => JSON.parse(t) as Settings, () => ({}));
+  const updateSettings = (patch: Partial<Settings>) =>
+    inTurn(settingsLocks, 'settings', async () => {
+      await mkdir(opts.dataDir, { recursive: true });
+      await writeAside(settingsPath, JSON.stringify({ ...(await settings()), ...patch }));
+    });
   // Callers within the TTL share one discovery, one in flight included; discovery never rejects, a failing provider falls back instead.
   let cached: { at: number; failed?: boolean; value: Promise<DeploymentConfig> } | undefined;
   const discovered = () => {
@@ -69,8 +83,7 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
     async setDefault(model: string | null): Promise<string | undefined> {
       const why = model === null ? undefined : await refusal(model);
       if (why) return why;
-      await mkdir(opts.dataDir, { recursive: true });
-      await writeAside(settingsPath, JSON.stringify({ ...(await settings()), defaultModel: model ?? undefined }));
+      await updateSettings({ defaultModel: model ?? undefined });
     },
     async defaultPermissions(): Promise<PermissionsMode> {
       const mode = (await settings()).defaultPermissions;
@@ -78,11 +91,13 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
     },
     /** Sets the Settings default permissions mode (null resets to 'ask') and optionally syncs running session dirs. */
     async setDefaultPermissions(mode: PermissionsMode | null, runningKeys: readonly string[] = []): Promise<void> {
-      await mkdir(opts.dataDir, { recursive: true });
-      const next = mode ?? undefined;
-      await writeAside(settingsPath, JSON.stringify({ ...(await settings()), defaultPermissions: next }));
+      await updateSettings({ defaultPermissions: mode ?? undefined });
       const eff: PermissionsMode = mode ?? 'ask';
-      await Promise.all(runningKeys.map((k) => writeAside(join(sessionDir(k), DEFAULT_PERMISSIONS_FILE), eff).catch(() => {})));
+      await Promise.all(runningKeys.map((k) =>
+        writeAside(join(sessionDir(k), DEFAULT_PERMISSIONS_FILE), eff).catch((err: unknown) => {
+          if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') console.error(`sync default-permissions for ${k}:`, err instanceof Error ? err.message : err);
+        }),
+      ));
     },
     sessionModel: (key: string): Promise<string | undefined> => readFile(join(sessionDir(key), MODEL_FILE), 'utf8').then((t) => t.trim() || undefined, () => undefined),
     /** Records the session's pick for its next run (null clears it); a string is why the model is refused. */

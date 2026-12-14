@@ -27,25 +27,53 @@ async function rootHumanConversation(tx: Tx, start: ConversationId): Promise<Con
   return undefined;
 }
 
-/** Collects ONLY human-authored `pi.user` messages from the root conversation (excluding assistant/tool/subagent outputs). */
+const userTextOf = (e: { kind: string; model?: readonly unknown[] }): string | undefined => {
+  if (e.kind !== 'pi.user' || !e.model?.length) return undefined;
+  const raw = (e.model[0] as { content?: Parameters<typeof contentText>[0] } | undefined)?.content;
+  const text = raw ? contentText(raw).trim() : '';
+  return text && !SUBAGENT_PREFIX.test(text) ? text : undefined;
+};
+
+async function firstHumanMessage(tx: Tx, rootId: ConversationId, beforeId: number | undefined): Promise<string | undefined> {
+  let cursor: Parameters<typeof tx.scanEntries>[2];
+  do {
+    const page = await tx.scanEntries({ conversationId: rootId, order: 'ascending' }, 64, cursor);
+    for (const e of page.items) {
+      if (beforeId !== undefined && e.id >= beforeId) return undefined;
+      const text = userTextOf(e);
+      if (text) return text;
+    }
+    cursor = page.next;
+  } while (cursor);
+  return undefined;
+}
+
+/** Collects ONLY human-authored `pi.user` messages from the root conversation (bounded descending tail + opening goal). */
 export async function collectUserMessages(api: ToolExecutionApi, ctx: Context): Promise<string[]> {
-  const found: string[] = [];
+  const tail: string[] = [];
+  let first: string | undefined;
   await api.commit(async (tx) => {
     const rootId = await rootHumanConversation(tx, api.conversationId);
     if (rootId === undefined) return;
     let cursor: Parameters<typeof tx.scanEntries>[2];
+    let chars = 0;
+    let earliestId: number | undefined;
+    let stoppedEarly = false;
     do {
-      const page = await tx.scanEntries({ conversationId: rootId, order: 'ascending' }, 128, cursor);
+      const page = await tx.scanEntries({ conversationId: rootId, order: 'descending' }, 128, cursor);
       for (const e of page.items) {
-        if (e.kind !== 'pi.user' || !e.model?.length) continue;
-        const raw = (e.model[0] as { content?: Parameters<typeof contentText>[0] } | undefined)?.content;
-        const text = raw ? contentText(raw).trim() : '';
-        if (text && !SUBAGENT_PREFIX.test(text)) found.push(text);
+        const text = userTextOf(e);
+        if (!text) continue;
+        tail.unshift(text);
+        earliestId = e.id;
+        chars += text.length;
+        if (chars >= USER_BUDGET_CHARS + 2_000) { stoppedEarly = true; break; }
       }
-      cursor = page.next;
+      cursor = stoppedEarly ? undefined : page.next;
     } while (cursor);
+    if (stoppedEarly) first = await firstHumanMessage(tx, rootId, earliestId);
   }, ctx);
-  return found;
+  return first ? [first, ...tail] : tail;
 }
 
 function fitUserMessages(messages: readonly string[]): string {
@@ -92,7 +120,7 @@ export type AutoApproverOptions = {
 /** Builds a fail-closed auto-approver backed by a decision model; artifact sign-offs (`subject`) are always left to a person. */
 export function createAutoApprover(opts: AutoApproverOptions): AutoApprover {
   const minConfidence = opts.minConfidence ?? AUTO_APPROVE_MIN_CONFIDENCE;
-  return async (id, approval, api, ctx): Promise<Verdict | undefined> => {
+  const approve: AutoApprover = async (id, approval, api, ctx): Promise<Verdict | undefined> => {
     if (approval.subject || !opts.isEnabled()) return undefined;
     const userMessages = await collectUserMessages(api, ctx);
     if (!userMessages.length) return undefined;
@@ -112,4 +140,6 @@ export function createAutoApprover(opts: AutoApproverOptions): AutoApprover {
     const why = answer.reason.trim() || 'Matched explicit user request';
     return { decision: 'approve', reason: `[${answer.resolver}] ${why}`, by: { kind: 'auto' }, at: api.now() };
   };
+  approve.isEnabled = opts.isEnabled;
+  return approve;
 }

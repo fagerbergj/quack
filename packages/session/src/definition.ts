@@ -258,14 +258,10 @@ export function readPermissionsMode(dir: string): PermissionsMode {
   return 'ask';
 }
 
-/** Extracts the configured `judge.decisionModel` reference (object or `provider/modelId` string), if any. */
+/** Extracts the configured `judge.decisionModel` reference, if any. */
 export function decisionModelOf(extensions: Record<string, unknown>): { provider: string; modelId: string } | undefined {
   const judge = extensions.judge as { decisionModel?: unknown } | undefined;
   const dm = judge?.decisionModel;
-  if (typeof dm === 'string') {
-    const slash = dm.indexOf('/');
-    return slash > 0 && slash < dm.length - 1 ? { provider: dm.slice(0, slash), modelId: dm.slice(slash + 1) } : undefined;
-  }
   if (dm && typeof dm === 'object') {
     const { provider, modelId } = dm as { provider?: unknown; modelId?: unknown };
     if (typeof provider === 'string' && provider && typeof modelId === 'string' && modelId) return { provider, modelId };

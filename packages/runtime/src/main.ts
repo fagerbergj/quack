@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { buildModels, CURRENT_AGENT_FILE, decisionModelOf, readModelChoice, readPermissionsMode, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, loadAgent, openSession, outageHoursOf, parseDeployment, priceOf, referencedProviders, resolveDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
+import { dirname, join, resolve } from 'node:path';
+import { agentSpec, buildModels, CURRENT_AGENT_FILE, decisionModelOf, parseDefinition, readModelChoice, readPermissionsMode, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, openSession, outageHoursOf, priceOf, referencedProviders, resolveDeployment, parseDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
 import { createAutoApprover, modelResolver, primeSessionEndpoint, registerAutoApprover } from '@quack/sdk';
 import { catalog, deploymentExtensions } from './catalog.ts';
 
@@ -24,12 +24,16 @@ primeSessionEndpoint(launch);
 const config = parseDeployment(readJson(env('QUACK_CONFIG')));
 const currentPath = join(env('QUACK_SESSION_DIR'), CURRENT_AGENT_FILE);
 const current = existsSync(currentPath) ? readJson(currentPath) : undefined;
-const definition = withCurrentExtensions(readJson(env('QUACK_AGENT')), current, catalog);
+const agentPath = env('QUACK_AGENT');
+const rawAgent = readJson(agentPath);
+const definition = withCurrentExtensions(rawAgent, current, catalog);
 const choice = readModelChoice(env('QUACK_SESSION_DIR'));
 // Only the providers this agent names are asked for their models, so one that is down cannot slow an agent that never uses it.
 const deployment = await resolveDeployment(config, fetch, referencedProviders(definition, config, choice));
-const agent = await loadAgent(env('QUACK_AGENT'), deployment, catalog, deploymentExtensions, current, choice);
-const { extensions } = definition;
+const parsed = parseDefinition(rawAgent, deployment, catalog, current, choice);
+const instructions = parsed.prompt ? readFileSync(resolve(dirname(agentPath), parsed.prompt), 'utf8') : undefined;
+const agent = { ...(await agentSpec(parsed, catalog, deploymentExtensions)), instructions };
+const { extensions } = parsed;
 const decisionRef = decisionModelOf(extensions);
 if (decisionRef) {
   const sessionDir = env('QUACK_SESSION_DIR');
