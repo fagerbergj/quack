@@ -100,8 +100,14 @@ export async function fakeService(head: string, extra: Record<string, unknown> =
         let raw = '';
         for await (const c of req) raw += c;
         if (req.url?.startsWith('/git-credential')) return res.writeHead(200).end(JSON.stringify({ username: 'x-access-token', token: 'ghs_from_service', expiresAt: '2099-01-01T00:00:00Z' }));
-        if (req.method === 'PATCH') return edited.push({ path: req.url, ...JSON.parse(raw) }), res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
-        if (req.url === '/pulls/acme/widgets' && req.method === 'POST') return opened.push(JSON.parse(raw)), res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
+        if (req.method === 'PATCH') {
+          edited.push({ path: req.url, ...JSON.parse(raw) });
+          return res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
+        }
+        if (req.url === '/pulls/acme/widgets' && req.method === 'POST') {
+          opened.push(JSON.parse(raw));
+          return res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
+        }
         const issueReply = handleIssue(req.url, req.method, raw);
         if (issueReply) return res.writeHead(issueReply[0]).end(JSON.stringify(issueReply[1]));
         if (req.url === '/pulls/acme/widgets/7/reviews') {

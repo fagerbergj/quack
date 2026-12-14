@@ -74,7 +74,7 @@ test('a moved file is gated on its edited lines only, even with diff.renames off
   assert.deepEqual([...changedSince(dir, 'HEAD~1')], [['pkg/a.ts', [[5, 5]]]]);
 });
 
-test('the CLI fails a new import cycle under packages/, passes a move inside one, and repo mode exits 0', (t) => {
+test('the CLI fails a new import cycle under packages/, passes a move inside one, and repo mode fails a cycle', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-sloplint-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
@@ -93,7 +93,7 @@ test('the CLI fails a new import cycle under packages/, passes a move inside one
   const added = sloplint('diff', 'main');
   assert.equal(added.status, 1, added.stdout);
   assert.match(added.stdout, /packages\/p\/b\.ts:1: import cycle across 2 files/);
-  assert.equal(sloplint('repo').status, 0);
+  assert.equal(sloplint('repo').status, 1, 'repo mode fails when findings exist');
   git('checkout', '-qb', 'move');
   git('mv', 'packages/p/b.ts', 'packages/p/c.ts');
   at('a.ts', "import { b } from './c.ts';\nexport const a = () => b;\n");

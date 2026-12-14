@@ -26,12 +26,13 @@ npm ci
 npm run typecheck
 npm test
 npm run knip
+npm run lint:ts:all
+npm run sloplint -- repo
 ```
 
-After committing a change, run the diff gates that CI runs on pull requests:
+After committing a change, run the diff gate that CI runs on pull requests:
 
 ```bash
-npm run lint:ts:all
 npm run sloplint -- diff origin/main
 ```
 
