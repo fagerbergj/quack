@@ -27,6 +27,7 @@ jobs:
       - uses: ./.github/actions/setup
       - run: npm run knip
       - run: npm run lint:ts:all
+      - run: npm run sloplint -- repo
       # Gates only lines this change touches.
       - if: github.event_name == 'pull_request'
         run: npm run sloplint -- diff origin/${{ github.base_ref }}

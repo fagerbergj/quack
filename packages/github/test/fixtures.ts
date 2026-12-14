@@ -70,14 +70,29 @@ export async function answerApproval(session: Awaited<ReturnType<typeof openSess
   return pending;
 }
 
-/** The service half's session-facing API, faked: PR metadata, credentials, and posted reviews recorded. */
-/** With `issue`, number 12 is that issue: /pulls/12 is a 404 and /issues/12 returns it; POST /pulls records the opened pull request in `opened`. */
-/** A repeated `requestId` answers the first post, as the service does; `loseFirstReview` records the first post, then answers 502 as a lost reply would. */
+/** Faked session-facing service API (PR metadata, credentials, reviews, issue #12 when given, idempotent requestId, and loseFirstReview fault). */
 export async function fakeService(head: string, extra: Record<string, unknown> = {}, issue?: Record<string, unknown>, faults: { loseFirstReview?: boolean } = {}) {
   const posted: Array<{ requestId: string; commitId?: string; event?: string; body: string; fallbackBody?: string; comments: Array<{ path: string; line: number; body: string }> }> = [];
   const opened: Array<{ head: string; base: string; title: string; body: string; draft?: boolean; labels?: string[] }> = [];
   const edited: Array<{ path?: string; title: string; body: string }> = [];
   const comments: Array<{ body: string; requestId: string; sessionKey?: string }> = [];
+  const handleIssue = (url: string | undefined, method: string | undefined, raw: string): [number, unknown] | undefined => {
+    if (!issue) return undefined;
+    if (url === '/pulls/acme/widgets/12') return [404, {}];
+    if (url === '/issues/acme/widgets/12') return [200, issue];
+    if (url === '/issues/acme/widgets/12/comments' && method === 'POST') {
+      comments.push(JSON.parse(raw));
+      return [201, { id: comments.length, url: `https://github.com/acme/widgets/issues/12#issuecomment-${comments.length}` }];
+    }
+    return undefined;
+  };
+  const handleReview = (raw: string): [number, unknown] => {
+    const r = JSON.parse(raw);
+    const repeat = posted.some((p) => p.requestId === r.requestId);
+    posted.push(r);
+    if (faults.loseFirstReview && posted.length === 1) return [502, { error: 'github POST: socket hang up' }];
+    return [repeat ? 200 : 201, { id: 9, url: 'https://github.com/acme/widgets/pull/7#pullrequestreview-9' }];
+  };
   const url = await listen(
     createServer((req, res) => {
       void (async () => {
@@ -85,27 +100,13 @@ export async function fakeService(head: string, extra: Record<string, unknown> =
         let raw = '';
         for await (const c of req) raw += c;
         if (req.url?.startsWith('/git-credential')) return res.writeHead(200).end(JSON.stringify({ username: 'x-access-token', token: 'ghs_from_service', expiresAt: '2099-01-01T00:00:00Z' }));
-        if (req.method === 'PATCH') {
-          edited.push({ path: req.url, ...JSON.parse(raw) });
-          return res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
-        }
-        if (req.url === '/pulls/acme/widgets' && req.method === 'POST') {
-          opened.push(JSON.parse(raw));
-          return res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
-        }
-        if (issue && req.url === '/pulls/acme/widgets/12') return res.writeHead(404).end('{}');
-        if (issue && req.url === '/issues/acme/widgets/12') return res.writeHead(200).end(JSON.stringify(issue));
-        if (issue && req.url === '/issues/acme/widgets/12/comments' && req.method === 'POST') {
-          const c = JSON.parse(raw);
-          comments.push(c);
-          return res.writeHead(201).end(JSON.stringify({ id: comments.length, url: `https://github.com/acme/widgets/issues/12#issuecomment-${comments.length}` }));
-        }
+        if (req.method === 'PATCH') return edited.push({ path: req.url, ...JSON.parse(raw) }), res.writeHead(200).end(JSON.stringify({ url: 'https://github.com/acme/widgets/pull/7' }));
+        if (req.url === '/pulls/acme/widgets' && req.method === 'POST') return opened.push(JSON.parse(raw)), res.writeHead(201).end(JSON.stringify({ number: 13, url: 'https://github.com/acme/widgets/pull/13' }));
+        const issueReply = handleIssue(req.url, req.method, raw);
+        if (issueReply) return res.writeHead(issueReply[0]).end(JSON.stringify(issueReply[1]));
         if (req.url === '/pulls/acme/widgets/7/reviews') {
-          const r = JSON.parse(raw);
-          const repeat = posted.some((p) => p.requestId === r.requestId);
-          posted.push(r);
-          if (faults.loseFirstReview && posted.length === 1) return res.writeHead(502).end('{"error":"github POST: socket hang up"}');
-          return res.writeHead(repeat ? 200 : 201).end(JSON.stringify({ id: 9, url: 'https://github.com/acme/widgets/pull/7#pullrequestreview-9' }));
+          const [status, body] = handleReview(raw);
+          return res.writeHead(status).end(JSON.stringify(body));
         }
         const pr = { owner: 'acme', repo: 'widgets', number: 7, title: 'Bump a', body: 'Fixes #3', author: 'dev', state: 'open', headSha: head, headRef: 'bump', baseRef: 'main', checks: [{ name: 'ci', status: 'completed', conclusion: 'success' }], linkedIssues: [{ number: 3, title: 'a should be 2', body: 'It is 1.' }], ...extra };
         res.writeHead(200).end(JSON.stringify(pr));

@@ -56,7 +56,7 @@ Run the full local gate suite from the repository root after committing your cha
 npm run typecheck
 npm test
 npm run knip
-npm run lint:ts -- origin/main
+npm run lint:ts:all
 npm run sloplint -- diff origin/main
 ```
 
