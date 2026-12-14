@@ -201,6 +201,9 @@ test('dismiss_dependabot_alert validates comment length before gating and always
     const run = session.submit('Dismiss alert 21', 'al-2', true);
     const pending = await answerApproval(session, 'approve');
     assert.equal(pending.tool, 'dismiss_dependabot_alert');
+    const pendingArgs = pending.args as { approvalSummary?: string; preview?: unknown };
+    assert.match(String(pendingArgs.approvalSummary), /^Dismiss Dependabot alert #21 \(tolerable risk\) on acme\/widgets$/);
+    assert.deepEqual(pendingArgs.preview, [{ title: 'GitHub dismissal comment', subtitle: 'Only validates internal A2UI cards.' }]);
     assert.equal(autoCalled, false, 'auto-approver must never auto-dismiss a Dependabot alert');
     assert.equal((await run).status, 'done');
     assert.match(seen[0]!, /280/);

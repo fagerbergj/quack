@@ -1,5 +1,5 @@
-import { useState, type KeyboardEvent } from 'react';
-import { getSessionModel, listModels, setSessionModel, type ModelInfo, type SessionModel } from './api.ts';
+import { useEffect, useState, type KeyboardEvent } from 'react';
+import { getSessionModel, listModels, onSessionModelChange, setSessionModel, type ModelInfo, type SessionModel } from './api.ts';
 import { useLoad } from './useLoad.ts';
 
 const NONE: { models: ModelInfo[]; defaultModel?: string } = { models: [] };
@@ -29,23 +29,33 @@ function sourceOf(now: SessionModel, runs: string, settingsModel: string | undef
 // The picker sits in the composer's form, where Enter on a focused control would send the draft.
 export const keepDraft = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
 
+function mergeSessionModel(prev: SessionModel, next: SessionModel): SessionModel {
+  const m = next.model !== undefined || next.resolvedModel !== undefined ? next : prev;
+  const p = next.permissions !== undefined || next.resolvedPermissions !== undefined ? next : prev;
+  return { model: m.model, resolvedModel: m.resolvedModel, permissions: p.permissions, resolvedPermissions: p.resolvedPermissions };
+}
+
 /** Shared session-row load + PATCH state for composer pickers (model and permissions). */
 export function useSessionPick(sessionKey: string) {
   const { data: loaded } = useLoad(() => getSessionModel(sessionKey), [sessionKey], {});
   const [saved, setSaved] = useState<{ key: string; value: SessionModel } | null>(null);
   const [busy, setBusy] = useState<{ key: string; saving: boolean; error: string } | null>(null);
+  useEffect(() => onSessionModelChange((key, value) => {
+    if (key === sessionKey) setSaved((prev) => ({ key, value: prev?.key === key ? mergeSessionModel(prev.value, value) : value }));
+  }), [sessionKey]);
   const save = (run: () => Promise<SessionModel>) => {
     setBusy({ key: sessionKey, saving: true, error: '' });
     run().then(
       (value) => {
-        setSaved({ key: sessionKey, value });
+        setSaved((prev) => ({ key: sessionKey, value: prev?.key === sessionKey ? mergeSessionModel(prev.value, value) : value }));
         setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: '' } : b));
       },
       (e: Error) => setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: e.message } : b)),
     );
   };
   const same = busy?.key === sessionKey;
-  return { now: saved?.key === sessionKey ? saved.value : loaded, saving: same ? busy.saving : false, error: same ? busy.error : '', save };
+  const now = saved?.key === sessionKey ? mergeSessionModel(loaded, saved.value) : loaded;
+  return { now, saving: same ? busy.saving : false, error: same ? busy.error : '', save };
 }
 
 /** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */
