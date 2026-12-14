@@ -1,13 +1,14 @@
-import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
-import { SessionNamingContext, type SessionNaming } from '../../extension.ts';
+import { lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, getTriggerCatalog, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
-import { EventTriggersView } from './EventTriggers.tsx';
 import { parseActionParams, parseMatchFilters } from './trigger-graph.ts';
+
+const EventTriggersView = lazyPick(() => import('./EventTriggers.tsx'), 'EventTriggersView');
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -461,7 +462,11 @@ function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, 
   if (!shown) return error ? null : <p className="m-0 text-sm text-muted">Loading schedules…</p>;
   if (shown.length === 0) return <EmptyState title="No schedules yet." />;
   if (activeView === 'triggers') {
-    return <EventTriggersView items={eventItems} nowMs={+now} onToggle={onToggle} onSave={onSave} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />;
+    return (
+      <Suspense fallback={null}>
+        <EventTriggersView items={eventItems} nowMs={+now} onToggle={onToggle} onSave={onSave} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />
+      </Suspense>
+    );
   }
   return <UpcomingAgenda items={timeItems} rows={rows} now={now} onRemove={onRemove} />;
 }

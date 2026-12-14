@@ -1,14 +1,8 @@
 import { Suspense, useEffect, useState } from 'react';
-import { AgentsRoute } from './Agents.tsx';
-import { ArtifactPage, parseArtifactRoute } from './ArtifactPage.tsx';
-import { ArtifactList } from './ArtifactList.tsx';
-import { Design } from './Design.tsx';
-import { More } from './More.tsx';
 import { Shell, type Route } from './Shell.tsx';
-import { Settings } from './Settings.tsx';
 import { SessionList } from './SessionList.tsx';
 import { SignInBanner } from './SignInBanner.tsx';
-import { SessionNamingContext, type SessionNaming } from './extension.ts';
+import { lazyPick, parseArtifactRoute, SessionNamingContext, type SessionNaming } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
 import { sessionTitle, titleOf } from './kinds.ts';
 import { syncNotifications } from './notifications.ts';
@@ -16,6 +10,13 @@ import { ExtensionProviders } from './slots.tsx';
 import { useDesktop } from './useDesktop.ts';
 import { useUpdates } from './useUpdates.ts';
 import { useWorkspaceData, Workspace } from './Workspace.tsx';
+
+const AgentsRoute = lazyPick(() => import('./Agents.tsx'), 'AgentsRoute');
+const ArtifactPage = lazyPick(() => import('./ArtifactPage.tsx'), 'ArtifactPage');
+const ArtifactList = lazyPick(() => import('./ArtifactList.tsx'), 'ArtifactList');
+const Design = lazyPick(() => import('./Design.tsx'), 'Design');
+const More = lazyPick(() => import('./More.tsx'), 'More');
+const Settings = lazyPick(() => import('./Settings.tsx'), 'Settings');
 
 // shortcut: hash routing keeps the build static, so any file server can host it; move to a router with auth.
 function safeDecode(s: string): string | undefined {
@@ -80,13 +81,13 @@ export function App() {
     <SessionNamingContext.Provider value={NAMING}>
       <ExtensionProviders rows={data.rows}>
         <Shell route={nav} bare={Boolean(session)} sidebar={inSidebar ? list : undefined} banner={<SignInBanner />}>
-          {full ? <ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} />
+          {full ? <Suspense fallback={null}><ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} /></Suspense>
             : Page ? <Suspense fallback={null}><Page rows={data.rows} /></Suspense>
-            : nav === 'more' ? <More />
-            : nav === 'design' && import.meta.env.DEV ? <Design />
-            : nav === 'settings' ? <Settings />
-            : nav === 'agents' ? <AgentsRoute hash={hash} />
-            : nav === 'artifacts' ? <ArtifactList rows={data.rows} now={data.now} />
+            : nav === 'more' ? <Suspense fallback={null}><More /></Suspense>
+            : nav === 'design' && import.meta.env.DEV ? <Suspense fallback={null}><Design /></Suspense>
+            : nav === 'settings' ? <Suspense fallback={null}><Settings /></Suspense>
+            : nav === 'agents' ? <Suspense fallback={null}><AgentsRoute hash={hash} /></Suspense>
+            : nav === 'artifacts' ? <Suspense fallback={null}><ArtifactList rows={data.rows} now={data.now} /></Suspense>
             : <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />}
         </Shell>
       </ExtensionProviders>

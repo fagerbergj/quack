@@ -32,6 +32,16 @@ export const SessionNamingContext = createContext<SessionNaming>({
 export const artifactHref = (sessionKey: string, kind: string, version?: number) =>
   `#/s/${encodeURIComponent(sessionKey)}/a/${encodeURIComponent(kind)}${version === undefined ? '' : `?v=${version}`}`;
 
+/** `#/s/<key>/a/<kind>`, with `?v=<version>` to pick one; undefined for any other route. */
+export function parseArtifactRoute(hash: string): { key: string; kind: string; version?: number } | undefined {
+  const m = /^#\/s\/([^/?]+)\/a\/([^/?]+)(?:\?v=(\d+))?$/.exec(hash);
+  try {
+    return m ? { key: decodeURIComponent(m[1]!), kind: decodeURIComponent(m[2]!), version: m[3] ? Number(m[3]) : undefined } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** A row's line while a run works, once its last run succeeded, and before any run ended. */
 export type Words = { run: string; done: string; none: string };
 export type Named = { title: string; full: string; num?: string; repo?: string };

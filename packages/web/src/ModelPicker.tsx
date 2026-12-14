@@ -32,15 +32,20 @@ export const keepDraft = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preven
 /** Shared session-row load + PATCH state for composer pickers (model and permissions). */
 export function useSessionPick(sessionKey: string) {
   const { data: loaded } = useLoad(() => getSessionModel(sessionKey), [sessionKey], {});
-  const [saved, setSaved] = useState<SessionModel | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
+  const [saved, setSaved] = useState<{ key: string; value: SessionModel } | null>(null);
+  const [busy, setBusy] = useState<{ key: string; saving: boolean; error: string } | null>(null);
   const save = (run: () => Promise<SessionModel>) => {
-    setError('');
-    setSaving(true);
-    run().then(setSaved, (e: Error) => setError(e.message)).finally(() => setSaving(false));
+    setBusy({ key: sessionKey, saving: true, error: '' });
+    run().then(
+      (value) => {
+        setSaved({ key: sessionKey, value });
+        setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: '' } : b));
+      },
+      (e: Error) => setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: e.message } : b)),
+    );
   };
-  return { now: saved ?? loaded, saving, error, save };
+  const same = busy?.key === sessionKey;
+  return { now: saved?.key === sessionKey ? saved.value : loaded, saving: same ? busy.saving : false, error: same ? busy.error : '', save };
 }
 
 /** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */

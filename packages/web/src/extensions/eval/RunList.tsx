@@ -129,7 +129,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
   const [track, setTrack] = useState<EvalTrack>('judge');
   const [datasetId, setDatasetId] = useState('');
   const [name, setName] = useState('');
-  const [agent, setAgent] = useState('reviewer');
+  const [agent, setAgent] = useState('quack');
   const [model, setModel] = useState('');
   const [networkMode, setNetworkMode] = useState('strict-offline');
   const [sleeperMode, setSleeperMode] = useState('');
