@@ -36,6 +36,8 @@ function Scalar({ v }: { v: string | number | boolean | null }) {
 
 const Key = ({ k }: { k: string }) => <span className="font-mono text-[12px] text-accent-ink [overflow-wrap:anywhere]">{k}</span>;
 
+const FOLD_ARRAY_OVER = 5;
+
 function Node({ k, v, depth }: { k: string; v: Json; depth: number }) {
   if (typeof v !== 'object' || v === null) {
     return <div className="flex min-w-0 flex-col gap-0.5 py-1 sm:flex-row sm:gap-2"><span className="flex-none sm:max-w-[40%]"><Key k={k} /></span><span className="min-w-0 text-[13px]"><Scalar v={v} /></span></div>;
@@ -43,18 +45,26 @@ function Node({ k, v, depth }: { k: string; v: Json; depth: number }) {
   const items = entriesOf(v);
   const unit = Array.isArray(v) ? 'item' : 'key';
   const hint = label(v);
+  const primitiveList = Array.isArray(v) && v.length > 0 && v.every((x) => typeof x !== 'object' || x === null);
+  const defaultOpen = depth < OPEN_DEPTH && !(Array.isArray(v) && items.length > FOLD_ARRAY_OVER);
   return (
-    <details open={depth < OPEN_DEPTH} className="min-w-0">
-      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 lg:min-h-7 [&::-webkit-details-marker]:hidden">
+    <details open={defaultOpen} className="min-w-0">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 lg:min-h-7 [&::-webkit-details-marker]:hidden">
         <span aria-hidden="true" className="text-[10px] text-muted">▸</span>
         <Key k={k} />
         {/* The open node shows the named field itself, so the hint is for the folded one. */}
         {hint && <span className="min-w-0 truncate text-[13px] text-ink [details[open]>summary>&]:hidden">{hint}</span>}
-        <span className="ml-auto flex-none text-[11px] text-muted">{`${items.length} ${unit}${items.length === 1 ? '' : 's'}`}</span>
+        <span className="ml-auto flex-none text-[11px] text-ink-2">{`${items.length} ${unit}${items.length === 1 ? '' : 's'}`}</span>
       </summary>
-      <div className="ml-1.5 border-l border-line pl-3">
-        {items.map(([ck, cv]) => <Node key={ck} k={ck} v={cv} depth={depth + 1} />)}
-      </div>
+      {primitiveList ? (
+        <ul className="m-0 ml-1.5 flex list-none flex-col gap-0.5 border-l border-line py-1 pl-3 font-mono text-[12px]">
+          {v.map((item, i) => <li key={i} className="min-w-0"><Scalar v={item as string | number | boolean | null} /></li>)}
+        </ul>
+      ) : (
+        <div className="ml-1.5 border-l border-line pl-3">
+          {items.map(([ck, cv]) => <Node key={ck} k={ck} v={cv} depth={depth + 1} />)}
+        </div>
+      )}
     </details>
   );
 }

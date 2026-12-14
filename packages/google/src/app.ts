@@ -324,6 +324,17 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const out = await gmail.trash(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), messageIds: strArray(b.messageIds) });
       sendJson(res, 200, out);
     }],
+    ['POST', /^\/gmail\/preview$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      if (b.includeUnsubscribe === true && optStr(b.messageId)) {
+        const meta = await gmail.unsubscribeMeta(acct.email, optStr(b.messageId)!);
+        sendJson(res, 200, { account: acct.email, items: [{ id: meta.messageId, from: meta.from, subject: meta.subject, unsubscribe: meta.unsubscribe }] });
+        return;
+      }
+      const items = await gmail.preview(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), messageIds: strArray(b.messageIds) });
+      sendJson(res, 200, { account: acct.email, items });
+    }],
     ['POST', /^\/gmail\/unsubscribe$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));

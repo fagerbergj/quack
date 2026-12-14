@@ -4,7 +4,8 @@ import { appEndpoint, appMcpCaller, deferTools, mcpToolsToRegistrations, registe
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
-import type { GmailLabel, MessageDetail, MessageSummary } from './gmail.ts';
+import type { GmailLabel, MessageDetail, MessagePreview, MessageSummary } from './gmail.ts';
+import type { UnsubscribeInfo } from './unsubscribe.ts';
 
 export type GoogleToolsOptions = { endpoint?: { url: string; token: string }; fetch?: typeof fetch; deferred?: boolean };
 export type GoogleRequester = <T>(path: string, body?: unknown) => Promise<{ ok: true; data: T } | { ok: false; message: string }>;
@@ -282,6 +283,65 @@ export function googleMcpTools(req: GoogleRequester): McpToolDef[] {
   ];
 }
 
+type PreviewRow = { title: string; subtitle?: string };
+type PreviewReply = { items: Array<MessagePreview & { unsubscribe?: UnsubscribeInfo }> };
+
+function cleanSender(from: string): string {
+  const m = /^\s*"?([^"<]+?)"?\s*<[^>]+>\s*$/.exec(from);
+  return m?.[1]?.trim() || from.trim();
+}
+
+function unsubSubtitle(u: UnsubscribeInfo | undefined, from: string): string {
+  const who = cleanSender(from);
+  if (!u) return who ? `${who} · no List-Unsubscribe header` : 'No List-Unsubscribe header';
+  if (u.oneClick && u.httpsUrl) {
+    try { return `${who ? `${who} · ` : ''}One-click POST → ${new URL(u.httpsUrl).hostname}`; } catch { /* fall through */ }
+  }
+  return [who, u.httpsUrl ?? u.mailto ?? 'Manual unsubscribe'].filter(Boolean).join(' · ');
+}
+
+async function enrichTrashApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<{ approvalSummary: string; preview?: PreviewRow[] }> {
+  const ids = Array.isArray(args.messageIds) ? args.messageIds.filter((x): x is string => typeof x === 'string') : [];
+  const count = ids.length || 1;
+  const res = await req<PreviewReply>('/gmail/preview', { account, messageId: args.messageId, threadId: args.threadId, ...(ids.length && { messageIds: ids }) }).catch(() => null);
+  const items = res?.ok ? res.data.items : [];
+  const preview = items.map((m) => ({ title: m.subject || '(no subject)', ...(m.from && { subtitle: cleanSender(m.from) }) }));
+  const approvalSummary = count > 1
+    ? `Move ${count} emails to Trash (${account})`
+    : items[0]?.subject
+      ? `Move "${items[0].subject}" to Trash (${account})`
+      : `Move email to Trash (${account})`;
+  return { approvalSummary, ...(preview.length && { preview }) };
+}
+
+async function enrichUnsubscribeApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<{ approvalSummary: string; preview?: PreviewRow[] }> {
+  const res = await req<PreviewReply>('/gmail/preview', { account, messageId: args.messageId, includeUnsubscribe: true }).catch(() => null);
+  const item = res?.ok ? res.data.items[0] : undefined;
+  const sender = (item?.from && cleanSender(item.from)) || (typeof args.sender === 'string' && args.sender.trim()) || 'mailing list';
+  const preview = item ? [{ title: item.subject || sender, subtitle: unsubSubtitle(item.unsubscribe, item.from) }] : undefined;
+  return { approvalSummary: `Unsubscribe from ${sender} (${account})`, ...(preview && { preview }) };
+}
+
+async function enrichGatedArgs(req: GoogleRequester, tool: string, account: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  if (tool === 'gmail_trash') return { ...args, account, ...(await enrichTrashApproval(req, account, args)) };
+  if (tool === 'gmail_unsubscribe') return { ...args, account, ...(await enrichUnsubscribeApproval(req, account, args)) };
+  if (tool === 'calendar_create_event') {
+    const title = typeof args.summary === 'string' ? args.summary : 'event';
+    const start = typeof args.start === 'string' ? ` (${args.start})` : '';
+    return { ...args, account, approvalSummary: `Create calendar event "${title}"${start} on ${account}` };
+  }
+  if (tool === 'calendar_update_event') {
+    const id = typeof args.eventId === 'string' ? args.eventId : 'event';
+    const label = typeof args.summary === 'string' ? `"${args.summary}"` : id;
+    return { ...args, account, approvalSummary: `Update calendar event ${label} on ${account}` };
+  }
+  if (tool === 'calendar_delete_event') {
+    const id = typeof args.eventId === 'string' ? args.eventId : 'event';
+    return { ...args, account, approvalSummary: `Delete calendar event ${id} on ${account}` };
+  }
+  return { ...args, account };
+}
+
 /** Builds the read-only and strictly gated write tools for multi-account Gmail and Google Calendar. */
 export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   const req = googleClient(opts);
@@ -307,17 +367,22 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   const defer = Boolean(opts.deferred);
   const defs = googleMcpTools(req);
   const byName = new Map(defs.map((d) => [d.name, d]));
-  const callTool = (name: string, args: Record<string, unknown>) => (defer ? mcpCall(name, args) : byName.get(name)!.execute(args));
+  const callTool = (name: string, args: Record<string, unknown>) => {
+    const { approvalSummary: _s, preview: _p, ...clean } = args;
+    return defer ? mcpCall(name, clean) : byName.get(name)!.execute(clean);
+  };
   const regs = mcpToolsToRegistrations(defs, callTool, {
     deferred: defer,
-    wrap: (reg, info) => {
+    wrap: (reg, info, isGated) => {
       if (info.annotations?.readOnlyHint) return reg;
       return {
         ...reg,
         async execute(args, api, c) {
-          const target = await resolveWriteAccount((args as { account?: string }).account);
+          const rec = args as Record<string, unknown>;
+          const target = await resolveWriteAccount(typeof rec.account === 'string' ? rec.account : undefined);
           if (!target.ok) return fail(target.message);
-          return reg.execute({ ...(args as Record<string, unknown>), account: target.email } as never, api, c);
+          const next = isGated ? await enrichGatedArgs(req, info.name, target.email, rec) : { ...rec, account: target.email };
+          return reg.execute(next as never, api, c);
         },
       };
     },
