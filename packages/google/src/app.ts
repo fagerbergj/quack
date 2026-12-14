@@ -7,6 +7,7 @@ import { createGmailClient, type AuthFetcher } from './gmail.ts';
 import { buildAuthUrl, createTokenManager, exchangeCode } from './oauth.ts';
 import { settingsProblems, type GoogleSettings } from './settings.ts';
 import { googleClient, googleMcpTools } from './tools.ts';
+import { postOneClickUnsubscribe, type UnsubscribePoster } from './unsubscribe.ts';
 import { createGoogleWatcher } from './watch.ts';
 
 const STATE_TTL_MS = 10 * 60_000;
@@ -135,6 +136,7 @@ async function fanOut<T>(accounts: AccountRecord[], fn: (email: string) => Promi
 
 export type GoogleAppDeps = {
   googleFetch?: typeof fetch;
+  unsubscribePost?: UnsubscribePoster;
   now?: () => number;
   randomState?: () => string;
   setTimer?: (fn: () => void, ms: number) => () => void;
@@ -274,7 +276,15 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     ['POST', /^\/gmail\/search$/, async (req, res) => {
       const b = await readJson(req);
       const accounts = pickMany(optStr(b.account));
-      const { items, errors } = await fanOut(accounts, (email) => gmail.search(email, { query: optStr(b.query), maxResults: typeof b.maxResults === 'number' ? b.maxResults : undefined, labelIds: strArray(b.labelIds) }));
+      const pageToken = optStr(b.pageToken);
+      if (pageToken && accounts.length > 1) throw httpErr(400, 'pageToken requires a specific account when multiple accounts are connected');
+      const searchOpts = { query: optStr(b.query), maxResults: typeof b.maxResults === 'number' ? b.maxResults : undefined, labelIds: strArray(b.labelIds), pageToken };
+      if (accounts.length === 1) {
+        const page = await gmail.searchPage(accounts[0]!.email, searchOpts);
+        sendJson(res, 200, { messages: page.messages, ...(page.nextPageToken && { nextPageToken: page.nextPageToken }) });
+        return;
+      }
+      const { items, errors } = await fanOut(accounts, (email) => gmail.search(email, searchOpts));
       sendJson(res, 200, { messages: items, ...(errors.length && { errors }) });
     }],
     ['POST', /^\/gmail\/read$/, async (req, res) => {
@@ -283,10 +293,20 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const messages = await gmail.read(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId) });
       sendJson(res, 200, { account: acct.email, messages });
     }],
-    ['GET', /^\/gmail\/labels$/, async (_req, res, url) => {
-      const accounts = pickMany(optStr(url.searchParams.get('account')));
-      const { items, errors } = await fanOut(accounts, async (email) => (await gmail.listLabels(email)).map((l) => ({ account: email, ...l })));
-      sendJson(res, 200, { labels: items, ...(errors.length && { errors }) });
+    ['*', /^\/gmail\/labels$/, async (req, res, url) => {
+      if (req.method === 'GET') {
+        const accounts = pickMany(optStr(url.searchParams.get('account')));
+        const { items, errors } = await fanOut(accounts, async (email) => (await gmail.listLabels(email)).map((l) => ({ account: email, ...l })));
+        sendJson(res, 200, { labels: items, ...(errors.length && { errors }) });
+        return;
+      }
+      if (req.method === 'POST') {
+        const b = await readJson(req);
+        const out = await gmail.createLabel(pickOne(optStr(b.account)).email, reqStr(b.name, 'name'));
+        sendJson(res, out.created ? 201 : 200, out);
+        return;
+      }
+      methodNotAllowed(res, 'GET, POST');
     }],
     ['POST', /^\/gmail\/drafts$/, async (req, res) => {
       const b = await readJson(req);
@@ -295,14 +315,29 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     ['POST', /^\/gmail\/modify$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
-      const out = await gmail.modifyLabels(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), addLabels: strArray(b.addLabels), removeLabels: strArray(b.removeLabels) });
+      const out = await gmail.modifyLabels(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), messageIds: strArray(b.messageIds), addLabels: strArray(b.addLabels), removeLabels: strArray(b.removeLabels) });
       sendJson(res, 200, out);
     }],
     ['POST', /^\/gmail\/trash$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
-      const out = await gmail.trash(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId) });
+      const out = await gmail.trash(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId), messageIds: strArray(b.messageIds) });
       sendJson(res, 200, out);
+    }],
+    ['POST', /^\/gmail\/unsubscribe$/, async (req, res) => {
+      const b = await readJson(req);
+      const acct = pickOne(optStr(b.account));
+      const meta = await gmail.unsubscribeMeta(acct.email, reqStr(b.messageId, 'messageId'));
+      if (!meta.unsubscribe) {
+        sendJson(res, 200, { account: meta.account, messageId: meta.messageId, from: meta.from, status: 'no_unsubscribe_header' });
+        return;
+      }
+      if (!meta.unsubscribe.oneClick || !meta.unsubscribe.httpsUrl) {
+        sendJson(res, 200, { account: meta.account, messageId: meta.messageId, from: meta.from, status: 'manual_required', httpsUrl: meta.unsubscribe.httpsUrl, mailto: meta.unsubscribe.mailto });
+        return;
+      }
+      const posted = await postOneClickUnsubscribe(meta.unsubscribe.httpsUrl, { post: deps.unsubscribePost });
+      sendJson(res, 200, { account: meta.account, messageId: meta.messageId, from: meta.from, status: posted.ok ? 'unsubscribed' : 'failed', httpStatus: posted.status, url: meta.unsubscribe.httpsUrl, ...(posted.detail && { detail: posted.detail }) });
     }],
     ['GET', /^\/calendar\/list$/, async (_req, res, url) => {
       const accounts = pickMany(optStr(url.searchParams.get('account')));

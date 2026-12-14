@@ -318,11 +318,11 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     const calText = textOf(calOut);
     assert.ok(calText.indexOf('Standup') < calText.indexOf('Dentist'), 'events merged and sorted chronologically across offsets');
 
-    // 4. Exact tool inventory (no outbound send/rsvp), malformed JSON returns 400, and ambiguous writes fail before opening approval.
+    // 4. Exact tool inventory (no outbound send/rsvp), malformed JSON returns 400, and ambiguous writes fail before executing or opening approval.
     assert.deepEqual(tools.map((t) => t.name), [
       'google_accounts', 'gmail_search', 'gmail_read', 'gmail_list_labels',
       'calendar_list', 'calendar_events', 'calendar_freebusy',
-      'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash',
+      'gmail_create_label', 'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash', 'gmail_unsubscribe',
       'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
       'render_ui',
     ]);
@@ -339,10 +339,11 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     assert.equal(sentRequests.some((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=none')), true);
     assert.equal(sentRequests.some((r) => r.method === 'DELETE' && r.url.includes('/ev-w?sendUpdates=none')), true);
 
-    // 5. End-to-end gated writes inside a real session pause for approval with resolved account email, then execute on approve.
+    // 5. End-to-end session: reversible gmail_modify_labels runs immediately, while destructive gmail_trash and calendar_create_event pause for approval with resolved account email.
     const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { account: 'personal', messageId: 'm-p1', removeLabels: ['INBOX', 'UNREAD'] }), { stopReason: 'toolUse' }),
+      fauxAssistantMessage(fauxToolCall('gmail_trash', { account: 'personal', messageId: 'm-p1' }), { stopReason: 'toolUse' }),
       fauxAssistantMessage(fauxToolCall('calendar_create_event', { account: 'work@corp.com', summary: 'Pay electric bill', start: '2026-12-10', end: '2026-12-11' }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('Done.'),
     ]);
@@ -370,12 +371,12 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     };
     try {
       await s.submit('archive reminder and add todo event', 'r-1');
-      // Wait for first approval (gmail_modify_labels) and verify it has NOT modified yet.
+      // Wait for first approval (gmail_trash — gmail_modify_labels already ran as a reversible write).
       let open = await waitForApproval();
       assert.equal(open.length, 1);
-      assert.equal(open[0]!.tool, 'gmail_modify_labels');
+      assert.equal(open[0]!.tool, 'gmail_trash');
       assert.equal((open[0]!.args as { account: string }).account, 'personal@gmail.com', 'label resolved to concrete email on approval card');
-      assert.equal(sentRequests.some((r) => r.url.endsWith('/modify')), false, 'nothing modified before approval');
+      assert.equal(sentRequests.some((r) => r.url.endsWith('/m-p1/modify')), true, 'reversible modify ran without approval');
       await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
       // Wait for second approval (calendar_create_event).

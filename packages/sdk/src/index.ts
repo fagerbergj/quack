@@ -21,3 +21,4 @@ export { SessionTitle, setDefaultSessionTitle, type SessionTitleDoc } from './ti
 export { appMcpCaller, appMcpExtension, createMcpClient, createMcpHandler, deferredFromConfig, deferTools, MCP_PROTOCOL_VERSION, mcpExtension, mcpToolsToRegistrations, type McpClientOptions, type McpExtensionOptions, type McpServerOptions, type McpToolAnnotations, type McpToolDef, type McpToolInfo } from './mcp.ts';
 export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, type SkillDef, type SkillsExtensionOptions } from './skills.ts';
 export { evalNow, evalNowMs } from './clock.ts';
+export { isPublicAddress, publicLookup } from './net.ts';
