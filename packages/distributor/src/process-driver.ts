@@ -1,15 +1,15 @@
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
-import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Readable, Writable } from 'node:stream';
-import { StringDecoder } from 'node:string_decoder';
 import { SESSION_KEY } from '@quack/catalog';
 import { duplicateTargetProblems, resolveTargetBundle, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
 import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
 import { keepVersion, readBundle, SAFE_NAME, STORE, versionDir, type AgentDetail, type RubricFor } from './agent-bundle.ts';
+import { digest, exists, forwardOutput, inTurn, LAUNCH_TOKEN_FILE, LISTENER_TOKEN_FILE, OUTPUT_TAIL, PAGE_CACHE, pinnedAgentPath, readJson, readSessionTrust, readText, sessionDirName, SNAPSHOT, STORE_FILES, writeLaunchToken, writeListenerToken } from './session-io.ts';
+
+export { digest, forwardOutput, LAUNCH_TOKEN_FILE, LISTENER_TOKEN_FILE, pinnedAgentPath, readSessionTrust, sessionDirName, writeLaunchToken, writeListenerToken };
 
 export type AgentStatus = 'draft' | 'promoted';
 export type AgentInfo = { name: string; version: number; status: AgentStatus; model?: string; description?: string };
@@ -67,103 +67,6 @@ export type Launched = { url: string; /** The bearer its server requires, minted
 export type Launch = (spec: { key: string; dir: string; agentPath: string | undefined }) => Promise<Launched>;
 
 type Child = { launched: Launched; stopping: boolean };
-
-/** Where in its directory a session finds its launch's server token, which it reads and removes at boot. */
-export const LAUNCH_TOKEN_FILE = '.launch-token';
-export async function writeLaunchToken(dir: string): Promise<string> {
-  const token = randomBytes(32).toString('hex');
-  await writeFile(join(dir, LAUNCH_TOKEN_FILE), token, { mode: 0o600 });
-  return token;
-}
-
-/** Where a session finds the outbound credential it presents to the session listener (QUACK_LAUNCH_TOKEN_FILE); also read and removed at boot. */
-export const LISTENER_TOKEN_FILE = '.listener-token';
-export const writeListenerToken = (dir: string, token: string) => writeFile(join(dir, LISTENER_TOKEN_FILE), token, { mode: 0o600 });
-
-// The store and its write-ahead log: a write not yet in the store moves the log's stat. The read itself leaves an empty log, which holds nothing.
-const STORE_FILES = ['session.sqlite', 'session.sqlite-wal'];
-// shortcut: the most recently opened stopped sessions' frames stay in memory, 460 KB for prod's largest store; raise if reopens miss.
-const PAGE_CACHE = 16;
-export const sessionDirName = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 32);
-
-/** The agent definition a session was pinned to; the file does not exist for a session with no agent. */
-export const pinnedAgentPath = (dataDir: string, key: string) => join(dataDir, sessionDirName(key), SNAPSHOT, 'agent.json');
-
-const LEGACY_PUBLIC_AGENTS = new Set(['public', 'quack.public']);
-
-/** Reads a session's persisted trust tier; pre-upgrade legacy public profile sessions without a `trust` file stay `'public'`. */
-export async function readSessionTrust(dataDir: string, key: string): Promise<TrustLevel> {
-  const dir = join(dataDir, sessionDirName(key));
-  if ((await readText(join(dir, 'trust'))) === 'public') return 'public';
-  const recorded = await readText(join(dir, 'agent'));
-  return recorded && LEGACY_PUBLIC_AGENTS.has(recorded) ? 'public' : 'private';
-}
-
-const exists = (path: string) => stat(path).then(() => true, () => false);
-const readText = (path: string) => readFile(path, 'utf8').catch(() => undefined);
-const readJson = async (path: string) => JSON.parse((await readText(path)) ?? 'null') as { name?: unknown; version?: unknown; status?: unknown; aliases?: unknown; model?: unknown; description?: unknown; prompt?: unknown; retention?: { idleDays?: unknown } } | null;
-
-// Content hash of a bundle directory (minus its version.lock), so two copies of one agent version can be compared.
-export async function digest(dir: string): Promise<string> {
-  const files = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile() && e.name !== 'version.lock').map((e) => join(e.parentPath, e.name)).sort();
-  const hash = createHash('sha256');
-  for (const f of files) {
-    const bytes = await readFile(f);
-    // status is a lifecycle state of the version, not part of its definition (DEP-6).
-    const content = f === join(dir, 'agent.json') ? JSON.stringify({ ...JSON.parse(bytes.toString()), status: undefined }) : bytes;
-    hash.update(f.slice(dir.length)).update(content);
-  }
-  return hash.digest('hex');
-}
-
-const SNAPSHOT = 'agent-def';
-
-const OUTPUT_TAIL = 4096;
-const LINE_MAX = 64 * 1024;
-
-// Each live session writes to the sink, so its listeners are added once per sink, not once per session, to stay under MaxListeners.
-const writersOf = new WeakMap<Writable, Set<Readable>>();
-function writers(dst: Writable): Set<Readable> {
-  let set = writersOf.get(dst);
-  if (set) return set;
-  writersOf.set(dst, (set = new Set()));
-  // A dead sink never drains, so on close the children's pipes are drained into the void rather than left to fill and block them.
-  const resume = () => { for (const src of set) src.resume(); };
-  dst.on('error', () => {}).on('close', resume).on('drain', resume);
-  return set;
-}
-
-// A broken sink (closed terminal, dead pipe) must never take the distributor down, so its errors are dropped.
-// Every session shares the sink, so each line carries `prefix` (the session key) to be attributable.
-export function forwardOutput(src: Readable, dst: Writable, tap: (b: Buffer) => void, prefix = '') {
-  const live = writers(dst).add(src);
-  src.once('close', () => live.delete(src));
-  const write = (text: string) => {
-    if (dst.writable && !dst.write(text)) src.pause();
-  };
-  const decoder = new StringDecoder('utf8');
-  let partial = '';
-  src.on('data', (b: Buffer) => {
-    tap(b);
-    const lines = (partial + decoder.write(b)).split('\n');
-    partial = lines.pop()!;
-    // A line that never ends is cut, so a child cannot grow the buffer without bound.
-    if (partial.length > LINE_MAX) {
-      lines.push(partial);
-      partial = '';
-    }
-    if (lines.length) write(lines.map((l) => `${prefix}${l}\n`).join(''));
-  });
-  src.once('end', () => { if (partial) write(`${prefix}${partial}\n`); });
-}
-
-// Runs `fn` after every earlier call for `key` in `chains` has settled.
-function inTurn<T>(chains: Map<string, Promise<unknown>>, key: string, fn: () => Promise<T>): Promise<T> {
-  const next = (chains.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
-  chains.set(key, next);
-  void next.finally(() => chains.get(key) === next && chains.delete(key)).catch(() => {});
-  return next;
-}
 
 const CRASH_BUDGET = 3;
 const CRASH_WINDOW_MS = 60_000;
