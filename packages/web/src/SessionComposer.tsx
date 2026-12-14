@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type SubmitEvent } from 'react';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
 import { composerKeyDown } from './composer.ts';
 import { ModelPicker } from './ModelPicker.tsx';
+import { PermissionsPicker } from './PermissionsPicker.tsx';
 import { composeDraft, usePaste } from './paste.ts';
 import { PasteTray } from './PasteTray.tsx';
 import { pendingInput } from './sessions.ts';
@@ -94,7 +95,10 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
             </button>
           )}
         </div>
-        <ModelPicker sessionKey={sessionKey} />
+        <div className="flex flex-wrap items-center justify-between gap-x-2">
+          <ModelPicker sessionKey={sessionKey} />
+          <PermissionsPicker sessionKey={sessionKey} />
+        </div>
       </form>
     </>
   );

@@ -358,8 +358,13 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     const agentModel = (await driver.agents()).find((a) => a.name === agent)?.model;
     return { model, resolvedModel: await opts.models!.resolved(model, agentModel) };
   }
-  const picks = opts.models && { model: modelOf, setModel };
-  const modelsApi = opts.models && modelRoutes(opts.models);
+  async function permissionsOf(key: string) {
+    const [permissions, fallback] = await Promise.all([opts.models!.sessionPermissions(key), opts.models!.defaultPermissions()]);
+    return { permissions, resolvedPermissions: permissions ?? fallback };
+  }
+  const setPermissions = (key: string, mode: 'ask' | 'auto' | null) => opts.models!.setSessionPermissions(key, mode);
+  const picks = opts.models && { model: modelOf, setModel, permissions: permissionsOf, setPermissions };
+  const modelsApi = opts.models && modelRoutes(opts.models, () => driver.running());
   const api = opts.catalog && sessionsApi(opts.catalog, { deleteSession: removeSession, answer, waiting: (key) => waits.get(key), build, setTimer, ...picks });
 
   // A submission naming another agent changes the session's role if no run is active; an open run, a pending approval or a sleep is still a run.

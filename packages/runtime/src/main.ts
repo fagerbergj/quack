@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildModels, CURRENT_AGENT_FILE, readModelChoice, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, loadAgent, openSession, outageHoursOf, parseDeployment, priceOf, referencedProviders, resolveDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
-import { primeSessionEndpoint } from '@quack/sdk';
+import { buildModels, CURRENT_AGENT_FILE, decisionModelOf, readModelChoice, readPermissionsMode, withCurrentExtensions, createSessionServer, exitOnStop, listenReporting, declaredEnv, deploymentEnv, loadAgent, openSession, outageHoursOf, parseDeployment, priceOf, referencedProviders, resolveDeployment, LAUNCH_ENV, sessionFacts, startLifecycleSender, takeLaunchEndpoint, takeLaunchToken } from '@quack/session';
+import { createAutoApprover, modelResolver, primeSessionEndpoint, registerAutoApprover } from '@quack/sdk';
 import { catalog, deploymentExtensions } from './catalog.ts';
 
 function env(name: string, fallback?: string): string {
@@ -30,6 +30,14 @@ const choice = readModelChoice(env('QUACK_SESSION_DIR'));
 const deployment = await resolveDeployment(config, fetch, referencedProviders(definition, config, choice));
 const agent = await loadAgent(env('QUACK_AGENT'), deployment, catalog, deploymentExtensions, current, choice);
 const { extensions } = definition;
+const decisionRef = decisionModelOf(extensions);
+if (decisionRef) {
+  const sessionDir = env('QUACK_SESSION_DIR');
+  registerAutoApprover(createAutoApprover({
+    resolver: modelResolver(decisionRef.provider, decisionRef.modelId),
+    isEnabled: () => readPermissionsMode(sessionDir) === 'auto',
+  }));
+}
 
 const session = await openSession({ dir: env('QUACK_SESSION_DIR'), models: buildModels(deployment), agent, timeZone: deployment.timeZone, exec: deployment.exec, outageHours: outageHoursOf(deployment), key: env('QUACK_SESSION_KEY') });
 // The lifecycle channel feeds the session catalog.

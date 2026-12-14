@@ -27,27 +27,33 @@ function sourceOf(now: SessionModel, runs: string, settingsModel: string | undef
 }
 
 // The picker sits in the composer's form, where Enter on a focused control would send the draft.
-const keepDraft = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
+export const keepDraft = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
 
-/** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */
-export function ModelPicker({ sessionKey }: { sessionKey: string }) {
-  const { data: list, error: loadError } = useLoad(listModels, [], NONE);
+/** Shared session-row load + PATCH state for composer pickers (model and permissions). */
+export function useSessionPick(sessionKey: string) {
   const { data: loaded } = useLoad(() => getSessionModel(sessionKey), [sessionKey], {});
   const [saved, setSaved] = useState<SessionModel | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const now = saved ?? loaded;
+  const save = (run: () => Promise<SessionModel>) => {
+    setError('');
+    setSaving(true);
+    run().then(setSaved, (e: Error) => setError(e.message)).finally(() => setSaving(false));
+  };
+  return { now: saved ?? loaded, saving, error, save };
+}
+
+/** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */
+export function ModelPicker({ sessionKey }: { sessionKey: string }) {
+  const { data: list, error: loadError } = useLoad(listModels, [], NONE);
+  const { now, saving, error, save } = useSessionPick(sessionKey);
   const runs = now.resolvedModel ?? now.model;
   // Until the session's model loads, the select would name its first option instead.
   if (loadError || !list.models.length || !runs) return null;
   const detail = `Model for the next run: ${modelDetail(runs, list.models)}, ${sourceOf(now, runs, list.defaultModel)}`;
   // Choosing the Settings model clears the pick, so the session follows Settings again.
   // shortcut: a session whose agent names its own model then runs that one; no shipped agent names one.
-  const change = (next: string) => {
-    setError('');
-    setSaving(true);
-    setSessionModel(sessionKey, next === list.defaultModel ? null : next).then(setSaved, (e: Error) => setError(e.message)).finally(() => setSaving(false));
-  };
+  const change = (next: string) => save(() => setSessionModel(sessionKey, next === list.defaultModel ? null : next));
   const tip = error || detail;
   return (
     <div className="flex items-center gap-1 px-3 text-[11px] leading-4 text-muted">

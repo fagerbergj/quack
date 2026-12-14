@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import { cp, mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { SESSION_KEY } from '@quack/catalog';
-import { duplicateTargetProblems, resolveTargetBundle, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
-import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
+import { duplicateTargetProblems, resolveTargetBundle, type PermissionsMode, type TrustLevel, type WorkflowBundle } from '@quack/sdk';
+import { bundleProblems, CURRENT_AGENT_FILE, childPort, DEFAULT_MODEL_FILE, DEFAULT_PERMISSIONS_FILE, readExport, shellEnv, snapshotFrames, unrefTimer, type SessionExport, type SetTimer } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import { forgetProcess, recordProcess } from './orphans.ts';
 import { keepVersion, readBundle, SAFE_NAME, STORE, versionDir, type AgentDetail, type RubricFor } from './agent-bundle.ts';
@@ -72,7 +72,7 @@ const CRASH_BUDGET = 3;
 const CRASH_WINDOW_MS = 60_000;
 
 // Shared host-driver logic: the session registry, directories and lifecycle bookkeeping; `launch` is the part that differs per host.
-export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** Extensions safe for `trust: 'public'` sessions; all others are stripped at pin time. */ publicExtensions?: ReadonlySet<string>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
+export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; /** The rubric each agent runs with, stored beside each version so diffs cover it. */ rubricFor?: RubricFor; /** The Settings default model, written into the session dir before each start. */ defaultModel?: () => Promise<string | undefined>; /** The Settings default permissions mode, written into the session dir before each start. */ defaultPermissions?: () => Promise<PermissionsMode>; /** Extensions safe for `trust: 'public'` sessions; all others are stripped at pin time. */ publicExtensions?: ReadonlySet<string>; /** Hears every session process that exits, stopped or crashed. */ onExit?: (key: string) => void }, launch: Launch): HostDriver {
   const workflowList = opts.workflows ?? [];
   const children = new Map<string, Child>();
   const starting = new Map<string, Promise<string>>();
@@ -291,11 +291,15 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
     await applyPublicFilter(join(dir, CURRENT_AGENT_FILE), trust);
   }
 
-  // A Settings default changed later reaches a running session at its next start.
+  // A Settings default changed later reaches a running session at its next start (permissions also sync live).
   async function writeDefault(key: string) {
     const model = await opts.defaultModel?.();
     const path = join(sessionDir(key), DEFAULT_MODEL_FILE);
     await (model ? writeFile(path, model) : rm(path, { force: true }));
+    if (opts.defaultPermissions) {
+      const perms = await opts.defaultPermissions();
+      await writeFile(join(sessionDir(key), DEFAULT_PERMISSIONS_FILE), perms);
+    }
   }
 
   // Rewrites the snapshot and record the next start reads, preserving the session's trust tier across role switches.
@@ -443,7 +447,7 @@ export function sessionHost(opts: { dataDir: string; agentsDir?: string; workflo
 }
 
 /** Development host driver: one child process per session on this machine. Container drivers replace it in deployment. */
-export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; publicExtensions?: ReadonlySet<string>; onExit?: (key: string) => void }): HostDriver {
+export function processDriver(opts: LauncherOptions & { dataDir: string; agentsDir?: string; workflows?: readonly WorkflowBundle[]; defaultAgent?: string; rubricFor?: RubricFor; defaultModel?: () => Promise<string | undefined>; defaultPermissions?: () => Promise<PermissionsMode>; publicExtensions?: ReadonlySet<string>; onExit?: (key: string) => void }): HostDriver {
   return sessionHost(opts, processLauncher(opts));
 }
 

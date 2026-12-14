@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, mock, test } from 'node:test';
 import { openCatalog } from '@quack/catalog';
-import { parseDeployment, readModelChoice } from '@quack/session';
+import { parseDeployment, readModelChoice, readPermissionsMode } from '@quack/session';
 import { sessionModels } from '../src/models.ts';
 import { createDistributor, digest, processDriver, sessionDirName, sessionHost, type HostDriver, type Launch } from '../src/index.ts';
 import { PERSON, PROXY_SECRET } from './fixtures/proxy.ts';
@@ -212,4 +212,32 @@ test('a pick for a session with no directory on this host is a 400, not a server
   const res = await call('PATCH', '/sessions/idle', { model: 'local/big' });
   assert.equal(res.status, 400);
   assert.match((await res.json()).detail, /has no directory on this host/);
+});
+
+test('permissions mode defaults to ask, updates globally and per session, and syncs live to session dirs', async () => {
+  const { dataDir, call } = await distributor((real) => ({ ...real, running: () => ['idle'] }));
+  const dir = join(dataDir, sessionDirName('idle'));
+
+  let row = await (await call('GET', '/sessions/idle')).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'ask']);
+  assert.equal(readPermissionsMode(dir), 'ask');
+
+  // Invalid values are rejected cleanly.
+  assert.equal((await call('PATCH', '/settings', { defaultPermissions: 'yolo' })).status, 400);
+  assert.equal((await call('PATCH', '/sessions/idle', { permissions: 'yolo' })).status, 400);
+
+  // Global default syncs to running session dirs immediately.
+  assert.equal((await call('PATCH', '/settings', { defaultPermissions: 'auto' })).status, 200);
+  row = await (await call('GET', '/sessions/idle')).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
+  assert.equal(readPermissionsMode(dir), 'auto');
+
+  // Per-session override beats global default and clears back on null.
+  row = await (await call('PATCH', '/sessions/idle', { permissions: 'ask' })).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], ['ask', 'ask']);
+  assert.equal(readPermissionsMode(dir), 'ask');
+
+  row = await (await call('PATCH', '/sessions/idle', { permissions: null })).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
+  assert.equal(readPermissionsMode(dir), 'auto');
 });

@@ -8,7 +8,7 @@ export type Json = null | boolean | number | string | Json[] | { [field: string]
 export type Money = { currencyCode: string; amountMicros: bigint };
 
 /** The server-set actor: a person the proxy authenticated, the tailnet itself, or a session's approve-time checks, which reject on a finding. */
-export type Principal = { kind: 'person'; id: string } | { kind: 'tailnet' } | { kind: 'checks' };
+export type Principal = { kind: 'person'; id: string } | { kind: 'tailnet' } | { kind: 'checks' } | { kind: 'auto' };
 
 /** Cumulative token counts by kind since the session's start. */
 export type TokenUsage = { input: number; output: number; cacheRead: number; cacheWrite: number };

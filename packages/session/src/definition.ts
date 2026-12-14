@@ -4,7 +4,7 @@ import { createModels, createProvider, envApiKeyAuth, type MutableModels, type T
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import type { Extension } from '@earendil-works/pi-durable';
-import { retryEngineBusy, type ExtensionEntry, type StoreEntry } from '@quack/sdk';
+import { isPermissionsMode, retryEngineBusy, type ExtensionEntry, type PermissionsMode, type StoreEntry } from '@quack/sdk';
 import type { ExecPolicy } from './exec.ts';
 import type { CompactionConfig } from './idle-compact.ts';
 import type { AgentSpec } from './runtime.ts';
@@ -243,6 +243,35 @@ export type ModelChoice = { session?: string; default?: string };
 export const MODEL_FILE = 'model';
 /** The Settings default as of the process's start; the distributor rewrites it before each start. */
 export const DEFAULT_MODEL_FILE = 'default-model';
+/** The session's permissions mode (`ask` or `auto`), read live on each gated approval without restarting the process. */
+export const PERMISSIONS_FILE = 'permissions';
+/** The Settings default permissions mode, kept in sync by the distributor. */
+export const DEFAULT_PERMISSIONS_FILE = 'default-permissions';
+
+export function readPermissionsMode(dir: string): PermissionsMode {
+  for (const name of [PERMISSIONS_FILE, DEFAULT_PERMISSIONS_FILE]) {
+    try {
+      const raw = readFileSync(join(dir, name), 'utf8').trim();
+      if (isPermissionsMode(raw)) return raw;
+    } catch { /* absent */ }
+  }
+  return 'ask';
+}
+
+/** Extracts the configured `judge.decisionModel` reference (object or `provider/modelId` string), if any. */
+export function decisionModelOf(extensions: Record<string, unknown>): { provider: string; modelId: string } | undefined {
+  const judge = extensions.judge as { decisionModel?: unknown } | undefined;
+  const dm = judge?.decisionModel;
+  if (typeof dm === 'string') {
+    const slash = dm.indexOf('/');
+    return slash > 0 && slash < dm.length - 1 ? { provider: dm.slice(0, slash), modelId: dm.slice(slash + 1) } : undefined;
+  }
+  if (dm && typeof dm === 'object') {
+    const { provider, modelId } = dm as { provider?: unknown; modelId?: unknown };
+    if (typeof provider === 'string' && provider && typeof modelId === 'string' && modelId) return { provider, modelId };
+  }
+  return undefined;
+}
 
 export function readModelChoice(dir: string): ModelChoice {
   const read = (name: string) => {

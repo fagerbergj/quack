@@ -1,4 +1,5 @@
-export { actionable, Approvals, gated, pendingApprovals, resolveApproval, withdrawApprovals, withdrawForMessages, withdrawnText, type Approval, type GatedOptions, type Verdict, type Withdrawal } from './gate.ts';
+export { actionable, Approvals, gated, pendingApprovals, registerAutoApprover, resolveApproval, withdrawApprovals, withdrawForMessages, withdrawnText, type Approval, type AutoApprover, type GatedOptions, type Verdict, type Withdrawal } from './gate.ts';
+export { AUTO_APPROVE_MIN_CONFIDENCE, collectUserMessages, createAutoApprover, formatApprovalEvidence, isPermissionsMode, type AutoApproverOptions, type PermissionsMode } from './auto-approve.ts';
 export { answerQuestion, closeQuestions, pendingQuestions, person, Questions, type AnswerInput, type AnswerResult, type OpenQuestion, type Question } from './questions.ts';
 export { principalName, type Principal } from './principal.ts';
 export { failedRows, Failures, type FailureRow } from './failures.ts';

@@ -1,6 +1,6 @@
 // The Sessions API's HTTP adapter (approved v9): the catalog's reads and a person's writes, in the approved wire shapes.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isSessionKey, safeDecode, SESSION_KEY, sendProblem, serviceHttp, tooLarge, withdrawnText, type Withdrawal } from '@quack/sdk';
+import { isPermissionsMode, isSessionKey, safeDecode, SESSION_KEY, sendProblem, serviceHttp, tooLarge, withdrawnText, type PermissionsMode, type Withdrawal } from '@quack/sdk';
 import type { Catalog, ListRequest } from './core.ts';
 import { CursorError } from './keyset.ts';
 import type { ArtifactRow, AskRow, Principal, SessionRow } from './port.ts';
@@ -23,6 +23,10 @@ export type SessionsApiDeps = {
   model?(key: string): Promise<{ model?: string; resolvedModel?: string }>;
   /** Records the session's pick for its next run (null clears it); a string is why the model is refused. */
   setModel?(key: string, model: string | null): Promise<string | undefined>;
+  /** A single session's permissions mode (`ask` or `auto`) and its resolved effective mode. */
+  permissions?(key: string): Promise<{ permissions?: PermissionsMode; resolvedPermissions: PermissionsMode }>;
+  /** Records the session's permissions mode (null clears it to follow Settings); a string is why it is refused. */
+  setPermissions?(key: string, mode: PermissionsMode | null): Promise<string | undefined>;
   /** The server's build, as GET /version answers it, which the change stream's hello carries. */
   build?(): object;
   setTimer?: SetTimer;
@@ -94,12 +98,23 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
 /** A `provider/model` reference as the Sessions API and the settings route take it. */
 export const isModelRef = (v: unknown): v is string => typeof v === 'string' && v.length <= MODEL_MAX && /^[^/]+\/.+$/.test(v);
 
-function patchOf(b: Record<string, unknown>): { title?: string | null; state?: 'archived' | 'stopped'; model?: string | null } {
-  const { title, state, model } = b;
+function validateSessionPatch(b: Record<string, unknown>) {
+  const { title, state, model, permissions } = b;
   if (model !== undefined && model !== null && !isModelRef(model)) throw new Problem(400, 'model must be "provider/model" or null');
+  if (permissions !== undefined && permissions !== null && !isPermissionsMode(permissions)) throw new Problem(400, 'permissions must be "ask", "auto", or null');
   if (title !== undefined && (typeof title !== 'string' || title.length > TITLE_MAX)) throw new Problem(400, `title must be text of at most ${TITLE_MAX} characters`);
   if (state !== undefined && state !== 'archived' && state !== 'stopped') throw new Problem(422, 'state may be written only as archived or stopped');
-  return { ...(title !== undefined && { title: (title as string).trim() || null }), ...(state !== undefined && { state }), ...(model !== undefined && { model: model as string | null }) };
+}
+
+function patchOf(b: Record<string, unknown>): { title?: string | null; state?: 'archived' | 'stopped'; model?: string | null; permissions?: PermissionsMode | null } {
+  validateSessionPatch(b);
+  const { title, state, model, permissions } = b;
+  return {
+    ...(title !== undefined && { title: (title as string).trim() || null }),
+    ...(state !== undefined && { state: state as 'archived' | 'stopped' }),
+    ...(model !== undefined && { model: model as string | null }),
+    ...(permissions !== undefined && { permissions: permissions as PermissionsMode | null }),
+  };
 }
 
 function resolutionOf(b: Record<string, unknown>) {
@@ -127,6 +142,7 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     // Checked before any write, so a refused archive leaves the title as it was.
     if (change.state === 'archived' && row.state === 'running') throw new Problem(409, 'a running session cannot be archived');
     if (change.model !== undefined) await pick(key, change.model);
+    if (change.permissions !== undefined) await pickPermissions(key, change.permissions);
     if (change.title !== undefined) await catalog.rename(key, change.title);
     if (change.state === 'archived') await catalog.archive(key);
     if (change.state === 'stopped') await catalog.unarchive(key);
@@ -141,9 +157,24 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     if (why) throw new Problem(400, why);
   }
 
+  async function pickPermissions(key: string, mode: PermissionsMode | null) {
+    if (!deps.setPermissions) throw new Problem(400, 'this server does not take session permissions');
+    const why = await deps.setPermissions(key, mode);
+    if (why) throw new Problem(400, why);
+  }
+
   const withModel = async <T extends { key: string }>(w: T) => {
-    const { model, resolvedModel } = (await deps.model?.(w.key)) ?? {};
-    return { ...w, ...(model && { model }), ...(resolvedModel && { resolvedModel }) };
+    const [{ model, resolvedModel }, perm] = await Promise.all([
+      deps.model?.(w.key) ?? Promise.resolve<{ model?: string; resolvedModel?: string }>({}),
+      deps.permissions?.(w.key) ?? Promise.resolve(undefined),
+    ]);
+    return {
+      ...w,
+      ...(model && { model }),
+      ...(resolvedModel && { resolvedModel }),
+      ...(perm?.permissions && { permissions: perm.permissions }),
+      ...(perm && { resolvedPermissions: perm.resolvedPermissions }),
+    };
   };
 
   async function deleteSession(key: string, caller: Caller) {

@@ -3,12 +3,12 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { isModelRef } from '@quack/catalog';
-import { principalName, sendProblem, serviceHttp, type Principal } from '@quack/sdk';
-import { availableModels, discoverModels, MODEL_FILE, resolveModel, type DeploymentConfig } from '@quack/session';
+import { isPermissionsMode, principalName, sendProblem, serviceHttp, type PermissionsMode, type Principal } from '@quack/sdk';
+import { availableModels, DEFAULT_PERMISSIONS_FILE, discoverModels, MODEL_FILE, PERMISSIONS_FILE, resolveModel, type DeploymentConfig } from '@quack/session';
 import { sessionDirName } from './process-driver.ts';
 
 /** Runtime settings a person changes on the Settings page, in the data dir so they outlive restarts and need no deployment edit. */
-export type Settings = { defaultModel?: string };
+export type Settings = { defaultModel?: string; defaultPermissions?: PermissionsMode };
 const SETTINGS_FILE = 'settings.json';
 // Long enough that a page of pickers and a burst of writes share one round of provider calls, short enough that a model swap shows within a minute.
 const DISCOVERY_TTL_MS = 60_000;
@@ -72,6 +72,18 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
       await mkdir(opts.dataDir, { recursive: true });
       await writeAside(settingsPath, JSON.stringify({ ...(await settings()), defaultModel: model ?? undefined }));
     },
+    async defaultPermissions(): Promise<PermissionsMode> {
+      const mode = (await settings()).defaultPermissions;
+      return isPermissionsMode(mode) ? mode : 'ask';
+    },
+    /** Sets the Settings default permissions mode (null resets to 'ask') and optionally syncs running session dirs. */
+    async setDefaultPermissions(mode: PermissionsMode | null, runningKeys: readonly string[] = []): Promise<void> {
+      await mkdir(opts.dataDir, { recursive: true });
+      const next = mode ?? undefined;
+      await writeAside(settingsPath, JSON.stringify({ ...(await settings()), defaultPermissions: next }));
+      const eff: PermissionsMode = mode ?? 'ask';
+      await Promise.all(runningKeys.map((k) => writeAside(join(sessionDir(k), DEFAULT_PERMISSIONS_FILE), eff).catch(() => {})));
+    },
     sessionModel: (key: string): Promise<string | undefined> => readFile(join(sessionDir(key), MODEL_FILE), 'utf8').then((t) => t.trim() || undefined, () => undefined),
     /** Records the session's pick for its next run (null clears it); a string is why the model is refused. */
     async setSessionModel(key: string, model: string | null): Promise<string | undefined> {
@@ -81,20 +93,51 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
       if (why) return why;
       await writeAside(join(sessionDir(key), MODEL_FILE), model);
     },
+    sessionPermissions: (key: string): Promise<PermissionsMode | undefined> =>
+      readFile(join(sessionDir(key), PERMISSIONS_FILE), 'utf8').then((t) => (isPermissionsMode(t.trim()) ? (t.trim() as PermissionsMode) : undefined), () => undefined),
+    /** Records the session's permissions mode live (null clears it to follow Settings); a string is why it is refused. */
+    async setSessionPermissions(key: string, mode: PermissionsMode | null): Promise<string | undefined> {
+      if (!(await stat(sessionDir(key)).catch(() => null))) return `session ${key} has no directory on this host, so it has nowhere to keep permissions`;
+      if (mode === null) { await rm(join(sessionDir(key), PERMISSIONS_FILE), { force: true }); return undefined; }
+      await writeAside(join(sessionDir(key), PERMISSIONS_FILE), mode);
+    },
   };
 }
 
 const { send, json } = serviceHttp({ maxBody: 16 * 1024 });
 
+type SettingsPatch = { hasModel: boolean; model?: string | null; hasPerms: boolean; perms?: PermissionsMode | null };
+
+function parseSettingsPatch(body: { defaultModel?: unknown; defaultPermissions?: unknown } | null): SettingsPatch | string {
+  const hasModel = body !== null && 'defaultModel' in body;
+  const hasPerms = body !== null && 'defaultPermissions' in body;
+  if (!hasModel && !hasPerms) return 'the body must set defaultModel or defaultPermissions';
+  if (hasModel && body.defaultModel !== null && !isModelRef(body.defaultModel)) return 'the body must be { defaultModel: "provider/model" | null }';
+  if (hasPerms && body.defaultPermissions !== null && !isPermissionsMode(body.defaultPermissions)) return 'defaultPermissions must be "ask", "auto", or null';
+  return {
+    hasModel,
+    model: hasModel ? (body.defaultModel as string | null) : undefined,
+    hasPerms,
+    perms: hasPerms ? (body.defaultPermissions as PermissionsMode | null) : undefined,
+  };
+}
+
 /** `GET /models`, `GET /settings` and `PATCH /settings`; false for any other request. `who` is the caller a change is logged under. */
-export function modelRoutes(models: SessionModels) {
+export function modelRoutes(models: SessionModels, runningKeys?: () => string[]) {
   async function patch(req: IncomingMessage, res: ServerResponse, who: Principal | undefined) {
     if (!req.headers['content-type']?.startsWith('application/json')) return sendProblem(res, 415, 'send application/json');
-    const model = ((await json(req).catch(() => null)) as { defaultModel?: unknown } | null)?.defaultModel;
-    if (model !== null && !isModelRef(model)) return sendProblem(res, 400, 'the body must be { defaultModel: "provider/model" | null }');
-    const why = await models.setDefault(model);
-    if (why) return sendProblem(res, 400, why);
-    console.log(`default model ${model === null ? 'cleared' : `set to ${model}`} by ${who ? principalName(who) : 'tailnet'}`);
+    const parsed = parseSettingsPatch((await json(req).catch(() => null)) as { defaultModel?: unknown; defaultPermissions?: unknown } | null);
+    if (typeof parsed === 'string') return sendProblem(res, 400, parsed);
+    const actor = who ? principalName(who) : 'tailnet';
+    if (parsed.hasModel) {
+      const why = await models.setDefault(parsed.model!);
+      if (why) return sendProblem(res, 400, why);
+      console.log(`default model ${parsed.model === null ? 'cleared' : `set to ${parsed.model!}`} by ${actor}`);
+    }
+    if (parsed.hasPerms) {
+      await models.setDefaultPermissions(parsed.perms!, runningKeys?.() ?? []);
+      console.log(`default permissions ${parsed.perms === null ? 'cleared' : `set to ${parsed.perms!}`} by ${actor}`);
+    }
     send(res, 200, await models.settings());
   }
   return async (req: IncomingMessage, res: ServerResponse, who?: Principal): Promise<boolean> => {
