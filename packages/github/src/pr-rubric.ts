@@ -101,10 +101,11 @@ export async function prTargetOf(api: ToolExecutionApi, ctx: Context): Promise<P
   const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
   if (!work) return undefined;
   const { owner, repo, number, baseRef } = work.issue;
+  const isAlert = work.kind === 'alert';
   return {
     from: work.baseSha, branch: work.branch, baseRef, owner, repo,
-    what: 'work branch', ref: `${owner}/${repo}#${number}`, work,
-    summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} for #${number}: ${title}`,
+    what: 'work branch', ref: isAlert ? `${owner}/${repo} alert #${number}` : `${owner}/${repo}#${number}`, work,
+    summary: (_n, title) => `Open a PR from ${work.branch} into ${baseRef} for ${isAlert ? `Dependabot alert #${number}` : `#${number}`}: ${title}`,
   };
 }
 

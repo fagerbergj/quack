@@ -131,7 +131,7 @@ async function openFromIssue(config: SessionConfig, dir: string, w: IssueWork, a
       (await tx.doc(PullRequestDoc, api.conversationId)).pr = {
         owner: w.issue.owner, repo: w.issue.repo, number: opened.number!, title: args.title, body: args.body,
         author: w.issue.author, state: 'open', headSha: sha, headRef: w.branch, baseRef: w.issue.baseRef, baseSha: w.baseSha,
-        checks: [], linkedIssues: [{ number: w.issue.number, title: w.issue.title, body: w.issue.body }],
+        checks: [], linkedIssues: w.kind === 'alert' ? [] : [{ number: w.issue.number, title: w.issue.title, body: w.issue.body }],
       };
       (await tx.doc(IssueDoc, api.conversationId)).work = null;
     }, ctx);
@@ -180,7 +180,7 @@ async function buildCandidate(r: Repo, t: PrDeliveryTarget, text: string | undef
     title, body, repository: `${t.owner}/${t.repo}`, baseRef: t.baseRef, headRef: t.branch, baseSha: t.from, headSha,
     commits: commits.split('\n').filter(Boolean), diffStat,
     state: t.pr ? 'updated' : draft ? 'draft' : 'open',
-    ...(t.work && { issueNumber: t.work.issue.number }),
+    ...(t.work && t.work.kind !== 'alert' && { issueNumber: t.work.issue.number }),
     ...(t.pr && { prNumber: t.pr.number }),
     ...(planVersion && { planVersion }),
   };

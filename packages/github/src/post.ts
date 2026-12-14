@@ -2,6 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { defineExtension, GenerationTask, hook, LiveDoc, ROOT_CONVERSATION_ID, type Extension, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { feedback, judged, MAX_GATE_ROUNDS, type Verdict } from '@quack/judge';
 import { Artifacts, artifactsExtension, attachLink, deferTools, gate, hasPendingWork, rootOnlyExtension, sealedVersion, sealedVersions, type GateVerdict, type SealedArtifact } from '@quack/sdk';
+import { dependabotAlertsTool, dismissDependabotAlertTool } from './alerts-tools.ts';
 import { checkoutTool, liveHead, PullRequestDoc, type SessionConfig } from './checkout.ts';
 import { IssueDoc } from './issue.ts';
 import { postable } from './inline.ts';
@@ -152,7 +153,7 @@ export function githubSessionExtensions(config: GithubSessionConfig): Extension[
   return [
     rootOnlyExtension(defineExtension({
       name: 'github',
-      tools: deferTools([checkoutTool(config), checkoutTaskTool(config), deliverTool(config)], defer),
+      tools: deferTools([checkoutTool(config), checkoutTaskTool(config), deliverTool(config), dependabotAlertsTool(config), dismissDependabotAlertTool(config)], defer),
       hooks: [linkHook(), awaitingPlanApproval(planKind)],
     })),
     artifactsExtension([reviewKind, prBodyKind, prKind, planKind], { deferred: defer }),

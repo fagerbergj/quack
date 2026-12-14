@@ -198,6 +198,31 @@ test('auto-permissions yields to a mid-flight mode switch back to ask or a queue
       assert.equal(row.withdrawn?.reason, 'steered');
       assert.equal(row.verdict, null);
     } finally { await h2.harness.close(ctx); }
+    // 3. A tool with allowAutoApprove: false always waits for a person even in auto mode.
+    enabled = true;
+    let called = false;
+    const t3 = gated(
+      defineTool({ name: 'dismiss_dependabot_alert', description: 'Dismiss', parameters: obj({ number: str() }, { open: true }), async execute() { ran += 1; return { output: [{ type: 'text' as const, text: 'dismissed' }] }; } }),
+      { allowAutoApprove: false },
+    );
+    const h3 = await openHarness(t3, [fauxAssistantMessage(fauxToolCall('dismiss_dependabot_alert', { number: '21' }), { stopReason: 'toolUse' }), fauxAssistantMessage('Done.')]);
+    try {
+      onResolve = async () => { called = true; };
+      const sub = await h3.root.submit({ type: 'input', content: 'Dismiss alert 21', requestId: 'r-3' }, ctx);
+      await h3.root.commit(async (tx) => { await tx.doc(Approvals, h3.root.id); }, ctx);
+      const watch = (await h3.harness.watchDoc(Approvals, h3.root.id, ctx))!;
+      const id = await new Promise<string>((resolve) => {
+        const pick = () => Object.entries(watch.value?.items ?? {}).find(([, a]) => !a.verdict && !a.withdrawn)?.[0];
+        if (pick()) return resolve(pick()!);
+        watch.start(async () => { const found = pick(); if (found) resolve(found); });
+      });
+      await watch.stop();
+      assert.equal(called, false, 'autoApprover must not be called when allowAutoApprove is false');
+      assert.equal(ran, 0);
+      await resolveApproval(h3.root, id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
+      await sub.wait(ctx);
+      assert.equal(ran, 1);
+    } finally { await h3.harness.close(ctx); }
   } finally {
     unregister();
   }
