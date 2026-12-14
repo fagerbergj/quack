@@ -1,13 +1,10 @@
-import { createServer, request, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { connect } from 'node:net';
-import { extname, resolve, sep } from 'node:path';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { SESSION_KEY, sessionsApi, type Caller, type Catalog } from '@quack/catalog';
-import { principalName, safeDecode, safeEqual, sendProblem, serviceHttp, type ModelWait, type Principal, type TrustLevel, type Withdrawal } from '@quack/sdk';
+import { sessionsApi, type Caller, type Catalog } from '@quack/catalog';
+import { principalName, safeDecode, sendProblem, serviceHttp, type ModelWait, type Principal, type TrustLevel, type Withdrawal } from '@quack/sdk';
 import { PRINCIPAL_HEADER, principalHeader, unrefTimer, type SetTimer } from '@quack/session';
 import { sessionToken } from './credentials.ts';
+import { announced, build, callerOf, errorStatus, forward, principalOf, PROXY_PROOF, proxyUpgrade, serveWeb, sessionPath } from './http-utils.ts';
 import { AgentError, type HostDriver } from './process-driver.ts';
 import { sessionRefusal, type SessionCaller } from './session-access.ts';
 import { modelRoutes, type SessionModels } from './models.ts';
@@ -15,135 +12,7 @@ import { openOutbox, type Outbox } from './outbox.ts';
 import { pageSockets, sessionOutbox } from './starting-socket.ts';
 
 export const { readBody, send, json } = serviceHttp();
-
-const TYPES: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json','.map': 'application/json',
-};
-
-// Report-only: violations show in the browser console and nothing is blocked. frame-ancestors is left out because browsers ignore it
-// (with a console warning) in a report-only policy. Add it when this becomes Content-Security-Policy.
-const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
-
-/** Whether an Accept-Encoding header allows a coding: named without q=0. */
-function accepts(header: string | undefined, coding: string): boolean {
-  return (header ?? '').split(',').some((part) => {
-    const [name, ...params] = part.split(';').map((s) => s.trim());
-    return name.toLowerCase() === coding && !params.some((p) => /^q=0(\.0*)?$/.test(p));
-  });
-}
-
-// The web build writes .br and .gz beside each text asset; the best one the client accepts wins, else the file itself.
-async function variant(file: string, acceptEncoding: string | undefined): Promise<{ data: Buffer; encoding?: string }> {
-  for (const [encoding, ext] of [['br', '.br'], ['gzip', '.gz']]) {
-    if (accepts(acceptEncoding, encoding)) {
-      const data = await readFile(file + ext).catch(() => undefined);
-      if (data) return { data, encoding };
-    }
-  }
-  return { data: await readFile(file) };
-}
-
-// Serves a file under root for a GET path; false when the path escapes root or names no file.
-async function serveStatic(root: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-  const rel = safeDecode(pathname);
-  if (rel === undefined || rel.includes('\0')) return false;
-  const file = resolve(root, '.' + (rel.endsWith('/') ? rel + 'index.html' : rel));
-  if (!file.startsWith(resolve(root) + sep)) return false;
-  try {
-    const { data, encoding } = await variant(file, req.headers['accept-encoding']);
-    // Only assets/ is content-hashed; everything else (index.html, manifest, icons) must revalidate.
-    const hashed = file.startsWith(resolve(root, 'assets') + sep);
-    const etag = `"${createHash('sha1').update(data).digest('base64url')}"`;
-    const type = TYPES[extname(file)] ?? 'application/octet-stream';
-    const security = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(extname(file) === '.html' && { 'content-security-policy-report-only': SHELL_CSP }) };
-    const headers = { ...security, etag, vary: 'Accept-Encoding', 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache', ...(encoding && { 'content-encoding': encoding }) };
-    if (req.headers['if-none-match'] === etag) res.writeHead(304, headers).end();
-    else res.writeHead(200, { ...headers, 'content-length': data.length, 'content-type': type }).end(data);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-// Static files answer GETs that are not API routes, and only when a web dir is configured.
-async function serveWeb(root: string | undefined, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-  if (!root || req.method !== 'GET') return false;
-  const { pathname } = new URL(req.url ?? '', 'http://distributor');
-  return !/^\/(sessions|agents|workflows|version|models|settings)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
-}
-
-function parseTrustParam(raw: string | null): TrustLevel | undefined {
-  if (!raw) return undefined;
-  if (raw === 'public' || raw === 'private') return raw;
-  throw new AgentError(400, `invalid trust "${raw}"; must be public or private`);
-}
-
-// Routes /sessions/<url-encoded key>/<path> to the one process that owns that session (DSP-1..4). Holds no domain logic.
-function sessionPath(url: string | undefined, opts: { parseTrust?: boolean } = {}): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel } | undefined {
-  const { pathname, searchParams } = new URL(url ?? '', 'http://distributor');
-  const match = /^\/sessions\/([^/]+)(\/.*)$/.exec(pathname);
-  if (!match) return undefined;
-  const key = safeDecode(match[1]);
-  if (!key || !SESSION_KEY.test(key)) return undefined;
-  const workflow = searchParams.get('workflow') || undefined;
-  const agent = workflow ?? (searchParams.get('agent') || undefined);
-  const trust = opts.parseTrust ? parseTrustParam(searchParams.get('trust')) : undefined;
-  searchParams.delete('agent');
-  searchParams.delete('workflow');
-  searchParams.delete('trust');
-  const search = searchParams.size ? `?${searchParams}` : '';
-  return { key, path: match[2], search, agent, trust };
-}
-
-// Splices a WebSocket upgrade onto the owning session's /ws; the session process speaks the protocol.
-async function proxyUpgrade(target: string, auth: Record<string, string>, req: IncomingMessage, path: string, client: Duplex, head: Buffer) {
-  const { hostname, port } = new URL(target);
-  const upstream = connect(Number(port), hostname);
-  await new Promise((resolve, reject) => upstream.once('connect', resolve).once('error', reject));
-  const pairs = req.rawHeaders.flatMap((v, i) => (i % 2 ? [] : [[v, req.rawHeaders[i + 1]!]])).filter(([name]) => !NOT_FORWARDED.has(name.toLowerCase()));
-  const headers = [...pairs, ...Object.entries(auth)].map(([name, v]) => `${name}: ${v}\r\n`).join('');
-  upstream.write(`GET ${path} HTTP/1.1\r\n${headers}\r\n`);
-  if (head.length) upstream.write(head);
-  upstream.pipe(client).pipe(upstream);
-  const end = () => { upstream.destroy(); client.destroy(); };
-  upstream.on('error', end).on('close', end);
-  client.on('error', end).on('close', end);
-}
-
-/** The header the reverse proxy adds with the deployment's proxy secret, so a local process cannot pass off an identity header as the proxy's. */
-export const PROXY_PROOF = 'x-quack-proxy-secret';
-
-// A caller's own credential, identity or principal never reaches a session; the distributor sets them.
-const NOT_FORWARDED = new Set(['authorization', 'x-authentik-username', PROXY_PROOF, PRINCIPAL_HEADER]);
-
-// node:http, not fetch: undici gives up on headers after 300 s, and a wait:true invocation sends none until its run settles.
-// A client that hangs up aborts the upstream request.
-function forward(url: string, method: string, body: Uint8Array | undefined, res: ServerResponse, auth: Record<string, string>): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const up = request(url, { method, headers: { 'content-type': 'application/json', ...auth } }, (r) => {
-      res.writeHead(r.statusCode ?? 502, { 'content-type': r.headers['content-type'] ?? 'application/json' });
-      r.pipe(res).on('finish', resolve);
-      r.on('error', (err) => (res.destroyed || res.writableFinished ? resolve() : reject(err)));
-    });
-    res.on('close', () => { if (!res.writableFinished) up.destroy(); });
-    up.on('error', (err) => (res.headersSent || res.destroyed ? resolve() : reject(err)));
-    up.end(body);
-  });
-}
-
-/** The caller on the public listener: the person the proxy names, when the request carries the proxy's proof, else the tailnet; undefined for an identity nobody vouched for. */
-function principalOf(req: IncomingMessage, secret: string | undefined): Principal | undefined {
-  const name = req.headers['x-authentik-username'];
-  if (name === undefined) return { kind: 'tailnet' };
-  const proof = req.headers[PROXY_PROOF];
-  return secret && typeof proof === 'string' && safeEqual(proof, secret) && typeof name === 'string' && name ? { kind: 'person', name } : undefined;
-}
-
-function errorStatus(err: unknown): number {
-  if (err instanceof AgentError) return err.status;
-  return err instanceof Error && err.message === 'body too large' ? 413 : 502;
-}
+export { PROXY_PROOF };
 
 const MAX_TIMER_MS = 2 ** 31 - 1;
 // A session that cannot answer this fast is left for the next sweep, so one stuck process cannot stall the sweep and every wake behind it.
@@ -152,25 +21,6 @@ export const PING_TIMEOUT_MS = 2_000;
 const WAKE_RETRY_MAX_MS = 5 * 60_000;
 
 type SessionAuth = { sessionOf(token: string): string | undefined; crossSession(key: string): Promise<boolean>; events?: (req: IncomingMessage, res: ServerResponse, key: string) => Promise<boolean> };
-// The Sessions API's caller: the catalog's Principal names a person by id, the session's by name.
-const callerOf = (who: Principal): Caller => (who.kind === 'person' ? { kind: 'person', id: who.name } : who);
-
-const build = () => ({ commit: process.env.QUACK_COMMIT || null, builtAt: process.env.QUACK_BUILT_AT || null });
-
-// A map whose changed entries are announced; a value set again unchanged announces nothing.
-function announced<V>(announce: (key: string) => void): Map<string, V> {
-  const map = new Map<string, V>();
-  return Object.assign(map, {
-    set: (key: string, value: V) => {
-      const same = JSON.stringify(map.get(key)) === JSON.stringify(value);
-      Map.prototype.set.call(map, key, value);
-      if (!same) announce(key);
-      return map;
-    },
-    delete: (key: string) => Map.prototype.delete.call(map, key) && (announce(key), true),
-  });
-}
-
 type Ping = { status: string; waitingOnHuman?: boolean; wake?: { at?: number }; waiting?: ModelWait | null };
 
 // `now` and `setTimer` are injectable so tests run the idle sweep and wake timers on a fake clock.
