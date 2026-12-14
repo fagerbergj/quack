@@ -3,6 +3,7 @@ import type { Element, Root, RootContent, Text } from 'hast';
 import { memo, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { cleanTrackingUrl, formatUrlChipLabel } from './paste.ts';
 
 type HighlightFn = (lang: string, code: string) => Element['children'] | undefined;
 let loadedHighlight: HighlightFn | undefined;
@@ -54,8 +55,23 @@ function rehypeCitations() {
   };
 }
 
+function MarkdownLink({ href, children, ...rest }: React.ComponentProps<'a'>) {
+  const bare = typeof href === 'string' && /^https?:\/\//i.test(href) && typeof children === 'string' && children.trim() === href.trim();
+  if (!bare) return <a {...rest} href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+  const { url } = cleanTrackingUrl(href);
+  return (
+    <a {...rest} href={url} title={url} target="_blank" rel="noopener noreferrer" className="link-chip inline-flex max-w-full items-center gap-1 rounded-full border border-line-strong bg-soft px-2 py-0.5 align-baseline text-[12.5px] leading-snug text-ink no-underline hover:underline">
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none opacity-75">
+        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+      </svg>
+      <span className="truncate">{formatUrlChipLabel(url)}</span>
+    </a>
+  );
+}
+
 const components = {
-  a: (p: React.ComponentProps<'a'>) => <a {...p} target="_blank" rel="noopener noreferrer" />,
+  a: MarkdownLink,
   table: (p: React.ComponentProps<'table'>) => (
     <div className="max-w-full overflow-x-auto"><table {...p} /></div>
   ),
