@@ -822,7 +822,7 @@ test('assistant text renders as markdown with a table, highlighted code and cita
   expect(within(reply).getByRole('heading', { name: 'Result' })).toBeInTheDocument();
   expect(within(reply).getByRole('table')).toHaveTextContent('vLLM');
   expect(reply.querySelector('.cite')).toHaveTextContent('S9');
-  expect(reply.querySelector('pre code.hljs .hljs-keyword')).toHaveTextContent('const');
+  await waitFor(() => expect(reply.querySelector('pre code.hljs .hljs-keyword')).toHaveTextContent('const'));
   expect(screen.getByText('Worked 4 s · 3 tools · web_search, web_fetch ×2')).toBeInTheDocument();
 });
 

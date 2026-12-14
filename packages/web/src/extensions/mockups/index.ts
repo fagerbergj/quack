@@ -1,11 +1,15 @@
-import { createElement, lazy } from 'react';
+import { createElement, Suspense } from 'react';
 import type { SealedArtifact } from '../../api.ts';
-import { BLUE, plain, type Extension } from '../../extension.ts';
+import { BLUE, lazyPick, plain, type Extension } from '../../extension.ts';
 import { VersionMark } from '../../StatusIcon.tsx';
 import { mockupRecords, mockupRowOf, mockupVersions, standOf } from './api.ts';
-import { ApprovedMockup, ChangesRequestedCard, MockupStudio, StandaloneMockup } from './Studio.tsx';
 
-const Mockups = lazy(() => import('./Mockups.tsx').then((m) => ({ default: m.Mockups })));
+const loadStudio = () => import('./Studio.tsx');
+const Mockups = lazyPick(() => import('./Mockups.tsx'), 'Mockups');
+const MockupStudio = lazyPick(loadStudio, 'MockupStudio');
+const ApprovedMockup = lazyPick(loadStudio, 'ApprovedMockup');
+const ChangesRequestedCard = lazyPick(loadStudio, 'ChangesRequestedCard');
+const StandaloneMockup = lazyPick(loadStudio, 'StandaloneMockup');
 
 const KIND = 'mockup.html';
 const NAMES: Record<string, string> = { 'mockup.approved': 'Approval', 'mockup.changes': 'Changes requested' };
@@ -26,13 +30,13 @@ const parseApproved = (content: string) => {
 const renderCard = (a: SealedArtifact) => {
   if (a.kind === 'mockup.approved' && a.content !== undefined) {
     const rec = parseApproved(a.content);
-    return rec ? createElement(ApprovedMockup, { key: a.version, approval: rec }) : undefined;
+    return rec ? createElement(Suspense, { key: a.version, fallback: null }, createElement(ApprovedMockup, { approval: rec })) : undefined;
   }
   if (a.kind === 'mockup.changes' && a.content !== undefined) {
-    return createElement(ChangesRequestedCard, { key: a.version, content: a.content });
+    return createElement(Suspense, { key: a.version, fallback: null }, createElement(ChangesRequestedCard, { content: a.content }));
   }
   if (a.kind === KIND && a.content !== undefined) {
-    return createElement(StandaloneMockup, { key: a.version, html: a.content });
+    return createElement(Suspense, { key: a.version, fallback: null }, createElement(StandaloneMockup, { html: a.content }));
   }
   return undefined;
 };

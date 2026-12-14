@@ -1,7 +1,15 @@
-import { createContext, type ComponentType, type ReactNode } from 'react';
+import { createContext, lazy, type ComponentType, type LazyExoticComponent, type ReactNode } from 'react';
 import type { Approval, Artifact, Question, SealedArtifact } from './api.ts';
 import type { Row } from './sessions.ts';
 import type { VersionItem } from './VersionMenu.tsx';
+
+/** Lazily loads a named React component export from a dynamic module chunk. */
+export function lazyPick<M, K extends keyof M>(
+  load: () => Promise<M>,
+  key: K,
+): LazyExoticComponent<M[K] extends ComponentType<infer P> ? ComponentType<P> : never> {
+  return lazy(() => load().then((m) => ({ default: m[key] as M[K] extends ComponentType<infer P> ? ComponentType<P> : never })));
+}
 
 /** A version's mark and its words. */
 export type Marking = Pick<VersionItem, 'mark' | 'status'>;

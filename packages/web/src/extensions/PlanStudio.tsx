@@ -5,10 +5,9 @@ import { Markdown } from '../Markdown.tsx';
 import { Badge, Button, Card } from '../ui/index.ts';
 import { ContentState, useContent } from '../useContent.tsx';
 import { FollowNewest, VersionMenu, type VersionItem } from '../VersionMenu.tsx';
+import { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND } from './planKinds.ts';
 
-export const PLAN_KIND = 'implementation.plan';
-export const PLAN_APPROVED_KIND = 'implementation.plan.approved';
-export const PLAN_CHANGES_KIND = 'implementation.plan.changes';
+export { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND };
 
 export type PlanComment = { id: string; section: string; body: string };
 export type ParsedPlan = { title: string; sections: Array<{ heading: string; body: string }> };
