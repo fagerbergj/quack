@@ -6,6 +6,8 @@ const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const COMMAND_RE = /^\/([a-z][a-z0-9_-]*)(?:\s([\s\S]*))?$/i;
 const ISSUE_ACTIONS = new Set(['opened', 'reopened', 'closed', 'labeled']);
 const PR_ACTIONS = new Set(['opened', 'reopened', 'closed', 'ready_for_review', 'labeled', 'synchronize']);
+const ALERT_ACTIONS = new Set(['created', 'reopened', 'reintroduced']);
+const ALERT_FIELDS = ['owner', 'repo', 'fullRepo', 'number', 'state', 'package', 'ecosystem', 'manifestPath', 'scope', 'severity', 'ghsaId', 'cveId', 'summary', 'vulnerableRange', 'patchedVersion', 'url'];
 
 const asObj = (v: unknown): Obj | undefined => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : undefined);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
@@ -29,6 +31,9 @@ export const GITHUB_EMITS: readonly EventCatalogEntry[] = [
   { type: 'github.pr.checks_completed', description: 'Check suite completed on a pull request', fields: ['owner', 'repo', 'fullRepo', 'number', 'headSha', 'headBranch', 'conclusion', 'status', 'appSlug', 'author', 'state', 'draft', 'title', 'baseRef', 'labels', 'url'] },
   { type: 'github.push', description: 'Commits pushed to a repository branch', fields: ['owner', 'repo', 'fullRepo', 'ref', 'branch', 'beforeSha', 'afterSha', 'pusher', 'commitsCount', 'created', 'deleted', 'forced', 'url'] },
   { type: 'github.release.published', description: 'GitHub release published', fields: ['owner', 'repo', 'fullRepo', 'tag', 'name', 'body', 'prerelease', 'draft', 'author', 'url'] },
+  { type: 'github.dependabot_alert.created', description: 'Dependabot vulnerability alert created', fields: ALERT_FIELDS },
+  { type: 'github.dependabot_alert.reopened', description: 'Dependabot vulnerability alert reopened', fields: ALERT_FIELDS },
+  { type: 'github.dependabot_alert.reintroduced', description: 'Dependabot vulnerability alert reintroduced', fields: ALERT_FIELDS },
 ];
 
 function repoInfo(p: Obj) {
@@ -175,6 +180,38 @@ function releaseEvent(id: string, p: Obj, r: RepoInfo): DomainEvent | undefined 
   });
 }
 
+/** Normalizes a GitHub Dependabot alert REST/webhook payload into a compact, typed record. */
+export function alertFieldsOf(raw: unknown) {
+  const alert = asObj(raw);
+  if (!alert || typeof alert.number !== 'number' || !Number.isInteger(alert.number) || alert.number < 1) return undefined;
+  const dep = asObj(alert.dependency);
+  const pkg = asObj(dep?.package);
+  const adv = asObj(alert.security_advisory);
+  const vuln = asObj(alert.security_vulnerability);
+  return {
+    number: alert.number,
+    state: str(alert.state),
+    package: str(pkg?.name),
+    ecosystem: str(pkg?.ecosystem),
+    manifestPath: str(dep?.manifest_path),
+    scope: str(dep?.scope),
+    severity: (str(vuln?.severity) || str(adv?.severity)).toLowerCase(),
+    ghsaId: str(adv?.ghsa_id),
+    cveId: str(adv?.cve_id),
+    summary: str(adv?.summary),
+    vulnerableRange: str(vuln?.vulnerable_version_range),
+    patchedVersion: str(asObj(vuln?.first_patched_version)?.identifier),
+    url: str(alert.html_url),
+  };
+}
+
+function dependabotAlertEvent(id: string, p: Obj, r: RepoInfo): DomainEvent | undefined {
+  const action = str(p.action);
+  if (!ALERT_ACTIONS.has(action)) return undefined;
+  const fields = alertFieldsOf(p.alert);
+  return fields ? makeEvent(id, `github.dependabot_alert.${action}`, r, fields) : undefined;
+}
+
 const HANDLERS: Record<string, (id: string, p: Obj, r: NonNullable<ReturnType<typeof repoInfo>>) => DomainEvent | undefined> = {
   issues: issueEvent,
   pull_request: prEvent,
@@ -184,6 +221,7 @@ const HANDLERS: Record<string, (id: string, p: Obj, r: NonNullable<ReturnType<ty
   check_suite: checksCompletedEvent,
   push: pushEvent,
   release: releaseEvent,
+  dependabot_alert: dependabotAlertEvent,
 };
 
 /** Translates a verified GitHub webhook payload into a typed, trust-tagged `DomainEvent` for the distributor event bus. */

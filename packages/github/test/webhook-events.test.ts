@@ -260,3 +260,49 @@ test('webhookEventFor emits all standard GitHub hooks and enriches review_submit
   assert.equal(rel.type, 'github.release.published');
   assert.equal(rel.data.tag, 'v1.2.0');
 });
+
+test('webhookEventFor translates dependabot_alert webhooks into typed domain events', () => {
+  const baseAlert = {
+    number: 21,
+    state: 'open',
+    html_url: 'https://github.com/acme/widgets/security/dependabot/21',
+    dependency: { package: { name: 'zod', ecosystem: 'npm' }, manifest_path: 'package-lock.json', scope: 'runtime' },
+    security_advisory: { ghsa_id: 'GHSA-xxxx-yyyy-zzzz', cve_id: 'CVE-2026-0001', severity: 'HIGH', summary: 'Zod memory exhaustion' },
+    security_vulnerability: { severity: 'HIGH', vulnerable_version_range: '< 4.6.6', first_patched_version: { identifier: '4.6.6' } },
+  };
+  const created = webhookEventFor('dependabot_alert', { action: 'created', repository: pubRepo, alert: baseAlert }, 'da-1')!;
+  assert.equal(created.type, 'github.dependabot_alert.created');
+  assert.equal(created.trust, 'public');
+  assert.equal(created.id, 'github:da-1');
+  assert.deepEqual(created.data, {
+    owner: 'acme',
+    repo: 'widgets',
+    fullRepo: 'acme/widgets',
+    isPrivate: false,
+    number: 21,
+    state: 'open',
+    package: 'zod',
+    ecosystem: 'npm',
+    manifestPath: 'package-lock.json',
+    scope: 'runtime',
+    severity: 'high',
+    ghsaId: 'GHSA-xxxx-yyyy-zzzz',
+    cveId: 'CVE-2026-0001',
+    summary: 'Zod memory exhaustion',
+    vulnerableRange: '< 4.6.6',
+    patchedVersion: '4.6.6',
+    url: 'https://github.com/acme/widgets/security/dependabot/21',
+  });
+
+  const reopened = webhookEventFor('dependabot_alert', { action: 'reopened', repository: privRepo, alert: baseAlert }, 'da-2')!;
+  assert.equal(reopened.type, 'github.dependabot_alert.reopened');
+  assert.equal(reopened.trust, 'private');
+
+  const reintroduced = webhookEventFor('dependabot_alert', { action: 'reintroduced', repository: pubRepo, alert: baseAlert }, 'da-3')!;
+  assert.equal(reintroduced.type, 'github.dependabot_alert.reintroduced');
+
+  // Dismissed/fixed actions and malformed alerts without a number are ignored.
+  assert.equal(webhookEventFor('dependabot_alert', { action: 'dismissed', repository: pubRepo, alert: baseAlert }, 'da-4'), undefined);
+  assert.equal(webhookEventFor('dependabot_alert', { action: 'fixed', repository: pubRepo, alert: baseAlert }, 'da-5'), undefined);
+  assert.equal(webhookEventFor('dependabot_alert', { action: 'created', repository: pubRepo, alert: {} }, 'da-6'), undefined);
+});

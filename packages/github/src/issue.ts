@@ -1,21 +1,29 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, type ToolExecutionApi } from '@earendil-works/pi-durable';
-import { conventions, git, remoteFor, type SessionConfig } from './checkout.ts';
+import { conventions, git, PullRequestDoc, remoteFor, type SessionConfig } from './checkout.ts';
 import { closedIssues } from './webhook.ts';
 
 export type IssueRecord = { owner: string; repo: string; number: number; title: string; body: string; author: string | null; state: string; labels: string[]; baseRef: string };
 
-/** The issue being implemented and the branch cut for it; baseSha is where commits start, as a PR's head sha is for /fix. */
-export type IssueWork = { issue: IssueRecord; branch: string; baseSha: string };
+/** The issue or alert being implemented and the branch cut for it; baseSha is where commits start, as a PR's head sha is for /fix. */
+export type IssueWork = { issue: IssueRecord; branch: string; baseSha: string; kind?: 'issue' | 'alert'; alertUrl?: string };
 
 export const IssueDoc = defineDoc<{ work: IssueWork | null }>({
   kind: 'github.issue', version: 1, scope: 'conversation', history: 'latest', fork: 'current', initial: () => ({ work: null }), checkpointWhen: () => false,
 });
 
+const slugify = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 40).replace(/-+$/, '');
+
 /** quack/<n>-<slug of the title>; the number alone when the title has no usable words. */
 export function branchFor(number: number, title: string): string {
-  const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 40).replace(/-+$/, '');
+  const slug = slugify(title);
   return slug ? `quack/${number}-${slug}` : `quack/${number}`;
+}
+
+/** quack/alert-<n>-<pkg> for Dependabot alert fix branches. */
+export function alertBranchFor(number: number, pkg: string): string {
+  const slug = slugify(pkg);
+  return slug ? `quack/alert-${number}-${slug}` : `quack/alert-${number}`;
 }
 
 /** undefined when the number is not an issue (the caller then reports the failure it already had). */
@@ -26,22 +34,44 @@ export async function fetchIssue(config: SessionConfig, owner: string, repo: str
   return res.json() as Promise<IssueRecord>;
 }
 
-/** Clones the base branch (the repository's default unless the deployment's issueBase lists the repository) and cuts the work branch from it; returns the facts the task needs. */
-export async function checkoutIssue(api: ToolExecutionApi, config: SessionConfig, dir: string, issue: IssueRecord, ctx: Context) {
-  const remote = remoteFor(config, issue.owner, issue.repo);
+async function checkoutWorkBranch(api: ToolExecutionApi, config: SessionConfig, dir: string, owner: string, repo: string, baseRef: string, branch: string, ctx: Context) {
+  const remote = remoteFor(config, owner, repo);
   const run = (...args: string[]) => git(api, args, config, remote, ctx);
   if (!(await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok) await run('clone', '--filter=blob:none', '--no-checkout', remote, dir);
-  await run('-C', dir, 'fetch', '--filter=blob:none', 'origin', issue.baseRef);
+  await run('-C', dir, 'fetch', '--filter=blob:none', 'origin', baseRef);
+  await run('-C', dir, 'checkout', '-B', branch, `origin/${baseRef}`);
+  return (await run('-C', dir, 'rev-parse', 'HEAD')).trim();
+}
+
+/** Clones the base branch (the repository's default unless the deployment's issueBase lists the repository) and cuts the work branch from it; returns the facts the task needs. */
+export async function checkoutIssue(api: ToolExecutionApi, config: SessionConfig, dir: string, issue: IssueRecord, ctx: Context) {
   const branch = branchFor(issue.number, issue.title);
-  await run('-C', dir, 'checkout', '-B', branch, `origin/${issue.baseRef}`);
-  const baseSha = (await run('-C', dir, 'rev-parse', 'HEAD')).trim();
-  await api.commit(async (tx) => { (await tx.doc(IssueDoc, api.conversationId)).work = { issue, branch, baseSha }; }, ctx);
+  const baseSha = await checkoutWorkBranch(api, config, dir, issue.owner, issue.repo, issue.baseRef, branch, ctx);
+  await api.commit(async (tx) => { (await tx.doc(IssueDoc, api.conversationId)).work = { issue, branch, baseSha, kind: 'issue' }; }, ctx);
   return [
     `${issue.owner}/${issue.repo}#${issue.number} by ${issue.author}: ${issue.title}`,
     `Created branch ${branch} from ${issue.baseRef} at ${baseSha} in ./${dir}; commit on it, then call deliver, which opens the pull request.`,
     `Labels: ${issue.labels.join(', ') || 'none'}\nIssue:\n${issue.body || '(no description)'}`,
     await conventions(api, dir, ctx),
   ].join('\n\n');
+}
+
+/** Clones the base branch and cuts `quack/alert-<n>-<pkg>` so `deliver` can open a fix PR for a Dependabot alert without closing an issue number. */
+export async function checkoutAlert(
+  api: ToolExecutionApi,
+  config: SessionConfig,
+  dir: string,
+  target: { owner: string; repo: string; number: number; pkg: string; title: string; body: string; baseRef: string; url: string },
+  ctx: Context,
+) {
+  const branch = alertBranchFor(target.number, target.pkg);
+  const baseSha = await checkoutWorkBranch(api, config, dir, target.owner, target.repo, target.baseRef, branch, ctx);
+  const issue: IssueRecord = { owner: target.owner, repo: target.repo, number: target.number, title: target.title, body: target.body, author: 'dependabot[bot]', state: 'open', labels: ['security'], baseRef: target.baseRef };
+  await api.commit(async (tx) => {
+    (await tx.doc(PullRequestDoc, api.conversationId)).pr = null;
+    (await tx.doc(IssueDoc, api.conversationId)).work = { issue, branch, baseSha, kind: 'alert', alertUrl: target.url };
+  }, ctx);
+  return { branch, baseSha, conventions: await conventions(api, dir, ctx) };
 }
 
 /** Non-empty when the branch already exists on the remote at a commit other than sha. */
@@ -62,7 +92,8 @@ export async function openPull(
   body: string,
   opts: { draft?: boolean; labels?: string[] } = {},
 ): Promise<{ number?: number; url: string }> {
-  const text = `${bodyOf(body)}\n\nCloses #${w.issue.number}`.trim();
+  const rawBody = bodyOf(body);
+  const text = w.kind === 'alert' ? rawBody : `${rawBody}\n\nCloses #${w.issue.number}`.trim();
   const payload = {
     head: w.branch,
     base: w.issue.baseRef,

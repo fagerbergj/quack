@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { sendProblem, serviceHttp, tooLarge, type App, type AppContext, type DomainEvent } from '@quack/sdk';
+import { alertRoute } from './alerts.ts';
 import { GithubError, NoInstallation, RateLimited, type GithubApp } from './app.ts';
 import { mergePullRequest } from './automerge.ts';
 import { allCheckRuns, allReviews, reviewFeedback, type GithubReview } from './feedback.ts';
@@ -419,6 +420,7 @@ export function createGithubService(app: GithubApp, config: ServiceConfig): Omit
         const mirror = req.method === 'GET' ? MIRROR_PATH.exec(path) : null;
         if (mirror) return await mirrorPull(res, app, states, mirror);
         if (req.method === 'POST' && (await createRoute(req, res, app, config, path))) return;
+        if (await alertRoute(req, res, app, (owner, repo) => baseFor(config.issueBase, owner, repo), path)) return;
         if (!(await itemRoute(req, res, app, config, path))) sendProblem(res, 404, 'not found');
       } catch (err) {
         if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
