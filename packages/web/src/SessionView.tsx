@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type SubmitEvent } from 'react';
+import { memo, Suspense, useCallback, useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode, type Ref, type SubmitEvent } from 'react';
 import { abortRun, archiveSession, deleteSession, exportUrl, getMeta, probeSignIn, renameSession, sealedFrom, socketUrl, type Approval, type Failure, type ModelWait, type Question, type SealedArtifact, type Spend } from './api.ts';
 import { DeleteDialog, RenameDialog } from './Housekeeping.tsx';
 import { AttachButton, Pending, useAttachments, type Img } from './Attach.tsx';
@@ -456,7 +456,7 @@ function Side({ live, rail, meta, ...props }: SideProps) {
     <section aria-label={live.panel('pane').role ? undefined : live.label} {...live.panel('pane')} className={`min-h-0 min-w-0 flex-1 overflow-y-auto ${live.tab === 'pane' ? '' : 'max-lg:hidden'}`}>
       {/* Questions come first in a studio pane, so the person answers them there instead of on the chat tab. */}
       {Pane && props.questions.length > 0 && <div className="mx-auto flex w-full max-w-[1100px] flex-col gap-4 px-4 pt-4 sm:px-5"><SessionQuestions sessionKey={props.sessionKey} items={props.questions} /></div>}
-      {Pane ? <Pane {...props} />
+      {Pane ? <Suspense fallback={<p role="status" className="m-0 px-4 py-4 text-[13px] text-muted">Loading…</p>}><Pane {...props} /></Suspense>
         : live.shown && <ArtifactView sessionKey={props.sessionKey} {...live.shown} onPick={live.setFocus} onFollow={live.focus && (() => live.setFocus(undefined))} onClose={live.tabbed ? undefined : live.close} now={{ running: props.running, meta }} />}
     </section>
   );

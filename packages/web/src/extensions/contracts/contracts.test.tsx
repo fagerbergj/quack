@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { expect, test, vi } from 'vitest';
+import { beforeAll, expect, test, vi } from 'vitest';
 import { artifactCard } from '../../Artifacts.tsx';
 import { ArtifactPage } from '../../ArtifactPage.tsx';
 import { delivered, versionOf } from '../../delivered.ts';
@@ -18,6 +18,12 @@ const raw = (v: number) => JSON.stringify(v === 1 ? v1 : v2);
 const outcomeOf = (content: string) => { try { return `v${(JSON.parse(content) as { version: number }).version}`; } catch { return undefined; } };
 const sealed = (content: string, over: Partial<SealedArtifact> = {}): SealedArtifact => ({ kind: 'contract.spec', version: 1, hash: 'h', content, sealedAt: 1, verdict: null, outcome: outcomeOf(content), ...over });
 const show = (v: number) => render(<>{contracts.card!(sealed(raw(v), { version: v }))}</>);
+
+beforeAll(async () => {
+  show(1);
+  await screen.findByRole('heading', { name: 'Sleeper schedule endpoint' });
+  cleanup();
+});
 
 test('version 1 shows the route, its fields with type and required, and an example', () => {
   show(1);
@@ -281,14 +287,15 @@ test('a $ref that points back to itself, or round a loop, ends in a named refere
   expect(rows('X')).toEqual([]);
 });
 
-test('a spec without a usable document is not drawn, and one that throws while drawing falls back to its saved text', () => {
+test('a spec without a usable document is not drawn, and one that throws while drawing falls back to its saved text', async () => {
   const bad = (document: unknown) => JSON.stringify({ ...v1, document });
   for (const d of [null, 'x', {}, { paths: null }]) expect(parseSpec(bad(d))).toBeUndefined();
   const broken = JSON.stringify({ ...v1, intent: { ...v1.intent, purpose: 5 } });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   render(<>{artifactCard(sealed(broken))}</>);
-  expect(screen.getByRole('alert')).toHaveTextContent("This couldn't be drawn");
-  expect(screen.getByRole('alert')).toHaveTextContent('purpose5');
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent("This couldn't be drawn");
+  expect(alert).toHaveTextContent('purpose5');
   vi.restoreAllMocks();
 });
 

@@ -1,13 +1,16 @@
-import { createElement, lazy } from 'react';
+import { createElement, Suspense } from 'react';
 import type { SealedArtifact } from '../../api.ts';
-import { BLUE, plain, type Extension } from '../../extension.ts';
-import { ChangesAsked } from './Comments.tsx';
+import { BLUE, lazyPick, plain, type Extension } from '../../extension.ts';
 import { parseSpec, specVersion } from './spec.ts';
 import { VersionMark } from '../../StatusIcon.tsx';
 import { contractOf, contractRecords, contractVersions, specNumbers, standOf } from './status.ts';
-import { ApprovedSpec, ContractStudio, Standalone } from './Studio.tsx';
 
-const Contracts = lazy(() => import('./Contracts.tsx').then((m) => ({ default: m.Contracts })));
+const loadStudio = () => import('./Studio.tsx');
+const Contracts = lazyPick(() => import('./Contracts.tsx'), 'Contracts');
+const ContractStudio = lazyPick(loadStudio, 'ContractStudio');
+const ApprovedSpec = lazyPick(loadStudio, 'ApprovedSpec');
+const Standalone = lazyPick(loadStudio, 'Standalone');
+const ChangesAsked = lazyPick(() => import('./Comments.tsx'), 'ChangesAsked');
 
 const KIND = 'contract.spec';
 // Open braces, a contract's declared shape; spaced to the full 24-unit width like the other nav icons.
@@ -27,10 +30,10 @@ const approved = (content: string) => {
 
 const view = (a: SealedArtifact) => {
   const record = a.kind === 'contract.approved' && a.content !== undefined ? approved(a.content) : undefined;
-  if (record) return createElement(ApprovedSpec, { key: a.version, approval: record });
-  if (a.kind === 'contract.changes' && a.content !== undefined) return createElement(ChangesAsked, { content: a.content });
+  if (record) return createElement(Suspense, { key: a.version, fallback: null }, createElement(ApprovedSpec, { approval: record }));
+  if (a.kind === 'contract.changes' && a.content !== undefined) return createElement(Suspense, { key: a.version, fallback: null }, createElement(ChangesAsked, { content: a.content }));
   const spec = a.kind === KIND && a.content !== undefined ? parseSpec(a.content) : undefined;
-  return spec && createElement(Standalone, { key: a.version, spec, verdict: a.verdict });
+  return spec && createElement(Suspense, { key: a.version, fallback: null }, createElement(Standalone, { spec, verdict: a.verdict }));
 };
 
 export const contracts: Extension = {

@@ -1,15 +1,22 @@
-import { createElement } from 'react';
-import { BLUE, cut, sentence, type Extension, type Nameable } from '../extension.ts';
+import { createElement, Suspense } from 'react';
+import { BLUE, cut, lazyPick, sentence, type Extension, type Nameable } from '../extension.ts';
 import type { SealedArtifact } from '../api.ts';
 import { headMeta, parseOpening, PrCard, type PrMeta } from './PrCard.tsx';
 import { PR_ARTIFACT_KIND, PrArtifactCard } from './PrArtifactCard.tsx';
-import { PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PlanCard, PlanDecisionCard, PlanStudio } from './PlanStudio.tsx';
 import { PrSection } from './PrRail.tsx';
 import { PrChip, PrStates, PrStatesNotice, prUrl } from './prState.tsx';
 import { prOf } from './pulls.ts';
 import { parseReview } from './review.ts';
 import { reviewCard } from './ReviewCard.tsx';
 import { reviewRow } from './reviewRow.tsx';
+
+const PLAN_KIND = 'github.plan';
+const PLAN_APPROVED_KIND = 'github.plan.approved';
+const PLAN_CHANGES_KIND = 'github.plan.changes';
+const loadPlanStudio = () => import('./PlanStudio.tsx');
+const PlanStudio = lazyPick(loadPlanStudio, 'PlanStudio');
+const PlanCard = lazyPick(loadPlanStudio, 'PlanCard');
+const PlanDecisionCard = lazyPick(loadPlanStudio, 'PlanDecisionCard');
 
 // Sessions opened before titles were recorded carry the trigger prompt as their title; the PR's own title follows "Title: ".
 const TRIGGER = /^Review pull request .*? Title: (.+)$/s;
@@ -62,9 +69,9 @@ export const github: Extension = {
       : a.kind === PR_ARTIFACT_KIND && a.content !== undefined
         ? createElement(PrArtifactCard, { key: a.version, artifact: a })
         : a.kind === PLAN_KIND && a.content !== undefined
-          ? createElement(PlanCard, { key: a.version, artifact: a })
+          ? createElement(Suspense, { key: a.version, fallback: null }, createElement(PlanCard, { artifact: a }))
           : (a.kind === PLAN_APPROVED_KIND || a.kind === PLAN_CHANGES_KIND) && a.content !== undefined
-            ? createElement(PlanDecisionCard, { key: a.version, artifact: a })
+            ? createElement(Suspense, { key: a.version, fallback: null }, createElement(PlanDecisionCard, { artifact: a }))
             : undefined
   ),
   studio: {

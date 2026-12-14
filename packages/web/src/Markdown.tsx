@@ -1,37 +1,31 @@
-import { createLowlight } from 'lowlight';
 import { visit } from 'unist-util-visit';
 import type { Element, Root, RootContent, Text } from 'hast';
-import bash from 'highlight.js/lib/languages/bash';
-import diff from 'highlight.js/lib/languages/diff';
-import go from 'highlight.js/lib/languages/go';
-import javascript from 'highlight.js/lib/languages/javascript';
-import json from 'highlight.js/lib/languages/json';
-import markdown from 'highlight.js/lib/languages/markdown';
-import python from 'highlight.js/lib/languages/python';
-import sql from 'highlight.js/lib/languages/sql';
-import typescript from 'highlight.js/lib/languages/typescript';
-import xml from 'highlight.js/lib/languages/xml';
-import yaml from 'highlight.js/lib/languages/yaml';
-import { memo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-// Only the languages agents emit are registered; lowlight's common set is several times larger.
-const lowlight = createLowlight({ bash, diff, go, javascript, json, markdown, python, sql, typescript, xml, yaml });
+type HighlightFn = (lang: string, code: string) => Element['children'] | undefined;
+let loadedHighlight: HighlightFn | undefined;
+let highlightPromise: Promise<HighlightFn> | undefined;
+const loadHighlight = () => (highlightPromise ??= import('./highlight.ts').then((m) => (loadedHighlight = m.highlightCode)));
+const HAS_FENCE = /```|~~~/;
 
 const codeText = (node: Element): string => node.children.map((c) => (c.type === 'text' ? (c as Text).value : codeText(c as Element))).join('');
 
-function rehypeHighlight() {
-  return (tree: Root) => {
-    visit(tree, 'element', (node: Element, _i, parent) => {
-      if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
-      const classes = Array.isArray(node.properties.className) ? node.properties.className.map(String) : [];
-      const lang = classes.find((c) => c.startsWith('language-'))?.slice('language-'.length);
-      if (!lang || !lowlight.registered(lang)) return;
-      node.properties.className = ['hljs', ...classes];
-      const result = lowlight.highlight(lang, codeText(node));
-      if (result.children.length) node.children = result.children as Element['children'];
-    });
+function createRehypeHighlight(hl: HighlightFn) {
+  return function rehypeHighlight() {
+    return (tree: Root) => {
+      visit(tree, 'element', (node: Element, _i, parent) => {
+        if (node.tagName !== 'code' || parent?.type !== 'element' || parent.tagName !== 'pre') return;
+        const classes = Array.isArray(node.properties.className) ? node.properties.className.map(String) : [];
+        const lang = classes.find((c) => c.startsWith('language-'))?.slice('language-'.length);
+        if (!lang) return;
+        const children = hl(lang, codeText(node));
+        if (!children) return;
+        node.properties.className = ['hljs', ...classes];
+        node.children = children;
+      });
+    };
   };
 }
 
@@ -66,9 +60,21 @@ const components = {
 
 // Memoized by text: a parse with highlighting is the costliest thing a row draws.
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const needsHl = HAS_FENCE.test(text);
+  const [hl, setHl] = useState<HighlightFn | undefined>(() => loadedHighlight);
+  useEffect(() => {
+    if (!needsHl || hl) return;
+    let active = true;
+    void loadHighlight().then((fn) => { if (active) setHl(() => fn); });
+    return () => { active = false; };
+  }, [needsHl, hl]);
+  const rehypePlugins = useMemo(
+    () => (hl ? [createRehypeHighlight(hl), rehypeCitations] : [rehypeCitations]),
+    [hl],
+  );
   return (
     <div className="md min-w-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight, rehypeCitations]} components={components}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>
     </div>
   );
 });

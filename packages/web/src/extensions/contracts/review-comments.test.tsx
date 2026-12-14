@@ -182,7 +182,7 @@ test('a rejection reason carrying a review reads as its note and how many commen
   expect(bar()).not.toHaveTextContent('quack-review');
   const { contracts } = await import('./index.ts');
   const { container } = render(<>{contracts.card!({ kind: 'contract.changes', version: 1, hash: 'h', content: JSON.stringify({ version: 2, note: REVIEW.reason }), sealedAt: 1, verdict: null })}</>);
-  expect(container).toHaveTextContent('Changes asked for v2Note.1 review comment');
+  await waitFor(() => expect(container).toHaveTextContent('Changes asked for v2Note.1 review comment'));
 });
 
 test('the diagram strip of the centred box offers Comment, and a TypeScript member row resolves to its pointer', async () => {
