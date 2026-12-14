@@ -154,10 +154,8 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
   const asked = (a: Ask) => `${askId(a)}@${a.createdAt}`;
   const open = asks.filter((a) => !resolved.includes(asked(a)));
   useEffect(() => {
-    if (asks === NO_ASKS || error) return;
-    const stillOpen = asks.filter((a) => !resolved.includes(`${askId(a)}@${a.createdAt}`));
-    void syncNotifications({ pendingAskTags: new Set(stillOpen.map((a) => askTag(a.session, a.id))) });
-  }, [asks, error, resolved]);
+    if (asks !== NO_ASKS && !error) void syncNotifications({ pendingAskTags: new Set(asks.map((a) => askTag(a.session, a.id))) });
+  }, [asks, error]);
   const done = (a: Ask) => () => (setResolved((d) => [...d, asked(a)]), reload());
   const titled = (key: string) => {
     const row = rows.find((r) => r.key === key);

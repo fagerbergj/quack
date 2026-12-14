@@ -29,7 +29,8 @@ self.addEventListener('push', (e) => {
     ...(note.ask?.type === 'approval' ? { actions: ACTIONS } : {}),
   };
   e.waitUntil(
-    self.registration.showNotification(title, options).catch(() => {
+    self.registration.showNotification(title, options).catch((err) => {
+      if (!options.actions) throw err;
       const { actions: _drop, ...plain } = options;
       return self.registration.showNotification(title, plain);
     }),

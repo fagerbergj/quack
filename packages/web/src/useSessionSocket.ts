@@ -72,7 +72,10 @@ export function useSessionSocket(key: string, agent: string | undefined) {
           setView(next);
         } else if (frame.type === 'standing') {
           setStanding(frame);
-          const tags = new Set([...frame.approvals.map((a) => askTag(key, a.id)), ...frame.questions.map((q) => askTag(key, q.id))]);
+          const tags = new Set([
+            ...frame.approvals.filter((a) => !a.approving).map((a) => askTag(key, a.id)),
+            ...frame.questions.map((q) => askTag(key, q.id)),
+          ]);
           void syncNotifications({ scopeSession: key, pendingAskTags: tags });
         }
         else if (frame.type === 'artifacts') setArtifacts(sealedFrom(frame.artifacts));

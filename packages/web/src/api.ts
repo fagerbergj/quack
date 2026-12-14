@@ -170,7 +170,9 @@ export type Resolution = { choice: string; text?: string; reason?: string };
 const resolveAsk = (key: string, id: string, resolution: Resolution) =>
   apiFetch(`${base(key)}/asks/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution }) });
 export const answerQuestion = async (key: string, id: string, resolution: Resolution) => {
-  await json(await resolveAsk(key, id, resolution));
+  const res = await resolveAsk(key, id, resolution);
+  if (res.status === 409) void dismissAskNotification(key, id);
+  await json(res);
   void dismissAskNotification(key, id);
 };
 

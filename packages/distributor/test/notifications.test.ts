@@ -62,7 +62,7 @@ test('a new pending approval sends one plain-words push to each subscription, an
 test('an ask opened and resolved or cancelled in the same batch (e.g. auto-approved) sends no push', async () => {
   const { push, sent, post } = await setup();
   await post('/push/subscribe', { subscription: sub(1) });
-  const cancelled = ev('ask.cancelled', { id: 'a2', reason: 'steered' });
+  const cancelled = ev('ask.cancelled', { id: 'a2', run: 1 });
   await push.notify('s', [approval('a1'), resolved('a1'), approval('a2'), cancelled, approval('a3')]);
   assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a3']);
 });

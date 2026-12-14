@@ -71,7 +71,8 @@ export function App() {
   const data = useWorkspaceData();
   useUpdates(data.served);
   const openKey = session?.key;
-  useEffect(() => { void syncNotifications({ openSession: openKey, rows: data.rows }); }, [openKey, data.rows]);
+  useEffect(() => { if (openKey) void syncNotifications({ openSession: openKey }); }, [openKey]);
+  useEffect(() => { void syncNotifications({ rows: data.rows }); }, [data.rows]);
   const desktop = useDesktop();
   const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} />;
   const inSidebar = listInSidebar(desktop, nav, Boolean(session));
