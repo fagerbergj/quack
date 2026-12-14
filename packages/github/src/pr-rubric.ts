@@ -234,7 +234,8 @@ export async function taskContextOf(api: ToolExecutionApi, t: PrDeliveryTarget, 
   const parts: string[] = [];
   if (t.work) {
     const i = t.work.issue;
-    parts.push(`Issue #${i.number}: ${i.title}\n${cut(i.body || '(no description)', 1_500)}`);
+    const heading = t.work.kind === 'alert' ? `Dependabot alert #${i.number}` : `Issue #${i.number}`;
+    parts.push(`${heading}: ${i.title}\n${cut(i.body || '(no description)', 1_500)}`);
   }
   const doc = await api.snapshot(Artifacts, api.conversationId, ctx);
   const plan = latestSealed(doc, PLAN_KIND);

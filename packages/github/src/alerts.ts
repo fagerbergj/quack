@@ -9,6 +9,8 @@ export const MAX_DISMISS_COMMENT = 280;
 
 const VALID_STATES = new Set(['open', 'dismissed', 'fixed', 'auto_dismissed']);
 const VALID_REASONS = new Set<string>(DISMISS_REASONS);
+const MAX_PAGES = 5;
+const NEXT_LINK_RE = /<([^>]+)>;\s*rel="next"/i;
 const { send, problem: sendProblem, json: readJson } = serviceHttp({ maxBody: 64 * 1024 });
 
 export type DependabotAlertSummary = NonNullable<ReturnType<typeof alertFieldsOf>>;
@@ -16,12 +18,30 @@ export type DependabotPullSummary = { number: number; title: string; headRef: st
 
 type RawPull = { number?: number; title?: string; user?: { login?: string } | null; head?: { ref?: string }; html_url?: string };
 
-async function openDependabotPulls(app: GithubApp, owner: string, repo: string): Promise<DependabotPullSummary[]> {
-  const res = await app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/pulls?state=open&per_page=100`);
-  const list = Array.isArray(res.json) ? (res.json as RawPull[]) : [];
-  return list
+function nextPath(link: string | undefined): string | undefined {
+  const href = link ? NEXT_LINK_RE.exec(link)?.[1] : undefined;
+  if (!href) return undefined;
+  const u = new URL(href, 'https://api.github.com');
+  return `${u.pathname}${u.search}`;
+}
+
+async function pagedGet<T>(app: GithubApp, owner: string, repo: string, initialPath: string): Promise<{ items: T[]; truncated: boolean }> {
+  const items: T[] = [];
+  let next: string | undefined = initialPath;
+  for (let page = 0; page < MAX_PAGES && next; page++) {
+    const res = await app.asInstallation(owner, repo, 'GET', next);
+    if (Array.isArray(res.json)) items.push(...(res.json as T[]));
+    next = nextPath(res.link);
+  }
+  return { items, truncated: Boolean(next) };
+}
+
+async function openDependabotPulls(app: GithubApp, owner: string, repo: string): Promise<{ pulls: DependabotPullSummary[]; truncated: boolean }> {
+  const { items, truncated } = await pagedGet<RawPull>(app, owner, repo, `/repos/${owner}/${repo}/pulls?state=open&per_page=100`);
+  const pulls = items
     .filter((p) => p.user?.login === 'dependabot[bot]' && typeof p.number === 'number')
     .map((p) => ({ number: p.number!, title: p.title ?? '', headRef: p.head?.ref ?? '', url: p.html_url ?? '' }));
+  return { pulls, truncated };
 }
 
 function parseDismissBody(raw: unknown): { state: 'dismissed'; dismissed_reason: DismissReason; dismissed_comment: string } | string {
@@ -42,16 +62,16 @@ function parseDismissBody(raw: unknown): { state: 'dismissed'; dismissed_reason:
 async function listAlerts(req: IncomingMessage, res: ServerResponse, app: GithubApp, owner: string, repo: string) {
   const state = new URL(req.url ?? '', 'http://x').searchParams.get('state') ?? 'open';
   if (!VALID_STATES.has(state)) return sendProblem(res, 400, `state must be one of: ${[...VALID_STATES].join(', ')}`);
-  const [alertsRes, dependabotPulls] = await Promise.all([
-    app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/dependabot/alerts?state=${encodeURIComponent(state)}&per_page=100`),
+  const [alertsPage, pullsPage] = await Promise.all([
+    pagedGet<unknown>(app, owner, repo, `/repos/${owner}/${repo}/dependabot/alerts?state=${encodeURIComponent(state)}&per_page=100`),
     openDependabotPulls(app, owner, repo),
   ]);
-  const alerts = (Array.isArray(alertsRes.json) ? alertsRes.json : []).map(alertFieldsOf).filter((a): a is DependabotAlertSummary => Boolean(a));
-  send(res, 200, { alerts, dependabotPulls });
+  const alerts = alertsPage.items.map(alertFieldsOf).filter((a): a is DependabotAlertSummary => Boolean(a));
+  send(res, 200, { alerts, dependabotPulls: pullsPage.pulls, ...(alertsPage.truncated && { alertsTruncated: true }), ...(pullsPage.truncated && { pullsTruncated: true }) });
 }
 
 async function getAlert(res: ServerResponse, app: GithubApp, baseRefOverride: string | undefined, owner: string, repo: string, num: string) {
-  const [alertRes, dependabotPulls, repoRes] = await Promise.all([
+  const [alertRes, pullsPage, repoRes] = await Promise.all([
     app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}/dependabot/alerts/${num}`),
     openDependabotPulls(app, owner, repo),
     baseRefOverride ? undefined : app.asInstallation(owner, repo, 'GET', `/repos/${owner}/${repo}`),
@@ -59,7 +79,7 @@ async function getAlert(res: ServerResponse, app: GithubApp, baseRefOverride: st
   const alert = alertFieldsOf(alertRes.json);
   if (!alert) return sendProblem(res, 404, 'no such dependabot alert');
   const baseRef = baseRefOverride ?? ((repoRes?.json as { default_branch?: string } | undefined)?.default_branch || 'main');
-  send(res, 200, { alert, baseRef, dependabotPulls });
+  send(res, 200, { alert, baseRef, dependabotPulls: pullsPage.pulls, ...(pullsPage.truncated && { pullsTruncated: true }) });
 }
 
 async function dismissAlert(req: IncomingMessage, res: ServerResponse, app: GithubApp, owner: string, repo: string, num: string) {

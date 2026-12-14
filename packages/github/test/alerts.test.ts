@@ -29,9 +29,10 @@ const OPEN_PULLS = [
   { number: 100, title: 'feat: human pr', user: { login: 'jason' }, head: { ref: 'feat/human' }, html_url: 'https://github.com/acme/widgets/pull/100' },
 ];
 
-async function startService(opts: { denyAlerts?: boolean; pulls?: unknown[]; baseRef?: string } = {}) {
+async function startService(opts: { denyAlerts?: boolean; pulls?: unknown[]; baseRef?: string; paginate?: boolean } = {}) {
   const dismissed: Array<{ number: number; body: Record<string, unknown> }> = [];
   const openedPrs: Array<Record<string, unknown>> = [];
+  const issueComments: Array<string> = [];
   const app: GithubApp = {
     slug: async () => 'quack-app',
     tokenFor: async () => 'ghs_tok',
@@ -39,17 +40,32 @@ async function startService(opts: { denyAlerts?: boolean; pulls?: unknown[]; bas
     credentialFor: async () => ({ token: 'ghs_tok', expiresAt: new Date(Date.now() + 60_000).toISOString() }),
     asInstallation: async (_owner, _repo, method, path, body) => {
       if (opts.denyAlerts && path.includes('/dependabot/alerts')) throw new GithubError(403, 'Resource not accessible by integration');
-      if (method === 'GET' && path.startsWith('/repos/acme/widgets/dependabot/alerts?')) return { status: 200, json: [SAMPLE_ALERT], link: '' };
+      if (method === 'GET' && path.startsWith('/repos/acme/widgets/dependabot/alerts?')) {
+        if (opts.paginate && !path.includes('after=p2')) {
+          return { status: 200, json: [SAMPLE_ALERT], link: '<https://api.github.com/repos/acme/widgets/dependabot/alerts?state=open&per_page=100&after=p2>; rel="next"' };
+        }
+        return { status: 200, json: opts.paginate ? [{ ...SAMPLE_ALERT, number: 22 }] : [SAMPLE_ALERT], link: '' };
+      }
       if (method === 'GET' && path === '/repos/acme/widgets/dependabot/alerts/21') return { status: 200, json: SAMPLE_ALERT, link: '' };
       if (method === 'PATCH' && path === '/repos/acme/widgets/dependabot/alerts/21') {
         dismissed.push({ number: 21, body: body as Record<string, unknown> });
         return { status: 200, json: { ...SAMPLE_ALERT, ...(body as Record<string, unknown>) }, link: '' };
       }
-      if (method === 'GET' && path.startsWith('/repos/acme/widgets/pulls?')) return { status: 200, json: opts.pulls ?? OPEN_PULLS, link: '' };
+      if (method === 'GET' && path.startsWith('/repos/acme/widgets/pulls?')) {
+        if (opts.paginate && !path.includes('page=2')) {
+          return { status: 200, json: opts.pulls ?? OPEN_PULLS, link: '<https://api.github.com/repos/acme/widgets/pulls?state=open&per_page=100&page=2>; rel="next"' };
+        }
+        const page2 = [{ number: 101, title: 'chore(deps): bump zod', user: { login: 'dependabot[bot]' }, head: { ref: 'dependabot/npm/zod' }, html_url: 'https://github.com/acme/widgets/pull/101' }];
+        return { status: 200, json: opts.paginate ? page2 : (opts.pulls ?? OPEN_PULLS), link: '' };
+      }
       if (method === 'GET' && path === '/repos/acme/widgets') return { status: 200, json: { default_branch: opts.baseRef ?? 'main' }, link: '' };
       if (method === 'POST' && path === '/repos/acme/widgets/pulls') {
         openedPrs.push(body as Record<string, unknown>);
         return { status: 201, json: { number: 105, html_url: 'https://github.com/acme/widgets/pull/105' }, link: '' };
+      }
+      if (method === 'POST' && path.endsWith('/comments')) {
+        issueComments.push(path);
+        return { status: 201, json: { id: 1, html_url: 'https://github.com/acme/widgets/issues/21#issuecomment-1' }, link: '' };
       }
       throw new GithubError(404, `unhandled ${method} ${path}`);
     },
@@ -58,7 +74,7 @@ async function startService(opts: { denyAlerts?: boolean; pulls?: unknown[]; bas
   const srv = serveApp(service).listen(0, '127.0.0.1');
   await new Promise<void>((r) => { srv.once('listening', () => r()); });
   cleanups.push(() => { srv.close(); service.stop(); });
-  return { url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, dismissed, openedPrs };
+  return { url: `http://127.0.0.1:${(srv.address() as AddressInfo).port}`, dismissed, openedPrs, issueComments };
 }
 
 const call = (name: string, args: Record<string, unknown> = {}) => fauxAssistantMessage(fauxToolCall(name, args as never), { stopReason: 'toolUse' });
@@ -98,6 +114,12 @@ test('dependabot alerts service routes list, fetch, validate dismissals, and pro
   assert.equal(okRes.status, 200);
   assert.deepEqual(dismissed, [{ number: 21, body: { state: 'dismissed', dismissed_reason: 'tolerable_risk', dismissed_comment: 'Internal only.' } }]);
 
+  // Follows Link rel="next" across pages for both alerts and open Dependabot PRs.
+  const paged = await startService({ paginate: true });
+  const pagedBody = (await (await fetch(`${paged.url}/dependabot-alerts/acme/widgets`, { headers })).json()) as { alerts: Array<{ number: number }>; dependabotPulls: Array<{ number: number }> };
+  assert.deepEqual(pagedBody.alerts.map((a) => a.number), [21, 22]);
+  assert.deepEqual(pagedBody.dependabotPulls.map((p) => p.number), [99, 101]);
+
   // Propagates 403 when the GitHub App lacks Dependabot alerts permission.
   const denied = await startService({ denyAlerts: true });
   assert.equal((await fetch(`${denied.url}/dependabot-alerts/acme/widgets`, { headers })).status, 403);
@@ -106,17 +128,22 @@ test('dependabot alerts service routes list, fetch, validate dismissals, and pro
 test('dependabot_alerts checks out quack/alert-<n>-<pkg> and deliver opens a PR without Closes #N', async () => {
   const { base } = await remotes();
   const bare = join(fileURLToPath(base), 'acme/widgets.git');
-  const { url, openedPrs } = await startService();
+  const { url, openedPrs, issueComments } = await startService();
   const seen: string[] = [];
   let workspace = '';
   const faux = fauxProvider({ models: [{ id: 'worker' }] });
   const steps: FauxResponseStep[] = [
-    call('dependabot_alerts', { repository: 'acme/widgets', number: 21, checkout: true }),
+    call('dependabot_alerts', { repository: 'acme/widgets', checkout: true }),
+    record(seen, () => call('dependabot_alerts', { repository: 'acme/widgets', number: 21, checkout: true })),
+    async () => {
+      await mkdir(join(workspace, 'artifacts'), { recursive: true });
+      await writeFile(join(workspace, 'artifacts', 'plan.md'), '# Plan\n\n## Goal\nPatch zod.\n\n## Approach\nUpdate `app.ts`.\n\n## Files & Changes\n- `app.ts`: update export.\n\n## Verification\nRun `node app.ts`.\n');
+      return call('submit_plan');
+    },
     async () => {
       const repo = join(workspace, 'repo');
       await writeFile(join(repo, 'app.ts'), 'export const a = 2;\n');
       sh(repo, 'commit', '-qam', 'fix(deps): patch zod transitive dep');
-      await mkdir(join(workspace, 'artifacts'), { recursive: true });
       await writeFile(join(workspace, 'artifacts', 'pr.md'), '# fix(deps): patch zod transitive dep\n\nWhat: patched zod.\nWhy: Dependabot alert #21.\nVerified: node app.ts.\n');
       return call('deliver');
     },
@@ -133,9 +160,13 @@ test('dependabot_alerts checks out quack/alert-<n>-<pkg> and deliver opens a PR 
   });
   workspace = session.workspace;
   const run = session.submit('Triage alert 21', 'al-1', true);
+  // First approval is the plan seal gate; verify postPlanGate never comments on issue #21.
+  await answerApproval(session, 'approve');
+  assert.deepEqual(issueComments, []);
   const pending = await answerApproval(session, 'approve');
   assert.match((pending.args as Record<string, string>).summary, /Dependabot alert #21/);
   assert.equal((await run).status, 'done');
+  assert.match(seen[0]!, /checkout: true requires a specific alert number/);
   assert.equal(sh(join(workspace, 'repo'), 'rev-parse', '--abbrev-ref', 'HEAD'), 'quack/alert-21-zod');
   assert.equal(sh(bare, 'rev-parse', 'refs/heads/quack/alert-21-zod'), sh(join(workspace, 'repo'), 'rev-parse', 'HEAD'));
   assert.equal(openedPrs.length, 1);

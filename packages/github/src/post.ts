@@ -105,7 +105,7 @@ function postPlanGate(config: GithubSessionConfig) {
     if (event.data.kind !== PLAN_KIND) return undefined;
     const [api, ctx] = [p.api!, p.ctx!];
     const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
-    if (!work) return undefined;
+    if (!work || work.kind === 'alert') return undefined;
     const sealed = await sealedVersion(api, PLAN_KIND, event.data.version, ctx);
     if (!sealed || sealed.links?.some((l) => l.label === 'Posted')) return undefined;
     const body = `**Implementation plan (v${sealed.version})**\n\n${sealed.content}\n\n---\n${PLAN_FOOTER}`;

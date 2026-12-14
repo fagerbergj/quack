@@ -17,9 +17,10 @@ function formatAlert(a: DependabotAlertSummary): string {
   return `#${a.number} [${a.severity || 'unknown'}] ${a.package} (${a.ecosystem}, ${a.scope || 'unknown'}) — ${a.summary}\n  manifest: ${a.manifestPath} | vulnerable: ${a.vulnerableRange || '?'} | ${patch}${ids ? ` | ${ids}` : ''}\n  url: ${a.url}`;
 }
 
-function formatPulls(pulls: DependabotPullSummary[]): string {
-  if (!pulls.length) return 'Open Dependabot PRs: none';
-  return `Open Dependabot PRs:\n${pulls.map((p) => `- #${p.number}: ${p.title} (${p.headRef}) ${p.url}`).join('\n')}`;
+function formatPulls(pulls: DependabotPullSummary[], truncated?: boolean): string {
+  const note = truncated ? ' (truncated past page limit)' : '';
+  if (!pulls.length) return `Open Dependabot PRs${note}: none`;
+  return `Open Dependabot PRs${note}:\n${pulls.map((p) => `- #${p.number}: ${p.title} (${p.headRef}) ${p.url}`).join('\n')}`;
 }
 
 /** Reads Dependabot alerts and open Dependabot PRs, optionally checking out `quack/alert-<n>-<pkg>` for `deliver`. */
@@ -40,16 +41,18 @@ export function dependabotAlertsTool(config: SessionConfig): ToolRegistration {
       if (!target) return reply('repository must be owner/repo', true);
       const headers = { authorization: `Bearer ${config.serviceToken}` };
       if (!args.number) {
+        if (args.checkout) return reply('checkout: true requires a specific alert number', true);
         const res = await fetch(`${config.serviceUrl}/dependabot-alerts/${target.owner}/${target.repo}?state=${encodeURIComponent(args.state ?? 'open')}`, { headers });
         if (!res.ok) return reply(`Failed to list Dependabot alerts (${res.status}): ${(await res.text()).slice(0, 300)}`, true);
-        const body = (await res.json()) as { alerts: DependabotAlertSummary[]; dependabotPulls: DependabotPullSummary[] };
-        const header = body.alerts.length ? body.alerts.map(formatAlert).join('\n\n') : `No ${args.state ?? 'open'} Dependabot alerts.`;
-        return reply(`${header}\n\n${formatPulls(body.dependabotPulls)}`);
+        const body = (await res.json()) as { alerts: DependabotAlertSummary[]; dependabotPulls: DependabotPullSummary[]; alertsTruncated?: boolean; pullsTruncated?: boolean };
+        const note = body.alertsTruncated ? '\n\n(Alert list truncated past page limit.)' : '';
+        const header = body.alerts.length ? `${body.alerts.map(formatAlert).join('\n\n')}${note}` : `No ${args.state ?? 'open'} Dependabot alerts.`;
+        return reply(`${header}\n\n${formatPulls(body.dependabotPulls, body.pullsTruncated)}`);
       }
       const res = await fetch(`${config.serviceUrl}/dependabot-alerts/${target.owner}/${target.repo}/${args.number}`, { headers });
       if (!res.ok) return reply(`Failed to read Dependabot alert #${args.number} (${res.status}): ${(await res.text()).slice(0, 300)}`, true);
-      const { alert, baseRef, dependabotPulls } = (await res.json()) as { alert: DependabotAlertSummary; baseRef: string; dependabotPulls: DependabotPullSummary[] };
-      const parts = [formatAlert(alert), formatPulls(dependabotPulls)];
+      const { alert, baseRef, dependabotPulls, pullsTruncated } = (await res.json()) as { alert: DependabotAlertSummary; baseRef: string; dependabotPulls: DependabotPullSummary[]; pullsTruncated?: boolean };
+      const parts = [formatAlert(alert), formatPulls(dependabotPulls, pullsTruncated)];
       if (args.checkout) {
         if (!api.env) return reply('this session has no workspace', true);
         const checked = await checkoutAlert(api, config, dir, {

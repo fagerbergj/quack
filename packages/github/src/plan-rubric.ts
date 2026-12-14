@@ -142,9 +142,11 @@ async function readExcerpt(api: ToolExecutionApi, repoDir: string, resolved: str
 }
 
 async function issueContext(api: ToolExecutionApi, ctx: Context): Promise<string> {
-  const issue = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work?.issue;
-  if (issue) {
-    return cut(`Issue #${issue.number}: ${issue.title}\nLabels: ${issue.labels.join(', ') || 'none'}\n\n${issue.body || '(no description)'}`, 4_000);
+  const work = (await api.snapshot(IssueDoc, api.conversationId, ctx))?.work;
+  if (work) {
+    const { issue } = work;
+    const heading = work.kind === 'alert' ? `Dependabot alert #${issue.number}` : `Issue #${issue.number}`;
+    return cut(`${heading}: ${issue.title}\nLabels: ${issue.labels.join(', ') || 'none'}\n\n${issue.body || '(no description)'}`, 4_000);
   }
   const pr = (await api.snapshot(PullRequestDoc, api.conversationId, ctx))?.pr;
   if (!pr) return '';
