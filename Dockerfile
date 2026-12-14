@@ -4,7 +4,7 @@
 FROM golang:1.27.4-trixie AS oasdiff
 RUN go install github.com/oasdiff/oasdiff@v1.34.0
 
-FROM node:26.14-trixie-slim AS deps
+FROM node:26.14-trixie-slim AS manifests
 WORKDIR /app
 COPY package.json package-lock.json ./
 COPY packages/capacity/package.json packages/capacity/
@@ -32,10 +32,13 @@ COPY packages/web/package.json packages/web/
 COPY packages/workflows/package.json packages/workflows/
 # The postinstall patches liqe's grammar (packages/catalog's query parser), so its script comes first.
 COPY tools/patch-liqe.ts tools/
-# typescript is a dev dependency the sessions run, so nothing is omitted.
-RUN --mount=type=cache,target=/root/.npm npm ci
 
-FROM deps AS web
+FROM manifests AS prod-deps
+# Runtime keeps prod dependencies only (contracts brings typescript-compiler and @types/node); dev/lint/test tooling stays in web.
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+
+FROM manifests AS web
+RUN --mount=type=cache,target=/root/.npm npm ci
 # The page builds q strings with the sdk's escapeTerm (@quack/sdk/query), so the sdk's source is in the build too.
 COPY packages/sdk packages/sdk
 COPY packages/web packages/web
@@ -50,7 +53,7 @@ COPY --from=oasdiff /usr/local/go /usr/local/go
 COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
 WORKDIR /app
-COPY --from=deps /app/node_modules node_modules
+COPY --from=prod-deps /app/node_modules node_modules
 COPY . .
 COPY --from=web /app/packages/web/dist /app/web
 # npm ci runs before the sources exist, so it links no bin for the workspace CLI.

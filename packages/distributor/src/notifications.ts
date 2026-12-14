@@ -1,8 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
+import { openSqlite, serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
 import * as webpush from 'web-push';
 import type { CatalogEvent } from '@quack/catalog';
 
@@ -87,8 +86,10 @@ export function openNotifications(opts: PushOptions) {
   const keys = vapidKeys(opts.dataDir, opts.env ?? {});
   const vapidDetails = { subject: opts.env?.QUACK_VAPID_SUBJECT ?? 'https://github.com/fagerbergj/quack', ...keys };
   const send: Send = opts.send ?? ((sub, payload) => webpush.sendNotification(sub, payload, { vapidDetails, TTL: 86_400, urgency: 'high' }));
-  const db = new DatabaseSync(join(opts.dataDir, 'push.sqlite'));
-  db.exec('create table if not exists subscriptions (endpoint text primary key, data text not null); create table if not exists sent (key text primary key, at integer not null)');
+  const db = openSqlite(
+    join(opts.dataDir, 'push.sqlite'),
+    'create table if not exists subscriptions (endpoint text primary key, data text not null); create table if not exists sent (key text primary key, at integer not null)',
+  );
   const selectSubs = db.prepare('select data from subscriptions');
   const upsertSub = db.prepare('insert into subscriptions (endpoint, data) values (?, ?) on conflict (endpoint) do update set data = excluded.data');
   const deleteSub = db.prepare('delete from subscriptions where endpoint = ?');

@@ -84,24 +84,32 @@ test('contributed workflow specs load their prompts, bind their workflows, and k
 
 test('a session process inherits the deployment-level Langfuse variables whatever its agent selects', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-lf-'));
-  const file = join(dir, 'agent.json');
-  writeFileSync(file, JSON.stringify(publicQuackDef()));
-  const host = { PATH: '/bin', LANGFUSE_BASE_URL: 'http://lf', LANGFUSE_PUBLIC_KEY: 'pk', LANGFUSE_SECRET_KEY: 'sk' };
-  const env = sessionEnv(file, host);
-  assert.deepEqual(Object.keys(env).sort(), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'PATH']);
+  try {
+    const file = join(dir, 'agent.json');
+    writeFileSync(file, JSON.stringify(publicQuackDef()));
+    const host = { PATH: '/bin', LANGFUSE_BASE_URL: 'http://lf', LANGFUSE_PUBLIC_KEY: 'pk', LANGFUSE_SECRET_KEY: 'sk' };
+    const env = sessionEnv(file, host);
+    assert.deepEqual(Object.keys(env).sort(), ['LANGFUSE_BASE_URL', 'LANGFUSE_PUBLIC_KEY', 'LANGFUSE_SECRET_KEY', 'PATH']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a session process gets only its extensions\' declared env, the host defaults and the deployment file path', () => {
   const dir = mkdtempSync(join(tmpdir(), 'quack-env-'));
-  const publicFile = join(dir, 'public.json');
-  const minimal = { ...publicQuackDef(), extensions: { coding: {} } };
-  const minimalFile = join(dir, 'minimal.json');
-  writeFileSync(publicFile, JSON.stringify(publicQuackDef()));
-  writeFileSync(minimalFile, JSON.stringify(minimal));
-  writeFileSync(join(dir, 'deployment.json'), JSON.stringify(deployment));
-  const host = { PATH: '/bin', HOME: '/h', QUACK_CONFIG: join(dir, 'deployment.json'), QUACK_EXA_API_KEY: 'exa', QUACK_ADMIN_TOKEN: 'admin', QUACK_OTHER_SECRET: 'l' };
-  assert.deepEqual(Object.keys(sessionEnv(minimalFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
-  assert.deepEqual(Object.keys(sessionEnv(publicFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG', 'QUACK_EXA_API_KEY']);
+  try {
+    const publicFile = join(dir, 'public.json');
+    const minimal = { ...publicQuackDef(), extensions: { coding: {} } };
+    const minimalFile = join(dir, 'minimal.json');
+    writeFileSync(publicFile, JSON.stringify(publicQuackDef()));
+    writeFileSync(minimalFile, JSON.stringify(minimal));
+    writeFileSync(join(dir, 'deployment.json'), JSON.stringify(deployment));
+    const host = { PATH: '/bin', HOME: '/h', QUACK_CONFIG: join(dir, 'deployment.json'), QUACK_EXA_API_KEY: 'exa', QUACK_ADMIN_TOKEN: 'admin', QUACK_OTHER_SECRET: 'l' };
+    assert.deepEqual(Object.keys(sessionEnv(minimalFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG']);
+    assert.deepEqual(Object.keys(sessionEnv(publicFile, host)).sort(), ['HOME', 'PATH', 'QUACK_CONFIG', 'QUACK_EXA_API_KEY']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the gate is on for a session that was handed the distributor and its launch credential, and off otherwise', () => {
@@ -176,12 +184,16 @@ test('agents/quack without home loads cleanly with no primed session listener wh
   primeSessionEndpoint(undefined);
   await assert.rejects(() => loadAgent(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), deployment, catalog), /github app|home app/);
   const dir = mkdtempSync(join(tmpdir(), 'quack-eval-bundle-'));
-  const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), 'utf8'));
-  delete raw.extensions.home;
-  delete raw.extensions.github;
-  writeFileSync(join(dir, 'agent.json'), JSON.stringify(raw));
-  writeFileSync(join(dir, 'prompt.md'), 'Generalist.');
-  const agent = await loadAgent(join(dir, 'agent.json'), deployment, catalog);
-  const names = agent.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
-  assert.ok(names.includes('load_skill') && names.includes('web_search') && names.includes('deliver_artifact'));
+  try {
+    const raw = JSON.parse(readFileSync(fileURLToPath(new URL('../../../agents/quack/agent.json', import.meta.url)), 'utf8'));
+    delete raw.extensions.home;
+    delete raw.extensions.github;
+    writeFileSync(join(dir, 'agent.json'), JSON.stringify(raw));
+    writeFileSync(join(dir, 'prompt.md'), 'Generalist.');
+    const agent = await loadAgent(join(dir, 'agent.json'), deployment, catalog);
+    const names = agent.extensions!.flatMap((e) => (e.tools ?? []).map((t) => t.name));
+    assert.ok(names.includes('load_skill') && names.includes('web_search') && names.includes('deliver_artifact'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
