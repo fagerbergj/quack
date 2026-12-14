@@ -23,7 +23,7 @@ const sub = (n: number) => ({ endpoint: `https://push.example/${n}`, keys: { p25
 async function setup(failWith?: (endpoint: string) => number | undefined) {
   const dir = await mkdtemp(join(tmpdir(), 'quack-push-'));
   dirs.push(dir);
-  const sent: Array<{ endpoint: string; payload: { title: string; body: string; url: string } }> = [];
+  const sent: Array<{ endpoint: string; payload: { title: string; body: string; url: string; tag?: string; session?: string; ask?: { id: string; type: 'approval' | 'question' } } }> = [];
   const push = openPush({
     dataDir: dir, now: () => NOW, title: async () => 'Review #2095',
     send: async (s, payload) => {
@@ -53,7 +53,18 @@ test('a new pending approval sends one plain-words push to each subscription, an
   await push.notify('github:o/r#1', [approval('a1')]);
   await push.notify('github:o/r#1', [approval('a1')]);
   assert.deepEqual(sent.map((s) => s.endpoint).sort(), ['https://push.example/1', 'https://push.example/2']);
-  assert.deepEqual(sent[0]!.payload, { title: 'Approval waiting: Review #2095', body: '', url: '#/s/github%3Ao%2Fr%231' });
+  assert.deepEqual(sent[0]!.payload, {
+    title: 'Approval waiting: Review #2095', body: '', url: '#/s/github%3Ao%2Fr%231',
+    tag: 'ask:github:o/r#1:a1', session: 'github:o/r#1', ask: { id: 'a1', type: 'approval' },
+  });
+});
+
+test('an ask opened and resolved or cancelled in the same batch (e.g. auto-approved) sends no push', async () => {
+  const { push, sent, post } = await setup();
+  await post('/push/subscribe', { subscription: sub(1) });
+  const cancelled = ev('ask.cancelled', { id: 'a2', reason: 'steered' });
+  await push.notify('s', [approval('a1'), resolved('a1'), approval('a2'), cancelled, approval('a3')]);
+  assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a3']);
 });
 
 test('what was sent survives a restart, and resolved or stale events send nothing', async () => {

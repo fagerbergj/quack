@@ -53,14 +53,24 @@ function vapidKeys(dataDir: string, env: NonNullable<PushOptions['env']>) {
 
 const oneLine = (v: unknown) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, 140) : '');
 
+type AskMeta = { id: string; type: 'approval' | 'question' };
+
 /** What an event asks of the operator in plain words, and the key it is sent once under; undefined when it asks nothing. */
-function ask(e: CatalogEvent): { what: string; body?: string; id: string } | undefined {
+function ask(session: string, e: CatalogEvent): { what: string; body?: string; id: string; tag: string; ask?: AskMeta } | undefined {
   if ('extension' in e) return undefined;
   if (e.type === 'ask.opened') {
     const body = e.data.type === 'approval' ? oneLine((e.data.toolCall?.args as { summary?: unknown } | null)?.summary) : oneLine(e.data.prompt?.question);
-    return { what: e.data.type === 'approval' ? 'Approval waiting' : 'Question waiting', body: body || undefined, id: `ask:${e.data.id}` };
+    return {
+      what: e.data.type === 'approval' ? 'Approval waiting' : 'Question waiting',
+      body: body || undefined,
+      id: `ask:${e.data.id}`,
+      tag: `ask:${session}:${e.data.id}`,
+      ask: { id: e.data.id, type: e.data.type },
+    };
   }
-  if (e.type === 'run.ended' && e.data.outcome === 'failed') return { what: 'Session failed', id: `run:${e.data.run}:failed` };
+  if (e.type === 'run.ended' && e.data.outcome === 'failed') {
+    return { what: 'Session failed', id: `run:${e.data.run}:failed`, tag: `run:${session}:${e.data.run}:failed` };
+  }
   return undefined;
 }
 
@@ -92,7 +102,7 @@ export function openNotifications(opts: PushOptions) {
     }
   }
 
-  type Item = { key: string; what: string; body?: string };
+  type Item = { key: string; what: string; body?: string; tag: string; ask?: AskMeta };
 
   function labelFor(session: string, artifact: PushArtifact): string {
     try {
@@ -112,21 +122,30 @@ export function openNotifications(opts: PushOptions) {
     }
     return [...newest.values()].map((a) => {
       const body = oneLine(a.summary);
-      return { key: `${session}\nreport:${a.kind}:${a.version}`, what: labelFor(session, a), ...(body && { body }) };
+      return { key: `${session}\nreport:${a.kind}:${a.version}`, what: labelFor(session, a), tag: `report:${session}:${a.kind}:${a.version}`, ...(body && { body }) };
     });
   }
 
   // The sent row is written before the send, so a crash can lose a push but never repeat one.
   async function notify(session: string, events: CatalogEvent[]) {
     const recent = events.filter((e) => now() - e.at <= RECENT_MS);
+    const closed = new Set(recent.flatMap((e) => (!('extension' in e) && (e.type === 'ask.resolved' || e.type === 'ask.cancelled') ? [e.data.id] : [])));
     const asks = recent.flatMap((e): Item[] => {
-      const what = ask(e);
-      return what ? [{ what: what.what, ...(what.body && { body: what.body }), key: `${session}\n${what.id}` }] : [];
+      const what = ask(session, e);
+      if (!what || (what.ask && closed.has(what.ask.id))) return [];
+      return [{ what: what.what, tag: what.tag, ...(what.body && { body: what.body }), ...(what.ask && { ask: what.ask }), key: `${session}\n${what.id}` }];
     });
     for (const it of [...asks, ...(await reports(session, recent))]) {
       if (db.prepare('insert or ignore into sent (key, at) values (?, ?)').run(it.key, now()).changes === 0) continue;
       const name = await opts.title?.(session).catch(() => undefined);
-      const payload = { title: name ? `${it.what}: ${name}` : it.what, body: it.body ?? '', url: `#/s/${encodeURIComponent(session)}` };
+      const payload = {
+        title: name ? `${it.what}: ${name}` : it.what,
+        body: it.body ?? '',
+        url: `#/s/${encodeURIComponent(session)}`,
+        tag: it.tag,
+        session,
+        ...(it.ask && { ask: it.ask }),
+      };
       await Promise.all(subscriptions().map((s) => deliver(s, payload)));
     }
   }
@@ -146,7 +165,7 @@ export function openNotifications(opts: PushOptions) {
     }
     const sub = subscriptions().find((s) => s.endpoint === body.endpoint);
     if (!sub) return problem(res, 404, 'this device is not subscribed');
-    await deliver(sub, { title: 'Notifications are on', body: 'You will hear from quack when something needs you.', url: '' });
+    await deliver(sub, { title: 'Notifications are on', body: 'You will hear from quack when something needs you.', url: '', tag: 'push:test' });
     reply(res, 200, { ok: true });
   }
 

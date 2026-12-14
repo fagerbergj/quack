@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { probeSignIn, sealedFrom, socketUrl, type Approval, type Failure, type ModelWait, type Question, type SealedArtifact } from './api.ts';
 import type { Img } from './Attach.tsx';
+import { askTag, syncNotifications } from './notifications.ts';
 import { applyView, emptyView, type View, type ViewFrame } from './view.ts';
 
 export type Standing = { questions: Question[]; failures: Failure[]; approvals: Approval[] };
@@ -69,7 +70,11 @@ export function useSessionSocket(key: string, agent: string | undefined) {
           const next = applyView(held.current, frame);
           held.current = next;
           setView(next);
-        } else if (frame.type === 'standing') setStanding(frame);
+        } else if (frame.type === 'standing') {
+          setStanding(frame);
+          const tags = new Set([...frame.approvals.map((a) => askTag(key, a.id)), ...frame.questions.map((q) => askTag(key, q.id))]);
+          void syncNotifications({ scopeSession: key, pendingAskTags: tags });
+        }
         else if (frame.type === 'artifacts') setArtifacts(sealedFrom(frame.artifacts));
         else if (frame.type === 'queued') setQueued(frame.items);
         else if (frame.type === 'waiting') setWait(frame.waiting);
