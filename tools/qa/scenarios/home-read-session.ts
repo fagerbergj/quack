@@ -5,8 +5,8 @@ const RESEARCH = 'research:qa-sky';
 const SEEDED = 'research:qa-langfuse';
 const ANSWER = 'The sky is blue because air scatters short wavelengths most.';
 
-// The home agent calls read_session on the key its input names (with messages when it says so) and answers with the result. The researcher only
-// answers, never submitting a report, so its run ends failed at the turn ceiling; the seeded session carries a sealed one.
+// The home agent calls read_session on the key its input names (with messages when it says so) and answers with the result. The fresh session only
+// replies with text and seals no report, while the seeded session carries a sealed report.
 const script: FakeScript = ({ messages = [] }) => {
   const last = messages.at(-1);
   if (last?.role === 'tool') return { content: `Read: ${typeof last.content === 'string' ? last.content : JSON.stringify(last.content ?? '')}` };
@@ -27,10 +27,10 @@ const scenario: Scenario = {
   name: 'home-read-session',
   stack: { script, seed: 'artifacts' },
   async run(ctx) {
-    await ctx.step('a researcher session runs on the fake model', async () => { await invoke(ctx.url, RESEARCH, 'researcher', 'Why is the sky blue?'); });
+    await ctx.step('a session runs on the fake model', async () => { await invoke(ctx.url, RESEARCH, 'quack', 'Why is the sky blue?'); });
     // The seeded report's text leads the read, and messages come only on request.
     const reads = [[SEEDED, `read ${SEEDED}`, (a: string) => a.startsWith('Read: --- research.report v1 ---\n## Short answer\n') && !a.includes('Last messages')],
-      [RESEARCH, `read messages ${RESEARCH}`, (a: string) => a.includes(`Last messages:\n- assistant: ${ANSWER}`)]] as const;
+      [RESEARCH, `read messages ${RESEARCH}`, (a: string) => a.includes(`Last messages:\n- user: Why is the sky blue?\n- assistant: ${ANSWER}`)]] as const;
     for (const [key, input, ok] of reads) {
       await ctx.step(`the home agent ${input} through its session credential`, async () => {
         const { answer } = JSON.parse(await invoke(ctx.url, 'home:qa', 'quack', input)) as { answer: string };
