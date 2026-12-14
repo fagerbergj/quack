@@ -112,7 +112,15 @@ test('skill-prefixed review, re-review, Dependabot, and URL-only openings all pa
   expect(parseOpening(dependabot)).toMatchObject({ repo: 'o/r', number: '12', why: 'GitHub Actions CI passed', title: 'Bump vitest', head: 'abc1234', headRef: 'dependabot/npm/vitest', baseRef: 'main', body: '' });
 
   const fromHome = 'Load the pr-review skill and review pull request o/r#7 (requested from home).\nURL: https://github.com/o/r/pull/7';
-  expect(parseOpening(fromHome)).toMatchObject({ repo: 'o/r', number: '7', why: 'requested from home', title: '', head: undefined, body: '' });
+  const parsedHome = parseOpening(fromHome)!;
+  expect(parsedHome).toMatchObject({ repo: 'o/r', number: '7', why: 'requested from home', title: '', head: undefined, body: '' });
+
+  const withMeta = render(<PrCard o={parsedHome} meta={{ id: 'h1', title: 'Meta title' }} />);
+  expect(within(withMeta.container).getByRole('heading', { name: 'Meta title' })).toBeInTheDocument();
+  withMeta.unmount();
+
+  render(<PrCard o={parsedHome} />);
+  expect(screen.getByRole('heading', { name: '#7' })).toBeInTheDocument();
 });
 
 test('the opening card shows the PR with collapsible description, changes, checks and linked issue', () => {
