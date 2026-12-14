@@ -1,7 +1,12 @@
+import { parseUnsubscribeHeaders, type UnsubscribeInfo } from './unsubscribe.ts';
+
 export type AuthFetcher = <T>(email: string, url: string, init?: RequestInit) => Promise<T>;
 
 const GMAIL_BASE = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const MAX_BODY_CHARS = 12_000;
+const MAX_BATCH_IDS = 100;
+const META_CONCURRENCY = 10;
+const BLOCKED_MODIFY_LABELS = new Set(['TRASH', 'SPAM']);
 
 type Header = { name: string; value: string };
 type MimePart = { mimeType?: string; headers?: Header[]; body?: { data?: string }; parts?: MimePart[] };
@@ -18,6 +23,7 @@ export type MessageSummary = {
   snippet: string;
   labelIds: string[];
   unread: boolean;
+  listUnsubscribe?: UnsubscribeInfo;
 };
 
 export type MessageDetail = MessageSummary & {
@@ -103,6 +109,7 @@ export function buildRawMessage(input: {
 function summarize(account: string, msg: RawMessage): MessageSummary {
   const headers = msg.payload?.headers;
   const labelIds = msg.labelIds ?? [];
+  const listUnsubscribe = parseUnsubscribeHeaders(headerOf(headers, 'List-Unsubscribe'), headerOf(headers, 'List-Unsubscribe-Post'));
   return {
     account,
     id: msg.id,
@@ -114,6 +121,7 @@ function summarize(account: string, msg: RawMessage): MessageSummary {
     snippet: msg.snippet ?? '',
     labelIds,
     unread: labelIds.includes('UNREAD'),
+    ...(listUnsubscribe && { listUnsubscribe }),
   };
 }
 
@@ -129,21 +137,54 @@ function detailOf(account: string, msg: RawMessage): MessageDetail {
   };
 }
 
+async function mapBounded<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = Array.from<R>({ length: items.length });
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+function normalizeBatchIds(ids: readonly string[]): string[] {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  if (!unique.length) throw new Error('messageIds must not be empty');
+  if (unique.length > MAX_BATCH_IDS) throw new Error(`at most ${MAX_BATCH_IDS} messageIds per call`);
+  return unique;
+}
+
+export type SearchPage = { messages: MessageSummary[]; nextPageToken?: string };
+
 export type GmailClient = ReturnType<typeof createGmailClient>;
+
+const SEARCH_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
+const UNSUB_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
 
 /** Gmail REST v1 client backed by an authenticated fetcher. */
 export function createGmailClient(call: AuthFetcher) {
+  const searchPage = async (account: string, opts: { query?: string; maxResults?: number; labelIds?: string[]; pageToken?: string }): Promise<SearchPage> => {
+    const params = new URLSearchParams({ maxResults: String(Math.min(100, Math.max(1, opts.maxResults ?? 10))) });
+    if (opts.query?.trim()) params.set('q', opts.query.trim());
+    if (opts.pageToken?.trim()) params.set('pageToken', opts.pageToken.trim());
+    for (const l of opts.labelIds ?? []) params.append('labelIds', l);
+    const list = await call<{ messages?: Array<{ id: string }>; nextPageToken?: string }>(account, `${GMAIL_BASE}/messages?${params}`);
+    const ids = list.messages ?? [];
+    if (!ids.length) return { messages: [], ...(list.nextPageToken && { nextPageToken: list.nextPageToken }) };
+    const rows = await mapBounded(ids, META_CONCURRENCY, (m) => call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(m.id)}?${SEARCH_META_QUERY}`));
+    return { messages: rows.map((m) => summarize(account, m)), ...(list.nextPageToken && { nextPageToken: list.nextPageToken }) };
+  };
+  const listLabels = async (account: string): Promise<GmailLabel[]> => {
+    const res = await call<{ labels?: GmailLabel[] }>(account, `${GMAIL_BASE}/labels`);
+    return (res.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
+  };
   return {
-    async search(account: string, opts: { query?: string; maxResults?: number; labelIds?: string[] }): Promise<MessageSummary[]> {
-      const params = new URLSearchParams({ maxResults: String(Math.min(25, Math.max(1, opts.maxResults ?? 10))) });
-      if (opts.query?.trim()) params.set('q', opts.query.trim());
-      for (const l of opts.labelIds ?? []) params.append('labelIds', l);
-      const list = await call<{ messages?: Array<{ id: string }> }>(account, `${GMAIL_BASE}/messages?${params}`);
-      const ids = list.messages ?? [];
-      if (!ids.length) return [];
-      const metaQuery = 'format=metadata&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Subject&metadataHeaders=Date';
-      const rows = await Promise.all(ids.map((m) => call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(m.id)}?${metaQuery}`)));
-      return rows.map((m) => summarize(account, m));
+    searchPage,
+    async search(account: string, opts: { query?: string; maxResults?: number; labelIds?: string[]; pageToken?: string }): Promise<MessageSummary[]> {
+      return (await searchPage(account, opts)).messages;
     },
     async read(account: string, opts: { messageId?: string; threadId?: string }): Promise<MessageDetail[]> {
       if (opts.threadId) {
@@ -154,9 +195,17 @@ export function createGmailClient(call: AuthFetcher) {
       const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}?format=full`);
       return [detailOf(account, msg)];
     },
-    async listLabels(account: string): Promise<GmailLabel[]> {
-      const res = await call<{ labels?: GmailLabel[] }>(account, `${GMAIL_BASE}/labels`);
-      return (res.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
+    listLabels,
+    async createLabel(account: string, rawName: string): Promise<{ account: string; id: string; name: string; created: boolean }> {
+      const name = rawName.trim();
+      if (!name || name.length > 200) throw new Error('label name must be 1..200 characters');
+      const existing = (await listLabels(account)).find((l) => l.name.toLowerCase() === name.toLowerCase());
+      if (existing) return { account, id: existing.id, name: existing.name, created: false };
+      const res = await call<GmailLabel>(account, `${GMAIL_BASE}/labels`, {
+        method: 'POST',
+        body: JSON.stringify({ name, labelListVisibility: 'labelShow', messageListVisibility: 'show' }),
+      });
+      return { account, id: res.id, name: res.name, created: true };
     },
     async createDraft(account: string, input: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string }) {
       const raw = buildRawMessage(input);
@@ -164,24 +213,45 @@ export function createGmailClient(call: AuthFetcher) {
       const res = await call<{ id: string; message?: { id: string; threadId: string } }>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
     },
-    async modifyLabels(account: string, opts: { messageId?: string; threadId?: string; addLabels?: string[]; removeLabels?: string[] }) {
-      const body = JSON.stringify({ addLabelIds: opts.addLabels ?? [], removeLabelIds: opts.removeLabels ?? [] });
+    async modifyLabels(account: string, opts: { messageId?: string; threadId?: string; messageIds?: string[]; addLabels?: string[]; removeLabels?: string[] }) {
+      const addLabelIds = opts.addLabels ?? [];
+      const removeLabelIds = opts.removeLabels ?? [];
+      if (addLabelIds.some((l) => BLOCKED_MODIFY_LABELS.has(l.toUpperCase()))) {
+        throw new Error('Cannot add TRASH or SPAM via gmail_modify_labels; use gmail_trash to move messages to Trash');
+      }
+      if (opts.messageIds?.length) {
+        const ids = normalizeBatchIds(opts.messageIds);
+        await call<void>(account, `${GMAIL_BASE}/messages/batchModify`, { method: 'POST', body: JSON.stringify({ ids, addLabelIds, removeLabelIds }) });
+        return { account, messageIds: ids, count: ids.length };
+      }
+      const body = JSON.stringify({ addLabelIds, removeLabelIds });
       if (opts.threadId) {
         const res = await call<{ id: string }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}/modify`, { method: 'POST', body });
         return { account, threadId: res.id };
       }
-      if (!opts.messageId) throw new Error('messageId or threadId is required');
+      if (!opts.messageId) throw new Error('messageId, threadId, or messageIds is required');
       const res = await call<{ id: string; labelIds?: string[] }>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}/modify`, { method: 'POST', body });
       return { account, messageId: res.id, labelIds: res.labelIds ?? [] };
     },
-    async trash(account: string, opts: { messageId?: string; threadId?: string }) {
+    async trash(account: string, opts: { messageId?: string; threadId?: string; messageIds?: string[] }) {
+      if (opts.messageIds?.length) {
+        const ids = normalizeBatchIds(opts.messageIds);
+        await call<void>(account, `${GMAIL_BASE}/messages/batchModify`, { method: 'POST', body: JSON.stringify({ ids, addLabelIds: ['TRASH'], removeLabelIds: ['INBOX'] }) });
+        return { account, messageIds: ids, count: ids.length, trashed: true };
+      }
       if (opts.threadId) {
         const res = await call<{ id: string }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}/trash`, { method: 'POST' });
         return { account, threadId: res.id, trashed: true };
       }
-      if (!opts.messageId) throw new Error('messageId or threadId is required');
+      if (!opts.messageId) throw new Error('messageId, threadId, or messageIds is required');
       const res = await call<{ id: string }>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}/trash`, { method: 'POST' });
       return { account, messageId: res.id, trashed: true };
+    },
+    async unsubscribeMeta(account: string, messageId: string): Promise<{ account: string; messageId: string; from: string; subject: string; unsubscribe?: UnsubscribeInfo }> {
+      const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(messageId)}?${UNSUB_META_QUERY}`);
+      const headers = msg.payload?.headers;
+      const unsubscribe = parseUnsubscribeHeaders(headerOf(headers, 'List-Unsubscribe'), headerOf(headers, 'List-Unsubscribe-Post'));
+      return { account, messageId: msg.id, from: headerOf(headers, 'From'), subject: headerOf(headers, 'Subject'), ...(unsubscribe && { unsubscribe }) };
     },
   };
 }
