@@ -8,18 +8,69 @@ import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
 import { useLoad } from './useLoad.ts';
 
-const btn = 'min-h-11 cursor-pointer rounded-lg px-3.5 text-[13px] lg:min-h-0 lg:py-1.5';
+const btn = 'min-h-11 cursor-pointer rounded-[10px] px-4 text-[13.5px] lg:min-h-0 lg:px-3.5 lg:py-1.5 lg:text-[13px]';
 const prim = `${btn} bg-ink font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-50`;
+const sec = `${btn} border border-line-strong bg-soft font-medium text-ink hover:border-danger-line hover:text-danger disabled:opacity-50`;
+const cancelBtn = `${btn} border border-line-strong bg-soft font-medium text-ink-2 hover:text-ink disabled:opacity-50`;
 const card = 'flex flex-col gap-3 rounded-2xl border p-4';
 const PREVIEW_LIMIT = 6;
+const MAX_HEADLINE = 120;
+const INLINE_LABEL_SPLIT = /(?:^|(?<=[.!?])\s+)(?=[A-Z][a-z]+(?:\s+[a-z]+){0,2}:\s)/;
+const LABELED_BLOCK = /^([A-Z][A-Za-z0-9 ]{1,24}):\s+([\s\S]+)$/;
 
 type PreviewItem = { title: string; subtitle?: string };
+type BodyBlock = { label?: string; text: string };
+
+const humanizeTool = (tool: string) => {
+  const words = tool.replace(/[_-]+/g, ' ').trim();
+  return words ? `${words[0]!.toUpperCase()}${words.slice(1)}` : 'Action';
+};
 
 // A one-line `approvalSummary` (or `summary`) in an approval's args is its human description.
 export function describe(args: unknown): string | undefined {
   const rec = args as { approvalSummary?: unknown; summary?: unknown } | null | undefined;
   const s = typeof rec?.approvalSummary === 'string' && rec.approvalSummary.trim() ? rec.approvalSummary : rec?.summary;
   return typeof s === 'string' && s.trim() ? s.trim() : undefined;
+}
+
+function approvalCopy(tool: string, args: unknown): { headline?: string; body?: string } {
+  const rec = args as { approvalSummary?: unknown; summary?: unknown } | null | undefined;
+  const short = typeof rec?.approvalSummary === 'string' ? rec.approvalSummary.trim() : '';
+  const summary = typeof rec?.summary === 'string' ? rec.summary.trim() : '';
+  if (short) return { headline: short, ...(summary && summary !== short && { body: summary }) };
+  if (!summary) return {};
+  if (!summary.includes('\n') && summary.length <= MAX_HEADLINE) return { headline: summary };
+  const [first = '', ...rest] = summary.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (rest.length > 0 && first.length <= MAX_HEADLINE) return { headline: first, body: rest.join('\n') };
+  return { headline: humanizeTool(tool), body: summary };
+}
+
+function bodyBlocks(body: string): BodyBlock[] {
+  const raw = body.includes('\n')
+    ? body.split(/\n+/).map((s) => s.trim()).filter(Boolean)
+    : (() => {
+        const split = body.split(INLINE_LABEL_SPLIT).map((s) => s.trim()).filter(Boolean);
+        return split.length > 1 ? split : [body];
+      })();
+  return raw.map((part) => {
+    const m = LABELED_BLOCK.exec(part);
+    return m ? { label: m[1]!, text: m[2]! } : { text: part };
+  });
+}
+
+function ApprovalBody({ body }: { body?: string }) {
+  if (!body) return null;
+  const blocks = bodyBlocks(body);
+  return (
+    <div className="flex flex-col gap-2 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
+      {blocks.map((b, i) => (
+        <p key={i} className="m-0">
+          {b.label && <span className="font-medium text-ink">{`${b.label}: `}</span>}
+          {b.text}
+        </p>
+      ))}
+    </div>
+  );
 }
 
 function previewOf(args: unknown): PreviewItem[] {
@@ -34,8 +85,8 @@ function previewOf(args: unknown): PreviewItem[] {
 
 function rawArgs(args: unknown): unknown {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
-  const { approvalSummary: _s, preview: _p, ...rest } = args as Record<string, unknown>;
-  return rest;
+  const { approvalSummary: _s, preview: _p, summary: _sum, ...rest } = args as Record<string, unknown>;
+  return Object.keys(rest).length ? rest : undefined;
 }
 
 function ApprovalPreview({ items }: { items: PreviewItem[] }) {
@@ -45,11 +96,11 @@ function ApprovalPreview({ items }: { items: PreviewItem[] }) {
   const more = items.length - shown.length;
   return (
     <div className="flex flex-col gap-1.5">
-      <ul className={`m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-surface p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
+      <ul className={`m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-soft/60 p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
         {shown.map((item, i) => (
           <li key={i} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
-            <span className="truncate text-[13.5px] font-medium text-ink" title={item.title}>{item.title}</span>
-            {item.subtitle && <span className="truncate text-[12px] text-ink-2" title={item.subtitle}>{item.subtitle}</span>}
+            <span className="text-[13px] font-medium text-ink [overflow-wrap:anywhere]" title={item.title}>{item.title}</span>
+            {item.subtitle && <span className="text-[12.5px] leading-snug text-ink-2 [overflow-wrap:anywhere]" title={item.subtitle}>{item.subtitle}</span>}
           </li>
         ))}
       </ul>
@@ -63,7 +114,7 @@ function ApprovalPreview({ items }: { items: PreviewItem[] }) {
 }
 
 /** One pending approval, answerable in place; `done` runs once the server has the decision or says it was already made. */
-export function ApprovalCard({ sessionKey, title, a, now, done }: { sessionKey: string; title: string; a: Approval; now: number; done: () => void }) {
+export function ApprovalCard({ sessionKey, title, a, now, done, inSession = false }: { sessionKey: string; title: string; a: Approval; now: number; done: () => void; inSession?: boolean }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
@@ -75,26 +126,30 @@ export function ApprovalCard({ sessionKey, title, a, now, done }: { sessionKey: 
     setError('');
     void decideApproval(sessionKey, a.id, decision, decision === 'reject' ? reason.trim() : undefined).then(done, (e: Error) => setError(e.message)).finally(() => setBusy(undefined));
   };
-  const what = describe(a.args);
+  const { headline, body } = approvalCopy(a.tool, a.args);
   const preview = previewOf(a.args);
   const detailsArgs = rawArgs(a.args);
   const href = `#/s/${encodeURIComponent(sessionKey)}`;
   return (
-    <section id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`${card} border-warning/40 bg-warm`}>
-      <div className="flex items-start gap-3">
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          {what ? <span className="text-[14.5px] leading-snug font-semibold text-ink [overflow-wrap:anywhere]">{what}</span> : <a href={href} className="text-[14.5px] leading-snug font-semibold text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
-          {what && <a href={href} className="line-clamp-2 text-[12.5px] text-link max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
-        </span>
-        <time className="whitespace-nowrap text-[12.5px] tabular-nums text-ink-2">{age(new Date(a.requestedAt).toISOString(), now)}</time>
+    <section id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`${card} border-line border-l-[3px] border-l-warning bg-surface shadow-card`}>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold tracking-[.06em] text-warning uppercase">Approval</span>
+          <time className="whitespace-nowrap text-[12px] tabular-nums text-muted">{age(new Date(a.requestedAt).toISOString(), now)}</time>
+        </div>
+        {headline
+          ? <h3 className="m-0 text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink [overflow-wrap:anywhere]">{headline}</h3>
+          : <a href={href} className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
+        {headline && !inSession && <a href={href} className="line-clamp-1 text-[12.5px] text-link no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>}
       </div>
+      <ApprovalBody body={body} />
       <ApprovalPreview items={preview} />
       <details className="text-[13px] text-ink-2">
-        <summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 text-link lg:min-h-7 [&::-webkit-details-marker]:hidden">
+        <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 text-[12.5px] text-link lg:min-h-7 [&::-webkit-details-marker]:hidden">
           <span aria-hidden="true" className="text-[10px]">▸</span>
           Details
         </summary>
-        <div className="mt-1.5 flex flex-col gap-1.5">
+        <div className="mt-1.5 flex flex-col gap-1.5 rounded-xl border border-line bg-soft/40 p-2.5">
           <p className="m-0 font-mono text-[12px] text-ink-2">{a.tool}</p>
           {detailsArgs !== undefined && <Args value={detailsArgs} />}
         </div>
@@ -102,23 +157,23 @@ export function ApprovalCard({ sessionKey, title, a, now, done }: { sessionKey: 
       {rejecting && (
         <label className="flex flex-col gap-1 text-[13px] text-ink-2">
           Reason
-          <input value={reason} onChange={(e) => setReason(e.target.value)} className="focus-ring min-h-11 rounded-lg border border-line bg-surface px-3 text-sm lg:min-h-9" />
+          <input value={reason} onChange={(e) => setReason(e.target.value)} className="focus-ring min-h-11 rounded-[10px] border border-line-strong bg-canvas px-3 text-sm text-ink lg:min-h-9" />
         </label>
       )}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-      <span className="flex gap-2">
+      <div className="flex flex-wrap gap-2 border-t border-line pt-3">
         {rejecting ? (
           <>
             <button type="button" aria-label={`Confirm reject ${title}`} disabled={!!busy} onClick={() => decide('reject')} className={prim}>{busy === 'reject' ? 'Rejecting…' : 'Confirm reject'}</button>
-            <button type="button" disabled={!!busy} onClick={() => { setRejecting(false); setReason(''); }} className={`${btn} border border-line bg-surface font-medium text-ink-2 disabled:opacity-50`}>Cancel</button>
+            <button type="button" disabled={!!busy} onClick={() => { setRejecting(false); setReason(''); }} className={cancelBtn}>Cancel</button>
           </>
         ) : (
           <>
             <button type="button" aria-label={`Approve ${title}`} disabled={!!busy} onClick={() => decide('approve')} className={prim}>{busy === 'approve' ? 'Approving…' : 'Approve'}</button>
-            <button type="button" aria-label={`Reject ${title}`} disabled={!!busy} onClick={() => setRejecting(true)} className={`${btn} border border-line bg-surface font-medium text-ink-2 hover:text-danger disabled:opacity-50`}>Reject</button>
+            <button type="button" aria-label={`Reject ${title}`} disabled={!!busy} onClick={() => setRejecting(true)} className={sec}>Reject</button>
           </>
         )}
-      </span>
+      </div>
     </section>
   );
 }
