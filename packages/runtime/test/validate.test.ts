@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appEndpoint, primeSessionEndpoint } from '@quack/sdk';
 import { validate } from '../src/validate.ts';
@@ -18,8 +18,12 @@ const config = {
 const noList = (async () => ({ ok: false })) as unknown as typeof fetch;
 const agent = { name: 'a', version: 1, model: 'local/m', extensions: {} };
 
+const dirs: string[] = [];
+after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
 function layout(files: Record<string, unknown>) {
   const root = mkdtempSync(join(tmpdir(), 'quack-validate-'));
+  dirs.push(root);
   for (const [rel, body] of Object.entries(files)) {
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     writeFileSync(join(root, rel), typeof body === 'string' ? body : JSON.stringify(body));

@@ -25,13 +25,13 @@ quack eval pin review-bench --note "v1 baseline"
 
 ```bash
 # Single agent run
-quack eval run --dataset review-bench --agent reviewer --model local/qwen4-35b --network strict-offline
+quack eval run --dataset review-bench --agent quack --model local/qwen4-35b --network strict-offline
 
 # Single judge run
 quack eval judge-run --dataset judge-bench --kind research.report --judge local/qwen3.8-27b --decision-model clef/clef
 
 # Multi-model matrix on a suite (drains one model at a time to avoid GPU thrash)
-quack eval matrix --suite my-suite --models local/qwen4-35b,local/qwen3.8-27b --agent reviewer
+quack eval matrix --suite my-suite --models local/qwen4-35b,local/qwen3.8-27b --agent quack
 
 # Regrade a completed judge run with a different judge or rubric
 quack eval regrade <runId> --judge local/qwen3.8-27b --rubric v2 --reuse

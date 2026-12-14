@@ -136,7 +136,7 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   await stream.publish('impl:acme/widgets#10', [{ seq: 3, id: 'artifact:github.pr:1:delivered', at: 3, type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42' } }]);
   await flushMicrotasks();
 
-  // 4. PR #42 labeled `quack:review` -> opens separate quack.public reviewer session `github:acme/widgets#42`.
+  // 4. PR #42 labeled `quack:review` -> opens separate public-trust `quack` review session `github:acme/widgets#42`.
   assert.equal(await sendHook('pull_request', 'd-2', { action: 'labeled', repository: repo, label: { name: 'quack:review' }, pull_request: { number: 42, state: 'open', title: 'feat: TTL', labels: [{ name: 'quack:review' }], head: { sha: 'sha1', ref: 'quack/10-add-ttl' }, base: { ref: 'main' } } }), 202);
   assert.equal(submissions.length, 3);
   assert.deepEqual({ key: submissions[2]!.key, agent: submissions[2]!.agent, trust: submissions[2]!.trust }, { key: 'github:acme/widgets#42', agent: 'quack', trust: 'public' });
@@ -169,7 +169,7 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   assert.equal(await sendHook('pull_request_review', 'd-7', { action: 'submitted', repository: repo, pull_request: { number: 42, title: 'feat: TTL', head: { sha: 'sha3' } }, review: { id: 104, state: 'approved', body: 'LGTM' } }), 202);
   assert.equal(submissions.length, 6);
 
-  // 9. Private repository webhook resolves `agent: "quack.{{trust}}"` -> `quack.private` with trust='private'.
+  // 9. Private repository webhook invokes `quack` with trust='private'.
   const privRepo = { owner: { login: 'acme' }, name: 'internal', full_name: 'acme/internal', private: true };
   assert.equal(await sendHook('issues', 'd-8', { action: 'labeled', repository: privRepo, label: { name: 'quack:implement' }, issue: { number: 3, state: 'open', title: 'Secret feature' } }), 202);
   assert.equal(submissions.length, 7);
