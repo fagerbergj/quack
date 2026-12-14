@@ -67,6 +67,34 @@ test('an ask opened and resolved or cancelled in the same batch (e.g. auto-appro
   assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a3']);
 });
 
+test('sent rows older than 7 days are pruned and zero subscriptions skips title lookup', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-push-prune-'));
+  dirs.push(dir);
+  let clock = NOW;
+  let titleCalls = 0;
+  const sent: string[] = [];
+  const push = openPush({
+    dataDir: dir,
+    now: () => clock,
+    title: async () => { titleCalls += 1; return 'Job'; },
+    send: async (_s, p) => void sent.push(JSON.parse(p).tag),
+  });
+  // With zero subscriptions, notify does not query titles or send.
+  await push.notify('s', [approval('a0', clock)]);
+  assert.deepEqual([titleCalls, sent.length], [0, 0]);
+  const server = createServer((req, res) => void push.routes(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
+  server.close();
+  await push.notify('s', [approval('a1', clock)]);
+  assert.deepEqual(sent, ['ask:s:a1']);
+  // Advance past the 7-day sent TTL so a1's sent row is pruned.
+  clock += 8 * 24 * 3600_000;
+  await push.notify('s', [approval('a1', clock)]);
+  assert.deepEqual(sent, ['ask:s:a1', 'ask:s:a1']);
+  push.close();
+});
+
 test('what was sent survives a restart, and resolved or stale events send nothing', async () => {
   const { dir, push, sent, post } = await setup();
   await post('/push/subscribe', { subscription: sub(1) });

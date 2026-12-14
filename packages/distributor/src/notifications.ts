@@ -39,6 +39,7 @@ export function artifactLabelFrom(manifests: readonly ExtensionManifest[]): Arti
 
 // An event older than this is a replay or a long outage catching up, not something new to wake a phone for.
 const RECENT_MS = 6 * 3600_000;
+const SENT_TTL_MS = 7 * 24 * 3600_000;
 const { send: reply, problem, json: readJson } = serviceHttp({ maxBody: 16 * 1024 });
 const ROUTES = new Set(['GET /push/key', 'POST /push/subscribe', 'POST /push/unsubscribe', 'POST /push/test']);
 
@@ -88,9 +89,15 @@ export function openNotifications(opts: PushOptions) {
   const send: Send = opts.send ?? ((sub, payload) => webpush.sendNotification(sub, payload, { vapidDetails, TTL: 86_400, urgency: 'high' }));
   const db = new DatabaseSync(join(opts.dataDir, 'push.sqlite'));
   db.exec('create table if not exists subscriptions (endpoint text primary key, data text not null); create table if not exists sent (key text primary key, at integer not null)');
+  const selectSubs = db.prepare('select data from subscriptions');
+  const upsertSub = db.prepare('insert into subscriptions (endpoint, data) values (?, ?) on conflict (endpoint) do update set data = excluded.data');
+  const deleteSub = db.prepare('delete from subscriptions where endpoint = ?');
+  const insertSent = db.prepare('insert or ignore into sent (key, at) values (?, ?)');
+  const pruneSent = db.prepare('delete from sent where at < ?');
+  pruneSent.run(now() - SENT_TTL_MS);
 
-  const subscriptions = () => (db.prepare('select data from subscriptions').all() as Array<{ data: string }>).map((r) => JSON.parse(r.data) as Subscription);
-  const forget = (endpoint: string) => db.prepare('delete from subscriptions where endpoint = ?').run(endpoint);
+  const subscriptions = () => (selectSubs.all() as Array<{ data: string }>).map((r) => JSON.parse(r.data) as Subscription);
+  const forget = (endpoint: string) => deleteSub.run(endpoint);
 
   async function deliver(sub: Subscription, payload: object) {
     try {
@@ -128,16 +135,21 @@ export function openNotifications(opts: PushOptions) {
 
   // The sent row is written before the send, so a crash can lose a push but never repeat one.
   async function notify(session: string, events: CatalogEvent[]) {
-    const recent = events.filter((e) => now() - e.at <= RECENT_MS);
+    const subs = subscriptions();
+    if (!subs.length) return;
+    const at = now();
+    pruneSent.run(at - SENT_TTL_MS);
+    const recent = events.filter((e) => at - e.at <= RECENT_MS);
     const closed = new Set(recent.flatMap((e) => (!('extension' in e) && (e.type === 'ask.resolved' || e.type === 'ask.cancelled') ? [e.data.id] : [])));
     const asks = recent.flatMap((e): Item[] => {
       const what = ask(session, e);
       if (!what || (what.ask && closed.has(what.ask.id))) return [];
       return [{ what: what.what, tag: what.tag, ...(what.body && { body: what.body }), ...(what.ask && { ask: what.ask }), key: `${session}\n${what.id}` }];
     });
-    for (const it of [...asks, ...(await reports(session, recent))]) {
-      if (db.prepare('insert or ignore into sent (key, at) values (?, ?)').run(it.key, now()).changes === 0) continue;
-      const name = await opts.title?.(session).catch(() => undefined);
+    const pending = [...asks, ...(await reports(session, recent))].filter((it) => insertSent.run(it.key, at).changes > 0);
+    if (!pending.length) return;
+    const name = await opts.title?.(session).catch(() => undefined);
+    for (const it of pending) {
       const payload = {
         title: name ? `${it.what}: ${name}` : it.what,
         body: it.body ?? '',
@@ -146,7 +158,7 @@ export function openNotifications(opts: PushOptions) {
         session,
         ...(it.ask && { ask: it.ask }),
       };
-      await Promise.all(subscriptions().map((s) => deliver(s, payload)));
+      await Promise.all(subs.map((s) => deliver(s, payload)));
     }
   }
 
@@ -155,7 +167,7 @@ export function openNotifications(opts: PushOptions) {
     const body = (await readJson(req)) as { subscription?: unknown; endpoint?: unknown };
     if (path === '/push/subscribe') {
       if (!isSubscription(body.subscription)) return problem(res, 400, 'subscription must have an https endpoint and keys');
-      db.prepare('insert into subscriptions (endpoint, data) values (?, ?) on conflict (endpoint) do update set data = excluded.data').run(body.subscription.endpoint, JSON.stringify(body.subscription));
+      upsertSub.run(body.subscription.endpoint, JSON.stringify(body.subscription));
       return reply(res, 200, { ok: true });
     }
     if (typeof body.endpoint !== 'string') return problem(res, 400, 'endpoint must be a string');
@@ -169,7 +181,6 @@ export function openNotifications(opts: PushOptions) {
     reply(res, 200, { ok: true });
   }
 
-  // shortcut: takes no credential though sessions bypass the proxy; the push contract's revision authorizes it.
   const routes = async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     const path = new URL(req.url ?? '', 'http://distributor').pathname;
     if (!path.startsWith('/push/')) return false;

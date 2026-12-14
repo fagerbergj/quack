@@ -241,3 +241,14 @@ test('permissions mode defaults to ask, updates globally and per session, and sy
   assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
   assert.equal(readPermissionsMode(dir), 'auto');
 });
+
+test('concurrent PATCH /settings calls serialize without losing either defaultModel or defaultPermissions', async () => {
+  const { call } = await distributor();
+  const [a, b] = await Promise.all([
+    call('PATCH', '/settings', { defaultModel: 'local/big' }),
+    call('PATCH', '/settings', { defaultPermissions: 'auto' }),
+  ]);
+  assert.deepEqual([a.status, b.status], [200, 200]);
+  const final = await (await call('GET', '/settings')).json();
+  assert.deepEqual(final, { defaultModel: 'local/big', defaultPermissions: 'auto' });
+});

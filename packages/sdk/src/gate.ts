@@ -149,7 +149,10 @@ async function decided(api: ToolExecutionApi, id: string, item: Approval, ctx: C
 export type GatedOptions = { subject?: (args: JsonValue) => { kind: string; version: number } | undefined };
 
 /** Optional auto-permissions evaluator called before waiting on a person; returns an approve verdict or undefined to fail closed to human approval. */
-export type AutoApprover = (id: string, approval: Approval, api: ToolExecutionApi, ctx: Context) => Promise<Verdict | undefined>;
+export type AutoApprover = ((id: string, approval: Approval, api: ToolExecutionApi, ctx: Context) => Promise<Verdict | undefined>) & {
+  /** Fast pre-check so disabled modes (e.g. `ask`) skip the pre-commit existence check. */
+  isEnabled?: () => boolean;
+};
 
 let autoApprover: AutoApprover | undefined;
 
@@ -184,7 +187,7 @@ export function gated<P extends object>(tool: ToolRegistration<P>, opts: GatedOp
       if (size > EVENT_MAX_BYTES) return errorResult(`${tool.name} was not run: its arguments are ${size} bytes as an approval, over the ${EVENT_MAX_BYTES}-byte cap; send less.`);
       const subject = opts.subject?.(fresh);
       let autoVerdict: Verdict | null = null;
-      if (autoApprover && !subject) {
+      if (autoApprover && !subject && (autoApprover.isEnabled?.() ?? true)) {
         const existing = await api.commit(async (tx) => {
           const row = (await tx.doc(Approvals, api.conversationId)).items[id];
           return row ? plain(row) : undefined;

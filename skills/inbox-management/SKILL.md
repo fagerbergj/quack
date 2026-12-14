@@ -1,7 +1,7 @@
 ---
 name: inbox-management
 description: Triage, organize, label, archive, and clean up a personal Gmail inbox safely — trash junk in batches, surface marketing senders to unsubscribe from, and route threads out of Inbox into a lean label system. Use when the user asks to clean up, organize, triage, label, declutter, or unsubscribe from emails.
-tools: [google_accounts, gmail_search, gmail_read, gmail_list_labels, gmail_create_label, gmail_modify_labels, gmail_trash, gmail_unsubscribe, gmail_create_draft, artifact_schema, deliver_artifact]
+tools: [codemode, google_accounts, gmail_search, gmail_read, gmail_list_labels, gmail_create_label, gmail_modify_labels, gmail_trash, gmail_unsubscribe, gmail_create_draft, artifact_schema, deliver_artifact]
 ---
 # Inbox Management
 
