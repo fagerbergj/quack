@@ -124,8 +124,17 @@ export const deleteSession = async (key: string) => { await json(await apiFetch(
 
 /** A model a session may run: `name` is provider/model. */
 export type ModelInfo = { name: string; contextWindow?: number; images?: boolean; reasoning?: boolean };
+const inFlight = new Map<string, Promise<unknown>>();
+function coalesce<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const hit = inFlight.get(key) as Promise<T> | undefined;
+  if (hit) return hit;
+  const p = run().finally(() => { if (inFlight.get(key) === p) inFlight.delete(key); });
+  inFlight.set(key, p);
+  return p;
+}
+
 /** The available models, and `defaultModel`, what a session runs when neither it nor its agent names one. */
-export const listModels = async () => json<{ models: ModelInfo[]; defaultModel?: string }>(await apiFetch('models'));
+export const listModels = () => coalesce('models', async () => json<{ models: ModelInfo[]; defaultModel?: string }>(await apiFetch('models')));
 /** How a session handles gated tool approvals. */
 export type PermissionsMode = 'ask' | 'auto';
 /** The session's own pick (`model`, absent when it has none) and the model its next run resolves to, plus permissions mode. */
@@ -135,15 +144,18 @@ export function onSessionModelChange(fn: (key: string, next: SessionModel) => vo
   sessionModelListeners.add(fn);
   return () => { sessionModelListeners.delete(fn); };
 }
-export const getSessionModel = async (key: string) => json<SessionModel>(await apiFetch(base(key)));
+export const getSessionModel = (key: string) => coalesce(`session:${key}`, async () => json<SessionModel>(await apiFetch(base(key))));
 export const setSessionModel = async (key: string, model: string | null) => {
   const next = await json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) }));
   for (const fn of sessionModelListeners) fn(key, next);
   return next;
 };
-export const setSessionPermissions = async (key: string, permissions: PermissionsMode | null) =>
-  json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissions }) }));
-export const getSettings = async () => json<{ defaultModel?: string; defaultPermissions?: PermissionsMode }>(await apiFetch('settings'));
+export const setSessionPermissions = async (key: string, permissions: PermissionsMode | null) => {
+  const next = await json<SessionModel>(await apiFetch(base(key), { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ permissions }) }));
+  for (const fn of sessionModelListeners) fn(key, next);
+  return next;
+};
+export const getSettings = () => coalesce('settings', async () => json<{ defaultModel?: string; defaultPermissions?: PermissionsMode }>(await apiFetch('settings')));
 export const setDefaultModel = (model: string | null) => housekeep('settings', 'PATCH', { defaultModel: model });
 export const setDefaultPermissions = (mode: PermissionsMode | null) => housekeep('settings', 'PATCH', { defaultPermissions: mode });
 /** Where the session downloads as one JSON file; a plain link, so the browser saves it. */

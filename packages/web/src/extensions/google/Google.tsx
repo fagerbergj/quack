@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type RefObject, type SubmitEvent } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState, type RefObject, type SubmitEvent } from 'react';
+import { lazyPick } from '../../extension.ts';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { A2uiSurfaceCard } from './A2uiSurfaceCard.tsx';
+
+const A2uiSurfaceCard = lazyPick(() => import('./A2uiSurfaceCard.tsx'), 'A2uiSurfaceCard');
 import {
   BRIEFING_SESSION_KEY,
   connectGoogleUrl,
@@ -208,7 +210,7 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
     >
       {loadError && <p role="alert" className="m-0 text-xs text-danger">{loadError}</p>}
       {artifact ? (
-        <A2uiSurfaceCard artifact={artifact} bare />
+        <Suspense fallback={null}><A2uiSurfaceCard artifact={artifact} bare /></Suspense>
       ) : (
         <Card className="flex flex-col items-start gap-2.5">
           <p className="m-0 text-sm text-ink-2">

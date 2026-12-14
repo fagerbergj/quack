@@ -1,6 +1,5 @@
 import { Background, Controls, Handle, MarkerType, MiniMap, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useMedia } from '../../useDesktop.ts';
@@ -20,22 +19,41 @@ const size = (b: Box) => ({
   height: HEAD + b.rows.length * ROW + 8,
 });
 
-const elk = new ELK();
+const NODE_GAP = 28, LAYER_GAP = 64;
 
-/** Places the boxes left to right with ELK's layered algorithm: one port per field that holds an arrow, in field order, so arrows leave from their field. */
-async function place(view: Focused): Promise<{ at: Map<string, { x: number; y: number }>; width: number; height: number }> {
-  const graph: ElkNode = {
-    id: 'root',
-    layoutOptions: { 'elk.algorithm': 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.spacing.nodeNode': '28', 'elk.layered.spacing.nodeNodeBetweenLayers': '64' },
-    children: view.boxes.map((b) => ({
-      id: b.decl.name, ...size(b),
-      layoutOptions: { 'elk.portConstraints': 'FIXED_ORDER' },
-      ports: [{ id: `${b.decl.name}:in`, layoutOptions: { 'elk.port.side': 'WEST' } }, ...b.rows.flatMap((r, i) => (r.edges.length ? [{ id: `${b.decl.name}:${i}`, layoutOptions: { 'elk.port.side': 'EAST', 'elk.port.index': String(i) } }] : []))],
-    })),
-    edges: view.edges.map((e) => ({ id: e.id, sources: [`${e.source}:${e.row}`], targets: [`${e.target}:in`] })),
-  };
-  const laid = await elk.layout(graph);
-  return { at: new Map((laid.children ?? []).map((c) => [c.id, { x: c.x ?? 0, y: c.y ?? 0 }])), width: laid.width ?? 0, height: laid.height ?? 0 };
+/** Places the 1-hop ego graph left to right (callers → focus → callees), centered vertically on the focused box. */
+function place(view: Focused): { at: Map<string, { x: number; y: number }>; width: number; height: number } {
+  const focus = view.boxes.find((b) => b.focus)?.decl.name;
+  const outgoing = new Set(view.edges.filter((e) => e.source === focus && e.target !== focus).map((e) => e.target));
+  const incoming = new Set(view.edges.filter((e) => e.target === focus && e.source !== focus).map((e) => e.source));
+  const left: Box[] = [];
+  const mid: Box[] = [];
+  const right: Box[] = [];
+  for (const b of view.boxes) {
+    const n = b.decl.name;
+    if (n === focus) mid.unshift(b);
+    else if (outgoing.has(n)) right.push(b);
+    else if (incoming.has(n)) left.push(b);
+    else mid.push(b);
+  }
+  const cols = [left, mid, right].filter((c) => c.length > 0).map((col) => {
+    const boxes = col.map((b) => ({ id: b.decl.name, ...size(b) }));
+    const colW = Math.max(...boxes.map((b) => b.width));
+    const colH = boxes.reduce((h, b) => h + b.height, 0) + Math.max(0, boxes.length - 1) * NODE_GAP;
+    return { boxes, colW, colH };
+  });
+  const height = cols.length ? Math.max(...cols.map((c) => c.colH)) : 0;
+  const at = new Map<string, { x: number; y: number }>();
+  let x = 0;
+  for (const col of cols) {
+    let y = Math.round((height - col.colH) / 2);
+    for (const b of col.boxes) {
+      at.set(b.id, { x, y });
+      y += b.height + NODE_GAP;
+    }
+    x += col.colW + LAYER_GAP;
+  }
+  return { at, width: x ? x - LAYER_GAP : 0, height };
 }
 
 type Act = { pick: (name: string) => void; focus: (name: string) => void; tip: (name?: string, el?: HTMLElement) => void; sel?: string; tipId: string; tipFor?: string };
@@ -106,19 +124,16 @@ function Chip({ name }: { name: string }) {
 
 const nodeTypes = { box: BoxView };
 
-/** The focused view as React Flow nodes and edges, once ELK has placed it; undefined while it lays out. */
+/** The focused view as React Flow nodes and edges, placed synchronously into columns. */
 function useFlow(view: Focused, items: Item[]) {
-  const [flow, setFlow] = useState<{ nodes: BoxNode[]; edges: Edge[]; width: number; height: number }>();
-  useEffect(() => {
-    let live = true;
-    void place(view).then(({ at, width, height }) => live && setFlow({
+  return useMemo<{ nodes: BoxNode[]; edges: Edge[]; width: number; height: number }>(() => {
+    const { at, width, height } = place(view);
+    return {
       width, height,
       nodes: view.boxes.map((box) => ({ id: box.decl.name, type: 'box', position: at.get(box.decl.name) ?? { x: 0, y: 0 }, data: { box }, ...size(box), ariaLabel: `${box.decl.name}${box.focus ? ', centred' : ''}${changeWords(itemsUnder(items, `/${box.decl.name}`))}` })),
       edges: view.edges.map((e) => ({ id: e.id, source: e.source, sourceHandle: `r${e.row}`, target: e.target, targetHandle: 'in', type: 'smoothstep', markerEnd: { type: MarkerType.ArrowClosed }, ariaLabel: `${e.source} uses ${e.target}` })),
-    }));
-    return () => void (live = false);
+    };
   }, [view, items]);
-  return flow;
 }
 
 const READABLE = 0.6, INSET = 16, CONTROLS = 56, TALL = 420;

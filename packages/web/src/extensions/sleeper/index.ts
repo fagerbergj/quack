@@ -1,9 +1,9 @@
-import { createElement, lazy } from 'react';
-import { plain, type Extension } from '../../extension.ts';
-import { cardOf, JOBS, jobTitle, parseKey } from './cards.tsx';
-import { SleeperCard } from './SleeperCard.tsx';
+import { createElement, lazy, Suspense } from 'react';
+import { lazyPick, plain, type Extension } from '../../extension.ts';
+import { cardOf, JOB_META, jobTitle, parseKey } from './meta.ts';
 
 const Sleeper = lazy(() => import('./Sleeper.tsx').then((m) => ({ default: m.Sleeper })));
+const SleeperCard = lazyPick(() => import('./SleeperCard.tsx'), 'SleeperCard');
 
 // Only a key that parsed reaches these.
 const jobOf = (key: string) => parseKey(key)!;
@@ -15,7 +15,7 @@ export const sleeper: Extension = {
   // Undefined (not a known card) leaves the generic JSON tree.
   card: (a) => {
     const card = cardOf(a);
-    return card && createElement(SleeperCard, { key: a.hash, a, card });
+    return card && createElement(Suspense, { key: a.hash, fallback: null }, createElement(SleeperCard, { a, card }));
   },
   // A lineup's summary is its projected score, so the row shows that alone.
   listRow: ([a]) => {
@@ -36,7 +36,7 @@ export const sleeper: Extension = {
     },
     words: (r) => {
       const { week, job } = jobOf(r.key);
-      return { run: JOBS[job]!.run, done: `${jobTitle(job, week)} ready`, none: 'Nothing yet' };
+      return { run: JOB_META[job]!.run, done: `${jobTitle(job, week)} ready`, none: 'Nothing yet' };
     },
   },
   nav: { route: 'sleeper', label: 'Sleeper', icon: 'M8 4h8v5a4 4 0 0 1-8 0zM12 13v4M8 21h8M16 6h3v2a3 3 0 0 1-3 3M8 6H5v2a3 3 0 0 0 3 3', page: Sleeper, pinned: true },

@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
-import type { SealedArtifact } from '../../api.ts';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
+import { jobTitle, parseKey } from './meta.ts';
 import { NewsList, snapTone } from './parts.tsx';
 import {
   faabBid, KINDS, SHAPES, metas, pts, record, unid,
@@ -224,22 +224,11 @@ export const RUNNABLE = ORDER.filter((j) => j !== 'retro');
 // The lineup heads the current week on its own.
 export const CURRENT = RUNNABLE.filter((j) => j !== 'lineup');
 
-const KEY = /^sleeper:([^:]+):(\d+):([a-z-]+)(?::|$)/;
-/** A Sleeper session key, sleeper:<league>:<week>:<job>[:...]; undefined for any other key or job. */
-export function parseKey(key: string): { league: string; week: number; job: string } | undefined {
-  const m = KEY.exec(key);
-  return m && Object.hasOwn(JOBS, m[3]!) ? { league: m[1]!, week: Number(m[2]), job: m[3]! } : undefined;
-}
+export { jobTitle, parseKey };
 
 // A recap sealed before its week is played is a preview.
 const preview = (job: string, card?: CardData) => job === 'digest' && card?.past === false;
 
-/** The name a job's result goes by everywhere: its session, its sealed card and the page. */
-export function jobTitle(job: string, week: number, card?: CardData): string {
-  const j = JOBS[job];
-  if (!j) return job;
-  return j.title?.(week) ?? `Week ${week} ${(preview(job, card) ? 'Preview' : j.label).toLowerCase()}`;
-}
 export const titleOf = (r: Result) => jobTitle(r.job, r.week, r.card);
 
 /** What a result is, for the line under its title in a past week. */
@@ -249,15 +238,4 @@ export const whatIs = (r: Result) => (preview(r.job, r.card) ? 'Preview of the w
 export function Full({ r }: { r: Result }) {
   const Body = JOBS[r.job]?.View;
   return Body ? <Body c={r.card} /> : <Markdown text={(r.card.summary as string | undefined) ?? ''} />;
-}
-
-/** The card a sealed sleeper.cards artifact holds, or undefined when it is not JSON of a known kind. */
-export function cardOf(a: SealedArtifact): (Record<string, unknown> & { kind: string }) | undefined {
-  if (a.kind !== 'sleeper.cards') return undefined;
-  try {
-    const c = JSON.parse(a.content ?? '') as Record<string, unknown> | null;
-    return c && typeof c.kind === 'string' && Object.hasOwn(JOBS, c.kind) ? (c as Record<string, unknown> & { kind: string }) : undefined;
-  } catch {
-    return undefined;
-  }
 }

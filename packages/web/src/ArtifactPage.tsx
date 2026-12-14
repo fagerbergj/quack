@@ -2,20 +2,12 @@ import { listVersions, type SealedArtifact } from './api.ts';
 import { ArtifactView, paneVersions } from './ArtifactPane.tsx';
 import { artifactName } from './Artifacts.tsx';
 import { labelled, versionOf } from './delivered.ts';
-import { artifactHref } from './extension.ts';
+import { artifactHref, parseArtifactRoute } from './extension.ts';
 import { sessionTitle } from './kinds.ts';
 import type { Row } from './sessions.ts';
 import { useLoad } from './useLoad.ts';
 
-/** `#/s/<key>/a/<kind>`, with `?v=<version>` to pick one; undefined for any other route. */
-export function parseArtifactRoute(hash: string): { key: string; kind: string; version?: number } | undefined {
-  const m = /^#\/s\/([^/?]+)\/a\/([^/?]+)(?:\?v=(\d+))?$/.exec(hash);
-  try {
-    return m ? { key: decodeURIComponent(m[1]!), kind: decodeURIComponent(m[2]!), version: m[3] ? Number(m[3]) : undefined } : undefined;
-  } catch {
-    return undefined;
-  }
-}
+export { parseArtifactRoute };
 
 const iconBtn = 'grid h-11 w-11 flex-none place-items-center rounded-full text-ink-2 no-underline hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
 const BACK = 'M15 5l-7 7 7 7';

@@ -12,7 +12,7 @@ export function defaultSuiteAgent(suite?: EvalSuite, runs?: EvalRun[], override?
     const recent = runsForSuite(runs, suite).find((r) => typeof r.subject.agent === 'string' && r.subject.agent.trim());
     if (recent && typeof recent.subject.agent === 'string') return recent.subject.agent;
   }
-  return suite?.name.replace(/-core$/, '') ?? 'reviewer';
+  return suite?.name.replace(/-core$/, '') ?? 'quack';
 }
 
 export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: initialAgent, artifactKind: initialKind, onLaunched, onCancel, setError }: {

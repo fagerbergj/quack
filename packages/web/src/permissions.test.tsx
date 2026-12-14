@@ -33,6 +33,8 @@ test('the composer shows Permissions beside Model, toggles between Ask and Auto,
 
   const picker = await screen.findByRole('combobox', { name: 'Permissions:' });
   await waitFor(() => expect(picker).toHaveValue('ask'));
+  // ModelPicker and PermissionsPicker coalesce their concurrent GET /sessions/:key read into a single request.
+  expect(fetchMock.mock.calls.filter(([url, init]) => url === 'sessions/ui%3Au1' && (!init?.method || init.method === 'GET'))).toHaveLength(1);
 
   // Enter on the focused permissions picker must never submit the draft.
   await userEvent.type(screen.getByRole('textbox', { name: 'Message' }), 'draft text');
