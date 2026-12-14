@@ -19,10 +19,6 @@
     "sloplint": "node tools/sloplint.ts"
   },
   "devDependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "ajv": "8.20.0",
@@ -32,5 +28,11 @@
     "playwright": "1.65.2",
     "typescript": "^7.0.2",
     "typescript-compiler": "npm:typescript@^6.0.3"
+  },
+  "dependencies": {
+    "@earendil-works/chord": "1.8.0",
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-schema": "1.8.0"
   }
 }
