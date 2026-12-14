@@ -13,7 +13,7 @@ Quack is a self-hosted agent server for local and remote LLMs. A central distrib
 
 - `packages/` - npm workspaces running TypeScript directly via Node type stripping.
 - `agents/` - Versioned agent bundles (`agent.json`, `prompt.md`, `version.lock`).
-- `tools/` - Repo gates (`boundary`, `sloplint`, `dupl`, `cycles`, `tangles`, `bundle-locks`, `oxlint-diff`, `leak-check`, `test-coverage`) and the Playwright QA rig (`tools/qa/`).
+- `tools/` - Repo gates (`boundary`, `sloplint`, `dupl`, `cycles`, `tangles`, `bundle-locks`, `leak-check`, `test-coverage`) and the Playwright QA rig (`tools/qa/`).
 - `docs/` - User guides, operator runbooks, reference tables, and contributor documentation.
 - `Dockerfile` - Single container image used by the distributor, docker gate, and session containers.
 
@@ -26,12 +26,13 @@ npm ci
 npm run typecheck
 npm test
 npm run knip
+npm run lint:ts:all
+npm run sloplint -- repo
 ```
 
-After committing a change, run the diff gates that CI runs on pull requests:
+After committing a change, run the diff gate that CI runs on pull requests:
 
 ```bash
-npm run lint:ts -- origin/main
 npm run sloplint -- diff origin/main
 ```
 

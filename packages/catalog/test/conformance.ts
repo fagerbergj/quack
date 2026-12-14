@@ -54,23 +54,28 @@ async function drain<T>(page: (cursor?: string) => Promise<{ rows: T[]; cursor?:
   return out;
 }
 
+function corpusEvents(key: string, i: number) {
+  const s = stream(key, `create:${i}`);
+  s.next('title.set', { title: ['Lineup check matchday', 'Review the monorepo', 'Café ünïcode title'][i % 3]! + ` ${i}` });
+  if (i % 4 !== 3) s.next('run.started', { run: 1 });
+  if (i % 2 === 0) s.next('ask.opened', { id: `q${i}`, type: 'question', createdAt: T0 + 100 * (i % 5), prompt: { question: `Swap the tired starter number ${i}?`, options: ['keep', 'rotate'], freeText: false } });
+  if (i % 3 === 0) s.next('ask.opened', { id: `a${i}`, type: 'approval', createdAt: T0 + 50 * (i % 4), toolCall: { tool: ['submit-lineup', 'merge_pr'][i % 2]!, args: { league: 'platinum', round: i } } });
+  s.next('spend.recorded', { cost: usd(i === 5 ? BIG : BigInt(i * 1_250_000)), tokens: { input: i * 10, output: i, cacheRead: 0, cacheWrite: i % 2 } });
+  if (i % 4 !== 3) s.next('run.ended', { run: 1, outcome: (['succeeded', 'failed', 'aborted'] as const)[i % 3]!, failedSteps: i % 3 === 1 ? [{ step: 'submit-lineup', error: 'deadline passed' }] : [], lastMessage: `done with lineup ${i % 2 ? 'rotation' : 'starters'}` }, `run:1:ended`, T0 + 60_000 * (i % 6));
+  if (i % 4 === 1) s.next('state.changed', { state: 'idle' }, `state:${s.seq + 1}`);
+  const kind = i % 2 ? 'sleeper.cards' : 'review.report';
+  s.next('artifact.sealed', { kind, version: 1, hash: `h${i}`, content: `content ${i}`, sealedAt: T0 + 1000 * (i % 7), summary: `Matchday ${i} starter lineup ${i % 2 ? 'approve' : 'revise'}` });
+  if (i % 3 === 0) s.next('artifact.delivered', { kind, version: 1, where: 'github', link: `https://x/${i}`, at: T0 + 5 });
+  return s.events;
+}
+
 // The shared corpus: keys with every reserved character, ties on every order, and text in every documented field.
 export async function corpus(catalog: Catalog): Promise<string[]> {
   const keys: string[] = [];
   for (let i = 0; i < 24; i++) {
     const key = [`sleeper:platinum:${i}:lineup`, `review:monorepo/${i}`, `a/b#${i}@x.y_z-w`][i % 3]!;
     keys.push(key);
-    const s = stream(key, `create:${i}`);
-    s.next('title.set', { title: ['Lineup check matchday', 'Review the monorepo', 'Café ünïcode title'][i % 3]! + ` ${i}` });
-    if (i % 4 !== 3) s.next('run.started', { run: 1 });
-    if (i % 2 === 0) s.next('ask.opened', { id: `q${i}`, type: 'question', createdAt: T0 + 100 * (i % 5), prompt: { question: `Swap the tired starter number ${i}?`, options: ['keep', 'rotate'], freeText: false } });
-    if (i % 3 === 0) s.next('ask.opened', { id: `a${i}`, type: 'approval', createdAt: T0 + 50 * (i % 4), toolCall: { tool: ['submit-lineup', 'merge_pr'][i % 2]!, args: { league: 'platinum', round: i } } });
-    s.next('spend.recorded', { cost: usd(i === 5 ? BIG : BigInt(i * 1_250_000)), tokens: { input: i * 10, output: i, cacheRead: 0, cacheWrite: i % 2 } });
-    if (i % 4 !== 3) s.next('run.ended', { run: 1, outcome: (['succeeded', 'failed', 'aborted'] as const)[i % 3]!, failedSteps: i % 3 === 1 ? [{ step: 'submit-lineup', error: 'deadline passed' }] : [], lastMessage: `done with lineup ${i % 2 ? 'rotation' : 'starters'}` }, `run:1:ended`, T0 + 60_000 * (i % 6));
-    if (i % 4 === 1) s.next('state.changed', { state: 'idle' }, `state:${s.seq + 1}`);
-    s.next('artifact.sealed', { kind: i % 2 ? 'sleeper.cards' : 'review.report', version: 1, hash: `h${i}`, content: `content ${i}`, sealedAt: T0 + 1000 * (i % 7), summary: `Matchday ${i} starter lineup ${i % 2 ? 'approve' : 'revise'}` });
-    if (i % 3 === 0) s.next('artifact.delivered', { kind: i % 2 ? 'sleeper.cards' : 'review.report', version: 1, where: 'github', link: `https://x/${i}`, at: T0 + 5 });
-    await catalog.publish(key, s.events);
+    await catalog.publish(key, corpusEvents(key, i));
     if (i % 4 === 2) await catalog.resolve(key, `q${i}`, { by: { kind: 'person', id: 'jason' }, choice: 'keep' });
     if (i % 4 === 3) await catalog.archive(key);
   }

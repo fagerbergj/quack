@@ -144,7 +144,7 @@ function run(mode: string, ref: string | undefined): number {
   for (const c of [...cycleFindings(base, tree), ...tangleFindings(base, tree)]) findings.push({ rel: c.file, line: c.line, message: c.message });
   for (const f of findings) console.log(`${relative(process.cwd(), join(root, f.rel))}:${f.line}: ${f.message}`);
   if (findings.length === 0) console.log('sloplint: ok');
-  return mode === 'repo' ? 0 : Math.min(findings.length, 1);
+  return Math.min(findings.length, 1);
 }
 
 if (import.meta.main) {
