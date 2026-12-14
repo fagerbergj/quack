@@ -6,6 +6,8 @@ export type SessionLink = { linkKey: string; sessionKey: string; meta?: Record<s
 export type RoundRow = { triggerId: string; roundKey: string; count: number; updated: string };
 export type PendingTrigger = { id: string; triggerId: string; sessionKey: string; payload: Record<string, unknown>; at: string };
 
+export type SchedulesStore = ReturnType<typeof openSchedulesStore>;
+
 export function openSchedulesStore(dbPath: string) {
   const db = new DatabaseSync(dbPath);
   db.exec(`

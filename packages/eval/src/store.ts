@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { blobRefsInBody } from './blobs.ts';
 import { modelKey } from './rates.ts';
+import { hashCase, initEvalDb, num, optStr, str, toCase, toRun, toSuite, toTrial, type DbRow, type NewCaseInput, type NewRunInput } from './store-schema.ts';
 import type {
   AbPositionOutcome,
   AbPreference,
@@ -9,15 +10,11 @@ import type {
   AbWinner,
   AgentCaseBody,
   AgentLabels,
-  CaseProvenance,
   ComparisonReport,
   Dataset,
   DatasetVersion,
-  EnvironmentProfile,
   EvalCase,
-  EvalCriteria,
   EvalRun,
-  EvalSubject,
   EvalTrack,
   EvalTrial,
   JudgeCaseBody,
@@ -30,206 +27,13 @@ import type {
   TrialStatus,
 } from './types.ts';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS model_rates (
-  model_key TEXT PRIMARY KEY,
-  provider TEXT NOT NULL,
-  model_id TEXT NOT NULL,
-  rates_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS datasets (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  track TEXT NOT NULL,
-  description TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cases (
-  hash TEXT PRIMARY KEY,
-  id TEXT NOT NULL,
-  dataset_id TEXT NOT NULL,
-  track TEXT NOT NULL,
-  title TEXT NOT NULL,
-  tags_json TEXT NOT NULL,
-  body_json TEXT NOT NULL,
-  labels_json TEXT NOT NULL,
-  provenance_json TEXT NOT NULL,
-  draft INTEGER NOT NULL DEFAULT 1,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_cases_dataset ON cases(dataset_id, draft, id);
-CREATE TABLE IF NOT EXISTS dataset_versions (
-  dataset_id TEXT NOT NULL,
-  version INTEGER NOT NULL,
-  note TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (dataset_id, version)
-);
-CREATE TABLE IF NOT EXISTS dataset_version_cases (
-  dataset_id TEXT NOT NULL,
-  version INTEGER NOT NULL,
-  seq INTEGER NOT NULL,
-  case_hash TEXT NOT NULL,
-  PRIMARY KEY (dataset_id, version, seq)
-);
-CREATE TABLE IF NOT EXISTS suites (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL UNIQUE,
-  track TEXT NOT NULL,
-  body_json TEXT NOT NULL,
-  baseline_run_id TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS runs (
-  id TEXT PRIMARY KEY,
-  track TEXT NOT NULL,
-  suite_id TEXT,
-  name TEXT NOT NULL,
-  status TEXT NOT NULL,
-  git_sha TEXT NOT NULL,
-  subject_json TEXT NOT NULL,
-  dataset_id TEXT NOT NULL,
-  dataset_version INTEGER NOT NULL,
-  environment_json TEXT,
-  criteria_json TEXT NOT NULL,
-  repeat INTEGER NOT NULL,
-  seed INTEGER NOT NULL,
-  is_baseline INTEGER NOT NULL DEFAULT 0,
-  baseline_tag TEXT,
-  summary_json TEXT,
-  error TEXT,
-  created_at TEXT NOT NULL,
-  started_at TEXT,
-  finished_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
-CREATE TABLE IF NOT EXISTS trials (
-  id TEXT PRIMARY KEY,
-  run_id TEXT NOT NULL,
-  case_id TEXT NOT NULL,
-  case_hash TEXT NOT NULL,
-  repeat_index INTEGER NOT NULL,
-  status TEXT NOT NULL,
-  session_key TEXT,
-  delivered_json TEXT NOT NULL,
-  verdict_json TEXT,
-  assertions_json TEXT,
-  passed INTEGER,
-  metrics_json TEXT NOT NULL,
-  error TEXT,
-  created_at TEXT NOT NULL,
-  started_at TEXT,
-  finished_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_trials_run ON trials(run_id, repeat_index, case_id);
-CREATE TABLE IF NOT EXISTS comparisons (
-  id TEXT PRIMARY KEY,
-  baseline_run_id TEXT NOT NULL,
-  candidate_run_id TEXT NOT NULL,
-  body_json TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS ab_preferences (
-  id TEXT PRIMARY KEY,
-  dataset_id TEXT NOT NULL,
-  case_id TEXT NOT NULL,
-  left_run_id TEXT NOT NULL,
-  right_run_id TEXT NOT NULL,
-  winner TEXT NOT NULL,
-  note TEXT,
-  blind INTEGER NOT NULL DEFAULT 0,
-  source TEXT NOT NULL DEFAULT 'human',
-  judge_model TEXT,
-  position_outcome TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ab_prefs_dataset ON ab_preferences(dataset_id, created_at DESC);
-`;
-
-type DbRow = Record<string, unknown>;
-const str = (v: unknown): string => String(v);
-const optStr = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
-const num = (v: unknown): number => Number(v);
-
-export const hashCase = (datasetId: string, track: EvalTrack, id: string, title: string, tags: string[], body: AgentCaseBody | JudgeCaseBody, labels: AgentLabels | JudgeLabels): string =>
-  createHash('sha256').update(JSON.stringify({ datasetId, track, id, title, tags: [...tags].sort(), body, labels })).digest('hex');
-
-const parse = <T>(s: unknown): T | undefined => (typeof s === 'string' && s ? (JSON.parse(s) as T) : undefined);
-
-function toCase(r: DbRow): EvalCase {
-  return {
-    hash: str(r.hash), id: str(r.id), datasetId: str(r.dataset_id), track: r.track as EvalTrack, title: str(r.title),
-    tags: JSON.parse(str(r.tags_json)), body: JSON.parse(str(r.body_json)), labels: JSON.parse(str(r.labels_json)),
-    provenance: JSON.parse(str(r.provenance_json)), draft: Boolean(r.draft), createdAt: str(r.created_at),
-  };
-}
-
-function toRun(r: DbRow): EvalRun {
-  return {
-    id: str(r.id), track: r.track as EvalTrack, suiteId: optStr(r.suite_id), name: str(r.name), status: r.status as RunStatus,
-    gitSha: str(r.git_sha), subject: JSON.parse(str(r.subject_json)), datasetId: str(r.dataset_id),
-    datasetVersion: num(r.dataset_version), environment: parse<EnvironmentProfile>(r.environment_json),
-    criteria: JSON.parse(str(r.criteria_json)), repeat: num(r.repeat), seed: num(r.seed),
-    isBaseline: Boolean(r.is_baseline), baselineTag: optStr(r.baseline_tag),
-    summary: parse<RunSummary>(r.summary_json), error: optStr(r.error),
-    createdAt: str(r.created_at), startedAt: optStr(r.started_at), finishedAt: optStr(r.finished_at),
-  };
-}
-
-function toTrial(r: DbRow): EvalTrial {
-  return {
-    id: str(r.id), runId: str(r.run_id), caseId: str(r.case_id), caseHash: str(r.case_hash), repeatIndex: num(r.repeat_index),
-    status: r.status as TrialStatus, sessionKey: optStr(r.session_key), delivered: JSON.parse(str(r.delivered_json)),
-    verdict: parse(r.verdict_json) ?? null, assertions: parse(r.assertions_json),
-    passed: r.passed === null ? null : Boolean(r.passed), metrics: JSON.parse(str(r.metrics_json)),
-    error: optStr(r.error), createdAt: str(r.created_at), startedAt: optStr(r.started_at), finishedAt: optStr(r.finished_at),
-  };
-}
-
-function toSuite(r: DbRow): Suite {
-  const b = JSON.parse(str(r.body_json)) as Omit<Suite, 'id' | 'name' | 'track' | 'baselineRunId' | 'createdAt' | 'updatedAt'>;
-  return { id: str(r.id), name: str(r.name), track: r.track as EvalTrack, ...b, baselineRunId: optStr(r.baseline_run_id) ?? null, createdAt: str(r.created_at), updatedAt: str(r.updated_at) };
-}
-
-export type NewCaseInput = {
-  id?: string;
-  datasetId: string;
-  track: EvalTrack;
-  title: string;
-  tags?: string[];
-  body: AgentCaseBody | JudgeCaseBody;
-  labels?: AgentLabels | JudgeLabels;
-  provenance: CaseProvenance;
-};
-
-export type NewRunInput = {
-  id?: string;
-  track: EvalTrack;
-  suiteId?: string;
-  name: string;
-  gitSha: string;
-  subject: EvalSubject;
-  datasetId: string;
-  datasetVersion: number;
-  environment?: EnvironmentProfile;
-  criteria: EvalCriteria;
-  repeat: number;
-  seed: number;
-};
-
+export { hashCase, type NewCaseInput, type NewRunInput };
 export type EvalStore = ReturnType<typeof openEvalStore>;
 
 /** Durable SQLite store for datasets, versions, suites, runs, trials, rates, and comparisons. */
 export function openEvalStore(dbPath: string, now: () => Date = () => new Date()) {
   const db = new DatabaseSync(dbPath);
-  db.exec(SCHEMA);
-  const abCols = new Set((db.prepare('PRAGMA table_info(ab_preferences)').all() as DbRow[]).map((c) => str(c.name)));
-  if (!abCols.has('source')) db.exec("ALTER TABLE ab_preferences ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
-  if (!abCols.has('judge_model')) db.exec('ALTER TABLE ab_preferences ADD COLUMN judge_model TEXT');
-  if (!abCols.has('position_outcome')) db.exec('ALTER TABLE ab_preferences ADD COLUMN position_outcome TEXT');
+  initEvalDb(db);
   const iso = () => now().toISOString();
 
   function listRates(): ModelRate[] {

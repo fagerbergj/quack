@@ -1,14 +1,14 @@
 import { randomInt } from 'node:crypto';
-import { existsSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
-import { sessionDirName } from '@quack/distributor/containers';
-import { checkedSettings, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, workflowBundles, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
+import { checkedSettings, methodNotAllowed, sendProblem, workflowBundles, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
 import { runBlindAbJudge, summarizeAbBySource } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
+import { BadRequest, decodeParam, deploymentRateOf, formatDeploymentModels, isModelRef, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, validateCaseBody, validateEnvironment, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
@@ -22,38 +22,9 @@ import { settingsProblems, type EvalSettings } from './settings.ts';
 import { classifyTrialFailure } from './stats.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EnvironmentProfile, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRate, ModelRef } from './types.ts';
+import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRef } from './types.ts';
 
-class BadRequest extends Error {}
-class NotFound extends Error {}
-class TooLarge extends Error {}
-
-const http = serviceHttp();
-const { send } = http;
-
-type JsonBody = Record<string, unknown>;
-
-async function readJson(req: IncomingMessage): Promise<JsonBody> {
-  const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
-  if (!raw.length) return {};
-  try {
-    return JSON.parse(raw.toString('utf8')) as JsonBody;
-  } catch {
-    throw new BadRequest('body is not JSON');
-  }
-}
-
-const requireString = (v: unknown, name: string): string => {
-  if (typeof v !== 'string' || !v.trim()) throw new BadRequest(`${name} must be a non-empty string`);
-  return v.trim();
-};
-
-const requireTrack = (v: unknown): EvalTrack => {
-  if (v !== 'agent' && v !== 'judge') throw new BadRequest('track must be "agent" or "judge"');
-  return v;
-};
-
-const decodeParam = (raw: string | undefined) => safeDecode(raw ?? '') ?? '';
+const MODELS_CACHE_MS = 60_000;
 
 export type EvalAppDeps = {
   adapters?: EvalAdapter[];
@@ -76,131 +47,6 @@ export type EvalApp = App & {
   waitIdle: () => Promise<void>;
   sweepRetention: () => { prunedSessions: number; deletedBlobs: number };
 };
-
-function langfuseFromEnv(env: NodeJS.ProcessEnv) {
-  const [baseUrl, publicKey, secretKey] = [env.LANGFUSE_BASE_URL, env.LANGFUSE_PUBLIC_KEY, env.LANGFUSE_SECRET_KEY];
-  return baseUrl && publicKey && secretKey ? { baseUrl, publicKey, secretKey } : undefined;
-}
-
-type ModelPrice = { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number };
-
-function deploymentRateOf(ctx: AppContext, provider: string, modelId: string): ModelRate | undefined {
-  const providers = (ctx.deployment.providers ?? {}) as Record<string, { models?: Record<string, { price?: ModelPrice }> }>;
-  const p = providers[provider]?.models?.[modelId]?.price;
-  if (!p) return undefined;
-  return {
-    provider, modelId,
-    inputPerMillion: p.input ?? 0, cacheReadPerMillion: p.cacheRead ?? 0,
-    cacheWritePerMillion: p.cacheWrite ?? 0, outputPerMillion: p.output ?? 0, reasoningPerMillion: p.reasoning ?? 0,
-    localEquivalent: provider === 'local' || provider === 'clef',
-  };
-}
-
-type ProviderMap = Record<string, { models?: Record<string, { contextWindow?: number }> }>;
-const MODELS_CACHE_MS = 60_000;
-
-function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: ProviderMap) {
-  const rates = new Map(store.listRates().map((r) => [`${r.provider}/${r.modelId}`, r]));
-  const models: Array<{ provider: string; modelId: string; contextWindow?: number; rate?: ModelRate }> = [];
-  for (const [provider, cfg] of Object.entries(providers)) {
-    for (const [modelId, meta] of Object.entries(cfg.models ?? {})) {
-      models.push({ provider, modelId, ...(meta?.contextWindow && { contextWindow: meta.contextWindow }), rate: rates.get(`${provider}/${modelId}`) ?? deploymentRateOf(ctx, provider, modelId) });
-    }
-  }
-  return { models, rates: store.listRates() };
-}
-
-const isModelRef = (v: unknown): boolean =>
-  Boolean(v && typeof v === 'object' && typeof (v as Record<string, unknown>).provider === 'string' && (v as Record<string, unknown>).provider && typeof (v as Record<string, unknown>).modelId === 'string' && (v as Record<string, unknown>).modelId);
-
-const MAX_TIMEOUT_MS = 4 * 60 * 60_000;
-const NETWORK_MODES = new Set(['strict-offline', 'record', 'live']);
-const SLEEPER_MODES = new Set(['pinned-facts']);
-
-function validateEnvironment(raw: unknown): EnvironmentProfile | undefined {
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequest('environment must be an object');
-  const e = raw as Record<string, unknown>;
-  const mode = e.networkMode ?? 'strict-offline';
-  if (typeof mode !== 'string' || !NETWORK_MODES.has(mode)) throw new BadRequest('environment.networkMode must be "strict-offline", "record", or "live"');
-  if (e.sleeperMode !== undefined && (typeof e.sleeperMode !== 'string' || !SLEEPER_MODES.has(e.sleeperMode))) {
-    throw new BadRequest('environment.sleeperMode must be "pinned-facts"');
-  }
-  if (e.timeoutMs !== undefined && (!Number.isInteger(e.timeoutMs) || (e.timeoutMs as number) < 1000 || (e.timeoutMs as number) > MAX_TIMEOUT_MS)) {
-    throw new BadRequest(`environment.timeoutMs must be an integer between 1000 and ${MAX_TIMEOUT_MS}`);
-  }
-  return { ...(e as EnvironmentProfile), networkMode: mode as EnvironmentProfile['networkMode'] };
-}
-
-function validateSubject(track: EvalTrack, raw: unknown): EvalSubject {
-  if (!raw || typeof raw !== 'object') throw new BadRequest('subject must be an object');
-  const s = raw as Record<string, unknown>;
-  if (s.track !== track) throw new BadRequest(`subject.track must be "${track}"`);
-  if (track === 'judge') {
-    if (typeof s.artifactKind !== 'string' || !s.artifactKind.trim()) throw new BadRequest('judge subject.artifactKind is required');
-    if (!isModelRef(s.judgeModel)) throw new BadRequest('judge subject.judgeModel must have provider and modelId');
-    if (s.decisionModel != null && !isModelRef(s.decisionModel)) throw new BadRequest('judge subject.decisionModel must have provider and modelId');
-    return raw as EvalSubject;
-  }
-  if (typeof s.agent !== 'string' || !s.agent.trim()) throw new BadRequest('agent subject.agent is required');
-  if (s.model !== undefined && !isModelRef(s.model)) throw new BadRequest('agent subject.model must have provider and modelId');
-  return raw as EvalSubject;
-}
-
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
-}
-
-function resolveAllowedUrl(requested: unknown, configured: string | undefined, allowHostPaths: boolean | undefined, field: string): string | undefined {
-  if (requested === undefined || requested === '') return configured;
-  if (typeof requested !== 'string' || !URL.canParse(requested)) throw new BadRequest(`${field} must be a valid URL`);
-  if (allowHostPaths || (configured && sameOrigin(requested, configured))) return requested;
-  throw new BadRequest(`${field} requires matching eval.settings.upstreamUrl or eval.settings.allowHostPaths`);
-}
-
-function validateCaseBody(track: EvalTrack, body: unknown) {
-  if (!body || typeof body !== 'object') throw new BadRequest('body must be an object');
-  const b = body as Record<string, unknown>;
-  if (track === 'judge') {
-    if (typeof b.artifactKind !== 'string' || !b.artifactKind.trim()) throw new BadRequest('judge case body.artifactKind is required');
-    if (!Array.isArray(b.versions) || b.versions.length === 0) throw new BadRequest('judge case body.versions must be non-empty');
-    return;
-  }
-  if (typeof b.agentKind !== 'string' || !b.agentKind.trim()) throw new BadRequest('agent case body.agentKind is required');
-  if (!Array.isArray(b.inputs)) throw new BadRequest('agent case body.inputs must be an array');
-  if (!b.fixture || typeof b.fixture !== 'object' || typeof (b.fixture as Record<string, unknown>).docs !== 'object') {
-    throw new BadRequest('agent case body.fixture.docs is required');
-  }
-}
-
-type RouteCtx = { method: string; url: URL; match: RegExpExecArray; req: IncomingMessage; res: ServerResponse };
-type Route = [RegExp, (c: RouteCtx) => Promise<void> | void];
-
-function resolveRunInputs(store: EvalStore, raw: JsonBody) {
-  const track = requireTrack(raw.track);
-  const datasetId = requireString(raw.datasetId, 'datasetId');
-  const ds = store.getDataset(datasetId);
-  if (!ds) throw new NotFound(`no such dataset: ${datasetId}`);
-  if (ds.track !== track) throw new BadRequest(`dataset ${ds.name} is track "${ds.track}", not "${track}"`);
-  const version = raw.datasetVersion === 'latest' || raw.datasetVersion === undefined ? ds.latestVersion : Number(raw.datasetVersion);
-  if (!Number.isInteger(version) || version < 1) throw new BadRequest(`dataset ${ds.name} has no pinned version ${version}`);
-  const cases = store.getVersionCases(ds.id, version);
-  if (!cases.length) throw new BadRequest(`dataset ${ds.name}@v${version} has no cases`);
-  return { track, ds, version, cases };
-}
-
-function localSessionLookup(dbPath: string): ((sessionKey: string) => string | undefined) | undefined {
-  if (dbPath === ':memory:') return undefined;
-  const dataDir = dirname(dbPath);
-  return (sessionKey: string) => {
-    const dir = join(dataDir, sessionDirName(sessionKey));
-    return existsSync(join(dir, 'session.sqlite')) ? dir : undefined;
-  };
-}
 
 /** First-class Quack Eval extension app mounted at `/apps/eval`. */
 export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp {
