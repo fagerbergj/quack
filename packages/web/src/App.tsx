@@ -11,6 +11,7 @@ import { SignInBanner } from './SignInBanner.tsx';
 import { SessionNamingContext, type SessionNaming } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
 import { sessionTitle, titleOf } from './kinds.ts';
+import { syncNotifications } from './notifications.ts';
 import { ExtensionProviders } from './slots.tsx';
 import { useDesktop } from './useDesktop.ts';
 import { useUpdates } from './useUpdates.ts';
@@ -69,6 +70,9 @@ export function App() {
   const Page = session ? undefined : NAVS.find((n) => n.route === nav)?.page;
   const data = useWorkspaceData();
   useUpdates(data.served);
+  const openKey = session?.key;
+  useEffect(() => { if (openKey) void syncNotifications({ openSession: openKey }); }, [openKey]);
+  useEffect(() => { void syncNotifications({ rows: data.rows }); }, [data.rows]);
   const desktop = useDesktop();
   const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} />;
   const inSidebar = listInSidebar(desktop, nav, Boolean(session));

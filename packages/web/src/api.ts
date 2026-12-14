@@ -1,6 +1,7 @@
 // Every call to the distributor, so its contract lives in one place.
 import { escapeTerm } from '@quack/sdk/query';
 import { apiFetch, probeSignIn } from './auth.ts';
+import { dismissAskNotification } from './notifications.ts';
 export { apiFetch, probeSignIn };
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number };
 /** What a session has spent: tokens by kind, and `cost` in dollars at the deployment's cloud-equivalent prices (0 when unpriced). */
@@ -168,7 +169,12 @@ export const questionOf = (a: Ask): Question => ({ question: '', options: [], ..
 export type Resolution = { choice: string; text?: string; reason?: string };
 const resolveAsk = (key: string, id: string, resolution: Resolution) =>
   apiFetch(`${base(key)}/asks/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution }) });
-export const answerQuestion = async (key: string, id: string, resolution: Resolution) => { await json(await resolveAsk(key, id, resolution)); };
+export const answerQuestion = async (key: string, id: string, resolution: Resolution) => {
+  const res = await resolveAsk(key, id, resolution);
+  if (res.status === 409) void dismissAskNotification(key, id);
+  await json(res);
+  void dismissAskNotification(key, id);
+};
 
 const STEERED = "the request was withdrawn: a person's message reached the run while it waited";
 
@@ -178,8 +184,10 @@ export async function decideApproval(key: string, id: string, decision: 'approve
   const res = await resolveAsk(key, id, { choice: decision, ...(reason ? { reason } : {}) });
   if (res.status !== 409) {
     await json(res);
+    void dismissAskNotification(key, id);
     return true;
   }
+  void dismissAskNotification(key, id);
   const p = (await res.json().catch(() => null)) as { detail?: string; withdrawn?: { reason?: string } } | null;
   // The Sessions API names a withdrawal's cause in prose only, so the steered text stands in where `withdrawn.reason` is absent.
   if (p?.withdrawn?.reason === 'steered' || p?.detail === STEERED) return false;
