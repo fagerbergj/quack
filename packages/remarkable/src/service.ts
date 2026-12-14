@@ -1,5 +1,5 @@
 import { type IncomingMessage, type ServerResponse } from 'node:http';
-import { createMcpHandler, invocationRequest, PageError, pageCursor, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { createMcpHandler, HttpError, invocationRequest, PageError, pageCursor, safeDecode, sendError, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
 import type { RmClient, RmEntry } from './client.ts';
 import { createIngestQueue, INGEST_CONCURRENCY, type QueuedItem } from './queue.ts';
 import { openStore } from './store.ts';
@@ -36,31 +36,12 @@ const MAX_BACKOFF_MS = 60_000;
 
 const { send, json: readJson } = serviceHttp();
 
-
-/** A request the service refuses with a problem document; `extra` rides it as RFC 9457 extension members. */
-class Reject extends Error {
-  status: number;
-  extra?: object;
-  headers?: Record<string, string>;
-  constructor(status: number, detail: string, extra?: object, headers?: Record<string, string>) {
-    super(detail);
-    this.status = status;
-    this.extra = extra;
-    this.headers = headers;
-  }
-}
-
-function reply(res: ServerResponse, { status, message, extra, headers }: Reject) {
-  for (const [k, v] of Object.entries(headers ?? {})) res.setHeader(k, v);
-  sendProblem(res, status, message, extra as Record<string, unknown> | undefined);
-}
-
 // The body must be a JSON object with no field outside `known`.
 async function closedBody(req: IncomingMessage, known: string[]): Promise<Record<string, unknown>> {
-  const body = (await readJson(req).catch((err) => { throw tooLarge(err) ? err : new Reject(400, 'body is not JSON'); })) as Record<string, unknown> | null;
-  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new Reject(400, 'body must be a JSON object');
+  const body = (await readJson(req).catch((err) => { throw tooLarge(err) ? err : new HttpError(400, 'body is not JSON'); })) as Record<string, unknown> | null;
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) throw new HttpError(400, 'body must be a JSON object');
   const unknown = Object.keys(body).filter((k) => !known.includes(k));
-  if (unknown.length) throw new Reject(400, `unknown field: ${unknown.join(', ')}`);
+  if (unknown.length) throw new HttpError(400, `unknown field: ${unknown.join(', ')}`);
   return body;
 }
 
@@ -70,7 +51,7 @@ function pageArgs(params: URLSearchParams): { limit: number; after: string } {
   try {
     return { limit: cursor.pageSize(params.get('pageSize')), after: cursor.decode(params.get('pageToken')) ?? '' };
   } catch (err) {
-    throw err instanceof PageError ? new Reject(400, err.message) : err;
+    throw err instanceof PageError ? new HttpError(400, err.message) : err;
   }
 }
 
@@ -154,7 +135,7 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
     const wanted = [...new Set(ids)];
     const listed = new Map((await config.client.documents()).map((d) => [d.id, d]));
     const missing = wanted.filter((id) => !listed.has(id));
-    if (missing.length) throw new Reject(404, 'unknown document ids', { ids: missing });
+    if (missing.length) throw new HttpError(404, 'unknown document ids', { ids: missing });
     // A retry is a new attempt at the same version, so the workflow starts a fresh run instead of joining the failed one.
     const jobs = wanted.map((id) => {
       const d = listed.get(id)!;
@@ -168,15 +149,15 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
 
   async function ingest(req: IncomingMessage): Promise<[number, unknown]> {
     const { ids, requestId } = await closedBody(req, ['ids', 'requestId']);
-    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string' && i.length > 0)) throw new Reject(400, 'ids must be a non-empty array of document ids');
-    if (requestId !== undefined && (typeof requestId !== 'string' || !requestId)) throw new Reject(400, 'requestId must be a non-empty string');
+    if (!Array.isArray(ids) || ids.length === 0 || !ids.every((i) => typeof i === 'string' && i.length > 0)) throw new HttpError(400, 'ids must be a non-empty array of document ids');
+    if (requestId !== undefined && (typeof requestId !== 'string' || !requestId)) throw new HttpError(400, 'requestId must be a non-empty string');
     return [202, await queueIngest(ids as string[], requestId as string | undefined)];
   }
 
   async function addTopic(req: IncomingMessage): Promise<[number, unknown]> {
     const raw = (await closedBody(req, ['name'])).name;
     const name = (typeof raw === 'string' ? raw : '').trim().replace(/\s+/g, ' ');
-    if (!name || name.length > 40) throw new Reject(400, 'name must be 1 to 40 characters');
+    if (!name || name.length > 40) throw new HttpError(400, 'name must be 1 to 40 characters');
     const existing = store.topic(name);
     if (existing) return [200, { name: existing }];
     store.addTopic(name);
@@ -215,14 +196,14 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
     if (req.method === 'POST' && url.pathname === '/sync') return [200, await sync()];
     if (url.pathname === '/topics') {
       if (req.method === 'POST') return addTopic(req);
-      if (req.method !== 'GET') throw new Reject(405, '/topics allows GET, POST', undefined, { allow: 'GET, POST' });
+      if (req.method !== 'GET') throw new HttpError(405, '/topics allows GET, POST', undefined, { allow: 'GET, POST' });
       return listTopics(url);
     }
-    throw new Reject(404, 'not found');
+    throw new HttpError(404, 'not found');
   }
 
   async function download(res: ServerResponse, id: string, kind: string) {
-    if (!(await config.client.documents()).some((d) => d.id === id)) throw new Reject(404, `document ${id} is not in the notebook`);
+    if (!(await config.client.documents()).some((d) => d.id === id)) throw new HttpError(404, `document ${id} is not in the notebook`);
     // Download before writing headers: a failure after writeHead would make the catch's send throw and kill the process.
     const body = kind === 'pdf' ? await config.client.downloadPdf(id) : await config.client.downloadRmdoc(id);
     res.writeHead(200, { 'content-type': kind === 'pdf' ? 'application/pdf' : 'application/zip' }).end(body);
@@ -242,13 +223,15 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
       const pathname = new URL(req.url ?? '', 'http://x').pathname;
       if (pathname === '/mcp') return await mcpHandler(req, res);
       const file = req.method === 'GET' ? /^\/documents\/([^/]+)\/(pdf|rmdoc)$/.exec(pathname) : null;
-      if (file) return await download(res, decodeURIComponent(file[1]), file[2]);
+      if (file) {
+        const docId = safeDecode(file[1]);
+        if (docId === undefined) throw new HttpError(400, 'malformed document id');
+        return await download(res, docId, file[2]);
+      }
       send(res, ...(await route(req)));
     } catch (err) {
-      if (err instanceof Reject) return reply(res, err);
-      if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
-      const bad = err instanceof SyntaxError || err instanceof URIError;
-      sendProblem(res, bad ? 400 : upstream(err) ? 502 : 500, (err as Error).message);
+      if (err instanceof HttpError || tooLarge(err) || err instanceof SyntaxError) return sendError(res, err);
+      sendProblem(res, upstream(err) ? 502 : 500, (err as Error).message);
     }
   }
   const unsubscribe = config.subscribe?.((session, event) => {

@@ -47,6 +47,30 @@ export function safeDecode(s: string): string | undefined {
   }
 }
 
+/** Status-bearing HTTP error written uniformly by `sendError` as an RFC 9457 problem response. */
+export class HttpError extends Error {
+  readonly status: number;
+  readonly extra?: Record<string, unknown>;
+  readonly headers?: Record<string, string>;
+  constructor(status: number, detail: string, extra?: Record<string, unknown>, headers?: Record<string, string>) {
+    super(detail);
+    this.status = status;
+    this.extra = extra;
+    this.headers = headers;
+  }
+}
+
+/** Writes an RFC 9457 problem for an HttpError, body-too-large (413), JSON SyntaxError (400), or fallback 500. */
+export function sendError(res: ServerResponse, err: unknown): void {
+  if (err instanceof HttpError) {
+    if (err.headers) for (const [k, v] of Object.entries(err.headers)) res.setHeader(k, v);
+    return sendProblem(res, err.status, err.message, err.extra);
+  }
+  if (tooLarge(err)) return sendProblem(res, 413, 'body too large');
+  if (err instanceof SyntaxError) return sendProblem(res, 400, err.message);
+  sendProblem(res, 500, err instanceof Error ? err.message : String(err));
+}
+
 /** Whether a body read failed on the app's own size limit, which the app answers 413. */
 export const tooLarge = (err: unknown) => err instanceof Error && err.message === 'body too large';
 

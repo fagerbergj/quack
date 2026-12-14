@@ -2,7 +2,7 @@ import { isAbsolute, relative, sep } from 'node:path';
 import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import type { Root } from 'mdast';
-import type { RecordedSession } from '@quack/sdk';
+import { safeDecode, type RecordedSession } from '@quack/sdk';
 import { nodes, parse } from './markdown.ts';
 
 /** A citation's resolved target inside a cloned repository under workspace `repos/<owner>/<repo>/...`. */
@@ -21,10 +21,7 @@ function safeSegments(parts: string[], decode: boolean): string[] | undefined {
   if (!parts.length) return undefined;
   const out: string[] = [];
   for (const raw of parts) {
-    let seg = raw;
-    if (decode) {
-      try { seg = decodeURIComponent(raw); } catch { return undefined; }
-    }
+    const seg = decode ? safeDecode(raw) : raw;
     if (!seg || seg === '.' || seg === '..' || seg.toLowerCase() === '.git' || /[\\/\0]/.test(seg)) return undefined;
     out.push(seg);
   }

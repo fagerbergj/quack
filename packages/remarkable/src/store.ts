@@ -1,12 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 
 export type ItemStatus = 'pending' | 'done' | 'failed';
 
 /** Batch records on the service's volume. */
 export function openStore(path: string, now: () => Date) {
-  const db = new DatabaseSync(path);
-  db.exec(`
+  const db = openSqlite(path, `
     CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS batch_items (batch TEXT NOT NULL REFERENCES batches(id), document TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', version TEXT NOT NULL, status TEXT NOT NULL, error TEXT, attempt INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (batch, document));
     CREATE TABLE IF NOT EXISTS batch_requests (request TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id));

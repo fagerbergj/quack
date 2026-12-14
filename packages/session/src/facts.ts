@@ -26,7 +26,7 @@ export function recordedTitle(dir: string): string | undefined {
 export function firstInput(dir: string): string | undefined {
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(join(dir, 'session.sqlite'), { readOnly: true });
+    db = new DatabaseSync(join(dir, 'session.sqlite'), { readOnly: true, timeout: 5_000 });
     const row = db.prepare("SELECT json_extract(m.value, '$.content') AS c, json_type(m.value, '$.content') AS t FROM entries e, json_each(e.record, '$.model') m WHERE json_extract(m.value, '$.role') = 'user' ORDER BY e.id LIMIT 1").get() as { c?: string; t?: string } | undefined;
     const parts: unknown = row?.t === 'array' && row.c ? JSON.parse(row.c) : row?.c;
     const text = Array.isArray(parts) ? parts.map((p) => (p?.type === 'text' ? p.text : '')).join(' ') : parts;

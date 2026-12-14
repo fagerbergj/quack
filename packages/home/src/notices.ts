@@ -1,5 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
-import { escapeTerm, isSessionKey, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type RunEnded } from '@quack/sdk';
+import { escapeTerm, isSessionKey, openSqlite, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext, type RunEnded } from '@quack/sdk';
 import { sessionLink } from './tools.ts';
 
 /** The standing Home conversation, which hears how the sessions it started ended. */
@@ -20,8 +19,7 @@ const STARTED_KEEP_MS = 90 * 86_400_000;
 
 /** Home's app: it records the keys Home's start action returned, and tells home:main, as a follow-up, how each of their runs ended. */
 export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fetch' | 'subscribe'>, now: () => number = Date.now): App {
-  const db = new DatabaseSync(ctx.dbPath);
-  db.exec(`CREATE TABLE IF NOT EXISTS started (key TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
+  const db = openSqlite(ctx.dbPath, `CREATE TABLE IF NOT EXISTS started (key TEXT PRIMARY KEY, at INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS notices (id TEXT PRIMARY KEY, session TEXT NOT NULL, outcome TEXT NOT NULL, failed TEXT, sent INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL DEFAULT 0)`);
   // Tables from before pruning have no `at`; their rows start their retention now.
   for (const table of ['started', 'notices']) {

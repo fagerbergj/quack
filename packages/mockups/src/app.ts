@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapeTerm, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
+import { escapeTerm, safeDecode, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
 import { MOCKUP_APPROVED_KIND, MOCKUP_CHANGES_KIND } from './approval.ts';
 import { MOCKUP_KIND, parseMockupMeta } from './spec.ts';
 
@@ -86,9 +86,7 @@ export function mockupRecordOf(key: string, fallbackTitle: string | undefined, a
 const MAX_CATALOG_PAGES = 10;
 const MAX_EXTRA_SESSIONS = 100;
 
-const safeDecodeKey = (raw: string): string => {
-  try { return decodeURIComponent(raw); } catch { return ''; }
-};
+const safeDecodeKey = (raw: string): string => safeDecode(raw) ?? '';
 
 /** Read-only catalog app serving Mockup Studio session summaries and per-version standing. */
 export function mockupsApp(ctx: AppContext): App {

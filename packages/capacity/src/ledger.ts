@@ -1,4 +1,5 @@
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 
 /** A holder's place on an endpoint; `expireTime` is absent on an endpoint with no configured capacity, which keeps no row. */
 export type Lease = ({ state: 'granted' } | { state: 'queued'; ahead: number }) & { expireTime?: string };
@@ -33,10 +34,7 @@ export class LeaseLedger {
 
   constructor(config: LedgerConfig) {
     this.#config = config;
-    this.#db = new DatabaseSync(config.dbPath);
-    // WAL + NORMAL skips the per-commit fsync; a crash can drop the last commits, which lease expiry recovers.
-    this.#db.exec(`
-      PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
+    this.#db = openSqlite(config.dbPath, `
       CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE (endpoint, holder));
       CREATE TABLE IF NOT EXISTS waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);
     `);

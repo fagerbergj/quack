@@ -1,6 +1,6 @@
 // The contracts extension's own read: each Contract Studio session's contract, from its sealed artifacts in the catalog.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapeTerm, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
+import { escapeTerm, safeDecode, sendProblem, serviceHttp, sessionCallOf, type App, type AppContext } from '@quack/sdk';
 import { APPROVED_KIND, CHANGES_KIND, DISCARDED_KIND } from './approval.ts';
 import { commentRoutes, type Facts } from './comments.ts';
 import { parseFilter, QueryError } from './filter.ts';
@@ -27,7 +27,7 @@ const { send } = serviceHttp();
 /** The routes the page reads: every contract, and one contract by its session key. */
 export const PAGE = /^\/contracts(?:\/[^/]+)?$/;
 const ONE = /^\/contracts\/([^/]+)$/;
-const keyOf = (path: string) => { try { return decodeURIComponent(ONE.exec(path)?.[1] ?? ''); } catch { return ''; } };
+const keyOf = (path: string) => safeDecode(ONE.exec(path)?.[1] ?? '') ?? '';
 // A filter that matches little would otherwise walk the whole catalog in one request; a short page with a token is allowed.
 const MAX_CATALOG_PAGES = 10;
 const parse =(content: string | undefined): Record<string, unknown> => { try { return JSON.parse(content ?? '') ?? {}; } catch { return {}; } };

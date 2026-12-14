@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 import { fromEmbeddingBlob } from './embed.ts';
 
 export type SourceKind = 'session' | 'artifact';
@@ -281,9 +282,7 @@ export type MemoryDb = ReturnType<typeof openMemoryDb>;
 
 /** Opens the deterministic search index on disk or `:memory:` and ensures its schema exists. */
 export function openMemoryDb(dbPath = ':memory:') {
-  const db = new DatabaseSync(dbPath);
-  if (dbPath !== ':memory:') db.exec('PRAGMA journal_mode = WAL;');
-  db.exec(SCHEMA);
+  const db = openSqlite(dbPath, SCHEMA);
   ensureChunksContextColumn(db);
   let embeddingCache: Map<string, EmbeddingEntry[]> | null = null;
 

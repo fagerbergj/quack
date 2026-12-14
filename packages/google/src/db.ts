@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 
 export type AccountRecord = {
   email: string;
@@ -40,9 +40,7 @@ export type GoogleDb = ReturnType<typeof openGoogleDb>;
 
 /** Opens the SQLite store for connected Google accounts and short-lived OAuth CSRF states. */
 export function openGoogleDb(dbPath: string) {
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
+  const db = openSqlite(dbPath, `
     CREATE TABLE IF NOT EXISTS google_accounts (
       email TEXT PRIMARY KEY,
       label TEXT NOT NULL DEFAULT '',

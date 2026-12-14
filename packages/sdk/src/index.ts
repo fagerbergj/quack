@@ -12,7 +12,8 @@ export { gateGenerations, hasPendingWork, inSessionSlot, observeGeneration, onGe
 export { isRootOnlyExtension, isRootOnlyTool, rootOnlyExtension, rootOnlyTool } from './root-only.ts';
 export { matchesEventPattern, minTrust, resolveWorkflowBundle, workflowBundles, type App, type AppContext, type ArtifactNotification, type DomainEvent, type EventCatalogEntry, type PageRoute, type Action, type ActionContext, type ContributedWorkflow, type ContributedWorkflows, type DeploymentView, type Dispatch, type DispatchingExtension, type Resume, type SubmitResult, type TriggerActionContext, type TriggerActionDescriptor, type TriggerActionResult, type TrustLevel, type EvalAdapter, type EvalService, type ExtensionManifest, type LoopEvent, type ProxiedService, type RecordedSession, type RunEnded, type WorkflowBundle, type WorkflowSpec } from './manifest.ts';
 export { duplicateTargetProblems, loadAgentBundles, resolveTargetBundle, type AgentBundleRecord, type ResolvedBundleTarget, type TargetAgentLike } from './bundles.ts';
-export { appEndpoint, evalHttpService, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, sessionCallOf, SESSION_CALL_HEADER, type SessionSubmission } from './http.ts';
+export { appEndpoint, evalHttpService, HttpError, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendError, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, sessionCallOf, SESSION_CALL_HEADER, type SessionSubmission } from './http.ts';
+export { openSqlite } from './sqlite.ts';
 export { checkedSettings, extensionDbPath, extensionEntry, readDeploymentFile, storeFor, type DeploymentFile, type ExtensionEntry, type StoreChoice, type StoreEntry } from './extensions.ts';
 export { PageError, pageCursor } from './page.ts';
 export { isPlanningSessionKey, isSessionKey, SESSION_KEY } from './session-key.ts';

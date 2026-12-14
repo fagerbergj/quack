@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { Agent, createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { appEndpoint, inProcessFetch, invocationRequest, methodNotAllowed, primeSessionEndpoint, resolveWorkflowBundle, safeDecode, safeEqual, sendProblem, serviceHttp, submitToSession, workflowBundles, type ExtensionManifest } from '../src/index.ts';
+import { appEndpoint, HttpError, inProcessFetch, invocationRequest, methodNotAllowed, openSqlite, primeSessionEndpoint, resolveWorkflowBundle, safeDecode, safeEqual, sendError, sendProblem, serviceHttp, submitToSession, workflowBundles, type ExtensionManifest } from '../src/index.ts';
 
 async function serve(opts: Parameters<typeof serviceHttp>[0]) {
   const http = serviceHttp(opts);
@@ -181,4 +184,33 @@ test('methodNotAllowed sets Allow and answers 405 problem+json', async () => {
 test('safeDecode decodes valid percent-encoding and returns undefined on malformed input', () => {
   assert.equal(safeDecode('a%20b%3A1'), 'a b:1');
   assert.equal(safeDecode('%E0%A4%A'), undefined);
+});
+
+test('sendError maps HttpError, body too large, SyntaxError, and generic errors to RFC 9457 problems', async () => {
+  const call = (err: unknown) => inProcessFetch((_req, res) => sendError(res, err))('http://x/');
+  const custom = await call(new HttpError(405, 'method not allowed', { hint: 'use POST' }, { allow: 'POST' }));
+  assert.equal(custom.status, 405);
+  assert.equal(custom.headers.get('allow'), 'POST');
+  assert.equal((await custom.json()).hint, 'use POST');
+  assert.equal((await call(new Error('body too large'))).status, 413);
+  assert.equal((await call(new SyntaxError('bad json'))).status, 400);
+  assert.equal((await call(new Error('boom'))).status, 500);
+});
+
+test('openSqlite creates parent dir and sets WAL + busy_timeout on disk, and skips pragmas for :memory:', () => {
+  const mem = openSqlite(':memory:', 'CREATE TABLE t (id INTEGER PRIMARY KEY)');
+  mem.prepare('INSERT INTO t VALUES (1)').run();
+  mem.close();
+
+  const dir = mkdtempSync(join(tmpdir(), 'quack-sqlite-'));
+  try {
+    const db = openSqlite(join(dir, 'nested', 'store.sqlite'), 'CREATE TABLE t (id INTEGER PRIMARY KEY)');
+    const mode = (db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode;
+    const timeout = (db.prepare('PRAGMA busy_timeout').get() as { timeout: number }).timeout;
+    assert.equal(mode.toLowerCase(), 'wal');
+    assert.equal(timeout, 5000);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

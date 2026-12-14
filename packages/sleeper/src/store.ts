@@ -1,11 +1,10 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 
 export type SnapshotRow = { league: string; date: string; takenAt: string; data: unknown };
 
 /** League store on the service's volume: snapshots are kept indefinitely. */
 export function openStore(path: string) {
-  const db = new DatabaseSync(path);
-  db.exec(`
+  const db = openSqlite(path, `
     CREATE TABLE IF NOT EXISTS snapshots (league TEXT NOT NULL, date TEXT NOT NULL, taken_at TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (league, date));
     CREATE TABLE IF NOT EXISTS watch_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
