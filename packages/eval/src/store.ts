@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 import { blobRefsInBody } from './blobs.ts';
 import { modelKey } from './rates.ts';
 import { hashCase, initEvalDb, num, optStr, str, toCase, toRun, toSuite, toTrial, type DbRow, type NewCaseInput, type NewRunInput } from './store-schema.ts';
@@ -32,7 +32,7 @@ export type EvalStore = ReturnType<typeof openEvalStore>;
 
 /** Durable SQLite store for datasets, versions, suites, runs, trials, rates, and comparisons. */
 export function openEvalStore(dbPath: string, now: () => Date = () => new Date()) {
-  const db = new DatabaseSync(dbPath);
+  const db = openSqlite(dbPath);
   initEvalDb(db);
   const iso = () => now().toISOString();
 

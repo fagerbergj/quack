@@ -1,8 +1,7 @@
 // Review comments on the version up for approval and the reviews that send them (Contracts app API v13), in the app's own database.
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { DatabaseSync } from 'node:sqlite';
-import { sendProblem, serviceHttp, type PageRoute } from '@quack/sdk';
+import { HttpError, openSqlite, safeDecode, sendProblem, serviceHttp, type PageRoute } from '@quack/sdk';
 import { anchoredText, anchorOf } from './anchors.ts';
 import { parseFilter, QueryError } from './filter.ts';
 import { BadRequest, cursorOf, sizeOf, tokenOf } from './paging.ts';
@@ -26,9 +25,7 @@ const points = (s: string) => Array.from(s).length;
 const iso = (ms: number) => new Date(ms).toISOString();
 const who = (p: Principal) => JSON.stringify(p.kind === 'person' ? { kind: 'person', id: p.id } : { kind: 'tailnet' });
 
-/** A refusal answered with its status and detail as a problem. */
-class Refused extends Error { status: number; constructor(status: number, message: string) { super(message); this.status = status; } }
-const refuse = (status: number, message: string): never => { throw new Refused(status, message); };
+const refuse = (status: number, message: string): never => { throw new HttpError(status, message); };
 
 // The gateway hands the app its headers as received: a launch credential is a session, the proxy's named person a person, else the tailnet.
 function callerOf(req: IncomingMessage): Principal | undefined {
@@ -38,8 +35,7 @@ function callerOf(req: IncomingMessage): Principal | undefined {
 }
 
 function openStore(path: string) {
-  const db = new DatabaseSync(path);
-  db.exec(`CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, key TEXT NOT NULL, artifact INTEGER NOT NULL, version INTEGER NOT NULL, anchor TEXT NOT NULL,
+  const db = openSqlite(path, `CREATE TABLE IF NOT EXISTS comments (id TEXT PRIMARY KEY, key TEXT NOT NULL, artifact INTEGER NOT NULL, version INTEGER NOT NULL, anchor TEXT NOT NULL,
       quote TEXT NOT NULL, body TEXT NOT NULL, author TEXT NOT NULL, created_at INTEGER NOT NULL, resolved_at INTEGER);
     CREATE INDEX IF NOT EXISTS comments_key ON comments (key, created_at, id);
     CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, key TEXT NOT NULL, artifact INTEGER NOT NULL, ask_id TEXT NOT NULL, note TEXT, comments TEXT NOT NULL,
@@ -270,8 +266,7 @@ export function commentRoutes(seams: Seams) {
     if (!handler) return refuse(404, 'not found');
     const me = callerOf(req);
     if (!me) return refuse(403, 'a session may not read or write review comments; only a person or the tailnet may');
-    let key = '';
-    try { key = decodeURIComponent(m[1]!); } catch { /* reads as no key */ }
+    const key = safeDecode(m[1]!) ?? '';
     const facts = key.startsWith('contracts:') ? await seams.facts(key) : undefined;
     if (!facts) return refuse(404, 'no such contract');
     const c: Call = { req, url, key, me, mine: who(me), store, view: viewOf(store, key, facts), now: now(), newId };
@@ -286,7 +281,7 @@ export function commentRoutes(seams: Seams) {
         if (status === 204) res.writeHead(204).end();
         else http.send(res, status, body);
       } catch (err) {
-        if (err instanceof Refused) sendProblem(res, err.status, err.message);
+        if (err instanceof HttpError) sendProblem(res, err.status, err.message);
         else if (err instanceof BadRequest || err instanceof QueryError) sendProblem(res, 400, err.message);
         else sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }

@@ -1,4 +1,4 @@
-import { createMcpHandler, PageError, pageCursor, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
+import { createMcpHandler, HttpError, PageError, pageCursor, safeDecode as decodeUri, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
 import type { SleeperClient } from './client.ts';
 import type { LineupInput } from './lineup/facts.ts';
 import type { StartConfig } from './jobs.ts';
@@ -32,27 +32,14 @@ export type ServiceConfig = {
 
 const { send } = serviceHttp();
 
-/** A reply the route chose to refuse with; `allow` is a 405's Allow header. */
-class HttpError extends Error {
-  status: number;
-  allow?: string;
-  constructor(status: number, detail: string, allow?: string) {
-    super(detail);
-    this.status = status;
-    this.allow = allow;
-  }
-}
-
-function safeDecode(s: string): string {
-  try {
-    return decodeURIComponent(s);
-  } catch {
-    throw new HttpError(400, 'bad league id');
-  }
-}
+const safeDecode = (s: string): string => {
+  const out = decodeUri(s);
+  if (out === undefined) throw new HttpError(400, 'bad league id');
+  return out;
+};
 
 const allow = (method: string, ...ok: string[]) => {
-  if (!ok.includes(method)) throw new HttpError(405, 'method not allowed', ok.join(', '));
+  if (!ok.includes(method)) throw new HttpError(405, 'method not allowed', undefined, { allow: ok.join(', ') });
 };
 
 const PAGE_JOBS = { lineup: startLineup, waivers: startWaivers, trends: startTrends, digest: startDigest, 'trade-finder': startFinder, history: startHistory };
@@ -171,7 +158,7 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
         const [status, body] = await route(req.method ?? 'GET', url);
         send(res, status, body);
       } catch (err) {
-        if (err instanceof HttpError && err.allow) res.setHeader('allow', err.allow);
+        if (err instanceof HttpError && err.headers) for (const [k, v] of Object.entries(err.headers)) res.setHeader(k, v);
         sendProblem(res, err instanceof HttpError ? err.status : 502, (err as Error).message);
       }
     },

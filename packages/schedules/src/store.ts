@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
+import { openSqlite } from '@quack/sdk';
 import { validate, type Schedule } from './schedule.ts';
 
 export type ScheduleRow = { id: string; source: string; def: string; created: string };
@@ -9,8 +9,7 @@ export type PendingTrigger = { id: string; triggerId: string; sessionKey: string
 export type SchedulesStore = ReturnType<typeof openSchedulesStore>;
 
 export function openSchedulesStore(dbPath: string) {
-  const db = new DatabaseSync(dbPath);
-  db.exec(`
+  const db = openSqlite(dbPath, `
     CREATE TABLE IF NOT EXISTS schedules (id TEXT PRIMARY KEY, source TEXT NOT NULL, def TEXT NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS runs (schedule TEXT NOT NULL, occurrence TEXT NOT NULL, status TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (schedule, occurrence));
     CREATE TABLE IF NOT EXISTS session_links (link_key TEXT PRIMARY KEY, session_key TEXT NOT NULL, meta TEXT, updated TEXT NOT NULL);

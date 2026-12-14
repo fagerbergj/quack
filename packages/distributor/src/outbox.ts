@@ -1,5 +1,4 @@
-import { DatabaseSync } from 'node:sqlite';
-import type { Principal } from '@quack/sdk';
+import { openSqlite, type Principal } from '@quack/sdk';
 import { MAX_FRAME } from '@quack/session';
 
 /** An input a page sent while its session had no process, kept until the session answers for its requestId; `failed` once delivery gave up. */
@@ -30,8 +29,7 @@ type Row = { request_id: string; frame: string; text: string; by: string | null;
 
 /** The outbox in its own SQLite file beside the session dirs; ':memory:' keeps it for this process only. */
 export function openOutbox(path: string, limits = OUTBOX_LIMITS): Outbox {
-  const db = new DatabaseSync(path);
-  db.exec('pragma journal_mode = wal; create table if not exists outbox (seq integer primary key autoincrement, key text not null, request_id text not null, frame text not null, bytes integer not null, text text not null, by text, failed text, unique (key, request_id))');
+  const db = openSqlite(path, 'create table if not exists outbox (seq integer primary key autoincrement, key text not null, request_id text not null, frame text not null, bytes integer not null, text text not null, by text, failed text, unique (key, request_id))');
   const used = db.prepare('select count(*) as n, coalesce(sum(bytes), 0) as bytes from outbox where key = ?');
   const insert = db.prepare('insert into outbox (key, request_id, frame, bytes, text, by) values (?, ?, ?, ?, ?, ?) on conflict do nothing');
   const list = db.prepare('select request_id, frame, text, by, failed from outbox where key = ? order by seq');

@@ -1,6 +1,6 @@
 // The lifecycle channel's HTTP adapter: POST /sessions/{key}/events on the credentialed session listener.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
+import { safeDecode, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
 import { BatchError, type Catalog, type CatalogEvent, type CoreEvent } from './core.ts';
 import { SESSION_KEY } from './http.ts';
 
@@ -133,15 +133,13 @@ export function parseEvents(events: unknown[]): CatalogEvent[] {
   });
 }
 
-const decode = (s: string) => { try { return decodeURIComponent(s); } catch { return undefined; } };
-
 /** Handles the channel route for a caller the session listener authenticated; false for any other request. `onApplied`
  * hears each accepted batch, replays included, before the reply; its failure never fails the reply. */
 export function eventsRoute(catalog: Catalog, onApplied?: (key: string, events: CatalogEvent[]) => Promise<unknown>) {
   return async (req: IncomingMessage, res: ServerResponse, caller: string): Promise<boolean> => {
     const match = req.method === 'POST' && ROUTE.exec(new URL(req.url ?? '', 'http://distributor').pathname);
     if (!match) return false;
-    const key = decode(match[1]!);
+    const key = safeDecode(match[1]!);
     // The key is an object boundary the credential cannot reach, so a foreign one is not found.
     if (!key || !SESSION_KEY.test(key) || key !== caller) return sendProblem(res, 404, 'no such session for this credential'), true;
     let events: CatalogEvent[];
@@ -153,7 +151,7 @@ export function eventsRoute(catalog: Catalog, onApplied?: (key: string, events: 
     }
     try {
       const out = await catalog.publish(key, events);
-      if (out.gap) res.writeHead(409, { 'content-type': 'application/problem+json' }).end(JSON.stringify({ type: 'about:blank', title: 'Conflict', status: 409, detail: `the batch starts past seq ${out.acked + 1}`, error: `the batch starts past seq ${out.acked + 1}`, acked: out.acked }));
+      if (out.gap) sendProblem(res, 409, `the batch starts past seq ${out.acked + 1}`, { acked: out.acked });
       else {
         // Heard before the ack, so a crash between them makes the session resend and the hook hears the batch again.
         await onApplied?.(key, events).catch((err) => console.error('catalog: after a batch', err));
