@@ -58,6 +58,7 @@ test('the judge model answers every promise and nothing reaches the decision mod
   assert.deepEqual([failed.requests.length, check.resolvers.clef], [0, undefined]);
   const held = (await judged(t, s, ['meets_intent'], () => 'no', { choice: 'yes', reason: 'GET is the only method.' })).check('meets_intent');
   assert.deepEqual([held.met, held.units, held.resolvers], [true, 2, { j: 2 }]);
+  assert.equal(contractDeclaration.checks.meets_intent.question.type, 'bool');
   assert.match(contractDeclaration.checks.meets_intent.question.instructions, /field, type, operation, header, status code or schema rule it defines, or a behaviour its own text states\?$/);
 });
 
