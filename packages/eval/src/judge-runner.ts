@@ -172,6 +172,15 @@ function buildJudgeOutput(
 }
 
 /** Runs one Judge Track trial directly against @quack/judge without starting an agent session. */
+function resolveDecisionModel(api: ToolExecutionApi, dm: JudgeSubject['decisionModel']): JudgeOptions['decisionModel'] {
+  if (!dm) return undefined;
+  const registeredCap = api.models.getAllModels(dm.provider).find(
+    (m): m is ClassifierModel<never> => m.id === dm.modelId && m.type === 'classifier',
+  )?.contextWindow;
+  const defaultCap = typeof registeredCap === 'number' && registeredCap > 0 ? registeredCap : 8192;
+  return { ...dm, maxInputTokens: dm.maxInputTokens ?? defaultCap };
+}
+
 export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, criteria: JudgeCriteria, deps: JudgeRunnerDeps, memoPrefix: string, signal?: AbortSignal): Promise<JudgeTrialOutput> {
   if (signal?.aborted) throw new Error('trial cancelled');
   const body = evalCase.body as JudgeCaseBody;
@@ -203,13 +212,7 @@ export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, c
           if (!raw) throw new Error(`missing evidence blob ${v.evidenceInputsBlob}`);
           const inputs = JSON.parse(raw) as Inputs;
           const sealed = { kind: body.artifactKind, version: v.version, hash: '', content: v.content, sealedAt: 0, verdict: null };
-          const registeredCap = subject.decisionModel
-            ? api.models.getAllModels(subject.decisionModel.provider).find(
-                (m): m is ClassifierModel<never> => m.id === subject.decisionModel!.modelId && m.type === 'classifier',
-              )?.contextWindow
-            : undefined;
-          const defaultCap = typeof registeredCap === 'number' && registeredCap > 0 ? registeredCap : 8192;
-          const dm = subject.decisionModel ? { ...subject.decisionModel, maxInputTokens: subject.decisionModel.maxInputTokens ?? defaultCap } : undefined;
+          const dm = resolveDecisionModel(api, subject.decisionModel);
           const opts: JudgeOptions = { kind: body.artifactKind, rubric, maxRevisions: 0, decisionModel: dm, judgeModel: subject.judgeModel, ...(subject.reuse && { reuse: true }), declaration, inputs: async () => inputs };
           const memo = `${memoPrefix}:v${v.version}`;
           const only = subject.decisionOnly ? decisionOnly(inst.api, memo) : undefined;
