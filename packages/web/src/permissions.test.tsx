@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import { setSessionPermissions } from './api.ts';
 import { App } from './App.tsx';
-import { Fail, FakeSocket, fetchMock, routes, snapshot, useHarness } from './test-harness.ts';
+import { assistant, entry, Fail, FakeSocket, fetchMock, routes, snapshot, useHarness } from './test-harness.ts';
 
 const MODELS = { models: [{ name: 'local/flash', contextWindow: 262144 }, { name: 'local/big', contextWindow: 131072 }], defaultModel: 'local/flash' };
 
@@ -99,4 +99,26 @@ test('Model and Permissions pickers stay live-synced via onSessionModelChange wi
   await act(async () => { await setSessionPermissions('ui:u2', 'auto'); });
   expect(modelPicker).toHaveValue('local/flash');
   expect(permPicker).toHaveValue('ask');
+});
+
+test('standing.autoApproved from the session socket annotates the matching step in the transcript', async () => {
+  routes['GET /sessions/ui%3Au1'] = { key: 'ui:u1', resolvedModel: 'local/flash', resolvedPermissions: 'auto' };
+  const ws = openSession();
+  ws.frame(snapshot({
+    entries: [
+      entry('e1', [assistant([{ type: 'toolCall', id: 'c-1', name: 'gmail_trash', arguments: { id: 'm-1' } }])]),
+      { ...entry('e2', [{ role: 'toolResult', timestamp: 120, toolCallId: 'c-1', toolName: 'gmail_trash', content: [{ type: 'text', text: 'trashed' }], isError: false }]), byTaskId: 7 },
+    ],
+  }));
+  ws.frame({
+    type: 'standing',
+    questions: [],
+    failures: [],
+    approvals: [],
+    autoApproved: [{ id: '7', callId: 'c-1', tool: 'gmail_trash', reason: '[clef/clef] Matched explicit user request', at: 115 }],
+  });
+
+  const badge = await screen.findByText('Auto-approved');
+  expect(badge).toHaveAttribute('title', '[clef/clef] Matched explicit user request');
+  expect(screen.getByText(/Matched explicit user request/)).toBeInTheDocument();
 });

@@ -19,6 +19,8 @@ export type Approval = {
   // Set once execution starts, so a crash mid-execution is reported instead of re-running a side effect.
   executing: boolean;
   done: boolean;
+  // Tool call id in the transcript, recorded so the UI can annotate the step while running and after completion.
+  callId?: string;
   // Absent on rows written before withdrawal existed, which read as null.
   withdrawn?: Withdrawal | null;
   /** The sealed artifact version the approval decides on; a person's approve of one runs the approval.approving gates before it is recorded. */
@@ -202,7 +204,7 @@ export function gated<P extends object>(tool: ToolRegistration<P>, opts: GatedOp
         const conversation = await tx.conversation(api.conversationId);
         const doc = await tx.doc(Approvals, api.conversationId);
         withdrawApprovals(doc, (k, a) => k === id && !isDeepStrictEqual(a.args, fresh), { at: api.now(), reason: 'arguments_changed', supersededBy: null });
-        doc.items[id] ??= { tool: tool.name, args: fresh, requestedAt: api.now(), verdict: null, executing: false, done: false, ...(subject && { subject }) };
+        doc.items[id] ??= { tool: tool.name, args: fresh, requestedAt: api.now(), verdict: null, executing: false, done: false, ...(api.callId && { callId: api.callId }), ...(subject && { subject }) };
         // A message queued before the row opened (or before a restart reran this call) withdraws it at once; a child's rows are left alone.
         if (conversation && !conversation.owner && !conversation.parent) await withdrawForMessages(tx, api.conversationId, doc, api.now(), { pick: (k) => k === id });
         if (autoVerdict && !doc.items[id].withdrawn && !doc.items[id].verdict) doc.items[id].verdict = autoVerdict;

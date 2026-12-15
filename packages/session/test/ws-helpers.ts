@@ -5,6 +5,7 @@ export type WsFrame = {
   live: { run?: unknown };
   questions: Array<{ id: string; question: string; options: string[] }>;
   approvals: Array<{ id: string; [k: string]: unknown }>;
+  autoApproved?: Array<{ id: string; callId?: string; tool: string; reason: string | null; at: number }>;
   artifacts: Array<Record<string, unknown>>;
   usage: { models: Record<string, unknown> };
   waiting: unknown;

@@ -194,7 +194,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
             <div ref={bottom.content} className="flex min-w-0 flex-col gap-5 [overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto">
               {error && <p role="alert" className="m-0 rounded-xl border border-danger-line bg-danger-bg/60 px-3.5 py-2.5 text-[13px] text-danger">{error}</p>}
               <SessionKeyContext value={sessionKey}>
-                <Transcript view={view} meta={meta} load={load} artifacts={items} running={tone === 'run'} onOpen={live.open} markOf={markOf} />
+                <Transcript view={view} meta={meta} load={load} artifacts={items} autoApproved={standing.autoApproved} running={tone === 'run'} onOpen={live.open} markOf={markOf} />
               </SessionKeyContext>
               <ApprovalCards sessionKey={sessionKey} title={name.text} items={live.asks.cards} decide={pending.decide} />
               {/* A studio pane answers its session's questions above the contract, so the chat does not repeat them. */}
