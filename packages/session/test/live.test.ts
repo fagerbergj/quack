@@ -256,9 +256,9 @@ test('auto-approved verdicts ride the standing frame on live sockets and stopped
     // Seed non-auto verdicts to verify only `{ kind: 'auto' }` approvals are exposed.
     await session.root.commit(async (tx) => {
       const items = (await tx.doc(Approvals, session.root.id)).items;
-      items['human-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: 'ok', by: { kind: 'person', name: 'jason' }, at: 2 }, executing: true, done: true, callId: 'c-human' };
-      items['legacy-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: null, by: 'jason', at: 2 }, executing: true, done: true, callId: 'c-legacy' };
-      items['rejected-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'reject', reason: 'nope', by: { kind: 'checks' }, at: 2 }, executing: false, done: false, callId: 'c-rej' };
+      items['human-1'] = { tool: 'gmail_trash', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: 'ok', by: { kind: 'person', name: 'jason' }, at: 2 }, executing: true, done: true, callId: 'c-human' };
+      items['legacy-1'] = { tool: 'gmail_trash', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: null, by: 'jason', at: 2 }, executing: true, done: true, callId: 'c-legacy' };
+      items['rejected-1'] = { tool: 'gmail_trash', args: {}, requestedAt: 1, verdict: { decision: 'reject', reason: 'nope', by: { kind: 'checks' }, at: 2 }, executing: false, done: false, callId: 'c-rej' };
       items['withdrawn-1'] = { tool: 'gmail_trash', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: '[clef/clef] ok', by: { kind: 'auto' }, at: 2 }, executing: false, done: false, withdrawn: { at: 3, reason: 'steered', supersededBy: null }, callId: 'c-withdrawn' };
     }, BACKGROUND_CONTEXT);
 

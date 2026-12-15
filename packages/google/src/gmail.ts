@@ -36,28 +36,6 @@ export type MessageDetail = MessageSummary & {
 
 export type GmailLabel = { id: string; name: string; type: string };
 
-export type ReplyContext = {
-  messageId: string;
-  threadId: string;
-  from: string;
-  replyTo: string;
-  subject: string;
-  messageIdHeader: string;
-  references: string;
-};
-
-export type SendEmailInput = {
-  to?: string;
-  cc?: string;
-  bcc?: string;
-  subject?: string;
-  body: string;
-  replyToMessageId?: string;
-  threadId?: string;
-  inReplyTo?: string;
-  references?: string;
-};
-
 export type GmailFilterCriteria = {
   from?: string;
   to?: string;
@@ -222,63 +200,6 @@ const toPreview = (m: RawMessage): MessagePreview => ({
 });
 
 const UNSUB_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
-const REPLY_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Reply-To&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=References';
-
-const firstText = (...values: Array<string | undefined>): string => values.map((v) => v?.trim() ?? '').find(Boolean) ?? '';
-
-function ensureRePrefix(subject: string): string {
-  const trimmed = subject.trim();
-  if (!trimmed) return 'Re:';
-  return /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
-}
-
-function mergeReferences(existing?: string, messageIdHeader?: string): string | undefined {
-  const refs = existing?.trim() ?? '';
-  const id = messageIdHeader?.trim() ?? '';
-  if (refs && id) return refs.includes(id) ? refs : `${refs} ${id}`;
-  return refs || id || undefined;
-}
-
-/** Resolves final email headers for a new send or threaded reply, defaulting To/Subject/In-Reply-To/References from reply context. */
-export function resolveReplyFields(input: SendEmailInput, ctx?: ReplyContext): {
-  to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string;
-} {
-  const to = firstText(input.to, ctx?.replyTo, ctx?.from);
-  if (!to) throw new HttpError(400, 'to is required');
-  const isReply = [input.replyToMessageId, input.threadId, input.inReplyTo, ctx?.messageId].some(Boolean);
-  const rawSubject = firstText(input.subject, ctx?.subject);
-  if (!rawSubject && !isReply) throw new HttpError(400, 'subject is required');
-  if (!input.body.trim()) throw new HttpError(400, 'body is required');
-  const out: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string } = {
-    to,
-    subject: isReply ? ensureRePrefix(rawSubject) : rawSubject,
-    body: input.body,
-  };
-  const optional = {
-    cc: firstText(input.cc),
-    bcc: firstText(input.bcc),
-    threadId: firstText(input.threadId, ctx?.threadId),
-    inReplyTo: firstText(input.inReplyTo, ctx?.messageIdHeader),
-    references: firstText(input.references, mergeReferences(ctx?.references, ctx?.messageIdHeader)),
-  };
-  for (const [k, v] of Object.entries(optional) as Array<[keyof typeof optional, string]>) {
-    if (v) out[k] = v;
-  }
-  return out;
-}
-
-const toReplyContext = (msg: RawMessage): ReplyContext => {
-  const headers = msg.payload?.headers;
-  return {
-    messageId: msg.id,
-    threadId: msg.threadId,
-    from: headerOf(headers, 'From'),
-    replyTo: headerOf(headers, 'Reply-To'),
-    subject: headerOf(headers, 'Subject'),
-    messageIdHeader: headerOf(headers, 'Message-ID'),
-    references: headerOf(headers, 'References'),
-  };
-};
 
 function cleanFilterCriteria(raw: GmailFilterCriteria): GmailFilterCriteria {
   const out: GmailFilterCriteria = {};
@@ -318,17 +239,6 @@ export function createGmailClient(call: AuthFetcher) {
     const res = await call<{ labels?: GmailLabel[] }>(account, `${GMAIL_BASE}/labels`);
     return (res.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
   };
-  const replyContext = async (account: string, opts: { replyToMessageId?: string; threadId?: string }): Promise<ReplyContext> => {
-    if (opts.replyToMessageId) {
-      const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.replyToMessageId)}?${REPLY_META_QUERY}`);
-      return toReplyContext(msg);
-    }
-    if (!opts.threadId) throw new Error('replyToMessageId or threadId is required');
-    const thread = await call<{ messages?: RawMessage[] }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}?${REPLY_META_QUERY}`);
-    const last = thread.messages?.at(-1);
-    if (!last) throw new Error(`No messages found in thread ${opts.threadId}`);
-    return toReplyContext(last);
-  };
   return {
     searchPage,
     async search(account: string, opts: { query?: string; maxResults?: number; labelIds?: string[]; pageToken?: string }): Promise<MessageSummary[]> {
@@ -360,17 +270,6 @@ export function createGmailClient(call: AuthFetcher) {
       const message = { raw, ...(input.threadId && { threadId: input.threadId }) };
       const res = await call<{ id: string; message?: { id: string; threadId: string } }>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
-    },
-    replyContext,
-    async send(account: string, input: SendEmailInput): Promise<{ account: string; messageId: string; threadId: string; to: string; subject: string }> {
-      const missingReplyField = !input.to?.trim() || !input.subject?.trim() || !input.inReplyTo?.trim();
-      const needsCtx = Boolean(input.replyToMessageId) || (Boolean(input.threadId) && missingReplyField);
-      const ctx = needsCtx ? await replyContext(account, { replyToMessageId: input.replyToMessageId, threadId: input.threadId }) : undefined;
-      const resolved = resolveReplyFields(input, ctx);
-      const raw = buildRawMessage(resolved);
-      const body = { raw, ...(resolved.threadId && { threadId: resolved.threadId }) };
-      const res = await call<{ id: string; threadId?: string }>(account, `${GMAIL_BASE}/messages/send`, { method: 'POST', body: JSON.stringify(body) });
-      return { account, messageId: res.id, threadId: res.threadId ?? resolved.threadId ?? '', to: resolved.to, subject: resolved.subject };
     },
     async listFilters(account: string): Promise<GmailFilter[]> {
       const res = await call<{ filter?: GmailFilter[] }>(account, `${GMAIL_BASE}/settings/filters`);

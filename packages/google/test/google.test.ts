@@ -322,7 +322,7 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     assert.deepEqual(tools.map((t) => t.name), [
       'google_accounts', 'gmail_search', 'gmail_read', 'gmail_list_labels', 'gmail_list_filters',
       'calendar_list', 'calendar_events', 'calendar_freebusy',
-      'gmail_create_label', 'gmail_create_draft', 'gmail_send', 'gmail_create_filter', 'gmail_delete_filter',
+      'gmail_create_label', 'gmail_create_draft', 'gmail_create_filter', 'gmail_delete_filter',
       'gmail_modify_labels', 'gmail_trash', 'gmail_unsubscribe',
       'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
       'render_ui',

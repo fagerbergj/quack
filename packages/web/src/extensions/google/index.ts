@@ -36,7 +36,6 @@ export const googleExtension: Extension = {
     gmail_list_filters: () => 'Listing Gmail filters',
     gmail_create_label: (a) => (textArg(a, 'name') ? `Creating label "${textArg(a, 'name')}"` : 'Creating Gmail label'),
     gmail_create_draft: (a) => (textArg(a, 'to') ? `Drafting email to ${textArg(a, 'to')}` : 'Creating email draft'),
-    gmail_send: (a) => (textArg(a, 'to') ? `Sending email to ${textArg(a, 'to')}` : 'Sending email'),
     gmail_create_filter: () => 'Creating Gmail filter',
     gmail_delete_filter: () => 'Deleting Gmail filter',
     gmail_modify_labels: () => 'Updating email labels',
