@@ -1,3 +1,4 @@
+import { HttpError } from '@quack/sdk';
 import { parseUnsubscribeHeaders, type UnsubscribeInfo } from './unsubscribe.ts';
 
 export type AuthFetcher = <T>(email: string, url: string, init?: RequestInit) => Promise<T>;
@@ -34,6 +35,52 @@ export type MessageDetail = MessageSummary & {
 };
 
 export type GmailLabel = { id: string; name: string; type: string };
+
+export type ReplyContext = {
+  messageId: string;
+  threadId: string;
+  from: string;
+  replyTo: string;
+  subject: string;
+  messageIdHeader: string;
+  references: string;
+};
+
+export type SendEmailInput = {
+  to?: string;
+  cc?: string;
+  bcc?: string;
+  subject?: string;
+  body: string;
+  replyToMessageId?: string;
+  threadId?: string;
+  inReplyTo?: string;
+  references?: string;
+};
+
+export type GmailFilterCriteria = {
+  from?: string;
+  to?: string;
+  subject?: string;
+  query?: string;
+  negatedQuery?: string;
+  hasAttachment?: boolean;
+  excludeChats?: boolean;
+  size?: number;
+  sizeComparison?: 'larger' | 'smaller';
+};
+
+export type GmailFilterAction = {
+  addLabelIds?: string[];
+  removeLabelIds?: string[];
+  forward?: string;
+};
+
+export type GmailFilter = {
+  id: string;
+  criteria: GmailFilterCriteria;
+  action: GmailFilterAction;
+};
 
 const headerOf = (headers: Header[] | undefined, name: string): string =>
   headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
@@ -83,7 +130,7 @@ export function extractBody(payload: MimePart | undefined): { body: string; trun
 }
 
 function cleanHeader(name: string, value: string): string {
-  if (/[\r\n]/.test(value)) throw new Error(`${name} must not contain newline characters`);
+  if (/[\r\n]/.test(value)) throw new HttpError(400, `${name} must not contain newline characters`);
   return value.trim();
 }
 
@@ -175,6 +222,84 @@ const toPreview = (m: RawMessage): MessagePreview => ({
 });
 
 const UNSUB_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Unsubscribe-Post';
+const REPLY_META_QUERY = 'format=metadata&metadataHeaders=From&metadataHeaders=Reply-To&metadataHeaders=Subject&metadataHeaders=Message-ID&metadataHeaders=References';
+
+const firstText = (...values: Array<string | undefined>): string => values.map((v) => v?.trim() ?? '').find(Boolean) ?? '';
+
+function ensureRePrefix(subject: string): string {
+  const trimmed = subject.trim();
+  if (!trimmed) return 'Re:';
+  return /^re:/i.test(trimmed) ? trimmed : `Re: ${trimmed}`;
+}
+
+function mergeReferences(existing?: string, messageIdHeader?: string): string | undefined {
+  const refs = existing?.trim() ?? '';
+  const id = messageIdHeader?.trim() ?? '';
+  if (refs && id) return refs.includes(id) ? refs : `${refs} ${id}`;
+  return refs || id || undefined;
+}
+
+/** Resolves final email headers for a new send or threaded reply, defaulting To/Subject/In-Reply-To/References from reply context. */
+export function resolveReplyFields(input: SendEmailInput, ctx?: ReplyContext): {
+  to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string;
+} {
+  const to = firstText(input.to, ctx?.replyTo, ctx?.from);
+  if (!to) throw new HttpError(400, 'to is required');
+  const isReply = [input.replyToMessageId, input.threadId, input.inReplyTo, ctx?.messageId].some(Boolean);
+  const rawSubject = firstText(input.subject, ctx?.subject);
+  if (!rawSubject && !isReply) throw new HttpError(400, 'subject is required');
+  if (!input.body.trim()) throw new HttpError(400, 'body is required');
+  const out: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string } = {
+    to,
+    subject: isReply ? ensureRePrefix(rawSubject) : rawSubject,
+    body: input.body,
+  };
+  const optional = {
+    cc: firstText(input.cc),
+    bcc: firstText(input.bcc),
+    threadId: firstText(input.threadId, ctx?.threadId),
+    inReplyTo: firstText(input.inReplyTo, ctx?.messageIdHeader),
+    references: firstText(input.references, mergeReferences(ctx?.references, ctx?.messageIdHeader)),
+  };
+  for (const [k, v] of Object.entries(optional) as Array<[keyof typeof optional, string]>) {
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+const toReplyContext = (msg: RawMessage): ReplyContext => {
+  const headers = msg.payload?.headers;
+  return {
+    messageId: msg.id,
+    threadId: msg.threadId,
+    from: headerOf(headers, 'From'),
+    replyTo: headerOf(headers, 'Reply-To'),
+    subject: headerOf(headers, 'Subject'),
+    messageIdHeader: headerOf(headers, 'Message-ID'),
+    references: headerOf(headers, 'References'),
+  };
+};
+
+function cleanFilterCriteria(raw: GmailFilterCriteria): GmailFilterCriteria {
+  const out: GmailFilterCriteria = {};
+  for (const k of ['from', 'to', 'subject', 'query', 'negatedQuery'] as const) {
+    const v = raw[k]?.trim();
+    if (v) out[k] = v;
+  }
+  if (typeof raw.hasAttachment === 'boolean') out.hasAttachment = raw.hasAttachment;
+  if (typeof raw.excludeChats === 'boolean') out.excludeChats = raw.excludeChats;
+  if (typeof raw.size === 'number' && raw.size > 0) {
+    out.size = Math.floor(raw.size);
+    if (raw.sizeComparison === 'larger' || raw.sizeComparison === 'smaller') out.sizeComparison = raw.sizeComparison;
+  }
+  return out;
+}
+
+function cleanFilterAction(raw: GmailFilterAction): GmailFilterAction {
+  const add = [...new Set((raw.addLabelIds ?? []).map((id) => id.trim()).filter(Boolean))];
+  const remove = [...new Set((raw.removeLabelIds ?? []).map((id) => id.trim()).filter(Boolean))];
+  return { ...(add.length && { addLabelIds: add }), ...(remove.length && { removeLabelIds: remove }) };
+}
 
 /** Gmail REST v1 client backed by an authenticated fetcher. */
 export function createGmailClient(call: AuthFetcher) {
@@ -192,6 +317,17 @@ export function createGmailClient(call: AuthFetcher) {
   const listLabels = async (account: string): Promise<GmailLabel[]> => {
     const res = await call<{ labels?: GmailLabel[] }>(account, `${GMAIL_BASE}/labels`);
     return (res.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
+  };
+  const replyContext = async (account: string, opts: { replyToMessageId?: string; threadId?: string }): Promise<ReplyContext> => {
+    if (opts.replyToMessageId) {
+      const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.replyToMessageId)}?${REPLY_META_QUERY}`);
+      return toReplyContext(msg);
+    }
+    if (!opts.threadId) throw new Error('replyToMessageId or threadId is required');
+    const thread = await call<{ messages?: RawMessage[] }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}?${REPLY_META_QUERY}`);
+    const last = thread.messages?.at(-1);
+    if (!last) throw new Error(`No messages found in thread ${opts.threadId}`);
+    return toReplyContext(last);
   };
   return {
     searchPage,
@@ -224,6 +360,35 @@ export function createGmailClient(call: AuthFetcher) {
       const message = { raw, ...(input.threadId && { threadId: input.threadId }) };
       const res = await call<{ id: string; message?: { id: string; threadId: string } }>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
+    },
+    replyContext,
+    async send(account: string, input: SendEmailInput): Promise<{ account: string; messageId: string; threadId: string; to: string; subject: string }> {
+      const missingReplyField = !input.to?.trim() || !input.subject?.trim() || !input.inReplyTo?.trim();
+      const needsCtx = Boolean(input.replyToMessageId) || (Boolean(input.threadId) && missingReplyField);
+      const ctx = needsCtx ? await replyContext(account, { replyToMessageId: input.replyToMessageId, threadId: input.threadId }) : undefined;
+      const resolved = resolveReplyFields(input, ctx);
+      const raw = buildRawMessage(resolved);
+      const body = { raw, ...(resolved.threadId && { threadId: resolved.threadId }) };
+      const res = await call<{ id: string; threadId?: string }>(account, `${GMAIL_BASE}/messages/send`, { method: 'POST', body: JSON.stringify(body) });
+      return { account, messageId: res.id, threadId: res.threadId ?? resolved.threadId ?? '', to: resolved.to, subject: resolved.subject };
+    },
+    async listFilters(account: string): Promise<GmailFilter[]> {
+      const res = await call<{ filter?: GmailFilter[] }>(account, `${GMAIL_BASE}/settings/filters`);
+      return (res.filter ?? []).map((f) => ({ id: f.id, criteria: f.criteria ?? {}, action: f.action ?? {} }));
+    },
+    async createFilter(account: string, input: { criteria: GmailFilterCriteria; action: GmailFilterAction }): Promise<{ account: string; filter: GmailFilter }> {
+      const criteria = cleanFilterCriteria(input.criteria);
+      const action = cleanFilterAction(input.action);
+      if (!Object.keys(criteria).length) throw new HttpError(400, 'at least one filter criterion (from, to, subject, query, negatedQuery, hasAttachment) is required');
+      if (!action.addLabelIds?.length && !action.removeLabelIds?.length) throw new HttpError(400, 'at least one filter action (addLabelIds or removeLabelIds) is required');
+      const res = await call<GmailFilter>(account, `${GMAIL_BASE}/settings/filters`, { method: 'POST', body: JSON.stringify({ criteria, action }) });
+      return { account, filter: { id: res.id, criteria: res.criteria ?? criteria, action: res.action ?? action } };
+    },
+    async deleteFilter(account: string, rawFilterId: string): Promise<{ account: string; filterId: string; deleted: true }> {
+      const filterId = rawFilterId.trim();
+      if (!filterId) throw new HttpError(400, 'filterId is required');
+      await call<void>(account, `${GMAIL_BASE}/settings/filters/${encodeURIComponent(filterId)}`, { method: 'DELETE' });
+      return { account, filterId, deleted: true };
     },
     async modifyLabels(account: string, opts: { messageId?: string; threadId?: string; messageIds?: string[]; addLabels?: string[]; removeLabels?: string[] }) {
       const addLabelIds = opts.addLabels ?? [];

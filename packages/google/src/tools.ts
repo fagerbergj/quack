@@ -1,10 +1,20 @@
 import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
-import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { appEndpoint, appMcpCaller, deferTools, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
-import type { GmailLabel, MessageDetail, MessagePreview, MessageSummary } from './gmail.ts';
+import {
+  resolveReplyFields,
+  type GmailFilter,
+  type GmailFilterAction,
+  type GmailFilterCriteria,
+  type GmailLabel,
+  type MessageDetail,
+  type MessagePreview,
+  type MessageSummary,
+  type ReplyContext,
+} from './gmail.ts';
 import type { UnsubscribeInfo } from './unsubscribe.ts';
 
 export type GoogleToolsOptions = { endpoint?: { url: string; token: string }; fetch?: typeof fetch; deferred?: boolean };
@@ -100,7 +110,86 @@ const emailMsgParams = obj({
   references: opt(str({ description: 'Optional References header for threading' })),
 }, { open: true });
 
+const sendEmailParams = obj({
+  account: accountParam,
+  to: opt(str({ description: 'Recipient email(s); required for new emails, optional when replyToMessageId or threadId is set (defaults to original Reply-To/From)' })),
+  cc: opt(str()),
+  bcc: opt(str()),
+  subject: opt(str({ description: 'Email subject; required for new emails, auto-prefixed with "Re:" when replying' })),
+  body: str({ description: 'Plain-text email body' }),
+  replyToMessageId: opt(str({ description: 'Optional Gmail messageId to reply to (auto-sets In-Reply-To, References, threadId, and Re: subject)' })),
+  threadId: opt(str({ description: 'Optional threadId to reply into' })),
+  inReplyTo: opt(str({ description: 'Optional Message-ID header of the message being replied to' })),
+  references: opt(str({ description: 'Optional References header for threading' })),
+}, { open: true });
+
+const filterCreateParams = obj({
+  account: accountParam,
+  from: opt(str({ description: 'Match sender address or domain' })),
+  to: opt(str({ description: 'Match recipient address' })),
+  subject: opt(str({ description: 'Match words in subject' })),
+  query: opt(str({ description: 'Match Gmail search query (e.g. "list:news.example.com")' })),
+  negatedQuery: opt(str({ description: 'Exclude messages matching these words' })),
+  hasAttachment: opt(bool({ description: 'Match only messages with attachments' })),
+  addLabelIds: opt(arr(str({ description: 'Label IDs to apply (e.g. "Label_1", "STARRED", "TRASH")' }))),
+  removeLabelIds: opt(arr(str({ description: 'Label IDs to remove (e.g. "INBOX" to archive, "UNREAD" to mark read)' }))),
+}, { open: true });
+
+function formatFilterCriteria(c: GmailFilterCriteria): string {
+  const parts: string[] = [];
+  if (c.from) parts.push(`from:${c.from}`);
+  if (c.to) parts.push(`to:${c.to}`);
+  if (c.subject) parts.push(`subject:${c.subject}`);
+  if (c.query) parts.push(`query:(${c.query})`);
+  if (c.negatedQuery) parts.push(`-query:(${c.negatedQuery})`);
+  if (c.hasAttachment) parts.push('has:attachment');
+  if (c.size) parts.push(`size ${c.sizeComparison ?? 'larger'} ${c.size}B`);
+  return parts.join(', ') || '(any message)';
+}
+
+function formatLabelRef(id: string, names?: ReadonlyMap<string, string>, removing = false): string {
+  if (removing && id === 'INBOX') return 'INBOX (archive)';
+  if (removing && id === 'UNREAD') return 'UNREAD (mark read)';
+  const name = names?.get(id);
+  return name && name !== id ? `${name} (${id})` : id;
+}
+
+function formatFilterAction(a: GmailFilterAction, names?: ReadonlyMap<string, string>): string {
+  const parts: string[] = [];
+  if (a.addLabelIds?.length) parts.push(`add ${a.addLabelIds.map((id) => formatLabelRef(id, names)).join(', ')}`);
+  if (a.removeLabelIds?.length) parts.push(`remove ${a.removeLabelIds.map((id) => formatLabelRef(id, names, true)).join(', ')}`);
+  if (a.forward) parts.push(`forward → ${a.forward}`);
+  return parts.join('; ') || '(no action)';
+}
+
+function formatFilters(filters: ReadonlyArray<GmailFilter & { account: string }>, errors?: ReadonlyArray<{ account: string; error: string }>): string {
+  const head = filters.length
+    ? filters.map((f) => `- [${f.account}] id=${f.id} | Match: ${formatFilterCriteria(f.criteria)} | Action: ${formatFilterAction(f.action)}`).join('\n')
+    : 'No Gmail filters found.';
+  return `${head}${formatErrors(errors)}`;
+}
+
 const mcpResult = (text: string, isError = false) => ({ text, ...(isError && { isError: true }) });
+
+function accountListMcpTool<T>(
+  req: GoogleRequester,
+  name: string,
+  description: string,
+  path: string,
+  format: (data: T) => string,
+): McpToolDef {
+  return {
+    name,
+    description,
+    inputSchema: obj({ account: accountParam }, { open: true }) as unknown as Record<string, unknown>,
+    annotations: { readOnlyHint: true },
+    async execute(args) {
+      const q = typeof args.account === 'string' && args.account ? `?account=${encodeURIComponent(args.account)}` : '';
+      const res = await req<T>(`${path}${q}`);
+      return res.ok ? mcpResult(format(res.data)) : mcpResult(res.message, true);
+    },
+  };
+}
 
 function writeMcpTool(
   req: GoogleRequester,
@@ -171,32 +260,27 @@ export function googleMcpTools(req: GoogleRequester): McpToolDef[] {
         return res.ok ? mcpResult(formatThread(res.data.account, res.data.messages)) : mcpResult(res.message, true);
       },
     },
-    {
-      name: 'gmail_list_labels',
-      description: 'List Gmail labels (system and user labels) for one or all connected accounts.',
-      inputSchema: obj({ account: accountParam }, { open: true }) as unknown as Record<string, unknown>,
-      annotations: { readOnlyHint: true },
-      async execute(args) {
-        const q = typeof args.account === 'string' && args.account ? `?account=${encodeURIComponent(args.account)}` : '';
-        const res = await req<{ labels: Array<GmailLabel & { account: string }>; errors?: Array<{ account: string; error: string }> }>(`/gmail/labels${q}`);
-        if (!res.ok) return mcpResult(res.message, true);
-        const lines = res.data.labels.map((l) => `- [${l.account}] ${l.id} (${l.name}, ${l.type})`).join('\n') || 'No labels found.';
-        return mcpResult(`${lines}${formatErrors(res.data.errors)}`);
-      },
-    },
-    {
-      name: 'calendar_list',
-      description: 'List Google Calendars for one or all connected accounts.',
-      inputSchema: obj({ account: accountParam }, { open: true }) as unknown as Record<string, unknown>,
-      annotations: { readOnlyHint: true },
-      async execute(args) {
-        const q = typeof args.account === 'string' && args.account ? `?account=${encodeURIComponent(args.account)}` : '';
-        const res = await req<{ calendars: CalendarInfo[]; errors?: Array<{ account: string; error: string }> }>(`/calendar/list${q}`);
-        if (!res.ok) return mcpResult(res.message, true);
-        const lines = res.data.calendars.map((c) => `- [${c.account}] ${c.id}: ${c.summary}${c.primary ? ' [primary]' : ''} (${c.accessRole})`).join('\n') || 'No calendars found.';
-        return mcpResult(`${lines}${formatErrors(res.data.errors)}`);
-      },
-    },
+    accountListMcpTool<{ labels: Array<GmailLabel & { account: string }>; errors?: Array<{ account: string; error: string }> }>(
+      req,
+      'gmail_list_labels',
+      'List Gmail labels (system and user labels) for one or all connected accounts.',
+      '/gmail/labels',
+      (data) => `${data.labels.map((l) => `- [${l.account}] ${l.id} (${l.name}, ${l.type})`).join('\n') || 'No labels found.'}${formatErrors(data.errors)}`,
+    ),
+    accountListMcpTool<{ filters: Array<GmailFilter & { account: string }>; errors?: Array<{ account: string; error: string }> }>(
+      req,
+      'gmail_list_filters',
+      'List Gmail mail filters (match criteria and actions) for one or all connected accounts.',
+      '/gmail/filters',
+      (data) => formatFilters(data.filters, data.errors),
+    ),
+    accountListMcpTool<{ calendars: CalendarInfo[]; errors?: Array<{ account: string; error: string }> }>(
+      req,
+      'calendar_list',
+      'List Google Calendars for one or all connected accounts.',
+      '/calendar/list',
+      (data) => `${data.calendars.map((c) => `- [${c.account}] ${c.id}: ${c.summary}${c.primary ? ' [primary]' : ''} (${c.accessRole})`).join('\n') || 'No calendars found.'}${formatErrors(data.errors)}`,
+    ),
     {
       name: 'calendar_events',
       description: 'List or search calendar events in an RFC 3339 time window (expanding recurring events). Omit account to query all connected accounts.',
@@ -229,6 +313,36 @@ export function googleMcpTools(req: GoogleRequester): McpToolDef[] {
       false,
     ),
     writeMcpTool(req, 'gmail_create_draft', 'Create a Gmail draft (reversible; never sends email).', emailMsgParams, '/gmail/drafts', (d) => `Created draft ${String(d.draftId)} in ${String(d.account)}.`, false),
+    writeMcpTool(
+      req,
+      'gmail_send',
+      'Send a new email or reply to an existing Gmail message/thread (always requires explicit person approval; never auto-approved).',
+      sendEmailParams,
+      '/gmail/send',
+      (d) => `Sent email to ${String(d.to)} ("${String(d.subject)}", id=${String(d.messageId)}, thread=${String(d.threadId)}) from ${String(d.account)}.`,
+      true,
+    ),
+    writeMcpTool(
+      req,
+      'gmail_create_filter',
+      'Create a Gmail filter rule to automatically label, archive, mark read, or trash incoming mail matching criteria.',
+      filterCreateParams,
+      '/gmail/filters',
+      (d) => {
+        const f = d.filter as GmailFilter;
+        return `Created Gmail filter ${f.id} in ${String(d.account)} (${formatFilterCriteria(f.criteria)} → ${formatFilterAction(f.action)}).`;
+      },
+      true,
+    ),
+    writeMcpTool(
+      req,
+      'gmail_delete_filter',
+      'Delete a Gmail filter by filterId.',
+      obj({ account: accountParam, filterId: str({ description: 'Gmail filter ID from gmail_list_filters' }) }, { open: true }),
+      '/gmail/filters/delete',
+      (d) => `Deleted Gmail filter ${String(d.filterId)} from ${String(d.account)}.`,
+      true,
+    ),
     writeMcpTool(
       req,
       'gmail_modify_labels',
@@ -322,24 +436,141 @@ async function enrichUnsubscribeApproval(req: GoogleRequester, account: string, 
   return { approvalSummary: `Unsubscribe from ${sender} (${account})`, ...(preview && { preview }) };
 }
 
-async function enrichGatedArgs(req: GoogleRequester, tool: string, account: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
-  if (tool === 'gmail_trash') return { ...args, account, ...(await enrichTrashApproval(req, account, args)) };
-  if (tool === 'gmail_unsubscribe') return { ...args, account, ...(await enrichUnsubscribeApproval(req, account, args)) };
-  if (tool === 'calendar_create_event') {
-    const title = typeof args.summary === 'string' ? args.summary : 'event';
-    const start = typeof args.start === 'string' ? ` (${args.start})` : '';
-    return { ...args, account, approvalSummary: `Create calendar event "${title}"${start} on ${account}` };
+const strArg = (args: Record<string, unknown>, key: string): string =>
+  (typeof args[key] === 'string' ? args[key].trim() : '');
+
+const strListArg = (args: Record<string, unknown>, key: string): string[] =>
+  (Array.isArray(args[key]) ? args[key].filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim()) : []);
+
+function bodyExcerpt(body: string, max = 240): string {
+  const clean = body.trim().replace(/\s+/g, ' ');
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+type EnrichResult = { ok: true; extra: { approvalSummary: string; preview?: PreviewRow[] } } | { ok: false; message: string };
+
+function buildSendPreview(account: string, msg: { to: string; cc?: string; bcc?: string; subject: string; body: string }): PreviewRow[] {
+  const rows: PreviewRow[] = [{ title: 'From', subtitle: account }, { title: 'To', subtitle: msg.to }];
+  if (msg.cc) rows.push({ title: 'Cc', subtitle: msg.cc });
+  if (msg.bcc) rows.push({ title: 'Bcc', subtitle: msg.bcc });
+  rows.push({ title: 'Subject', subtitle: msg.subject }, { title: 'Body', subtitle: bodyExcerpt(msg.body) });
+  return rows;
+}
+
+async function loadReplyPreview(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<{ ok: true; ctx?: ReplyContext } | { ok: false; message: string }> {
+  const replyToMessageId = strArg(args, 'replyToMessageId');
+  const threadId = strArg(args, 'threadId');
+  const needThread = Boolean(threadId) && (!strArg(args, 'to') || !strArg(args, 'subject'));
+  if (!replyToMessageId && !needThread) return { ok: true };
+  const payload = { account, includeReplyContext: true, ...(replyToMessageId && { replyToMessageId }), ...(threadId && { threadId }) };
+  const res = await req<{ replyContext: ReplyContext }>('/gmail/preview', payload);
+  return res.ok ? { ok: true, ctx: res.data.replyContext } : res;
+}
+
+async function enrichSendApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<EnrichResult> {
+  const loaded = await loadReplyPreview(req, account, args);
+  if (!loaded.ok) return loaded;
+  let resolved: ReturnType<typeof resolveReplyFields>;
+  try {
+    resolved = resolveReplyFields({
+      to: strArg(args, 'to'), cc: strArg(args, 'cc'), bcc: strArg(args, 'bcc'),
+      subject: strArg(args, 'subject'), body: typeof args.body === 'string' ? args.body : '',
+      replyToMessageId: strArg(args, 'replyToMessageId'), threadId: strArg(args, 'threadId'),
+      inReplyTo: strArg(args, 'inReplyTo'), references: strArg(args, 'references'),
+    }, loaded.ctx);
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
-  if (tool === 'calendar_update_event') {
-    const id = typeof args.eventId === 'string' ? args.eventId : 'event';
-    const label = typeof args.summary === 'string' ? `"${args.summary}"` : id;
-    return { ...args, account, approvalSummary: `Update calendar event ${label} on ${account}` };
+  const isReply = [args.replyToMessageId, args.threadId, args.inReplyTo].some((v) => typeof v === 'string' && Boolean(v.trim()));
+  const verb = isReply ? 'Reply to' : 'Send email to';
+  return { ok: true, extra: { approvalSummary: `${verb} ${resolved.to}: ${resolved.subject}`, preview: buildSendPreview(account, resolved) } };
+}
+
+async function loadLabelNames(req: GoogleRequester, account: string): Promise<Map<string, string>> {
+  const res = await req<{ labels: Array<GmailLabel & { account: string }> }>(`/gmail/labels?account=${encodeURIComponent(account)}`).catch(() => null);
+  return new Map((res?.ok ? res.data.labels : []).map((l) => [l.id, l.name]));
+}
+
+function filterCriteriaFromArgs(args: Record<string, unknown>): GmailFilterCriteria {
+  const criteria: GmailFilterCriteria = {};
+  for (const k of ['from', 'to', 'subject', 'query', 'negatedQuery'] as const) {
+    const v = strArg(args, k);
+    if (v) criteria[k] = v;
   }
-  if (tool === 'calendar_delete_event') {
-    const id = typeof args.eventId === 'string' ? args.eventId : 'event';
-    return { ...args, account, approvalSummary: `Delete calendar event ${id} on ${account}` };
+  if (typeof args.hasAttachment === 'boolean') criteria.hasAttachment = args.hasAttachment;
+  return criteria;
+}
+
+async function enrichCreateFilterApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<EnrichResult> {
+  const criteria = filterCriteriaFromArgs(args);
+  const addLabelIds = strListArg(args, 'addLabelIds');
+  const removeLabelIds = strListArg(args, 'removeLabelIds');
+  if (!Object.keys(criteria).length) return { ok: false, message: 'at least one filter criterion (from, to, subject, query, negatedQuery, hasAttachment) is required' };
+  if (!addLabelIds.length && !removeLabelIds.length) return { ok: false, message: 'at least one filter action (addLabelIds or removeLabelIds) is required' };
+  const names = await loadLabelNames(req, account);
+  const criteriaText = formatFilterCriteria(criteria);
+  return {
+    ok: true,
+    extra: {
+      approvalSummary: `Create Gmail filter (${criteriaText}) on ${account}`,
+      preview: [
+        { title: 'Match criteria', subtitle: criteriaText },
+        { title: 'Actions', subtitle: formatFilterAction({ addLabelIds, removeLabelIds }, names) },
+      ],
+    },
+  };
+}
+
+async function enrichDeleteFilterApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<EnrichResult> {
+  const filterId = strArg(args, 'filterId');
+  if (!filterId) return { ok: false, message: 'filterId is required' };
+  const res = await req<{ filters: Array<GmailFilter & { account: string }> }>(`/gmail/filters?account=${encodeURIComponent(account)}`).catch(() => null);
+  const found = res?.ok ? res.data.filters.find((f) => f.id === filterId) : undefined;
+  if (!found) {
+    return { ok: true, extra: { approvalSummary: `Delete Gmail filter ${filterId} (${account})`, preview: [{ title: 'Filter ID', subtitle: filterId }] } };
   }
-  return { ...args, account };
+  const names = await loadLabelNames(req, account);
+  const criteriaText = formatFilterCriteria(found.criteria);
+  return {
+    ok: true,
+    extra: {
+      approvalSummary: `Delete Gmail filter (${criteriaText}) on ${account}`,
+      preview: [
+        { title: 'Match criteria', subtitle: criteriaText },
+        { title: 'Actions', subtitle: formatFilterAction(found.action, names) },
+        { title: 'Filter ID', subtitle: filterId },
+      ],
+    },
+  };
+}
+
+type GateEnricher = (req: GoogleRequester, account: string, args: Record<string, unknown>) => Promise<EnrichResult>;
+
+const GATE_ENRICHERS: Record<string, GateEnricher> = {
+  gmail_send: enrichSendApproval,
+  gmail_create_filter: enrichCreateFilterApproval,
+  gmail_delete_filter: enrichDeleteFilterApproval,
+  gmail_trash: async (req, account, args) => ({ ok: true, extra: await enrichTrashApproval(req, account, args) }),
+  gmail_unsubscribe: async (req, account, args) => ({ ok: true, extra: await enrichUnsubscribeApproval(req, account, args) }),
+  calendar_create_event: async (_req, account, args) => {
+    const title = strArg(args, 'summary') || 'event';
+    const start = strArg(args, 'start');
+    return { ok: true, extra: { approvalSummary: `Create calendar event "${title}"${start ? ` (${start})` : ''} on ${account}` } };
+  },
+  calendar_update_event: async (_req, account, args) => {
+    const label = strArg(args, 'summary') ? `"${strArg(args, 'summary')}"` : (strArg(args, 'eventId') || 'event');
+    return { ok: true, extra: { approvalSummary: `Update calendar event ${label} on ${account}` } };
+  },
+  calendar_delete_event: async (_req, account, args) => ({
+    ok: true, extra: { approvalSummary: `Delete calendar event ${strArg(args, 'eventId') || 'event'} on ${account}` },
+  }),
+};
+
+async function enrichGatedArgs(req: GoogleRequester, tool: string, account: string, args: Record<string, unknown>): Promise<{ ok: true; args: Record<string, unknown> } | { ok: false; message: string }> {
+  const enricher = GATE_ENRICHERS[tool];
+  if (!enricher) return { ok: true, args: { ...args, account } };
+  const res = await enricher(req, account, args);
+  return res.ok ? { ok: true, args: { ...args, account, ...res.extra } } : res;
 }
 
 /** Builds the read-only and strictly gated write tools for multi-account Gmail and Google Calendar. */
@@ -373,6 +604,7 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   };
   const regs = mcpToolsToRegistrations(defs, callTool, {
     deferred: defer,
+    gateOptions: (t) => (t.name === 'gmail_send' ? { allowAutoApprove: false } : undefined),
     wrap: (reg, info, isGated) => {
       if (info.annotations?.readOnlyHint) return reg;
       return {
@@ -381,8 +613,10 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
           const rec = args as Record<string, unknown>;
           const target = await resolveWriteAccount(typeof rec.account === 'string' ? rec.account : undefined);
           if (!target.ok) return fail(target.message);
-          const next = isGated ? await enrichGatedArgs(req, info.name, target.email, rec) : { ...rec, account: target.email };
-          return reg.execute(next as never, api, c);
+          if (!isGated) return reg.execute({ ...rec, account: target.email } as never, api, c);
+          const enriched = await enrichGatedArgs(req, info.name, target.email, rec);
+          if (!enriched.ok) return fail(enriched.message);
+          return reg.execute(enriched.args as never, api, c);
         },
       };
     },

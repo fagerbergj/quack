@@ -1,10 +1,11 @@
 import type { GoogleDb } from './db.ts';
 
-// gmail.modify withholds permanent delete (outbound send is omitted at the tool layer, not by scope).
+// gmail.modify covers read, send, drafts, labels, and trash while withholding permanent delete; gmail.settings.basic covers mail filters.
 // Calendar scopes cover calendar list, event CRUD, and freebusy without calendar deletion or sharing.
 export const GOOGLE_SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/gmail.modify',
+  'https://www.googleapis.com/auth/gmail.settings.basic',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
   'https://www.googleapis.com/auth/calendar.freebusy',

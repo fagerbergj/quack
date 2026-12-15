@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
-import { gated } from './gate.ts';
+import { gated, type GatedOptions } from './gate.ts';
 import { appEndpoint, methodNotAllowed } from './http.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
@@ -182,7 +182,12 @@ export function createMcpClient(opts: McpClientOptions) {
 export function mcpToolsToRegistrations(
   tools: readonly McpToolInfo[],
   callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>,
-  opts: { deferred?: boolean; gate?: (tool: McpToolInfo) => boolean; wrap?: (tool: ToolRegistration, info: McpToolInfo, isGated: boolean) => ToolRegistration } = {},
+  opts: {
+    deferred?: boolean;
+    gate?: (tool: McpToolInfo) => boolean;
+    gateOptions?: (tool: McpToolInfo) => GatedOptions | undefined;
+    wrap?: (tool: ToolRegistration, info: McpToolInfo, isGated: boolean) => ToolRegistration;
+  } = {},
 ): ToolRegistration[] {
   const defer = opts.deferred ?? true;
   const shouldGate = opts.gate ?? ((t: McpToolInfo) => Boolean(t.annotations?.destructiveHint));
@@ -202,7 +207,7 @@ export function mcpToolsToRegistrations(
         return { output: [{ type: 'text' as const, text: res.text }], ...(res.isError && { isError: true }) };
       },
     }) as ToolRegistration;
-    const reg = isGated ? gated(base) : base;
+    const reg = isGated ? gated(base, opts.gateOptions?.(t)) : base;
     return opts.wrap ? opts.wrap(reg, t, isGated) : reg;
   });
 }
