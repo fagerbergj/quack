@@ -145,7 +145,6 @@ function fixtureFilter(args: Record<string, unknown>, seq: number) {
 const WRITE_ROUTES: Record<string, (account: string, args: Record<string, unknown>, seq: number) => unknown> = {
   '/gmail/labels': (account, args, seq) => ({ account, id: `Label_${seq}`, name: typeof args.name === 'string' ? args.name : '', created: true }),
   '/gmail/drafts': (account, _args, seq) => ({ draftId: `draft-${seq}`, account }),
-  '/gmail/send': (account, args, seq) => ({ account, messageId: `sent-${seq}`, threadId: args.threadId ?? `th-${seq}`, to: args.to ?? '', subject: args.subject ?? '' }),
   '/gmail/filters': (account, args, seq) => ({ account, filter: fixtureFilter(args, seq) }),
   '/gmail/filters/delete': (account, args) => ({ account, filterId: args.filterId ?? '', deleted: true }),
 };

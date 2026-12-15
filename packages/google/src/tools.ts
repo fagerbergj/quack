@@ -4,16 +4,14 @@ import { appEndpoint, appMcpCaller, deferTools, mcpToolsToRegistrations, registe
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
 import type { CalendarEvent, CalendarInfo } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
-import {
-  resolveReplyFields,
-  type GmailFilter,
-  type GmailFilterAction,
-  type GmailFilterCriteria,
-  type GmailLabel,
-  type MessageDetail,
-  type MessagePreview,
-  type MessageSummary,
-  type ReplyContext,
+import type {
+  GmailFilter,
+  GmailFilterAction,
+  GmailFilterCriteria,
+  GmailLabel,
+  MessageDetail,
+  MessagePreview,
+  MessageSummary,
 } from './gmail.ts';
 import type { UnsubscribeInfo } from './unsubscribe.ts';
 
@@ -105,19 +103,6 @@ const emailMsgParams = obj({
   bcc: opt(str()),
   subject: str(),
   body: str({ description: 'Plain-text email body' }),
-  threadId: opt(str({ description: 'Optional threadId to reply into' })),
-  inReplyTo: opt(str({ description: 'Optional Message-ID header of the message being replied to' })),
-  references: opt(str({ description: 'Optional References header for threading' })),
-}, { open: true });
-
-const sendEmailParams = obj({
-  account: accountParam,
-  to: opt(str({ description: 'Recipient email(s); required for new emails, optional when replyToMessageId or threadId is set (defaults to original Reply-To/From)' })),
-  cc: opt(str()),
-  bcc: opt(str()),
-  subject: opt(str({ description: 'Email subject; required for new emails, auto-prefixed with "Re:" when replying' })),
-  body: str({ description: 'Plain-text email body' }),
-  replyToMessageId: opt(str({ description: 'Optional Gmail messageId to reply to (auto-sets In-Reply-To, References, threadId, and Re: subject)' })),
   threadId: opt(str({ description: 'Optional threadId to reply into' })),
   inReplyTo: opt(str({ description: 'Optional Message-ID header of the message being replied to' })),
   references: opt(str({ description: 'Optional References header for threading' })),
@@ -315,15 +300,6 @@ export function googleMcpTools(req: GoogleRequester): McpToolDef[] {
     writeMcpTool(req, 'gmail_create_draft', 'Create a Gmail draft (reversible; never sends email).', emailMsgParams, '/gmail/drafts', (d) => `Created draft ${String(d.draftId)} in ${String(d.account)}.`, false),
     writeMcpTool(
       req,
-      'gmail_send',
-      'Send a new email or reply to an existing Gmail message/thread (always requires explicit person approval; never auto-approved).',
-      sendEmailParams,
-      '/gmail/send',
-      (d) => `Sent email to ${String(d.to)} ("${String(d.subject)}", id=${String(d.messageId)}, thread=${String(d.threadId)}) from ${String(d.account)}.`,
-      true,
-    ),
-    writeMcpTool(
-      req,
       'gmail_create_filter',
       'Create a Gmail filter rule to automatically label, archive, mark read, or trash incoming mail matching criteria.',
       filterCreateParams,
@@ -442,49 +418,7 @@ const strArg = (args: Record<string, unknown>, key: string): string =>
 const strListArg = (args: Record<string, unknown>, key: string): string[] =>
   (Array.isArray(args[key]) ? args[key].filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map((x) => x.trim()) : []);
 
-function bodyExcerpt(body: string, max = 240): string {
-  const clean = body.trim().replace(/\s+/g, ' ');
-  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
-}
-
 type EnrichResult = { ok: true; extra: { approvalSummary: string; preview?: PreviewRow[] } } | { ok: false; message: string };
-
-function buildSendPreview(account: string, msg: { to: string; cc?: string; bcc?: string; subject: string; body: string }): PreviewRow[] {
-  const rows: PreviewRow[] = [{ title: 'From', subtitle: account }, { title: 'To', subtitle: msg.to }];
-  if (msg.cc) rows.push({ title: 'Cc', subtitle: msg.cc });
-  if (msg.bcc) rows.push({ title: 'Bcc', subtitle: msg.bcc });
-  rows.push({ title: 'Subject', subtitle: msg.subject }, { title: 'Body', subtitle: bodyExcerpt(msg.body) });
-  return rows;
-}
-
-async function loadReplyPreview(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<{ ok: true; ctx?: ReplyContext } | { ok: false; message: string }> {
-  const replyToMessageId = strArg(args, 'replyToMessageId');
-  const threadId = strArg(args, 'threadId');
-  const needThread = Boolean(threadId) && (!strArg(args, 'to') || !strArg(args, 'subject'));
-  if (!replyToMessageId && !needThread) return { ok: true };
-  const payload = { account, includeReplyContext: true, ...(replyToMessageId && { replyToMessageId }), ...(threadId && { threadId }) };
-  const res = await req<{ replyContext: ReplyContext }>('/gmail/preview', payload);
-  return res.ok ? { ok: true, ctx: res.data.replyContext } : res;
-}
-
-async function enrichSendApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<EnrichResult> {
-  const loaded = await loadReplyPreview(req, account, args);
-  if (!loaded.ok) return loaded;
-  let resolved: ReturnType<typeof resolveReplyFields>;
-  try {
-    resolved = resolveReplyFields({
-      to: strArg(args, 'to'), cc: strArg(args, 'cc'), bcc: strArg(args, 'bcc'),
-      subject: strArg(args, 'subject'), body: typeof args.body === 'string' ? args.body : '',
-      replyToMessageId: strArg(args, 'replyToMessageId'), threadId: strArg(args, 'threadId'),
-      inReplyTo: strArg(args, 'inReplyTo'), references: strArg(args, 'references'),
-    }, loaded.ctx);
-  } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) };
-  }
-  const isReply = [args.replyToMessageId, args.threadId, args.inReplyTo].some((v) => typeof v === 'string' && Boolean(v.trim()));
-  const verb = isReply ? 'Reply to' : 'Send email to';
-  return { ok: true, extra: { approvalSummary: `${verb} ${resolved.to}: ${resolved.subject}`, preview: buildSendPreview(account, resolved) } };
-}
 
 async function loadLabelNames(req: GoogleRequester, account: string): Promise<Map<string, string>> {
   const res = await req<{ labels: Array<GmailLabel & { account: string }> }>(`/gmail/labels?account=${encodeURIComponent(account)}`).catch(() => null);
@@ -547,7 +481,6 @@ async function enrichDeleteFilterApproval(req: GoogleRequester, account: string,
 type GateEnricher = (req: GoogleRequester, account: string, args: Record<string, unknown>) => Promise<EnrichResult>;
 
 const GATE_ENRICHERS: Record<string, GateEnricher> = {
-  gmail_send: enrichSendApproval,
   gmail_create_filter: enrichCreateFilterApproval,
   gmail_delete_filter: enrichDeleteFilterApproval,
   gmail_trash: async (req, account, args) => ({ ok: true, extra: await enrichTrashApproval(req, account, args) }),
@@ -604,7 +537,6 @@ export function googleTools(opts: GoogleToolsOptions = {}): ToolRegistration[] {
   };
   const regs = mcpToolsToRegistrations(defs, callTool, {
     deferred: defer,
-    gateOptions: (t) => (t.name === 'gmail_send' ? { allowAutoApprove: false } : undefined),
     wrap: (reg, info, isGated) => {
       if (info.annotations?.readOnlyHint) return reg;
       return {

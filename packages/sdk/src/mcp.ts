@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
-import { gated, type GatedOptions } from './gate.ts';
+import { gated } from './gate.ts';
 import { appEndpoint, methodNotAllowed } from './http.ts';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
@@ -185,7 +185,6 @@ export function mcpToolsToRegistrations(
   opts: {
     deferred?: boolean;
     gate?: (tool: McpToolInfo) => boolean;
-    gateOptions?: (tool: McpToolInfo) => GatedOptions | undefined;
     wrap?: (tool: ToolRegistration, info: McpToolInfo, isGated: boolean) => ToolRegistration;
   } = {},
 ): ToolRegistration[] {
@@ -207,7 +206,7 @@ export function mcpToolsToRegistrations(
         return { output: [{ type: 'text' as const, text: res.text }], ...(res.isError && { isError: true }) };
       },
     }) as ToolRegistration;
-    const reg = isGated ? gated(base, opts.gateOptions?.(t)) : base;
+    const reg = isGated ? gated(base) : base;
     return opts.wrap ? opts.wrap(reg, t, isGated) : reg;
   });
 }

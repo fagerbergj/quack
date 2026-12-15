@@ -113,11 +113,6 @@ const emailPayload = (b: JsonBody) => ({
   threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
 });
 
-const sendPayload = (b: JsonBody) => ({
-  to: optStr(b.to), cc: optStr(b.cc), bcc: optStr(b.bcc), subject: optStr(b.subject), body: reqStr(b.body, 'body'),
-  replyToMessageId: optStr(b.replyToMessageId), threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
-});
-
 const filterPayload = (b: JsonBody) => ({
   criteria: {
     from: optStr(b.from),
@@ -365,10 +360,6 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const b = await readJson(req);
       sendJson(res, 201, await gmail.createDraft(pickOne(optStr(b.account)).email, emailPayload(b)));
     }],
-    ['POST', /^\/gmail\/send$/, async (req, res) => {
-      const b = await readJson(req);
-      sendJson(res, 200, await gmail.send(pickOne(optStr(b.account)).email, sendPayload(b)));
-    }],
     ['*', /^\/gmail\/filters$/, listOrCreateRoute(
       'filters',
       (email) => gmail.listFilters(email),
@@ -393,11 +384,6 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     ['POST', /^\/gmail\/preview$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
-      if (b.includeReplyContext === true) {
-        const replyContext = await gmail.replyContext(acct.email, { replyToMessageId: optStr(b.replyToMessageId), threadId: optStr(b.threadId) });
-        sendJson(res, 200, { account: acct.email, replyContext });
-        return;
-      }
       if (b.includeUnsubscribe === true && optStr(b.messageId)) {
         const meta = await gmail.unsubscribeMeta(acct.email, optStr(b.messageId)!);
         sendJson(res, 200, { account: acct.email, items: [{ id: meta.messageId, from: meta.from, subject: meta.subject, unsubscribe: meta.unsubscribe }] });
