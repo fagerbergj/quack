@@ -3,7 +3,10 @@ import type { Context } from '@earendil-works/chord/context';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, defineTool, ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { extractText, getDocumentProxy } from 'unpdf';
+import { htmlToText } from './html.ts';
 import { safeGet } from './net.ts';
+
+export { htmlToText };
 
 export type ResearchConfig = {
   /** Exa's API origin; tests point it at a fake server. */
@@ -44,35 +47,14 @@ async function stored(api: ToolExecutionApi, id: string, ctx: Context) {
 
 const error = (text: string) => ({ output: [{ type: 'text' as const, text }], isError: true });
 
-const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-const decode = (s: string) => s.replace(/&(#x?[0-9a-f]+|\w+);/gi, (m, e: string) => {
-  if (e[0] !== '#') return ENTITIES[e.toLowerCase()] ?? m;
-  const code = e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-  return code > 0 && code < 0x110000 ? String.fromCodePoint(code) : m;
-});
-
-// shortcut: regex stripping, no readability pass or script-rendered content; upgrade if pages come back as nav boilerplate.
-export function htmlToText(html: string): string {
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1];
-  const body = html
-    .replace(/<(script|style|noscript|svg|head|title)\b[\s\S]*?<\/\1>/gi, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    // Opening and closing block tags both break the line (a run of them breaks it once), or a <summary> label fuses with the quote under it; inline tags vanish so words stay whole.
-    .replace(/<\/?t[dh]\b[^>]*>/gi, ' ')
-    .replace(/(?:\s*<\/?(?:p|div|br|hr|li|[duo]l|d[dt]|h[1-6]|tr|t(?:able|head|body|foot)|caption|blockquote|pre|figure|figcaption|details|summary|section|article|aside|header|footer|nav|main|address|form|fieldset|legend)\b[^>]*>)+\s*/gi, '\n')
-    .replace(/<[^>]+>/g, '');
-  const text = decode(body).replace(/[ \t\f\r]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  return title ? `${decode(title).trim()}\n\n${text}` : text;
-}
-
 async function pdfToText(body: Buffer): Promise<string> {
   const pdf = await getDocumentProxy(new Uint8Array(body));
   return (await extractText(pdf, { mergePages: true })).text;
 }
 
-async function toText(body: Buffer, contentType: string): Promise<string> {
+async function toText(body: Buffer, contentType: string, url?: string): Promise<string> {
   if (/pdf/i.test(contentType) || body.subarray(0, 5).toString() === '%PDF-') return pdfToText(body);
-  if (/html/i.test(contentType)) return htmlToText(body.toString('utf8'));
+  if (/html/i.test(contentType)) return htmlToText(body.toString('utf8'), url);
   if (/^text\/|json|xml/i.test(contentType)) return body.toString('utf8');
   throw new Error(`cannot read ${contentType || 'an unknown content type'}; only HTML, PDF and text are supported`);
 }
@@ -104,7 +86,7 @@ export function webFetchTool(config: ResearchConfig, isPublic?: (ip: string) => 
       const proxy = !isPublic ? process.env.QUACK_EVAL_FETCH_PROXY : undefined;
       const got = await safeGet(url, { maxBytes: config.maxFetchBytes ?? 5_000_000, timeoutMs: 20_000, isPublic, proxy });
       if (got.status >= 400) return { failed: `${got.url} answered ${got.status}` };
-      const text = await toText(got.body, got.contentType);
+      const text = await toText(got.body, got.contentType, got.url);
       return { text, record: { url: got.url, ...(got.url !== url && { asked: url }), fetchedAt: 0, hash: createHash('sha256').update(got.body).digest('hex'), chars: text.length } };
     } catch (err) {
       return { failed: `cannot fetch ${url}: ${(err as Error).message}` };
