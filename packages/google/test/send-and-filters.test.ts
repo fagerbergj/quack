@@ -129,6 +129,10 @@ test('gmail_send enforces allowAutoApprove: false, shows rich previews, and auto
     assert.equal(missingSubj.isError, true);
     assert.match(textOf(missingSubj), /subject is required/i);
 
+    // Direct HTTP validation errors map to HTTP 400 rather than 500.
+    assert.equal((await appFetch('http://g.test/gmail/send', { method: 'POST', body: JSON.stringify({ account: 'me@gmail.com', subject: 'Hi', body: 'Hello' }) })).status, 400);
+    assert.equal((await appFetch('http://g.test/gmail/send', { method: 'POST', body: JSON.stringify({ account: 'me@gmail.com', to: 'a@b.com', body: 'Hello' }) })).status, 400);
+
     const faux = fauxProvider({ models: [{ id: 'faux-send' }] });
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall('gmail_send', {
@@ -268,6 +272,10 @@ test('Gmail filter tools list, create, and delete filters behind human approval 
     const noAction = await byName('gmail_create_filter').execute({ from: 'billing@vendor.example' } as never, {} as never, {} as never);
     assert.equal(noAction.isError, true);
     assert.match(textOf(noAction), /at least one filter action/);
+
+    // Direct HTTP validation errors map to HTTP 400 rather than 500.
+    assert.equal((await appFetch('http://g.test/gmail/filters', { method: 'POST', body: JSON.stringify({ account: 'me@gmail.com', addLabelIds: ['Label_1'] }) })).status, 400);
+    assert.equal((await appFetch('http://g.test/gmail/filters', { method: 'POST', body: JSON.stringify({ account: 'me@gmail.com', from: 'a@b.com' }) })).status, 400);
 
     const faux = fauxProvider({ models: [{ id: 'faux-filters' }] });
     faux.setResponses([

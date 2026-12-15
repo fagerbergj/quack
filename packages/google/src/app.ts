@@ -118,27 +118,20 @@ const sendPayload = (b: JsonBody) => ({
   replyToMessageId: optStr(b.replyToMessageId), threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
 });
 
-const filterPayload = (b: JsonBody) => {
-  const sizeComparison: 'larger' | 'smaller' | undefined =
-    b.sizeComparison === 'larger' || b.sizeComparison === 'smaller' ? b.sizeComparison : undefined;
-  return {
-    criteria: {
-      from: optStr(b.from),
-      to: optStr(b.to),
-      subject: optStr(b.subject),
-      query: optStr(b.query),
-      negatedQuery: optStr(b.negatedQuery),
-      ...(typeof b.hasAttachment === 'boolean' && { hasAttachment: b.hasAttachment }),
-      ...(typeof b.excludeChats === 'boolean' && { excludeChats: b.excludeChats }),
-      ...(typeof b.size === 'number' && { size: b.size }),
-      ...(sizeComparison && { sizeComparison }),
-    },
-    action: {
-      addLabelIds: strArray(b.addLabelIds),
-      removeLabelIds: strArray(b.removeLabelIds),
-    },
-  };
-};
+const filterPayload = (b: JsonBody) => ({
+  criteria: {
+    from: optStr(b.from),
+    to: optStr(b.to),
+    subject: optStr(b.subject),
+    query: optStr(b.query),
+    negatedQuery: optStr(b.negatedQuery),
+    ...(typeof b.hasAttachment === 'boolean' && { hasAttachment: b.hasAttachment }),
+  },
+  action: {
+    addLabelIds: strArray(b.addLabelIds),
+    removeLabelIds: strArray(b.removeLabelIds),
+  },
+});
 
 type GoogleApiErrorBody = {
   error?: string | {
@@ -224,7 +217,7 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     if (!res.ok) {
       const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
       if (isInsufficientScope(res.status, data, msg)) {
-        throw httpErr(403, `Google account ${email} is missing required Gmail permissions (${msg ?? 'insufficientPermissions'}). Reconnect this account on #/google to grant the updated scopes.`);
+        throw httpErr(403, `Google account ${email} is missing required permissions (${msg ?? 'insufficientPermissions'}). Reconnect this account on #/google to grant the updated scopes.`);
       }
       throw httpErr(res.status >= 500 ? 502 : res.status, msg ?? `Google API returned HTTP ${res.status}`);
     }

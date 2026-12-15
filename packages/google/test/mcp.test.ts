@@ -223,6 +223,15 @@ test('googleEvalService serves pinned fixture over /apps/google/mcp and a2uiRubr
     assert.match(eventsRes.text, /Dentist/);
     const mailRes = await client.callTool('gmail_search', { query: 'is:unread' });
     assert.match(mailRes.text, /Invoice due/);
+    const listFiltersRes = await client.callTool('gmail_list_filters', {});
+    assert.equal(listFiltersRes.isError, false);
+    assert.match(listFiltersRes.text, /No Gmail filters found/);
+    const createFilterRes = await client.callTool('gmail_create_filter', { from: 'news@example.com', removeLabelIds: ['INBOX'] });
+    assert.equal(createFilterRes.isError, false);
+    assert.match(createFilterRes.text, /Created Gmail filter flt-1.*from:news@example\.com/);
+    const createLabelRes = await client.callTool('gmail_create_label', { name: 'Receipts' });
+    assert.equal(createLabelRes.isError, false);
+    assert.match(createLabelRes.text, /Created label "Receipts"/);
 
     const goodSurface = JSON.stringify(buildA2uiSurface({
       title: 'Morning Briefing',

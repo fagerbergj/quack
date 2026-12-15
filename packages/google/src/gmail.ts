@@ -1,3 +1,4 @@
+import { HttpError } from '@quack/sdk';
 import { parseUnsubscribeHeaders, type UnsubscribeInfo } from './unsubscribe.ts';
 
 export type AuthFetcher = <T>(email: string, url: string, init?: RequestInit) => Promise<T>;
@@ -129,7 +130,7 @@ export function extractBody(payload: MimePart | undefined): { body: string; trun
 }
 
 function cleanHeader(name: string, value: string): string {
-  if (/[\r\n]/.test(value)) throw new Error(`${name} must not contain newline characters`);
+  if (/[\r\n]/.test(value)) throw new HttpError(400, `${name} must not contain newline characters`);
   return value.trim();
 }
 
@@ -243,11 +244,11 @@ export function resolveReplyFields(input: SendEmailInput, ctx?: ReplyContext): {
   to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string;
 } {
   const to = firstText(input.to, ctx?.replyTo, ctx?.from);
-  if (!to) throw new Error('to is required');
+  if (!to) throw new HttpError(400, 'to is required');
   const isReply = [input.replyToMessageId, input.threadId, input.inReplyTo, ctx?.messageId].some(Boolean);
   const rawSubject = firstText(input.subject, ctx?.subject);
-  if (!rawSubject && !isReply) throw new Error('subject is required');
-  if (!input.body.trim()) throw new Error('body is required');
+  if (!rawSubject && !isReply) throw new HttpError(400, 'subject is required');
+  if (!input.body.trim()) throw new HttpError(400, 'body is required');
   const out: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string } = {
     to,
     subject: isReply ? ensureRePrefix(rawSubject) : rawSubject,
@@ -378,14 +379,14 @@ export function createGmailClient(call: AuthFetcher) {
     async createFilter(account: string, input: { criteria: GmailFilterCriteria; action: GmailFilterAction }): Promise<{ account: string; filter: GmailFilter }> {
       const criteria = cleanFilterCriteria(input.criteria);
       const action = cleanFilterAction(input.action);
-      if (!Object.keys(criteria).length) throw new Error('at least one filter criterion (from, to, subject, query, negatedQuery, hasAttachment) is required');
-      if (!action.addLabelIds?.length && !action.removeLabelIds?.length) throw new Error('at least one filter action (addLabelIds or removeLabelIds) is required');
+      if (!Object.keys(criteria).length) throw new HttpError(400, 'at least one filter criterion (from, to, subject, query, negatedQuery, hasAttachment) is required');
+      if (!action.addLabelIds?.length && !action.removeLabelIds?.length) throw new HttpError(400, 'at least one filter action (addLabelIds or removeLabelIds) is required');
       const res = await call<GmailFilter>(account, `${GMAIL_BASE}/settings/filters`, { method: 'POST', body: JSON.stringify({ criteria, action }) });
       return { account, filter: { id: res.id, criteria: res.criteria ?? criteria, action: res.action ?? action } };
     },
     async deleteFilter(account: string, rawFilterId: string): Promise<{ account: string; filterId: string; deleted: true }> {
       const filterId = rawFilterId.trim();
-      if (!filterId) throw new Error('filterId is required');
+      if (!filterId) throw new HttpError(400, 'filterId is required');
       await call<void>(account, `${GMAIL_BASE}/settings/filters/${encodeURIComponent(filterId)}`, { method: 'DELETE' });
       return { account, filterId, deleted: true };
     },

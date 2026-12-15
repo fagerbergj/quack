@@ -82,7 +82,7 @@ const fullAccounts = (pin: GoogleEvalFixture): PublicAccount[] =>
     scopes: a.scopes ?? [], connectedAt: a.connectedAt ?? 0, lastError: a.lastError ?? null,
   }));
 
-function handleGmailRead(base: string, body: Record<string, unknown>, pin: GoogleEvalFixture, defaultEmail: string): unknown {
+function handleGmailRead(base: string, body: Record<string, unknown>, isGet: boolean, pin: GoogleEvalFixture, defaultEmail: string): unknown {
   const accounts = pin.accounts ?? [];
   if (base === '/gmail/search') {
     const query = typeof body.query === 'string' ? body.query.toLowerCase() : '';
@@ -98,11 +98,11 @@ function handleGmailRead(base: string, body: Record<string, unknown>, pin: Googl
     }));
     return { account: detail[0]?.account ?? defaultEmail, messages: detail };
   }
-  if (base === '/gmail/labels') {
+  if (isGet && base === '/gmail/labels') {
     const labels = pin.labels ?? [{ id: 'INBOX', name: 'INBOX', type: 'system', account: defaultEmail }];
     return { labels: labels.map((l) => ({ ...l, account: l.account || defaultEmail })) };
   }
-  if (base === '/gmail/filters') return { filters: [] };
+  if (isGet && base === '/gmail/filters') return { filters: [] };
   return undefined;
 }
 
@@ -122,19 +122,37 @@ function handleCalendarRead(base: string, body: Record<string, unknown>, pin: Go
   return undefined;
 }
 
-function handleReadRoute(path: string, body: Record<string, unknown>, pin: GoogleEvalFixture): unknown {
+function handleReadRoute(path: string, body: Record<string, unknown>, isGet: boolean, pin: GoogleEvalFixture): unknown {
   const accounts = fullAccounts(pin);
   const defaultEmail = accounts[0]?.email ?? 'user@example.com';
   const base = path.split('?')[0]!;
   if (base === '/accounts') return { accounts };
-  return handleGmailRead(base, body, pin, defaultEmail) ?? handleCalendarRead(base, body, pin, defaultEmail);
+  return handleGmailRead(base, body, isGet, pin, defaultEmail) ?? handleCalendarRead(base, body, pin, defaultEmail);
 }
 
+function fixtureFilter(args: Record<string, unknown>, seq: number) {
+  const criteria: Record<string, unknown> = {};
+  for (const k of ['from', 'to', 'subject', 'query', 'negatedQuery'] as const) {
+    if (typeof args[k] === 'string' && args[k]) criteria[k] = args[k];
+  }
+  if (typeof args.hasAttachment === 'boolean') criteria.hasAttachment = args.hasAttachment;
+  const action: Record<string, unknown> = {};
+  if (Array.isArray(args.addLabelIds)) action.addLabelIds = args.addLabelIds;
+  if (Array.isArray(args.removeLabelIds)) action.removeLabelIds = args.removeLabelIds;
+  return { id: `flt-${seq}`, criteria, action };
+}
+
+const WRITE_ROUTES: Record<string, (account: string, args: Record<string, unknown>, seq: number) => unknown> = {
+  '/gmail/labels': (account, args, seq) => ({ account, id: `Label_${seq}`, name: typeof args.name === 'string' ? args.name : '', created: true }),
+  '/gmail/drafts': (account, _args, seq) => ({ draftId: `draft-${seq}`, account }),
+  '/gmail/send': (account, args, seq) => ({ account, messageId: `sent-${seq}`, threadId: args.threadId ?? `th-${seq}`, to: args.to ?? '', subject: args.subject ?? '' }),
+  '/gmail/filters': (account, args, seq) => ({ account, filter: fixtureFilter(args, seq) }),
+  '/gmail/filters/delete': (account, args) => ({ account, filterId: args.filterId ?? '', deleted: true }),
+};
+
 function handleWriteRoute(path: string, account: string, args: Record<string, unknown>, seq: number): unknown {
-  if (path === '/gmail/drafts') return { draftId: `draft-${seq}`, account };
-  if (path === '/gmail/send') return { account, messageId: `sent-${seq}`, threadId: args.threadId ?? `th-${seq}`, to: args.to ?? '', subject: args.subject ?? '' };
-  if (path === '/gmail/filters') return { account, filter: { id: `flt-${seq}`, criteria: {}, action: {} } };
-  if (path === '/gmail/filters/delete') return { account, filterId: args.filterId ?? '', deleted: true };
+  const handler = WRITE_ROUTES[path];
+  if (handler) return handler(account, args, seq);
   if (path.startsWith('/calendar/events/')) {
     const id = args.eventId ?? `ev-${seq}`;
     return { account, eventId: id, event: { id, account, calendarId: args.calendarId ?? 'primary', summary: args.summary ?? '', start: args.start ?? '', end: args.end ?? '', attendees: [] } };
@@ -145,8 +163,9 @@ function handleWriteRoute(path: string, account: string, args: Record<string, un
 function fixtureRequester(pin: GoogleEvalFixture, captured: unknown[]): GoogleRequester {
   const defaultEmail = pin.accounts[0]?.email ?? 'user@example.com';
   return async <T>(path: string, body?: unknown) => {
+    const isGet = body === undefined;
     const args = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
-    const read = handleReadRoute(path, args, pin);
+    const read = handleReadRoute(path, args, isGet, pin);
     if (read !== undefined) return { ok: true, data: read as T };
     captured.push({ path, body: args });
     const account = typeof args.account === 'string' && args.account ? args.account : defaultEmail;
