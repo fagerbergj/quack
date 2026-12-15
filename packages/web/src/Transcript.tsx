@@ -3,7 +3,7 @@ import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-wor
 import { Thumbs, type Img } from './Attach.tsx';
 import { EXTENSIONS } from './extensions/index.ts';
 import { ledger, LedgerItem } from './Artifacts.tsx';
-import type { SealedArtifact } from './api.ts';
+import type { AutoApproved, SealedArtifact } from './api.ts';
 import type { MarkOf } from './delivered.ts';
 import { Args } from './JsonView.tsx';
 import { Markdown } from './Markdown.tsx';
@@ -11,13 +11,17 @@ import { Duck } from './Pond.tsx';
 import { same } from './same.ts';
 import { duration as formatDuration } from './sessions.ts';
 import { ToolCallExtra } from './slots.tsx';
+import { Badge } from './ui/index.ts';
 import type { View } from './view.ts';
 
 // Session view: user bubble, plain assistant prose, ONE collapsed activity line per run of work (thinking, tools),
 // thin muted status lines (compacted); cards only for attention. 20px between turns, 8px inside; 14.5/13/12 type.
 
 type Call = Extract<AssistantMessage['content'][number], { type: 'toolCall' }>;
-type Step = { t: 'think'; text: string } | { t: 'call'; call: Call; result?: ToolResultMessage } | { t: 'orphan'; result: ToolResultMessage };
+type Step =
+  | { t: 'think'; text: string }
+  | { t: 'call'; call: Call; result?: ToolResultMessage; autoApproved?: AutoApproved }
+  | { t: 'orphan'; result: ToolResultMessage; autoApproved?: AutoApproved };
 type Item =
   | { k: 'user'; key: string; m: Message }
   | { k: 'compact'; key: string; m: Message }
@@ -69,18 +73,25 @@ function Body({ body, markdown }: { body: string; markdown?: boolean }) {
   );
 }
 
-function CallRow({ call, result }: { call: Call; result?: ToolResultMessage }) {
+function CallRow({ call, result, autoApproved }: { call: Call; result?: ToolResultMessage; autoApproved?: AutoApproved }) {
   const out = result && text(result.content);
   const note = !result ? 'running' : result.isError ? 'error' : chars(out!.length);
+  const reason = autoApproved?.reason?.trim();
   return (
     <details className="text-[13px]">
       <summary className={sum}>
         <Chevron />
         <span className="font-mono text-[12px] text-ink">{call.name}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">{hint(call.arguments)}</span>
+        {autoApproved && <Badge tone="accent" className="whitespace-nowrap" title={reason || 'Auto-approved'}>Auto-approved</Badge>}
         <span className={`whitespace-nowrap ${result?.isError ? 'text-danger' : meta}`}>{note}</span>
       </summary>
       <div className="mb-2 ml-[18px] flex flex-col gap-2">
+        {reason && (
+          <p className="m-0 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-[12px] leading-relaxed text-ink-2">
+            <span className="font-medium text-accent-ink">Rationale:</span> {reason}
+          </p>
+        )}
         {call.argumentsError === undefined ? <Args value={call.arguments} /> : <Body body={call.argumentsError} />}
         {out !== undefined && <Body body={out} markdown={!result!.isError && MD_START.test(out)} />}
         <ToolCallExtra name={call.name} details={result?.details} />
@@ -104,18 +115,20 @@ function Activity({ start, steps }: { start: number; steps: Step[] }) {
   const [all, setAll] = useState(false);
   const shown = all ? steps : steps.slice(0, SHOWN);
   const names = steps.flatMap((s) => (s.t === 'call' ? [s.call.name] : s.t === 'orphan' ? [s.result.toolName] : []));
+  const autoCount = steps.filter((s) => s.t !== 'think' && s.autoApproved).length;
   const parts = [names.length ? `Worked${duration(start, steps)}` : 'Thought', names.length ? `${names.length} ${names.length === 1 ? 'tool' : 'tools'}` : '', countBy(names)].filter(Boolean);
   return (
     <details>
       <summary className={`${sum} ${meta} hover:text-ink`}>
         <Chevron />
         <span className="min-w-0 truncate">{parts.join(' · ')}</span>
+        {autoCount > 0 && <Badge tone="accent" className="whitespace-nowrap">{`${autoCount} auto-approved`}</Badge>}
       </summary>
       <div className="mt-1.5 ml-1.5 flex flex-col gap-1 border-l-2 border-line pl-4">
         {shown.map((s, i) => {
           if (s.t === 'think') return <p key={i} className="m-0 text-[13px] whitespace-pre-wrap text-muted italic">{s.text}</p>;
-          if (s.t === 'call') return <CallRow key={s.call.id} call={s.call} result={s.result} />;
-          return <CallRow key={i} call={{ type: 'toolCall', id: s.result.toolCallId, name: s.result.toolName, arguments: {} }} result={s.result} />;
+          if (s.t === 'call') return <CallRow key={s.call.id} call={s.call} result={s.result} autoApproved={s.autoApproved} />;
+          return <CallRow key={i} call={{ type: 'toolCall', id: s.result.toolCallId, name: s.result.toolName, arguments: {} }} result={s.result} autoApproved={s.autoApproved} />;
         })}
         {steps.length > shown.length && <button type="button" onClick={() => setAll(true)} className={`min-h-11 self-start text-left lg:min-h-0 ${quiet}`}>{`+ ${steps.length - shown.length} more`}</button>}
       </div>
@@ -200,11 +213,13 @@ function RowView({ item, meta, load, running, onOpen, markOf }: RowProps): React
 // Every commit resends the transcript as fresh objects, so a row compares its item by value: only the streaming row and changed ones render.
 const Row = memo(RowView, (p, n) => same(p.meta, n.meta) && p.load === n.load && p.running === n.running && p.onOpen === n.onOpen && p.markOf === n.markOf && same(p.item, n.item));
 
-function blocks(m: AssistantMessage, key: string, results: Map<string, ToolResultMessage>): (Item | Step)[] {
+function blocks(m: AssistantMessage, key: string, results: Map<string, ToolResultMessage>, autoByCall: Map<string, AutoApproved>): (Item | Step)[] {
   const out: (Item | Step)[] = m.content.flatMap((b, i): (Item | Step)[] => {
     if (b.type === 'thinking') return b.thinking.trim() ? [{ t: 'think', text: b.thinking }] : [];
     if (b.type === 'text') return b.text.trim() ? [{ k: 'prose', key: `${key}:${i}`, text: b.text }] : [];
-    return b.type === 'toolCall' ? [{ t: 'call', call: b, result: results.get(b.id) }] : [];
+    if (b.type !== 'toolCall') return [];
+    const autoApproved = autoByCall.get(b.id);
+    return [{ t: 'call', call: b, result: results.get(b.id), ...(autoApproved && { autoApproved }) }];
   });
   return m.errorMessage ? [{ k: 'error', key: `${key}:err`, text: m.errorMessage }, ...out] : out;
 }
@@ -215,7 +230,22 @@ type Msg = { key: string; m: Message; userKind: 'user' | 'compact' | 'subagent';
 // Each sealed version goes in before the first message that came after it, ending any run of work it interrupts.
 const NONE: Meta = [];
 const NO_ARTIFACTS: SealedArtifact[] = [];
+const NO_AUTO_APPROVED: AutoApproved[] = [];
 const ignore = () => undefined;
+
+function autoApprovedByCall(items: View['items'], autoApproved: readonly AutoApproved[]): Map<string, AutoApproved> {
+  const byCall = new Map<string, AutoApproved>();
+  if (!autoApproved.length) return byCall;
+  const byTask = new Map(autoApproved.map((a) => [a.id, a] as const));
+  for (const a of autoApproved) if (a.callId) byCall.set(a.callId, a);
+  // Sessions recorded before `callId` was stored on Approvals still match via the tool-result entry's `byTaskId`.
+  for (const it of items) {
+    if (it.kind !== 'entry' || it.entry.byTaskId === undefined) continue;
+    const hit = byTask.get(String(it.entry.byTaskId));
+    if (hit) for (const m of it.entry.model ?? []) if (m.role === 'toolResult') byCall.set(m.toolCallId, hit);
+  }
+  return byCall;
+}
 
 function userKindOf(entry: { kind?: string; data?: unknown }): { userKind: Msg['userKind']; subagentOk: boolean } {
   if (entry.kind === 'pi.compaction') return { userKind: 'compact', subagentOk: true };
@@ -223,7 +253,8 @@ function userKindOf(entry: { kind?: string; data?: unknown }): { userKind: Msg['
   return { userKind: 'user', subagentOk: true };
 }
 
-function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[]): Item[] {
+function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[], autoApproved: readonly AutoApproved[]): Item[] {
+  const autoByCall = autoApprovedByCall(view.items, autoApproved);
   const seq = view.items.flatMap((it, i): (Msg | Item)[] => {
     if (it.kind === 'earlier') return [{ k: 'earlier', key: 'earlier' }];
     if (it.kind === 'gap') return [{ k: 'gap', key: `gap:${i}`, after: it.after, upTo: it.upTo }];
@@ -257,16 +288,19 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
     const { key, m, userKind, subagentOk } = x;
     seal(m.timestamp);
     if (m.role === 'user') items.push(userKind === 'subagent' ? { k: 'subagent', key, m, ok: subagentOk } : { k: userKind, key, m });
-    else if (m.role === 'assistant') blocks(m, key, results).forEach((x) => add(m.timestamp, x));
-    else if (m.role === 'toolResult' && !called.has(m.toolCallId)) add(m.timestamp, { t: 'orphan', result: m });
+    else if (m.role === 'assistant') blocks(m, key, results, autoByCall).forEach((x) => add(m.timestamp, x));
+    else if (m.role === 'toolResult' && !called.has(m.toolCallId)) {
+      const hit = autoByCall.get(m.toolCallId);
+      add(m.timestamp, { t: 'orphan', result: m, ...(hit && { autoApproved: hit }) });
+    }
   }
   seal(Infinity);
   return items;
 }
 
-export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, running = false, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; running?: boolean; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
+export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, autoApproved = NO_AUTO_APPROVED, running = false, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; autoApproved?: readonly AutoApproved[]; running?: boolean; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
   const { items: viewItems, partial } = view;
-  const items = useMemo(() => build({ items: viewItems, partial }, artifacts), [viewItems, partial, artifacts]);
+  const items = useMemo(() => build({ items: viewItems, partial }, artifacts, autoApproved), [viewItems, partial, artifacts, autoApproved]);
   // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.
   return (
     <div role="log" aria-label="Transcript" aria-busy={view.partial !== undefined} className="flex min-w-0 flex-col gap-5">

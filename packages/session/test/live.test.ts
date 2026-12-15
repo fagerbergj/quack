@@ -8,8 +8,8 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { Artifacts, decide, gated, modelWait, person } from '@quack/sdk';
-import { createSessionServer, openSession } from '../src/index.ts';
+import { Approvals, Artifacts, createAutoApprover, decide, gated, modelWait, person, registerAutoApprover } from '@quack/sdk';
+import { createSessionServer, openSession, snapshotFrames } from '../src/index.ts';
 import { nextFrame, runEnded } from './ws-helpers.ts';
 
 test('shutdown closes the server while a page holds its live socket open', async () => {
@@ -228,4 +228,91 @@ test('a gated call\'s approval and each sealed artifact ride the socket the mome
   ws.close();
   await new Promise((r) => server.close(r));
   await session.close();
+});
+
+test('auto-approved verdicts ride the standing frame on live sockets and stopped snapshots, excluding human or withdrawn verdicts', async () => {
+  const trash = gated(defineTool({ name: 'gmail_trash', description: 'trash', parameters: obj({ id: str() }, { open: true }), execute: async () => ({ output: [{ type: 'text', text: 'trashed' }] }) }));
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  const call = fauxToolCall('gmail_trash', { id: 'm-1' });
+  faux.setResponses([fauxAssistantMessage(call, { stopReason: 'toolUse' }), fauxAssistantMessage('Done.')]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const own = await mkdtemp(join(tmpdir(), 'quack-live-auto-'));
+  after(() => rm(own, { recursive: true, force: true }));
+  const unregister = registerAutoApprover(createAutoApprover({
+    isEnabled: () => true,
+    resolver: { id: 'clef/clef', async resolve() { return { choice: 'approve', confidence: 0.96, reason: 'User explicitly requested trashing m-1.' }; } },
+  }));
+  const session = await openSession({ dir: own, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'demo', tools: [trash] })] } });
+  const server = createSessionServer(session).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const port = (server.address() as AddressInfo).port;
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  try {
+    const initial = await nextFrame(ws, (f) => f.type === 'standing');
+    assert.equal('autoApproved' in initial, false);
+
+    // Seed non-auto verdicts to verify only `{ kind: 'auto' }` approvals are exposed.
+    await session.root.commit(async (tx) => {
+      const items = (await tx.doc(Approvals, session.root.id)).items;
+      items['human-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: 'ok', by: { kind: 'person', name: 'jason' }, at: 2 }, executing: true, done: true, callId: 'c-human' };
+      items['legacy-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: null, by: 'jason', at: 2 }, executing: true, done: true, callId: 'c-legacy' };
+      items['rejected-1'] = { tool: 'gmail_send', args: {}, requestedAt: 1, verdict: { decision: 'reject', reason: 'nope', by: { kind: 'checks' }, at: 2 }, executing: false, done: false, callId: 'c-rej' };
+      items['withdrawn-1'] = { tool: 'gmail_trash', args: {}, requestedAt: 1, verdict: { decision: 'approve', reason: '[clef/clef] ok', by: { kind: 'auto' }, at: 2 }, executing: false, done: false, withdrawn: { at: 3, reason: 'steered', supersededBy: null }, callId: 'c-withdrawn' };
+    }, BACKGROUND_CONTEXT);
+
+    const gotAuto = nextFrame(ws, (f) => f.type === 'standing' && Array.isArray(f.autoApproved) && f.autoApproved.length === 1);
+    const ended = nextFrame(ws, runEnded());
+    await fetch(`http://127.0.0.1:${port}/invocations`, { method: 'POST', body: JSON.stringify({ input: 'Please trash m-1' }) });
+    const standing = await gotAuto;
+    await ended;
+
+    assert.equal(standing.approvals.length, 0);
+    assert.equal(standing.autoApproved?.length, 1);
+    const [auto] = standing.autoApproved!;
+    assert.equal(auto!.callId, call.id);
+    assert.equal(auto!.tool, 'gmail_trash');
+    assert.equal(auto!.reason, '[clef/clef] User explicitly requested trashing m-1.');
+    assert.equal(typeof auto!.at, 'number');
+
+    ws.close();
+    await new Promise((r) => server.close(r));
+    await session.close();
+
+    // Stopped-session snapshots carry the exact same autoApproved list.
+    const frames = await snapshotFrames(own) as Array<{ type: string; autoApproved?: unknown[] }>;
+    const snapStanding = frames.find((f) => f.type === 'standing');
+    assert.deepEqual(snapStanding?.autoApproved, standing.autoApproved);
+  } finally {
+    unregister();
+    ws.close();
+    if (server.listening) await new Promise((r) => server.close(r));
+  }
+});
+
+test('standing.autoApproved is bounded to the latest 200 entries sorted by verdict timestamp ascending', async () => {
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const own = await mkdtemp(join(tmpdir(), 'quack-live-cap-'));
+  after(() => rm(own, { recursive: true, force: true }));
+  const session = await openSession({ dir: own, models, agent: { model: { provider: m.provider, modelId: m.id } } });
+  try {
+    await session.root.commit(async (tx) => {
+      const items = (await tx.doc(Approvals, session.root.id)).items;
+      // Insert 210 entries in reverse timestamp order to verify both sorting and capping.
+      for (let i = 209; i >= 0; i--) {
+        items[`a-${i}`] = { tool: 'gmail_trash', args: {}, requestedAt: 1000 + i, verdict: { decision: 'approve', reason: `r-${i}`, by: { kind: 'auto' }, at: 2000 + i }, executing: true, done: true, callId: `c-${i}` };
+      }
+    }, BACKGROUND_CONTEXT);
+  } finally {
+    await session.close();
+  }
+  const frames = await snapshotFrames(own) as Array<{ type: string; autoApproved?: Array<{ id: string; at: number }> }>;
+  const autoApproved = frames.find((f) => f.type === 'standing')?.autoApproved ?? [];
+  assert.equal(autoApproved.length, 200);
+  assert.deepEqual(autoApproved[0], { id: 'a-10', callId: 'c-10', tool: 'gmail_trash', reason: 'r-10', at: 2010 });
+  assert.deepEqual(autoApproved.at(-1), { id: 'a-209', callId: 'c-209', tool: 'gmail_trash', reason: 'r-209', at: 2209 });
 });

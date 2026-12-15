@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { probeSignIn, sealedFrom, socketUrl, type Approval, type Failure, type ModelWait, type Question, type SealedArtifact } from './api.ts';
+import { probeSignIn, sealedFrom, socketUrl, type Approval, type AutoApproved, type Failure, type ModelWait, type Question, type SealedArtifact } from './api.ts';
 import type { Img } from './Attach.tsx';
 import { askTag, syncNotifications } from './notifications.ts';
 import { applyView, emptyView, type View, type ViewFrame } from './view.ts';
 
-export type Standing = { questions: Question[]; failures: Failure[]; approvals: Approval[] };
+export type Standing = { questions: Question[]; failures: Failure[]; approvals: Approval[]; autoApproved?: AutoApproved[] };
 // `failed`: the distributor gave up starting the session for it; Send now retries it.
 export type Queued = { id: string; text: string; failed?: string };
 export type SocketState = 'connecting' | 'open' | 'reconnecting';

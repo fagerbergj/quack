@@ -4,7 +4,7 @@ import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { ConversationTranscript, type TranscriptItem, type TranscriptView } from '@earendil-works/pi-durable';
 import { MAX_IMAGE_CHARS, MAX_IMAGES, parseImages } from './images.ts';
 import type { ImageContent } from '@earendil-works/pi-ai';
-import { Approvals, Artifacts, failedRows, Failures, modelWait, pendingQuestions, type Approval, type ModelWait, type Principal, Questions, type SealedArtifact } from '@quack/sdk';
+import { Approvals, Artifacts, failedRows, Failures, modelWait, pendingQuestions, type Approval, type ModelWait, type Principal, Questions, type SealedArtifact, type Verdict } from '@quack/sdk';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { readStore } from './export.ts';
 import { queuedOf, type Caller, type Session } from './runtime.ts';
@@ -61,10 +61,24 @@ export function requestIdOf(data: string): string | undefined {
 // The frames a page socket opens with, built alike by a live stream and from a stopped session's store.
 type StandingDocs = { questions?: Parameters<typeof pendingQuestions>[0]; failures?: Parameters<typeof failedRows>[0]; approvals?: Readonly<{ items: Record<string, Approval> }> | null };
 const viewFrame = ({ items, docs }: TranscriptView, sent?: unknown) => ({ type: 'view', items: items === sent ? undefined : items, live: docs['pi.live'] ?? {}, usage: docs['pi.usage'] });
-const standingFrame = ({ questions, failures, approvals }: StandingDocs) => ({
-  type: 'standing', questions: pendingQuestions(questions), failures: failedRows(failures),
-  approvals: Object.entries(approvals?.items ?? {}).filter(([, a]) => !a.verdict && !a.withdrawn).map(([id, a]) => ({ id, tool: a.tool, args: a.args, requestedAt: a.requestedAt, ...(a.approving && { approving: true }), ...(a.checks && { checks: a.checks }) })),
-});
+const MAX_AUTO_APPROVED = 200;
+const isAutoApproved = (a: Approval): a is Approval & { verdict: Verdict } =>
+  !a.withdrawn && a.verdict?.decision === 'approve' && typeof a.verdict.by !== 'string' && a.verdict.by.kind === 'auto';
+const autoApprovedOf = (approvals: StandingDocs['approvals']) =>
+  Object.entries(approvals?.items ?? {})
+    .flatMap(([id, a]) =>
+      isAutoApproved(a) ? [{ id, ...(a.callId && { callId: a.callId }), tool: a.tool, reason: a.verdict.reason, at: a.verdict.at }] : [],
+    )
+    .sort((a, b) => a.at - b.at)
+    .slice(-MAX_AUTO_APPROVED);
+const standingFrame = ({ questions, failures, approvals }: StandingDocs) => {
+  const autoApproved = autoApprovedOf(approvals);
+  return {
+    type: 'standing', questions: pendingQuestions(questions), failures: failedRows(failures),
+    approvals: Object.entries(approvals?.items ?? {}).filter(([, a]) => !a.verdict && !a.withdrawn).map(([id, a]) => ({ id, tool: a.tool, args: a.args, requestedAt: a.requestedAt, ...(a.approving && { approving: true }), ...(a.checks && { checks: a.checks }) })),
+    ...(autoApproved.length > 0 && { autoApproved }),
+  };
+};
 // Only a kind's newest version carries content; a reader loads an older one on demand over the Sessions API.
 const artifactsFrame = (doc: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null | undefined) => ({ type: 'artifacts', artifacts: Object.values(doc?.kinds ?? {}).flatMap((k) => k.versions.map(({ content, ...row }, i) => (i === k.versions.length - 1 ? { ...row, content } : row))) });
 

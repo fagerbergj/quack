@@ -99,3 +99,65 @@ test('reopening or refreshing a subagent transcript fetches newer child messages
   expect(fetches).toBe(3);
   vi.unstubAllGlobals();
 });
+
+test('auto-approved tool calls show an Auto-approved badge, rationale tooltip, and inline rationale while leaving other steps unmarked', () => {
+  const assistant = {
+    role: 'assistant',
+    timestamp: 100,
+    content: [
+      { type: 'toolCall', id: 'c-search', name: 'gmail_search', arguments: { query: 'promo' } },
+      { type: 'toolCall', id: 'c-trash', name: 'gmail_trash', arguments: { id: 'm-1' } },
+    ],
+  };
+  const rSearch = { role: 'toolResult', timestamp: 110, toolCallId: 'c-search', toolName: 'gmail_search', content: [{ type: 'text', text: 'found m-1' }], isError: false };
+  const rTrash = { role: 'toolResult', timestamp: 120, toolCallId: 'c-trash', toolName: 'gmail_trash', content: [{ type: 'text', text: 'trashed m-1' }], isError: false };
+  const items = [
+    { kind: 'entry', entry: { id: 'e1', kind: 'pi.assistant', model: [assistant] } },
+    { kind: 'entry', entry: { id: 'e2', kind: 'pi.tool-result', byTaskId: 10, model: [rSearch] } },
+    { kind: 'entry', entry: { id: 'e3', kind: 'pi.tool-result', byTaskId: 11, model: [rTrash] } },
+  ] as unknown as View['items'];
+
+  render(
+    <Transcript
+      view={{ ...emptyView, items }}
+      autoApproved={[{ id: '11', callId: 'c-trash', tool: 'gmail_trash', reason: '[clef/clef] User asked to trash promo email m-1.', at: 115 }]}
+      load={() => undefined}
+    />,
+  );
+
+  expect(screen.getByText('1 auto-approved')).toBeInTheDocument();
+  const badge = screen.getByText('Auto-approved');
+  expect(badge).toHaveAttribute('title', '[clef/clef] User asked to trash promo email m-1.');
+  const trashRow = badge.closest('details')!;
+  expect(within(trashRow).getByText('gmail_trash')).toBeInTheDocument();
+  expect(within(trashRow).getByText(/\[clef\/clef\] User asked to trash promo email m-1\./)).toBeInTheDocument();
+
+  const searchRow = screen.getByText('gmail_search').closest('details')!;
+  expect(within(searchRow).queryByText('Auto-approved')).toBeNull();
+  expect(within(searchRow).queryByText(/Rationale:/)).toBeNull();
+});
+
+test('auto-approved steps recorded without callId still match via tool-result byTaskId and handle missing reasons', () => {
+  const assistant = {
+    role: 'assistant',
+    timestamp: 100,
+    content: [{ type: 'toolCall', id: 'legacy-call', name: 'gmail_archive', arguments: { id: 'm-9' } }],
+  };
+  const result = { role: 'toolResult', timestamp: 120, toolCallId: 'legacy-call', toolName: 'gmail_archive', content: [{ type: 'text', text: 'archived' }], isError: false };
+  const items = [
+    { kind: 'entry', entry: { id: 'e1', kind: 'pi.assistant', model: [assistant] } },
+    { kind: 'entry', entry: { id: 'e2', kind: 'pi.tool-result', byTaskId: 42, model: [result] } },
+  ] as unknown as View['items'];
+
+  render(
+    <Transcript
+      view={{ ...emptyView, items }}
+      autoApproved={[{ id: '42', tool: 'gmail_archive', reason: null, at: 115 }]}
+      load={() => undefined}
+    />,
+  );
+
+  const badge = screen.getByText('Auto-approved');
+  expect(badge).toHaveAttribute('title', 'Auto-approved');
+  expect(screen.queryByText(/Rationale:/)).toBeNull();
+});

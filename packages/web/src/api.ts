@@ -28,6 +28,8 @@ export type AgentDetail = { name: string; version: number; status: 'draft' | 'pr
 export type ApprovalChecks = { at: number; passed: boolean; decided?: boolean; feedback: string[]; detail: Verdict | null };
 /** `approving`: the person's approve is being checked; `checks`: the last approve's checks, which could not run (a failure rejects it). */
 export type Approval = { id: string; tool: string; args: unknown; requestedAt: number; approving?: boolean; checks?: ApprovalChecks };
+/** A gated tool call approved by auto-permissions (`by.kind === 'auto'`), matched to its transcript step by `callId` or task `id`. */
+export type AutoApproved = { id: string; callId?: string; tool: string; reason: string | null; at: number };
 export type Check = { criterion: string; id: string; label: string; weight: number | 'gate'; /** A decided yes/no fold sends a boolean; only a number is a share. */ met: boolean | number | null; notes: string[]; scope?: string; /** Items the check ran over, or the groups of a grouped fold; `marks` set means it counts none. */ units?: number; groups?: number; marks?: string[];
   /** Settled items by resolver: `code`, or the modelId that answered; `reused` maps items answered in an earlier round to that version. */ resolvers?: Record<string, number>; reused?: Record<string, number>;
   /** Items that left the decision model, by cause (declared, unsure, pass-only-no, over-window, refused, outage); absent when none. */ escalated?: Record<string, number>;
