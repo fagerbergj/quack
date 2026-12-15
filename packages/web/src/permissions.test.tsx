@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
+import { setSessionPermissions } from './api.ts';
 import { App } from './App.tsx';
 import { Fail, FakeSocket, fetchMock, routes, snapshot, useHarness } from './test-harness.ts';
 
-const MODELS = { models: [{ name: 'local/flash', contextWindow: 262144 }], defaultModel: 'local/flash' };
+const MODELS = { models: [{ name: 'local/flash', contextWindow: 262144 }, { name: 'local/big', contextWindow: 131072 }], defaultModel: 'local/flash' };
 
 useHarness(() => ({
   'GET /sessions': { sessions: [] },
@@ -70,4 +71,32 @@ test('the Settings page toggles defaultPermissions between Ask and Auto and surf
   routes['PATCH /settings'] = new Fail(500, { detail: 'disk full' });
   await userEvent.click(askRadio);
   expect(await screen.findByRole('alert')).toHaveTextContent('disk full');
+});
+
+test('Model and Permissions pickers stay live-synced via onSessionModelChange without leaking across sessions', async () => {
+  routes['GET /sessions/ui%3Au1'] = { key: 'ui:u1', resolvedModel: 'local/flash', resolvedPermissions: 'ask' };
+  routes['PATCH /sessions/ui%3Au1'] = { key: 'ui:u1', model: 'local/big', resolvedModel: 'local/big', permissions: 'auto', resolvedPermissions: 'auto' };
+  routes['PATCH /sessions/ui%3Au2'] = { key: 'ui:u2', model: 'local/big', resolvedModel: 'local/big', permissions: 'auto', resolvedPermissions: 'auto' };
+  openSession();
+
+  const modelPicker = await screen.findByRole('combobox', { name: 'Model:' });
+  const permPicker = await screen.findByRole('combobox', { name: 'Permissions:' });
+  await waitFor(() => expect(modelPicker).toHaveValue('local/flash'));
+  await waitFor(() => expect(permPicker).toHaveValue('ask'));
+
+  // Saving permissions updates the sibling Model picker from the returned SessionModel.
+  await userEvent.selectOptions(permPicker, 'auto');
+  await waitFor(() => expect(permPicker).toHaveValue('auto'));
+  await waitFor(() => expect(modelPicker).toHaveValue('local/big'));
+
+  // Saving model updates the sibling Permissions picker and clears overrides cleanly.
+  routes['PATCH /sessions/ui%3Au1'] = { key: 'ui:u1', resolvedModel: 'local/flash', resolvedPermissions: 'ask' };
+  await userEvent.selectOptions(modelPicker, 'local/flash');
+  await waitFor(() => expect(modelPicker).toHaveValue('local/flash'));
+  await waitFor(() => expect(permPicker).toHaveValue('ask'));
+
+  // Changes on another session never leak into the active session's pickers.
+  await act(async () => { await setSessionPermissions('ui:u2', 'auto'); });
+  expect(modelPicker).toHaveValue('local/flash');
+  expect(permPicker).toHaveValue('ask');
 });

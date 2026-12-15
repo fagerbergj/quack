@@ -1,15 +1,29 @@
 // The one conformance suite both catalog adapters pass: the store port contract's ten checks, on one shared corpus.
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { escapeTerm } from '@quack/sdk';
-import { CursorError, parseQuery, type Catalog, type CatalogEvent, type SessionCatalogStore } from '../src/index.ts';
+import { createCatalog, CursorError, fileJournal, parseQuery, type Catalog, type CatalogEvent, type SessionCatalogStore } from '../src/index.ts';
 import { reference, type Listed } from './reference.ts';
 
 export type Fresh = () => Promise<{ store: SessionCatalogStore; catalog: Catalog; journalDir: string; dataDir: string }>;
 
 export const T0 = Date.parse('2026-11-01T00:00:00Z');
+
+export async function tempDir(cleanups: Array<() => Promise<unknown>>) {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-catalog-'));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+export function around(store: SessionCatalogStore, dir: string) {
+  let id = 0;
+  // A fixed clock and counted ids: the suite never reads the wall clock.
+  const catalog = createCatalog({ store, journal: fileJournal(join(dir, 'catalog-journal')), now: () => T0 + 1_000_000, newId: () => `req-${++id}`, log: () => {} });
+  return { store, catalog, journalDir: join(dir, 'catalog-journal'), dataDir: dir };
+}
 const BIG = 2n ** 53n + 1n;
 
 const CORE = new Set(['session.created', 'run.started', 'run.ended', 'turn.ended', 'ask.opened', 'ask.resolved', 'ask.cancelled', 'artifact.sealed', 'artifact.delivered', 'spend.recorded', 'title.set', 'state.changed']);
@@ -71,14 +85,13 @@ function corpusEvents(key: string, i: number) {
 
 // The shared corpus: keys with every reserved character, ties on every order, and text in every documented field.
 export async function corpus(catalog: Catalog): Promise<string[]> {
-  const keys: string[] = [];
-  for (let i = 0; i < 24; i++) {
-    const key = [`sleeper:platinum:${i}:lineup`, `review:monorepo/${i}`, `a/b#${i}@x.y_z-w`][i % 3]!;
-    keys.push(key);
+  await catalog.ensure();
+  const keys = Array.from({ length: 24 }, (_, i) => [`sleeper:platinum:${i}:lineup`, `review:monorepo/${i}`, `a/b#${i}@x.y_z-w`][i % 3]!);
+  await Promise.all(keys.map(async (key, i) => {
     await catalog.publish(key, corpusEvents(key, i));
     if (i % 4 === 2) await catalog.resolve(key, `q${i}`, { by: { kind: 'person', id: 'jason' }, choice: 'keep' });
     if (i % 4 === 3) await catalog.archive(key);
-  }
+  }));
   return keys;
 }
 
@@ -204,14 +217,14 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
         ['stopped', 'event running', 'running', true], ['stopped', 'event idle', 'idle', true], ['stopped', 'action stopped', 'stopped', false], ['stopped', 'archive', 'archived', true], ['stopped', 'unarchive', 'stopped', false],
         ['archived', 'event running', 'running', true], ['archived', 'event idle', 'archived', false], ['archived', 'action stopped', 'archived', false], ['archived', 'archive', 'archived', false], ['archived', 'unarchive', 'stopped', true],
       ];
-      for (const [i, [from, move, to, applied]] of table.entries()) {
+      await Promise.all(table.map(async ([from, move, to, applied], i) => {
         const key = `s${i}`;
         await at(key, from as 'idle');
         const before = await store.getSession(key);
         const out = await moves[move]!(key);
         assert.deepEqual(out, { applied, state: to }, `${from} → ${move}`);
         if (!applied) assert.deepEqual(await store.getSession(key), before, `${from} → ${move} changes nothing`);
-      }
+      }));
       const before = await snapshot(store, 's0');
       assert.deepEqual(await store.recordSpend(event('sp', 20), { key: 's0', cost: { currencyCode: 'EUR', amountMicros: 5n }, tokens: zero }), { applied: false, refused: 'currency' });
       assert.deepEqual(await snapshot(store, 's0'), before, 'a refused spend holds the row and the watermark');
@@ -267,9 +280,10 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
     test('(5) every order and a battery of ASTs page to the end exactly as the reference, stable under interleaved writes', async () => {
       const { store, catalog } = await fresh();
       const keys = await corpus(catalog);
-      const sessions = (await Promise.all(keys.map((k) => store.getSession(k)))).filter((r) => !!r);
-      const asks = (await Promise.all(keys.map((k) => snapshot(store, k)))).flatMap((s) => s.asks);
-      const artifacts = (await Promise.all(keys.map((k) => snapshot(store, k)))).flatMap((s) => s.artifacts);
+      const snaps = await Promise.all(keys.map((k) => snapshot(store, k)));
+      const sessions = snaps.map((s) => s.session).filter((r) => !!r);
+      const asks = snaps.flatMap((s) => s.asks);
+      const artifacts = snaps.flatMap((s) => s.artifacts);
       const battery: Array<[Listed, string]> = [
         ['sessions', ''], ['sessions', String.raw`key:sleeper\:platinum\:*`], ['sessions', `key:${escapeTerm('review:monorepo/4')}`], ['sessions', String.raw`key:a\/b\#1?@*`],
         ['sessions', 'agent:quack'], ['sessions', 'agent:qu*'], ['sessions', 'agent:q?ack'], ['sessions', 'title:"Lineup check matchday 3"'], ['sessions', 'title:Review*'], ['sessions', 'title:*ünï*'],
@@ -287,15 +301,13 @@ export function conformance(name: string, fresh: Fresh, skip?: string | false) {
       const orders = { sessions: ['lastActivity:newest', 'createdAt:newest', 'oldestAskAt:oldest'], asks: ['createdAt:newest', 'createdAt:oldest'], artifacts: ['sealedAt:newest'] };
       const rows = { sessions, asks, artifacts };
       const listOf = { sessions: store.listSessions.bind(store), asks: store.listAsks.bind(store), artifacts: store.listArtifacts.bind(store) } as Record<Listed, (o: never) => Promise<{ rows: object[]; cursor?: string }>>;
-      for (const [list, q] of battery) {
-        for (const o of orders[list]) {
-          const [field, direction] = o.split(':');
-          const where = parseQuery(list, q);
-          const want = reference(list, rows[list] as never, where, { field: field!, direction: direction! });
-          const got = await drain((cursor) => listOf[list]({ where, orderBy: { field, direction }, pageSize: 3, cursor } as never), (r) => JSON.stringify(r, (_k, v) => (typeof v === 'bigint' ? `${v}` : v)));
-          assert.deepEqual(got, want, `${list} q=${q} orderBy=${o}`);
-        }
-      }
+      await Promise.all(battery.flatMap(([list, q]) => orders[list].map(async (o) => {
+        const [field, direction] = o.split(':');
+        const where = parseQuery(list, q);
+        const want = reference(list, rows[list] as never, where, { field: field!, direction: direction! });
+        const got = await drain((cursor) => listOf[list]({ where, orderBy: { field, direction }, pageSize: 3, cursor } as never), (r) => JSON.stringify(r, (_k, v) => (typeof v === 'bigint' ? `${v}` : v)));
+        assert.deepEqual(got, want, `${list} q=${q} orderBy=${o}`);
+      })));
       // Rows that exist before paging starts and keep their position all appear exactly once.
       const seen: string[] = [];
       let cursor: string | undefined;
