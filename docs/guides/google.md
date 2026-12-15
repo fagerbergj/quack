@@ -5,9 +5,9 @@ This guide explains how to configure the multi-account `@quack/google` extension
 ## Security model
 
 - **Credential isolation** - OAuth client secrets and refresh tokens stay inside the distributor process and SQLite store (`google.db`). Sandboxed session containers reach Gmail and Calendar only through `/apps/google/*` and never read raw tokens.
-- **Approval-gated consequential mutations** - Destructive or external mutations (`gmail_trash`, `gmail_unsubscribe`, and all Calendar create/update/delete tools) pause for human approval showing the resolved target account email and human-readable summary/previews before executing. Reversible Gmail organization tools (`gmail_create_label`, `gmail_modify_labels`, `gmail_create_draft`) run without pausing.
+- **Approval-gated consequential mutations** - Destructive or external mutations (`gmail_send`, `gmail_create_filter`, `gmail_delete_filter`, `gmail_trash`, `gmail_unsubscribe`, and all Calendar create/update/delete tools) pause for human approval showing the resolved target account email and human-readable summary/previews before executing. `gmail_send` sets `allowAutoApprove: false` so outbound email always requires explicit human approval even in auto-permissions mode. Reversible Gmail organization tools (`gmail_create_label`, `gmail_modify_labels`, `gmail_create_draft`) run without pausing.
 - **Read-only automated briefings & person-clicked dashboard actions** - Scheduled daily briefings on `quack` (`skills/daily-briefing/SKILL.md`) never call Gmail or Calendar mutation tools directly; they attach interactive A2UI buttons. Direct human-clicked dashboard triage routes (`POST /apps/google/gmail/modify` and `POST /apps/google/gmail/trash`) are exposed as UI page routes protected by the same reverse-proxy / forward-auth boundary as `#/google` (matching `@quack/schedules`).
-- **No outbound send or RSVP tools** - `@quack/google` exposes draft creation, inbox triage, and personal calendar CRUD (`sendUpdates=none` on create, update, and delete). It omits email sending, RSVP, and external calendar attendees.
+- **No permanent delete or RSVP tools** - `@quack/google` withholds permanent message deletion and external calendar RSVP/attendee invitations (`sendUpdates=none` on calendar create, update, and delete).
 - **Prompt-injection fencing** - Email search snippets and full message bodies are wrapped in untrusted-content markers so the model treats external email text as data.
 
 ## Prerequisites
@@ -32,7 +32,8 @@ https://<your-quack-host>/apps/google/auth/callback
 `@quack/google` requests these least-privilege OAuth scopes (defined in `packages/google/src/oauth.ts`):
 
 - `https://www.googleapis.com/auth/userinfo.email` - Identifies each connected Google account by email address.
-- `https://www.googleapis.com/auth/gmail.modify` - Covers search, read, drafts, labels, and Trash while withholding permanent message deletion.
+- `https://www.googleapis.com/auth/gmail.modify` - Covers search, read, send/reply, drafts, labels, and Trash while withholding permanent message deletion.
+- `https://www.googleapis.com/auth/gmail.settings.basic` - Lists, creates, and deletes Gmail mail filters (existing accounts must reconnect on `#/google` to grant this scope).
 - `https://www.googleapis.com/auth/calendar.events` - Reads and edits events without calendar deletion or sharing changes.
 - `https://www.googleapis.com/auth/calendar.calendarlist.readonly` - Lists the account's calendars.
 - `https://www.googleapis.com/auth/calendar.freebusy` - Checks busy intervals across calendars.
@@ -98,12 +99,16 @@ The single unified agent (`agents/quack`) includes `@quack/google` as a deferred
 | `gmail_search` | No | Searches Gmail using standard Gmail query syntax (`is:unread newer_than:2d`, `from:alice`); fans out across all accounts when `account` is omitted. |
 | `gmail_read` | No | Reads a full Gmail message or thread by `messageId` or `threadId`. |
 | `gmail_list_labels` | No | Lists Gmail labels for one or all connected accounts. |
+| `gmail_list_filters` | No | Lists Gmail mail filters (criteria and actions) for one or all connected accounts. |
 | `calendar_list` | No | Lists calendars for one or all connected accounts. |
 | `calendar_events` | No | Lists calendar events in a time window, merged chronologically across accounts. |
 | `calendar_freebusy` | No | Checks busy intervals across calendars in a time window. |
 | `render_ui` | No | Validates and seals an interactive A2UI v1.0 dashboard (`a2ui.surface` artifact) rendered in the session and pinned on `#/google` for `briefing:daily`. |
 | `gmail_create_label` | No | Creates a user Gmail label (idempotent if it already exists). |
 | `gmail_create_draft` | No | Saves a Gmail draft in the target account (reversible; never sends email). |
+| `gmail_send` | Yes (always) | Sends a new email or replies to an existing message/thread (auto-sets `In-Reply-To`, `References`, `threadId`, and `Re:` subject); never auto-approved. |
+| `gmail_create_filter` | Yes | Creates a Gmail filter rule with match criteria and label actions. |
+| `gmail_delete_filter` | Yes | Deletes a Gmail filter by `filterId`. |
 | `gmail_modify_labels` | No | Adds or removes non-destructive labels on messages or threads (for example, removing `INBOX` to archive or `UNREAD` to mark read; rejects `TRASH` and `SPAM`). |
 | `gmail_trash` | Yes | Moves one or more messages (`messageIds` up to 100) or a thread to Gmail Trash (recoverable for 30 days). |
 | `gmail_unsubscribe` | Yes | Sends an RFC 8058 one-click unsubscribe POST for a message whose headers advertise one-click unsubscribe (falls back to returning manual links/mailto). |

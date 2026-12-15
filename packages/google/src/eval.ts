@@ -102,6 +102,7 @@ function handleGmailRead(base: string, body: Record<string, unknown>, pin: Googl
     const labels = pin.labels ?? [{ id: 'INBOX', name: 'INBOX', type: 'system', account: defaultEmail }];
     return { labels: labels.map((l) => ({ ...l, account: l.account || defaultEmail })) };
   }
+  if (base === '/gmail/filters') return { filters: [] };
   return undefined;
 }
 
@@ -129,6 +130,18 @@ function handleReadRoute(path: string, body: Record<string, unknown>, pin: Googl
   return handleGmailRead(base, body, pin, defaultEmail) ?? handleCalendarRead(base, body, pin, defaultEmail);
 }
 
+function handleWriteRoute(path: string, account: string, args: Record<string, unknown>, seq: number): unknown {
+  if (path === '/gmail/drafts') return { draftId: `draft-${seq}`, account };
+  if (path === '/gmail/send') return { account, messageId: `sent-${seq}`, threadId: args.threadId ?? `th-${seq}`, to: args.to ?? '', subject: args.subject ?? '' };
+  if (path === '/gmail/filters') return { account, filter: { id: `flt-${seq}`, criteria: {}, action: {} } };
+  if (path === '/gmail/filters/delete') return { account, filterId: args.filterId ?? '', deleted: true };
+  if (path.startsWith('/calendar/events/')) {
+    const id = args.eventId ?? `ev-${seq}`;
+    return { account, eventId: id, event: { id, account, calendarId: args.calendarId ?? 'primary', summary: args.summary ?? '', start: args.start ?? '', end: args.end ?? '', attendees: [] } };
+  }
+  return { account, threadId: args.threadId, messageId: args.messageId };
+}
+
 function fixtureRequester(pin: GoogleEvalFixture, captured: unknown[]): GoogleRequester {
   const defaultEmail = pin.accounts[0]?.email ?? 'user@example.com';
   return async <T>(path: string, body?: unknown) => {
@@ -137,11 +150,7 @@ function fixtureRequester(pin: GoogleEvalFixture, captured: unknown[]): GoogleRe
     if (read !== undefined) return { ok: true, data: read as T };
     captured.push({ path, body: args });
     const account = typeof args.account === 'string' && args.account ? args.account : defaultEmail;
-    if (path === '/gmail/drafts') return { ok: true, data: { draftId: `draft-${captured.length}`, account } as T };
-    if (path.startsWith('/calendar/events/')) {
-      return { ok: true, data: { account, eventId: args.eventId ?? `ev-${captured.length}`, event: { id: args.eventId ?? `ev-${captured.length}`, account, calendarId: args.calendarId ?? 'primary', summary: args.summary ?? '', start: args.start ?? '', end: args.end ?? '', attendees: [] } } as T };
-    }
-    return { ok: true, data: { account, threadId: args.threadId, messageId: args.messageId } as T };
+    return { ok: true, data: handleWriteRoute(path, account, args, captured.length) as T };
   };
 }
 

@@ -318,11 +318,12 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     const calText = textOf(calOut);
     assert.ok(calText.indexOf('Standup') < calText.indexOf('Dentist'), 'events merged and sorted chronologically across offsets');
 
-    // 4. Exact tool inventory (no outbound send/rsvp), malformed JSON returns 400, and ambiguous writes fail before executing or opening approval.
+    // 4. Exact tool inventory, malformed JSON returns 400, and ambiguous writes fail before executing or opening approval.
     assert.deepEqual(tools.map((t) => t.name), [
-      'google_accounts', 'gmail_search', 'gmail_read', 'gmail_list_labels',
+      'google_accounts', 'gmail_search', 'gmail_read', 'gmail_list_labels', 'gmail_list_filters',
       'calendar_list', 'calendar_events', 'calendar_freebusy',
-      'gmail_create_label', 'gmail_create_draft', 'gmail_modify_labels', 'gmail_trash', 'gmail_unsubscribe',
+      'gmail_create_label', 'gmail_create_draft', 'gmail_send', 'gmail_create_filter', 'gmail_delete_filter',
+      'gmail_modify_labels', 'gmail_trash', 'gmail_unsubscribe',
       'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
       'render_ui',
     ]);

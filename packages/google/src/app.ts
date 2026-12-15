@@ -113,6 +113,50 @@ const emailPayload = (b: JsonBody) => ({
   threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
 });
 
+const sendPayload = (b: JsonBody) => ({
+  to: optStr(b.to), cc: optStr(b.cc), bcc: optStr(b.bcc), subject: optStr(b.subject), body: reqStr(b.body, 'body'),
+  replyToMessageId: optStr(b.replyToMessageId), threadId: optStr(b.threadId), inReplyTo: optStr(b.inReplyTo), references: optStr(b.references),
+});
+
+const filterPayload = (b: JsonBody) => {
+  const sizeComparison: 'larger' | 'smaller' | undefined =
+    b.sizeComparison === 'larger' || b.sizeComparison === 'smaller' ? b.sizeComparison : undefined;
+  return {
+    criteria: {
+      from: optStr(b.from),
+      to: optStr(b.to),
+      subject: optStr(b.subject),
+      query: optStr(b.query),
+      negatedQuery: optStr(b.negatedQuery),
+      ...(typeof b.hasAttachment === 'boolean' && { hasAttachment: b.hasAttachment }),
+      ...(typeof b.excludeChats === 'boolean' && { excludeChats: b.excludeChats }),
+      ...(typeof b.size === 'number' && { size: b.size }),
+      ...(sizeComparison && { sizeComparison }),
+    },
+    action: {
+      addLabelIds: strArray(b.addLabelIds),
+      removeLabelIds: strArray(b.removeLabelIds),
+    },
+  };
+};
+
+type GoogleApiErrorBody = {
+  error?: string | {
+    message?: string;
+    errors?: Array<{ reason?: string }>;
+    details?: Array<{ reason?: string }>;
+  };
+};
+
+function isInsufficientScope(status: number, data: GoogleApiErrorBody | null, msg?: string): boolean {
+  if (status !== 403) return false;
+  const err = typeof data?.error === 'object' ? data.error : undefined;
+  const reasons = [...(err?.errors ?? []), ...(err?.details ?? [])].map((e) => e.reason ?? '');
+  return reasons.includes('insufficientPermissions')
+    || reasons.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT')
+    || /insufficient.*(permission|scope)/i.test(msg ?? '');
+}
+
 function resolveRedirectUri(settings: GoogleSettings | undefined, env: NodeJS.ProcessEnv, req?: IncomingMessage): string {
   const explicit = settings?.redirectUri ?? env.GOOGLE_REDIRECT_URI;
   if (explicit) return explicit;
@@ -176,9 +220,12 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       res = await attempt();
     }
     if (res.status === 204) return undefined as T;
-    const data = (await res.json().catch(() => null)) as { error?: { message?: string } | string } | null;
+    const data = (await res.json().catch(() => null)) as GoogleApiErrorBody | null;
     if (!res.ok) {
       const msg = typeof data?.error === 'string' ? data.error : data?.error?.message;
+      if (isInsufficientScope(res.status, data, msg)) {
+        throw httpErr(403, `Google account ${email} is missing required Gmail permissions (${msg ?? 'insufficientPermissions'}). Reconnect this account on #/google to grant the updated scopes.`);
+      }
       throw httpErr(res.status >= 500 ? 502 : res.status, msg ?? `Google API returned HTTP ${res.status}`);
     }
     return data as T;
@@ -266,6 +313,26 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     methodNotAllowed(res, 'PATCH, DELETE');
   };
 
+  const listOrCreateRoute = <T>(
+    key: string,
+    listFor: (email: string) => Promise<T[]>,
+    createFor: (email: string, body: JsonBody) => Promise<{ status: number; payload: unknown }>,
+  ): RouteHandler => async (req, res, url) => {
+    if (req.method === 'GET') {
+      const accounts = pickMany(optStr(url.searchParams.get('account')));
+      const { items, errors } = await fanOut(accounts, async (email) => (await listFor(email)).map((item) => ({ account: email, ...item })));
+      sendJson(res, 200, { [key]: items, ...(errors.length && { errors }) });
+      return;
+    }
+    if (req.method === 'POST') {
+      const b = await readJson(req);
+      const out = await createFor(pickOne(optStr(b.account)).email, b);
+      sendJson(res, out.status, out.payload);
+      return;
+    }
+    methodNotAllowed(res, 'GET, POST');
+  };
+
   const routes: Array<[string, RegExp, RouteHandler]> = [
     ['GET', /^\/status$/, (req, res) => sendJson(res, 200, { configured, missingEnv, redirectUri: resolveRedirectUri(settings, ctx.env, req), accounts: db.listAccounts().map(toPublicAccount) })],
     ['POST', /^\/sync$/, async (_req, res) => sendJson(res, 200, await watcher.sync())],
@@ -293,24 +360,30 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       const messages = await gmail.read(acct.email, { messageId: optStr(b.messageId), threadId: optStr(b.threadId) });
       sendJson(res, 200, { account: acct.email, messages });
     }],
-    ['*', /^\/gmail\/labels$/, async (req, res, url) => {
-      if (req.method === 'GET') {
-        const accounts = pickMany(optStr(url.searchParams.get('account')));
-        const { items, errors } = await fanOut(accounts, async (email) => (await gmail.listLabels(email)).map((l) => ({ account: email, ...l })));
-        sendJson(res, 200, { labels: items, ...(errors.length && { errors }) });
-        return;
-      }
-      if (req.method === 'POST') {
-        const b = await readJson(req);
-        const out = await gmail.createLabel(pickOne(optStr(b.account)).email, reqStr(b.name, 'name'));
-        sendJson(res, out.created ? 201 : 200, out);
-        return;
-      }
-      methodNotAllowed(res, 'GET, POST');
-    }],
+    ['*', /^\/gmail\/labels$/, listOrCreateRoute(
+      'labels',
+      (email) => gmail.listLabels(email),
+      async (email, b) => {
+        const out = await gmail.createLabel(email, reqStr(b.name, 'name'));
+        return { status: out.created ? 201 : 200, payload: out };
+      },
+    )],
     ['POST', /^\/gmail\/drafts$/, async (req, res) => {
       const b = await readJson(req);
       sendJson(res, 201, await gmail.createDraft(pickOne(optStr(b.account)).email, emailPayload(b)));
+    }],
+    ['POST', /^\/gmail\/send$/, async (req, res) => {
+      const b = await readJson(req);
+      sendJson(res, 200, await gmail.send(pickOne(optStr(b.account)).email, sendPayload(b)));
+    }],
+    ['*', /^\/gmail\/filters$/, listOrCreateRoute(
+      'filters',
+      (email) => gmail.listFilters(email),
+      async (email, b) => ({ status: 201, payload: await gmail.createFilter(email, filterPayload(b)) }),
+    )],
+    ['POST', /^\/gmail\/filters\/delete$/, async (req, res) => {
+      const b = await readJson(req);
+      sendJson(res, 200, await gmail.deleteFilter(pickOne(optStr(b.account)).email, reqStr(b.filterId, 'filterId')));
     }],
     ['POST', /^\/gmail\/modify$/, async (req, res) => {
       const b = await readJson(req);
@@ -327,6 +400,11 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
     ['POST', /^\/gmail\/preview$/, async (req, res) => {
       const b = await readJson(req);
       const acct = pickOne(optStr(b.account));
+      if (b.includeReplyContext === true) {
+        const replyContext = await gmail.replyContext(acct.email, { replyToMessageId: optStr(b.replyToMessageId), threadId: optStr(b.threadId) });
+        sendJson(res, 200, { account: acct.email, replyContext });
+        return;
+      }
       if (b.includeUnsubscribe === true && optStr(b.messageId)) {
         const meta = await gmail.unsubscribeMeta(acct.email, optStr(b.messageId)!);
         sendJson(res, 200, { account: acct.email, items: [{ id: meta.messageId, from: meta.from, subject: meta.subject, unsubscribe: meta.unsubscribe }] });
