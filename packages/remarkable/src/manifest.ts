@@ -13,7 +13,7 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
   return value;
 }
 
-const CLEF = { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 };
+const CLEF = { provider: 'clef', modelId: 'clef', maxInputTokens: 16384 };
 const VISION = { provider: 'local', modelId: 'qwen3.8-flash-next' };
 const INGEST_PROMPT = readFileSync(new URL('./ingest/prompt.md', import.meta.url), 'utf8');
 

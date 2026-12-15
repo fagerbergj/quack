@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { MutableModels } from '@earendil-works/pi-ai';
+import type { ClassifierModel, MutableModels } from '@earendil-works/pi-ai';
 import { defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { rejudge, type Cause, type CheckDecl, type Declaration, type Inputs, type JudgeOptions, type Rubric, type Verdict } from '@quack/judge';
@@ -203,7 +203,13 @@ export async function runJudgeTrial(evalCase: EvalCase, subject: JudgeSubject, c
           if (!raw) throw new Error(`missing evidence blob ${v.evidenceInputsBlob}`);
           const inputs = JSON.parse(raw) as Inputs;
           const sealed = { kind: body.artifactKind, version: v.version, hash: '', content: v.content, sealedAt: 0, verdict: null };
-          const dm = subject.decisionModel ? { ...subject.decisionModel, maxInputTokens: subject.decisionModel.maxInputTokens ?? 8192 } : undefined;
+          const registeredCap = subject.decisionModel
+            ? api.models.getAllModels(subject.decisionModel.provider).find(
+                (m): m is ClassifierModel<never> => m.id === subject.decisionModel!.modelId && m.type === 'classifier',
+              )?.contextWindow
+            : undefined;
+          const defaultCap = typeof registeredCap === 'number' && registeredCap > 0 ? registeredCap : 8192;
+          const dm = subject.decisionModel ? { ...subject.decisionModel, maxInputTokens: subject.decisionModel.maxInputTokens ?? defaultCap } : undefined;
           const opts: JudgeOptions = { kind: body.artifactKind, rubric, maxRevisions: 0, decisionModel: dm, judgeModel: subject.judgeModel, ...(subject.reuse && { reuse: true }), declaration, inputs: async () => inputs };
           const memo = `${memoPrefix}:v${v.version}`;
           const only = subject.decisionOnly ? decisionOnly(inst.api, memo) : undefined;

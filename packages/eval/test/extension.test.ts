@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createModels, fauxProvider } from '@earendil-works/pi-ai';
+import { createModels, createProvider, envApiKeyAuth, fauxProvider } from '@earendil-works/pi-ai';
+import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import { sessionDirName } from '@quack/distributor/containers';
 import type { Declaration, Rubric, Verdict } from '@quack/judge';
 import { artifactsExtension, inProcessFetch, seal, type AppContext, type ArtifactKind, type EvalAdapter } from '@quack/sdk';
@@ -916,4 +917,42 @@ test('eval CLI exposes cancel, regrade, matrix, suite-delete, --rubric, and --sl
   const c5 = await invoke(['suite-delete', 's1']);
   assert.equal(c5.code, 0);
   assert.match(c5.text, /deleted suite s1/);
+});
+
+test('runJudgeTrial inherits decisionModel maxInputTokens from registered classifier contextWindow', async () => {
+  const blobs = openBlobStore();
+  const evidence = blobs.put(JSON.stringify({ body: 'good' }));
+  const evalCase = {
+    hash: 'h-cap', id: 'c-cap', datasetId: 'ds-cap', track: 'judge' as const, title: 'Cap', tags: [], labels: {},
+    provenance: { capturedAt: '2026-12-15T00:00:00Z' }, draft: false, createdAt: '2026-12-15T00:00:00Z',
+    body: { artifactKind: 'test.artifact', versions: [{ version: 1, content: 'good', evidenceInputsBlob: evidence }] },
+  };
+  const models = createModels();
+  const clefModel = {
+    id: 'clef', name: 'clef', type: 'classifier', api: 'typesafe-system-one', provider: 'clef',
+    baseUrl: 'http://clef.local/v1', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 16384,
+  };
+  models.setProvider(createProvider({ id: 'clef', baseUrl: 'http://clef.local/v1', auth: { apiKey: envApiKeyAuth('clef', ['QUACK_CLEF_KEY']) }, models: [clefModel] as never, classifiers: { 'typesafe-system-one': typesafeSystemOneApi() } }));
+
+  const captureCap = async (decisionModel: { provider: string; modelId: string; maxInputTokens?: number }, registry = models) => {
+    let seen: number | undefined;
+    await runJudgeTrial(
+      evalCase,
+      { track: 'judge', artifactKind: 'test.artifact', judgeModel: { provider: 'local', modelId: 'm1' }, decisionModel },
+      { track: 'judge' },
+      {
+        adapters: [TEST_ADAPTER], models: registry, blobs, rateOf: () => undefined,
+        rejudgeFn: async (_api, opts) => {
+          seen = opts.decisionModel?.maxInputTokens;
+          return { rubric: 'test.rubric@1', score: 1, passed: true, limitReached: false, gatesFailed: [], checks: [], undecided: [] } satisfies Verdict;
+        },
+      },
+      'memo-cap',
+    );
+    return seen;
+  };
+
+  assert.equal(await captureCap({ provider: 'clef', modelId: 'clef' }), 16384);
+  assert.equal(await captureCap({ provider: 'clef', modelId: 'clef', maxInputTokens: 4096 }), 4096);
+  assert.equal(await captureCap({ provider: 'clef', modelId: 'clef' }, createModels()), 8192);
 });

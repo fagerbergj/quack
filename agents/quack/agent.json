@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 26,
+  "version": 27,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -39,7 +39,7 @@
       "decisionModel": {
         "provider": "clef",
         "modelId": "clef",
-        "maxInputTokens": 8192
+        "maxInputTokens": 16384
       }
     },
     "memory": {
