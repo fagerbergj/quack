@@ -363,23 +363,34 @@ test('Dependabot PR CI automation routes green to review without label and red t
   assert.deepEqual(submissions[3], { key: 'impl:acme/widgets#10', agent: 'quack', trust: 'public', input: 'Fix linked CI failure on acme/widgets#42 at sha-42' });
 });
 
-test('approved Dependabot PR review invokes guarded github.merge_pull_request deterministically with zero LLM sessions', async () => {
-  const sha = 'e'.repeat(40);
+type AutoMergeFixture = {
+  sha: string;
+  prs: Record<number, Record<string, unknown>>;
+  checkRuns: Array<{ name: string; status: string; conclusion: string | null }>;
+  mergedCalls: Array<{ path: string; body: unknown }>;
+  postReview: (delivery: string, prNumber: number, prAuthor: string) => Promise<number>;
+  postChecks: (delivery: string, prNumber: number, conclusion: string) => Promise<number>;
+};
+
+async function startAutoMergeHarness(sha: string): Promise<AutoMergeFixture> {
   const mergedCalls: Array<{ path: string; body: unknown }> = [];
   const prs: Record<number, Record<string, unknown>> = {
     50: { number: 50, state: 'open', draft: false, user: { login: 'dependabot[bot]' }, head: { sha, ref: 'dependabot/npm/zod', repo: { full_name: 'acme/widgets' } }, base: { ref: 'main', repo: { full_name: 'acme/widgets' } } },
     55: { number: 55, state: 'open', draft: false, user: { login: 'jason' }, head: { sha, ref: 'feat/human', repo: { full_name: 'acme/widgets' } }, base: { ref: 'main', repo: { full_name: 'acme/widgets' } } },
   };
+  const checkRuns: Array<{ name: string; status: string; conclusion: string | null }> = [{ name: 'check', status: 'completed', conclusion: 'success' }];
   const ghApp: GithubApp = {
     ...stubGithubApp,
     slug: async () => 'quack-jason',
     asInstallation: async (_o, _r, method, path, body) => {
       if (method === 'GET' && /\/pulls\/(\d+)$/.test(path)) return { status: 200, json: prs[Number(/\/pulls\/(\d+)$/.exec(path)![1])], link: '' };
       if (method === 'GET' && /\/reviews/.test(path)) return { status: 200, json: [{ id: 1, user: { login: 'quack-jason[bot]' }, state: 'APPROVED', commit_id: sha }], link: '' };
-      if (method === 'GET' && /\/check-runs/.test(path)) return { status: 200, json: { check_runs: [{ name: 'check', status: 'completed', conclusion: 'success' }] }, link: '' };
+      if (method === 'GET' && /\/check-runs/.test(path)) return { status: 200, json: { check_runs: checkRuns }, link: '' };
       if (method === 'GET' && path.endsWith('/status')) return { status: 200, json: { state: 'pending', statuses: [] }, link: '' };
       if (method === 'PUT' && path.endsWith('/merge')) {
         mergedCalls.push({ path, body });
+        const num = Number(/\/pulls\/(\d+)\/merge$/.exec(path)?.[1]);
+        if (prs[num]) prs[num].state = 'closed';
         return { status: 200, json: { merged: true, sha }, link: '' };
       }
       return { status: 204, json: undefined, link: '' };
@@ -394,6 +405,7 @@ test('approved Dependabot PR review invokes guarded github.merge_pull_request de
     autoMerge: { authors: ['dependabot[bot]'], methods: ['squash'], deleteBranch: true },
   });
   cleanups.push(() => { gh.stop(); });
+  const mergeParams = { owner: '{{owner}}', repo: '{{repo}}', number: '{{number}}', headSha: '{{headSha}}', method: 'squash' };
   const schedules = createSchedulesService({
     distributorUrl: 'http://distributor',
     dbPath: ':memory:',
@@ -402,8 +414,13 @@ test('approved Dependabot PR review invokes guarded github.merge_pull_request de
     jobs: {
       'sdlc/dependabot-auto-merge': {
         action: 'github.merge_pull_request',
-        params: { owner: '{{owner}}', repo: '{{repo}}', number: '{{number}}', headSha: '{{headSha}}', method: 'squash' },
+        params: mergeParams,
         on: { event: 'github.pr.review_submitted', match: { state: 'approved', prAuthor: 'dependabot[bot]', prState: 'open', draft: false } },
+      },
+      'sdlc/dependabot-auto-merge-on-checks': {
+        action: 'github.merge_pull_request',
+        params: mergeParams,
+        on: { event: 'github.pr.checks_completed', match: { author: 'dependabot[bot]', state: 'open', draft: false, conclusion: ['success', 'neutral', 'skipped'] } },
       },
     },
   });
@@ -415,24 +432,61 @@ test('approved Dependabot PR review invokes guarded github.merge_pull_request de
   const webhookUrl = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/webhook`;
   const repo = { owner: { login: 'acme' }, name: 'widgets', full_name: 'acme/widgets', private: false };
 
-  const postReview = async (delivery: string, prNumber: number, prAuthor: string) => {
-    const raw = JSON.stringify({
-      action: 'submitted',
-      repository: repo,
-      pull_request: { number: prNumber, state: 'open', draft: false, title: 'PR', user: { login: prAuthor }, head: { sha, ref: 'b' }, base: { ref: 'main' }, labels: [] },
-      review: { id: prNumber, state: 'approved', commit_id: sha, user: { login: 'quack-jason[bot]' }, body: 'Approve.' },
-    });
-    const res = await fetch(webhookUrl, { method: 'POST', headers: { 'x-github-event': 'pull_request_review', 'x-github-delivery': delivery, 'x-hub-signature-256': sign(raw) }, body: raw });
+  const sendHook = async (event: string, delivery: string, payload: unknown) => {
+    const raw = JSON.stringify(payload);
+    const res = await fetch(webhookUrl, { method: 'POST', headers: { 'x-github-event': event, 'x-github-delivery': delivery, 'x-hub-signature-256': sign(raw) }, body: raw });
     await flushMicrotasks();
     return res.status;
   };
+  return {
+    sha, prs, checkRuns, mergedCalls,
+    postReview: (delivery, prNumber, prAuthor) => sendHook('pull_request_review', delivery, {
+      action: 'submitted', repository: repo,
+      pull_request: { number: prNumber, state: 'open', draft: false, title: 'PR', user: { login: prAuthor }, head: { sha, ref: 'b' }, base: { ref: 'main' }, labels: [] },
+      review: { id: prNumber, state: 'approved', commit_id: sha, user: { login: 'quack-jason[bot]' }, body: 'Approve.' },
+    }),
+    postChecks: (delivery, prNumber, conclusion) => sendHook('check_suite', delivery, {
+      action: 'completed', repository: repo,
+      check_suite: { id: 900, head_sha: sha, head_branch: 'dependabot/npm/zod', status: 'completed', conclusion, app: { slug: 'github-actions' }, pull_requests: [{ number: prNumber }] },
+    }),
+  };
+}
+
+test('approved Dependabot PR review invokes guarded github.merge_pull_request deterministically with zero LLM sessions', async () => {
+  const h = await startAutoMergeHarness('e'.repeat(40));
 
   // Human PR approval never triggers merge.
-  assert.equal(await postReview('am-human', 55, 'jason'), 202);
-  assert.equal(mergedCalls.length, 0);
+  assert.equal(await h.postReview('am-human', 55, 'jason'), 202);
+  assert.equal(h.mergedCalls.length, 0);
 
   // Dependabot PR approval deterministically squash-merges on exact headSha.
-  assert.equal(await postReview('am-dep', 50, 'dependabot[bot]'), 202);
-  assert.equal(mergedCalls.length, 1);
-  assert.deepEqual(mergedCalls[0], { path: '/repos/acme/widgets/pulls/50/merge', body: { sha, merge_method: 'squash' } });
+  assert.equal(await h.postReview('am-dep', 50, 'dependabot[bot]'), 202);
+  assert.equal(h.mergedCalls.length, 1);
+  assert.deepEqual(h.mergedCalls[0], { path: '/repos/acme/widgets/pulls/50/merge', body: { sha: h.sha, merge_method: 'squash' } });
+});
+
+test('Dependabot PR approved while CI is still running merges once all check suites finish green', async () => {
+  const h = await startAutoMergeHarness('f'.repeat(40));
+  h.checkRuns.splice(0, h.checkRuns.length,
+    { name: 'build-and-test', status: 'in_progress', conclusion: null },
+    { name: 'instrumentation-tests', status: 'in_progress', conclusion: null },
+  );
+
+  // Approval arrives while CI is in_progress → merge_pull_request refuses (409) without merging.
+  assert.equal(await h.postReview('am-early-rev', 50, 'dependabot[bot]'), 202);
+  assert.equal(h.mergedCalls.length, 0);
+
+  // First check suite finishes while second is still running → still refuses (409) and does not burn dedupeKey.
+  h.checkRuns[0] = { name: 'build-and-test', status: 'completed', conclusion: 'success' };
+  assert.equal(await h.postChecks('am-suite-1', 50, 'success'), 202);
+  assert.equal(h.mergedCalls.length, 0);
+
+  // Final check suite finishes green → merges cleanly on exact headSha; subsequent checks are no-ops.
+  h.checkRuns[1] = { name: 'instrumentation-tests', status: 'completed', conclusion: 'success' };
+  assert.equal(await h.postChecks('am-suite-2', 50, 'success'), 202);
+  assert.equal(h.mergedCalls.length, 1);
+  assert.deepEqual(h.mergedCalls[0], { path: '/repos/acme/widgets/pulls/50/merge', body: { sha: h.sha, merge_method: 'squash' } });
+
+  assert.equal(await h.postChecks('am-suite-3', 50, 'neutral'), 202);
+  assert.equal(h.mergedCalls.length, 1);
 });
