@@ -249,3 +249,31 @@ test('Google 403 insufficientPermissions returns clear guidance to reconnect on 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('gmail_list_filters handles HTTP 204 / empty response without throwing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-google-204-'));
+  const dbPath = join(dir, 'google.sqlite');
+  const seed = openGoogleDb(dbPath);
+  seed.upsertAccount({ email: 'me@gmail.com', label: 'personal', scopes: [...GOOGLE_SCOPES], refreshToken: 'rt-1', connectedAt: 1_700_000_000_000 });
+  seed.close();
+
+  const fakeGoogle: typeof fetch = (async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.includes('oauth2.googleapis.com/token')) return Response.json({ access_token: 'at-1', expires_in: 3600 });
+    if (url.endsWith('/gmail/v1/users/me/settings/filters')) return new Response(null, { status: 204 });
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const app = createGoogleApp(makeCtx(dbPath), { googleFetch: fakeGoogle });
+  const appFetch = inProcessFetch((req, res) => app.handle(req, res));
+
+  try {
+    const tools = googleTools({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch });
+    const listFilters = tools.find((t) => t.name === 'gmail_list_filters')!;
+    const out = textOf(await listFilters.execute({} as never, {} as never, {} as never));
+    assert.equal(out, 'No Gmail filters found.');
+  } finally {
+    await app.stop?.();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

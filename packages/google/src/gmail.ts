@@ -229,15 +229,15 @@ export function createGmailClient(call: AuthFetcher) {
     if (opts.query?.trim()) params.set('q', opts.query.trim());
     if (opts.pageToken?.trim()) params.set('pageToken', opts.pageToken.trim());
     for (const l of opts.labelIds ?? []) params.append('labelIds', l);
-    const list = await call<{ messages?: Array<{ id: string }>; nextPageToken?: string }>(account, `${GMAIL_BASE}/messages?${params}`);
-    const ids = list.messages ?? [];
-    if (!ids.length) return { messages: [], ...(list.nextPageToken && { nextPageToken: list.nextPageToken }) };
+    const list = await call<{ messages?: Array<{ id: string }>; nextPageToken?: string } | undefined>(account, `${GMAIL_BASE}/messages?${params}`);
+    const ids = list?.messages ?? [];
+    if (!ids.length) return { messages: [], ...(list?.nextPageToken && { nextPageToken: list.nextPageToken }) };
     const rows = await mapBounded(ids, META_CONCURRENCY, (m) => call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(m.id)}?${SEARCH_META_QUERY}`));
-    return { messages: rows.map((m) => summarize(account, m)), ...(list.nextPageToken && { nextPageToken: list.nextPageToken }) };
+    return { messages: rows.map((m) => summarize(account, m)), ...(list?.nextPageToken && { nextPageToken: list.nextPageToken }) };
   };
   const listLabels = async (account: string): Promise<GmailLabel[]> => {
-    const res = await call<{ labels?: GmailLabel[] }>(account, `${GMAIL_BASE}/labels`);
-    return (res.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
+    const res = await call<{ labels?: GmailLabel[] } | undefined>(account, `${GMAIL_BASE}/labels`);
+    return (res?.labels ?? []).map((l) => ({ id: l.id, name: l.name, type: l.type }));
   };
   return {
     searchPage,
@@ -272,8 +272,8 @@ export function createGmailClient(call: AuthFetcher) {
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
     },
     async listFilters(account: string): Promise<GmailFilter[]> {
-      const res = await call<{ filter?: GmailFilter[] }>(account, `${GMAIL_BASE}/settings/filters`);
-      return (res.filter ?? []).map((f) => ({ id: f.id, criteria: f.criteria ?? {}, action: f.action ?? {} }));
+      const res = await call<{ filter?: GmailFilter[] } | undefined>(account, `${GMAIL_BASE}/settings/filters`);
+      return (res?.filter ?? []).map((f) => ({ id: f.id, criteria: f.criteria ?? {}, action: f.action ?? {} }));
     },
     async createFilter(account: string, input: { criteria: GmailFilterCriteria; action: GmailFilterAction }): Promise<{ account: string; filter: GmailFilter }> {
       const criteria = cleanFilterCriteria(input.criteria);
