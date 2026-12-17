@@ -19,7 +19,7 @@ Quack is a self-hosted agent server for local and remote LLMs. A central distrib
 
 ## Quick start
 
-Quack requires Node 26.13 or newer (see `.node-version`). Run all commands from the repository root.
+Quack requires Node 26.15.1 or newer (see `.node-version`). Run all commands from the repository root.
 
 ```bash
 npm ci

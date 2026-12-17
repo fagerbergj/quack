@@ -6,7 +6,7 @@
     "packages/*"
   ],
   "engines": {
-    "node": ">=26.13"
+    "node": ">=26.15.1"
   },
   "scripts": {
     "knip": "knip",
