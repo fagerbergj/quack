@@ -4,7 +4,7 @@ This tutorial walks you through running Quack locally from source with one OpenA
 
 ## Prerequisites
 
-- **Node.js 26.13 or newer** - Matches `.node-version` at the repository root.
+- **Node.js 26.15.1 or newer** - Matches `.node-version` at the repository root.
 - **Model endpoint** - Any OpenAI-compatible `/v1` API (such as `llama-swap`, `vLLM`, `llama.cpp`, or OpenRouter).
 - **Clone and install** - Run `npm ci` from the repository root and build the web bundle with `npm run build -w packages/web`.
 
