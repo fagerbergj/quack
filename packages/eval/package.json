@@ -6,14 +6,14 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@earendil-works/pi-schema": "1.10.0",
     "@quack/sdk": "*",
     "@quack/distributor": "*",
     "@quack/judge": "*",
     "@quack/session": "*",
     "@quack/workflows": "*",
-    "@earendil-works/pi-ai": "1.8.0"
+    "@earendil-works/pi-ai": "1.10.0"
   }
 }

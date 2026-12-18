@@ -24,8 +24,8 @@
   },
   "devDependencies": {
     "@babel/types": "^8.1.5",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-durable": "1.8.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
     "@fontsource/fredoka": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^8.0.0",
