@@ -7,7 +7,7 @@
   },
   "dependencies": {
     "@quack/sdk": "*",
-    "liqe": "3.8.10",
+    "liqe": "3.8.11",
     "pg": "^8.23.1"
   },
   "devDependencies": {

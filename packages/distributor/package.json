@@ -15,7 +15,7 @@
     "@quack/runtime": "*",
     "@quack/sdk": "*",
     "web-push": "^4.0.0",
-    "ws": "8.23.1"
+    "ws": "8.23.2"
   },
   "devDependencies": {
     "undici": "8.14.1",
