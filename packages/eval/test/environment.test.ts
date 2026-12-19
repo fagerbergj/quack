@@ -375,6 +375,35 @@ test('mergeAgentBundle strips home from offline eval bundles so crossSession gra
   }
 });
 
+test('mergeAgentBundle strips github when no eval session listener is present and keeps it when one is', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-merge-github-'));
+  try {
+    mkdirSync(join(dir, 'agents', 'quack'), { recursive: true });
+    writeFileSync(join(dir, 'agents', 'quack', 'agent.json'), JSON.stringify({
+      name: 'quack', version: 27, prompt: 'prompt.md',
+      extensions: { home: {}, github: { deferred: true }, contracts: { deferred: true }, skills: {} },
+    }));
+    writeFileSync(join(dir, 'agents', 'quack', 'prompt.md'), 'Generalist.');
+
+    const noListener = JSON.parse(readFileSync(
+      mergeAgentBundle(join(dir, 'agents'), { track: 'agent', agent: 'quack' }, join(dir, 'out-no-listener')),
+      'utf8',
+    )) as { extensions: Record<string, unknown> };
+    assert.equal('home' in noListener.extensions, false);
+    assert.equal('github' in noListener.extensions, false);
+    assert.ok('contracts' in noListener.extensions && 'skills' in noListener.extensions);
+
+    const withListener = JSON.parse(readFileSync(
+      mergeAgentBundle(join(dir, 'agents'), { track: 'agent', agent: 'quack' }, join(dir, 'out-with-listener'), [], { hasSessionListener: true }),
+      'utf8',
+    )) as { extensions: Record<string, unknown> };
+    assert.equal('home' in withListener.extensions, false);
+    assert.equal('github' in withListener.extensions, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function makeTestGitRepo(root: string): { baseSha: string; headSha: string } {
   mkdirSync(root, { recursive: true });
   const env = { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
