@@ -109,7 +109,13 @@ function writeMergedPrompt(outDir: string, def: Record<string, unknown>, srcDir:
   writeFileSync(join(outDir, def.prompt), promptContent, 'utf8');
 }
 
-export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string, workflows: readonly WorkflowBundle[] = []): string {
+export function mergeAgentBundle(
+  agentsDir: string,
+  subject: AgentSubject,
+  outDir: string,
+  workflows: readonly WorkflowBundle[] = [],
+  opts: { hasSessionListener?: boolean } = {},
+): string {
   const { def, srcDir, fallbackPrompt } = loadBundleSource(agentsDir, subject.agent, workflows);
   if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
   if (subject.model?.params?.thinkingLevel) def.reasoningEffort = subject.model.params.thinkingLevel;
@@ -120,8 +126,10 @@ export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDi
     else exts.judge = { ...exts.judge, ...subject.inLoopJudge };
   }
   const exts = def.extensions as Record<string, Record<string, unknown>> | undefined;
-  // Offline eval containers have no distributor session listener; drop home so its cross-session grant and tools stay in sync.
+  // Offline eval containers have no distributor session listener; drop home so its cross-session grant and tools stay in sync,
+  // and drop github unless an eval double supplies a session listener (github calls appEndpoint('github') eagerly at boot).
   if (exts && 'home' in exts) delete exts.home;
+  if (exts && 'github' in exts && !opts.hasSessionListener) delete exts.github;
   if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
     exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
   }
@@ -200,7 +208,8 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const now = deps.now ?? Date.now;
   const deployFile = join(scratchDir, 'deployment.json');
   writeFileSync(deployFile, JSON.stringify(deps.deployment, null, 2), 'utf8');
-  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'), deps.workflows);
+  const hasSessionListener = Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
+  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'), deps.workflows, { hasSessionListener });
   const token = randomUUID();
   const tokenFile = join(sessionDir, '.launch-token');
   writeFileSync(tokenFile, token, { mode: 0o600 });
@@ -360,10 +369,11 @@ export async function runAgentTrial(
       out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
     } else {
       const now = deps.now ?? Date.now;
+      const hasSessionListener = Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
       const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
         ? await runContainerTrial({
             sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
-            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows),
+            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener }),
             deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
           })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
