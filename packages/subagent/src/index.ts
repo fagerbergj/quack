@@ -222,7 +222,7 @@ export function subagentExtension(): Extension {
     tasks: [runnerTask, reconcileTask],
     tools: [defineTool({
       name: 'subagent',
-      description: 'Start a subagent on a self-contained task in the background and return immediately so you can keep working. It sees none of this conversation, so the task must carry everything it needs. Its result arrives automatically when it finishes; if you finish first, your run waits for any still-running subagents. Call it several times in one turn to run independent tasks in parallel.',
+      description: 'Start a subagent on a self-contained task in the background and return immediately so you can keep working. It sees none of this conversation, so the task must carry everything it needs. Its result arrives automatically when it finishes; to wait for running subagents, stop calling tools and end your turn (never poll with bash or sleep). Call it several times in one turn to run independent tasks in parallel.',
       parameters: obj({ task: str({ minLength: 1, description: 'The whole brief' }) }, { open: true }),
       replay: 'safe',
       async execute(args, api, ctx) {
@@ -252,7 +252,7 @@ export function subagentExtension(): Extension {
         if (child === undefined) return failure(`this session has already started ${MAX_CHILDREN} subagents`);
         const id = String(child);
         await api.details({ conversationId: id }, ctx);
-        return { output: [{ type: 'text' as const, text: `Started subagent ${id}. Continue your own work; its result will arrive automatically when it finishes.` }] };
+        return { output: [{ type: 'text' as const, text: `Started subagent ${id}. Continue your own work, or stop calling tools and end your turn to wait (never poll); its result will arrive automatically when it finishes.` }] };
       },
     })],
     hooks: [hook(GenerationTask, {

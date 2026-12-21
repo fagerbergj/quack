@@ -84,11 +84,15 @@ async function atHead(api: ToolExecutionApi, dir: string, sha: string, config: S
 // With `branch`, the head is checked out on that branch so commits extend it; otherwise detached.
 export async function syncTree(api: ToolExecutionApi, dir: string, pr: PullRequestRecord, config: SessionConfig, remote: string, ctx: Context, branch?: string) {
   const cloned = (await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok;
+  // Pinned read-only checkouts fetch full blobs directly without saving `origin`, so later live refs stay unreachable.
+  const pinnedReadOnly = Boolean(pr.baseSha && !branch);
   if (!cloned && pr.baseSha) await git(api, ['init', '-q', dir], config, remote, ctx);
-  if (!cloned && pr.baseSha) await git(api, ['-C', dir, 'remote', 'add', 'origin', remote], config, remote, ctx);
+  if (!cloned && pr.baseSha && !pinnedReadOnly) await git(api, ['-C', dir, 'remote', 'add', 'origin', remote], config, remote, ctx);
   if (!cloned && !pr.baseSha) await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx);
-  const refs = pr.baseSha ? ['--no-tags', 'origin', `+${pr.baseSha}:refs/remotes/origin/${pr.baseRef}`, pr.headSha] : ['origin', pr.baseRef, `pull/${pr.number}/head`];
-  await git(api, ['-C', dir, 'fetch', '--filter=blob:none', ...refs], config, remote, ctx);
+  const fetchArgs = pinnedReadOnly
+    ? ['fetch', '--no-tags', remote, `+${pr.baseSha}:refs/remotes/origin/${pr.baseRef}`, pr.headSha]
+    : ['fetch', '--filter=blob:none', ...(pr.baseSha ? ['--no-tags', 'origin', `+${pr.baseSha}:refs/remotes/origin/${pr.baseRef}`, pr.headSha] : ['origin', pr.baseRef, `pull/${pr.number}/head`])];
+  await git(api, ['-C', dir, ...fetchArgs], config, remote, ctx);
   await git(api, ['-C', dir, 'checkout', ...(branch ? ['-B', branch] : ['--detach']), pr.headSha], config, remote, ctx);
 }
 

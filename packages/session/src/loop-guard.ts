@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { contentText } from '@earendil-works/pi-ai';
 import { defineExtension, hook, LiveDoc, ToolTask, type ConversationId } from '@earendil-works/pi-durable';
+import { hasPendingWork } from '@quack/sdk';
 
 /** Three identical results to one call show nothing new to act on; two can be a legitimate recheck. */
 export const LOOP_LIMIT = 3;
@@ -25,9 +26,14 @@ export const loopGuardExtension = (limit = LOOP_LIMIT) => {
           const key = digest([call.name, call.arguments]);
           const seen = counts.calls.get(key);
           const out = digest([result.isError ?? false, result.output ? contentText(result.output) : '']);
-          const count = seen?.result === out ? Math.min(seen.count + 1, limit) : 1;
+          const count = seen?.result === out ? Math.min(seen.count + 1, limit + 1) : 1;
           counts.calls.set(key, { result: out, count });
           if (count < limit) return undefined;
+          // While background subagents are still running, warn once without terminating so the model can end its turn and yield cleanly.
+          if (count === limit && await hasPendingWork(api, ctx)) {
+            const warn = `Stopped: ${call.name} was called with the same arguments ${limit} times and returned the same result each time. Background work is still running — stop calling tools and end your turn to wait for its results.`;
+            return { ...result, isError: true, output: [{ type: 'text', text: warn }] };
+          }
           const reason = `Stopped: ${call.name} was called with the same arguments ${limit} times and returned the same result each time, so repeating it cannot change anything. This turn is over.`;
           return { ...result, isError: false, output: [{ type: 'text', text: reason }], control: { ...result.control, terminate: true } };
         },
