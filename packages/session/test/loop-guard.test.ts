@@ -6,6 +6,7 @@ import { after, test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { num, obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
+import { registerPendingWork } from '@quack/sdk';
 import { openSession } from '../src/index.ts';
 import { LOOP_LIMIT } from '../src/loop-guard.ts';
 
@@ -75,4 +76,38 @@ test('repeats in separate runs do not add up', async () => {
   assert.equal(again.status === 'done' && again.answer, 'second');
   assert.equal(executed(), 4);
   await session.close();
+});
+
+test('repeating a call while background work is pending warns without ending the run, then stops if repeated again', async () => {
+  let pending = true;
+  let seen = '';
+  registerPendingWork('test-loop-guard', async () => pending);
+  try {
+    const { session, faux, done, executed } = await run(
+      'pending-yield',
+      [
+        call(1), call(1), call(1),
+        (c) => { seen = JSON.stringify(c.messages.at(-1)); pending = false; return fauxAssistantMessage('waited'); },
+      ],
+      () => 'unchanged',
+    );
+    assert.equal(done.status === 'done' && done.answer, 'waited');
+    assert.equal(executed(), LOOP_LIMIT);
+    assert.equal(faux.state.callCount, LOOP_LIMIT + 1, 'model gets a turn to yield instead of terminating while work is pending');
+    assert.match(seen, /end your turn/i);
+    await session.close();
+
+    pending = true;
+    const stuck = await run(
+      'pending-stuck',
+      [call(1), call(1), call(1), call(1), call(1), fauxAssistantMessage('never')],
+      () => 'unchanged',
+    );
+    assert.equal(stuck.done.status, 'done');
+    assert.equal(stuck.executed(), LOOP_LIMIT + 1);
+    assert.equal(stuck.faux.state.callCount, LOOP_LIMIT + 1, 'ignoring the warning still terminates on the next repeat');
+    await stuck.session.close();
+  } finally {
+    registerPendingWork('test-loop-guard', async () => false);
+  }
 });

@@ -88,6 +88,8 @@ test('a pinned base keeps the base branch\'s later history, merges and tags out 
   assert.equal(sh(repo, 'rev-parse', 'origin/main'), baseSha);
   assert.equal(sh(repo, 'tag'), '');
   assert.equal(sh(repo, 'log', '--all', '--format=%H').includes(later), false, 'no ref in the clone reaches the later commit');
+  assert.equal(sh(repo, 'remote'), '', 'pinned review checkout leaves no remote URL that could fetch later live commits');
+  assert.match(sh(repo, 'diff', 'origin/main...HEAD'), /-export const a = 1;\n\+export const a = 2;/);
   const doc = await session.harness.snapshot(PullRequestDoc, session.root.id, BACKGROUND_CONTEXT);
   assert.equal(doc!.pr!.baseSha, baseSha);
   await session.close();

@@ -6,6 +6,7 @@ import { createBashTool, createEditTool, createWriteTool } from '@earendil-works
 import { assertSealFits } from './channel.ts';
 import { runSealGates, SealRefused } from './gates.ts';
 import { rootOnlyExtension } from './root-only.ts';
+import { hasPendingWork } from './signals.ts';
 
 /** An extension-declared artifact: a finished product sealed from a workspace file or inline payload, validated by its schema. */
 export type ArtifactKind = {
@@ -213,6 +214,10 @@ async function markFinal(api: ToolExecutionApi, kind: ArtifactKind, version: num
 const text = (t: string, isError = false): ToolExecutionResult => ({ output: [{ type: 'text', text: t }], ...(isError && { isError }) });
 
 async function sealAndReport(api: ToolExecutionApi, kind: ArtifactKind, content: string, ctx: Context): Promise<ToolExecutionResult> {
+  if (api.conversationId === ROOT_CONVERSATION_ID && await hasPendingWork(api, ctx)) {
+    const action = kind.tool ?? `deliver_artifact (type: "${kind.kind}")`;
+    return text(`Cannot submit ${kind.kind} while background work is still running. End your turn without calling tools so its results arrive, then incorporate them and call ${action} again.`, true);
+  }
   try {
     const { artifact, notes } = await sealContent(api, kind, content, ctx);
     await markFinal(api, kind, artifact.version, ctx);

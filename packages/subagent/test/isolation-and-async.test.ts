@@ -381,3 +381,69 @@ test('after a restart with a child still in flight, the parent waits for the chi
   assert.ok(msgs.some((m) => m.role === 'assistant' && m.text === 'final after earlier hook'), `expected final answer, got ${JSON.stringify(msgs)}`);
   await session.close();
 });
+
+test('sealing an artifact while a background subagent is still running is refused until the subagent finishes', async () => {
+  const reviewKind: ArtifactKind = { kind: 'test.review', path: 'artifacts/review.md', tool: 'submit_review' };
+  let releaseChild!: () => void;
+  const childHold = new Promise<void>((r) => (releaseChild = r));
+  let childStarted!: () => void;
+  const waitChild = new Promise<void>((r) => (childStarted = r));
+  let refusalSeen = '';
+
+  let parentTurn = 0;
+  const step = async (c: { messages: Array<{ role: string; content: unknown }> }) => {
+    const all = JSON.stringify(c.messages);
+    if (all.includes('check-diff-child') && !all.includes('review pr')) {
+      childStarted();
+      await childHold;
+      return fauxAssistantMessage('blocking defect at index.ts:171');
+    }
+    parentTurn += 1;
+    if (parentTurn === 1) {
+      return fauxAssistantMessage(fauxToolCall('subagent', { task: 'check-diff-child' }), { stopReason: 'toolUse' });
+    }
+    if (parentTurn === 2) {
+      await waitChild;
+      return fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: 'initial approve' }), { stopReason: 'toolUse' });
+    }
+    if (parentTurn === 3) {
+      return fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' });
+    }
+    if (parentTurn === 4) {
+      refusalSeen = JSON.stringify(c.messages.at(-1));
+      releaseChild();
+      return fauxAssistantMessage('waiting for subagent before submitting');
+    }
+    if (parentTurn === 5) {
+      return fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: 'request_changes: index.ts:171' }), { stopReason: 'toolUse' });
+    }
+    if (parentTurn === 6) {
+      return fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' });
+    }
+    return fauxAssistantMessage('submitted final review');
+  };
+
+  const faux = fauxProvider({ models: [{ id: 'm' }] });
+  faux.setResponses(Array.from({ length: 16 }, () => step as never));
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+
+  const session = await openSession({
+    dir: join(root, `s${n++}`),
+    models,
+    agent: {
+      model: { provider: m.provider, modelId: m.id },
+      extensions: [CodingTools, artifactsExtension([reviewKind]), subagentExtension()],
+    },
+  });
+  const result = await session.submit('review pr', 'r1', true);
+  const artifacts = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
+  await session.close();
+
+  assert.equal(result.status, 'done');
+  assert.match(refusalSeen, /background work|subagent/i, 'early submit_review should be refused while subagent runs');
+  const versions = artifacts?.kinds['test.review']?.versions ?? [];
+  assert.equal(versions.length, 1, 'only the post-subagent review should be sealed');
+  assert.equal(versions[0]?.content, 'request_changes: index.ts:171');
+});
