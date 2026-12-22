@@ -94,11 +94,37 @@ function buildNodesAndEdges(manifests: readonly ExtensionManifest[], validateCat
   return { byName, nodes, edges, problems };
 }
 
+function hardReachable(start: string, byName: ReadonlyMap<string, ExtensionManifest>, active: ReadonlySet<string>): Set<string> {
+  const seen = new Set<string>();
+  const stack = [start];
+  while (stack.length) {
+    const cur = stack.pop()!;
+    const m = byName.get(cur);
+    if (!m) continue;
+    for (const dep of hardDepsOf(m)) {
+      if (active.has(dep) && !seen.has(dep)) {
+        seen.add(dep);
+        stack.push(dep);
+      }
+    }
+  }
+  return seen;
+}
+
 function topoSort(names: readonly string[], byName: ReadonlyMap<string, ExtensionManifest>, active: ReadonlySet<string>): { order: string[]; cycles: string[] } {
   const state = new Map<string, 1 | 2>();
   const stack: string[] = [];
   const order: string[] = [];
   const cycles: string[] = [];
+  const reachCache = new Map<string, Set<string>>();
+  const reach = (n: string) => {
+    let set = reachCache.get(n);
+    if (!set) {
+      set = hardReachable(n, byName, active);
+      reachCache.set(n, set);
+    }
+    return set;
+  };
 
   const visit = (name: string) => {
     const s = state.get(name);
@@ -115,9 +141,9 @@ function topoSort(names: readonly string[], byName: ReadonlyMap<string, Extensio
     for (const dep of hardDepsOf(m)) {
       if (active.has(dep)) visit(dep);
     }
-    // Optional dependencies softly bias load order when acyclic, but never fail on an optional-only cycle.
+    // Optional dependencies softly bias load order only when they cannot conflict with hard dependencies or form a cycle.
     for (const dep of dedupe(m.optional)) {
-      if (active.has(dep) && state.get(dep) === undefined) visit(dep);
+      if (active.has(dep) && state.get(dep) === undefined && !reach(dep).has(name)) visit(dep);
     }
     stack.pop();
     state.set(name, 2);

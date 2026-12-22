@@ -52,6 +52,14 @@ test('optional dependencies do not error when absent or cyclic, and unselected m
   assert.deepEqual(optCycle.problems, []);
   assert.deepEqual([...optCycle.loadOrder].sort(), ['a', 'b']);
 
+  // Mixed hard + opposing optional edges are symmetric regardless of traversal order: hard edge always wins with no cycle error.
+  const hardFirst = resolvePluginGraph([mk('a', { requires: ['b'] }), mk('b', { optional: ['a'] })]);
+  assert.deepEqual(hardFirst.problems, []);
+  assert.deepEqual(hardFirst.loadOrder, ['b', 'a']);
+  const optFirst = resolvePluginGraph([mk('a', { optional: ['b'] }), mk('b', { requires: ['a'] })]);
+  assert.deepEqual(optFirst.problems, []);
+  assert.deepEqual(optFirst.loadOrder, ['a', 'b']);
+
   // An unselected extension with a missing hard dependency does not produce problems for a valid selected subset.
   const scoped = resolvePluginGraph(
     [mk('healthy'), mk('unselected', { peers: ['missing-peer'], requires: ['missing-req'] })],
