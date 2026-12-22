@@ -4,9 +4,10 @@ import type { Context } from '@earendil-works/chord/context';
 import { int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, defineTool, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { renderOtherFeedback, renderOwnThreads, type ReviewFeedback } from './feedback.ts';
+import { hydrateInEnv } from './hydrate.ts';
 import type { PrDeliveryPolicy } from './pr-artifact.ts';
 
-export type SessionConfig = { serviceUrl: string; serviceToken: string; repoDir?: string; /** Where repositories are cloned from; tests use a local directory. */ gitBaseUrl?: string; prDelivery?: PrDeliveryPolicy };
+export type SessionConfig = { serviceUrl: string; serviceToken: string; repoDir?: string; /** Where repositories are cloned from; tests use a local directory. */ gitBaseUrl?: string; /** Host directory whose node_modules and package-lock.json can hydrate matching checkouts offline; defaults to process.cwd(). */ hydrateFrom?: string; prDelivery?: PrDeliveryPolicy };
 
 export type PullRequestRecord = {
   owner: string; repo: string; number: number; title: string; body: string; author: string | null;
@@ -94,6 +95,7 @@ export async function syncTree(api: ToolExecutionApi, dir: string, pr: PullReque
     : ['fetch', '--filter=blob:none', ...(pr.baseSha ? ['--no-tags', 'origin', `+${pr.baseSha}:refs/remotes/origin/${pr.baseRef}`, pr.headSha] : ['origin', pr.baseRef, `pull/${pr.number}/head`])];
   await git(api, ['-C', dir, ...fetchArgs], config, remote, ctx);
   await git(api, ['-C', dir, 'checkout', ...(branch ? ['-B', branch] : ['--detach']), pr.headSha], config, remote, ctx);
+  await hydrateInEnv(api, dir, config.hydrateFrom ?? process.cwd(), ctx);
 }
 
 export async function conventions(api: ToolExecutionApi, dir: string, ctx: Context): Promise<string> {
