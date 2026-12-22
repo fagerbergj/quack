@@ -27,7 +27,7 @@ export const doctorExtension: Extension = {
     label: 'doctor',
     match: (r) => r.key.startsWith('doctor:'),
     icon: ICON,
-    tint: 'bg-warn-bg text-warn',
+    tint: 'bg-warning-bg text-warning',
     name: (r) => plain(r.title ?? r.key),
     words: () => ({ run: 'Running healthcheck', done: 'Healthcheck ready', none: 'No checkup yet' }),
   },

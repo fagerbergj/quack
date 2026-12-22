@@ -139,7 +139,7 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
                     {p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—'}
                   </span>
                 </div>
-                {p.status !== 'ok' && (
+                {(p.status === 'warn' || p.status === 'error') && (
                   <p className={`m-0 pl-4 text-[11px] ${p.status === 'error' ? 'text-danger' : 'text-warning'}`}>{p.detail}</p>
                 )}
               </li>
@@ -364,7 +364,7 @@ export function DoctorPage() {
     let active = true;
     void runDoctorProbes().then(
       (res) => { if (active) setProbes(res.probes); },
-      () => {},
+      (err) => { if (active) setError(errMsg(err)); },
     ).finally(() => { if (active) setProbing(false); });
     return () => { active = false; };
   }, []);

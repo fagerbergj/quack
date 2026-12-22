@@ -63,7 +63,7 @@ const CANONICAL_PATTERNS: CanonicalPattern[] = [
     title: (m) => `Missing command in sandbox: ${m[1]!}`,
   },
   {
-    re: /(?:err_module_not_found|cannot find (?:package|module))\s*['"`]?([^'"`\s)]+)/i,
+    re: /(?:cannot find (?:package|module)\s*['"`]|err_module_not_found[^\n]*?['"`])([^'"`\s):\]]+)/i,
     category: 'sandbox_env',
     severity: 'warn',
     key: (m) => `missing-module:${m[1]!.toLowerCase()}`,

@@ -278,4 +278,18 @@ test('openDoctorDb reconciles stale occurrences on rescan and classifyError grou
   const r2 = classifyError('deliver', 'Not delivered; github.pr v4: 100% failed');
   assert.equal(r1.title, 'github.pr delivery blocked by rubric');
   assert.equal(fingerprintError(r1.category, 'deliver', 'Not delivered; github.pr v1: 73% failed'), fingerprintError(r2.category, 'deliver', 'Not delivered; github.pr v4: 100% failed'));
+
+  // Missing-module pattern captures the actual package name in Node's Error [ERR_MODULE_NOT_FOUND] format.
+  const m1Text = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'react' imported from /session/repo/index.ts";
+  const m2Text = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'lodash' imported from /session/repo/index.ts";
+  const m1 = classifyError('bash', m1Text);
+  const m2 = classifyError('bash', m2Text);
+  assert.equal(m1.title, 'Missing module in sandbox: react');
+  assert.equal(m2.title, 'Missing module in sandbox: lodash');
+  assert.notEqual(fingerprintError(m1.category, 'bash', m1Text), fingerprintError(m2.category, 'bash', m2Text));
+
+  const cmd = classifyError('bash', '/bin/bash: line 2: curl: command not found');
+  assert.equal(cmd.title, 'Missing command in sandbox: curl');
+  const edit = classifyError('edit', '<harness> [error] Could not find the exact text in src/app.ts');
+  assert.equal(edit.title, 'File edit failed: target text mismatch');
 });
