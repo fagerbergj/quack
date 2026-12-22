@@ -261,3 +261,265 @@ test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', 
     await app.stop();
   }
 });
+
+test('runBlindAbJudge includes case inputs, avoids 14k truncation for large contexts, and defaults reasoning to low', async () => {
+  const store = openEvalStore(':memory:');
+  const ds = store.createDataset({ name: 'long-ds', track: 'agent', description: '' });
+  const c1 = store.addDraftCase({
+    id: 'case-long', datasetId: ds.id, track: 'agent', title: 'Bassinet research',
+    body: { agentKind: 'quack', inputs: ['Compare bassinets', 'Follow-up: compare Newton vs SNOO'], fixture: { docs: {} } },
+    provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+  });
+  store.pinVersion(ds.id, 'v1');
+  const mkRun = (name: string, modelId: string) => {
+    const r = store.createRun({
+      track: 'agent', name, gitSha: 'aaaa',
+      subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+    }, [c1]);
+    for (const t of store.listTrials(r.id)) {
+      store.updateTrial(t.id, {
+        status: 'completed', passed: true, sessionKey: `eval:${r.id}:${t.caseId}:0`,
+        metrics: { wallMs: 100, queueWaitMs: 0, activeMs: 100, judgeMs: 0, turns: 1, revisions: 0, tokens: emptyTokens(), estimatedCostUsd: 0, requestsByModel: {} },
+      });
+    }
+    store.updateRun(r.id, { status: 'completed' });
+    return store.getRun(r.id)!;
+  };
+  const [r1, r2] = [mkRun('left', 'm1'), mkRun('right', 'm2')];
+
+  const prompts: string[] = [];
+  const reasonings: unknown[] = [];
+  const faux = fauxProvider({ models: [{ id: 'judge-big', contextWindow: 262144, maxTokens: 32768 }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B answers follow-up' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A answers follow-up' }), { stopReason: 'toolUse' }),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const origComplete = models.completeSimple.bind(models);
+  models.completeSimple = (async (model, context, opts) => {
+    const msg = context.messages[0];
+    prompts.push(typeof msg?.content === 'string' ? msg.content : JSON.stringify(msg?.content));
+    reasonings.push(opts?.reasoning);
+    return origComplete(model, context, opts);
+  }) as typeof models.completeSimple;
+  const jm = faux.getModel();
+
+  const longL = `${'L'.repeat(24_000)}TAIL_LEFT_MARKER`;
+  const longR = `${'R'.repeat(24_000)}TAIL_RIGHT_MARKER`;
+  const report = await runBlindAbJudge(
+    { leftRunId: r1.id, rightRunId: r2.id, judgeModel: { provider: jm.provider, modelId: jm.id } },
+    { store, models, readOutput: async (k) => (k.includes(r1.id) ? longL : longR) },
+  );
+  assert.equal(report.evaluated, 1);
+  assert.equal(report.winsRight, 1);
+  assert.match(prompts[0]!, /Follow-up: compare Newton vs SNOO/);
+  assert.match(prompts[0]!, /TAIL_LEFT_MARKER/);
+  assert.match(prompts[0]!, /TAIL_RIGHT_MARKER/);
+  assert.deepEqual(reasonings, ['low', 'low']);
+  store.close();
+});
+
+test('runBlindAbJudge credits one-sided output as a deterministic win and skips only when both are empty', async () => {
+  const store = openEvalStore(':memory:');
+  const { r1, r2 } = seedTwoRuns(store);
+  const faux = fauxProvider({ models: [{ id: 'judge-unused' }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let llmCalls = 0;
+  models.completeSimple = (async () => {
+    llmCalls++;
+    throw new Error('judge LLM should not be called for one-sided or both-empty cases');
+  }) as typeof models.completeSimple;
+  const jm = faux.getModel();
+
+  const outputs: Record<string, string | undefined> = {
+    [`eval:${r1.id}:case-1:0`]: undefined,
+    [`eval:${r2.id}:case-1:0`]: 'Complete contract spec',
+    [`eval:${r1.id}:case-2:0`]: undefined,
+    [`eval:${r2.id}:case-2:0`]: undefined,
+  };
+  const report = await runBlindAbJudge(
+    { leftRunId: r1.id, rightRunId: r2.id, judgeModel: { provider: jm.provider, modelId: jm.id } },
+    { store, models, readOutput: async (k) => outputs[k] },
+  );
+  assert.equal(llmCalls, 0);
+  assert.equal(report.evaluated, 1);
+  assert.equal(report.skipped, 1);
+  assert.equal(report.winsRight, 1);
+  assert.equal(report.cases[0]!.winner, 'right');
+  assert.equal(report.cases[1]!.status, 'skipped');
+  store.close();
+});
+
+test('runBlindAbJudge runs cases concurrently up to concurrency limit while keeping sorted case order', async () => {
+  const store = openEvalStore(':memory:');
+  const { r1, r2 } = seedTwoRuns(store);
+  const faux = fauxProvider({ models: [{ id: 'judge-conc' }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  models.completeSimple = (async () => {
+    inFlight++;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    // Yield a couple microtask turns so concurrent workers and swapped passes overlap in flight.
+    await Promise.resolve();
+    await Promise.resolve();
+    inFlight--;
+    return fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'TIE', reason: 'even' }), { stopReason: 'toolUse' });
+  }) as typeof models.completeSimple;
+  const jm = faux.getModel();
+
+  const report = await runBlindAbJudge(
+    { leftRunId: r1.id, rightRunId: r2.id, judgeModel: { provider: jm.provider, modelId: jm.id }, concurrency: 2 },
+    { store, models, readOutput: async (k) => `output ${k}` },
+  );
+  assert.equal(report.evaluated, 2);
+  assert.ok(maxInFlight >= 4, `expected 2 cases x 2 swapped passes in flight, got ${maxInFlight}`);
+  assert.deepEqual(report.cases.map((c) => c.caseId), ['case-1', 'case-2']);
+  store.close();
+});
+
+test('runBlindAbJudge uses decisionModel fast-path when confident and escalates unsure, split, or over-window cases', async () => {
+  const store = openEvalStore(':memory:');
+  const ds = store.createDataset({ name: 'clef-ab', track: 'agent', description: '' });
+  const cases = ['case-1-confident', 'case-2-unsure', 'case-3-split', 'case-4-overwindow'].map((id) => store.addDraftCase({
+    id, datasetId: ds.id, track: 'agent', title: id,
+    body: { agentKind: 'quack', inputs: [`Task ${id}`], fixture: { docs: {} } },
+    provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+  }));
+  store.pinVersion(ds.id, 'v1');
+  const mkRun = (name: string) => {
+    const r = store.createRun({
+      track: 'agent', name, gitSha: 'aaaa',
+      subject: { track: 'agent', agent: 'quack', model: { provider: 'local', modelId: name } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+    }, cases);
+    for (const t of store.listTrials(r.id)) {
+      store.updateTrial(t.id, {
+        status: 'completed', passed: true, sessionKey: `eval:${r.id}:${t.caseId}:0`,
+        metrics: { wallMs: 100, queueWaitMs: 0, activeMs: 100, judgeMs: 0, turns: 1, revisions: 0, tokens: emptyTokens(), estimatedCostUsd: 0, requestsByModel: {} },
+      });
+    }
+    store.updateRun(r.id, { status: 'completed' });
+    return store.getRun(r.id)!;
+  };
+  const [r1, r2] = [mkRun('left'), mkRun('right')];
+
+  const faux = fauxProvider({ models: [{ id: 'judge-esc', contextWindow: 65536, maxTokens: 4096 }] });
+  faux.setResponses([
+    // case-2 unsure escalated: left wins
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A better' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B better' }), { stopReason: 'toolUse' }),
+    // case-3 decision split escalated: left wins
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A better' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B better' }), { stopReason: 'toolUse' }),
+    // case-4 over-window escalated: right wins
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B better' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A better' }), { stopReason: 'toolUse' }),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  const classifyCalls: Array<{ task: string; a: string }> = [];
+  const origGetAll = models.getAllModels.bind(models);
+  models.getAllModels = ((provider?: string) => (
+    provider === 'clef'
+      ? [{ id: 'clef', name: 'clef', type: 'classifier', api: 'typesafe-system-one', provider: 'clef', baseUrl: 'http://clef', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 400 }] as never
+      : origGetAll(provider)
+  )) as typeof models.getAllModels;
+  models.classify = (async (_m, req) => {
+    const st = req.state as { task: string; candidateA: string };
+    classifyCalls.push({ task: st.task, a: st.candidateA });
+    if (st.task.includes('case-1-confident')) {
+      const aIsRight = st.candidateA.includes('RIGHT_1');
+      return { stopReason: 'stop', answers: { better: { type: 'choice', probabilities: aIsRight ? { A: 0.94, B: 0.04, TIE: 0.02 } : { A: 0.03, B: 0.95, TIE: 0.02 } } } } as never;
+    }
+    if (st.task.includes('case-3-split')) {
+      return { stopReason: 'stop', answers: { better: { type: 'choice', probabilities: { A: 0.96, B: 0.02, TIE: 0.02 } } } } as never;
+    }
+    return { stopReason: 'stop', answers: { better: { type: 'choice', probabilities: { A: 0.55, B: 0.40, TIE: 0.05 } } } } as never;
+  }) as typeof models.classify;
+
+  const outputs: Record<string, string> = {
+    [`eval:${r1.id}:case-1-confident:0`]: 'LEFT_1 short',
+    [`eval:${r2.id}:case-1-confident:0`]: 'RIGHT_1 short',
+    [`eval:${r1.id}:case-2-unsure:0`]: 'LEFT_2 short',
+    [`eval:${r2.id}:case-2-unsure:0`]: 'RIGHT_2 short',
+    [`eval:${r1.id}:case-3-split:0`]: 'LEFT_3 short',
+    [`eval:${r2.id}:case-3-split:0`]: 'RIGHT_3 short',
+    [`eval:${r1.id}:case-4-overwindow:0`]: 'X'.repeat(3000),
+    [`eval:${r2.id}:case-4-overwindow:0`]: 'Y'.repeat(3000),
+  };
+
+  const report = await runBlindAbJudge(
+    {
+      leftRunId: r1.id, rightRunId: r2.id,
+      judgeModel: { provider: jm.provider, modelId: jm.id },
+      decisionModel: { provider: 'clef', modelId: 'clef' },
+    },
+    { store, models, readOutput: async (k) => outputs[k] },
+  );
+  assert.equal(report.evaluated, 4);
+  assert.equal(report.decisionSettled, 1);
+  assert.equal(report.winsRight, 2);
+  assert.equal(report.winsLeft, 2);
+  // case-4 exceeded 400-token contextWindow so classify was skipped; case-3 split escalated cleanly.
+  assert.ok(classifyCalls.every((c) => !c.task.includes('case-4-overwindow')));
+  assert.equal(classifyCalls.filter((c) => c.task.includes('case-1-confident')).length, 2);
+  assert.equal(classifyCalls.filter((c) => c.task.includes('case-3-split')).length, 2);
+  store.close();
+});
+
+test('quack eval ab CLI batches POST /ab by caseIds and forwards --decision-model and --reasoning', async () => {
+  const faux = fauxProvider({ models: [{ id: 'judge-batch' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B' }), { stopReason: 'toolUse' }),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  const ctx: AppContext = {
+    settings: { maxConcurrency: 1, defaultRetainDays: 7 },
+    dbPath: ':memory:', distributorUrl: 'http://dist.local',
+    fetch: async () => new Response('{}', { status: 200 }),
+    peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: {} } as never, env: {}, subscribe: () => () => {},
+  };
+  const app = createEvalApp(ctx, { adapters: [], models, readAbOutput: async (k) => `out ${k}` });
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  const abPosts: Array<Record<string, unknown>> = [];
+  const routedFetch: typeof fetch = (url, init) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (init?.method === 'POST' && u.endsWith('/apps/eval/ab') && typeof init.body === 'string') {
+      abPosts.push(JSON.parse(init.body) as Record<string, unknown>);
+    }
+    return baseFetch(u.replace(/^http:\/\/eval\.test\/apps\/eval/, 'http://eval'), init);
+  };
+  try {
+    const { r1, r2 } = seedTwoRuns(app.store);
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runEvalCli(
+      ['--url', 'http://eval.test', 'ab', r1.id, r2.id, '--judge', `${jm.provider}/${jm.id}`, '--decision-model', 'clef/clef', '--reasoning', 'medium'],
+      {}, { stdout: (s) => out.push(s), stderr: (s) => err.push(s) }, routedFetch,
+    );
+    assert.equal(code, 0, err.join('\n'));
+    assert.equal(abPosts.length, 2, 'CLI should batch 1 case per POST /ab request to avoid HTTP timeouts');
+    assert.deepEqual(abPosts.map((b) => b.caseIds), [['case-1'], ['case-2']]);
+    assert.deepEqual(abPosts[0]!.decisionModel, { provider: 'clef', modelId: 'clef' });
+    assert.equal(abPosts[0]!.reasoning, 'medium');
+    assert.match(out.join('\n'), /evaluated=2/);
+    assert.match(out.join('\n'), /left=1/);
+    assert.match(out.join('\n'), /right=1/);
+  } finally {
+    await app.stop();
+  }
+});

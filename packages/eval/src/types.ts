@@ -459,6 +459,7 @@ export type AbJudgeCaseResult = {
   status: 'evaluated' | 'skipped' | 'error';
   outcome?: AbPositionOutcome;
   winner?: AbWinner;
+  resolver?: string;
   pass1?: AbSlotChoice;
   pass2?: AbSlotChoice;
   reason1?: string;
@@ -472,6 +473,8 @@ export type AbJudgeRunReport = {
   leftRunId: string;
   rightRunId: string;
   judgeModel: string;
+  decisionModel?: string;
+  decisionSettled?: number;
   evaluated: number;
   skipped: number;
   errors: number;
