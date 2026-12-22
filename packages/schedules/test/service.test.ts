@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
 import { serveApp } from '@quack/sdk';
 import { createSchedulesService } from '../src/index.ts';
+import { validate } from '../src/schedule.ts';
 
 type Call = { url: string; body: { input: string; requestId: string } };
 type ScheduleView = { id: string; lastRun: string | null; nextRun: string | null; missedRuns: string[]; source?: unknown; input?: string; workflow?: string };
@@ -921,5 +922,65 @@ test('session event triggers skip unresolved dedupeKey/roundKey templates, omit 
   await stopping;
   assert.equal(out.fired, 1);
 });
+
+test('coalesceMs bundles burst events for the same target session into one start message with steer support and dedupes replays', async () => {
+  // Invalid coalesceMs values are rejected by validate().
+  assert.throws(() => validate({ id: 'bad-zero', agent: 'quack', on: { event: 'a' }, sessionKey: 's:1', input: 'x', coalesceMs: 0 }), /coalesceMs/);
+  assert.throws(() => validate({ id: 'bad-max', agent: 'quack', on: { event: 'a' }, sessionKey: 's:1', input: 'x', coalesceMs: 60_001 }), /coalesceMs/);
+  assert.throws(() => validate({ id: 'bad-cron', agent: 'quack', cron: '0 7 * * *', sessionKey: 's:1', input: 'x', coalesceMs: 100 }), /coalesceMs/);
+  assert.throws(() => validate({ id: 'bad-action', action: 'github.merge_pull_request', on: { event: 'a' }, coalesceMs: 100 }), /coalesceMs/);
+
+  const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+  const fetchStub = (async (url: string, init?: RequestInit) => {
+    if (typeof init?.body === 'string') sent.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
+    return { ok: true, status: 202, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const svc = createSchedulesService({
+    distributorUrl: 'http://d',
+    dbPath: ':memory:',
+    now: () => new Date('2026-12-22T20:00:00Z'),
+    fetch: fetchStub,
+    jobs: {
+      'dependabot-bundle': {
+        agent: 'quack',
+        on: { event: 'github.dependabot_alert.*' },
+        whenBusy: 'steer',
+        coalesceMs: 30,
+        sessionKey: 'dependabot-alert:{{fullRepo}}:{{package}}',
+        dedupeKey: 'alert:{{fullRepo}}#{{number}}:{{eventType}}',
+        title: 'Dependabot alerts ({{package}})',
+        input: 'Alert #{{number}} ({{package}}): {{summary}}',
+      },
+    },
+  });
+  open.push(svc);
+
+  // Three alerts for domutils (plus one duplicate #22) and one for lodash arrive together.
+  await svc.dispatchEvent('', { seq: 1, id: 'e1', at: 1, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'domutils', number: 22, summary: 'CVE-1' } });
+  await svc.dispatchEvent('', { seq: 2, id: 'e2', at: 2, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'domutils', number: 23, summary: 'CVE-2' } });
+  await svc.dispatchEvent('', { seq: 3, id: 'e3', at: 3, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'domutils', number: 22, summary: 'CVE-1' } });
+  await svc.dispatchEvent('', { seq: 4, id: 'e4', at: 4, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'domutils', number: 24, summary: 'CVE-3' } });
+  await svc.dispatchEvent('', { seq: 5, id: 'e5', at: 5, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'lodash', number: 99, summary: 'CVE-9' } });
+
+  assert.equal(sent.length, 0, 'events stay buffered until coalesceMs elapses');
+  await new Promise((r) => setTimeout(r, 80));
+
+  assert.equal(sent.length, 2, 'domutils (3 alerts) and lodash (1 alert) each send one message');
+  const dom = sent.find((s) => s.url.includes('domutils'))!;
+  const lod = sent.find((s) => s.url.includes('lodash'))!;
+  assert.equal(dom.body.whenBusy, 'steer');
+  assert.match(String(dom.body.input), /Alert #22 \(domutils\): CVE-1/);
+  assert.match(String(dom.body.input), /Alert #23 \(domutils\): CVE-2/);
+  assert.match(String(dom.body.input), /Alert #24 \(domutils\): CVE-3/);
+  assert.equal(String(dom.body.input).match(/Alert #22/g)?.length, 1, 'duplicate alert #22 within window must not repeat');
+  assert.equal(String(lod.body.input), 'Alert #99 (lodash): CVE-9', 'single-event batch keeps plain input');
+
+  // Replaying alert #23 after flush must be deduped against recorded runs.
+  await svc.dispatchEvent('', { seq: 6, id: 'e6', at: 6, type: 'github.dependabot_alert.created', data: { fullRepo: 'acme/app', package: 'domutils', number: 23, summary: 'CVE-2' } });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sent.length, 2, 'replayed alert #23 must not re-fire');
+});
+
 
 

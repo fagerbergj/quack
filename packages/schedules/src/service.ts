@@ -1,4 +1,5 @@
 import { minTrust, submitToSession, type App, type AppContext, type ExtensionManifest, type LoopEvent, type SessionSubmission } from '@quack/sdk';
+import { createEventCoalescer, type CoalescedItem } from './coalesce.ts';
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createSchedulesRouter, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Schedule } from './schedule.ts';
@@ -30,7 +31,7 @@ export type EventDispatchResult = { matched: number; fired: number; queued: numb
 const DAY_MS = 86_400_000;
 const PENDING_TTL_MS = 6 * 3_600_000;
 
-type PendingPayload = { submission: SessionSubmission; dedupeKey: string; roundKey?: string };
+type PendingPayload = { submission: SessionSubmission; dedupeKey: string; extraDedupeKeys?: string[]; roundKey?: string };
 
 function resolveActionParams(params: ActionParams | undefined, vars: Record<string, unknown>): Record<string, unknown> | undefined {
   const out: Record<string, unknown> = {};
@@ -50,6 +51,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   const now = config.now ?? (() => new Date());
   const doFetch = config.fetch ?? fetch;
   const store = openSchedulesStore(config.dbPath);
+  const coalescer = createEventCoalescer();
 
   if (config.jobs) store.seedConfigJobs(config.jobs, now().toISOString());
 
@@ -101,11 +103,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   }
 
   async function deliverPending(item: PendingTrigger): Promise<boolean> {
-    const { submission, dedupeKey, roundKey } = item.payload as unknown as PendingPayload;
+    const { submission, dedupeKey, extraDedupeKeys, roundKey } = item.payload as unknown as PendingPayload;
+    const keys = [dedupeKey, ...(extraDedupeKeys ?? [])];
     const queuedAt = Date.parse(item.at);
     if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString());
+      const atIso = now().toISOString();
+      for (const k of keys) store.updateRunStatus(item.triggerId, k, 'expired', atIso);
       return false;
     }
     const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
@@ -113,7 +117,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     if (res.ok) {
       const atIso = now().toISOString();
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso);
+      for (const k of keys) store.updateRunStatus(item.triggerId, k, 'fired', atIso);
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
       return true;
     }
@@ -128,24 +132,40 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     }
   }
 
-  async function submitOrQueueTrigger(s: Schedule, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult) {
+  async function submitOrQueueBatch(s: Schedule, submission: SessionSubmission, items: readonly CoalescedItem[], out: EventDispatchResult) {
     const atIso = now().toISOString();
+    const keys = items.map((i) => i.dedupeKey);
+    const roundKey = items.find((i) => i.roundKey)?.roundKey;
     const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
     if (res?.ok) {
-      store.recordRun(s.id, dedupeKey, 'fired', atIso);
+      for (const k of keys) store.recordRun(s.id, k, 'fired', atIso);
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
       return;
     }
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
-      store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
-      store.recordRun(s.id, dedupeKey, 'queued', atIso);
+      const [firstKey, ...restKeys] = keys;
+      store.enqueuePending(`${s.id}:${firstKey}`, s.id, submission.key, { submission, dedupeKey: firstKey!, ...(restKeys.length && { extraDedupeKeys: restKeys }), ...(roundKey && { roundKey }) }, atIso);
+      for (const k of keys) store.recordRun(s.id, k, 'queued', atIso);
       out.queued++;
     } else if (busy && s.whenBusy === 'drop') {
-      store.recordRun(s.id, dedupeKey, 'dropped', atIso);
+      for (const k of keys) store.recordRun(s.id, k, 'dropped', atIso);
       out.dropped++;
     }
+  }
+
+  async function flushCoalesced(s: Schedule, merged: SessionSubmission, items: CoalescedItem[]) {
+    if (stopped) return;
+    const dummyOut: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
+    if (!(await checkSessionGate(s, merged.key, items[0]!.dedupeKey, dummyOut))) {
+      if (dummyOut.dropped > 0) {
+        const atIso = now().toISOString();
+        for (const extra of items.slice(1)) store.recordRun(s.id, extra.dedupeKey, 'dropped', atIso);
+      }
+      return;
+    }
+    await submitOrQueueBatch(s, merged, items, dummyOut);
   }
 
   function buildEventSubmission(s: Schedule, targetKey: string, scopedVars: Record<string, unknown>, dedupeKey: string, event: LoopEvent): SessionSubmission {
@@ -207,6 +227,15 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     recordActionResult(s, dedupeKey, roundKey, res, out);
   }
 
+  function bufferCoalescedEvent(s: Schedule, targetKey: string, item: CoalescedItem, out: EventDispatchResult) {
+    const batchKey = `${s.id}\0${targetKey}`;
+    if (coalescer.has(batchKey, item.dedupeKey)) return;
+    const added = coalescer.enqueue(batchKey, s.id, item, s.coalesceMs!, (merged, items) => {
+      void track(flushCoalesced(s, merged, items)).catch((err) => console.error(`schedules: coalesce ${s.id}: ${err}`));
+    });
+    if (added) out.queued++;
+  }
+
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
     const vars = resolveEventVars(session, event);
     if (s.action) return fireActionTrigger(s, vars, event, out);
@@ -226,7 +255,10 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       return;
     }
 
-    await submitOrQueueTrigger(s, buildEventSubmission(s, targetKey, scopedVars, dedupeKey, event), dedupeKey, roundKey, out);
+    const submission = buildEventSubmission(s, targetKey, scopedVars, dedupeKey, event);
+    const item: CoalescedItem = { submission, dedupeKey, roundKey };
+    if (s.coalesceMs) return bufferCoalescedEvent(s, targetKey, item, out);
+    await submitOrQueueBatch(s, submission, [item], out);
   }
 
   const PR_URL_RE = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/i;
@@ -314,6 +346,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     stop() {
       stopped = true;
       clearTimeout(timer);
+      coalescer.stop();
       unsubscribe?.();
       if (inflight.size === 0) {
         store.close();

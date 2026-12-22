@@ -52,13 +52,15 @@ export type Schedule = {
   whenBusy?: 'queue' | 'steer' | 'drop';
   /** Optional idempotency key template for event triggers (default: `event.id`). */
   dedupeKey?: string;
+  /** Optional burst-bundling window (1..60000 ms) for event triggers targeting the same sessionKey. */
+  coalesceMs?: number;
   /** An occurrence stays useful until the deadline. Default: until the next occurrence, or ONE_SHOT_GRACE_MS past the last of `times`. */
   deadline?: string;
 };
 
 export const SCHEDULE_FIELDS = new Set([
   'enabled', 'agent', 'workflow', 'action', 'params', 'trust', 'cron', 'tz', 'times', 'on',
-  'sessionKey', 'input', 'title', 'whenBusy', 'dedupeKey', 'deadline',
+  'sessionKey', 'input', 'title', 'whenBusy', 'dedupeKey', 'coalesceMs', 'deadline',
 ]);
 
 const MAX_BACKLOG = 1000;
@@ -93,12 +95,19 @@ function validateEventTrigger(on: EventTrigger) {
   if (on.when !== undefined) validateEventWhen(on.when);
 }
 
+function validateCoalesceMs(s: Schedule) {
+  if (s.coalesceMs === undefined) return;
+  if (!s.on || s.action) throw new Error('coalesceMs is only valid on session event triggers');
+  if (!Number.isInteger(s.coalesceMs) || s.coalesceMs < 1 || s.coalesceMs > 60_000) throw new Error('coalesceMs must be an integer between 1 and 60000');
+}
+
 function validateOptionalMeta(s: Schedule) {
   if (s.enabled !== undefined && typeof s.enabled !== 'boolean') throw new Error('enabled must be boolean');
   if (s.trust !== undefined && s.trust !== 'public' && s.trust !== 'private') throw new Error('trust must be public or private');
   if (s.whenBusy !== undefined && s.whenBusy !== 'queue' && s.whenBusy !== 'steer' && s.whenBusy !== 'drop') throw new Error('whenBusy must be queue, steer, or drop');
   if (s.title !== undefined && typeof s.title !== 'string') throw new Error('title must be a string');
   if (s.dedupeKey !== undefined && typeof s.dedupeKey !== 'string') throw new Error('dedupeKey must be a string');
+  validateCoalesceMs(s);
 }
 
 function validateWindow(s: Schedule) {
