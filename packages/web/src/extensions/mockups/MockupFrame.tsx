@@ -159,7 +159,7 @@ export function MockupFrame({
   }, [onPick]);
 
   return (
-    <div className={`min-w-0 overflow-hidden bg-surface transition-all ${FRAME_BOX[viewport]}`}>
+    <div className={`flex h-full min-w-0 flex-col overflow-hidden bg-surface transition-all ${FRAME_BOX[viewport]}`}>
       <iframe
         ref={iframeRef}
         title={title}
@@ -167,7 +167,7 @@ export function MockupFrame({
         srcDoc={srcDoc}
         onLoad={syncFrame}
         style={{ minHeight }}
-        className="block h-full w-full border-0 bg-canvas"
+        className="block h-full w-full flex-1 border-0 bg-canvas"
       />
     </div>
   );

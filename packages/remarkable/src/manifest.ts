@@ -19,6 +19,7 @@ const INGEST_PROMPT = readFileSync(new URL('./ingest/prompt.md', import.meta.url
 
 export const manifest: ExtensionManifest = {
   name: 'remarkable',
+  description: 'Syncs and annotates notebooks on reMarkable tablets',
   trust: 'private',
   optional: ['workflows'],
   settings: settingsProblems,

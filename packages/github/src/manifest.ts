@@ -13,6 +13,7 @@ import { GITHUB_EMITS } from './webhook-events.ts';
 // The launch credential comes from the endpoint the runtime primed, never the definition file.
 export const manifest: ExtensionManifest = {
   name: 'github',
+  description: 'GitHub issues, pull requests, code reviews, and webhooks',
   trust: 'public',
   // The judge installs first, so its gate runs before the post: a failed review never reaches GitHub.
   optional: ['judge'],

@@ -6,6 +6,7 @@ import { schedulesSessionExtensions } from './tools.ts';
 /** The schedules app mounts the time + event trigger service and exposes deferred, gated MCP tools to sessions. */
 export const manifest: ExtensionManifest = {
   name: 'schedules',
+  description: 'Cron schedules and event-driven triggers across apps',
   settings: settingsProblems,
   listen: ['*'],
   // Browser UI lists, creates/updates, deletes schedules/triggers, and inspects/resets links and round counters; `/mcp` and `/events` stay non-page.

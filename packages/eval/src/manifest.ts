@@ -41,6 +41,7 @@ const EVAL_PAGES: PageRoute[] = [
 /** First-class Quack Eval extension manifest mounted at `/apps/eval`. */
 export const manifest: ExtensionManifest = {
   name: 'eval',
+  description: 'Replays recorded sessions to benchmark models and prompts',
   settings: settingsProblems,
   pages: EVAL_PAGES,
   emits: [

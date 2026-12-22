@@ -8,6 +8,7 @@ import { CONTRACT_KIND } from './spec.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'contracts',
+  description: 'Interactive spec drafting and approval workflow for features',
   // Public planning sessions co-produce contract.spec; the app scopes session calls to the caller's own contract.
   trust: 'public',
   // The judge installs first, so its gate runs before the proposal: only a passed spec is put to the person.

@@ -3,6 +3,7 @@ import { tracesFromEnv } from './session.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'traces',
+  description: 'Writes OpenTelemetry spans and session telemetry traces',
   // Public-safe: write-only telemetry sink; reads no personal data or secrets into the session.
   trust: 'public',
   deployment: true,
