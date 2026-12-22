@@ -119,7 +119,8 @@ test('only extensions the deployment lists are mounted, and a listed name nothin
   await assert.rejects(mountApps({ extensions: { c: {} } }, manifests, { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' } }), /extensions\.c: no extension named c mounts an app/);
   const needy: ExtensionManifest = { name: 'n', peers: ['a'], app: () => ({ ...demo }) };
   await assert.rejects(mountApps({ extensions: { n: {} } }, [...manifests, needy], { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' } }), /extensions\.n: needs a listed too/);
-  assert.deepEqual(Object.keys(await mountApps({ extensions: { n: {}, a: {} } }, [...manifests, needy], { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' } })), ['n', 'a']);
+  // n declares peers: ['a'], so topological load order mounts a before n even when the deployment lists n first.
+  assert.deepEqual(Object.keys(await mountApps({ extensions: { n: {}, a: {} } }, [...manifests, needy], { distributorUrl: 'http://d', distributor: () => {}, env: { QUACK_DATA_DIR: '/data' } })), ['a', 'n']);
 });
 
 test('an app reaches the distributor and another app in process, with no socket or credential', async () => {

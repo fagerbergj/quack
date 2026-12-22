@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { appEndpoint, primeSessionEndpoint } from '@quack/sdk';
-import { validate } from '../src/validate.ts';
+import { appEndpoint, primeSessionEndpoint, type ExtensionManifest } from '@quack/sdk';
+import { extensionProblems, validate } from '../src/validate.ts';
 
 const config = {
   defaultModel: 'local/m',
@@ -145,4 +145,18 @@ test('validate resolves legacy pinned snapshots against agent aliases and checks
   const dupRes = await validate({ ...colliding, fetch: noList, workflows: [] });
   assert.equal(dupRes.failures.length, 1);
   assert.match(dupRes.failures[0]!, /duplicate target "reviewer"/);
+});
+
+test('extensionProblems ignores absent optional dependencies and unlisted extensions with missing dependencies', () => {
+  const mk = (name: string, extra: Partial<ExtensionManifest> = {}): ExtensionManifest => ({
+    name,
+    app: () => ({ handle: async () => {} }),
+    ...extra,
+  });
+  const list = [
+    mk('healthy', { optional: ['missing-opt'] }),
+    mk('unlisted', { peers: ['missing-peer'], requires: ['missing-req'] }),
+  ];
+  assert.deepEqual(extensionProblems({ healthy: {} }, list), []);
+  assert.ok(extensionProblems({ unlisted: {} }, list).some((p) => p.includes('unlisted requires missing-req')));
 });

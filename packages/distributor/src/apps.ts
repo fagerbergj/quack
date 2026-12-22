@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { extensionDbPath, inProcessFetch, matchesEventPattern, minTrust, sendProblem, SESSION_CALL_HEADER, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent, type TrustLevel } from '@quack/sdk';
+import { extensionDbPath, inProcessFetch, matchesEventPattern, minTrust, resolvePluginGraph, sendProblem, SESSION_CALL_HEADER, type App, type AppContext, type DeploymentFile, type DomainEvent, type ExtensionManifest, type LoopEvent, type TrustLevel } from '@quack/sdk';
 import { sessionToken } from './credentials.ts';
 
 const sendFailure = (res: ServerResponse, err: unknown) => (res.headersSent ? res.destroy() : sendProblem(res, 500, err instanceof Error ? err.message : String(err)));
@@ -77,13 +77,11 @@ export function appStream(installed: (session: string) => Promise<ReadonlySet<st
   };
 }
 
-/** Builds the app of every extension the deployment file lists; an unlisted extension is not mounted, and a listed name nothing mounts is refused. Apps reach the distributor and each other through in-process fetches, resolved when called. */
-export async function mountApps(deployment: DeploymentFile, manifests: ExtensionManifest[], o: { distributorUrl: string; distributor: (req: IncomingMessage, res: ServerResponse) => unknown; env?: NodeJS.ProcessEnv; stream?: ReturnType<typeof appStream> }): Promise<Record<string, App>> {
-  const env = o.env ?? process.env;
-  const apps: Record<string, App> = {};
-  const peerFetch = (name: string): typeof fetch => (input, init) => (apps[name] ? inProcessFetch((req, res) => apps[name].handle(req, res))(input, init) : Promise.resolve(new Response('{"error":"no such app"}', { status: 404 })));
-  const fetch = inProcessFetch(o.distributor);
-  const stream = o.stream ?? appStream(async () => new Set());
+/** Builds the shared in-process distributor fetch, peer fetch, and cross-app trigger action invoker over a live `apps` map. */
+export function createAppBridge(apps: Record<string, App>, distributor: (req: IncomingMessage, res: ServerResponse) => unknown) {
+  const peerFetch = (name: string): typeof fetch => (input, init) =>
+    apps[name] ? inProcessFetch((req, res) => apps[name].handle(req, res))(input, init) : Promise.resolve(new Response('{"error":"no such app"}', { status: 404 }));
+  const fetch = inProcessFetch(distributor);
   const invokeAction: AppContext['invokeAction'] = async (action, params, ctx) => {
     const dot = action.indexOf('.');
     const appName = dot > 0 ? action.slice(0, dot) : '';
@@ -92,12 +90,29 @@ export async function mountApps(deployment: DeploymentFile, manifests: Extension
     if (!target?.invokeAction || !actionName) return { ok: false, status: 404, detail: `no such trigger action: ${action}` };
     return target.invokeAction(actionName, params, ctx);
   };
-  for (const [name, entry] of Object.entries(deployment.extensions ?? {})) {
+  return { fetch, peerFetch, invokeAction };
+}
+
+/** Builds the app of every extension the deployment file lists; an unlisted extension is not mounted, and a listed name nothing mounts is refused. Apps reach the distributor and each other through in-process fetches, resolved when called. */
+export async function mountApps(deployment: DeploymentFile, manifests: ExtensionManifest[], o: { distributorUrl: string; distributor: (req: IncomingMessage, res: ServerResponse) => unknown; env?: NodeJS.ProcessEnv; stream?: ReturnType<typeof appStream> }): Promise<Record<string, App>> {
+  const env = o.env ?? process.env;
+  const apps: Record<string, App> = {};
+  const { fetch, peerFetch, invokeAction } = createAppBridge(apps, o.distributor);
+  const stream = o.stream ?? appStream(async () => new Set());
+  const names = Object.keys(deployment.extensions ?? {});
+  for (const name of names) {
     const manifest = manifests.find((m) => m.name === name);
     if (!manifest?.app) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
     const missing = (manifest.peers ?? []).filter((p) => !(p in (deployment.extensions ?? {})));
     if (missing.length) throw new Error(`extensions.${name}: needs ${missing.join(', ')} listed too, which it calls`);
-    const app = await manifest.app({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), emit: (ev) => stream.emit(ev), invokeAction, manifests });
+  }
+  const graph = resolvePluginGraph(manifests, names);
+  const hardProblems = graph.problems.filter((p) => p.includes('cycle') || p.includes('requires'));
+  if (hardProblems.length) throw new Error(hardProblems[0]!);
+  for (const name of graph.loadOrder) {
+    const entry = deployment.extensions![name]!;
+    const manifest = manifests.find((m) => m.name === name)!;
+    const app = await manifest.app!({ settings: entry.settings, dbPath: extensionDbPath(deployment, name, env), distributorUrl: o.distributorUrl, fetch, peerFetch, deployment, env, subscribe: stream.subscriber(name, manifest.listen), emit: (ev) => stream.emit(ev), invokeAction, manifests });
     apps[name] = Object.assign(app, { pages: manifest.pages });
   }
   return apps;

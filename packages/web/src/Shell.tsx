@@ -11,6 +11,7 @@ const ICONS: Record<string, string> = {
   sessions: 'M3 12h4l3 8 4-16 3 8h4',
   artifacts: 'M14 3H6v18h12V7zM14 3v4h4M9 13h6M9 17h6',
   settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6',
+  extensions: 'M6 4h4v4H6zM14 4h4v4h-4zM10 16h4v4h-4zM8 8v3a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V8M12 13v3',
   grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
 };
 
@@ -18,6 +19,7 @@ export const MAIN: Item[] = [HOME, ...CORE];
 export const GROUPS: { title: string; items: Item[] }[] = [
   { title: 'Apps', items: EXTENSIONS.flatMap((e) => e.nav ?? []).map((n): Item => ({ route: n.route, label: n.label, href: `#/${n.route}` })) },
   { title: 'Settings', items: [
+    { route: 'extensions', label: 'Extensions', href: '#/extensions' },
     { route: 'settings', label: 'Settings', href: '#/settings' },
   ] },
 ];

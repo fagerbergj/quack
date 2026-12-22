@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Extension } from '@earendil-works/pi-durable';
-import type { Action, ContributedWorkflows, ExtensionManifest } from '@quack/sdk';
+import { resolvePluginGraph, type Action, type ContributedWorkflows, type ExtensionManifest } from '@quack/sdk';
 import type { Catalog, CatalogEntry, DeploymentExtensions } from '@quack/session';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -14,6 +14,12 @@ export async function loadManifests(list: string[] = extensionList()): Promise<E
   return Promise.all(list.map(async (spec) => (await import(spec.startsWith('.') ? pathToFileURL(join(root, spec)).href : spec)).manifest as ExtensionManifest));
 }
 
+/** Dynamically imports a downloaded external extension entry module and returns its exported `manifest`. */
+export async function loadExternalManifest(entryPath: string): Promise<unknown> {
+  const mod = (await import(`${pathToFileURL(entryPath).href}?t=${Date.now()}`)) as { manifest?: unknown };
+  return mod.manifest;
+}
+
 const entry = (m: ExtensionManifest, workflows: ContributedWorkflows, actions: Action[]): CatalogEntry => {
   const { env } = m;
   return Object.assign((config: unknown) => m.session!(config, workflows, actions), { validate: m.validate, env: typeof env === 'function' ? (config: unknown) => env(config, workflows, actions) : env, requires: m.requires, optional: m.optional, configSource: m.configSource });
@@ -21,8 +27,8 @@ const entry = (m: ExtensionManifest, workflows: ContributedWorkflows, actions: A
 
 /** Entries by the name agent definitions select them with, and the extensions every session gets, from the manifests. */
 export function buildCatalog(manifests: ExtensionManifest[]): { catalog: Catalog; deploymentExtensions: DeploymentExtensions } {
-  const known = new Set(manifests.map((m) => m.name));
-  for (const m of manifests) for (const r of m.requires ?? []) if (!known.has(r)) throw new Error(`extension ${m.name} requires ${r}, which this image does not carry`);
+  const graph = resolvePluginGraph(manifests);
+  if (graph.problems.length) throw new Error(graph.problems[0]!);
   const workflows: ContributedWorkflows = Object.assign({}, ...manifests.map((m) => m.workflows));
   const actions = manifests.flatMap((m) => m.actions ?? []);
   const dup = actions.find((a, i) => actions.findIndex((b) => b.name === a.name) !== i);
