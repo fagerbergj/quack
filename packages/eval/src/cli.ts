@@ -26,7 +26,7 @@ const USAGE = [
   '  matrix (--suite <id|name> | --dataset <id|name> --track agent|judge) --models p1/m1,p2/m2 [--agent A | --kind K] [--decision-model <p/m|none>] [--rubric R] [--reuse] [--decision-only] [--name N] [--repeat N]',
   '  baseline <runId> [--tag NAME] [--off]',
   '  compare <baselineRunId> <candidateRunId> [--markdown] [--force]',
-  '  ab <leftRunId> <rightRunId> --judge <provider/model>',
+  '  ab <leftRunId> <rightRunId> --judge <provider/model> [--decision-model <p/m|none>] [--reasoning <level>] [--concurrency N]',
   '  dashboard [--dataset ID] [--suite ID] [--track agent|judge]',
   '  leaderboard [--track agent|judge] [--mode latest|best]',
   '  sync --from <url> --dataset <name> [--version N] [--baseline <runId>]',
@@ -66,7 +66,7 @@ const strOpt = { type: 'string' } as const;
 const boolOpt = { type: 'boolean' } as const;
 const OPTS = {
   url: strOpt, track: strOpt, mode: strOpt, description: strOpt, dataset: strOpt, suite: strOpt, kind: strOpt, version: strOpt, title: strOpt, note: strOpt,
-  agent: strOpt, model: strOpt, models: strOpt, name: strOpt, repeat: strOpt, network: strOpt, 'sleeper-mode': strOpt, judge: strOpt, 'decision-model': strOpt, rubric: strOpt,
+  agent: strOpt, model: strOpt, models: strOpt, name: strOpt, repeat: strOpt, network: strOpt, 'sleeper-mode': strOpt, judge: strOpt, 'decision-model': strOpt, reasoning: strOpt, concurrency: strOpt, rubric: strOpt,
   tag: strOpt, from: strOpt, 'export-file': strOpt, 'git-repo': strOpt, 'repo-dirs': strOpt, baseline: strOpt, in: strOpt, out: strOpt, 'cache-read': strOpt,
   json: boolOpt, 'baseline-only': boolOpt, reuse: boolOpt, 'no-reuse': boolOpt, 'decision-only': boolOpt, 'no-decision-only': boolOpt, off: boolOpt, markdown: boolOpt, force: boolOpt, local: boolOpt, help: { ...boolOpt, short: 'h' },
 } as const;
@@ -96,6 +96,58 @@ const fmtTokParts = (t: CliTokens) => {
 };
 
 const parseDecisionModel = (raw: string | undefined) => (raw && raw !== 'none' ? parseModel(raw) : null);
+
+type CliAbReport = {
+  datasetId: string; leftRunId: string; rightRunId: string; judgeModel: string;
+  decisionModel?: string; decisionSettled?: number;
+  evaluated: number; skipped: number; errors: number;
+  winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
+  agreement?: { overlap: number; exactRate: number | null; directionalRate: number | null };
+  cases?: unknown[];
+};
+
+function mergeAbReports(reports: CliAbReport[], agreement?: CliAbReport['agreement']): CliAbReport {
+  const first = reports[0]!;
+  const sum = (f: (r: CliAbReport) => number) => reports.reduce((a, r) => a + f(r), 0);
+  const [winsLeft, winsRight, ties] = [sum((r) => r.winsLeft), sum((r) => r.winsRight), sum((r) => r.ties)];
+  const total = winsLeft + winsRight + ties;
+  const decisionSettled = first.decisionModel ? sum((r) => r.decisionSettled ?? 0) : undefined;
+  return {
+    datasetId: first.datasetId, leftRunId: first.leftRunId, rightRunId: first.rightRunId,
+    judgeModel: first.judgeModel,
+    ...(first.decisionModel && { decisionModel: first.decisionModel, decisionSettled }),
+    evaluated: sum((r) => r.evaluated), skipped: sum((r) => r.skipped), errors: sum((r) => r.errors),
+    winsLeft, winsRight, ties, positionSplits: sum((r) => r.positionSplits),
+    winRateRight: total ? Math.round(((winsRight + 0.5 * ties) / total) * 10_000) / 10_000 : null,
+    ...(agreement && { agreement }),
+    cases: reports.flatMap((r) => r.cases ?? []),
+  };
+}
+
+// Batches one case per POST /ab so long suites do not trip Node fetch's 5-minute headersTimeout.
+async function runBatchedAb(api: Api, leftRunId: string, rightRunId: string, body: Record<string, unknown>): Promise<CliAbReport> {
+  if (!leftRunId || !rightRunId || leftRunId === rightRunId) return api<CliAbReport>('POST', '/ab', body);
+  const [lt, rt] = await Promise.all([
+    api<{ trials: Array<{ caseId: string; repeatIndex: number }> }>('GET', `/runs/${encodeURIComponent(leftRunId)}/trials`),
+    api<{ trials: Array<{ caseId: string; repeatIndex: number }> }>('GET', `/runs/${encodeURIComponent(rightRunId)}/trials`),
+  ]);
+  const rightSet = new Set(rt.trials.filter((t) => t.repeatIndex === 0).map((t) => t.caseId));
+  const shared = lt.trials.filter((t) => t.repeatIndex === 0 && rightSet.has(t.caseId)).map((t) => t.caseId).sort();
+  if (shared.length <= 1) return api<CliAbReport>('POST', '/ab', body);
+  const workers = Math.min(Math.max(1, Number(body.concurrency ?? 1) || 1), 8, shared.length);
+  const reports: CliAbReport[] = Array.from({ length: shared.length });
+  let next = 0;
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (next < shared.length) {
+      const idx = next++;
+      reports[idx] = await api<CliAbReport>('POST', '/ab', { ...body, caseIds: [shared[idx]] });
+    }
+  }));
+  const summary = await api<{ agreement?: CliAbReport['agreement'] }>(
+    'GET', `/ab?leftRunId=${encodeURIComponent(leftRunId)}&rightRunId=${encodeURIComponent(rightRunId)}`,
+  );
+  return mergeAbReports(reports, summary.agreement);
+}
 const agentEnvOf = (v: Flags) => ({ networkMode: v.network ?? 'strict-offline', ...(v['sleeper-mode'] && { sleeperMode: v['sleeper-mode'] }) });
 const judgeSubjectOf = (v: Flags, judgeModel: { provider: string; modelId: string }) => ({
   track: 'judge', artifactKind: v.kind, ...(v.rubric && { rubricName: v.rubric }), judgeModel,
@@ -278,16 +330,20 @@ const HANDLERS: Record<string, Handler> = {
   },
   ab: async (api, pos, v) => {
     if (!v.judge) throw new Error('--judge provider/model is required');
-    const data = await api<{
-      judgeModel: string; evaluated: number; skipped: number; errors: number;
-      winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
-      agreement?: { overlap: number; exactRate: number | null; directionalRate: number | null };
-    }>('POST', '/ab', { leftRunId: pos[0], rightRunId: pos[1], judgeModel: parseModel(v.judge) });
+    const [leftRunId, rightRunId] = [pos[0] ?? '', pos[1] ?? ''];
+    const baseBody = {
+      leftRunId, rightRunId, judgeModel: parseModel(v.judge),
+      ...(v['decision-model'] !== undefined && { decisionModel: parseDecisionModel(v['decision-model']) }),
+      ...(v.reasoning && { reasoning: v.reasoning }),
+      ...(v.concurrency && { concurrency: Number(v.concurrency) }),
+    };
+    const data = await runBatchedAb(api, leftRunId, rightRunId, baseBody);
     const ag = data.agreement ? `  human-agree=${fmtPct(data.agreement.exactRate)} (n=${data.agreement.overlap})` : '';
+    const dm = data.decisionSettled != null ? `  decision=${data.decisionSettled}` : '';
     const extra = [data.skipped ? `skipped=${data.skipped}` : '', data.errors ? `errors=${data.errors}` : ''].filter(Boolean).join('  ');
     return {
       data,
-      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}${extra ? `  ${extra}` : ''}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
+      text: `judge=${data.judgeModel}  evaluated=${data.evaluated}${dm}${extra ? `  ${extra}` : ''}  left=${data.winsLeft}  tie=${data.ties} (splits=${data.positionSplits})  right=${data.winsRight}  rightWinRate=${fmtPct(data.winRateRight)}${ag}`,
     };
   },
   dashboard: async (api, _pos, v) => {
