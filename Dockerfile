@@ -12,6 +12,7 @@ COPY packages/catalog/package.json packages/catalog/
 COPY packages/cli/package.json packages/cli/
 COPY packages/contracts/package.json packages/contracts/
 COPY packages/distributor/package.json packages/distributor/
+COPY packages/doctor/package.json packages/doctor/
 COPY packages/eval/package.json packages/eval/
 COPY packages/github/package.json packages/github/
 COPY packages/google/package.json packages/google/

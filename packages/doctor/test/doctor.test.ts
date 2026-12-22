@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { inProcessFetch, type AppContext, type DomainEvent } from '@quack/sdk';
+import { createDoctorApp } from '../src/app.ts';
+import { classifyError, extractDiagnostics, fingerprintError } from '../src/classify.ts';
+import { openDoctorDb } from '../src/db.ts';
+import { runProbes } from '../src/probes.ts';
+import { doctorReportKind } from '../src/report.ts';
+
+test('classifyError and fingerprintError group volatile error messages into stable fingerprints', () => {
+  const c1 = classifyError('web_search', 'Exa API returned 402 Payment Required (req_id=a1b2c3d4-1234-5678-90ab-cdef12345678) at 2026-12-22T10:01:02Z');
+  const c2 = classifyError('web_search', 'Exa API returned 402 Payment Required (req_id=ffffffff-aaaa-bbbb-cccc-111122223333) at 2026-12-22T15:30:00Z');
+  assert.equal(c1.category, 'quota');
+  assert.equal(c1.severity, 'critical');
+  assert.equal(fingerprintError(c1.category, 'web_search', 'Exa API returned 402 Payment Required (req_id=a1b2c3d4-1234-5678-90ab-cdef12345678) at 2026-12-22T10:01:02Z'),
+    fingerprintError(c2.category, 'web_search', 'Exa API returned 402 Payment Required (req_id=ffffffff-aaaa-bbbb-cccc-111122223333) at 2026-12-22T15:30:00Z'));
+
+  assert.equal(classifyError('gmail_search', '401 Unauthorized: invalid_grant token has been expired').category, 'auth');
+  assert.equal(classifyError('gmail_search', '401 Unauthorized: invalid_grant token has been expired').severity, 'critical');
+  assert.equal(classifyError('web_fetch', 'fetch failed: connect ECONNREFUSED 10.213.0.3:3128').category, 'connection');
+  assert.equal(classifyError('bash', "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@quack/sdk' in repo/node_modules").category, 'sandbox_env');
+  assert.equal(classifyError('model', 'Compaction failed: Summarization hit the token limit').category, 'model_fault');
+});
+
+test('extractDiagnostics catches silent successes, failed steps, judge outages, and repeated tool failures', () => {
+  const res = extractDiagnostics({
+    session: { key: 'research:silent-1', agent: 'quack', title: 'Silent test', lastActivity: '2026-12-22T12:00:00Z' },
+    transcript: [
+      { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required: insufficient credits' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'ls: cannot access repo/node_modules: No such file or directory' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000003000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000004000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000005000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
+    ],
+    artifacts: [
+      { kind: 'research.report', version: 1, content: 'report', sealedAt: 1700000006000, verdict: { passed: false, limitReached: true, gatesFailed: ['grounding'], undecided: ['c1'] } },
+    ],
+  }, { outcome: 'succeeded', failedSteps: [{ step: 'model', error: 'Compaction failed: token limit' }] });
+
+  assert.equal(res.silentSuccess, true);
+  assert.ok(res.events.some((e) => e.category === 'quota' && e.tool === 'web_search'));
+  assert.ok(res.events.some((e) => e.category === 'sandbox_env' && e.tool === 'bash'));
+  assert.ok(res.events.some((e) => e.category === 'connection' && e.tool === 'web_fetch'));
+  assert.ok(res.events.some((e) => e.category === 'loop_guard' && e.tool === 'web_fetch'));
+  assert.ok(res.events.some((e) => e.category === 'judge_outage'));
+  assert.ok(res.events.some((e) => e.category === 'model_fault'));
+});
+
+test('openDoctorDb deduplicates incidents, tracks silent successes, and reopens resolved incidents on recurrence', () => {
+  const db = openDoctorDb(':memory:');
+  try {
+    const r1 = db.recordSessionScan({
+      sessionKey: 's:1', contentHash: 'h1', outcome: 'succeeded', silentSuccess: true, scannedAt: 1000,
+      events: [{ fingerprint: 'fp_exa', category: 'quota', severity: 'critical', tool: 'web_search', title: 'Exa quota', excerpt: '402 Payment Required', seenAt: 1000 }],
+    });
+    assert.deepEqual(r1.newCritical, ['fp_exa']);
+
+    // Second session with same fingerprint increments count/session_count without re-flagging as newCritical.
+    const r2 = db.recordSessionScan({
+      sessionKey: 's:2', contentHash: 'h2', outcome: 'failed', silentSuccess: false, scannedAt: 2000,
+      events: [{ fingerprint: 'fp_exa', category: 'quota', severity: 'critical', tool: 'web_search', title: 'Exa quota', excerpt: '402 Payment Required', seenAt: 2000 }],
+    });
+    assert.deepEqual(r2.newCritical, []);
+    const inc = db.getIncident('fp_exa')!;
+    assert.equal(inc.count, 2);
+    assert.equal(inc.sessionCount, 2);
+    assert.equal(inc.silentSuccessCount, 1);
+
+    // Resolve it, then verify a newer occurrence reopens it and flags newCritical again.
+    assert.equal(db.ackIncident('fp_exa', 'resolved', 'topped off balance', 3000), true);
+    assert.equal(db.getIncident('fp_exa')!.status, 'resolved');
+
+    const r3 = db.recordSessionScan({
+      sessionKey: 's:3', contentHash: 'h3', outcome: 'failed', silentSuccess: false, scannedAt: 4000,
+      events: [{ fingerprint: 'fp_exa', category: 'quota', severity: 'critical', tool: 'web_search', title: 'Exa quota', excerpt: '402 Payment Required', seenAt: 4000 }],
+    });
+    assert.deepEqual(r3.newCritical, ['fp_exa']);
+    assert.equal(db.getIncident('fp_exa')!.status, 'open');
+  } finally {
+    db.close();
+  }
+});
+
+test('runProbes checks configured endpoints safely without throwing on timeouts or HTTP errors', async () => {
+  const fakeFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('llm-swap')) return new Response('{"data":[]}', { status: 200 });
+    if (u.includes('clef')) return new Response('bad gateway', { status: 502 });
+    throw new Error('connect ECONNREFUSED');
+  };
+  const results = await runProbes({
+    deployment: {
+      providers: {
+        local: { baseUrl: 'http://llm-swap:11436/v1' },
+        clef: { baseUrl: 'http://clef:11436/v1' },
+        broken: { baseUrl: 'http://dead:9999/v1' },
+      },
+      extensions: {},
+    },
+    env: { QUACK_EXA_API_KEY: 'secret-key' },
+    fetch: fakeFetch,
+    now: () => 1000,
+  });
+  const byName = new Map(results.map((r) => [r.name, r]));
+  assert.equal(byName.get('provider:local')?.status, 'ok');
+  assert.equal(byName.get('provider:clef')?.status, 'error');
+  assert.equal(byName.get('provider:broken')?.status, 'error');
+  assert.equal(byName.get('env:exa')?.status, 'ok');
+  assert.ok(!JSON.stringify(results).includes('secret-key'), 'probes must never leak secrets');
+});
+
+test('doctorReportKind validates schema, evidence grounding, outcome, and summary', () => {
+  const valid = JSON.stringify({
+    generatedAt: '2026-12-22T17:00:00Z',
+    windowHours: 24,
+    status: 'degraded',
+    summary: 'Exa quota exhausted across 2 sessions.',
+    probes: [{ name: 'provider:local', status: 'ok', latencyMs: 12, detail: 'HTTP 200' }],
+    findings: [{
+      fingerprint: 'fp_exa',
+      severity: 'critical',
+      category: 'quota',
+      title: 'Exa 402 Payment Required',
+      diagnosis: 'Exa account balance hit zero, causing web_search failures.',
+      impact: { occurrences: 2, sessions: 2, silentSuccesses: 1, firstSeen: '2026-12-22T10:00:00Z', lastSeen: '2026-12-22T12:00:00Z' },
+      evidence: [{ sessionKey: 'research:1', tool: 'web_search', excerpt: 'Exa 402 Payment Required' }],
+      remediation: { summary: 'Top off Exa API credits.' },
+    }],
+  });
+  assert.deepEqual(doctorReportKind.validate!(valid), []);
+  assert.equal(doctorReportKind.outcome!(valid), 'degraded');
+  assert.match(doctorReportKind.summarize!(valid), /degraded/i);
+
+  // Finding with empty evidence array must fail validation.
+  const noEvidence = JSON.stringify({
+    ...JSON.parse(valid),
+    findings: [{ ...JSON.parse(valid).findings[0], evidence: [] }],
+  });
+  assert.ok(doctorReportKind.validate!(noEvidence).length > 0);
+});
+
+test('createDoctorApp indexes run.ended events, emits doctor.incident once per new critical, and serves REST + MCP', async () => {
+  const emitted: DomainEvent[] = [];
+  let listener: ((session: string, event: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  const distFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'research:exa-fail', agent: 'quack', title: 'Exa test', lastActivity: '2026-12-22T12:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required: insufficient credits' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ sessions: [{ key: 'research:exa-fail' }] }), { status: 200 });
+  };
+  const ctx: AppContext = {
+    settings: {},
+    dbPath: ':memory:',
+    distributorUrl: 'http://dist.local',
+    fetch: distFetch,
+    peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: { local: { baseUrl: 'http://llm-swap:11436/v1', models: {} } }, extensions: {} } as never,
+    env: {},
+    subscribe: (fn) => { listener = fn as never; return () => {}; },
+    emit: (ev) => emitted.push(ev),
+  };
+  const app = createDoctorApp(ctx, { probeFetch: async () => new Response('{}', { status: 200 }), now: () => 1700000010000 });
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    listener!('research:exa-fail', { type: 'run.ended', data: { outcome: 'succeeded', failedSteps: [] } });
+    await app.waitIdle();
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0]!.type, 'doctor.incident');
+
+    const sumRes = await baseFetch('http://doctor/summary');
+    assert.equal(sumRes.status, 200);
+    const sum = (await sumRes.json()) as { openCritical: number; incidents: Array<{ fingerprint: string; silentSuccessCount: number }> };
+    assert.equal(sum.openCritical, 1);
+    assert.equal(sum.incidents[0]!.silentSuccessCount, 1);
+
+    const fp = sum.incidents[0]!.fingerprint;
+    const ackRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/ack`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'acknowledged', note: 'investigating' }),
+    });
+    assert.equal(ackRes.status, 200);
+
+    const sumAfter = (await (await baseFetch('http://doctor/summary')).json()) as { openCritical: number };
+    assert.equal(sumAfter.openCritical, 0);
+
+    // MCP doctor_summary tool works end-to-end.
+    const mcpRes = await baseFetch('http://doctor/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'doctor_summary', arguments: {} } }),
+    });
+    assert.equal(mcpRes.status, 200);
+  } finally {
+    await app.stop();
+  }
+});

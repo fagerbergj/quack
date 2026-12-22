@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 27,
+  "version": 28,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -24,6 +24,9 @@
       "deferred": true
     },
     "delivery": {},
+    "doctor": {
+      "deferred": true
+    },
     "github": {
       "deferred": true,
       "prDelivery": {
