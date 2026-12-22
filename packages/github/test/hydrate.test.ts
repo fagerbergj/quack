@@ -112,6 +112,23 @@ test('hydrateNodeModules ignores workspace patterns and package names that escap
   assert.equal(existsSync(join(repoDir, 'node_modules/escape')), false);
 });
 
+test('hydrateNodeModules dedupes overlapping workspace patterns and bails out on unsupported globs', async () => {
+  const lock = JSON.stringify({ name: 'fake', lockfileVersion: 3 });
+  const appDir = await tmp();
+  const repoDir = await tmp();
+  makeFakeApp(appDir, lock);
+  makeFakeRepo(repoDir, lock, 'deduped-local');
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['packages/*', 'packages/local-pkg', 'packages/unscoped-pkg'] }));
+
+  assert.equal(hydrateNodeModules(repoDir, appDir), true);
+  assert.equal(realpathSync(join(repoDir, 'node_modules/@acme/local-pkg')), realpathSync(join(repoDir, 'packages/local-pkg')));
+
+  // Unsupported deep glob must bail out cleanly (removing stale hydrated dir) instead of silently linking stale source workspaces.
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['packages/**'] }));
+  assert.equal(hydrateNodeModules(repoDir, appDir), false);
+  assert.equal(existsSync(join(repoDir, 'node_modules')), false);
+});
+
 test('checkout_pr hydrates repo/node_modules from hydrateFrom while keeping git status clean', async () => {
   const lock = JSON.stringify({ name: 'fake', lockfileVersion: 3, packages: {} });
   const appDir = await tmp();

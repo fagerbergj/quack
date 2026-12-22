@@ -21,57 +21,91 @@ function readJson(path: string): Record<string, unknown> | undefined {
   }
 }
 
-function workspaceDirs(repoDir: string, patterns: unknown): string[] {
+function workspaceDirs(repoDir: string, patterns: unknown): string[] | undefined {
   const list = Array.isArray(patterns) ? patterns : Array.isArray((patterns as { packages?: unknown } | undefined)?.packages) ? (patterns as { packages: unknown[] }).packages : [];
-  const dirs: string[] = [];
+  const dirs = new Set<string>();
   for (const raw of list) {
     if (typeof raw !== 'string' || raw.startsWith('!')) continue;
-    if (raw.endsWith('/*')) {
-      const parent = resolve(repoDir, raw.slice(0, -2));
+    if (raw.endsWith('/*') && !raw.slice(0, -2).includes('*')) {
+      const base = raw.slice(0, -2);
+      const parent = resolve(repoDir, base);
       if (!inside(repoDir, parent) || !existsSync(parent)) continue;
       for (const entry of readdirSync(parent, { withFileTypes: true })) {
-        if (entry.isDirectory()) dirs.push(join(raw.slice(0, -2), entry.name));
+        if (entry.isDirectory()) dirs.add(join(base, entry.name));
       }
+    } else if (raw.includes('*')) {
+      // Unsupported wildcard pattern (e.g. `packages/**` or `*`): bail out instead of linking stale source workspaces.
+      return undefined;
     } else {
       const target = resolve(repoDir, raw);
-      if (inside(repoDir, target) && existsSync(join(target, 'package.json'))) dirs.push(raw);
+      if (inside(repoDir, target) && existsSync(join(target, 'package.json'))) dirs.add(relative(repoDir, target));
     }
   }
-  return dirs;
+  return [...dirs];
 }
 
-function discoverWorkspaces(repoDir: string): { byScope: Map<string, Array<[string, string]>>; unscoped: Map<string, string> } {
+function discoverWorkspaces(repoDir: string): { byScope: Map<string, Map<string, string>>; unscoped: Map<string, string> } | undefined {
   const pkg = readJson(join(repoDir, 'package.json'));
-  const byScope = new Map<string, Array<[string, string]>>();
+  const relDirs = workspaceDirs(repoDir, pkg?.workspaces);
+  if (!relDirs) return undefined;
+  const byScope = new Map<string, Map<string, string>>();
   const unscoped = new Map<string, string>();
-  for (const relDir of workspaceDirs(repoDir, pkg?.workspaces)) {
+  for (const relDir of relDirs) {
     const sub = readJson(join(repoDir, relDir, 'package.json'));
     const name = typeof sub?.name === 'string' ? sub.name : '';
     if (!VALID_PKG_NAME.test(name)) continue;
     if (name.startsWith('@')) {
       const [scope, short] = name.split('/') as [string, string];
-      byScope.set(scope, [...(byScope.get(scope) ?? []), [short, relDir]]);
-    } else {
+      const map = byScope.get(scope) ?? new Map<string, string>();
+      if (!map.has(short)) map.set(short, relDir);
+      byScope.set(scope, map);
+    } else if (!unscoped.has(name)) {
       unscoped.set(name, relDir);
     }
   }
   return { byScope, unscoped };
 }
 
-function linkScopedWorkspaces(repoDir: string, repoNm: string, sourceNm: string, byScope: Map<string, Array<[string, string]>>) {
+function linkScopedWorkspaces(repoDir: string, repoNm: string, sourceNm: string, byScope: Map<string, Map<string, string>>) {
   for (const [scope, pkgs] of byScope) {
     const scopeDir = join(repoNm, scope);
     mkdirSync(scopeDir, { recursive: true });
-    const localNames = new Set(pkgs.map(([short]) => short));
     const sourceScope = join(sourceNm, scope);
     if (existsSync(sourceScope)) {
       for (const entry of readdirSync(sourceScope)) {
-        if (!localNames.has(entry)) symlinkSync(join(sourceScope, entry), join(scopeDir, entry));
+        if (!pkgs.has(entry)) symlinkSync(join(sourceScope, entry), join(scopeDir, entry));
       }
     }
     for (const [short, relDir] of pkgs) {
       symlinkSync(relative(scopeDir, join(repoDir, relDir)), join(scopeDir, short));
     }
+  }
+}
+
+function buildSymlinkForest(
+  absRepo: string,
+  repoNm: string,
+  sourceNm: string,
+  byScope: Map<string, Map<string, string>>,
+  unscoped: Map<string, string>,
+  marker: string,
+  lockHash: string,
+): boolean {
+  rmSync(repoNm, { recursive: true, force: true });
+  try {
+    mkdirSync(repoNm, { recursive: true });
+    for (const entry of readdirSync(sourceNm)) {
+      if (!byScope.has(entry) && !unscoped.has(entry)) symlinkSync(join(sourceNm, entry), join(repoNm, entry));
+    }
+    linkScopedWorkspaces(absRepo, repoNm, sourceNm, byScope);
+    for (const [name, relDir] of unscoped) {
+      symlinkSync(relative(repoNm, join(absRepo, relDir)), join(repoNm, name));
+    }
+    writeFileSync(marker, lockHash);
+    return true;
+  } catch {
+    rmSync(repoNm, { recursive: true, force: true });
+    return false;
   }
 }
 
@@ -86,26 +120,20 @@ export function hydrateNodeModules(repoDir: string, sourceDir: string): boolean 
   const sourceLock = join(absSource, 'package-lock.json');
   const sourceNm = join(absSource, 'node_modules');
 
-  const matches = existsSync(repoLock) && existsSync(sourceLock) && existsSync(sourceNm) && sha256File(repoLock) === sha256File(sourceLock);
-  if (!matches) {
+  const lockHash = existsSync(repoLock) && existsSync(sourceLock) && existsSync(sourceNm) ? sha256File(repoLock) : undefined;
+  if (!lockHash || lockHash !== sha256File(sourceLock)) {
     if (existsSync(marker)) rmSync(repoNm, { recursive: true, force: true });
     return false;
   }
   // Never overwrite a manually installed node_modules tree (e.g. from npm ci).
   if (entryExists(repoNm) && !existsSync(marker)) return false;
 
-  const { byScope, unscoped } = discoverWorkspaces(absRepo);
-  rmSync(repoNm, { recursive: true, force: true });
-  mkdirSync(repoNm, { recursive: true });
-  for (const entry of readdirSync(sourceNm)) {
-    if (!byScope.has(entry) && !unscoped.has(entry)) symlinkSync(join(sourceNm, entry), join(repoNm, entry));
+  const discovered = discoverWorkspaces(absRepo);
+  if (!discovered) {
+    if (existsSync(marker)) rmSync(repoNm, { recursive: true, force: true });
+    return false;
   }
-  linkScopedWorkspaces(absRepo, repoNm, sourceNm, byScope);
-  for (const [name, relDir] of unscoped) {
-    symlinkSync(relative(repoNm, join(absRepo, relDir)), join(repoNm, name));
-  }
-  writeFileSync(marker, sha256File(repoLock));
-  return true;
+  return buildSymlinkForest(absRepo, repoNm, sourceNm, discovered.byScope, discovered.unscoped, marker, lockHash);
 }
 
 /** Best-effort offline hydration inside a session workspace via api.env.exec so relative paths resolve in the session cwd. */
