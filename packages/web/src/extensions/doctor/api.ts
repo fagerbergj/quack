@@ -1,0 +1,86 @@
+import { apiFetch, json } from '../../api.ts';
+
+export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
+
+export type DoctorIncident = {
+  fingerprint: string;
+  title: string;
+  category: string;
+  severity: 'critical' | 'warn' | 'info';
+  status: IncidentStatus;
+  sampleExcerpt: string;
+  count: number;
+  sessionCount: number;
+  silentSuccessCount: number;
+};
+
+export type DoctorOccurrence = {
+  sessionKey: string;
+  tool: string;
+  outcome: string;
+  excerpt: string;
+};
+
+export type DoctorProbeResult = {
+  name: string;
+  status: 'ok' | 'warn' | 'error' | 'na';
+  detail: string;
+  latencyMs?: number;
+};
+
+export type DoctorSummary = {
+  scannedSessions: number;
+  silentSuccessSessions: number;
+  openTotal: number;
+  openCritical: number;
+  openWarn: number;
+};
+
+export type DoctorReportData = {
+  status: 'healthy' | 'degraded' | 'unhealthy';
+  summary: string;
+  windowHours: number;
+  generatedAt: string;
+  probes: DoctorProbeResult[];
+  findings: Array<{
+    fingerprint: string;
+    severity: 'critical' | 'warn' | 'info';
+    category: string;
+    title: string;
+    diagnosis: string;
+    impact: { occurrences: number; sessions: number; silentSuccesses: number; firstSeen: string; lastSeen: string };
+    evidence: Array<{ sessionKey: string; tool?: string; excerpt: string; at?: string }>;
+    remediation: { summary: string; command?: string; url?: string };
+  }>;
+};
+
+export const parseDoctorReport = (content?: string): DoctorReportData | undefined => {
+  if (!content) return undefined;
+  try {
+    const parsed = JSON.parse(content) as DoctorReportData;
+    return parsed && typeof parsed === 'object' && typeof parsed.status === 'string' && Array.isArray(parsed.findings) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+export const getDoctorSummary = async (windowHours?: number): Promise<DoctorSummary> =>
+  json(await apiFetch(`apps/doctor/summary${windowHours ? `?windowHours=${windowHours}` : ''}`));
+
+export const listDoctorIncidents = async (status?: IncidentStatus): Promise<{ incidents: DoctorIncident[] }> =>
+  json(await apiFetch(`apps/doctor/incidents${status ? `?status=${status}` : ''}`));
+
+export const getDoctorIncident = async (fp: string): Promise<{ incident: DoctorIncident; occurrences: DoctorOccurrence[] }> =>
+  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}`));
+
+export const ackDoctorIncident = async (fp: string, status: IncidentStatus, note?: string): Promise<{ incident: DoctorIncident }> =>
+  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}/ack`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ status, ...(note ? { note } : {}) }),
+  }));
+
+export const runDoctorProbes = async (): Promise<{ probes: DoctorProbeResult[] }> =>
+  json(await apiFetch('apps/doctor/probe', { method: 'POST' }));
+
+export const runDoctorScan = async (limit = 50): Promise<{ scanned: number; errors: number }> =>
+  json(await apiFetch(`apps/doctor/scan?limit=${limit}`, { method: 'POST' }));

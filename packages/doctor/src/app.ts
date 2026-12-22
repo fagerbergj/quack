@@ -1,0 +1,163 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { checkedSettings, createMcpHandler, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { openDoctorDb } from './db.ts';
+import { runProbes } from './probes.ts';
+import { createScanner, type ScanHints } from './scanner.ts';
+import { doctorMcpTools } from './tools.ts';
+import type { DiagnosticCategory, DiagnosticSeverity, DoctorSettings, IncidentStatus } from './types.ts';
+
+const http = serviceHttp();
+const STATUS_SET = new Set<IncidentStatus>(['open', 'acknowledged', 'resolved']);
+const SEVERITY_SET = new Set<DiagnosticSeverity>(['critical', 'warn', 'info']);
+const CATEGORY_SET = new Set<DiagnosticCategory>(['auth', 'quota', 'connection', 'sandbox_env', 'tool_error', 'model_fault', 'judge_outage', 'loop_guard']);
+
+export function doctorSettingsProblems(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw !== 'object' || Array.isArray(raw)) return ['doctor settings must be an object'];
+  const s = raw as Record<string, unknown>;
+  const probs: string[] = [];
+  if (s.maxConcurrency !== undefined && (!Number.isInteger(s.maxConcurrency) || (s.maxConcurrency as number) < 1 || (s.maxConcurrency as number) > 4)) {
+    probs.push('doctor.maxConcurrency must be an integer between 1 and 4');
+  }
+  if (s.windowHours !== undefined && (!Number.isInteger(s.windowHours) || (s.windowHours as number) < 1 || (s.windowHours as number) > 720)) {
+    probs.push('doctor.windowHours must be an integer between 1 and 720');
+  }
+  return probs;
+}
+
+export type DoctorApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
+export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number };
+
+const parsePosInt = (raw: string | null, fallback: number) => {
+  if (!raw) return fallback;
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : undefined;
+};
+
+async function readJsonBody(req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
+  try {
+    const raw = await http.json(req);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      sendProblem(res, 400, 'body must be a JSON object');
+      return { ok: false };
+    }
+    return { ok: true, value: raw as Record<string, unknown> };
+  } catch (err) {
+    sendProblem(res, tooLarge(err) ? 413 : 400, tooLarge(err) ? 'request body too large' : 'invalid JSON body');
+    return { ok: false };
+  }
+}
+
+function parseRunEndedHints(raw: unknown): ScanHints {
+  if (!raw || typeof raw !== 'object') return {};
+  const data = raw as Record<string, unknown>;
+  const outcome = typeof data.outcome === 'string' ? data.outcome : undefined;
+  const rawSteps = Array.isArray(data.failedSteps) ? data.failedSteps : undefined;
+  const failedSteps = rawSteps?.filter((x): x is { step: string; error: string } => Boolean(x && typeof x === 'object' && typeof (x as { error?: unknown }).error === 'string'));
+  return { outcome, failedSteps };
+}
+
+/** Creates the in-process `/apps/doctor/*` app with SQLite incident storage, background scanning, live probes, and MCP tools. */
+export function createDoctorApp(
+  ctx: Pick<AppContext, 'settings' | 'dbPath' | 'distributorUrl' | 'fetch' | 'deployment' | 'env' | 'subscribe' | 'emit'>,
+  overrides: DoctorAppOverrides = {},
+): DoctorApp {
+  const settings = checkedSettings<DoctorSettings | undefined>('doctor', ctx.settings, doctorSettingsProblems) ?? {};
+  const now = overrides.now ?? Date.now;
+  const defaultWindowHours = settings.windowHours ?? 168;
+  const db = openDoctorDb(ctx.dbPath);
+  const scanner = createScanner({ db, distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, emit: ctx.emit, maxConcurrency: settings.maxConcurrency, now });
+
+  const unsubscribe = ctx.subscribe((session, event) => {
+    if (event.type === 'run.ended') scanner.enqueue(session, parseRunEndedHints(event.data));
+  });
+
+  const summaryFor = (windowHours = defaultWindowHours) => db.summary(now() - windowHours * 3_600_000);
+  const probeAll = () => runProbes({ deployment: ctx.deployment as never, env: ctx.env, fetch: overrides.probeFetch ?? fetch, now });
+
+  const mcp = createMcpHandler({
+    name: 'quack-doctor',
+    version: '1.0.0',
+    tools: doctorMcpTools({
+      summary: summaryFor,
+      evidence: ({ fingerprint, sessionKey, limit }) => ({
+        incident: fingerprint ? db.getIncident(fingerprint) : undefined,
+        occurrences: fingerprint ? db.listOccurrences(fingerprint, limit) : sessionKey ? db.listSessionOccurrences(sessionKey, limit) : [],
+      }),
+      probe: probeAll,
+      scan: (limit) => scanner.scanRecent(limit),
+      ack: (fp, status, note) => db.ackIncident(fp, status, note ?? null, now()),
+    }),
+  });
+
+  async function handleAck(fp: string, req: IncomingMessage, res: ServerResponse) {
+    const parsed = await readJsonBody(req, res);
+    if (!parsed.ok) return;
+    const status = (typeof parsed.value.status === 'string' ? parsed.value.status : 'acknowledged') as IncidentStatus;
+    if (!STATUS_SET.has(status)) return sendProblem(res, 400, 'status must be open, acknowledged, or resolved');
+    const note = typeof parsed.value.note === 'string' ? parsed.value.note.trim() || null : null;
+    if (!db.ackIncident(fp, status, note, now())) return sendProblem(res, 404, `incident not found: ${fp}`);
+    http.send(res, 200, { incident: db.getIncident(fp) });
+  }
+
+  function handleListIncidents(url: URL, res: ServerResponse) {
+    const status = url.searchParams.get('status') ?? undefined;
+    const severity = url.searchParams.get('severity') ?? undefined;
+    const category = url.searchParams.get('category') ?? undefined;
+    if (status && !STATUS_SET.has(status as IncidentStatus)) return sendProblem(res, 400, 'invalid status');
+    if (severity && !SEVERITY_SET.has(severity as DiagnosticSeverity)) return sendProblem(res, 400, 'invalid severity');
+    if (category && !CATEGORY_SET.has(category as DiagnosticCategory)) return sendProblem(res, 400, 'invalid category');
+    const windowHours = parsePosInt(url.searchParams.get('windowHours'), defaultWindowHours);
+    if (!windowHours) return sendProblem(res, 400, 'windowHours must be a positive integer');
+    const limit = parsePosInt(url.searchParams.get('limit'), 50);
+    if (!limit) return sendProblem(res, 400, 'limit must be a positive integer');
+    const since = url.searchParams.has('windowHours') ? now() - windowHours * 3_600_000 : undefined;
+    http.send(res, 200, { incidents: db.listIncidents({ status: status as IncidentStatus | undefined, severity: severity as DiagnosticSeverity | undefined, category: category as DiagnosticCategory | undefined, since, limit }) });
+  }
+
+  async function handleIncidentRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const ackMatch = /^\/incidents\/([^/]+)\/ack$/.exec(pathname);
+    if (ackMatch) {
+      if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
+      const fp = safeDecode(ackMatch[1]!);
+      if (fp) await handleAck(fp, req, res);
+      else sendProblem(res, 400, 'invalid fingerprint');
+      return true;
+    }
+    const getMatch = /^\/incidents\/([^/]+)$/.exec(pathname);
+    if (getMatch) {
+      if (method !== 'GET') { methodNotAllowed(res, 'GET'); return true; }
+      const fp = safeDecode(getMatch[1]!);
+      const inc = fp ? db.getIncident(fp) : undefined;
+      if (inc) http.send(res, 200, { incident: inc, occurrences: db.listOccurrences(inc.fingerprint, 25) });
+      else sendProblem(res, 404, 'incident not found');
+      return true;
+    }
+    return false;
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const url = new URL(req.url ?? '/', 'http://doctor');
+    const method = req.method ?? 'GET';
+    if (url.pathname === '/mcp') return mcp(req, res);
+    if (url.pathname === '/summary') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const hours = parsePosInt(url.searchParams.get('windowHours'), defaultWindowHours);
+      return hours ? http.send(res, 200, summaryFor(hours)) : sendProblem(res, 400, 'windowHours must be a positive integer');
+    }
+    if (url.pathname === '/incidents') return method === 'GET' ? handleListIncidents(url, res) : methodNotAllowed(res, 'GET');
+    if (url.pathname === '/probe') return method === 'POST' ? http.send(res, 200, { probes: await probeAll() }) : methodNotAllowed(res, 'POST');
+    if (url.pathname === '/scan') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      return http.send(res, 200, await scanner.scanRecent(parsePosInt(url.searchParams.get('limit'), 50) ?? 50));
+    }
+    if (await handleIncidentRoute(url.pathname, method, req, res)) return;
+    sendProblem(res, 404, 'not found');
+  }
+
+  return {
+    handle,
+    waitIdle: () => scanner.waitIdle(),
+    stop: async () => { unsubscribe(); await scanner.stop(); db.close(); },
+  };
+}
