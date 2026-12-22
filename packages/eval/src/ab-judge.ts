@@ -21,11 +21,11 @@ import type {
 } from './types.ts';
 
 const MAX_OUTPUT_CHARS = 60_000;
-const MIN_OUTPUT_CHARS = 4_000;
+const MIN_OUTPUT_CHARS = 512;
 const MAX_TASK_PROMPT_CHARS = 8_000;
 const BYTES_PER_TOKEN = 3;
 const DEFAULT_DECISION_ACT = 0.85;
-const DEFAULT_REASONING: ThinkingLevel = 'low';
+const DEFAULT_REASONING: ThinkingLevel = 'high';
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 
 const VERDICT_TOOL: Tool = {
@@ -190,7 +190,9 @@ function formatTaskPrompt(c: EvalCase | undefined, fallbackId: string): string {
 function outputCapFor(model: ReturnType<MutableModels['getModel']>): number {
   const ctx = model?.contextWindow;
   if (typeof ctx !== 'number' || ctx <= 0) return MAX_OUTPUT_CHARS;
-  const budgetTokens = ctx - (model?.maxTokens ?? 4096) - 4096;
+  const replyReserve = Math.min(model?.maxTokens ?? 4096, Math.floor(ctx / 2));
+  const promptOverhead = Math.min(4096, Math.floor(ctx / 4));
+  const budgetTokens = Math.max(0, ctx - replyReserve - promptOverhead);
   const perCandidate = Math.floor((budgetTokens * BYTES_PER_TOKEN) / 2);
   return Math.min(MAX_OUTPUT_CHARS, Math.max(MIN_OUTPUT_CHARS, perCandidate));
 }
@@ -246,12 +248,13 @@ type ResolvedClassifier = { model: ClassifierModel<never>; key: string; maxInput
 
 function resolveClassifier(models: MutableModels, ref: DecisionModelConfig | null | undefined): ResolvedClassifier | undefined {
   if (!ref) return undefined;
+  const key = modelKey(ref.provider, ref.modelId);
   const model = models.getAllModels(ref.provider).find(
     (m): m is ClassifierModel<never> => m.id === ref.modelId && m.type === 'classifier',
   );
-  if (!model) return undefined;
+  if (!model) throw new Error(`decision model not available or not a classifier: ${key}`);
   const cap = ref.maxInputTokens ?? (typeof model.contextWindow === 'number' && model.contextWindow > 0 ? model.contextWindow : 8192);
-  return { model, key: modelKey(ref.provider, ref.modelId), maxInputTokens: cap, act: ref.act ?? DEFAULT_DECISION_ACT };
+  return { model, key, maxInputTokens: cap, act: ref.act ?? DEFAULT_DECISION_ACT };
 }
 
 function topChoice(probs: Record<string, number> | undefined, act: number): { choice: AbSlotChoice; prob: number } | undefined {
@@ -381,14 +384,17 @@ function saveCaseVerdict(p: CasePairInput, v: PairVerdict): AbJudgeCaseResult {
 }
 
 async function evaluateCasePair(p: CasePairInput): Promise<AbJudgeCaseResult> {
-  if (!p.leftSessionKey || !p.rightSessionKey) return { caseId: p.caseId, title: p.title, status: 'skipped', reason: 'missing preserved session key' };
-  const [outL, outR] = await Promise.all([p.loadOutput(p.leftSessionKey), p.loadOutput(p.rightSessionKey)]);
-  if (!outL && !outR) return { caseId: p.caseId, title: p.title, status: 'skipped', reason: 'missing preserved output artifact' };
-  if (!outL || !outR) {
-    const winner: AbWinner = outL ? 'left' : 'right';
-    return saveCaseVerdict(p, { outcome: winner, winner, resolver: 'one_sided', note: `[one_sided] ${winner} produced output; other side empty` });
-  }
+  if (!p.leftSessionKey && !p.rightSessionKey) return { caseId: p.caseId, title: p.title, status: 'skipped', reason: 'missing preserved session key' };
   try {
+    const [outL, outR] = await Promise.all([
+      p.leftSessionKey ? p.loadOutput(p.leftSessionKey) : Promise.resolve(undefined),
+      p.rightSessionKey ? p.loadOutput(p.rightSessionKey) : Promise.resolve(undefined),
+    ]);
+    if (!outL && !outR) return { caseId: p.caseId, title: p.title, status: 'skipped', reason: 'missing preserved output artifact' };
+    if (!outL || !outR) {
+      const winner: AbWinner = outL ? 'left' : 'right';
+      return saveCaseVerdict(p, { outcome: winner, winner, resolver: 'one_sided', note: `[one_sided] ${winner} produced output; other side empty` });
+    }
     const verdict = (await tryDecisionModel(p, outL, outR)) ?? (await judgeCaseWithLlm(p, outL, outR));
     return saveCaseVerdict(p, verdict);
   } catch (err) {

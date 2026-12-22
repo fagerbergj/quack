@@ -215,10 +215,17 @@ test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', 
   ]);
   const models = createModels();
   models.setProvider(faux.provider);
+  const origGetAll = models.getAllModels.bind(models);
+  models.getAllModels = ((provider?: string) => (
+    provider === 'clef'
+      ? [{ id: 'clef', name: 'clef', type: 'classifier', api: 'typesafe-system-one', provider: 'clef', baseUrl: 'http://clef', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192 }] as never
+      : origGetAll(provider)
+  )) as typeof models.getAllModels;
+  models.classify = (async () => ({ stopReason: 'stop', answers: { better: { type: 'choice', probabilities: { A: 0.5, B: 0.5, TIE: 0 } } } }) as never) as typeof models.classify;
   const jm = faux.getModel();
 
   const ctx: AppContext = {
-    settings: { maxConcurrency: 1, defaultRetainDays: 7 },
+    settings: { maxConcurrency: 12, defaultRetainDays: 7 },
     dbPath: ':memory:', distributorUrl: 'http://dist.local',
     fetch: async () => new Response('{}', { status: 200 }),
     peerFetch: () => async () => new Response('{}', { status: 404 }),
@@ -262,7 +269,7 @@ test('POST /ab, GET /ab, and quack eval ab CLI run blind A/B judge end-to-end', 
   }
 });
 
-test('runBlindAbJudge includes case inputs, avoids 14k truncation for large contexts, and defaults reasoning to low', async () => {
+test('runBlindAbJudge includes case inputs, avoids 14k truncation for large contexts, and defaults reasoning to high', async () => {
   const store = openEvalStore(':memory:');
   const ds = store.createDataset({ name: 'long-ds', track: 'agent', description: '' });
   const c1 = store.addDraftCase({
@@ -317,7 +324,7 @@ test('runBlindAbJudge includes case inputs, avoids 14k truncation for large cont
   assert.match(prompts[0]!, /Follow-up: compare Newton vs SNOO/);
   assert.match(prompts[0]!, /TAIL_LEFT_MARKER/);
   assert.match(prompts[0]!, /TAIL_RIGHT_MARKER/);
-  assert.deepEqual(reasonings, ['low', 'low']);
+  assert.deepEqual(reasonings, ['high', 'high']);
   store.close();
 });
 
@@ -484,10 +491,17 @@ test('quack eval ab CLI batches POST /ab by caseIds and forwards --decision-mode
   ]);
   const models = createModels();
   models.setProvider(faux.provider);
+  const origGetAll = models.getAllModels.bind(models);
+  models.getAllModels = ((provider?: string) => (
+    provider === 'clef'
+      ? [{ id: 'clef', name: 'clef', type: 'classifier', api: 'typesafe-system-one', provider: 'clef', baseUrl: 'http://clef', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 8192 }] as never
+      : origGetAll(provider)
+  )) as typeof models.getAllModels;
+  models.classify = (async () => ({ stopReason: 'stop', answers: { better: { type: 'choice', probabilities: { A: 0.5, B: 0.5, TIE: 0 } } } }) as never) as typeof models.classify;
   const jm = faux.getModel();
 
   const ctx: AppContext = {
-    settings: { maxConcurrency: 1, defaultRetainDays: 7 },
+    settings: { maxConcurrency: 12, defaultRetainDays: 7 },
     dbPath: ':memory:', distributorUrl: 'http://dist.local',
     fetch: async () => new Response('{}', { status: 200 }),
     peerFetch: () => async () => new Response('{}', { status: 404 }),
@@ -522,4 +536,43 @@ test('quack eval ab CLI batches POST /ab by caseIds and forwards --decision-mode
   } finally {
     await app.stop();
   }
+});
+
+test('runBlindAbJudge handles missing sessionKey as one-sided, isolates loadOutput errors, and rejects unknown decisionModel', async () => {
+  const store = openEvalStore(':memory:');
+  const { r1, r2 } = seedTwoRuns(store);
+  // Clear left sessionKey on case-1 (simulating a hard-failed trial whose session was never created).
+  const c1Left = store.listTrials(r1.id).find((t) => t.caseId === 'case-1')!;
+  store.updateTrial(c1Left.id, { status: 'failed', sessionKey: undefined });
+
+  const faux = fauxProvider({ models: [{ id: 'judge-err' }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  const report = await runBlindAbJudge(
+    { leftRunId: r1.id, rightRunId: r2.id, judgeModel: { provider: jm.provider, modelId: jm.id }, concurrency: 2 },
+    {
+      store, models,
+      readOutput: async (key) => {
+        if (key.includes('case-2')) throw new Error('corrupt session sqlite');
+        return 'Completed right output';
+      },
+    },
+  );
+  assert.equal(report.evaluated, 1);
+  assert.equal(report.winsRight, 1);
+  assert.equal(report.errors, 1);
+  assert.equal(report.cases[0]!.resolver, 'one_sided');
+  assert.equal(report.cases[1]!.status, 'error');
+  assert.match(report.cases[1]!.reason ?? '', /corrupt session sqlite/);
+
+  await assert.rejects(
+    runBlindAbJudge(
+      { leftRunId: r1.id, rightRunId: r2.id, judgeModel: { provider: jm.provider, modelId: jm.id }, decisionModel: { provider: 'clef', modelId: 'missing' } },
+      { store, models, readOutput: async () => 'out' },
+    ),
+    /decision model not available/,
+  );
+  store.close();
 });

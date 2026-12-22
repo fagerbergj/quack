@@ -48,7 +48,7 @@ function parseAbReasoning(raw: unknown): ThinkingLevel | 'off' | undefined {
 }
 
 function parseAbConcurrency(raw: unknown, fallback?: number): number {
-  const n = raw === undefined ? (fallback ?? 2) : Number(raw);
+  const n = raw === undefined ? Math.min(8, Math.max(1, fallback ?? 2)) : Number(raw);
   if (!Number.isInteger(n) || n < 1 || n > 8) throw new BadRequest('concurrency must be an integer between 1 and 8');
   return n;
 }
