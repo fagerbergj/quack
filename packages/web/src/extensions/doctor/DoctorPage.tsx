@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Card, EmptyState, PageHeader, Segmented } from '../../ui/index.ts';
 import {
   ackDoctorIncident,
@@ -42,6 +42,7 @@ export function DoctorPage() {
   const [probes, setProbes] = useState<DoctorProbeResult[]>();
   const [expanded, setExpanded] = useState<string | null>(null);
   const [occurrences, setOccurrences] = useState<DoctorOccurrence[]>([]);
+  const inspectSeq = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -97,13 +98,15 @@ export function DoctorPage() {
   };
 
   const onInspect = async (fp: string) => {
-    if (expanded === fp) { setExpanded(null); return; }
+    if (expanded === fp) { setExpanded(null); setOccurrences([]); return; }
+    const seq = ++inspectSeq.current;
     setExpanded(fp);
+    setOccurrences([]);
     try {
       const detail = await getDoctorIncident(fp);
-      setOccurrences(detail.occurrences);
+      if (inspectSeq.current === seq) setOccurrences(detail.occurrences);
     } catch (err) {
-      setError(errMsg(err));
+      if (inspectSeq.current === seq) setError(errMsg(err));
     }
   };
 

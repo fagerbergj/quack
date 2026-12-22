@@ -192,15 +192,28 @@ export function openDoctorDb(dbPath: string) {
 
   function summary(sinceMs?: number) {
     const open = listIncidents({ status: 'open', since: sinceMs, limit: 100 });
+    const countRow = (sinceMs !== undefined
+      ? db.prepare(`
+          SELECT count(*) AS total,
+                 sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
+                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn
+          FROM incidents WHERE status = 'open' AND last_seen >= ?
+        `).get(sinceMs)
+      : db.prepare(`
+          SELECT count(*) AS total,
+                 sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
+                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn
+          FROM incidents WHERE status = 'open'
+        `).get()) as DbRow;
     const scannedRow = (sinceMs !== undefined
       ? db.prepare('SELECT count(*) AS total, sum(silent_success) AS silent FROM scanned_sessions WHERE scanned_at >= ?').get(sinceMs)
       : db.prepare('SELECT count(*) AS total, sum(silent_success) AS silent FROM scanned_sessions').get()) as DbRow;
     return {
       scannedSessions: num(scannedRow.total),
       silentSuccessSessions: num(scannedRow.silent),
-      openTotal: open.length,
-      openCritical: open.filter((i) => i.severity === 'critical').length,
-      openWarn: open.filter((i) => i.severity === 'warn').length,
+      openTotal: num(countRow.total),
+      openCritical: num(countRow.crit),
+      openWarn: num(countRow.warn),
       incidents: open,
     };
   }

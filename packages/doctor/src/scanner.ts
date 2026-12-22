@@ -103,7 +103,7 @@ export function createScanner(config: ScannerConfig) {
 
   async function scanRecent(limit = 50): Promise<{ scanned: number; errors: number }> {
     const pageSize = Math.min(SCAN_PAGE_SIZE, Math.max(1, limit));
-    const res = await config.fetch(`${baseUrl}/sessions?orderBy=${encodeURIComponent('lastActivity desc')}&pageSize=${pageSize}`);
+    const res = await config.fetch(`${baseUrl}/sessions?orderBy=lastActivity&pageSize=${pageSize}`);
     if (!res.ok) throw new Error(`list sessions: HTTP ${res.status}`);
     const data = (await res.json()) as { sessions?: Array<{ key: string; state?: string; lastRun?: ScanHints }> };
     let scanned = 0;

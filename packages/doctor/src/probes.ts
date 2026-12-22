@@ -1,6 +1,6 @@
 import type { DoctorProbeResult } from './types.ts';
 
-type ProviderEntry = { baseUrl?: string };
+type ProviderEntry = { baseUrl?: string; apiKeyEnv?: string };
 type DeploymentLike = {
   providers?: Record<string, ProviderEntry>;
   extensions?: Record<string, unknown>;
@@ -16,10 +16,18 @@ export type ProbeInput = {
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 
-async function probeHttp(name: string, url: string, doFetch: typeof fetch, timeoutMs: number, now: () => number): Promise<DoctorProbeResult> {
+async function probeHttp(
+  name: string,
+  url: string,
+  doFetch: typeof fetch,
+  timeoutMs: number,
+  now: () => number,
+  apiKey?: string,
+): Promise<DoctorProbeResult> {
   const t0 = now();
+  const headers = apiKey?.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : undefined;
   try {
-    const res = await doFetch(url, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
+    const res = await doFetch(url, { method: 'GET', headers, signal: AbortSignal.timeout(timeoutMs) });
     const latencyMs = Math.max(0, now() - t0);
     if (res.ok) return { name, status: 'ok', latencyMs, detail: `HTTP ${res.status}` };
     const status = res.status >= 500 || res.status === 401 || res.status === 402 ? 'error' : 'warn';
@@ -33,8 +41,8 @@ async function probeHttp(name: string, url: string, doFetch: typeof fetch, timeo
 
 function envPresenceProbe(name: string, env: Record<string, string | undefined>, key: string): DoctorProbeResult {
   const val = env[key];
-  if (val && val.trim()) return { name, status: 'ok', detail: `${key} configured` };
-  return { name, status: 'na', detail: `${key} not set` };
+  if (val && val.trim()) return { name, status: 'ok', detail: `${key} set (env presence only; not live-probed)` };
+  return { name, status: 'na', detail: `${key} not set (env presence only)` };
 }
 
 /** Runs isolated, read-only health probes against configured model providers and integration credentials. */
@@ -53,7 +61,8 @@ export async function runProbes(input: ProbeInput): Promise<DoctorProbeResult[]>
       continue;
     }
     const base = cfg.baseUrl.replace(/\/+$/, '');
-    jobs.push(probeHttp(`provider:${id}`, `${base}/models`, doFetch, timeoutMs, now));
+    const apiKey = cfg.apiKeyEnv ? env[cfg.apiKeyEnv] : undefined;
+    jobs.push(probeHttp(`provider:${id}`, `${base}/models`, doFetch, timeoutMs, now, apiKey));
   }
 
   jobs.push(Promise.resolve(envPresenceProbe('env:exa', env, 'QUACK_EXA_API_KEY')));

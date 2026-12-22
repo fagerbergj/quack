@@ -6,6 +6,7 @@ import type { DoctorIncident, DoctorOccurrence, DoctorProbeResult, IncidentStatu
 
 const READ_ONLY = { readOnlyHint: true } as const;
 const ACK_STATUSES = ['acknowledged', 'resolved', 'open'] as const;
+const ACK_STATUS_SET = new Set<string>(ACK_STATUSES);
 
 export type DoctorToolDeps = {
   summary: (windowHours?: number) => {
@@ -115,7 +116,9 @@ export function doctorMcpTools(deps: DoctorToolDeps): McpToolDef[] {
       ...DOCTOR_TOOL_INFOS[4]!,
       execute: async (args) => {
         const fp = typeof args.fingerprint === 'string' ? args.fingerprint : '';
-        const status = (typeof args.status === 'string' ? args.status : 'acknowledged') as IncidentStatus;
+        const rawStatus = typeof args.status === 'string' ? args.status : 'acknowledged';
+        if (!ACK_STATUS_SET.has(rawStatus)) return { text: 'status must be open, acknowledged, or resolved', isError: true };
+        const status = rawStatus as IncidentStatus;
         const note = typeof args.note === 'string' ? args.note : undefined;
         const ok = deps.ack(fp, status, note);
         return ok ? { text: `Updated ${fp} to ${status}.` } : { text: `Incident not found: ${fp}`, isError: true };

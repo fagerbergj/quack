@@ -7,6 +7,7 @@ export const DOCTOR_REPORT_PATH = 'artifacts/doctor-report.json';
 const STATUSES = ['healthy', 'degraded', 'unhealthy'] as const;
 const SEVERITIES = new Set(['critical', 'warn', 'info']);
 const CATEGORIES = new Set(['auth', 'quota', 'connection', 'sandbox_env', 'tool_error', 'model_fault', 'judge_outage', 'loop_guard']);
+const PROBE_STATUSES = new Set(['ok', 'warn', 'error', 'na']);
 
 const DOCTOR_REPORT_SCHEMA_DOC = [
   'JSON object with required top-level fields:',
@@ -19,25 +20,55 @@ const DOCTOR_REPORT_SCHEMA_DOC = [
   'Every finding MUST cite at least one concrete evidence item with a real sessionKey and verbatim excerpt from doctor_evidence.',
 ].join('\n');
 
+const isRec = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const nonEmptyStr = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+const nonNegNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+
 function parseReport(text: string): DoctorReport | undefined {
   try {
-    const parsed = JSON.parse(text) as DoctorReport;
-    return parsed && typeof parsed === 'object' ? parsed : undefined;
+    const parsed: unknown = JSON.parse(text);
+    return isRec(parsed) ? (parsed as DoctorReport) : undefined;
   } catch {
     return undefined;
   }
 }
 
-function validateFinding(f: DoctorReport['findings'][number], i: number): string[] {
+function validateProbe(p: unknown, i: number): string[] {
+  if (!isRec(p)) return [`probes[${i}] must be an object`];
   const issues: string[] = [];
-  if (!f.fingerprint?.trim()) issues.push(`findings[${i}].fingerprint must be non-empty`);
-  if (!SEVERITIES.has(f.severity)) issues.push(`findings[${i}].severity must be critical, warn, or info`);
-  if (!CATEGORIES.has(f.category)) issues.push(`findings[${i}].category is invalid`);
-  if (!f.title?.trim()) issues.push(`findings[${i}].title must be non-empty`);
-  if (!f.diagnosis?.trim()) issues.push(`findings[${i}].diagnosis must be non-empty`);
-  if (!Array.isArray(f.evidence) || f.evidence.length === 0) issues.push(`findings[${i}] must cite at least one evidence entry with sessionKey and excerpt`);
-  else if (f.evidence.some((e) => !e.sessionKey?.trim() || !e.excerpt?.trim())) issues.push(`findings[${i}].evidence entries require sessionKey and excerpt`);
-  if (!f.remediation?.summary?.trim()) issues.push(`findings[${i}].remediation.summary must be non-empty`);
+  if (!nonEmptyStr(p.name)) issues.push(`probes[${i}].name must be non-empty`);
+  if (!nonEmptyStr(p.status) || !PROBE_STATUSES.has(p.status)) issues.push(`probes[${i}].status must be ok, warn, error, or na`);
+  if (!nonEmptyStr(p.detail)) issues.push(`probes[${i}].detail must be non-empty`);
+  return issues;
+}
+
+function validateImpact(impact: unknown, i: number): string[] {
+  if (!isRec(impact)) return [`findings[${i}].impact must be an object`];
+  const issues: string[] = [];
+  if (!nonNegNum(impact.occurrences) || impact.occurrences < 1) issues.push(`findings[${i}].impact.occurrences must be >= 1`);
+  if (!nonNegNum(impact.sessions) || impact.sessions < 1) issues.push(`findings[${i}].impact.sessions must be >= 1`);
+  if (!nonNegNum(impact.silentSuccesses)) issues.push(`findings[${i}].impact.silentSuccesses must be >= 0`);
+  if (!nonEmptyStr(impact.firstSeen)) issues.push(`findings[${i}].impact.firstSeen must be non-empty`);
+  if (!nonEmptyStr(impact.lastSeen)) issues.push(`findings[${i}].impact.lastSeen must be non-empty`);
+  return issues;
+}
+
+function validateEvidence(ev: unknown, i: number): string[] {
+  if (!Array.isArray(ev) || ev.length === 0) return [`findings[${i}] must cite at least one evidence entry with sessionKey and excerpt`];
+  const bad = ev.some((e) => !isRec(e) || !nonEmptyStr(e.sessionKey) || !nonEmptyStr(e.excerpt));
+  return bad ? [`findings[${i}].evidence entries require sessionKey and excerpt`] : [];
+}
+
+function validateFinding(f: unknown, i: number): string[] {
+  if (!isRec(f)) return [`findings[${i}] must be an object`];
+  const issues: string[] = [];
+  if (!nonEmptyStr(f.fingerprint)) issues.push(`findings[${i}].fingerprint must be non-empty`);
+  if (!nonEmptyStr(f.severity) || !SEVERITIES.has(f.severity)) issues.push(`findings[${i}].severity must be critical, warn, or info`);
+  if (!nonEmptyStr(f.category) || !CATEGORIES.has(f.category)) issues.push(`findings[${i}].category is invalid`);
+  if (!nonEmptyStr(f.title)) issues.push(`findings[${i}].title must be non-empty`);
+  if (!nonEmptyStr(f.diagnosis)) issues.push(`findings[${i}].diagnosis must be non-empty`);
+  issues.push(...validateImpact(f.impact, i), ...validateEvidence(f.evidence, i));
+  if (!isRec(f.remediation) || !nonEmptyStr(f.remediation.summary)) issues.push(`findings[${i}].remediation.summary must be non-empty`);
   return issues;
 }
 
@@ -45,9 +76,12 @@ function validateReport(text: string): string[] {
   const r = parseReport(text);
   if (!r) return ['doctor.report must be valid JSON'];
   const issues: string[] = [];
+  if (!nonEmptyStr(r.generatedAt)) issues.push('generatedAt must be non-empty');
+  if (!nonNegNum(r.windowHours) || r.windowHours < 1) issues.push('windowHours must be a positive number');
   if (!STATUSES.includes(r.status)) issues.push('status must be healthy, degraded, or unhealthy');
-  if (!r.summary?.trim()) issues.push('summary must be non-empty');
+  if (!nonEmptyStr(r.summary)) issues.push('summary must be non-empty');
   if (!Array.isArray(r.probes)) issues.push('probes must be an array');
+  else r.probes.forEach((p, i) => issues.push(...validateProbe(p, i)));
   if (!Array.isArray(r.findings)) issues.push('findings must be an array');
   else r.findings.forEach((f, i) => issues.push(...validateFinding(f, i)));
   return issues;

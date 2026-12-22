@@ -82,9 +82,14 @@ test('openDoctorDb deduplicates incidents, tracks silent successes, and reopens 
 });
 
 test('runProbes checks configured endpoints safely without throwing on timeouts or HTTP errors', async () => {
-  const fakeFetch: typeof fetch = async (url) => {
+  const seenAuth = new Map<string, string | null>();
+  const fakeFetch: typeof fetch = async (url, init) => {
     const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    seenAuth.set(u, new Headers(init?.headers).get('authorization'));
     if (u.includes('llm-swap')) return new Response('{"data":[]}', { status: 200 });
+    if (u.includes('keyed')) return new Headers(init?.headers).get('authorization') === 'Bearer prov-secret'
+      ? new Response('{"data":[]}', { status: 200 })
+      : new Response('unauthorized', { status: 401 });
     if (u.includes('clef')) return new Response('bad gateway', { status: 502 });
     throw new Error('connect ECONNREFUSED');
   };
@@ -92,21 +97,26 @@ test('runProbes checks configured endpoints safely without throwing on timeouts 
     deployment: {
       providers: {
         local: { baseUrl: 'http://llm-swap:11436/v1' },
+        keyed: { baseUrl: 'http://keyed:11436/v1', apiKeyEnv: 'PROV_KEY' },
         clef: { baseUrl: 'http://clef:11436/v1' },
         broken: { baseUrl: 'http://dead:9999/v1' },
       },
       extensions: {},
     },
-    env: { QUACK_EXA_API_KEY: 'secret-key' },
+    env: { QUACK_EXA_API_KEY: 'secret-key', PROV_KEY: 'prov-secret' },
     fetch: fakeFetch,
     now: () => 1000,
   });
   const byName = new Map(results.map((r) => [r.name, r]));
   assert.equal(byName.get('provider:local')?.status, 'ok');
+  assert.equal(byName.get('provider:keyed')?.status, 'ok');
+  assert.equal(seenAuth.get('http://keyed:11436/v1/models'), 'Bearer prov-secret');
   assert.equal(byName.get('provider:clef')?.status, 'error');
   assert.equal(byName.get('provider:broken')?.status, 'error');
   assert.equal(byName.get('env:exa')?.status, 'ok');
+  assert.match(byName.get('env:exa')?.detail ?? '', /presence only/);
   assert.ok(!JSON.stringify(results).includes('secret-key'), 'probes must never leak secrets');
+  assert.ok(!JSON.stringify(results).includes('prov-secret'), 'probes must never leak provider keys');
 });
 
 test('doctorReportKind validates schema, evidence grounding, outcome, and summary', () => {
@@ -137,13 +147,22 @@ test('doctorReportKind validates schema, evidence grounding, outcome, and summar
     findings: [{ ...JSON.parse(valid).findings[0], evidence: [] }],
   });
   assert.ok(doctorReportKind.validate!(noEvidence).length > 0);
+
+  // Malformed finding (missing impact or non-object entry) returns validation issues instead of throwing.
+  const missingImpact = JSON.stringify({
+    ...JSON.parse(valid),
+    findings: [{ ...JSON.parse(valid).findings[0], impact: undefined }, null],
+  });
+  assert.ok(doctorReportKind.validate!(missingImpact).length >= 2);
 });
 
 test('createDoctorApp indexes run.ended events, emits doctor.incident once per new critical, and serves REST + MCP', async () => {
   const emitted: DomainEvent[] = [];
   let listener: ((session: string, event: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  const seenUrls: string[] = [];
   const distFetch: typeof fetch = async (url) => {
     const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    seenUrls.push(u);
     if (u.includes('/export')) {
       return new Response(JSON.stringify({
         session: { key: 'research:exa-fail', agent: 'quack', title: 'Exa test', lastActivity: '2026-12-22T12:00:00Z' },
@@ -153,6 +172,8 @@ test('createDoctorApp indexes run.ended events, emits doctor.incident once per n
         artifacts: [],
       }), { status: 200 });
     }
+    const parsed = new URL(u);
+    assert.equal(parsed.searchParams.get('orderBy'), 'lastActivity', 'scanRecent must use bare orderBy field name');
     return new Response(JSON.stringify({ sessions: [{ key: 'research:exa-fail' }] }), { status: 200 });
   };
   const ctx: AppContext = {
@@ -190,12 +211,23 @@ test('createDoctorApp indexes run.ended events, emits doctor.incident once per n
     const sumAfter = (await (await baseFetch('http://doctor/summary')).json()) as { openCritical: number };
     assert.equal(sumAfter.openCritical, 0);
 
-    // MCP doctor_summary tool works end-to-end.
+    // POST /scan exercises scanRecent with bare orderBy=lastActivity.
+    const scanRes = await baseFetch('http://doctor/scan?limit=10', { method: 'POST' });
+    assert.equal(scanRes.status, 200);
+    assert.ok(seenUrls.some((u) => u.includes('/sessions?orderBy=lastActivity&pageSize=10')));
+
+    // MCP doctor_summary works and doctor_ack rejects invalid statuses.
     const mcpRes = await baseFetch('http://doctor/mcp', {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'doctor_summary', arguments: {} } }),
     });
     assert.equal(mcpRes.status, 200);
+    const badAckRes = await baseFetch('http://doctor/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'doctor_ack', arguments: { fingerprint: fp, status: 'bogus' } } }),
+    });
+    const badAck = (await badAckRes.json()) as { result?: { isError?: boolean } };
+    assert.equal(badAck.result?.isError, true);
   } finally {
     await app.stop();
   }
