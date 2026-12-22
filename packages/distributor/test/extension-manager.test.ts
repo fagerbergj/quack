@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { inProcessFetch, type ExtensionManifest } from '@quack/sdk';
 import { appStream } from '../src/apps.ts';
-import { createExtensionManager, type PackageInstaller } from '../src/extension-manager.ts';
+import { createExtensionManager, detectInstalledPackageName, resolvePackageEntry, type PackageInstaller } from '../src/extension-manager.ts';
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -100,4 +100,54 @@ test('createExtensionManager mounts in topo order, guards unload on dependents, 
   assert.ok(events.includes('uninstall:quack-custom-ext'));
 
   await mgr.stopAll();
+});
+
+test('resolvePackageEntry handles string exports, conditional exports objects, and main fallback', () => {
+  const root = mkdtempSync(join(tmpdir(), 'quack-ext-entry-'));
+  dirs.push(root);
+  const writePkg = (name: string, pkg: Record<string, unknown>) => {
+    const dir = join(root, 'node_modules', ...name.split('/'));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
+    return dir;
+  };
+
+  const d1 = writePkg('plain-exp', { version: '1.0.0', exports: './dist/plain.js' });
+  assert.deepEqual(resolvePackageEntry(root, 'plain-exp'), { entryPath: join(d1, 'dist/plain.js'), version: '1.0.0' });
+
+  const d2 = writePkg('@acme/cond-exp', {
+    version: '2.0.0',
+    exports: { '.': { types: './dist/index.d.ts', import: './dist/index.mjs', default: './dist/index.cjs' } },
+  });
+  assert.deepEqual(resolvePackageEntry(root, '@acme/cond-exp'), { entryPath: join(d2, 'dist/index.mjs'), version: '2.0.0' });
+
+  const d3 = writePkg('nested-exp', {
+    version: '3.0.0',
+    exports: { '.': { node: { import: './esm/node.js' }, default: './cjs/index.cjs' } },
+  });
+  assert.deepEqual(resolvePackageEntry(root, 'nested-exp'), { entryPath: join(d3, 'esm/node.js'), version: '3.0.0' });
+
+  const d4 = writePkg('main-only', { version: '0.1.0', main: './lib/entry.js' });
+  assert.deepEqual(resolvePackageEntry(root, 'main-only'), { entryPath: join(d4, 'lib/entry.js'), version: '0.1.0' });
+});
+
+test('detectInstalledPackageName resolves fresh installs, upgrades, and repeated tarball or github installs', () => {
+  assert.equal(detectInstalledPackageName({}, { 'quack-foo': '^1.0.0' }, 'quack-foo'), 'quack-foo');
+  assert.equal(detectInstalledPackageName({ 'quack-foo': '^1.0.0' }, { 'quack-foo': '^2.0.0' }, 'quack-foo@2'), 'quack-foo');
+  assert.equal(
+    detectInstalledPackageName(
+      { 'quack-gh': 'github:acme/quack-gh' },
+      { 'quack-gh': 'github:acme/quack-gh' },
+      'github:acme/quack-gh',
+    ),
+    'quack-gh',
+  );
+  assert.equal(
+    detectInstalledPackageName(
+      { 'quack-tgz': 'https://example.com/quack-tgz-1.0.0.tgz' },
+      { 'quack-tgz': 'https://example.com/quack-tgz-1.0.0.tgz' },
+      'https://example.com/quack-tgz-1.0.0.tgz',
+    ),
+    'quack-tgz',
+  );
 });

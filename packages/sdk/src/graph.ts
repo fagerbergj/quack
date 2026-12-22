@@ -54,11 +54,7 @@ function hardDepsOf(m: ExtensionManifest): string[] {
   return dedupe([...(m.requires ?? []), ...(m.peers ?? [])]);
 }
 
-function allDepsOf(m: ExtensionManifest): string[] {
-  return dedupe([...(m.requires ?? []), ...(m.peers ?? []), ...(m.optional ?? [])]);
-}
-
-function buildNodesAndEdges(manifests: readonly ExtensionManifest[]) {
+function buildNodesAndEdges(manifests: readonly ExtensionManifest[], validateCatalog: boolean) {
   const byName = new Map<string, ExtensionManifest>();
   const problems: string[] = [];
   for (const m of manifests) {
@@ -73,8 +69,8 @@ function buildNodesAndEdges(manifests: readonly ExtensionManifest[]) {
     for (const [kind, list] of [['requires', m.requires], ['peers', m.peers], ['optional', m.optional]] as const) {
       for (const dep of dedupe(list)) {
         edges.push({ from: m.name, to: dep, kind });
-        if (!byName.has(dep)) problems.push(`extension ${m.name} names ${kind} dependency "${dep}", which is not installed`);
-        else dependentsMap.get(dep)!.add(m.name);
+        if (byName.has(dep)) dependentsMap.get(dep)!.add(m.name);
+        else if (validateCatalog && kind !== 'optional') problems.push(`extension ${m.name} names ${kind} dependency "${dep}", which is not installed`);
       }
     }
   }
@@ -116,8 +112,12 @@ function topoSort(names: readonly string[], byName: ReadonlyMap<string, Extensio
     if (!m) return;
     state.set(name, 1);
     stack.push(name);
-    for (const dep of allDepsOf(m)) {
+    for (const dep of hardDepsOf(m)) {
       if (active.has(dep)) visit(dep);
+    }
+    // Optional dependencies softly bias load order when acyclic, but never fail on an optional-only cycle.
+    for (const dep of dedupe(m.optional)) {
+      if (active.has(dep) && state.get(dep) === undefined) visit(dep);
     }
     stack.pop();
     state.set(name, 2);
@@ -130,7 +130,7 @@ function topoSort(names: readonly string[], byName: ReadonlyMap<string, Extensio
 
 /** Resolves the extension dependency graph, checks missing hard dependencies and cycles, and computes topological load order (dependencies first). */
 export function resolvePluginGraph(manifests: readonly ExtensionManifest[], selected?: readonly string[]): PluginGraphResult {
-  const { byName, nodes, edges, problems } = buildNodesAndEdges(manifests);
+  const { byName, nodes, edges, problems } = buildNodesAndEdges(manifests, !selected);
   const scopeNames = selected ? dedupe(selected) : [...byName.keys()];
   const scopeSet = new Set(scopeNames);
 

@@ -77,7 +77,7 @@ function layoutGraph(nodes: readonly ExtensionNode[], edges: readonly ExtensionE
     });
   }
 
-  return { pos, width: Math.max(520, maxX + PAD), height: Math.max(160, maxY + PAD), hasStandalone: standalone.length > 0 && linked.length > 0, dividerY: linked.length ? maxY - (standalone.length ? Math.ceil(standalone.length / Math.max(3, colKeys.length || 4)) * (NODE_H + 14) + 18 : 0) : 0 };
+  return { pos, width: Math.max(520, maxX + PAD), height: Math.max(160, maxY + PAD) };
 }
 
 const DOT_FILL: Record<ExtensionNode['state'], string> = {

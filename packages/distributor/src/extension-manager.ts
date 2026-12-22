@@ -81,18 +81,51 @@ function readDepsMap(pkgPath: string): Record<string, string> {
   }
 }
 
-function resolvePackageEntry(extDir: string, pkgName: string): { entryPath: string; version?: string } {
+const CONDITION_PRIORITY = ['import', 'node', 'default'] as const;
+
+function firstExportLeaf(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const obj = value as Record<string, unknown>;
+  for (const key of CONDITION_PRIORITY) {
+    const found = firstExportLeaf(obj[key]);
+    if (found) return found;
+  }
+  for (const val of Object.values(obj)) {
+    const found = firstExportLeaf(val);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** Resolves an installed package's entry file, honoring string and conditional `exports['.']` before falling back to `main`. */
+export function resolvePackageEntry(extDir: string, pkgName: string): { entryPath: string; version?: string } {
   const pkgDir = join(extDir, 'node_modules', ...pkgName.split('/'));
   const pkgJsonPath = join(pkgDir, 'package.json');
   if (!existsSync(pkgJsonPath)) throw new ExtensionError(400, `installed package ${pkgName} has no package.json`);
   const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { main?: string; exports?: unknown; version?: string };
-  const exp = typeof pkg.exports === 'string'
-    ? pkg.exports
-    : pkg.exports && typeof pkg.exports === 'object' && typeof (pkg.exports as Record<string, unknown>)['.'] === 'string'
-      ? ((pkg.exports as Record<string, unknown>)['.'] as string)
-      : undefined;
+  const dot = pkg.exports && typeof pkg.exports === 'object' && !Array.isArray(pkg.exports)
+    ? (pkg.exports as Record<string, unknown>)['.'] ?? pkg.exports
+    : pkg.exports;
+  const exp = typeof pkg.exports === 'string' ? pkg.exports : firstExportLeaf(dot);
   const rel = exp ?? pkg.main ?? 'index.js';
   return { entryPath: join(pkgDir, rel), version: pkg.version };
+}
+
+/** Identifies the installed package name from before/after `dependencies` maps (covering fresh installs, upgrades, and tarball/`github:` re-installs). */
+export function detectInstalledPackageName(
+  beforeDeps: Readonly<Record<string, string>>,
+  afterDeps: Readonly<Record<string, string>>,
+  spec: string,
+): string | undefined {
+  const keys = Object.keys(afterDeps);
+  const added = keys.find((k) => !Object.hasOwn(beforeDeps, k));
+  if (added) return added;
+  const updated = keys.find((k) => beforeDeps[k] !== afterDeps[k]);
+  if (updated) return updated;
+  const byValue = keys.find((k) => afterDeps[k] === spec || afterDeps[k]?.endsWith(spec) || (spec.startsWith('github:') && afterDeps[k]?.includes(spec.slice('github:'.length))));
+  if (byValue) return byValue;
+  return keys.find((k) => spec === k || spec.startsWith(`${k}@`));
 }
 
 function defaultInstaller(): PackageInstaller {
@@ -101,10 +134,10 @@ function defaultInstaller(): PackageInstaller {
       mkdirSync(extDir, { recursive: true });
       const pkgPath = join(extDir, 'package.json');
       if (!existsSync(pkgPath)) writeFileSync(pkgPath, '{"name":"quack-installed-extensions","private":true,"type":"module"}\n');
-      const before = new Set(Object.keys(readDepsMap(pkgPath)));
+      const before = readDepsMap(pkgPath);
       await execFileAsync('npm', ['install', '--prefix', extDir, '--no-audit', '--no-fund', '--omit=dev', '--ignore-scripts', spec], { timeout: 120_000 });
-      const after = Object.keys(readDepsMap(pkgPath));
-      const added = after.find((k) => !before.has(k)) ?? after.find((k) => spec === k || spec.startsWith(`${k}@`));
+      const after = readDepsMap(pkgPath);
+      const added = detectInstalledPackageName(before, after, spec);
       if (!added) throw new ExtensionError(400, `could not determine installed package name from "${spec}"`);
       const { entryPath, version } = resolvePackageEntry(extDir, added);
       return { packageName: added, version, entryPath };
@@ -299,21 +332,25 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     });
   }
 
+  async function unloadLocked(name: string, unloadOpts: { cascade?: boolean } = {}): Promise<void> {
+    const m = manifestOf(name);
+    if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
+    if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to unload`);
+    const loadedSet = loadedAppSet();
+    const blockedBy = transitiveDependents(manifests, name, loadedSet);
+    if (blockedBy.length && !unloadOpts.cascade) {
+      throw new ExtensionError(409, `cannot unload ${name} while required by ${blockedBy.join(', ')}`, blockedBy);
+    }
+    for (const target of [...blockedBy, name]) {
+      await unmountOne(target);
+      state.loaded = state.loaded.filter((x) => x !== target);
+      if (!state.unloaded.includes(target)) state.unloaded.push(target);
+    }
+  }
+
   async function unload(name: string, unloadOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
     return exclusive(async () => {
-      const m = manifestOf(name);
-      if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
-      if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to unload`);
-      const loadedSet = loadedAppSet();
-      const blockedBy = transitiveDependents(manifests, name, loadedSet);
-      if (blockedBy.length && !unloadOpts.cascade) {
-        throw new ExtensionError(409, `cannot unload ${name} while required by ${blockedBy.join(', ')}`, blockedBy);
-      }
-      for (const target of [...blockedBy, name]) {
-        await unmountOne(target);
-        state.loaded = state.loaded.filter((x) => x !== target);
-        if (!state.unloaded.includes(target)) state.unloaded.push(target);
-      }
+      await unloadLocked(name, unloadOpts);
       saveState();
       return snapshot();
     });
@@ -342,11 +379,11 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
   }
 
   async function remove(name: string, removeOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
-    if (builtinNames.has(name)) throw new ExtensionError(400, `cannot remove built-in extension ${name}`);
-    if (!state.downloaded[name]) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
-    if (apps[name]) await unload(name, { cascade: removeOpts.cascade });
     return exclusive(async () => {
-      const rec = state.downloaded[name]!;
+      if (builtinNames.has(name)) throw new ExtensionError(400, `cannot remove built-in extension ${name}`);
+      const rec = state.downloaded[name];
+      if (!rec) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
+      if (apps[name]) await unloadLocked(name, { cascade: removeOpts.cascade });
       await installer.uninstall(extDir, rec.packageName);
       delete state.downloaded[name];
       state.loaded = state.loaded.filter((x) => x !== name);
