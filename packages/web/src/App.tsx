@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell, type Route } from './Shell.tsx';
 import { SessionList } from './SessionList.tsx';
 import { SignInBanner } from './SignInBanner.tsx';
@@ -15,6 +15,7 @@ const AgentsRoute = lazyPick(() => import('./Agents.tsx'), 'AgentsRoute');
 const ArtifactPage = lazyPick(() => import('./ArtifactPage.tsx'), 'ArtifactPage');
 const ArtifactList = lazyPick(() => import('./ArtifactList.tsx'), 'ArtifactList');
 const Design = lazyPick(() => import('./Design.tsx'), 'Design');
+const ExtensionsPage = lazyPick(() => import('./extensions-ui/ExtensionsPage.tsx'), 'ExtensionsPage');
 const More = lazyPick(() => import('./More.tsx'), 'More');
 const Settings = lazyPick(() => import('./Settings.tsx'), 'Settings');
 
@@ -44,7 +45,7 @@ function useHash() {
 }
 
 const NAVS = EXTENSIONS.flatMap((e) => e.nav ?? []);
-const ROUTES = new Set<Route>([...(import.meta.env.DEV ? ['design'] : []), 'more', 'artifacts', 'agents', 'settings', ...NAVS.map((n) => n.route)]);
+const ROUTES = new Set<Route>([...(import.meta.env.DEV ? ['design'] : []), 'more', 'artifacts', 'agents', 'extensions', 'settings', ...NAVS.map((n) => n.route)]);
 
 function navRoute(hash: string): Route {
   if (hash === '#/' || hash === '') return 'home';
@@ -61,6 +62,27 @@ const trimSlash = (h: string) => (h !== '#/' && h.endsWith('/') ? h.slice(0, -1)
 const listInSidebar = (desktop: boolean, nav: Route, open: boolean) => desktop && (open || nav !== 'sessions');
 
 const NAMING: SessionNaming = { titleOf, iconOf: (s) => sessionTitle(s).icon };
+
+function renderMain(
+  full: ReturnType<typeof parseArtifactRoute>,
+  Page: (typeof NAVS)[number]['page'] | undefined,
+  nav: Route,
+  hash: string,
+  data: ReturnType<typeof useWorkspaceData>,
+  session: ReturnType<typeof parseHash>,
+  list: ReactNode,
+  inSidebar: boolean,
+) {
+  if (full) return <Suspense fallback={null}><ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} /></Suspense>;
+  if (Page) return <Suspense fallback={null}><Page rows={data.rows} /></Suspense>;
+  if (nav === 'more') return <Suspense fallback={null}><More /></Suspense>;
+  if (nav === 'design' && import.meta.env.DEV) return <Suspense fallback={null}><Design /></Suspense>;
+  if (nav === 'settings') return <Suspense fallback={null}><Settings /></Suspense>;
+  if (nav === 'extensions') return <Suspense fallback={null}><ExtensionsPage /></Suspense>;
+  if (nav === 'agents') return <Suspense fallback={null}><AgentsRoute hash={hash} /></Suspense>;
+  if (nav === 'artifacts') return <Suspense fallback={null}><ArtifactList rows={data.rows} now={data.now} /></Suspense>;
+  return <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />;
+}
 
 export function App() {
   const raw = useHash();
@@ -81,14 +103,7 @@ export function App() {
     <SessionNamingContext.Provider value={NAMING}>
       <ExtensionProviders rows={data.rows}>
         <Shell route={nav} bare={Boolean(session)} sidebar={inSidebar ? list : undefined} banner={<SignInBanner />}>
-          {full ? <Suspense fallback={null}><ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} /></Suspense>
-            : Page ? <Suspense fallback={null}><Page rows={data.rows} /></Suspense>
-            : nav === 'more' ? <Suspense fallback={null}><More /></Suspense>
-            : nav === 'design' && import.meta.env.DEV ? <Suspense fallback={null}><Design /></Suspense>
-            : nav === 'settings' ? <Suspense fallback={null}><Settings /></Suspense>
-            : nav === 'agents' ? <Suspense fallback={null}><AgentsRoute hash={hash} /></Suspense>
-            : nav === 'artifacts' ? <Suspense fallback={null}><ArtifactList rows={data.rows} now={data.now} /></Suspense>
-            : <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />}
+          {renderMain(full, Page, nav, hash, data, session, list, inSidebar)}
         </Shell>
       </ExtensionProviders>
     </SessionNamingContext.Provider>

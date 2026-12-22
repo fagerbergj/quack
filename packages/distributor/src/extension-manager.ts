@@ -1,0 +1,424 @@
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { loadExternalManifest } from '@quack/runtime/catalog';
+import {
+  extensionDbPath,
+  methodNotAllowed,
+  resolvePluginGraph,
+  safeDecode,
+  sendProblem,
+  serviceHttp,
+  tooLarge,
+  transitiveDependents,
+  transitiveRequirements,
+  type App,
+  type DeploymentFile,
+  type ExtensionGraphView,
+  type ExtensionManifest,
+  type ExtensionNodeView,
+} from '@quack/sdk';
+import { createAppBridge, type appStream } from './apps.ts';
+
+const execFileAsync = promisify(execFile);
+const http = serviceHttp();
+const isSafeSpec = (s: string) => !s.startsWith('-') && /^[!-~]{1,256}$/.test(s);
+const SAFE_NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;
+
+export class ExtensionError extends Error {
+  readonly status: number;
+  readonly blockedBy?: string[];
+  constructor(status: number, message: string, blockedBy?: string[]) {
+    super(message);
+    this.status = status;
+    this.blockedBy = blockedBy;
+  }
+}
+
+export type DownloadedExtensionRecord = {
+  name: string;
+  spec: string;
+  packageName: string;
+  version?: string;
+  installedAt: string;
+};
+
+type PersistedState = {
+  loaded: string[];
+  unloaded: string[];
+  downloaded: Record<string, DownloadedExtensionRecord>;
+};
+
+export type { ExtensionGraphView };
+
+export type PackageInstaller = {
+  install: (extDir: string, spec: string) => Promise<{ packageName: string; version?: string; entryPath: string }>;
+  uninstall: (extDir: string, packageName: string) => Promise<void>;
+  loadManifest: (entryPath: string) => Promise<ExtensionManifest>;
+};
+
+export type ExtensionManagerOptions = {
+  dataDir: string;
+  deployment: DeploymentFile;
+  builtinManifests: ExtensionManifest[];
+  distributorUrl: string;
+  distributor: (req: IncomingMessage, res: ServerResponse) => unknown;
+  env?: NodeJS.ProcessEnv;
+  stream: ReturnType<typeof appStream>;
+  installer?: PackageInstaller;
+  now?: () => Date;
+};
+
+function readDepsMap(pkgPath: string): Record<string, string> {
+  if (!existsSync(pkgPath)) return {};
+  try {
+    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> };
+    return parsed.dependencies ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function resolvePackageEntry(extDir: string, pkgName: string): { entryPath: string; version?: string } {
+  const pkgDir = join(extDir, 'node_modules', ...pkgName.split('/'));
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgJsonPath)) throw new ExtensionError(400, `installed package ${pkgName} has no package.json`);
+  const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { main?: string; exports?: unknown; version?: string };
+  const exp = typeof pkg.exports === 'string'
+    ? pkg.exports
+    : pkg.exports && typeof pkg.exports === 'object' && typeof (pkg.exports as Record<string, unknown>)['.'] === 'string'
+      ? ((pkg.exports as Record<string, unknown>)['.'] as string)
+      : undefined;
+  const rel = exp ?? pkg.main ?? 'index.js';
+  return { entryPath: join(pkgDir, rel), version: pkg.version };
+}
+
+function defaultInstaller(): PackageInstaller {
+  return {
+    async install(extDir, spec) {
+      mkdirSync(extDir, { recursive: true });
+      const pkgPath = join(extDir, 'package.json');
+      if (!existsSync(pkgPath)) writeFileSync(pkgPath, '{"name":"quack-installed-extensions","private":true,"type":"module"}\n');
+      const before = new Set(Object.keys(readDepsMap(pkgPath)));
+      await execFileAsync('npm', ['install', '--prefix', extDir, '--no-audit', '--no-fund', '--omit=dev', '--ignore-scripts', spec], { timeout: 120_000 });
+      const after = Object.keys(readDepsMap(pkgPath));
+      const added = after.find((k) => !before.has(k)) ?? after.find((k) => spec === k || spec.startsWith(`${k}@`));
+      if (!added) throw new ExtensionError(400, `could not determine installed package name from "${spec}"`);
+      const { entryPath, version } = resolvePackageEntry(extDir, added);
+      return { packageName: added, version, entryPath };
+    },
+    async uninstall(extDir, packageName) {
+      if (!existsSync(join(extDir, 'package.json'))) return;
+      await execFileAsync('npm', ['uninstall', '--prefix', extDir, '--no-audit', '--no-fund', packageName], { timeout: 60_000 });
+    },
+    async loadManifest(entryPath) {
+      const m = (await loadExternalManifest(entryPath)) as ExtensionManifest | undefined;
+      if (!m || typeof m !== 'object' || typeof m.name !== 'string' || !SAFE_NAME_RE.test(m.name)) {
+        throw new ExtensionError(400, 'package does not export a valid `manifest` with a lowercase name');
+      }
+      return m;
+    },
+  };
+}
+
+function readState(statePath: string): PersistedState {
+  if (!existsSync(statePath)) return { loaded: [], unloaded: [], downloaded: {} };
+  try {
+    const raw = JSON.parse(readFileSync(statePath, 'utf8')) as Partial<PersistedState>;
+    return {
+      loaded: Array.isArray(raw.loaded) ? raw.loaded : [],
+      unloaded: Array.isArray(raw.unloaded) ? raw.unloaded : [],
+      downloaded: raw.downloaded && typeof raw.downloaded === 'object' ? raw.downloaded : {},
+    };
+  } catch {
+    return { loaded: [], unloaded: [], downloaded: {} };
+  }
+}
+
+async function parseOptionalJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await http.readBody(req).catch((err) => { throw new ExtensionError(tooLarge(err) ? 413 : 400, tooLarge(err) ? 'body too large' : 'invalid body'); });
+  if (!raw.length) return {};
+  try {
+    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ExtensionError(400, 'body must be a JSON object');
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof ExtensionError) throw err;
+    throw new ExtensionError(400, 'invalid JSON body');
+  }
+}
+
+/** Manages the live plugin dependency graph, topological mount/unmount, and dynamic download/removal of extensions. */
+export async function createExtensionManager(opts: ExtensionManagerOptions) {
+  const env: NodeJS.ProcessEnv = { ...(opts.env ?? process.env), QUACK_DATA_DIR: (opts.env ?? process.env).QUACK_DATA_DIR ?? opts.dataDir };
+  const now = opts.now ?? (() => new Date());
+  const installer = opts.installer ?? defaultInstaller();
+  const extDir = join(opts.dataDir, 'extensions');
+  const statePath = join(extDir, 'state.json');
+  const state = readState(statePath);
+  const builtinNames = new Set(opts.builtinManifests.map((m) => m.name));
+  const manifests: ExtensionManifest[] = [...opts.builtinManifests];
+  const apps: Record<string, App> = {};
+  const errors = new Map<string, string>();
+  const mountOrder: string[] = [];
+
+  const saveState = () => {
+    mkdirSync(extDir, { recursive: true });
+    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+  };
+
+  let lock: Promise<void> = Promise.resolve();
+  const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = lock.then(fn, fn);
+    lock = next.then(() => undefined, () => undefined);
+    return next;
+  };
+
+  const { fetch: distFetch, peerFetch, invokeAction } = createAppBridge(apps, opts.distributor);
+
+  const manifestOf = (name: string) => manifests.find((m) => m.name === name);
+  const loadedAppSet = () => new Set(Object.keys(apps));
+
+  async function mountOne(name: string, startNow: boolean) {
+    if (apps[name]) return;
+    const m = manifestOf(name);
+    if (!m?.app) return;
+    const entry = opts.deployment.extensions?.[name];
+    const dbPath = entry ? extensionDbPath(opts.deployment, name, env) : join(opts.dataDir, `${name}.db`);
+    const app = await m.app({
+      settings: entry?.settings,
+      dbPath,
+      distributorUrl: opts.distributorUrl,
+      fetch: distFetch,
+      peerFetch,
+      deployment: opts.deployment,
+      env,
+      subscribe: opts.stream.subscriber(name, m.listen),
+      emit: (ev) => opts.stream.emit(ev),
+      invokeAction,
+      manifests,
+    });
+    apps[name] = Object.assign(app, { pages: m.pages });
+    if (!mountOrder.includes(name)) mountOrder.push(name);
+    errors.delete(name);
+    if (startNow) await app.start?.();
+  }
+
+  async function unmountOne(name: string) {
+    const app = apps[name];
+    if (!app) return;
+    delete apps[name];
+    const idx = mountOrder.indexOf(name);
+    if (idx >= 0) mountOrder.splice(idx, 1);
+    await app.stop?.();
+  }
+
+  // Restore previously downloaded external manifests from disk without failing boot on one broken package.
+  async function restoreDownloaded() {
+    for (const [name, rec] of Object.entries(state.downloaded)) {
+      if (builtinNames.has(name)) continue;
+      try {
+        const { entryPath } = resolvePackageEntry(extDir, rec.packageName);
+        manifests.push(await installer.loadManifest(entryPath));
+      } catch (err) {
+        errors.set(name, err instanceof Error ? err.message : String(err));
+      }
+    }
+  }
+
+  const deploymentApps = Object.keys(opts.deployment.extensions ?? {});
+  async function bootInitialApps() {
+    const initialSet = new Set([...deploymentApps, ...state.loaded].filter((n) => !state.unloaded.includes(n)));
+    for (const name of initialSet) {
+      if (!manifestOf(name)?.app) {
+        if (deploymentApps.includes(name)) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
+        initialSet.delete(name);
+      }
+    }
+    const bootGraph = resolvePluginGraph(manifests, [...initialSet]);
+    const bootErr = bootGraph.problems.find((p) => p.includes('cycle') || p.includes('requires'));
+    if (bootErr) throw new Error(bootErr);
+    for (const name of bootGraph.loadOrder) await mountOne(name, false);
+  }
+
+  await restoreDownloaded();
+  await bootInitialApps();
+
+  function snapshot(): ExtensionGraphView {
+    const graph = resolvePluginGraph(manifests);
+    const loadedSet = loadedAppSet();
+    const nodes: ExtensionNodeView[] = graph.nodes.map((n) => {
+      const rec = state.downloaded[n.name];
+      const err = errors.get(n.name);
+      const isLoaded = n.hasApp ? loadedSet.has(n.name) : true;
+      const blockedBy = n.hasApp && isLoaded ? transitiveDependents(manifests, n.name, loadedSet) : [];
+      const missingDeps = transitiveRequirements(manifests, n.name).filter((d) => {
+        const dm = manifestOf(d);
+        return Boolean(dm?.app) && !loadedSet.has(d);
+      });
+      return {
+        ...n,
+        source: rec ? 'downloaded' : 'builtin',
+        state: err ? 'error' : isLoaded ? 'loaded' : 'unloaded',
+        ...(rec && { spec: rec.spec, version: rec.version }),
+        ...(err && { error: err }),
+        blockedBy,
+        missingDeps,
+      };
+    });
+    return { nodes, edges: graph.edges, loadOrder: graph.loadOrder, problems: graph.problems };
+  }
+
+  async function load(name: string, loadOpts: { includeDeps?: boolean } = {}): Promise<ExtensionGraphView> {
+    return exclusive(async () => {
+      const m = manifestOf(name);
+      if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
+      if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to load`);
+      const loadedSet = loadedAppSet();
+      const missing = transitiveRequirements(manifests, name).filter((d) => {
+        const dm = manifestOf(d);
+        return Boolean(dm?.app) && !loadedSet.has(d);
+      });
+      if (missing.length && loadOpts.includeDeps === false) {
+        throw new ExtensionError(409, `extension ${name} requires ${missing.join(', ')} to be loaded first`, missing);
+      }
+      for (const target of [...missing, name]) {
+        try {
+          await mountOne(target, true);
+        } catch (err) {
+          errors.set(target, err instanceof Error ? err.message : String(err));
+          throw new ExtensionError(500, `failed to load ${target}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        state.unloaded = state.unloaded.filter((x) => x !== target);
+        if (!deploymentApps.includes(target) && !state.loaded.includes(target)) state.loaded.push(target);
+      }
+      saveState();
+      return snapshot();
+    });
+  }
+
+  async function unload(name: string, unloadOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
+    return exclusive(async () => {
+      const m = manifestOf(name);
+      if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
+      if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to unload`);
+      const loadedSet = loadedAppSet();
+      const blockedBy = transitiveDependents(manifests, name, loadedSet);
+      if (blockedBy.length && !unloadOpts.cascade) {
+        throw new ExtensionError(409, `cannot unload ${name} while required by ${blockedBy.join(', ')}`, blockedBy);
+      }
+      for (const target of [...blockedBy, name]) {
+        await unmountOne(target);
+        state.loaded = state.loaded.filter((x) => x !== target);
+        if (!state.unloaded.includes(target)) state.unloaded.push(target);
+      }
+      saveState();
+      return snapshot();
+    });
+  }
+
+  async function install(spec: string, installOpts: { load?: boolean } = {}): Promise<{ installed: string; graph: ExtensionGraphView }> {
+    const trimmed = spec.trim();
+    if (!isSafeSpec(trimmed)) throw new ExtensionError(400, 'invalid package specifier');
+    const name = await exclusive(async () => {
+      const { packageName, version, entryPath } = await installer.install(extDir, trimmed);
+      const loaded = await installer.loadManifest(entryPath);
+      if (builtinNames.has(loaded.name)) throw new ExtensionError(409, `extension name "${loaded.name}" conflicts with a built-in extension`);
+      const nextList = [...manifests.filter((m) => m.name !== loaded.name), loaded];
+      const check = resolvePluginGraph(nextList);
+      if (check.problems.length) throw new ExtensionError(400, `invalid extension graph: ${check.problems.join('; ')}`);
+      const idx = manifests.findIndex((m) => m.name === loaded.name);
+      if (idx >= 0) manifests[idx] = loaded;
+      else manifests.push(loaded);
+      state.downloaded[loaded.name] = { name: loaded.name, spec: trimmed, packageName, version, installedAt: now().toISOString() };
+      errors.delete(loaded.name);
+      saveState();
+      return loaded.name;
+    });
+    const graph = installOpts.load && manifestOf(name)?.app ? await load(name, { includeDeps: true }) : snapshot();
+    return { installed: name, graph };
+  }
+
+  async function remove(name: string, removeOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
+    if (builtinNames.has(name)) throw new ExtensionError(400, `cannot remove built-in extension ${name}`);
+    if (!state.downloaded[name]) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
+    if (apps[name]) await unload(name, { cascade: removeOpts.cascade });
+    return exclusive(async () => {
+      const rec = state.downloaded[name]!;
+      await installer.uninstall(extDir, rec.packageName);
+      delete state.downloaded[name];
+      state.loaded = state.loaded.filter((x) => x !== name);
+      state.unloaded = state.unloaded.filter((x) => x !== name);
+      errors.delete(name);
+      const idx = manifests.findIndex((m) => m.name === name);
+      if (idx >= 0) manifests.splice(idx, 1);
+      saveState();
+      return snapshot();
+    });
+  }
+
+  async function startAll() {
+    for (const name of mountOrder) {
+      await apps[name]?.start?.();
+    }
+  }
+
+  async function stopAll() {
+    for (const name of [...mountOrder].reverse()) {
+      await Promise.resolve(apps[name]?.stop?.()).catch((err) => console.error(`app ${name} failed to stop:`, err));
+    }
+  }
+
+  async function handleActionRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (pathname === '/extensions') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      return http.send(res, 200, snapshot()), true;
+    }
+    if (pathname === '/extensions/install') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      const body = await parseOptionalJson(req);
+      if (typeof body.spec !== 'string' || !body.spec.trim()) throw new ExtensionError(400, 'spec must be a non-empty string');
+      const out = await install(body.spec, { load: body.load === true });
+      return http.send(res, 201, { installed: out.installed, ...out.graph }), true;
+    }
+    const toggleMatch = /^\/extensions\/([^/]+)\/(load|unload)$/.exec(pathname);
+    if (toggleMatch) {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      const name = safeDecode(toggleMatch[1]!);
+      if (!name) throw new ExtensionError(400, 'invalid extension name');
+      const body = await parseOptionalJson(req);
+      const next = toggleMatch[2] === 'load'
+        ? await load(name, { includeDeps: body.includeDeps !== false })
+        : await unload(name, { cascade: body.cascade === true });
+      return http.send(res, 200, next), true;
+    }
+    const delMatch = /^\/extensions\/([^/]+)$/.exec(pathname);
+    if (delMatch) {
+      if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
+      const name = safeDecode(delMatch[1]!);
+      if (!name) throw new ExtensionError(400, 'invalid extension name');
+      const cascade = new URL(req.url ?? '/', 'http://x').searchParams.get('cascade') === 'true';
+      return http.send(res, 200, await remove(name, { cascade })), true;
+    }
+    return false;
+  }
+
+  async function routes(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname !== '/extensions' && !url.pathname.startsWith('/extensions/')) return false;
+    try {
+      if (await handleActionRoute(url.pathname, req.method ?? 'GET', req, res)) return true;
+      return sendProblem(res, 404, 'not found'), true;
+    } catch (err) {
+      if (err instanceof ExtensionError) {
+        const extra = err.blockedBy ? { blockedBy: err.blockedBy } : undefined;
+        return http.send(res, err.status, { error: err.message, detail: err.message, status: err.status, ...extra }), true;
+      }
+      return sendProblem(res, 500, err instanceof Error ? err.message : String(err)), true;
+    }
+  }
+
+  return { apps, manifests, snapshot, load, unload, install, remove, startAll, stopAll, routes };
+}

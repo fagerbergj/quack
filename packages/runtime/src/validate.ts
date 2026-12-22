@@ -1,20 +1,26 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentSpec, bundleProblems, declaredEnv, deploymentEnv, loadAgent, parseDefinition, parseDeployment, resolveDeployment, type DeploymentConfig } from '@quack/session';
-import { duplicateTargetProblems, loadAgentBundles, primeSessionEndpoint, resolveTargetBundle, workflowBundles, type AgentBundleRecord, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
+import { duplicateTargetProblems, loadAgentBundles, primeSessionEndpoint, resolvePluginGraph, resolveTargetBundle, workflowBundles, type AgentBundleRecord, type ExtensionManifest, type WorkflowBundle } from '@quack/sdk';
 import { catalog, deploymentExtensions, manifests } from './catalog.ts';
 
 export interface Validation { loaded: number; failures: string[] }
 
 const subdirs = (root: string) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(root, d.name)) : []);
 
-/** Each extension's settings against the check its manifest publishes, and each listed name against an extension that mounts an app; the app runs the same settings check at boot. */
+/** Each extension's settings, app availability, and hard plugin dependency graph (`requires` + `peers`). */
 export function extensionProblems(extensions: DeploymentConfig['extensions'], list: ExtensionManifest[] = manifests): string[] {
-  return Object.entries(extensions ?? {}).flatMap(([name, e]) => {
+  const names = Object.keys(extensions ?? {});
+  const settingsErrs = Object.entries(extensions ?? {}).flatMap(([name, e]) => {
     const m = list.find((x) => x.name === name);
     if (!m?.app) return [`extensions.${name}: no extension named ${name} mounts an app`];
     return m.settings ? m.settings(e.settings).map((p) => `extensions.${name}.settings: ${p}`) : e.settings && Object.keys(e.settings).length ? [`extensions.${name}.settings: ${name} takes no settings`] : [];
   });
+  const knownNames = names.filter((n) => list.some((m) => m.name === n && m.app));
+  const depErrs = knownNames.length
+    ? resolvePluginGraph(list, knownNames).problems.filter((p) => !p.startsWith('unknown extension'))
+    : [];
+  return [...settingsErrs, ...depErrs];
 }
 
 async function checkSynthesized(bundle: WorkflowBundle, deployment: DeploymentConfig) {

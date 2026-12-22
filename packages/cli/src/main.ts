@@ -5,6 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { escapeTerm } from '@quack/sdk/query';
+import { formatGraphMermaid } from '@quack/sdk';
 import { ApiError, client, whole, type ArtifactSummary, type AskSummary, type Client, type LedgerEntry, type Page, type SessionSummary, type VerdictCheck } from './api.ts';
 import { configPath, DEFAULT_URL, readConfig, target, writeConfig, type Config, type Target } from './servers.ts';
 
@@ -12,7 +13,7 @@ type Out = { stdout: (s: string) => void; stderr: (s: string) => void };
 type Env = Record<string, string | undefined>;
 type Ctx = { env: Env; target: Target };
 type Opts = {
-  state?: string; agent?: string; key?: string; version?: string; json?: boolean; url?: string; help?: boolean; print?: boolean; follow?: boolean; keys?: boolean; verdict?: boolean;
+  state?: string; agent?: string; key?: string; version?: string; json?: boolean; url?: string; help?: boolean; print?: boolean; follow?: boolean; keys?: boolean; verdict?: boolean; cascade?: boolean; 'no-load'?: boolean;
   session?: string; server?: string; token?: string; text?: string; reason?: string; messages?: string; 'order-by'?: string; 'page-size'?: string; 'page-token'?: string;
 };
 // A command returns the API's JSON and how to print it for a person; `next` says how to read the next page, on stderr.
@@ -322,6 +323,27 @@ async function server(c: Client, [sub = '', ...pos]: string[], o: Opts, ctx: Ctx
   return command(pos, o, ctx, c);
 }
 
+const EXTENSIONS_USAGE = 'extensions [list|graph|load <name>|unload <name> [--cascade]|install <spec> [--no-load]|remove <name> [--cascade]]';
+
+async function extensionsCmd(c: Client, [sub = 'list', arg]: string[], o: Opts): Promise<Result> {
+  if (sub === 'list') {
+    const data = await c.extensions();
+    const rows = data.nodes.map((n) => [n.name, n.state, n.source, [...n.requires, ...n.peers].join(',') || '-', n.dependents.join(',') || '-']);
+    return { data, text: table(rows, ['NAME', 'STATE', 'SOURCE', 'REQUIRES', 'DEPENDENTS']) };
+  }
+  if (sub === 'graph') {
+    const data = await c.extensions();
+    const states = new Map(data.nodes.map((n) => [n.name, n.state]));
+    return { data, text: formatGraphMermaid(data.nodes, data.edges, states) };
+  }
+  if (!arg) throw usageError(`usage: quack ${EXTENSIONS_USAGE}`);
+  if (sub === 'load') return ok(await c.loadExtension(arg));
+  if (sub === 'unload') return ok(await c.unloadExtension(arg, Boolean(o.cascade)));
+  if (sub === 'install') return ok(await c.installExtension(arg, !o['no-load']));
+  if (sub === 'remove') return ok(await c.removeExtension(arg, Boolean(o.cascade)));
+  throw usageError(`usage: quack ${EXTENSIONS_USAGE}`);
+}
+
 const COMMANDS: Record<string, Command> = {
   sessions: { usage: 'sessions [--state running|needs_you|failed|done] [--agent A] [--order-by F] [--page-size N] [--page-token T] [--keys] [q]', run: sessions },
   show: { usage: 'show [-f] [--verdict] [--messages N] <key>', run: show },
@@ -348,6 +370,7 @@ const COMMANDS: Record<string, Command> = {
   completion: { usage: 'completion bash|zsh', run: async (_c, pos) => completion(pos) },
   eval: { usage: 'eval <args>', run: async () => { throw usageError('eval takes its own arguments: quack eval <command> ...'); } },
   agents: { usage: 'agents', run: async (c) => { const list = await c.agents(); return { data: { agents: list }, text: table(list.map((a) => [a.name, a.version]), ['NAME', 'VERSION']) }; } },
+  extensions: { usage: EXTENSIONS_USAGE, run: (c, pos, o) => extensionsCmd(c, pos, o) },
 };
 
 // Static: the subcommand list and, after a key-taking command, the live keys from `quack sessions --keys`; server names from `quack server list --keys`.
@@ -396,7 +419,7 @@ const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
 const OPTIONS = {
   state: string, agent: string, key: string, version: string, session: string, server: string, token: string, text: string, reason: string, messages: string, 'order-by': string, 'page-size': string, 'page-token': string,
-  json: flag, url: string, help: { ...flag, short: 'h' }, print: { ...flag, short: 'p' }, follow: { ...flag, short: 'f' }, keys: flag, verdict: flag,
+  json: flag, url: string, help: { ...flag, short: 'h' }, print: { ...flag, short: 'p' }, follow: { ...flag, short: 'f' }, keys: flag, verdict: flag, cascade: flag, 'no-load': flag,
 } as const;
 
 function print(result: Result, json: boolean | undefined, out: Out) {

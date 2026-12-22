@@ -6,6 +6,7 @@ import { doctorSessionExtensions } from './tools.ts';
 /** Session diagnostics and integration healthcheck extension: passive error collector, live probes, and `doctor.report` artifacts. */
 export const manifest: ExtensionManifest = {
   name: 'doctor',
+  requires: ['memory'],
   listen: ['run.ended'],
   settings: doctorSettingsProblems,
   emits: [

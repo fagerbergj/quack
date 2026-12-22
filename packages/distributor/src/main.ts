@@ -15,7 +15,8 @@ import { sessionDriver } from './session-driver.ts';
 import { defaultServices } from './keyed-services.ts';
 import { crossSession, declaredApps, loadManifests } from '@quack/runtime/catalog';
 import { rubricFrom } from './rubrics.ts';
-import { appStream, appsGateway, mountApps } from './apps.ts';
+import { appStream, appsGateway } from './apps.ts';
+import { createExtensionManager } from './extension-manager.ts';
 import { sessionModels } from './models.ts';
 
 function env(name: string, fallback?: string): string {
@@ -49,9 +50,9 @@ if (backfilled !== undefined) console.log(`catalog: backfilled ${backfilled} ses
 const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key), 'utf8').then(JSON.parse, () => null);
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
 const stream = appStream(granted, (key) => readSessionTrust(dataDir, key));
-// The extensions the deployment file lists run in this process, under /apps/<name>/*; their calls back here, and to each other, are in-process.
-const mounted = await mountApps(deployment, manifests, { distributorUrl: 'http://distributor.local', distributor: (req, res) => server.serveApp(req, res), stream });
-const apps = appsGateway(mounted, broker.sessionOf, granted);
+// The extensions the deployment file lists (plus dynamically loaded/downloaded ones) run in this process in topological dependency order.
+const extensions = await createExtensionManager({ dataDir, deployment, builtinManifests: manifests, distributorUrl: 'http://distributor.local', distributor: (req, res) => server.serveApp(req, res), stream });
+const apps = appsGateway(extensions.apps, broker.sessionOf, granted);
 // VAPID keys are made on first boot under the data dir; QUACK_VAPID_PUBLIC_KEY, QUACK_VAPID_PRIVATE_KEY and QUACK_VAPID_SUBJECT override them.
 const push = openNotifications({
   dataDir, env: process.env, title: async (key) => (await catalog.getSession(key))?.title,
@@ -65,18 +66,16 @@ const sessions = { sessionOf: broker.sessionOf, crossSession: async (key: string
   void push.notify(key, events).catch((err) => console.error('push:', err));
 }) };
 const routes = async (req: IncomingMessage, res: ServerResponse, who?: { kind: string }) =>
-  (!!who && (await push.routes(req, res))) || (await apps(req, res)) || (await broker.route(req, res));
+  (!!who && ((await push.routes(req, res)) || (await extensions.routes(req, res)))) || (await apps(req, res)) || (await broker.route(req, res));
 const server = createDistributor(driver, { refuse, sessions, catalog, models, routes, outbox: openOutbox(join(dataDir, 'outbox.sqlite')), proxySecret: process.env.QUACK_PROXY_SECRET || undefined, webDir: process.env.QUACK_WEB_DIR }).listen(port);
 server.sessions.listen(sessionPort, listenAddress);
 // A failed start (an extension finding its agent unpromoted, say) exits so compose restarts it, as the separate service did.
-for (const [name, app] of Object.entries(mounted)) {
-  void Promise.resolve(app.start?.()).catch((err) => {
-    console.error(`app ${name} failed to start:`, err);
-    process.exit(1);
-  });
-}
+void extensions.startAll().catch((err) => {
+  console.error('extension failed to start:', err);
+  process.exit(1);
+});
 const drain = async () => {
-  await Promise.allSettled(Object.values(mounted).map(async (app) => app.stop?.()));
+  await extensions.stopAll();
   await server.drain();
 };
 for (const signal of ['SIGTERM', 'SIGINT'] as const) {

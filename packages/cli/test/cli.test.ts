@@ -41,6 +41,15 @@ const ledger = [
   { session: 'ui:a', kind: 'notes', version: 1, hash: 'h3', content: 'n', sealedAt: 't3', verdict: null },
 ];
 const contractRows = { contracts: [{ key: 'contracts:x', title: 'Sessions API', approved: 10, pendingApproval: true }], nextPageToken: 'n/1' };
+const extensionGraph = {
+  nodes: [
+    { name: 'memory', state: 'loaded', source: 'builtin', requires: [], optional: [], peers: [], dependents: ['doctor'], blockedBy: [], missingDeps: [] },
+    { name: 'doctor', state: 'loaded', source: 'builtin', requires: ['memory'], optional: [], peers: [], dependents: [], blockedBy: [], missingDeps: [] },
+  ],
+  edges: [{ from: 'doctor', to: 'memory', kind: 'requires' }],
+  loadOrder: ['memory', 'doctor'],
+  problems: [],
+};
 
 let server: Server;
 let url: string;
@@ -83,6 +92,11 @@ const ROUTES: Array<[string, RegExp, (m: RegExpExecArray, q: URLSearchParams) =>
   ['GET', /^\/apps\/contracts\/contracts$/, () => [200, contractRows]],
   ['GET', /^\/apps\/contracts\/contracts\/([^/]+)$/, ([, k]) => [200, { key: k, versions: [{ version: 1 }] }]],
   ['GET', /^\/apps\/nope\//, () => [404, { title: 'Not Found', status: 404, detail: 'no app nope' }]],
+  ['GET', /^\/extensions$/, () => [200, extensionGraph]],
+  ['POST', /^\/extensions\/([^/]+)\/load$/, () => [200, extensionGraph]],
+  ['POST', /^\/extensions\/([^/]+)\/unload$/, () => [200, extensionGraph]],
+  ['POST', /^\/extensions\/install$/, () => [201, { installed: 'custom-ext', ...extensionGraph }]],
+  ['DELETE', /^\/extensions\/([^/]+)$/, () => [200, extensionGraph]],
 ];
 
 before(async () => {
@@ -504,6 +518,33 @@ describe('quack', () => {
     flaky.close();
     assert.equal(ids[0], ids[1]);
     assert.equal(new Set(ids).size, 3);
+  });
+
+  it('extensions lists, renders mermaid graph, loads, unloads, installs, and removes extensions', async () => {
+    const listed = await cli(['extensions']);
+    assert.equal(listed.code, 0, listed.stderr);
+    assert.match(listed.stdout, /memory\s+loaded\s+builtin/);
+    assert.match(listed.stdout, /doctor\s+loaded\s+builtin\s+memory/);
+
+    const graph = await cli(['extensions', 'graph']);
+    assert.equal(graph.code, 0, graph.stderr);
+    assert.match(graph.stdout, /^flowchart LR/);
+    assert.match(graph.stdout, /doctor -->\|requires\| memory/);
+
+    assert.equal((await cli(['extensions', 'load', 'doctor'])).code, 0);
+    assert.equal((await cli(['extensions', 'unload', 'memory', '--cascade'])).code, 0);
+    assert.equal((await cli(['extensions', 'install', '@acme/ext', '--no-load'])).code, 0);
+    assert.equal((await cli(['extensions', 'remove', 'custom-ext', '--cascade'])).code, 0);
+    assert.deepEqual(
+      calls.slice(-4).map((c) => [c.method, c.path, c.body]),
+      [
+        ['POST', '/extensions/doctor/load', { includeDeps: true }],
+        ['POST', '/extensions/memory/unload', { cascade: true }],
+        ['POST', '/extensions/install', { spec: '@acme/ext', load: false }],
+        ['DELETE', '/extensions/custom-ext', undefined],
+      ],
+    );
+    assert.equal(calls.at(-1)!.query.cascade, 'true');
   });
 
   it('exits 1 on usage errors and an unreachable server', async () => {

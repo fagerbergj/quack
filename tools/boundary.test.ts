@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { resolvePluginGraph } from '@quack/sdk';
 import { loadManifests } from '../packages/runtime/src/catalog.ts';
 import { arrowProblem, boundaryProblems, LAYERS, packageEdges } from './boundary.ts';
 
@@ -35,12 +36,9 @@ test('every workspace package.json is copied in Dockerfile before npm ci', () =>
   assert.deepEqual(missing, []);
 });
 
-test('a manifest requires or marks optional only packages it depends on', async () => {
-  const edges = packageEdges(packages);
-  for (const m of await loadManifests()) {
-    if (!LAYERS[m.name]) continue;
-    for (const n of [...(m.requires ?? []), ...(m.optional ?? [])]) assert.ok(edges.some((e) => e.from === m.name && e.to === n), `${m.name} names ${n} in its manifest but does not depend on @quack/${n}`);
-  }
+test('manifest requires, optional, and peers form an acyclic graph over installed extensions', async () => {
+  const graph = resolvePluginGraph(await loadManifests());
+  assert.deepEqual(graph.problems, []);
 });
 
 test('arrows point down only; runtime assembles everything and only core and leaves import it', () => {

@@ -89,6 +89,11 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
     sessions: (p: Page): Promise<Paged<'sessions', SessionSummary>> => call(`sessions${query(p)}`),
     session: async (key: string): Promise<SessionSummary> => call(path(key)),
     agents: async (): Promise<AgentSummary[]> => (await call<{ agents: AgentSummary[] }>('agents')).agents,
+    extensions: (): Promise<{ nodes: Array<{ name: string; source: string; state: string; requires: string[]; optional: string[]; peers: string[]; dependents: string[] }>; edges: Array<{ from: string; to: string; kind: 'requires' | 'optional' | 'peers' }>; loadOrder: string[] }> => call('extensions'),
+    loadExtension: (name: string): Promise<unknown> => call(`extensions/${encodeURIComponent(name)}/load`, 'POST', { includeDeps: true }),
+    unloadExtension: (name: string, cascade = false): Promise<unknown> => call(`extensions/${encodeURIComponent(name)}/unload`, 'POST', { cascade }),
+    installExtension: (spec: string, load = true): Promise<unknown> => call('extensions/install', 'POST', { spec, load }),
+    removeExtension: (name: string, cascade = false): Promise<unknown> => call(`extensions/${encodeURIComponent(name)}${cascade ? '?cascade=true' : ''}`, 'DELETE'),
     version: (): Promise<unknown> => call('version'),
     /** Pending and past asks of one session, or of every session without a key. */
     asks: (p: Page, key?: string): Promise<Paged<'asks', AskSummary>> => call(`${under(key)}asks${query(p)}`),
