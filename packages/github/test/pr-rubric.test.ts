@@ -14,6 +14,7 @@ import { Artifacts, latestSealed, pendingApprovals, type ArtifactsView, type Sea
 import { buildModels, openSession, parseDeployment } from '@quack/session';
 import {
   detectCiGaming,
+  detectLeakedArtifacts,
   githubSessionExtensions,
   PLAN_KIND,
   PR_KIND,
@@ -389,4 +390,85 @@ test('the PR task context carries the sealed plan and co-artifacts with their ap
   assert.match(longIssue, /Approved implementation plan \(v1\)/);
   assert.match(longIssue, /Contract spec sealed in this session \(v2, not yet approved\)/);
   assert.match(longIssue, /UI mockup sealed in this session \(v4, not yet approved\): Budget Tracker v4/);
+});
+
+test('detectLeakedArtifacts and deliver refuse commits that add Quack session artifacts under artifacts/', async () => {
+  assert.equal(detectLeakedArtifacts(['artifacts/pr.md'], true).length, 1);
+  assert.equal(detectLeakedArtifacts(['artifacts/plan.md', 'artifacts/doctor-report.json'], true).length, 2);
+  assert.equal(detectLeakedArtifacts(['artifacts/notes.txt'], false).length, 1);
+  assert.deepEqual(detectLeakedArtifacts(['artifacts/fixture.json'], true), []);
+  assert.deepEqual(detectLeakedArtifacts(['src/artifacts/helper.ts'], false), []);
+
+  const codeFail = prCodeVerdict({
+    commitProblems: [],
+    dirtyTree: false,
+    descriptionProblems: [],
+    claimProblems: [],
+    ciGamingProblems: [],
+    leakedArtifacts: detectLeakedArtifacts(['artifacts/pr.md'], false),
+  }, '{}');
+  assert.equal(codeFail.passed, false);
+  assert.deepEqual(codeFail.gatesFailed, ['git_hygiene.no_session_artifacts']);
+
+  // End-to-end: deliver blocks a commit containing repo/artifacts/pr.md before Clef runs, then pushes once removed from git.
+  process.env.QUACK_CLEF_KEY = 'none';
+  const { base, head } = await remotes();
+  const service = await fakeService(head, {}, ISSUE);
+  const clefCalls: string[] = [];
+  const clefUrl = await fakeClef((q) => (DEFECT_RE.test(q) ? 0.04 : 0.96), clefCalls);
+  let workspace = '';
+  const seen: string[] = [];
+  let clefCallsAfterBlock = -1;
+  const faux = fauxProvider({ models: [{ id: 'worker' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('checkout_task', { repository: 'acme/widgets', number: 12 }), { stopReason: 'toolUse' }),
+    async () => {
+      const repo = join(workspace, 'repo');
+      await writeFile(join(repo, 'app.ts'), 'export const a = 42;\n');
+      await mkdir(join(repo, 'artifacts'), { recursive: true });
+      await writeFile(join(repo, 'artifacts', 'pr.md'), '# feat(app): set a to 42\n\nSets a to 42.\n');
+      sh(repo, 'add', 'app.ts', 'artifacts/pr.md');
+      sh(repo, 'commit', '-qm', 'feat(app): set a to 42');
+      await mkdir(join(workspace, 'artifacts'), { recursive: true });
+      await writeFile(join(workspace, 'artifacts', 'pr.md'), '# feat(app): set a to 42\n\nSets `a` to 42 in `app.ts`.\n');
+      return fauxAssistantMessage(fauxToolCall('deliver', {}), { stopReason: 'toolUse' });
+    },
+    async (c) => {
+      seen.push(JSON.stringify(c.messages.at(-1)));
+      clefCallsAfterBlock = clefCalls.length;
+      const repo = join(workspace, 'repo');
+      sh(repo, 'rm', '-r', 'artifacts');
+      sh(repo, 'commit', '--amend', '--no-edit');
+      return fauxAssistantMessage(fauxToolCall('deliver', {}), { stopReason: 'toolUse' });
+    },
+    (c) => (seen.push(JSON.stringify(c.messages.at(-1))), fauxAssistantMessage('Delivered.')),
+  ]);
+
+  const models = buildModels(parseDeployment({ defaultModel: 'clef/clef', providers: { clef: { baseUrl: clefUrl, api: 'systemone', apiKeyEnv: 'QUACK_CLEF_KEY', models: { clef: { contextWindow: 8192 } } } } }));
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const judge = await judgeManifest.session!({ maxRevisions: 2, decisionModel: { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 } }, {}, []);
+  const session = await openSession({
+    dir: await tmp(),
+    models,
+    agent: {
+      model: { provider: m.provider, modelId: m.id },
+      extensions: [CodingTools, ...judge, ...githubSessionExtensions({
+        serviceUrl: service.url,
+        serviceToken: 'svc',
+        gitBaseUrl: base,
+        prDelivery: { pushMode: 'on_rubric_pass' },
+      })],
+    },
+  });
+  workspace = session.workspace;
+  try {
+    const out = await session.submit('Implement acme/widgets#12', 'pr-leak-1', true);
+    assert.equal(out.status, 'done');
+    assert.equal(clefCallsAfterBlock, 0, 'leaked session artifact must fail the code gate before calling Clef');
+    assert.match(seen[0]!, /artifacts\/pr\.md/);
+    assert.match(seen[1]!, /opened https:\/\/github\.com\/acme\/widgets\/pull\/13/);
+  } finally {
+    await session.close();
+  }
 });

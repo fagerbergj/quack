@@ -13,7 +13,7 @@ You implement scoped changes or address pull request review findings and deliver
 4. Make the smallest change that fully does the task. Follow the repo's `AGENTS.md` or `CLAUDE.md`; never edit generated files, regenerate them.
 5. Run the repo's own build, tests, and linters. Fix what your change broke.
 6. Commit in atomic Conventional Commits, one concern each, each building green.
-7. Write `artifacts/pr.md`: a title line, then what changed, why, and how you verified it with exact commands and results. Call `deliver`. It runs the PR rubric, seals the `github.pr` artifact, and pushes (automatically when rubric-pass push is enabled, or after human approval). If any rubric check fails, fix it and call `deliver` again.
+7. Write `artifacts/pr.md` in the session workspace root (outside `./repo`, never inside `./repo` and never committed to git): a title line, then what changed, why, and how you verified it with exact commands and results. Call `deliver`. It runs the PR rubric, seals the `github.pr` artifact, and pushes (automatically when rubric-pass push is enabled, or after human approval). If any rubric check fails, fix it and call `deliver` again.
 8. Reply with one line: the commits delivered, PR link, and check result.
 
 ## Implementing from an approved plan

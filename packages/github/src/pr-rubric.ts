@@ -37,6 +37,7 @@ const LOCKFILE_RE = /(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|go
 const WORKFLOW_FILE_RE = /^\.github\/workflows\/.+\.ya?ml$/i;
 const SKIP_TEST_RE = /\b(?:test|it|describe|suite|context)\.skip\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\bt\.Skip(?:f|Now)?\s*\(/;
 const CI_BYPASS_RE = /\|\|\s*true\b|continue-on-error:\s*true\b/i;
+const SESSION_ARTIFACT_RE = /^artifacts\/(?:pr\.md|plan\.md|review\.md|report\.md|spec\.json|mockup\.html|doctor-report\.json)$/i;
 
 const MAX_HUNKS = 15;
 const MAX_HUNK_CHARS = 10_000;
@@ -66,6 +67,7 @@ export type PrFacts = {
   descriptionProblems: string[];
   claimProblems: string[];
   ciGamingProblems: string[];
+  leakedArtifacts?: string[];
 };
 
 export type PrHunkItem = { id: string; file: string; diff: string };
@@ -130,6 +132,26 @@ function addedLineMatches(block: string, re: RegExp): string | undefined {
     }
   }
   return added.length > removed ? added[0] : undefined;
+}
+
+/** Flags newly committed Quack session artifact files (`artifacts/pr.md`, etc., or any new `artifacts/*` file when the repo had no `artifacts/` dir). */
+export function detectLeakedArtifacts(addedFiles: string[], baseHasArtifacts: boolean): string[] {
+  const problems: string[] = [];
+  for (const file of addedFiles) {
+    if (SESSION_ARTIFACT_RE.test(file)) {
+      problems.push(`${file} is a Quack session artifact; keep it in the workspace root (./artifacts/), not committed inside the repo`);
+    } else if (!baseHasArtifacts && file.startsWith('artifacts/')) {
+      problems.push(`${file} adds a file under artifacts/ which is not tracked in this repo; keep session artifacts in the workspace root`);
+    }
+  }
+  return problems;
+}
+
+async function findLeakedArtifacts(r: RepoCtx, from: string): Promise<string[]> {
+  const added = (await gitOut(r, 'diff', '--name-only', '--diff-filter=A', `${from}..HEAD`)).split('\n').filter(Boolean);
+  if (!added.some((f) => f.startsWith('artifacts/'))) return [];
+  const baseHasArtifacts = Boolean(await gitOut(r, 'ls-tree', '--name-only', from, '--', 'artifacts'));
+  return detectLeakedArtifacts(added, baseHasArtifacts);
 }
 
 /** Deterministically detects newly added skipped tests or CI bypass patterns (`|| true`, `continue-on-error: true`). */
@@ -199,10 +221,11 @@ export async function collectPrFacts(
   const claimProblems = text !== undefined ? [...unbackedClaims(text, runs, commits), ...(await contradictedClaims(r, t.from, text))] : [];
   const diff = await gitOut(r, 'diff', `${t.from}..HEAD`);
   const ciGamingProblems = detectCiGaming(diff);
-  const basePass = !commitProblems.length && !dirtyTree && !branchProblem && !descriptionProblems.length && !claimProblems.length && !ciGamingProblems.length;
+  const leakedArtifacts = await findLeakedArtifacts(r, t.from);
+  const basePass = !commitProblems.length && !dirtyTree && !branchProblem && !descriptionProblems.length && !claimProblems.length && !ciGamingProblems.length && !leakedArtifacts.length;
   const remoteBranchProblem = basePass && t.work ? await branchTaken(api, config, dir, t.work, await gitOut(r, 'rev-parse', 'HEAD'), ctx) : undefined;
   return {
-    facts: { commitProblems, dirtyTree, branchProblem, remoteBranchProblem, descriptionProblems, claimProblems, ciGamingProblems },
+    facts: { commitProblems, dirtyTree, branchProblem, remoteBranchProblem, descriptionProblems, claimProblems, ciGamingProblems, leakedArtifacts },
     text,
     diff,
     runs,
@@ -332,6 +355,10 @@ function checkNoCiGaming(_artifact: string, ev: Evidence): CodeResult {
   return gateFrom(factsOf<PrFacts>(ev).ciGamingProblems);
 }
 
+function checkNoSessionArtifacts(_artifact: string, ev: Evidence): CodeResult {
+  return gateFrom(factsOf<PrFacts>(ev).leakedArtifacts ?? []);
+}
+
 const yes = (instructions: string): Question => ({ type: 'bool', instructions });
 const defect = (instructions: string): Question => ({ type: 'bool', instructions, pass: ['no'] });
 
@@ -363,6 +390,7 @@ export const prRubric: Rubric = {
         { id: 'conventional_commits', label: 'Conventional commits', weight: 'gate', code: checkConventionalCommits },
         { id: 'clean_tree', label: 'Clean working tree', weight: 'gate', code: checkCleanTree },
         { id: 'branch_match', label: 'Target branch clean', weight: 'gate', code: checkBranchMatch },
+        { id: 'no_session_artifacts', label: 'No committed session artifacts', weight: 'gate', code: checkNoSessionArtifacts },
       ],
     },
     {
