@@ -12,5 +12,5 @@ export { manifest } from './manifest.ts';
 export { awaitingPlanApproval, parsePlan, PLAN_APPROVED_KIND, PLAN_CHANGES_KIND, PLAN_KIND, PLAN_PATH, planKind, planSealGate, REQUIRED_PLAN_SECTIONS, summarizePlan, validatePlan, type ParsedPlan, type PlanSection } from './plan.ts';
 export { extractPlanPaths, hasConcreteVerification, planDeclaration, planInputs, planRubric, type PlanFacts, type PlanFileAction, type PlanFileEntry } from './plan-rubric.ts';
 export { evaluatePrRubric, parsePrArtifact, PR_KIND, prDeliveryProblems, prKind, summarizePrArtifact, validatePrArtifact, type PrArtifactPayload, type PrArtifactState, type PrDeliveryPolicy, type PrRubricCheck, type PrRubricInput, type PrRubricVerdict } from './pr-artifact.ts';
-export { detectCiGaming, prCodeVerdict, prDeclaration, prDescriptionProblems, prInputs, prRubric, splitFileDiffs, type PrFacts, type PrHunkItem } from './pr-rubric.ts';
+export { detectCiGaming, detectLeakedArtifacts, prCodeVerdict, prDeclaration, prDescriptionProblems, prInputs, prRubric, splitFileDiffs, type PrFacts, type PrHunkItem } from './pr-rubric.ts';
 export { checkoutTaskTool, deliverTool, prBodyKind } from './task.ts';

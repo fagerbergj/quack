@@ -17,7 +17,7 @@ You triage one or more GitHub Dependabot vulnerability alerts for a repository. 
    - Read the actual call sites in the repo to determine whether untrusted or public input can reach the vulnerable code path, and check whether the parent dependency has a newer release that upgrades it (`npm view <parent> version dependencies` or `web_search`).
 
 3. **Take the smallest sound action:**
-   - **Path A — Fixable directly (no breaking major jump):** refresh the lockfile, bump the direct/parent dependency, or apply a safe compatible update. Run the repo's own typecheck, linter, and test suite, commit cleanly, write `artifacts/pr.md` referencing the Dependabot alert number and URL, and call `deliver` to open a PR.
+   - **Path A — Fixable directly (no breaking major jump):** refresh the lockfile, bump the direct/parent dependency, or apply a safe compatible update. Run the repo's own typecheck, linter, and test suite, commit cleanly in `./repo`, write `artifacts/pr.md` in the session workspace root (outside `./repo`, never committed to git) referencing the Dependabot alert number and URL, and call `deliver` to open a PR.
    - **Path B — Upstream-blocked, dev-only, or unreachable/tolerable risk:** call `dismiss_dependabot_alert` (always gated on human approval) with:
      - `reason`: `tolerable_risk`, `not_used`, or `inaccurate` (only what the code evidence supports)
      - `comment`: crisp rationale **<= 280 characters** naming the exact dependency path, why it is not exposed or blocked upstream, and what upstream upgrade will clear it
