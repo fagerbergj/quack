@@ -87,10 +87,13 @@ export type DoctorDb = ReturnType<typeof openDoctorDb>;
 function refreshIncidentCounts(db: DatabaseSync, fp: string, nowMs: number) {
   const stats = db.prepare(`
     SELECT count(*) AS cnt, count(DISTINCT session_key) AS scnt,
-           sum(CASE WHEN outcome = 'succeeded' THEN 1 ELSE 0 END) AS silent_cnt,
            min(seen_at) AS first_s, max(seen_at) AS last_s
     FROM occurrences WHERE fingerprint = ?
   `).get(fp) as DbRow;
+  if (num(stats.cnt) === 0) {
+    db.prepare('DELETE FROM incidents WHERE fingerprint = ?').run(fp);
+    return;
+  }
   const silentSessions = db.prepare(`
     SELECT count(DISTINCT session_key) AS c FROM occurrences WHERE fingerprint = ? AND outcome = 'succeeded'
   `).get(fp) as DbRow;
@@ -98,6 +101,18 @@ function refreshIncidentCounts(db: DatabaseSync, fp: string, nowMs: number) {
     UPDATE incidents SET count = ?, session_count = ?, silent_success_count = ?, first_seen = ?, last_seen = ?, updated_at = ?
     WHERE fingerprint = ?
   `).run(num(stats.cnt), num(stats.scnt), num(silentSessions.c), num(stats.first_s), num(stats.last_s), nowMs, fp);
+}
+
+function pruneStaleOccurrences(db: DatabaseSync, sessionKey: string, events: SessionScanInput['events'], touched: Set<string>) {
+  const prevRows = db.prepare('SELECT id, fingerprint, excerpt_hash FROM occurrences WHERE session_key = ?').all(sessionKey) as DbRow[];
+  const nextKeys = new Set(events.map((ev) => `${ev.fingerprint}\0${createHash('sha256').update(ev.excerpt).digest('hex').slice(0, 12)}`));
+  for (const row of prevRows) {
+    const fp = str(row.fingerprint);
+    if (!nextKeys.has(`${fp}\0${str(row.excerpt_hash)}`)) {
+      db.prepare('DELETE FROM occurrences WHERE id = ?').run(num(row.id));
+      touched.add(fp);
+    }
+  }
 }
 
 /** Opens the SQLite incident store for the doctor extension. */
@@ -124,6 +139,8 @@ export function openDoctorDb(dbPath: string) {
           content_hash = excluded.content_hash, outcome = excluded.outcome,
           silent_success = excluded.silent_success, error_count = excluded.error_count, scanned_at = excluded.scanned_at
       `).run(scan.sessionKey, scan.contentHash, scan.outcome, scan.silentSuccess ? 1 : 0, scan.events.length, scan.scannedAt);
+
+      pruneStaleOccurrences(db, scan.sessionKey, scan.events, touched);
 
       for (const ev of scan.events) {
         const exHash = createHash('sha256').update(ev.excerpt).digest('hex').slice(0, 12);

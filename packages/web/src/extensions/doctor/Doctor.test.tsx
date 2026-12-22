@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 describe('DoctorCard', () => {
-  it('renders status, probes, evidence session link, and remediation command', () => {
+  it('renders status, probes, collapsible evidence session link, and remediation command', () => {
     const report: DoctorReportData = {
       generatedAt: '2026-12-22T17:00:00Z',
       windowHours: 24,
@@ -37,11 +37,17 @@ describe('DoctorCard', () => {
 });
 
 describe('DoctorPage', () => {
-  it('loads open incidents, expands evidence, and acknowledges an incident', async () => {
+  it('loads open issues, expands evidence, filters via icon button, acknowledges, and launches healthcheck', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('apps/doctor/probe') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ probes: [{ name: 'provider:local', status: 'ok', latencyMs: 12, detail: 'HTTP 200' }] }), { status: 200 });
+      }
       if (url.includes('apps/doctor/summary')) {
         return new Response(JSON.stringify({ scannedSessions: 5, silentSuccessSessions: 1, openTotal: 1, openCritical: 1, openWarn: 0, incidents: [] }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/investigate') && init?.method === 'POST') {
+        return new Response(JSON.stringify({ session: 'doctor:healthcheck-1', title: 'Doctor Healthcheck' }), { status: 202 });
       }
       if (url.includes('apps/doctor/incidents/fp_exa/ack') && init?.method === 'POST') {
         return new Response(JSON.stringify({ incident: { fingerprint: 'fp_exa', status: 'acknowledged' } }), { status: 200 });
@@ -57,7 +63,7 @@ describe('DoctorPage', () => {
           incidents: [{
             fingerprint: 'fp_exa', category: 'quota', severity: 'critical', tool: 'web_search',
             title: 'web_search: Quota exhausted', sampleExcerpt: '402 Payment Required',
-            firstSeen: 1000, lastSeen: 2000, count: 2, sessionCount: 2, silentSuccessCount: 1,
+            firstSeen: 1000, lastSeen: Date.now() - 60_000, count: 2, sessionCount: 2, silentSuccessCount: 1,
             status: 'open', ackNote: null, ackedAt: null,
           }],
         }), { status: 200 });
@@ -67,9 +73,20 @@ describe('DoctorPage', () => {
 
     render(<DoctorPage />);
     await waitFor(() => expect(screen.getByText('web_search: Quota exhausted')).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: 'Evidence' }));
+
+    // Filter panel is collapsed behind the funnel icon button by default.
+    expect(screen.queryByPlaceholderText('Search issues…')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
+    expect(screen.getByPlaceholderText('Search issues…')).toBeInTheDocument();
+
+    // Clicking the issue row expands evidence and action controls.
+    fireEvent.click(screen.getByText('web_search: Quota exhausted'));
     await waitFor(() => expect(screen.getByRole('link', { name: 'research:1' })).toBeInTheDocument());
-    fireEvent.click(screen.getByRole('button', { name: 'Ack' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('apps/doctor/incidents/fp_exa/ack'), expect.objectContaining({ method: 'POST' })));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run healthcheck' }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('apps/doctor/investigate'), expect.objectContaining({ method: 'POST' })));
   });
 });

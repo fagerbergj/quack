@@ -41,3 +41,29 @@ export function ToggleChip({ active, onToggle, className = '', children }: {
     </button>
   );
 }
+
+/** Standard icon-only funnel button for toggling a collapsible filter panel without crowding mobile toolbars. */
+export function FilterButton({ open, activeCount = 0, onToggle, label = 'Filter', className = '' }: {
+  open: boolean; activeCount?: number; onToggle: () => void; label?: string; className?: string;
+}) {
+  const highlighted = open || activeCount > 0;
+  return (
+    <button
+      type="button"
+      aria-label={activeCount > 0 ? `${label} (${activeCount} active)` : label}
+      aria-expanded={open}
+      title={label}
+      onClick={onToggle}
+      className={`focus-ring relative inline-flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-[10px] border transition sm:h-[34px] sm:w-[34px] ${highlighted ? 'border-accent bg-soft text-accent-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink'} ${className}`.trim()}
+    >
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5z" />
+      </svg>
+      {activeCount > 0 && (
+        <span className="absolute -top-1 -right-1 grid min-w-4 h-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-white">
+          {activeCount}
+        </span>
+      )}
+    </button>
+  );
+}

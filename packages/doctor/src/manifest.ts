@@ -29,6 +29,7 @@ export const manifest: ExtensionManifest = {
     { method: 'POST', path: /^\/incidents\/[^/]+\/ack$/ },
     { method: 'POST', path: '/probe' },
     { method: 'POST', path: '/scan' },
+    { method: 'POST', path: '/investigate' },
   ],
   app: (ctx) => createDoctorApp(ctx),
   session: (config) => doctorSessionExtensions({ deferred: deferredFromConfig(config) }),
