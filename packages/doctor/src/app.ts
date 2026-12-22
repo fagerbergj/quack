@@ -1,5 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, methodNotAllowed, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext } from '@quack/sdk';
 import { openDoctorDb } from './db.ts';
 import { runProbes } from './probes.ts';
 import { createScanner, type ScanHints } from './scanner.ts';
@@ -34,14 +35,16 @@ const parsePosInt = (raw: string | null, fallback: number) => {
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
 
-async function readJsonBody(req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
+async function readJsonBody(req: IncomingMessage, res: ServerResponse, optional = false): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
   try {
-    const raw = await http.json(req);
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    const raw = await http.readBody(req);
+    if (!raw.length && optional) return { ok: true, value: {} };
+    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       sendProblem(res, 400, 'body must be a JSON object');
       return { ok: false };
     }
-    return { ok: true, value: raw as Record<string, unknown> };
+    return { ok: true, value: parsed as Record<string, unknown> };
   } catch (err) {
     sendProblem(res, tooLarge(err) ? 413 : 400, tooLarge(err) ? 'request body too large' : 'invalid JSON body');
     return { ok: false };
@@ -136,6 +139,40 @@ export function createDoctorApp(
     return false;
   }
 
+  async function handleInvestigate(req: IncomingMessage, res: ServerResponse) {
+    const parsed = await readJsonBody(req, res, true);
+    if (!parsed.ok) return;
+    const rawFp = parsed.value.fingerprint;
+    const fp = typeof rawFp === 'string' && rawFp.trim() ? rawFp.trim() : undefined;
+    const inc = fp ? db.getIncident(fp) : undefined;
+    if (fp && !inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+    const id = randomUUID().slice(0, 8);
+    const session = `doctor:${inc ? `issue-${id}` : `healthcheck-${id}`}`;
+    const title = inc ? `Doctor: ${inc.title}` : 'Doctor Healthcheck';
+    const input = inc
+      ? `Load the doctor skill and investigate open incident \`${inc.fingerprint}\` ("${inc.title}", tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions). Use doctor_evidence, doctor_probe, and memory search_tool_results to validate whether this is still active, identify the true root cause, combine any related open incidents, and deliver a concise doctor.report artifact.`
+      : 'Load the doctor skill and run a full Quack healthcheck: run doctor_probe and doctor_summary, investigate open incidents with doctor_evidence and memory search_tool_results, group duplicates by root cause, validate whether each issue is still active or stale, and deliver a concise doctor.report artifact.';
+    const reply = await submitToSession(ctx.distributorUrl, { key: session, agent: 'quack', title, requestId: `doctor:${id}`, input }, ctx.fetch);
+    if (!reply.ok) return sendProblem(res, 502, `could not start doctor session: HTTP ${reply.status}`);
+    http.send(res, 202, { session, title });
+  }
+
+  async function handleActionRoute(url: URL, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (url.pathname === '/probe') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      return http.send(res, 200, { probes: await probeAll() }), true;
+    }
+    if (url.pathname === '/scan') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      return http.send(res, 200, await scanner.scanRecent(parsePosInt(url.searchParams.get('limit'), 50) ?? 50)), true;
+    }
+    if (url.pathname === '/investigate') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      return await handleInvestigate(req, res), true;
+    }
+    return false;
+  }
+
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const url = new URL(req.url ?? '/', 'http://doctor');
     const method = req.method ?? 'GET';
@@ -146,11 +183,7 @@ export function createDoctorApp(
       return hours ? http.send(res, 200, summaryFor(hours)) : sendProblem(res, 400, 'windowHours must be a positive integer');
     }
     if (url.pathname === '/incidents') return method === 'GET' ? handleListIncidents(url, res) : methodNotAllowed(res, 'GET');
-    if (url.pathname === '/probe') return method === 'POST' ? http.send(res, 200, { probes: await probeAll() }) : methodNotAllowed(res, 'POST');
-    if (url.pathname === '/scan') {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST');
-      return http.send(res, 200, await scanner.scanRecent(parsePosInt(url.searchParams.get('limit'), 50) ?? 50));
-    }
+    if (await handleActionRoute(url, method, req, res)) return;
     if (await handleIncidentRoute(url.pathname, method, req, res)) return;
     sendProblem(res, 404, 'not found');
   }

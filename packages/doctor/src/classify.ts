@@ -37,6 +37,53 @@ export type ExtractOptions = {
 
 const MAX_EXCERPT = 280;
 const REPEATED_TOOL_THRESHOLD = 3;
+const CLASSIFIER_VERSION = 'v2';
+
+type CanonicalPattern = {
+  re: RegExp;
+  category: DiagnosticCategory;
+  severity: DiagnosticSeverity;
+  key: (m: RegExpExecArray, tool: string) => string;
+  title: (m: RegExpExecArray, tool: string) => string;
+};
+
+const CANONICAL_PATTERNS: CanonicalPattern[] = [
+  {
+    re: /author identity unknown|please tell me who you are.*user\.email/i,
+    category: 'sandbox_env',
+    severity: 'warn',
+    key: () => 'git:author-identity-unknown',
+    title: () => 'Git author identity not configured',
+  },
+  {
+    re: /(?::\s*line\s+\d+:\s*|^|\s)([a-z0-9._-]+):\s*command not found/i,
+    category: 'sandbox_env',
+    severity: 'warn',
+    key: (m) => `cmd-not-found:${m[1]!.toLowerCase()}`,
+    title: (m) => `Missing command in sandbox: ${m[1]!}`,
+  },
+  {
+    re: /(?:cannot find (?:package|module)\s*['"`]|err_module_not_found[^\n]*?['"`])([^'"`\s):\]]+)/i,
+    category: 'sandbox_env',
+    severity: 'warn',
+    key: (m) => `missing-module:${m[1]!.toLowerCase()}`,
+    title: (m) => `Missing module in sandbox: ${m[1]!}`,
+  },
+  {
+    re: /not delivered;\s*([a-z0-9._-]+)\s+v\d+:/i,
+    category: 'tool_error',
+    severity: 'warn',
+    key: (m, tool) => `rubric-failed:${tool}:${m[1]!.toLowerCase()}`,
+    title: (m) => `${m[1]!} delivery blocked by rubric`,
+  },
+  {
+    re: /could not find the exact text in\b/i,
+    category: 'tool_error',
+    severity: 'warn',
+    key: (_m, tool) => `edit-mismatch:${tool}`,
+    title: () => 'File edit failed: target text mismatch',
+  },
+];
 
 const RULES: Array<{ re: RegExp; category: DiagnosticCategory; severity: DiagnosticSeverity; label: string }> = [
   { re: /\b402\b|payment required|insufficient credits?|quota exceeded|billing|out of credits/i, category: 'quota', severity: 'critical', label: 'Quota or billing exhausted' },
@@ -67,13 +114,25 @@ export function normalizeErrorText(text: string): string {
     .slice(0, 200);
 }
 
+function matchCanonical(tool: string, text: string): { category: DiagnosticCategory; severity: DiagnosticSeverity; title: string; key: string } | undefined {
+  for (const pat of CANONICAL_PATTERNS) {
+    const m = pat.re.exec(text);
+    if (m) return { category: pat.category, severity: pat.severity, title: pat.title(m, tool), key: pat.key(m, tool) };
+  }
+  return undefined;
+}
+
 /** Computes a deterministic 16-char fingerprint for an error class, tool and message. */
 export function fingerprintError(category: DiagnosticCategory, tool: string, text: string): string {
-  return createHash('sha256').update(`${category}\0${tool}\0${normalizeErrorText(text)}`).digest('hex').slice(0, 16);
+  const canonical = matchCanonical(tool, text);
+  const basis = canonical ? `canonical:${canonical.key}` : `${category}\0${tool}\0${normalizeErrorText(text)}`;
+  return createHash('sha256').update(basis).digest('hex').slice(0, 16);
 }
 
 /** Classifies an error snippet into a diagnostic category, severity and concise title. */
 export function classifyError(tool: string, text: string): { category: DiagnosticCategory; severity: DiagnosticSeverity; title: string } {
+  const canonical = matchCanonical(tool, text);
+  if (canonical) return { category: canonical.category, severity: canonical.severity, title: canonical.title };
   for (const rule of RULES) {
     if (rule.re.test(text)) return { category: rule.category, severity: rule.severity, title: `${tool}: ${rule.label}` };
   }
@@ -189,7 +248,7 @@ export function extractDiagnostics(exported: ExportedSession, opts: ExtractOptio
 
   const silentSuccess = outcome === 'succeeded' && events.length > 0;
   const contentHash = createHash('sha256')
-    .update(JSON.stringify({ sessionKey, outcome, events: events.map((e) => [e.fingerprint, e.excerpt]) }))
+    .update(JSON.stringify({ v: CLASSIFIER_VERSION, sessionKey, outcome, events: events.map((e) => [e.fingerprint, e.excerpt]) }))
     .digest('hex')
     .slice(0, 16);
   return { sessionKey, outcome, silentSuccess, contentHash, events };

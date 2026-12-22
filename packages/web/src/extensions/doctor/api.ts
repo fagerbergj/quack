@@ -5,10 +5,13 @@ export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
 export type DoctorIncident = {
   fingerprint: string;
   title: string;
+  tool: string;
   category: string;
   severity: 'critical' | 'warn' | 'info';
   status: IncidentStatus;
   sampleExcerpt: string;
+  firstSeen: number;
+  lastSeen: number;
   count: number;
   sessionCount: number;
   silentSuccessCount: number;
@@ -19,6 +22,7 @@ export type DoctorOccurrence = {
   tool: string;
   outcome: string;
   excerpt: string;
+  seenAt?: number;
 };
 
 export type DoctorProbeResult = {
@@ -84,3 +88,10 @@ export const runDoctorProbes = async (): Promise<{ probes: DoctorProbeResult[] }
 
 export const runDoctorScan = async (limit = 50): Promise<{ scanned: number; errors: number }> =>
   json(await apiFetch(`apps/doctor/scan?limit=${limit}`, { method: 'POST' }));
+
+export const investigateDoctor = async (fingerprint?: string): Promise<{ session: string; title: string }> =>
+  json(await apiFetch('apps/doctor/investigate', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(fingerprint ? { fingerprint } : {}),
+  }));

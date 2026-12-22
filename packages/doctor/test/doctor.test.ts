@@ -174,6 +174,9 @@ test('createDoctorApp indexes run.ended events, emits doctor.incident once per n
         artifacts: [],
       }), { status: 200 });
     }
+    if (u.includes('/invocations')) {
+      return new Response(JSON.stringify({ submissionId: 'sub-1', status: 'placed' }), { status: 202 });
+    }
     const parsed = new URL(u);
     assert.equal(parsed.searchParams.get('orderBy'), 'lastActivity', 'scanRecent must use bare orderBy field name');
     return new Response(JSON.stringify({ sessions: [{ key: 'research:exa-fail' }] }), { status: 200 });
@@ -230,7 +233,63 @@ test('createDoctorApp indexes run.ended events, emits doctor.incident once per n
     });
     const badAck = (await badAckRes.json()) as { result?: { isError?: boolean } };
     assert.equal(badAck.result?.isError, true);
+
+    // POST /investigate starts a doctor session for full healthcheck or a specific fingerprint.
+    const invRes = await baseFetch('http://doctor/investigate', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fingerprint: fp }),
+    });
+    assert.equal(invRes.status, 202);
+    const invBody = (await invRes.json()) as { session: string; title: string };
+    assert.match(invBody.session, /^doctor:issue-/);
+    assert.ok(seenUrls.some((u) => u.includes('/invocations?agent=quack')));
   } finally {
     await app.stop();
   }
+});
+
+test('openDoctorDb reconciles stale occurrences on rescan and classifyError groups canonical sandbox/rubric failures', () => {
+  const db = openDoctorDb(':memory:');
+  try {
+    db.recordSessionScan({
+      sessionKey: 's:stale', contentHash: 'old', outcome: 'succeeded', silentSuccess: true, scannedAt: 1000,
+      events: [{ fingerprint: 'fp_bogus', category: 'auth', severity: 'critical', tool: 'read', title: 'stale false positive', excerpt: 'line 401:', seenAt: 1000 }],
+    });
+    assert.ok(db.getIncident('fp_bogus'));
+
+    // Re-scanning the same session with 0 events removes the stale occurrence and deletes the orphaned incident.
+    db.recordSessionScan({
+      sessionKey: 's:stale', contentHash: 'new', outcome: 'succeeded', silentSuccess: false, scannedAt: 2000,
+      events: [],
+    });
+    assert.equal(db.getIncident('fp_bogus'), undefined);
+    assert.equal(db.listIncidents().length, 0);
+  } finally {
+    db.close();
+  }
+
+  // Canonical grouping collapses volatile prefixes/versions into one fingerprint and plain title.
+  const g1 = classifyError('bash', 'M file.ts\nAuthor identity unknown\n*** Please tell me who you are. Run git config user.email');
+  const g2 = classifyError('bash', 'A other.ts\nAuthor identity unknown\n*** Please tell me who you are. Run git config user.email');
+  assert.equal(g1.title, 'Git author identity not configured');
+  assert.equal(fingerprintError(g1.category, 'bash', 'M file.ts\nAuthor identity unknown'), fingerprintError(g2.category, 'bash', 'A other.ts\nAuthor identity unknown'));
+
+  const r1 = classifyError('deliver', 'Not delivered; github.pr v1: 73% failed');
+  const r2 = classifyError('deliver', 'Not delivered; github.pr v4: 100% failed');
+  assert.equal(r1.title, 'github.pr delivery blocked by rubric');
+  assert.equal(fingerprintError(r1.category, 'deliver', 'Not delivered; github.pr v1: 73% failed'), fingerprintError(r2.category, 'deliver', 'Not delivered; github.pr v4: 100% failed'));
+
+  // Missing-module pattern captures the actual package name in Node's Error [ERR_MODULE_NOT_FOUND] format.
+  const m1Text = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'react' imported from /session/repo/index.ts";
+  const m2Text = "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'lodash' imported from /session/repo/index.ts";
+  const m1 = classifyError('bash', m1Text);
+  const m2 = classifyError('bash', m2Text);
+  assert.equal(m1.title, 'Missing module in sandbox: react');
+  assert.equal(m2.title, 'Missing module in sandbox: lodash');
+  assert.notEqual(fingerprintError(m1.category, 'bash', m1Text), fingerprintError(m2.category, 'bash', m2Text));
+
+  const cmd = classifyError('bash', '/bin/bash: line 2: curl: command not found');
+  assert.equal(cmd.title, 'Missing command in sandbox: curl');
+  const edit = classifyError('edit', '<harness> [error] Could not find the exact text in src/app.ts');
+  assert.equal(edit.title, 'File edit failed: target text mismatch');
 });
