@@ -15,7 +15,7 @@ export type ExportedTranscriptEntry = {
   ts?: number | string;
   at?: number | string;
   timestamp?: number | string;
-  model?: Array<{ role?: string; toolName?: string; content?: unknown; timestamp?: number | string }>;
+  model?: Array<{ role?: string; toolName?: string; isError?: boolean; content?: unknown; timestamp?: number | string }>;
 };
 
 export type ExportedSession = {
@@ -57,12 +57,19 @@ const WEB_FETCH_SOURCE_RE = /^\[(s\d+)\]\s+(https?:\/\/\S+)/gm;
 const INLINE_URL_RE = /https?:\/\/[^\s)\]>"]+/g;
 const SOURCE_REF_RE = /\[(s\d+)\]/g;
 
-const EXTRACT_SCHEMA_VERSION = 'extract_v3';
+const EXTRACT_SCHEMA_VERSION = 'extract_v4';
 const MAX_CHUNK_CHARS = 1500;
 const MAX_CONTEXT_CHARS = 1500;
 const MAX_TURN_CHARS = 4000;
 const MIN_TURN_CHARS = 25;
 const MIN_SECTION_CHARS = 20;
+const MIN_TOOL_RESULT_CHARS = 15;
+const MAX_TOOL_RESULT_CHUNKS = 40;
+// Skip raw file/page/archive dumps on non-error calls; errors from any tool are always indexed.
+const SKIP_OK_TOOLS = new Set([
+  'read', 'write', 'edit', 'read_source', 'read_guide', 'read_archive', 'load_skill',
+  'artifact_schema', 'web_fetch', 'list_sessions', 'search_sessions', 'search_artifacts', 'search_tool_results',
+]);
 
 const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
 
@@ -377,6 +384,43 @@ function extractOwnerTurns(
   return out;
 }
 
+function extractToolResults(
+  transcript: readonly ExportedTranscriptEntry[],
+  title: string,
+  fallbackDate: string,
+): DraftChunk[] {
+  const errs: DraftChunk[] = [];
+  const ok: DraftChunk[] = [];
+  const seen = new Set<string>();
+  for (const entry of transcript) {
+    if (entry.kind !== 'pi.tool-result') continue;
+    const date = entryDate(entry, fallbackDate);
+    for (const msg of entry.model ?? []) {
+      const tool = msg.toolName || 'tool';
+      const isError = msg.isError === true;
+      if (!isError && SKIP_OK_TOOLS.has(tool)) continue;
+      const body = extractText(msg.content).trim();
+      if (body.length < MIN_TOOL_RESULT_CHARS) continue;
+      const text = clip(body, MAX_CHUNK_CHARS);
+      const dedupe = `${tool}\0${isError ? 1 : 0}\0${text.slice(0, 200)}`;
+      if (seen.has(dedupe)) continue;
+      seen.add(dedupe);
+      const chunk: DraftChunk = {
+        sourceKind: 'tool_result',
+        artifactKind: tool,
+        title,
+        heading: isError ? `Tool ${tool} [error]` : `Tool ${tool}`,
+        date,
+        text,
+        context: '',
+        urls: collectChunkUrls(text),
+      };
+      (isError ? errs : ok).push(chunk);
+    }
+  }
+  return [...errs, ...ok].slice(0, MAX_TOOL_RESULT_CHUNKS);
+}
+
 /** Deterministically filters and chunks an exported Quack session into L1 search chunks with zero LLM calls. */
 export function extractSession(
   exported: ExportedSession,
@@ -398,6 +442,7 @@ export function extractSession(
   const drafts = [
     ...extractArtifacts(artifacts, sourceUrls, title, fallbackDate),
     ...extractOwnerTurns(transcript, agent, title, fallbackDate),
+    ...extractToolResults(transcript, title, fallbackDate),
   ];
 
   const chunks: ExtractedChunk[] = drafts.map((d, chunkIdx) => ({

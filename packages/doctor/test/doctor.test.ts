@@ -27,7 +27,8 @@ test('extractDiagnostics catches silent successes, failed steps, judge outages, 
     session: { key: 'research:silent-1', agent: 'quack', title: 'Silent test', lastActivity: '2026-12-22T12:00:00Z' },
     transcript: [
       { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required: insufficient credits' }] }] },
-      { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'ls: cannot access repo/node_modules: No such file or directory' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'bash', isError: true, content: [{ type: 'text', text: 'ls: cannot access repo/node_modules: No such file or directory' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000002500, model: [{ role: 'toolResult', toolName: 'read', isError: false, content: [{ type: 'text', text: 'if (res.status === 401 || res.status === 402) return "error";' }] }] },
       { kind: 'pi.tool-result', ts: 1700000003000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
       { kind: 'pi.tool-result', ts: 1700000004000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
       { kind: 'pi.tool-result', ts: 1700000005000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
@@ -40,6 +41,7 @@ test('extractDiagnostics catches silent successes, failed steps, judge outages, 
   assert.equal(res.silentSuccess, true);
   assert.ok(res.events.some((e) => e.category === 'quota' && e.tool === 'web_search'));
   assert.ok(res.events.some((e) => e.category === 'sandbox_env' && e.tool === 'bash'));
+  assert.ok(!res.events.some((e) => e.tool === 'read'), 'non-error tool outputs must never false-positive as incidents');
   assert.ok(res.events.some((e) => e.category === 'connection' && e.tool === 'web_fetch'));
   assert.ok(res.events.some((e) => e.category === 'loop_guard' && e.tool === 'web_fetch'));
   assert.ok(res.events.some((e) => e.category === 'judge_outage'));

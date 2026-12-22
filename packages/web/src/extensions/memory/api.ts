@@ -1,6 +1,6 @@
 import { apiFetch, json } from '../../api.ts';
 
-export type SourceKind = 'session' | 'artifact';
+export type SourceKind = 'session' | 'artifact' | 'tool_result';
 export type SearchMode = 'rrf' | 'fts' | 'vector';
 
 export type BackfillStatus = {

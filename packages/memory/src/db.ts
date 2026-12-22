@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { openSqlite } from '@quack/sdk';
 import { fromEmbeddingBlob } from './embed.ts';
 
-export type SourceKind = 'session' | 'artifact';
+export type SourceKind = 'session' | 'artifact' | 'tool_result';
 
 export type IndexedSessionRow = {
   sessionKey: string;
@@ -58,6 +58,7 @@ export type ArchiveStats = {
   totalSessions: number;
   sessionChunks: number;
   artifactChunks: number;
+  toolResultChunks: number;
   artifactsByKind: Record<string, number>;
   excludedSessions: number;
   dbBytes: number;
@@ -365,7 +366,7 @@ export function openMemoryDb(dbPath = ':memory:') {
         COUNT(c.id) AS chunk_count,
         MAX(c.date) AS latest_date,
         GROUP_CONCAT(DISTINCT c.source_kind) AS source_kinds,
-        GROUP_CONCAT(DISTINCT c.artifact_kind) AS artifact_kinds
+        GROUP_CONCAT(DISTINCT CASE WHEN c.source_kind = 'artifact' THEN c.artifact_kind END) AS artifact_kinds
       FROM indexed_sessions s
       LEFT JOIN chunks c ON c.session_key = s.session_key
       GROUP BY s.session_key
@@ -421,9 +422,10 @@ export function openMemoryDb(dbPath = ':memory:') {
         COUNT(*) AS total,
         SUM(CASE WHEN source_kind = 'session' THEN 1 ELSE 0 END) AS sessions,
         SUM(CASE WHEN source_kind = 'artifact' THEN 1 ELSE 0 END) AS artifacts,
+        SUM(CASE WHEN source_kind = 'tool_result' THEN 1 ELSE 0 END) AS tool_results,
         COUNT(DISTINCT session_key) AS session_count
       FROM chunks
-    `).get() as { total: number; sessions: number | null; artifacts: number | null; session_count: number };
+    `).get() as { total: number; sessions: number | null; artifacts: number | null; tool_results: number | null; session_count: number };
     const byKindRows = db.prepare(`
       SELECT artifact_kind, COUNT(*) AS n FROM chunks
       WHERE source_kind = 'artifact' AND artifact_kind IS NOT NULL
@@ -435,6 +437,7 @@ export function openMemoryDb(dbPath = ':memory:') {
       totalSessions: counts.session_count,
       sessionChunks: counts.sessions ?? 0,
       artifactChunks: counts.artifacts ?? 0,
+      toolResultChunks: counts.tool_results ?? 0,
       artifactsByKind: Object.fromEntries(byKindRows.map((r) => [r.artifact_kind, r.n])),
       excludedSessions: excluded.n,
       dbBytes: dbFileBytes(dbPath),

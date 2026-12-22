@@ -36,6 +36,7 @@ const SCOPE_OPTIONS: ReadonlyArray<readonly [Scope, string]> = [
   ['all', 'All'],
   ['artifact', 'Artifacts'],
   ['session', 'Sessions'],
+  ['tool_result', 'Tool results'],
 ];
 const MODE_OPTIONS: ReadonlyArray<readonly [SearchMode, string]> = [
   ['rrf', 'Hybrid'],

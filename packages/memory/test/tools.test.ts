@@ -38,6 +38,11 @@ describe('memory session tools & per-turn search budget', () => {
             kind: 'pi.assistant',
             model: [{ role: 'assistant', content: 'Saved: Jev/Clef decision pipeline with unsearchable-assistant-marker-77.' }],
           },
+          {
+            kind: 'pi.tool-result',
+            ts: Date.parse('2026-10-15T12:01:00Z'),
+            model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: 'Exa API returned 402 Payment Required: insufficient credits' }],
+          },
         ],
       },
     };
@@ -79,7 +84,7 @@ describe('memory session tools & per-turn search budget', () => {
 
       const tools = memoryTools({ endpoint: { url: 'http://memory.local', token: 'tok' }, fetch: countingFetch });
       const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
-      assert.deepEqual(Object.keys(byName).sort(), ['list_sessions', 'read_archive', 'search_artifacts', 'search_sessions']);
+      assert.deepEqual(Object.keys(byName).sort(), ['list_sessions', 'read_archive', 'search_artifacts', 'search_sessions', 'search_tool_results']);
 
       let turn = 'turn-1';
       const api = fakeApi('conv-1', () => turn);
@@ -99,7 +104,11 @@ describe('memory session tools & per-turn search budget', () => {
       assert.match(textOf(sessRes), /session=home:main/);
       assert.match(textOf(sessRes), /date=2026-10-15/);
 
-      for (let i = 0; i < MAX_SEARCH_CALLS_PER_TURN - 2; i++) {
+      const toolRes = await byName.search_tool_results!.execute({ query: 'Exa 402 Payment Required', tool_name: 'web_search' } as never, api, {} as never);
+      assert.match(textOf(toolRes), /session=home:main/);
+      assert.match(textOf(toolRes), /tool=web_search/);
+
+      for (let i = 0; i < MAX_SEARCH_CALLS_PER_TURN - 3; i++) {
         await byName.search_sessions!.execute({ query: `extra query ${i}` } as never, api, {} as never);
       }
       assert.equal(searchRequests, MAX_SEARCH_CALLS_PER_TURN);
