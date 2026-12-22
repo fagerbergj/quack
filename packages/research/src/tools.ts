@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Context } from '@earendil-works/chord/context';
 import { arr, int, obj, opt, str } from '@earendil-works/pi-schema';
 import { defineDoc, defineTool, ROOT_CONVERSATION_ID, type ToolExecutionApi } from '@earendil-works/pi-durable';
+import { raiseAlert } from '@quack/sdk';
 import { extractText, getDocumentProxy } from 'unpdf';
 import { htmlToText } from './html.ts';
 import { safeGet } from './net.ts';
@@ -153,10 +154,19 @@ export function formatResults(results: ExaResult[]): string {
   return results.map((r, i) => `${i + 1}. ${r.title || r.url}${r.publishedDate ? ` (${r.publishedDate.slice(0, 10)})` : ''}\n   ${r.url}${r.text ? `\n   ${r.text.replace(/\s+/g, ' ').trim()}` : ''}`).join('\n');
 }
 
+const EXA_BILLING_ALERT = {
+  id: 'research.exa-credits',
+  type: 'research.alert',
+  dedupeKey: 'research:exa-402',
+  title: 'Exa API credits exhausted',
+  body: 'web_search returned HTTP 402 — top up Exa billing to restore search.',
+  url: 'https://dashboard.exa.ai/billing',
+} as const;
+
 export function webSearchTool(config: ResearchConfig) {
   // Read once: the runtime drops declared variables from the process after load, so no child process inherits the key.
   const apiKey = process.env.QUACK_EXA_API_KEY;
-  const search = async (query: string, count: number): Promise<{ text: string; urls: string[] }> => {
+  const search = async (query: string, count: number): Promise<{ text: string; urls: string[]; failed?: boolean; status?: number }> => {
     // Body reads are inside the try: a malformed or dropped body fails this query, not the batch.
     try {
       const res = await fetch(`${config.exaUrl ?? process.env.QUACK_EXA_URL ?? 'https://api.exa.ai'}/search`, {
@@ -165,11 +175,11 @@ export function webSearchTool(config: ResearchConfig) {
         body: JSON.stringify({ query, numResults: count, contents: { text: { maxCharacters: 400 } } }),
         signal: AbortSignal.timeout(20_000),
       });
-      if (!res.ok) return { text: `search failed: ${res.status} ${(await res.text()).slice(0, 200)}`, urls: [] };
+      if (!res.ok) return { text: `search failed: ${res.status} ${(await res.text()).slice(0, 200)}`, urls: [], failed: true, status: res.status };
       const results = ((await res.json()) as { results?: ExaResult[] }).results ?? [];
       return { text: formatResults(results), urls: results.map((r) => r.url) };
     } catch (err) {
-      return { text: `search failed: ${(err as Error).message}`, urls: [] };
+      return { text: `search failed: ${(err as Error).message}`, urls: [], failed: true };
     }
   };
   const fetchNote = config.report === false ? 'Fetch a hit with web_fetch to read the full page.' : 'A hit may be linked; fetch it with web_fetch to cite it as a source.';
@@ -181,6 +191,7 @@ export function webSearchTool(config: ResearchConfig) {
     async execute(args, api, ctx) {
       if (!apiKey) return error('web_search is not configured: QUACK_EXA_API_KEY is not set');
       const results = await mapLimit(args.queries, (q) => search(q, args.count ?? 8));
+      if (results.some((r) => r.status === 402)) await raiseAlert(api, EXA_BILLING_ALERT, ctx);
       // A rerun after a crash records nothing twice: a hit already found keeps its first time.
       await api.commit(async (tx) => {
         const doc = await tx.doc(SourcesDoc, ROOT_CONVERSATION_ID);
@@ -188,7 +199,8 @@ export function webSearchTool(config: ResearchConfig) {
         const fresh = [...new Set(results.flatMap((r) => r.urls))].filter((url) => !seen.has(url));
         if (fresh.length) doc.found = [...(doc.found ?? []), ...fresh.map((url) => ({ url, at: api.now() }))];
       }, ctx);
-      return { output: [{ type: 'text', text: results.map((r, i) => `## ${args.queries[i]}\n${r.text}`).join('\n\n') }] };
+      const text = results.map((r, i) => `## ${args.queries[i]}\n${r.text}`).join('\n\n');
+      return results.every((r) => r.failed) ? error(text) : { output: [{ type: 'text', text }] };
     },
   });
 }

@@ -24,6 +24,7 @@ export { appMcpCaller, appMcpExtension, createMcpClient, createMcpHandler, defer
 export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension, type SkillDef, type SkillsExtensionOptions } from './skills.ts';
 export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
+export { Alerts, raiseAlert, type Alert, type AlertInput, type AlertsDoc } from './alerts.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
 export {
   defaultProviderApi,

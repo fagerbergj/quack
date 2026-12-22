@@ -1,7 +1,7 @@
 // A session's lifecycle event stream for the distributor's catalog, derived from its log and kept in it: the log is the outbox.
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, type Conversation, type Harness, type JsonObject, type UsageState } from '@earendil-works/pi-durable';
-import { approvalOpenedData, Approvals, artifactDeliveredData, artifactSealedData, Artifacts, eventBytes, EVENT_MAX_BYTES, Questions, SessionTitle, type Approval, type Principal, type Question, type SealedArtifact } from '@quack/sdk';
+import { Alerts, approvalOpenedData, Approvals, artifactDeliveredData, artifactSealedData, Artifacts, eventBytes, EVENT_MAX_BYTES, Questions, SessionTitle, type Alert, type Approval, type Principal, type Question, type SealedArtifact } from '@quack/sdk';
 
 /** One channel event as the lifecycle channel carries it. */
 export type WireEvent = { seq: number; id: string; at: string; type: string; data: JsonObject };
@@ -140,10 +140,14 @@ const spendEvent = (s: Spend, createdAt: number, floor: bigint): Logical => {
   });
 };
 
+const alertEvent = (a: Alert): Logical =>
+  ev(`alert:${a.id}`, a.type, a.at, { title: a.title, body: a.body, ...(a.dedupeKey && { dedupeKey: a.dedupeKey }), ...(a.url && { url: a.url }) });
+
 /** The session's events at their latest revision, in a fixed order: a pure function of its documents and facts. */
 export function currentEvents(rootId: string, facts: SessionFacts, docs: {
   approvals?: Readonly<{ items: Record<string, Approval> }> | null; questions?: Readonly<{ items: Record<string, Question> }> | null;
-  artifacts?: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null; runs: RunRecord[]; boots?: number[]; spend: Spend; spentMicros: bigint;
+  artifacts?: Readonly<{ kinds: Record<string, { versions: SealedArtifact[] }> }> | null; alerts?: Readonly<{ items: Alert[] }> | null;
+  runs: RunRecord[]; boots?: number[]; spend: Spend; spentMicros: bigint;
   title?: Readonly<SetTitle> | null;
 }): Logical[] {
   const cancelledBy = new Map(docs.runs.flatMap((r) => r.cancelled.map((id) => [id, r.n] as const)));
@@ -157,6 +161,7 @@ export function currentEvents(rootId: string, facts: SessionFacts, docs: {
     ...Object.entries(docs.approvals?.items ?? {}).flatMap(([id, a]) => approvalEvents(id, a, cancelledBy, docs.runs)),
     ...Object.entries(docs.questions?.items ?? {}).flatMap(([id, q]) => questionEvents(id, q, lastRun)),
     ...Object.entries(docs.artifacts?.kinds ?? {}).flatMap(([kind, { versions }]) => versions.flatMap((v) => artifactEvents(kind, v))),
+    ...(docs.alerts?.items ?? []).map(alertEvent),
     ...((docs.spend.input + docs.spend.output + docs.spend.cacheRead + docs.spend.cacheWrite > 0 || docs.spend.cost > 0) ? [spendEvent(docs.spend, facts.createdAt, docs.spentMicros)] : []),
   ];
 }
@@ -207,12 +212,15 @@ export function reportedMicros(stream: Readonly<StreamDoc>): bigint {
 export async function readStream(harness: Harness, root: Conversation, facts: SessionFacts, priceOf: PriceOf, ctx: Context) {
   const id = root.id;
   const stream = await harness.snapshot(LifecycleStream, id, ctx);
-  const [approvals, questions, artifacts, title] = await Promise.all([harness.snapshot(Approvals, id, ctx), harness.snapshot(Questions, id, ctx), harness.snapshot(Artifacts, id, ctx), harness.snapshot(SessionTitle, id, ctx)]);
+  const [approvals, questions, artifacts, alerts, title] = await Promise.all([
+    harness.snapshot(Approvals, id, ctx), harness.snapshot(Questions, id, ctx), harness.snapshot(Artifacts, id, ctx),
+    harness.snapshot(Alerts, id, ctx), harness.snapshot(SessionTitle, id, ctx),
+  ]);
   // A document never written reads as its initial value, so a stream is recorded once it holds its session.created.
   const recorded = (stream?.events.length ?? 0) > 0;
   const doc: StreamDoc = recorded ? stream! : { events: [], signatures: {}, acked: 0, runs: stream?.runs ?? [], ...(stream?.direct && { direct: stream.direct }) };
   const spend = spendOf(await harness.usage(ctx), doc.direct, priceOf);
-  const current = currentEvents(String(root.id), facts, { approvals, questions, artifacts, title, runs: doc.runs, boots: doc.boots, spend, spentMicros: reportedMicros(doc) });
+  const current = currentEvents(String(root.id), facts, { approvals, questions, artifacts, alerts, title, runs: doc.runs, boots: doc.boots, spend, spentMicros: reportedMicros(doc) });
   return { doc, recorded, fresh: revisions(doc, current) };
 }
 
