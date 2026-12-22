@@ -262,4 +262,25 @@ describe('extractSession artifact extraction', () => {
     assert.match(sl.chunks[0]!.text, /Tyrone Tracy/);
     assert.doesNotMatch(sl.chunks[0]!.text, /Failed draft/);
   });
+
+  test('extracts tool_result chunks for action tools and all isError results while skipping non-error file dumps', () => {
+    const exported: ExportedSession = {
+      session: { key: 'github:acme/app#42', agent: 'quack', title: 'Review #42', lastActivity: '2026-12-22T12:00:00Z' },
+      transcript: [
+        { kind: 'pi.tool-result', ts: Date.parse('2026-12-22T11:00:00Z'), model: [{ role: 'toolResult', toolName: 'read', isError: false, content: 'export const status = 402; // source file content should be skipped' }] },
+        { kind: 'pi.tool-result', ts: Date.parse('2026-12-22T11:01:00Z'), model: [{ role: 'toolResult', toolName: 'read', isError: true, content: 'ENOENT: no such file or directory, open repo/missing.ts' }] },
+        { kind: 'pi.tool-result', ts: Date.parse('2026-12-22T11:02:00Z'), model: [{ role: 'toolResult', toolName: 'bash', isError: false, content: 'npm test exited with 0: 14 passed, 0 failed' }] },
+        { kind: 'pi.tool-result', ts: Date.parse('2026-12-22T11:03:00Z'), model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: 'Exa API returned 402 Payment Required: insufficient credits' }] },
+        { kind: 'pi.tool-result', ts: Date.parse('2026-12-22T11:04:00Z'), model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: 'Exa API returned 402 Payment Required: insufficient credits' }] },
+      ],
+    };
+    const res = extractSession(exported);
+    assert.equal(res.eligible, true);
+    const toolChunks = res.chunks.filter((c) => c.sourceKind === 'tool_result');
+    assert.equal(toolChunks.length, 3, 'skips non-error read and dedupes repeated Exa 402');
+    assert.equal(toolChunks[0]!.heading, 'Tool read [error]');
+    assert.equal(toolChunks[0]!.artifactKind, 'read');
+    assert.equal(toolChunks[1]!.heading, 'Tool web_search [error]');
+    assert.equal(toolChunks[2]!.heading, 'Tool bash');
+  });
 });

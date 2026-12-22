@@ -9,7 +9,7 @@ import { memoryClient, memoryMcpTools } from './tools.ts';
 
 const http = serviceHttp();
 const MODES = new Set<SearchMode>(['rrf', 'fts', 'vector']);
-const SOURCE_KINDS = new Set<SourceKind>(['session', 'artifact']);
+const SOURCE_KINDS = new Set<SourceKind>(['session', 'artifact', 'tool_result']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const isIsoDate = (v: unknown): v is string => {
@@ -50,7 +50,7 @@ function parseSourceKind(raw: string | null): SourceKind | undefined | null {
 
 function optionalSearchFilterProblem(b: Record<string, unknown>): string | undefined {
   if (b.sessionKey !== undefined && (typeof b.sessionKey !== 'string' || !isSessionKey(b.sessionKey))) return 'sessionKey must be a valid session key';
-  if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return 'sourceKind must be session or artifact';
+  if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return 'sourceKind must be session, artifact, or tool_result';
   if (b.artifactKind !== undefined && typeof b.artifactKind !== 'string') return 'artifactKind must be a string';
   if (b.after !== undefined && !isIsoDate(b.after)) return 'after must be a YYYY-MM-DD date';
   if (b.before !== undefined && !isIsoDate(b.before)) return 'before must be a YYYY-MM-DD date';
@@ -110,7 +110,7 @@ export function createMemoryApp(
 
   function handleListSessions(url: URL, res: ServerResponse) {
     const sourceKind = parseSourceKind(url.searchParams.get('sourceKind'));
-    if (sourceKind === null) return sendProblem(res, 400, 'sourceKind must be session or artifact');
+    if (sourceKind === null) return sendProblem(res, 400, 'sourceKind must be session, artifact, or tool_result');
     const limit = parseIntParam(url.searchParams.get('limit'), 50);
     if (limit === undefined || limit < 1) return sendProblem(res, 400, 'limit must be a positive integer');
     const includeExcluded = ['true', '1'].includes(url.searchParams.get('includeExcluded') ?? '');

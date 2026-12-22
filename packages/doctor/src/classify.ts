@@ -47,8 +47,6 @@ const RULES: Array<{ re: RegExp; category: DiagnosticCategory; severity: Diagnos
   { re: /loop guard|unknown tool|repeated identical/i, category: 'loop_guard', severity: 'warn', label: 'Loop guard or unknown tool call' },
 ];
 
-const IMPLICIT_ERROR_RE = /\b40[123]\b|\b429\b|\b50[234]\b|econnrefused|etimedout|enotfound|err_module_not_found|cannot find (?:package|module)|command not found|no such file or directory|invalid_grant|payment required|compaction failed/i;
-
 const clip = (s: string, max = MAX_EXCERPT) => {
   const flat = s.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
@@ -125,15 +123,13 @@ function extractTranscriptEvents(transcript: ExportedTranscriptEntry[], fallback
     if (entry.kind !== 'pi.tool-result') continue;
     const seenAt = entryTime(entry, fallbackTs);
     for (const msg of entry.model ?? []) {
+      if (!msg.isError) continue;
       const tool = msg.toolName || 'tool';
       const text = extractText(msg.content);
       if (!text.trim()) continue;
-      if (!msg.isError && !IMPLICIT_ERROR_RE.test(text)) continue;
       events.push(makeEvent(tool, text, seenAt));
-      if (msg.isError) {
-        const prev = toolFailCounts.get(tool);
-        toolFailCounts.set(tool, { count: (prev?.count ?? 0) + 1, lastText: text, seenAt });
-      }
+      const prev = toolFailCounts.get(tool);
+      toolFailCounts.set(tool, { count: (prev?.count ?? 0) + 1, lastText: text, seenAt });
     }
   }
 

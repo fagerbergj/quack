@@ -7,7 +7,7 @@ import type { ChunkWindow, SearchHit } from './search.ts';
 export const MAX_SEARCH_CALLS_PER_TURN = 5;
 export const MAX_READ_CALLS_PER_TURN = 6;
 
-const SOURCE_KINDS = ['session', 'artifact'] as const;
+const SOURCE_KINDS = ['session', 'artifact', 'tool_result'] as const;
 const searchCapMessage = (limit: number) =>
   `Search limit reached (${limit} search calls this turn). Read the chunks you already found with read_archive, or answer "Not on record." if nothing matched.`;
 const readCapMessage = (limit: number) =>
@@ -66,13 +66,15 @@ function formatSessions(sessions: readonly SessionListItem[]): string {
     .join('\n');
 }
 
-function formatSearchHits(hits: readonly SearchHit[], includeKind: boolean): string {
+function formatSearchHits(hits: readonly SearchHit[], mode: 'session' | 'artifact' | 'tool_result'): string {
   if (!hits.length) return 'No archive matches found.';
   return hits
     .map((h) => {
-      const meta = includeKind
+      const meta = mode === 'artifact'
         ? `kind=${h.artifactKind ?? h.sourceKind} seal_date=${h.date} urls=${h.urlsCount}`
-        : `date=${h.date}`;
+        : mode === 'tool_result'
+          ? `tool=${h.artifactKind ?? 'tool'} date=${h.date}`
+          : `date=${h.date}`;
       return `- session=${h.sessionKey} chunk=${h.chunkIdx} ${meta} heading="${h.heading}"\n  snippet: ${h.snippet}`;
     })
     .join('\n');
@@ -105,19 +107,20 @@ const searchInputSchema = (extra: Record<string, ReturnType<typeof opt>>) =>
 
 /** Builds the MCP tool definitions served by `/apps/memory/mcp` and shared with local session wiring. */
 export function memoryMcpTools(request: MemoryRequester): McpToolDef[] {
-  const runSearch = async (sourceKind: 'session' | 'artifact', args: Record<string, unknown>) => {
+  const runSearch = async (sourceKind: 'session' | 'artifact' | 'tool_result', args: Record<string, unknown>) => {
+    const kindFilter = sourceKind === 'tool_result' ? args.tool_name : args.artifact_kind;
     const body = {
       query: args.query,
       mode: 'rrf',
       sourceKind,
       ...(args.session_key ? { sessionKey: args.session_key } : {}),
-      ...(args.artifact_kind ? { artifactKind: args.artifact_kind } : {}),
+      ...(kindFilter ? { artifactKind: kindFilter } : {}),
       ...(args.after ? { after: args.after } : {}),
       ...(args.before ? { before: args.before } : {}),
       limit: args.limit ?? 6,
     };
     const res = await request<{ hits: SearchHit[] }>('/search', { method: 'POST', body: JSON.stringify(body) });
-    return res.ok ? { text: formatSearchHits(res.data.hits, sourceKind === 'artifact') } : { text: res.message, isError: true };
+    return res.ok ? { text: formatSearchHits(res.data.hits, sourceKind) } : { text: res.message, isError: true };
   };
 
   return [
@@ -126,7 +129,7 @@ export function memoryMcpTools(request: MemoryRequester): McpToolDef[] {
       description: 'List archived past sessions and sealed artifacts with session_key, kind, date, chunk count, and title. Use to inventory past reports, notes, or Sleeper weeks.',
       inputSchema: obj({
         filter: opt(str({ description: 'Optional substring filter matching key, title, agent, kind, or date' })),
-        kind: opt(union(SOURCE_KINDS.map((k) => lit(k)), { description: 'Filter to "session" or "artifact"' })),
+        kind: opt(union(SOURCE_KINDS.map((k) => lit(k)), { description: 'Filter to "session", "artifact", or "tool_result"' })),
         limit: opt(int({ minimum: 1, maximum: 100, description: 'Max items to return (default 50)' })),
       }, { open: true }) as unknown as Record<string, unknown>,
       annotations: READ_ONLY,
@@ -153,6 +156,16 @@ export function memoryMcpTools(request: MemoryRequester): McpToolDef[] {
       inputSchema: searchInputSchema({ artifact_kind: opt(str({ description: 'Optional artifact kind filter, e.g. research.report, remarkable.transcript, sleeper.cards' })) }),
       annotations: READ_ONLY,
       execute: (args) => runSearch('artifact', args),
+    },
+    {
+      name: 'search_tool_results',
+      description: 'Hybrid semantic + full-text search across archived tool outputs and tool errors from past sessions (bash, web_search, checkout_pr, gmail_*, deliver, etc.). Supports optional tool_name, session_key, and after/before (YYYY-MM-DD) filters; follow up with read_archive for verbatim context.',
+      inputSchema: searchInputSchema({
+        tool_name: opt(str({ description: 'Optional tool name filter, e.g. bash, web_search, checkout_pr, gmail_search' })),
+        session_key: opt(str({ description: 'Optional session key filter to search within one session' })),
+      }),
+      annotations: READ_ONLY,
+      execute: (args) => runSearch('tool_result', args),
     },
     {
       name: 'read_archive',
@@ -202,7 +215,11 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
   return mcpToolsToRegistrations(defs, callTool, {
     deferred: defer,
     wrap: (reg, info) => {
-      const budgetKind = info.name === 'read_archive' ? 'reads' : info.name === 'search_sessions' || info.name === 'search_artifacts' ? 'searches' : undefined;
+      const budgetKind = info.name === 'read_archive'
+        ? 'reads'
+        : info.name === 'search_sessions' || info.name === 'search_artifacts' || info.name === 'search_tool_results'
+          ? 'searches'
+          : undefined;
       if (!budgetKind) return reg;
       const capMsg = budgetKind === 'reads' ? readCapMessage(maxReads) : searchCapMessage(maxSearches);
       return {

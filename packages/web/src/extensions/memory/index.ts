@@ -17,6 +17,10 @@ export const memoryExtension: Extension = {
       const q = textArg(args, 'query');
       return q ? `Searching past artifacts for "${q}"` : 'Searching past artifacts';
     },
+    search_tool_results: (args) => {
+      const q = textArg(args, 'query');
+      return q ? `Searching past tool results for "${q}"` : 'Searching past tool results';
+    },
     read_archive: (args) => {
       const key = textArg(args, 'session_key');
       return key ? `Reading archived chunks from ${key}` : 'Reading archived chunks';

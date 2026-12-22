@@ -55,7 +55,7 @@ test('memory app exposes /mcp and deferred memorySessionExtensions round-trips w
       const appFetch = inProcessFetch((req, res) => app.handle(req, res));
       const client = createMcpClient({ url: 'http://memory.test/mcp', fetch: appFetch });
       const listed = await client.listTools();
-      assert.deepEqual(listed.map((t) => t.name), ['list_sessions', 'search_sessions', 'search_artifacts', 'read_archive']);
+      assert.deepEqual(listed.map((t) => t.name), ['list_sessions', 'search_sessions', 'search_artifacts', 'search_tool_results', 'read_archive']);
       assert.ok(listed.every((t) => t.annotations?.readOnlyHint === true));
 
       const authHeaders: string[] = [];

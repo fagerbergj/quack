@@ -15,7 +15,9 @@ function SearchHitRow({ hit }: { hit: SearchHit }) {
           <a href={href} className="focus-ring text-[14.5px] font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]">
             {title}
           </a>
-          <Badge tone={kindTone(hit.artifactKind)}>{hit.artifactKind ?? 'session'}</Badge>
+          <Badge tone={hit.sourceKind === 'tool_result' ? 'neutral' : kindTone(hit.artifactKind)}>
+            {hit.sourceKind === 'tool_result' ? `tool:${hit.artifactKind ?? 'tool'}` : (hit.artifactKind ?? 'session')}
+          </Badge>
         </div>
         <span className="flex-none text-xs text-muted tabular-nums">{hit.date}</span>
       </div>
