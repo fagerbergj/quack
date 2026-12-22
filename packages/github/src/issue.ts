@@ -1,6 +1,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import { defineDoc, type ToolExecutionApi } from '@earendil-works/pi-durable';
 import { conventions, git, PullRequestDoc, remoteFor, type SessionConfig } from './checkout.ts';
+import { hydrateInEnv } from './hydrate.ts';
 import { closedIssues } from './webhook.ts';
 
 export type IssueRecord = { owner: string; repo: string; number: number; title: string; body: string; author: string | null; state: string; labels: string[]; baseRef: string };
@@ -40,6 +41,7 @@ async function checkoutWorkBranch(api: ToolExecutionApi, config: SessionConfig, 
   if (!(await api.env!.readTextFile(`${dir}/.git/HEAD`, ctx)).ok) await run('clone', '--filter=blob:none', '--no-checkout', remote, dir);
   await run('-C', dir, 'fetch', '--filter=blob:none', 'origin', baseRef);
   await run('-C', dir, 'checkout', '-B', branch, `origin/${baseRef}`);
+  await hydrateInEnv(api, dir, config.hydrateFrom ?? process.cwd(), ctx);
   return (await run('-C', dir, 'rev-parse', 'HEAD')).trim();
 }
 
