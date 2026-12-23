@@ -58,6 +58,14 @@ export function createScheduler(opts: SchedulerOptions) {
     await Promise.resolve(opts.onRunComplete?.(finished, trials)).catch((err) => console.error(`eval: post-run hook failed for ${runId}:`, err));
   }
 
+  function emitTrialProgress(runId: string, trialId: string, status: 'completed' | 'failed', at: string) {
+    const all = opts.store.listTrials(runId);
+    const completed = all.filter((t) => t.status === 'completed').length;
+    const failed = all.filter((t) => t.status === 'failed').length;
+    const passed = all.filter((t) => t.status === 'completed' && t.passed === true).length;
+    emit({ type: status === 'completed' ? 'trial.completed' : 'trial.failed', runId, trialId, completed: completed + failed, failed, passed, total: all.length, status, at });
+  }
+
   async function runOne(trial: EvalTrial, signal: AbortSignal) {
     const run = opts.store.getRun(trial.runId);
     if (!run || run.status === 'cancelled') return;
@@ -81,14 +89,12 @@ export function createScheduler(opts: SchedulerOptions) {
         verdict: out.verdict ?? null, assertions: out.assertions, passed: out.passed,
         metrics: out.metrics, error: out.error ?? null, finishedAt: doneAt,
       });
-      const all = opts.store.listTrials(run.id);
-      const completed = all.filter((t) => t.status === 'completed' || t.status === 'failed').length;
-      emit({ type: status === 'completed' ? 'trial.completed' : 'trial.failed', runId: run.id, trialId: trial.id, completed, total: all.length, status, at: doneAt });
+      emitTrialProgress(run.id, trial.id, status, doneAt);
     } catch (err) {
       if (opts.store.getRun(run.id)?.status === 'cancelled') return;
       const doneAt = now().toISOString();
       opts.store.updateTrial(trial.id, { status: 'failed', passed: false, error: (err as Error).message, finishedAt: doneAt });
-      emit({ type: 'trial.failed', runId: run.id, trialId: trial.id, status: 'failed', at: doneAt });
+      emitTrialProgress(run.id, trial.id, 'failed', doneAt);
     } finally {
       await finalizeIfDone(run.id);
     }
@@ -166,6 +172,12 @@ export function createScheduler(opts: SchedulerOptions) {
       for (const entry of active.values()) if (entry.runId === runId) entry.ac.abort();
       if (r) emit({ type: 'run.cancelled', runId, status: 'cancelled', at: now().toISOString() });
       return r;
+    },
+    abortRuns(runIds: string[]) {
+      const set = new Set(runIds);
+      for (const entry of active.values()) if (set.has(entry.runId)) entry.ac.abort();
+      const at = now().toISOString();
+      for (const runId of runIds) emit({ type: 'run.cancelled', runId, status: 'cancelled', at });
     },
     subscribe,
   };

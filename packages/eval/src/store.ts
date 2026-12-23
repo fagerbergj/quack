@@ -14,12 +14,14 @@ import type {
   Dataset,
   DatasetVersion,
   EvalCase,
+  EvalMatrix,
   EvalRun,
   EvalTrack,
   EvalTrial,
   JudgeCaseBody,
   JudgeLabels,
   ModelRate,
+  RunProgress,
   RunStatus,
   RunSummary,
   Suite,
@@ -28,7 +30,39 @@ import type {
 } from './types.ts';
 
 export { hashCase, type NewCaseInput, type NewRunInput };
+export type BlindPairRecord = {
+  token: string;
+  datasetId: string;
+  caseId: string;
+  leftRunId: string;
+  rightRunId: string;
+  positionARunId: string;
+  positionBRunId: string;
+  createdAt: string;
+  votedAt?: string;
+};
 export type EvalStore = ReturnType<typeof openEvalStore>;
+
+const TERMINAL_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
+const EMPTY_METRICS: TrialMetrics = {
+  wallMs: 0, queueWaitMs: 0, activeMs: 0, judgeMs: 0, turns: 0, revisions: 0,
+  requestsByModel: {}, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }, estimatedCostUsd: 0,
+};
+
+function deriveMatrixStatus(runs: EvalRun[]): RunStatus {
+  if (runs.some((r) => r.status === 'running')) return 'running';
+  if (runs.some((r) => r.status === 'queued')) return runs.some((r) => r.status !== 'queued') ? 'running' : 'queued';
+  if (runs.length > 0 && runs.every((r) => r.status === 'completed')) return 'completed';
+  if (runs.some((r) => r.status === 'cancelled')) return 'cancelled';
+  return 'failed';
+}
+
+function hydrateRateRow(r: DbRow): ModelRate {
+  const parsed = JSON.parse(str(r.rates_json)) as ModelRate;
+  const updatedAt = optStr(r.updated_at) ?? optStr(r.created_at) ?? parsed.updatedAt;
+  const effectiveFrom = optStr(r.effective_from) ?? parsed.effectiveFrom ?? updatedAt;
+  return { ...parsed, ...(effectiveFrom && { effectiveFrom }), ...(updatedAt && { updatedAt }) };
+}
 
 /** Durable SQLite store for datasets, versions, suites, runs, trials, rates, and comparisons. */
 export function openEvalStore(dbPath: string, now: () => Date = () => new Date()) {
@@ -37,21 +71,49 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   const iso = () => now().toISOString();
 
   function listRates(): ModelRate[] {
-    return (db.prepare('SELECT rates_json, updated_at FROM model_rates ORDER BY model_key').all() as DbRow[]).map((r) => ({ ...JSON.parse(str(r.rates_json)), updatedAt: str(r.updated_at) }));
+    return (db.prepare('SELECT rates_json, updated_at FROM model_rates ORDER BY model_key').all() as DbRow[]).map(hydrateRateRow);
   }
 
   function getRate(provider: string, modelId: string): ModelRate | undefined {
     const r = db.prepare('SELECT rates_json, updated_at FROM model_rates WHERE model_key = ?').get(modelKey(provider, modelId)) as DbRow | undefined;
-    return r ? { ...JSON.parse(str(r.rates_json)), updatedAt: str(r.updated_at) } : undefined;
+    return r ? hydrateRateRow(r) : undefined;
+  }
+
+  function listRateHistory(provider?: string, modelId?: string): ModelRate[] {
+    if (provider && modelId) {
+      return (db.prepare('SELECT rates_json, effective_from, created_at FROM model_rate_history WHERE model_key = ? ORDER BY effective_from DESC, rowid DESC').all(modelKey(provider, modelId)) as DbRow[]).map(hydrateRateRow);
+    }
+    return (db.prepare('SELECT rates_json, effective_from, created_at FROM model_rate_history ORDER BY effective_from DESC, rowid DESC').all() as DbRow[]).map(hydrateRateRow);
+  }
+
+  function getRateAt(provider: string, modelId: string, atIso: string): ModelRate | undefined {
+    const r = db.prepare('SELECT rates_json, effective_from, created_at FROM model_rate_history WHERE model_key = ? AND effective_from <= ? ORDER BY effective_from DESC, rowid DESC LIMIT 1')
+      .get(modelKey(provider, modelId), atIso) as DbRow | undefined;
+    return r ? hydrateRateRow(r) : undefined;
   }
 
   function putRate(rate: ModelRate): ModelRate {
     const at = iso();
-    const clean: ModelRate = { ...rate, updatedAt: at };
-    db.prepare(`INSERT INTO model_rates (model_key, provider, model_id, rates_json, updated_at) VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(model_key) DO UPDATE SET rates_json = excluded.rates_json, updated_at = excluded.updated_at`)
-      .run(modelKey(rate.provider, rate.modelId), rate.provider, rate.modelId, JSON.stringify(clean), at);
-    return clean;
+    const effectiveFrom = rate.effectiveFrom ?? at;
+    const key = modelKey(rate.provider, rate.modelId);
+    const clean: ModelRate = { ...rate, effectiveFrom, updatedAt: at };
+    const histId = `rate_${randomUUID().slice(0, 12)}`;
+    let latestRate: ModelRate;
+    db.exec('BEGIN');
+    try {
+      db.prepare('INSERT INTO model_rate_history (id, model_key, provider, model_id, rates_json, effective_from, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(histId, key, rate.provider, rate.modelId, JSON.stringify(clean), effectiveFrom, at);
+      const latest = db.prepare('SELECT rates_json, effective_from, created_at FROM model_rate_history WHERE model_key = ? ORDER BY effective_from DESC, rowid DESC LIMIT 1').get(key) as DbRow;
+      latestRate = hydrateRateRow(latest);
+      db.prepare(`INSERT INTO model_rates (model_key, provider, model_id, rates_json, updated_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(model_key) DO UPDATE SET rates_json = excluded.rates_json, updated_at = excluded.updated_at`)
+        .run(key, rate.provider, rate.modelId, JSON.stringify(latestRate), latestRate.updatedAt ?? at);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return latestRate;
   }
 
   function hydrateDataset(r: DbRow): Dataset {
@@ -184,19 +246,24 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   const listSuites = (): Suite[] => (db.prepare('SELECT * FROM suites ORDER BY name').all() as DbRow[]).map(toSuite);
   const deleteSuite = (id: string): boolean => db.prepare('DELETE FROM suites WHERE id = ?').run(id).changes > 0;
 
-  function createRun(input: NewRunInput, cases: EvalCase[]): EvalRun {
+  function insertRunAndTrials(input: NewRunInput, cases: EvalCase[], at: string): string {
     const id = input.id ?? `run_${randomUUID().slice(0, 12)}`;
+    db.prepare(`INSERT INTO runs (id, track, suite_id, matrix_id, name, status, git_sha, subject_json, dataset_id, dataset_version, environment_json, criteria_json, repeat, seed, created_at)
+      VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.track, input.suiteId ?? null, input.matrixId ?? null, input.name, input.gitSha, JSON.stringify(input.subject), input.datasetId, input.datasetVersion, input.environment ? JSON.stringify(input.environment) : null, JSON.stringify(input.criteria), input.repeat, input.seed, at);
+    const ins = db.prepare(`INSERT INTO trials (id, run_id, case_id, case_hash, repeat_index, status, delivered_json, metrics_json, created_at) VALUES (?, ?, ?, ?, ?, 'queued', '[]', ?, ?)`);
+    for (let rep = 0; rep < input.repeat; rep++) {
+      for (const c of cases) ins.run(`tr_${randomUUID().slice(0, 12)}`, id, c.id, c.hash, rep, JSON.stringify(EMPTY_METRICS), at);
+    }
+    return id;
+  }
+
+  function createRun(input: NewRunInput, cases: EvalCase[]): EvalRun {
     const at = iso();
-    const emptyMetrics: TrialMetrics = { wallMs: 0, queueWaitMs: 0, activeMs: 0, judgeMs: 0, turns: 0, revisions: 0, requestsByModel: {}, tokens: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 }, estimatedCostUsd: 0 };
+    let id: string;
     db.exec('BEGIN');
     try {
-      db.prepare(`INSERT INTO runs (id, track, suite_id, name, status, git_sha, subject_json, dataset_id, dataset_version, environment_json, criteria_json, repeat, seed, created_at)
-        VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(id, input.track, input.suiteId ?? null, input.name, input.gitSha, JSON.stringify(input.subject), input.datasetId, input.datasetVersion, input.environment ? JSON.stringify(input.environment) : null, JSON.stringify(input.criteria), input.repeat, input.seed, at);
-      const ins = db.prepare(`INSERT INTO trials (id, run_id, case_id, case_hash, repeat_index, status, delivered_json, metrics_json, created_at) VALUES (?, ?, ?, ?, ?, 'queued', '[]', ?, ?)`);
-      for (let rep = 0; rep < input.repeat; rep++) {
-        for (const c of cases) ins.run(`tr_${randomUUID().slice(0, 12)}`, id, c.id, c.hash, rep, JSON.stringify(emptyMetrics), at);
-      }
+      id = insertRunAndTrials(input, cases, at);
       db.exec('COMMIT');
     } catch (err) {
       db.exec('ROLLBACK');
@@ -205,9 +272,45 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return getRun(id)!;
   }
 
+  function trialProgressByRun(runIds: string[]): Map<string, RunProgress> {
+    const out = new Map<string, RunProgress>();
+    if (!runIds.length) return out;
+    const placeholders = runIds.map(() => '?').join(', ');
+    const rows = db.prepare(`SELECT run_id,
+      COUNT(*) AS total,
+      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+      SUM(CASE WHEN status = 'completed' AND passed = 1 THEN 1 ELSE 0 END) AS passed,
+      SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running
+      FROM trials WHERE run_id IN (${placeholders}) GROUP BY run_id`).all(...runIds) as DbRow[];
+    for (const r of rows) {
+      out.set(str(r.run_id), {
+        totalTrials: num(r.total),
+        completedTrials: num(r.completed),
+        failedTrials: num(r.failed),
+        passedTrials: num(r.passed),
+        runningTrials: num(r.running),
+      });
+    }
+    return out;
+  }
+
+  function withActiveProgress(runs: EvalRun[]): EvalRun[] {
+    const activeIds = runs.filter((r) => r.status === 'queued' || r.status === 'running').map((r) => r.id);
+    if (!activeIds.length) return runs;
+    const prog = trialProgressByRun(activeIds);
+    return runs.map((r) => (prog.has(r.id) ? { ...r, progress: prog.get(r.id) } : r));
+  }
+
   function getRun(id: string): EvalRun | undefined {
     const r = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as DbRow | undefined;
-    return r ? toRun(r) : undefined;
+    if (!r) return undefined;
+    const run = toRun(r);
+    if (run.status === 'queued' || run.status === 'running') {
+      const progress = trialProgressByRun([run.id]).get(run.id);
+      if (progress) return { ...run, progress };
+    }
+    return run;
   }
 
   function listRuns(filter?: { track?: EvalTrack; suiteId?: string; datasetId?: string; baselineOnly?: boolean; limit?: number }): EvalRun[] {
@@ -219,7 +322,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     if (filter?.baselineOnly) where.push('is_baseline = 1');
     const sql = `SELECT * FROM runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ?`;
     args.push(filter?.limit ?? 100);
-    return (db.prepare(sql).all(...args) as DbRow[]).map(toRun);
+    return withActiveProgress((db.prepare(sql).all(...args) as DbRow[]).map(toRun));
   }
 
   function updateRun(id: string, patch: { status?: RunStatus; summary?: RunSummary; error?: string | null; startedAt?: string; finishedAt?: string }): EvalRun | undefined {
@@ -293,10 +396,101 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
 
   function cancelRun(runId: string): EvalRun | undefined {
     const r = getRun(runId);
-    if (!r) return undefined;
+    if (!r || TERMINAL_STATUSES.has(r.status)) return r;
     const at = iso();
     db.prepare("UPDATE trials SET status = 'cancelled', finished_at = ? WHERE run_id = ? AND status IN ('queued', 'running')").run(at, runId);
     return updateRun(runId, { status: 'cancelled', finishedAt: at });
+  }
+
+  function hydrateMatrix(row: DbRow): EvalMatrix {
+    const runIds = JSON.parse(str(row.run_ids_json)) as string[];
+    const runs = runIds.map((id) => getRun(id)).filter((r): r is EvalRun => Boolean(r));
+    return {
+      matrixId: str(row.id),
+      name: str(row.name),
+      track: row.track as EvalTrack,
+      suiteId: optStr(row.suite_id),
+      datasetId: str(row.dataset_id),
+      datasetVersion: num(row.dataset_version),
+      status: deriveMatrixStatus(runs),
+      runs,
+      createdAt: str(row.created_at),
+    };
+  }
+
+  function createMatrix(
+    meta: { name: string; track: EvalTrack; suiteId?: string; datasetId: string; datasetVersion: number },
+    arms: Array<{ input: NewRunInput; cases: EvalCase[] }>,
+  ): EvalMatrix {
+    const matrixId = `mat_${randomUUID().slice(0, 12)}`;
+    const at = iso();
+    db.exec('BEGIN');
+    try {
+      const runIds = arms.map((arm) => insertRunAndTrials({ ...arm.input, matrixId }, arm.cases, at));
+      db.prepare('INSERT INTO matrices (id, name, track, suite_id, dataset_id, dataset_version, run_ids_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(matrixId, meta.name, meta.track, meta.suiteId ?? null, meta.datasetId, meta.datasetVersion, JSON.stringify(runIds), at);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return getMatrix(matrixId)!;
+  }
+
+  function getMatrix(id: string): EvalMatrix | undefined {
+    const r = db.prepare('SELECT * FROM matrices WHERE id = ?').get(id) as DbRow | undefined;
+    return r ? hydrateMatrix(r) : undefined;
+  }
+
+  function listMatrices(limit = 50): EvalMatrix[] {
+    return (db.prepare('SELECT * FROM matrices ORDER BY created_at DESC LIMIT ?').all(limit) as DbRow[]).map(hydrateMatrix);
+  }
+
+  function cancelMatrix(id: string): { matrix: EvalMatrix; cancelledRunIds: string[] } | undefined {
+    const row = db.prepare('SELECT * FROM matrices WHERE id = ?').get(id) as DbRow | undefined;
+    if (!row) return undefined;
+    const runIds = JSON.parse(str(row.run_ids_json)) as string[];
+    const at = iso();
+    const cancelledRunIds: string[] = [];
+    db.exec('BEGIN');
+    try {
+      const cancelTrials = db.prepare("UPDATE trials SET status = 'cancelled', finished_at = ? WHERE run_id = ? AND status IN ('queued', 'running')");
+      const cancelRunRow = db.prepare("UPDATE runs SET status = 'cancelled', finished_at = ? WHERE id = ? AND status IN ('queued', 'running')");
+      for (const runId of runIds) {
+        if (cancelRunRow.run(at, runId).changes > 0) {
+          cancelTrials.run(at, runId);
+          cancelledRunIds.push(runId);
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    return { matrix: getMatrix(id)!, cancelledRunIds };
+  }
+
+  function toBlindPair(r: DbRow): BlindPairRecord {
+    const [token, datasetId, caseId, leftRunId, rightRunId, positionARunId, positionBRunId, createdAt] =
+      [r.token, r.dataset_id, r.case_id, r.left_run_id, r.right_run_id, r.position_a_run_id, r.position_b_run_id, r.created_at].map(str);
+    return { token: token!, datasetId: datasetId!, caseId: caseId!, leftRunId: leftRunId!, rightRunId: rightRunId!, positionARunId: positionARunId!, positionBRunId: positionBRunId!, createdAt: createdAt!, votedAt: optStr(r.voted_at) };
+  }
+
+  function createBlindPair(input: Omit<BlindPairRecord, 'createdAt' | 'votedAt'>): BlindPairRecord {
+    const at = iso();
+    db.prepare(`INSERT INTO ab_blind_pairs (token, dataset_id, case_id, left_run_id, right_run_id, position_a_run_id, position_b_run_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(input.token, input.datasetId, input.caseId, input.leftRunId, input.rightRunId, input.positionARunId, input.positionBRunId, at);
+    return { ...input, createdAt: at };
+  }
+
+  function getBlindPair(token: string): BlindPairRecord | undefined {
+    const r = db.prepare('SELECT * FROM ab_blind_pairs WHERE token = ?').get(token) as DbRow | undefined;
+    return r ? toBlindPair(r) : undefined;
+  }
+
+  function markBlindPairVoted(token: string): boolean {
+    return db.prepare('UPDATE ab_blind_pairs SET voted_at = ? WHERE token = ? AND voted_at IS NULL').run(iso(), token).changes > 0;
   }
 
   function saveComparison(report: ComparisonReport): ComparisonReport {
@@ -418,10 +612,12 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
 
   return {
     close: () => db.close(),
-    listRates, getRate, putRate,
+    listRates, getRate, listRateHistory, getRateAt, putRate,
     listDatasets, getDataset, createDataset, addDraftCase, getCaseByHash, listDraftCases, patchDraftCase, listVersions, getVersionCases, pinVersion,
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
     createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
+    createMatrix, getMatrix, listMatrices, cancelMatrix,
+    createBlindPair, getBlindPair, markBlindPairVoted,
     saveComparison, getComparison, listComparisons, savePreference, listPreferences, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }

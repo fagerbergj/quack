@@ -23,10 +23,18 @@ export type RunSummary = {
   f1?: number | null; escalationRate?: number | null; outages?: number;
 };
 
+export type RunProgress = {
+  totalTrials: number;
+  completedTrials: number;
+  failedTrials: number;
+  passedTrials: number;
+  runningTrials: number;
+};
+
 export type EvalRun = {
-  id: string; track: EvalTrack; suiteId?: string; name: string; status: string; gitSha: string;
+  id: string; track: EvalTrack; suiteId?: string; matrixId?: string; name: string; status: string; gitSha: string;
   subject: Record<string, unknown>; datasetId: string; datasetVersion: number;
-  repeat: number; isBaseline: boolean; baselineTag?: string; summary?: RunSummary; createdAt: string;
+  repeat: number; isBaseline: boolean; baselineTag?: string; summary?: RunSummary; progress?: RunProgress; createdAt: string;
 };
 
 export type ComparisonReport = {
@@ -116,23 +124,20 @@ export const fetchComparisonMarkdown = async (id: string): Promise<string> => {
   return res.text();
 };
 
-export type EvalSessionRecord = {
-  sessionKey: string;
-  turns: number;
-  outcome: { status: string; reason?: string };
-  usage: { input: number; cacheRead: number; output: number };
-  artifacts: Record<string, Array<{ version: number; content: string; verdict?: { passed: boolean; score: number } | null }>>;
-};
+export type EvalArtifactVersion = { version: number; content: string; verdict?: { passed: boolean; score: number } | null };
+export type BlindSlotPayload = { turns: number; outcome: { status: string; reason?: string }; usage: { input: number; cacheRead: number; output: number }; artifacts: Record<string, EvalArtifactVersion[]> };
+export type EvalSessionRecord = BlindSlotPayload & { sessionKey: string };
 
 export type AbWinner = 'left' | 'right' | 'tie';
+export type BlindVoteWinner = 'a' | 'b' | 'tie';
 export type AbPreference = { id: string; datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; blind: boolean; note?: string };
 export type AbTally = { wins: number; ties: number; losses: number; total: number; winRate: number | null };
-export type AbSourceBreakdown = {
-  human: AbTally;
-  llm: AbTally;
-  agreement?: { overlap: number; exactMatches: number; exactRate: number | null; directionalOverlap: number; directionalMatches: number; directionalRate: number | null };
-  judges: Array<AbTally & { judgeModel: string; positionSplits: number }>;
-};
+export type AbAgreement = { overlap: number; exactMatches: number; exactRate: number | null; directionalOverlap: number; directionalMatches: number; directionalRate: number | null };
+export type AbSourceBreakdown = { human: AbTally; llm: AbTally; agreement?: AbAgreement; judges: Array<AbTally & { judgeModel: string; positionSplits: number }> };
+export type BlindRevealIdentity = { runId: string; runName: string; modelLabel: string; role: 'baseline' | 'candidate' };
+export type BlindPairItem = { pairToken: string; caseId: string; title: string; positionA: BlindSlotPayload; positionB: BlindSlotPayload; alreadyVoted?: boolean };
+export type BlindQueueResponse = { comparisonId: string; datasetId: string; totalCases: number; votedCases: number; items: BlindPairItem[]; abBySource: AbSourceBreakdown };
+export type BlindVoteReveal = { preference: AbPreference; revealed: { positionA: BlindRevealIdentity; positionB: BlindRevealIdentity; winnerRunId: string | null; winnerName: string | null; winnerModelLabel: string | null }; abBySource: AbSourceBreakdown; agreement?: AbAgreement };
 export type AbJudgeRunReport = {
   judgeModel: string; evaluated: number; skipped: number; errors: number;
   winsLeft: number; winsRight: number; ties: number; positionSplits: number; winRateRight: number | null;
@@ -194,10 +199,16 @@ export const getLeaderboard = (opts?: { track?: EvalTrack; mode?: LeaderboardMod
 };
 
 export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?: EvalTrack; namePrefix?: string; repeat?: number; arms: Array<{ label: string; subject: Record<string, unknown> }> }) =>
-  post<{ runs: EvalRun[] }>('/matrix', body);
+  post<{ matrixId?: string; runs: EvalRun[] }>('/matrix', body);
 
 export const savePreference = (body: { datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; note?: string; blind?: boolean }) =>
   post<AbPreference>('/preferences', body);
+
+export const getBlindQueue = (comparisonId: string, unvotedOnly = false) =>
+  apiFetch(`apps/eval/comparisons/${encodeURIComponent(comparisonId)}/blind-queue${unvotedOnly ? '?unvotedOnly=true' : ''}`).then((r) => json<BlindQueueResponse>(r));
+
+export const submitBlindVote = (body: { pairToken: string; winner: BlindVoteWinner; note?: string }) =>
+  post<BlindVoteReveal>('/ab/blind-vote', body);
 
 export const runBlindAb = (body: { leftRunId: string; rightRunId: string; judgeModel: { provider: string; modelId: string }; maxCases?: number }) =>
   post<AbJudgeRunReport>('/ab', body);

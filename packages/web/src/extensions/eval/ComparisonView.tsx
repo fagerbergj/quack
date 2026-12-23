@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Badge, Button, Card, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
-import { AbDiffPanel } from './AbDiffPanel.tsx';
-import { fetchComparisonMarkdown, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
+import { AbDiffPanel, AbSummaryBadges, type AbReviewQueue, type ReviewableCase } from './AbDiffPanel.tsx';
+import { fetchComparisonMarkdown, getBlindQueue, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type AbSourceBreakdown, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
@@ -13,7 +13,6 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
   regression: 'danger',
 };
 
-type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
 type CaseFilter = 'all' | 'regressed' | 'improved' | 'unchanged' | 'other';
 
 const isStandardStatus = (s: string) => s === 'regressed' || s === 'improved' || s === 'unchanged';
@@ -164,21 +163,10 @@ function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
 }
 
 function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; lastRun?: AbJudgeRunReport }) {
-  const ag = ab?.agreement;
   return (
     <div className="flex flex-wrap items-center gap-2 tabular-nums">
       <span className="font-semibold text-ink">Blind A/B</span>
-      {ab && ab.human.total > 0 && (
-        <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>
-      )}
-      {ab && ab.llm.total > 0 && (
-        <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>
-      )}
-      {ag && (
-        <Badge tone={ag.exactRate != null && ag.exactRate >= 0.8 ? 'success' : 'warning'}>
-          Agree {fmtPct(ag.exactRate)} (n={ag.overlap})
-        </Badge>
-      )}
+      <AbSummaryBadges ab={ab} />
       {lastRun && (
         <span role="status" className="text-muted">
           Ran {lastRun.judgeModel}: {lastRun.winsRight}W/{lastRun.ties}T/{lastRun.winsLeft}L ({lastRun.positionSplits} splits)
@@ -188,16 +176,16 @@ function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; la
   );
 }
 
-function BlindAbBar({ report, models, onRefresh, onError }: {
-  report: ComparisonReport; models: DeploymentModelRow[]; onRefresh?: () => void; onError: (m: string) => void;
+function BlindAbBar({ report, ab, models, reviewCount, reviewBusy, onStartReview, onRefresh, onError }: {
+  report: ComparisonReport; ab: AbSourceBreakdown | undefined; models: DeploymentModelRow[];
+  reviewCount: number; reviewBusy: boolean; onStartReview: () => void; onRefresh?: () => void; onError: (m: string) => void;
 }) {
   const defaultJudge = models[0] ? `${models[0].provider}/${models[0].modelId}` : '';
   const [judge, setJudge] = useState(defaultJudge);
   const [busy, setBusy] = useState(false);
   const [lastRun, setLastRun] = useState<AbJudgeRunReport>();
   const activeJudge = judge || defaultJudge;
-  const ab = report.abBySource;
-  if (!ab?.human.total && !ab?.llm.total && models.length === 0) return null;
+  if (!ab?.human.total && !ab?.llm.total && models.length === 0 && reviewCount === 0) return null;
 
   const trigger = async () => {
     const ref = splitModel(activeJudge);
@@ -216,14 +204,21 @@ function BlindAbBar({ report, models, onRefresh, onError }: {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2.5 text-xs">
       <BlindAbBadges ab={ab} lastRun={lastRun} />
-      {models.length > 0 && (
-        <div className="flex items-center gap-1.5">
-          <Select compact aria-label="Blind A/B judge model" value={activeJudge} onChange={(e) => setJudge(e.target.value)} className="bg-surface">
-            {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>)}
-          </Select>
-          <Button size="sm" disabled={busy} onClick={trigger}>{busy ? 'Judging…' : 'Run blind A/B'}</Button>
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {reviewCount > 0 && (
+          <Button size="sm" variant="primary" disabled={reviewBusy} onClick={onStartReview}>
+            {reviewBusy ? 'Loading queue…' : 'Start blind review'}
+          </Button>
+        )}
+        {models.length > 0 && (
+          <>
+            <Select compact aria-label="Blind A/B judge model" value={activeJudge} onChange={(e) => setJudge(e.target.value)} className="bg-surface">
+              {models.map((m) => <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>)}
+            </Select>
+            <Button size="sm" disabled={busy} onClick={trigger}>{busy ? 'Judging…' : 'Run blind A/B'}</Button>
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -234,22 +229,48 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
 }) {
   const [copied, setCopied] = useState(false);
   const [inspected, setInspected] = useState<EvalSessionRecord>();
-  const [diff, setDiff] = useState<DiffTarget>();
+  const [reviewQueue, setReviewQueue] = useState<AbReviewQueue>();
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [liveAb, setLiveAb] = useState<AbSourceBreakdown | undefined>(report.abBySource);
+
+  const reviewableCases: ReviewableCase[] = report.cases
+    .filter((c): c is typeof c & { baselineSessionKey: string; candidateSessionKey: string } => Boolean(c.baselineSessionKey && c.candidateSessionKey))
+    .map((c) => ({ caseId: c.caseId, title: c.title, baselineSessionKey: c.baselineSessionKey, candidateSessionKey: c.candidateSessionKey }));
+
   const inspect = async (key: string) => {
     try {
-      setDiff(undefined);
+      setReviewQueue(undefined);
       setInspected(await getEvalSession(key));
     } catch (err) {
       onError((err as Error).message);
     }
   };
-  const openDiff = async (caseId: string, title: string, baseKey: string, candKey: string) => {
+  const openDiff = async (caseId: string, _title: string, baseKey: string, candKey: string) => {
     try {
       setInspected(undefined);
       const [base, cand] = await Promise.all([getEvalSession(baseKey), getEvalSession(candKey)]);
-      setDiff({ caseId, title, base, cand });
+      const idx = Math.max(0, reviewableCases.findIndex((c) => c.caseId === caseId));
+      setReviewQueue({ kind: 'client', cases: reviewableCases, initialIndex: idx, initialSession: { caseId, base, cand } });
     } catch (err) {
       onError((err as Error).message);
+    }
+  };
+  const startBlindReview = async () => {
+    setInspected(undefined);
+    setReviewBusy(true);
+    try {
+      const q = await getBlindQueue(report.id);
+      if (q.items.length > 0) {
+        setLiveAb(q.abBySource);
+        const firstUnvoted = q.items.findIndex((item) => !item.alreadyVoted);
+        setReviewQueue({ kind: 'server', items: q.items, initialIndex: firstUnvoted >= 0 ? firstUnvoted : 0, cases: reviewableCases });
+        return;
+      }
+      if (reviewableCases.length > 0) setReviewQueue({ kind: 'client', cases: reviewableCases, initialIndex: 0 });
+    } catch {
+      if (reviewableCases.length > 0) setReviewQueue({ kind: 'client', cases: reviewableCases, initialIndex: 0 });
+    } finally {
+      setReviewBusy(false);
     }
   };
   const copyMd = async () => {
@@ -304,22 +325,31 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
       </div>
 
       <StatsAndFailuresBar report={report} />
-      <BlindAbBar report={report} models={models} onRefresh={onRefresh} onError={onError} />
+      <BlindAbBar
+        report={report}
+        ab={liveAb}
+        models={models}
+        reviewCount={reviewableCases.length}
+        reviewBusy={reviewBusy}
+        onStartReview={startBlindReview}
+        onRefresh={onRefresh}
+        onError={onError}
+      />
 
       {report.cases.length > 0 && <CaseComparisonSection cases={report.cases} onInspect={inspect} onOpenDiff={openDiff} />}
 
-      {diff && (
+      {reviewQueue && (
         <AbDiffPanel
+          key={`${reviewQueue.kind}-${reviewQueue.initialIndex}`}
           datasetId={datasetId}
-          caseId={diff.caseId}
-          caseTitle={diff.title}
           baseRunId={report.baselineRunId}
           candRunId={report.candidateRunId}
           baseName={report.baseline.name}
           candName={report.candidate.name}
-          baseSession={diff.base}
-          candSession={diff.cand}
-          onClose={() => setDiff(undefined)}
+          queue={reviewQueue}
+          initialAb={liveAb}
+          onAbUpdate={setLiveAb}
+          onClose={() => setReviewQueue(undefined)}
           onError={onError}
         />
       )}

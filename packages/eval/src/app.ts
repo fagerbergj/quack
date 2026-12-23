@@ -8,7 +8,8 @@ import { buildModels, parseDeployment, resolveDeployment } from '@quack/session'
 import { runBlindAbJudge, summarizeAbBySource, type DecisionModelConfig } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
-import { BadRequest, decodeParam, deploymentRateOf, formatDeploymentModels, isModelRef, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, validateCaseBody, validateEnvironment, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
+import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentModels, isModelRef, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, UnprocessableEntity, validateCaseBody, validateEnvironment, validateRateInput, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
+import { buildBlindQueue, createBlindPairForCase, submitBlindVote } from './blind-ab.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
@@ -22,7 +23,9 @@ import { settingsProblems, type EvalSettings } from './settings.ts';
 import { classifyTrialFailure } from './stats.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRef } from './types.ts';
+import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRef, RunStatus } from './types.ts';
+
+const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
 
 const MODELS_CACHE_MS = 60_000;
 const AB_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -64,6 +67,7 @@ export type EvalAppDeps = {
   blobs?: BlobStore;
   upstreamFetch?: typeof fetch;
   readAbOutput?: (sessionKey: string) => Promise<string | undefined>;
+  blindCoinFlip?: () => boolean;
 };
 
 export type EvalApp = App & {
@@ -142,10 +146,15 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     },
   });
 
+  function resolveRepeat(raw: unknown): number {
+    const repeat = raw === undefined ? 1 : Number(raw);
+    if (!Number.isInteger(repeat) || repeat < 1) throw new BadRequest('repeat must be a positive integer');
+    return repeat;
+  }
+
   function startRun(raw: JsonBody): EvalRun {
     const { track, ds, version, cases } = resolveRunInputs(store, raw);
-    const repeat = raw.repeat === undefined ? 1 : Number(raw.repeat);
-    if (!Number.isInteger(repeat) || repeat < 1) throw new BadRequest('repeat must be a positive integer');
+    const repeat = resolveRepeat(raw.repeat);
     const subject = validateSubject(track, raw.subject);
     const run = store.createRun({
       track, suiteId: typeof raw.suiteId === 'string' ? raw.suiteId : undefined, name: requireString(raw.name ?? `${ds.name}-v${version}`, 'name'),
@@ -231,19 +240,59 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     };
   }
 
-  function startMatrix(raw: JsonBody): EvalRun[] {
+  function parseMatrixArm(
+    entry: Record<string, unknown>,
+    idx: number,
+    shared: { track: EvalTrack; suiteId?: string; prefix: string; datasetId: string; datasetVersion: number; environment?: EvalRun['environment']; criteria: EvalCriteria; repeat: number; baseSeed: unknown },
+  ) {
+    const label = typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : `arm-${idx + 1}`;
+    const subject = validateSubject(shared.track, entry.subject);
+    return {
+      track: shared.track,
+      suiteId: shared.suiteId,
+      name: `${shared.prefix} · ${label}`,
+      gitSha,
+      subject,
+      datasetId: shared.datasetId,
+      datasetVersion: shared.datasetVersion,
+      environment: shared.environment,
+      criteria: shared.criteria,
+      repeat: shared.repeat,
+      seed: shared.baseSeed === undefined ? randomInt(2 ** 31) : Number(shared.baseSeed),
+    };
+  }
+
+  function startMatrix(raw: JsonBody): EvalMatrix {
     if (!Array.isArray(raw.arms) || !raw.arms.length) throw new BadRequest('arms must be a non-empty array');
     if (raw.arms.length > 24) throw new BadRequest('arms cannot exceed 24 per matrix');
     const suite = typeof raw.suiteId === 'string' && raw.suiteId ? needSuite(raw.suiteId) : undefined;
     const prefix = typeof raw.namePrefix === 'string' && raw.namePrefix.trim() ? raw.namePrefix.trim() : (suite?.name ?? 'matrix');
     const base = suiteRunBase(suite, raw);
-    const { track } = resolveRunInputs(store, base);
-    const entries = (raw.arms as Array<Record<string, unknown>>).map((entry, idx) => ({
-      label: typeof entry.label === 'string' && entry.label.trim() ? entry.label.trim() : `arm-${idx + 1}`,
-      subject: validateSubject(track, entry.subject),
-    }));
-    return entries.map((e) => startRun({ ...base, name: `${prefix} · ${e.label}`, subject: e.subject }));
+    const { track, ds, version, cases } = resolveRunInputs(store, base);
+    const shared = {
+      track,
+      suiteId: typeof base.suiteId === 'string' ? base.suiteId : undefined,
+      prefix,
+      datasetId: ds.id,
+      datasetVersion: version,
+      environment: track === 'agent' ? (validateEnvironment(base.environment) ?? { networkMode: 'strict-offline' }) : undefined,
+      criteria: (base.criteria ?? { track }) as EvalCriteria,
+      repeat: resolveRepeat(base.repeat),
+      baseSeed: base.seed,
+    };
+    const armInputs = (raw.arms as Array<Record<string, unknown>>).map((entry, idx) => ({ input: parseMatrixArm(entry, idx, shared), cases }));
+    const matrix = store.createMatrix({ name: prefix, track, suiteId: shared.suiteId, datasetId: ds.id, datasetVersion: version }, armInputs);
+    void scheduler.kick();
+    return matrix;
   }
+
+  const blindCtx = { store, sessionsDir, readAbOutput: deps.readAbOutput, coinFlip: deps.blindCoinFlip };
+
+  const needMatrix = (raw: string | undefined) => {
+    const m = store.getMatrix(decodeParam(raw));
+    if (!m) throw new NotFound('no such matrix');
+    return m;
+  };
 
   function recordPreference(b: JsonBody) {
     const winner = b.winner;
@@ -286,7 +335,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
     const trials = store.listTrials(run.id);
     const completed = trials.filter((t) => t.status === 'completed' || t.status === 'failed').length;
-    res.write(`event: update\ndata: ${JSON.stringify({ type: 'snapshot', run, completed, total: trials.length })}\n\n`);
+    const failed = trials.filter((t) => t.status === 'failed').length;
+    const passed = trials.filter((t) => t.status === 'completed' && t.passed === true).length;
+    res.write(`event: update\ndata: ${JSON.stringify({ type: 'snapshot', run, completed, failed, passed, total: trials.length })}\n\n`);
     if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') return void res.end();
     const beat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
     beat.unref();
@@ -434,7 +485,12 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/runs\/([^/]+)\/trials$/, ({ method, match, res }) => (method === 'GET'
       ? send(res, 200, { trials: store.listTrials(needRun(match[1]).id).map((t) => ({ ...t, score: trialScore(t), failureCategory: classifyTrialFailure(t) })) })
       : methodNotAllowed(res, 'GET'))],
-    [/^\/runs\/([^/]+)\/cancel$/, ({ method, match, res }) => (method === 'POST' ? send(res, 200, scheduler.cancel(needRun(match[1]).id)) : methodNotAllowed(res, 'POST'))],
+    [/^\/runs\/([^/]+)\/cancel$/, ({ method, match, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const run = needRun(match[1]);
+      if (TERMINAL_RUN_STATUSES.has(run.status)) throw new Conflict(`run ${run.id} is already in terminal state "${run.status}"`);
+      send(res, 200, scheduler.cancel(run.id));
+    }],
     [/^\/runs\/([^/]+)\/baseline$/, async ({ method, match, req, res }) => {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const b = await readJson(req);
@@ -456,6 +512,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       const prefs = store.listPreferences({ datasetId: base.datasetId });
       send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now, prefs)));
     }],
+    [/^\/comparisons\/([^/]+)\/blind-queue$/, async ({ method, match, url, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      send(res, 200, await buildBlindQueue(blindCtx, decodeParam(match[1]), url.searchParams.get('unvotedOnly') === 'true'));
+    }],
     [/^\/comparisons\/([^/]+)\/markdown$/, ({ method, match, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const cmp = store.getComparison(decodeParam(match[1]));
@@ -470,7 +530,38 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/dashboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildDashboardView(url)) : methodNotAllowed(res, 'GET'))],
     [/^\/leaderboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildLeaderboardView(url)) : methodNotAllowed(res, 'GET'))],
-    [/^\/matrix$/, async ({ method, req, res }) => (method === 'POST' ? send(res, 201, { runs: startMatrix(await readJson(req)) }) : methodNotAllowed(res, 'POST'))],
+    [/^\/matrix$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const matrix = startMatrix(await readJson(req));
+      send(res, 201, { matrixId: matrix.matrixId, runs: matrix.runs });
+    }],
+    [/^\/matrices$/, ({ method, res }) => (method === 'GET' ? send(res, 200, { matrices: store.listMatrices() }) : methodNotAllowed(res, 'GET'))],
+    [/^\/matrices\/([^/]+)\/cancel$/, ({ method, match, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const result = store.cancelMatrix(decodeParam(match[1]));
+      if (!result) throw new NotFound('no such matrix');
+      if (result.cancelledRunIds.length) scheduler.abortRuns(result.cancelledRunIds);
+      send(res, 200, { ...result.matrix, cancelledRunIds: result.cancelledRunIds });
+    }],
+    [/^\/matrices\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needMatrix(match[1])) : methodNotAllowed(res, 'GET'))],
+    [/^\/ab\/blind-pair$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      send(res, 201, await createBlindPairForCase(blindCtx, {
+        leftRunId: requireString(b.leftRunId, 'leftRunId'),
+        rightRunId: requireString(b.rightRunId, 'rightRunId'),
+        caseId: requireString(b.caseId, 'caseId'),
+      }));
+    }],
+    [/^\/ab\/blind-vote$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const b = await readJson(req);
+      send(res, 201, submitBlindVote(store, {
+        pairToken: requireString(b.pairToken, 'pairToken'),
+        winner: b.winner,
+        note: typeof b.note === 'string' ? b.note : undefined,
+      }));
+    }],
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {
         return send(res, 200, { preferences: store.listPreferences({ datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined }) });
@@ -512,15 +603,19 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }
     }],
     [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
+    [/^\/rates$/, ({ method, url, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      send(res, 200, { rates: url.searchParams.get('history') === 'true' ? store.listRateHistory() : store.listRates() });
+    }],
+    [/^\/rates\/([^/]+)\/(.+)\/history$/, ({ method, match, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const [provider, modelId] = [decodeParam(match[1]), decodeParam(match[2])];
+      send(res, 200, { provider, modelId, history: store.listRateHistory(provider, modelId) });
+    }],
     [/^\/rates\/([^/]+)\/(.+)$/, async ({ method, match, req, res }) => {
       if (method !== 'PUT') return methodNotAllowed(res, 'PUT');
       const b = await readJson(req);
-      send(res, 200, store.putRate({
-        provider: decodeParam(match[1]), modelId: decodeParam(match[2]),
-        inputPerMillion: Number(b.inputPerMillion ?? 0), cacheReadPerMillion: Number(b.cacheReadPerMillion ?? 0),
-        cacheWritePerMillion: Number(b.cacheWritePerMillion ?? 0), outputPerMillion: Number(b.outputPerMillion ?? 0),
-        reasoningPerMillion: Number(b.reasoningPerMillion ?? 0), localEquivalent: Boolean(b.localEquivalent),
-      }));
+      send(res, 200, store.putRate(validateRateInput(decodeParam(match[1]), decodeParam(match[2]), b)));
     }],
     [/^\/retention\/sweep$/, ({ method, res }) => (method === 'POST' ? send(res, 200, sweepRetention()) : methodNotAllowed(res, 'POST'))],
   ];
@@ -538,6 +633,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
       if (err instanceof BadRequest) return sendProblem(res, 400, err.message);
       if (err instanceof NotFound) return sendProblem(res, 404, err.message);
+      if (err instanceof Conflict) return sendProblem(res, 409, err.message);
+      if (err instanceof UnprocessableEntity) return sendProblem(res, 422, err.message);
       sendProblem(res, 500, (err as Error).message);
     }
   }

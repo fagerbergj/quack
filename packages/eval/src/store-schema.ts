@@ -27,6 +27,16 @@ CREATE TABLE IF NOT EXISTS model_rates (
   rates_json TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS model_rate_history (
+  id TEXT PRIMARY KEY,
+  model_key TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  model_id TEXT NOT NULL,
+  rates_json TEXT NOT NULL,
+  effective_from TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_model_rate_history_key ON model_rate_history(model_key, effective_from DESC);
 CREATE TABLE IF NOT EXISTS datasets (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -76,6 +86,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY,
   track TEXT NOT NULL,
   suite_id TEXT,
+  matrix_id TEXT,
   name TEXT NOT NULL,
   status TEXT NOT NULL,
   git_sha TEXT NOT NULL,
@@ -136,6 +147,29 @@ CREATE TABLE IF NOT EXISTS ab_preferences (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ab_prefs_dataset ON ab_preferences(dataset_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS matrices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  track TEXT NOT NULL,
+  suite_id TEXT,
+  dataset_id TEXT NOT NULL,
+  dataset_version INTEGER NOT NULL,
+  run_ids_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_matrices_created ON matrices(created_at DESC);
+CREATE TABLE IF NOT EXISTS ab_blind_pairs (
+  token TEXT PRIMARY KEY,
+  dataset_id TEXT NOT NULL,
+  case_id TEXT NOT NULL,
+  left_run_id TEXT NOT NULL,
+  right_run_id TEXT NOT NULL,
+  position_a_run_id TEXT NOT NULL,
+  position_b_run_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  voted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ab_blind_pairs_runs ON ab_blind_pairs(left_run_id, right_run_id, case_id);
 `;
 
 export type DbRow = Record<string, unknown>;
@@ -156,8 +190,9 @@ export function toCase(r: DbRow): EvalCase {
 }
 
 export function toRun(r: DbRow): EvalRun {
+  const matrixId = optStr(r.matrix_id);
   return {
-    id: str(r.id), track: r.track as EvalTrack, suiteId: optStr(r.suite_id), name: str(r.name), status: r.status as RunStatus,
+    id: str(r.id), track: r.track as EvalTrack, suiteId: optStr(r.suite_id), ...(matrixId && { matrixId }), name: str(r.name), status: r.status as RunStatus,
     gitSha: str(r.git_sha), subject: JSON.parse(str(r.subject_json)), datasetId: str(r.dataset_id),
     datasetVersion: num(r.dataset_version), environment: parse<EnvironmentProfile>(r.environment_json),
     criteria: JSON.parse(str(r.criteria_json)), repeat: num(r.repeat), seed: num(r.seed),
@@ -197,6 +232,7 @@ export type NewRunInput = {
   id?: string;
   track: EvalTrack;
   suiteId?: string;
+  matrixId?: string;
   name: string;
   gitSha: string;
   subject: EvalSubject;
@@ -214,4 +250,9 @@ export function initEvalDb(db: DatabaseSync): void {
   if (!abCols.has('source')) db.exec("ALTER TABLE ab_preferences ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
   if (!abCols.has('judge_model')) db.exec('ALTER TABLE ab_preferences ADD COLUMN judge_model TEXT');
   if (!abCols.has('position_outcome')) db.exec('ALTER TABLE ab_preferences ADD COLUMN position_outcome TEXT');
+  const runCols = new Set((db.prepare('PRAGMA table_info(runs)').all() as DbRow[]).map((c) => str(c.name)));
+  if (!runCols.has('matrix_id')) db.exec('ALTER TABLE runs ADD COLUMN matrix_id TEXT');
+  db.exec(`INSERT OR IGNORE INTO model_rate_history (id, model_key, provider, model_id, rates_json, effective_from, created_at)
+    SELECT 'mig_' || model_key || '_' || updated_at, model_key, provider, model_id, rates_json, updated_at, updated_at
+    FROM model_rates WHERE model_key NOT IN (SELECT DISTINCT model_key FROM model_rate_history)`);
 }

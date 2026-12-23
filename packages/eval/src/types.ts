@@ -19,6 +19,7 @@ export type ModelRate = {
   outputPerMillion: number;
   reasoningPerMillion: number;
   localEquivalent?: boolean;
+  effectiveFrom?: string;
   updatedAt?: string;
 };
 
@@ -322,10 +323,19 @@ export type RunSummary = {
   outages?: number;
 };
 
+export type RunProgress = {
+  totalTrials: number;
+  completedTrials: number;
+  failedTrials: number;
+  passedTrials: number;
+  runningTrials: number;
+};
+
 export type EvalRun = {
   id: string;
   track: EvalTrack;
   suiteId?: string;
+  matrixId?: string;
   name: string;
   status: RunStatus;
   gitSha: string;
@@ -339,10 +349,23 @@ export type EvalRun = {
   isBaseline: boolean;
   baselineTag?: string;
   summary?: RunSummary;
+  progress?: RunProgress;
   error?: string;
   createdAt: string;
   startedAt?: string;
   finishedAt?: string;
+};
+
+export type EvalMatrix = {
+  matrixId: string;
+  name: string;
+  track: EvalTrack;
+  suiteId?: string;
+  datasetId: string;
+  datasetVersion: number;
+  status: RunStatus;
+  runs: EvalRun[];
+  createdAt: string;
 };
 
 export type CompatibilityWarning = { code: string; message: string };
@@ -419,6 +442,8 @@ export type RunEvent = {
   runId: string;
   trialId?: string;
   completed?: number;
+  failed?: number;
+  passed?: number;
   total?: number;
   status?: RunStatus | TrialStatus;
   at: string;
@@ -465,6 +490,53 @@ export type AbSourceBreakdown = {
   llm: AbTally;
   agreement?: AbAgreement;
   judges: AbJudgeTally[];
+};
+
+export type BlindVoteWinner = 'a' | 'b' | 'tie';
+
+export type BlindSlotPayload = {
+  turns: number;
+  outcome: { status: string; reason?: string };
+  usage: { input: number; cacheRead: number; output: number };
+  artifacts: Record<string, Array<{ version: number; content: string; verdict?: JsonObject | null }>>;
+};
+
+export type BlindPairItem = {
+  pairToken: string;
+  caseId: string;
+  title: string;
+  positionA: BlindSlotPayload;
+  positionB: BlindSlotPayload;
+  alreadyVoted?: boolean;
+};
+
+export type BlindQueueResponse = {
+  comparisonId: string;
+  datasetId: string;
+  totalCases: number;
+  votedCases: number;
+  items: BlindPairItem[];
+  abBySource: AbSourceBreakdown;
+};
+
+export type BlindRevealIdentity = {
+  runId: string;
+  runName: string;
+  modelLabel: string;
+  role: 'baseline' | 'candidate';
+};
+
+export type BlindVoteReveal = {
+  preference: AbPreference;
+  revealed: {
+    positionA: BlindRevealIdentity;
+    positionB: BlindRevealIdentity;
+    winnerRunId: string | null;
+    winnerName: string | null;
+    winnerModelLabel: string | null;
+  };
+  abBySource: AbSourceBreakdown;
+  agreement?: AbAgreement;
 };
 
 export type AbJudgeCaseResult = {
