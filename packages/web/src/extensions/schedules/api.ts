@@ -9,6 +9,17 @@ export type EventTriggerDef = {
 
 export type TriggerRound = { roundKey: string; count: number; updated: string };
 
+export type RunRecord = {
+  scheduleId: string;
+  occurrence: string;
+  status: string;
+  at: string;
+  sessionKey?: string;
+  detail?: string;
+  durationMs?: number;
+};
+export type RunsPage = { runs: RunRecord[]; nextPageToken?: string };
+
 export type CatalogEvent = { type: string; source: string; description: string; fields: string[] };
 export type CatalogAction = { id: string; app: string; name: string; description: string; params: string[] };
 export type TriggerCatalog = { events: CatalogEvent[]; actions: CatalogAction[] };
@@ -88,6 +99,17 @@ export function schedulePayload(s: ScheduleItem, over: Partial<ScheduleInput> = 
 }
 export const upsertSchedule = async (id: string, body: ScheduleInput) =>
   json<ScheduleItem>(await apiFetch(`apps/schedules/${encodeURIComponent(id)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+export const patchSchedule = async (id: string, body: Partial<ScheduleInput>) =>
+  json<ScheduleItem>(await apiFetch(`apps/schedules/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+export const listScheduleRuns = async (opts: { scheduleId?: string; status?: string; limit?: number; pageToken?: string } = {}): Promise<RunsPage> => {
+  const q = new URLSearchParams();
+  if (opts.scheduleId) q.set('scheduleId', opts.scheduleId);
+  if (opts.status) q.set('status', opts.status);
+  if (opts.limit) q.set('limit', String(opts.limit));
+  if (opts.pageToken) q.set('pageToken', opts.pageToken);
+  const qs = q.toString();
+  return json<RunsPage>(await apiFetch(`apps/schedules/runs${qs ? `?${qs}` : ''}`));
+};
 // A 204 has no body to parse. keepalive lets a DELETE sent as the tab closes outlive the document.
 export const deleteSchedule = async (id: string) => {
   const res = await apiFetch(`apps/schedules/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true });
