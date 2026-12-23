@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
-import { SESSION_KEY, type Caller } from '@quack/catalog';
+import { isModelRef, SESSION_KEY, type Caller } from '@quack/catalog';
 import { safeDecode, safeEqual, sendProblem, type Principal, type TrustLevel } from '@quack/sdk';
 import { PRINCIPAL_HEADER } from '@quack/session';
 import { AgentError } from './process-driver.ts';
@@ -78,8 +78,14 @@ function parseTrustParam(raw: string | null): TrustLevel | undefined {
   throw new AgentError(400, `invalid trust "${raw}"; must be public or private`);
 }
 
+function parseModelParam(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  if (isModelRef(raw)) return raw;
+  throw new AgentError(400, 'model must be "provider/model"');
+}
+
 // Routes /sessions/<url-encoded key>/<path> to the one process that owns that session (DSP-1..4). Holds no domain logic.
-export function sessionPath(url: string | undefined, opts: { parseTrust?: boolean } = {}): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel } | undefined {
+export function sessionPath(url: string | undefined, opts: { parseTrust?: boolean; parseModel?: boolean } = {}): { key: string; path: string; search: string; agent?: string; trust?: TrustLevel; model?: string } | undefined {
   const { pathname, searchParams } = new URL(url ?? '', 'http://distributor');
   const match = /^\/sessions\/([^/]+)(\/.*)$/.exec(pathname);
   if (!match) return undefined;
@@ -88,11 +94,13 @@ export function sessionPath(url: string | undefined, opts: { parseTrust?: boolea
   const workflow = searchParams.get('workflow') || undefined;
   const agent = workflow ?? (searchParams.get('agent') || undefined);
   const trust = opts.parseTrust ? parseTrustParam(searchParams.get('trust')) : undefined;
+  const model = opts.parseModel ? parseModelParam(searchParams.get('model')) : undefined;
   searchParams.delete('agent');
   searchParams.delete('workflow');
   searchParams.delete('trust');
+  searchParams.delete('model');
   const search = searchParams.size ? `?${searchParams}` : '';
-  return { key, path: match[2], search, agent, trust };
+  return { key, path: match[2], search, agent, trust, model };
 }
 
 // Splices a WebSocket upgrade onto the owning session's /ws; the session process speaks the protocol.

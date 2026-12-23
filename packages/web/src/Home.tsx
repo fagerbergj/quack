@@ -38,14 +38,16 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
   };
   const start = async () => {
     let text = draft;
+    const draftModel = !hasHome && pickedModel ? pickedModel : undefined;
     try {
       if (!(await listSessions(`key:${escapeTerm(HOME_KEY)}`)).length) {
         // The distributor refuses a socket for an unknown key, so the first message creates the session; its images follow over the socket.
         if (!draft) return setError('Write a message to start the conversation.');
-        await startSession(HOME_KEY, HOME_AGENT, draft);
+        await startSession(HOME_KEY, HOME_AGENT, draft, draftModel);
         text = '';
+      } else if (draftModel) {
+        await setSessionModel(HOME_KEY, draftModel);
       }
-      if (!hasHome && pickedModel) await setSessionModel(HOME_KEY, pickedModel);
     } catch (err) {
       return setError(err instanceof Error ? err.message : String(err));
     }

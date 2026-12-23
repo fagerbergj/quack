@@ -14,8 +14,9 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
 };
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
-type CaseFilter = 'all' | 'regressed' | 'improved' | 'unchanged';
+type CaseFilter = 'all' | 'regressed' | 'improved' | 'unchanged' | 'other';
 
+const isStandardStatus = (s: string) => s === 'regressed' || s === 'improved' || s === 'unchanged';
 const ROW_BTN = 'focus-ring inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-1.5 text-xs underline hover:bg-soft';
 
 function deltaStyle(raw: number | null, higherIsBetter: boolean): { arrow: string; tone: string } {
@@ -43,21 +44,23 @@ function CaseComparisonSection({ cases, onInspect, onOpenDiff }: {
     regressed: cases.filter((c) => c.status === 'regressed').length,
     improved: cases.filter((c) => c.status === 'improved').length,
     unchanged: cases.filter((c) => c.status === 'unchanged').length,
+    other: cases.filter((c) => !isStandardStatus(c.status)).length,
   };
-  const visible = filter === 'all' ? cases : cases.filter((c) => c.status === filter);
+  const visible = filter === 'all'
+    ? cases
+    : filter === 'other'
+      ? cases.filter((c) => !isStandardStatus(c.status))
+      : cases.filter((c) => c.status === filter);
+  const options: Array<readonly [CaseFilter, string]> = [
+    ['all', `All (${counts.all})`],
+    ['regressed', `Regressions (${counts.regressed})`],
+    ['improved', `Improvements (${counts.improved})`],
+    ['unchanged', `Unchanged (${counts.unchanged})`],
+    ...(counts.other > 0 ? [['other', `Flaky / other (${counts.other})`] as const] : []),
+  ];
   return (
     <div className="flex flex-col gap-2.5">
-      <Segmented
-        label="Filter cases"
-        value={filter}
-        options={[
-          ['all', `All (${counts.all})`],
-          ['regressed', `Regressions (${counts.regressed})`],
-          ['improved', `Improvements (${counts.improved})`],
-          ['unchanged', `Unchanged (${counts.unchanged})`],
-        ]}
-        onChange={setFilter}
-      />
+      <Segmented label="Filter cases" value={filter} options={options} onChange={setFilter} />
       {visible.length === 0 ? (
         <p className="m-0 py-3 text-xs text-muted">No matching cases.</p>
       ) : (

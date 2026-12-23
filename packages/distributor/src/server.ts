@@ -211,8 +211,18 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     if (what !== 'POST /invocations' && (await driver.agentOf(key)) === undefined) throw new AgentError(404, 'no such session');
   }
 
+  // Writes a requested invocation model before driver.ensure launches the session so the first run uses it.
+  async function applyInvocationModel(key: string, model: string | undefined, what: string): Promise<boolean> {
+    if (what !== 'POST /invocations' || model === undefined || !opts.models) return false;
+    const existed = (await driver.agentOf(key)) !== undefined;
+    const why = await opts.models.setSessionModel(key, model, { createDir: true });
+    if (why) throw new AgentError(400, why);
+    repicked.add(key);
+    return !existed;
+  }
+
   // A request in flight keeps its session from idling out, however long it waits on the run.
-  async function withSession(key: string, agent: string | undefined, what: string, use: (url: string) => Promise<void>, trust?: TrustLevel) {
+  async function withSession(key: string, agent: string | undefined, what: string, use: (url: string) => Promise<void>, trust?: TrustLevel, model?: string) {
     lastUse.set(key, now());
     hold(key, 1);
     let admitted = false;
@@ -223,8 +233,15 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
       admitted = true;
       await mustExist(key, what);
       await switchRole(key, agent, what);
+      const preCreated = await applyInvocationModel(key, model, what);
       if (what === 'POST /invocations') await restartForPick(key).catch(() => false);
-      const url = await driver.ensure(key, agent, trust);
+      let url: string;
+      try {
+        url = await driver.ensure(key, agent, trust);
+      } catch (err) {
+        if (preCreated && (await driver.agentOf(key)) === undefined) await opts.models?.discardUnboundModel(key);
+        throw err;
+      }
       arm(key, undefined);
       await use(url);
     } finally {
@@ -390,15 +407,15 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     try {
       if (await ownRoute(req, res, who)) return;
       if (!/^\/sessions\/[^/]+\//.test(req.url ?? '')) return sendProblem(res, 404, 'not found');
-      const target = sessionPath(req.url, { parseTrust: true });
+      const target = sessionPath(req.url, { parseTrust: true, parseModel: true });
       if (!target) return sendProblem(res, 400, 'invalid session key');
-      const { key, path, search, agent, trust } = target;
+      const { key, path, search, agent, trust, model } = target;
       if (req.method === 'GET' && path === '/approvals') return await peekApprovals(key, search, res);
       if (req.method === 'GET' && path === '/export') return await exportRoute(key, agent, res);
       await withSession(key, agent, `${req.method} ${path}`, async (url) => {
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : new Uint8Array(await readBody(req));
         await forward(url + path + search, req.method ?? 'GET', body, res, upstream(key, service ? undefined : who));
-      }, trust);
+      }, trust, model);
     } catch (err) {
       sendProblem(res, errorStatus(err), err instanceof Error ? err.message : String(err));
     }

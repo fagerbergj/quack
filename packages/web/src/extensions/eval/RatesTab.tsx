@@ -12,119 +12,127 @@ const SAMPLE_CACHE = 100_000;
 const SAMPLE_OUT = 20_000;
 const SAMPLE_LABEL = 'Est. /100k in + 100k cache + 20k out';
 
-function estimateSampleCost(inRate: string, cacheRate: string, outRate: string): number {
+type RateDraft = { inRate: string; cacheRate: string; outRate: string; localEq: boolean; saved: boolean };
+type RateItemProps = { row: DeploymentModelRow; draft: RateDraft; onChange: (patch: Partial<RateDraft>) => void; onSave: () => void };
+
+const initialDraft = (row: DeploymentModelRow): RateDraft => ({
+  inRate: String(row.rate?.inputPerMillion ?? 0),
+  cacheRate: String(row.rate?.cacheReadPerMillion ?? 0),
+  outRate: String(row.rate?.outputPerMillion ?? 0),
+  localEq: Boolean(row.rate?.localEquivalent),
+  saved: false,
+});
+
+function estimateSampleCost(draft: RateDraft): number {
   const clean = (v: string) => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : 0;
   };
-  return (clean(inRate) * SAMPLE_IN + clean(cacheRate) * SAMPLE_CACHE + clean(outRate) * SAMPLE_OUT) / 1_000_000;
+  return (clean(draft.inRate) * SAMPLE_IN + clean(draft.cacheRate) * SAMPLE_CACHE + clean(draft.outRate) * SAMPLE_OUT) / 1_000_000;
 }
 
-function useRateEditor(row: DeploymentModelRow, reload: () => void, setError: (m: string) => void) {
-  const [inRate, setInRate] = useState(String(row.rate?.inputPerMillion ?? 0));
-  const [outRate, setOutRate] = useState(String(row.rate?.outputPerMillion ?? 0));
-  const [cacheRate, setCacheRate] = useState(String(row.rate?.cacheReadPerMillion ?? 0));
-  const [localEq, setLocalEq] = useState(Boolean(row.rate?.localEquivalent));
-  const [saved, setSaved] = useState(false);
-
-  const save = async () => {
-    try {
-      await saveModelRate({
-        provider: row.provider, modelId: row.modelId,
-        inputPerMillion: Number(inRate) || 0, cacheReadPerMillion: Number(cacheRate) || 0,
-        cacheWritePerMillion: row.rate?.cacheWritePerMillion ?? 0,
-        outputPerMillion: Number(outRate) || 0,
-        reasoningPerMillion: row.rate?.reasoningPerMillion ?? 0,
-        localEquivalent: localEq,
-      });
-      setSaved(true);
-      reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-
-  const est = fmtCost(estimateSampleCost(inRate, cacheRate, outRate));
-  return {
-    inRate, outRate, cacheRate, localEq, saved, est, save,
-    setIn: (v: string) => (setInRate(v), setSaved(false)),
-    setCache: (v: string) => (setCacheRate(v), setSaved(false)),
-    setOut: (v: string) => (setOutRate(v), setSaved(false)),
-    setLocal: (v: boolean) => (setLocalEq(v), setSaved(false)),
-  };
-}
-
-function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: () => void; setError: (m: string) => void }) {
-  const ed = useRateEditor(row, reload, setError);
+function RateRow({ row, draft, onChange, onSave }: RateItemProps) {
+  const est = fmtCost(estimateSampleCost(draft));
   return (
     <tr>
       <td className="py-2.5 pr-3 font-mono text-[13px] font-medium text-ink whitespace-nowrap">
         {row.provider}/{row.modelId}
       </td>
       <td className="py-2.5 pr-2">
-        <input aria-label="In $/1M" type="number" step="0.01" value={ed.inRate} onChange={(e) => ed.setIn(e.target.value)} className={NUM_INPUT} />
+        <input aria-label="In $/1M" type="number" step="0.01" value={draft.inRate} onChange={(e) => onChange({ inRate: e.target.value })} className={NUM_INPUT} />
       </td>
       <td className="py-2.5 pr-2">
-        <input aria-label="Cache $/1M" type="number" step="0.01" value={ed.cacheRate} onChange={(e) => ed.setCache(e.target.value)} className={NUM_INPUT} />
+        <input aria-label="Cache $/1M" type="number" step="0.01" value={draft.cacheRate} onChange={(e) => onChange({ cacheRate: e.target.value })} className={NUM_INPUT} />
       </td>
       <td className="py-2.5 pr-2">
-        <input aria-label="Out $/1M" type="number" step="0.01" value={ed.outRate} onChange={(e) => ed.setOut(e.target.value)} className={NUM_INPUT} />
+        <input aria-label="Out $/1M" type="number" step="0.01" value={draft.outRate} onChange={(e) => onChange({ outRate: e.target.value })} className={NUM_INPUT} />
       </td>
       <td className="py-2.5 pr-3 text-right font-mono text-xs tabular-nums text-ink-2 whitespace-nowrap" title={SAMPLE_LABEL}>
-        {ed.est}
+        {est}
       </td>
       <td className="py-2.5 pr-3 text-center">
-        <input type="checkbox" aria-label="Local equivalent" checked={ed.localEq} onChange={(e) => ed.setLocal(e.target.checked)} className="size-4 cursor-pointer accent-accent" />
+        <input type="checkbox" aria-label="Local equivalent" checked={draft.localEq} onChange={(e) => onChange({ localEq: e.target.checked })} className="size-4 cursor-pointer accent-accent" />
       </td>
       <td className="py-2.5 text-right whitespace-nowrap">
         <div className="inline-flex items-center gap-2">
-          {ed.saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
-          <Button size="sm" onClick={ed.save}>Save</Button>
+          {draft.saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
+          <Button size="sm" onClick={onSave}>Save</Button>
         </div>
       </td>
     </tr>
   );
 }
 
-function RateCard({ row, reload, setError }: { row: DeploymentModelRow; reload: () => void; setError: (m: string) => void }) {
-  const ed = useRateEditor(row, reload, setError);
+function RateCard({ row, draft, onChange, onSave }: RateItemProps) {
+  const est = fmtCost(estimateSampleCost(draft));
   const name = `${row.provider}/${row.modelId}`;
   return (
     <Card className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="font-mono text-[13.5px] font-semibold text-ink [overflow-wrap:anywhere]">{name}</span>
-        <span className="font-mono text-xs tabular-nums text-ink-2">{SAMPLE_LABEL}: <strong className="text-ink">{ed.est}</strong></span>
+        <span className="font-mono text-xs tabular-nums text-ink-2">{SAMPLE_LABEL}: <strong className="text-ink">{est}</strong></span>
       </div>
       <div className="grid grid-cols-1 gap-2.5">
         <label className="flex flex-col gap-1 text-xs font-medium text-muted">
           In $/1M
-          <input type="number" step="0.01" value={ed.inRate} onChange={(e) => ed.setIn(e.target.value)} className={CARD_INPUT} />
+          <input type="number" step="0.01" value={draft.inRate} onChange={(e) => onChange({ inRate: e.target.value })} className={CARD_INPUT} />
         </label>
         <label className="flex flex-col gap-1 text-xs font-medium text-muted">
           Cache $/1M
-          <input type="number" step="0.01" value={ed.cacheRate} onChange={(e) => ed.setCache(e.target.value)} className={CARD_INPUT} />
+          <input type="number" step="0.01" value={draft.cacheRate} onChange={(e) => onChange({ cacheRate: e.target.value })} className={CARD_INPUT} />
         </label>
         <label className="flex flex-col gap-1 text-xs font-medium text-muted">
           Out $/1M
-          <input type="number" step="0.01" value={ed.outRate} onChange={(e) => ed.setOut(e.target.value)} className={CARD_INPUT} />
+          <input type="number" step="0.01" value={draft.outRate} onChange={(e) => onChange({ outRate: e.target.value })} className={CARD_INPUT} />
         </label>
       </div>
       <div className="flex items-center justify-between gap-2 pt-1">
         <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs font-medium text-ink-2">
-          <input type="checkbox" checked={ed.localEq} onChange={(e) => ed.setLocal(e.target.checked)} className="size-4 cursor-pointer accent-accent" />
+          <input type="checkbox" checked={draft.localEq} onChange={(e) => onChange({ localEq: e.target.checked })} className="size-4 cursor-pointer accent-accent" />
           Local equivalent
         </label>
         <div className="inline-flex items-center gap-2">
-          {ed.saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
-          <Button size="sm" onClick={ed.save}>Save</Button>
+          {draft.saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
+          <Button size="sm" onClick={onSave}>Save</Button>
         </div>
       </div>
     </Card>
   );
 }
 
+// Lifted above the viewport branch so resizing across 640px preserves unsaved rate edits.
+function useRatesDrafts(reload: () => void, setError: (m: string) => void) {
+  const [drafts, setDrafts] = useState<Record<string, RateDraft>>({});
+  const keyOf = (row: DeploymentModelRow) => `${row.provider}/${row.modelId}`;
+  const draftOf = (row: DeploymentModelRow) => drafts[keyOf(row)] ?? initialDraft(row);
+  const update = (row: DeploymentModelRow, patch: Partial<RateDraft>) => {
+    const key = keyOf(row);
+    setDrafts((prev) => ({ ...prev, [key]: { ...(prev[key] ?? initialDraft(row)), ...patch, saved: false } }));
+  };
+  const save = async (row: DeploymentModelRow) => {
+    const d = draftOf(row);
+    const key = keyOf(row);
+    try {
+      await saveModelRate({
+        provider: row.provider, modelId: row.modelId,
+        inputPerMillion: Number(d.inRate) || 0, cacheReadPerMillion: Number(d.cacheRate) || 0,
+        cacheWritePerMillion: row.rate?.cacheWritePerMillion ?? 0,
+        outputPerMillion: Number(d.outRate) || 0,
+        reasoningPerMillion: row.rate?.reasoningPerMillion ?? 0,
+        localEquivalent: d.localEq,
+      });
+      setDrafts((prev) => ({ ...prev, [key]: { ...(prev[key] ?? initialDraft(row)), saved: true } }));
+      reload();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+  return { keyOf, draftOf, update, save };
+}
+
 export function RatesTab({ models, reload, setError, onBack }: { models: DeploymentModelRow[]; reload: () => void; setError: (m: string) => void; onBack: () => void }) {
   const isSm = useMedia('(min-width: 640px)');
+  const { keyOf, draftOf, update, save } = useRatesDrafts(reload, setError);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Model rates" back={{ label: 'Evals', onClick: onBack }} />
@@ -148,13 +156,13 @@ export function RatesTab({ models, reload, setError, onBack }: { models: Deploym
               </tr>
             </thead>
             <tbody className="divide-y divide-line [&>tr>td:first-child]:pl-4 [&>tr>td:last-child]:pr-4">
-              {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
+              {models.map((m) => <RateRow key={keyOf(m)} row={m} draft={draftOf(m)} onChange={(p) => update(m, p)} onSave={() => void save(m)} />)}
             </tbody>
           </table>
         </Card>
       ) : (
         <div className="flex flex-col gap-3 sm:hidden">
-          {models.map((m) => <RateCard key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
+          {models.map((m) => <RateCard key={keyOf(m)} row={m} draft={draftOf(m)} onChange={(p) => update(m, p)} onSave={() => void save(m)} />)}
         </div>
       )}
     </div>

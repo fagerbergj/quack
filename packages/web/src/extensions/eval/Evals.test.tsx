@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
@@ -535,7 +535,7 @@ describe('Evals', () => {
     expect(options).toEqual(['quack', 'sleeper.lineup']);
   });
 
-  test('ComparisonView filters cases by status bucket and pairs delta colors with directional arrows', async () => {
+  test('ComparisonView filters cases by status bucket including Flaky / other and pairs delta colors with directional arrows', async () => {
     routes['POST /apps/eval/comparisons'] = {
       ...REPORT,
       verdict: 'mixed',
@@ -544,6 +544,8 @@ describe('Evals', () => {
         { caseId: 'c1', title: 'Case Regressed', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineActiveMs: 120, candidateActiveMs: 140 },
         { caseId: 'c2', title: 'Case Improved', status: 'improved', baselinePassRate: 0, candidatePassRate: 1, baselineActiveMs: 200, candidateActiveMs: 150 },
         { caseId: 'c3', title: 'Case Same', status: 'unchanged', baselinePassRate: 1, candidatePassRate: 1, baselineActiveMs: 100, candidateActiveMs: 100 },
+        { caseId: 'c4', title: 'Case Flaky', status: 'flaky', baselinePassRate: 0.5, candidatePassRate: 0.5, baselineActiveMs: 110, candidateActiveMs: 115 },
+        { caseId: 'c5', title: 'Case New', status: 'only-candidate', baselinePassRate: null, candidatePassRate: 1, baselineActiveMs: 0, candidateActiveMs: 90 },
       ],
     };
     render(<Evals rows={undefined} />);
@@ -569,15 +571,16 @@ describe('Evals', () => {
     expect(region).toHaveTextContent('▲ improved');
 
     const group = screen.getByRole('group', { name: 'Filter cases' });
-    expect(group).toHaveTextContent('All (3)');
+    expect(group).toHaveTextContent('All (5)');
     expect(group).toHaveTextContent('Regressions (1)');
     expect(group).toHaveTextContent('Improvements (1)');
     expect(group).toHaveTextContent('Unchanged (1)');
+    expect(group).toHaveTextContent('Flaky / other (2)');
 
     fireEvent.click(screen.getByRole('button', { name: 'Regressions (1)' }));
     expect(screen.getByText('Case Regressed')).toBeInTheDocument();
     expect(screen.queryByText('Case Improved')).toBeNull();
-    expect(screen.queryByText('Case Same')).toBeNull();
+    expect(screen.queryByText('Case Flaky')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Improvements (1)' }));
     expect(screen.getByText('Case Improved')).toBeInTheDocument();
@@ -586,6 +589,11 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unchanged (1)' }));
     expect(screen.getByText('Case Same')).toBeInTheDocument();
     expect(screen.queryByText('Case Improved')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Flaky / other (2)' }));
+    expect(screen.getByText('Case Flaky')).toBeInTheDocument();
+    expect(screen.getByText('Case New')).toBeInTheDocument();
+    expect(screen.queryByText('Case Regressed')).toBeNull();
   });
 
   test('RatesTab shows live sample cost preview on desktop table and reflows to stacked cards on mobile', async () => {
@@ -619,5 +627,43 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ outputPerMillion: 20 }));
     expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+  });
+
+  test('RatesTab preserves unsaved edits when resizing across the 640px breakpoint', async () => {
+    let isWide = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      get matches() { return q.includes('coarse') ? !isWide : isWide; },
+      addEventListener: (_: string, fn: () => void) => { listeners.add(fn); },
+      removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn); },
+    }));
+    const resizeTo = (wide: boolean) => act(() => {
+      isWide = wide;
+      listeners.forEach((fn) => fn());
+    });
+
+    render(<Evals rows={undefined} />);
+    await screen.findByText('judge-suite');
+    openMenuItem('Eval actions', 'Model rates');
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '4.5' } });
+    fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '12' } });
+    expect(screen.getByText('$0.70')).toBeInTheDocument();
+
+    // Cross below 640px into mobile cards: unsaved edits and live preview survive.
+    resizeTo(false);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
+    expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
+    expect(screen.getByText('$0.70')).toBeInTheDocument();
+
+    // Cross back above 640px into desktop table and save the preserved edits.
+    resizeTo(true);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
+    expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ inputPerMillion: 4.5, outputPerMillion: 12 }));
   });
 });

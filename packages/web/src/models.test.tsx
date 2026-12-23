@@ -147,9 +147,8 @@ test('the Settings page names a refused default', async () => {
   expect(select).toHaveValue('local/flash');
 });
 
-test('the Home composer lets users pick a model before creating home:main and applies it on submit', async () => {
-  routes['POST /sessions/home%3Amain/invocations?agent=quack'] = { status: 'accepted' };
-  routes['PATCH /sessions/home%3Amain'] = { key: 'home:main', model: 'local/big', resolvedModel: 'local/big' };
+test('the Home composer passes a non-default draft model on the creating invocation so the first run uses it', async () => {
+  routes['POST /sessions/home%3Amain/invocations?agent=quack&model=local%2Fbig'] = { status: 'accepted' };
   render(<App />);
   const picker = await screen.findByRole('combobox', { name: 'Model:' });
   await waitFor(() => expect(picker).toHaveValue('local/flash'));
@@ -162,8 +161,21 @@ test('the Home composer lets users pick a model before creating home:main and ap
   await userEvent.type(screen.getByRole('textbox', { name: 'What do you need?' }), 'start with big');
   await userEvent.click(screen.getByRole('button', { name: 'Send' }));
   await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
-  expect(fetchMock.mock.calls.some(([u, i]) => i?.method === 'POST' && String(u).includes('home%3Amain/invocations'))).toBe(true);
-  expect(patches('sessions/home%3Amain')).toEqual([{ model: 'local/big' }]);
+  expect(fetchMock.mock.calls.some(([u, i]) => i?.method === 'POST' && String(u) === 'sessions/home%3Amain/invocations?agent=quack&model=local%2Fbig')).toBe(true);
+  expect(patches('sessions/home%3Amain')).toEqual([]);
+});
+
+test('a refused Home draft model surfaces the error before any invocation or navigation', async () => {
+  routes['POST /sessions/home%3Amain/invocations?agent=quack&model=local%2Fbig'] = new Fail(400, { detail: 'model local/big is not available' });
+  render(<App />);
+  const picker = await screen.findByRole('combobox', { name: 'Model:' });
+  await waitFor(() => expect(picker).toHaveValue('local/flash'));
+  await userEvent.selectOptions(picker, 'local/big');
+  await userEvent.type(screen.getByRole('textbox', { name: 'What do you need?' }), 'retry safely');
+  await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('model local/big is not available');
+  expect(FakeSocket.all).toEqual([]);
+  expect(screen.getByRole('textbox', { name: 'What do you need?' })).toHaveValue('retry safely');
 });
 
 test('the Home composer binds ModelPicker directly to home:main once the session exists', async () => {
