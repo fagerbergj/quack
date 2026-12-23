@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqlite } from '@quack/sdk';
-import type { DiagnosticCategory, DiagnosticSeverity, DoctorIncident, DoctorOccurrence, IncidentStatus, SessionScanInput } from './types.ts';
+import { classifyAudience, OPERATOR_CATEGORIES } from './classify.ts';
+import type { DiagnosticCategory, DiagnosticSeverity, DoctorIncident, DoctorOccurrence, IncidentAudience, IncidentStatus, SessionScanInput } from './types.ts';
+
+const OP_CAT_SQL = OPERATOR_CATEGORIES.map((c) => `'${c}'`).join(', ');
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS scanned_sessions (
@@ -27,6 +30,7 @@ CREATE TABLE IF NOT EXISTS incidents (
   status TEXT NOT NULL DEFAULT 'open',
   ack_note TEXT,
   acked_at INTEGER,
+  fix_session_key TEXT,
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS occurrences (
@@ -48,22 +52,27 @@ type DbRow = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const num = (v: unknown) => (typeof v === 'number' ? v : Number(v ?? 0));
 
-const toIncident = (r: DbRow): DoctorIncident => ({
-  fingerprint: str(r.fingerprint),
-  category: str(r.category) as DiagnosticCategory,
-  severity: str(r.severity) as DiagnosticSeverity,
-  tool: str(r.tool),
-  title: str(r.title),
-  sampleExcerpt: str(r.sample_excerpt),
-  firstSeen: num(r.first_seen),
-  lastSeen: num(r.last_seen),
-  count: num(r.count),
-  sessionCount: num(r.session_count),
-  silentSuccessCount: num(r.silent_success_count),
-  status: str(r.status) as IncidentStatus,
-  ackNote: typeof r.ack_note === 'string' ? r.ack_note : null,
-  ackedAt: typeof r.acked_at === 'number' ? r.acked_at : null,
-});
+const toIncident = (r: DbRow): DoctorIncident => {
+  const category = str(r.category) as DiagnosticCategory;
+  return {
+    fingerprint: str(r.fingerprint),
+    category,
+    audience: classifyAudience(category),
+    severity: str(r.severity) as DiagnosticSeverity,
+    tool: str(r.tool),
+    title: str(r.title),
+    sampleExcerpt: str(r.sample_excerpt),
+    firstSeen: num(r.first_seen),
+    lastSeen: num(r.last_seen),
+    count: num(r.count),
+    sessionCount: num(r.session_count),
+    silentSuccessCount: num(r.silent_success_count),
+    status: str(r.status) as IncidentStatus,
+    ackNote: typeof r.ack_note === 'string' ? r.ack_note : null,
+    ackedAt: typeof r.acked_at === 'number' ? r.acked_at : null,
+    fixSessionKey: typeof r.fix_session_key === 'string' ? r.fix_session_key : null,
+  };
+};
 
 const toOccurrence = (r: DbRow): DoctorOccurrence => ({
   fingerprint: str(r.fingerprint),
@@ -78,6 +87,7 @@ export type IncidentFilter = {
   status?: IncidentStatus;
   severity?: DiagnosticSeverity;
   category?: DiagnosticCategory;
+  audience?: IncidentAudience;
   since?: number;
   limit?: number;
 };
@@ -118,6 +128,8 @@ function pruneStaleOccurrences(db: DatabaseSync, sessionKey: string, events: Ses
 /** Opens the SQLite incident store for the doctor extension. */
 export function openDoctorDb(dbPath: string) {
   const db = openSqlite(dbPath, SCHEMA);
+  const incCols = new Set((db.prepare('PRAGMA table_info(incidents)').all() as DbRow[]).map((c) => str(c.name)));
+  if (!incCols.has('fix_session_key')) db.exec('ALTER TABLE incidents ADD COLUMN fix_session_key TEXT');
 
   function getScanned(sessionKey: string): { contentHash: string; scannedAt: number } | undefined {
     const r = db.prepare('SELECT content_hash, scanned_at FROM scanned_sessions WHERE session_key = ?').get(sessionKey) as DbRow | undefined;
@@ -158,7 +170,7 @@ export function openDoctorDb(dbPath: string) {
           if (ev.severity === 'critical') newCritical.push(ev.fingerprint);
         } else if (inserted.changes > 0 && str(existing.status) !== 'open' && ev.seenAt > num(existing.acked_at)) {
           // A previously acknowledged or resolved incident recurred on newer activity: reopen it.
-          db.prepare("UPDATE incidents SET status = 'open', ack_note = NULL, acked_at = NULL, updated_at = ? WHERE fingerprint = ?")
+          db.prepare("UPDATE incidents SET status = 'open', ack_note = NULL, acked_at = NULL, fix_session_key = NULL, updated_at = ? WHERE fingerprint = ?")
             .run(scan.scannedAt, ev.fingerprint);
           if (ev.severity === 'critical' || str(existing.severity) === 'critical') newCritical.push(ev.fingerprint);
         }
@@ -179,6 +191,8 @@ export function openDoctorDb(dbPath: string) {
     if (filter.status) { clauses.push('status = ?'); params.push(filter.status); }
     if (filter.severity) { clauses.push('severity = ?'); params.push(filter.severity); }
     if (filter.category) { clauses.push('category = ?'); params.push(filter.category); }
+    if (filter.audience === 'operator') clauses.push(`category IN (${OP_CAT_SQL})`);
+    else if (filter.audience === 'internal') clauses.push(`category NOT IN (${OP_CAT_SQL})`);
     if (filter.since !== undefined) { clauses.push('last_seen >= ?'); params.push(filter.since); }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const limit = Math.min(200, Math.max(1, filter.limit ?? 50));
@@ -207,19 +221,29 @@ export function openDoctorDb(dbPath: string) {
     return res.changes > 0;
   }
 
+  function setFixSession(fingerprint: string, sessionKey: string, atMs: number): boolean {
+    const res = db.prepare('UPDATE incidents SET fix_session_key = ?, updated_at = ? WHERE fingerprint = ?')
+      .run(sessionKey, atMs, fingerprint);
+    return res.changes > 0;
+  }
+
   function summary(sinceMs?: number) {
     const open = listIncidents({ status: 'open', since: sinceMs, limit: 100 });
     const countRow = (sinceMs !== undefined
       ? db.prepare(`
           SELECT count(*) AS total,
                  sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
-                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn
+                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn,
+                 sum(CASE WHEN category IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS op,
+                 sum(CASE WHEN category NOT IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS internal
           FROM incidents WHERE status = 'open' AND last_seen >= ?
         `).get(sinceMs)
       : db.prepare(`
           SELECT count(*) AS total,
                  sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
-                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn
+                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn,
+                 sum(CASE WHEN category IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS op,
+                 sum(CASE WHEN category NOT IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS internal
           FROM incidents WHERE status = 'open'
         `).get()) as DbRow;
     const scannedRow = (sinceMs !== undefined
@@ -231,6 +255,8 @@ export function openDoctorDb(dbPath: string) {
       openTotal: num(countRow.total),
       openCritical: num(countRow.crit),
       openWarn: num(countRow.warn),
+      openOperator: num(countRow.op),
+      openInternal: num(countRow.internal),
       incidents: open,
     };
   }
@@ -243,6 +269,7 @@ export function openDoctorDb(dbPath: string) {
     listOccurrences,
     listSessionOccurrences,
     ackIncident,
+    setFixSession,
     summary,
     close: () => db.close(),
   };

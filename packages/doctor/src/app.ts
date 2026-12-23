@@ -5,12 +5,13 @@ import { openDoctorDb } from './db.ts';
 import { runProbes } from './probes.ts';
 import { createScanner, type ScanHints } from './scanner.ts';
 import { doctorMcpTools } from './tools.ts';
-import type { DiagnosticCategory, DiagnosticSeverity, DoctorSettings, IncidentStatus } from './types.ts';
+import type { DiagnosticCategory, DiagnosticSeverity, DoctorSettings, IncidentAudience, IncidentStatus } from './types.ts';
 
 const http = serviceHttp();
 const STATUS_SET = new Set<IncidentStatus>(['open', 'acknowledged', 'resolved']);
 const SEVERITY_SET = new Set<DiagnosticSeverity>(['critical', 'warn', 'info']);
 const CATEGORY_SET = new Set<DiagnosticCategory>(['auth', 'quota', 'connection', 'sandbox_env', 'tool_error', 'model_fault', 'judge_outage', 'loop_guard']);
+const AUDIENCE_SET = new Set<IncidentAudience>(['operator', 'internal']);
 
 export function doctorSettingsProblems(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
@@ -34,6 +35,28 @@ const parsePosInt = (raw: string | null, fallback: number) => {
   const n = Number(raw);
   return Number.isInteger(n) && n > 0 ? n : undefined;
 };
+
+function parseEnum<T extends string>(raw: string | null, valid: ReadonlySet<T>): T | null | undefined {
+  if (!raw) return undefined;
+  return valid.has(raw as T) ? (raw as T) : null;
+}
+
+function parseIncidentQuery(url: URL, defaultWindowHours: number, nowMs: number) {
+  const status = parseEnum(url.searchParams.get('status'), STATUS_SET);
+  if (status === null) return 'invalid status';
+  const severity = parseEnum(url.searchParams.get('severity'), SEVERITY_SET);
+  if (severity === null) return 'invalid severity';
+  const category = parseEnum(url.searchParams.get('category'), CATEGORY_SET);
+  if (category === null) return 'invalid category';
+  const audience = parseEnum(url.searchParams.get('audience'), AUDIENCE_SET);
+  if (audience === null) return 'invalid audience';
+  const windowHours = parsePosInt(url.searchParams.get('windowHours'), defaultWindowHours);
+  if (!windowHours) return 'windowHours must be a positive integer';
+  const limit = parsePosInt(url.searchParams.get('limit'), 50);
+  if (!limit) return 'limit must be a positive integer';
+  const since = url.searchParams.has('windowHours') ? nowMs - windowHours * 3_600_000 : undefined;
+  return { status, severity, category, audience, since, limit };
+}
 
 async function readJsonBody(req: IncomingMessage, res: ServerResponse, optional = false): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
   try {
@@ -104,18 +127,33 @@ export function createDoctorApp(
   }
 
   function handleListIncidents(url: URL, res: ServerResponse) {
-    const status = url.searchParams.get('status') ?? undefined;
-    const severity = url.searchParams.get('severity') ?? undefined;
-    const category = url.searchParams.get('category') ?? undefined;
-    if (status && !STATUS_SET.has(status as IncidentStatus)) return sendProblem(res, 400, 'invalid status');
-    if (severity && !SEVERITY_SET.has(severity as DiagnosticSeverity)) return sendProblem(res, 400, 'invalid severity');
-    if (category && !CATEGORY_SET.has(category as DiagnosticCategory)) return sendProblem(res, 400, 'invalid category');
-    const windowHours = parsePosInt(url.searchParams.get('windowHours'), defaultWindowHours);
-    if (!windowHours) return sendProblem(res, 400, 'windowHours must be a positive integer');
-    const limit = parsePosInt(url.searchParams.get('limit'), 50);
-    if (!limit) return sendProblem(res, 400, 'limit must be a positive integer');
-    const since = url.searchParams.has('windowHours') ? now() - windowHours * 3_600_000 : undefined;
-    http.send(res, 200, { incidents: db.listIncidents({ status: status as IncidentStatus | undefined, severity: severity as DiagnosticSeverity | undefined, category: category as DiagnosticCategory | undefined, since, limit }) });
+    const parsed = parseIncidentQuery(url, defaultWindowHours, now());
+    if (typeof parsed === 'string') return sendProblem(res, 400, parsed);
+    http.send(res, 200, { incidents: db.listIncidents(parsed) });
+  }
+
+  async function handleFixPr(fp: string, res: ServerResponse) {
+    const inc = db.getIncident(fp);
+    if (!inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+    const occurrences = db.listOccurrences(inc.fingerprint, 5);
+    const evidence = occurrences.length
+      ? occurrences.map((o) => `- session \`${o.sessionKey}\` (${o.tool}, ${o.outcome}): ${o.excerpt}`).join('\n')
+      : `- sample (${inc.tool}): ${inc.sampleExcerpt}`;
+    const session = `impl:doctor-${inc.fingerprint}`;
+    const title = `Fix: ${inc.title}`;
+    const input = [
+      `Load the implementer skill and investigate and fix the defect in \`fagerbergj/quack\` for doctor incident \`${inc.fingerprint}\` ("${inc.title}", category: ${inc.category}, severity: ${inc.severity}, tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions).`,
+      `Verbatim evidence and affected session keys:\n${evidence}`,
+      'Reproduce the defect with a regression test, implement the minimal root-cause fix, verify tests, typecheck, linters, and sloplint, and open a PR citing the verbatim evidence and affected session keys.',
+    ].join('\n\n');
+    const reply = await submitToSession(
+      ctx.distributorUrl,
+      { key: session, agent: 'quack', title, requestId: `doctor-fix:${randomUUID().slice(0, 8)}`, input },
+      ctx.fetch,
+    );
+    if (!reply.ok) return sendProblem(res, 502, `could not start fix session: HTTP ${reply.status}`);
+    db.setFixSession(inc.fingerprint, session, now());
+    http.send(res, 202, { session, title });
   }
 
   async function handleIncidentRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -124,6 +162,14 @@ export function createDoctorApp(
       if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
       const fp = safeDecode(ackMatch[1]!);
       if (fp) await handleAck(fp, req, res);
+      else sendProblem(res, 400, 'invalid fingerprint');
+      return true;
+    }
+    const fixMatch = /^\/incidents\/([^/]+)\/fix-pr$/.exec(pathname);
+    if (fixMatch) {
+      if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
+      const fp = safeDecode(fixMatch[1]!);
+      if (fp) await handleFixPr(fp, res);
       else sendProblem(res, 400, 'invalid fingerprint');
       return true;
     }

@@ -1,5 +1,5 @@
 export { createDoctorApp, doctorSettingsProblems, type DoctorApp, type DoctorAppOverrides } from './app.ts';
-export { classifyError, extractDiagnostics, fingerprintError, normalizeErrorText, type ExportedArtifact, type ExportedSession, type ExportedTranscriptEntry } from './classify.ts';
+export { classifyAudience, classifyError, extractDiagnostics, fingerprintError, normalizeErrorText, OPERATOR_CATEGORIES, type ExportedArtifact, type ExportedSession, type ExportedTranscriptEntry } from './classify.ts';
 export { openDoctorDb, type DoctorDb, type IncidentFilter } from './db.ts';
 export { manifest } from './manifest.ts';
 export { runProbes, type ProbeInput } from './probes.ts';
@@ -15,6 +15,7 @@ export type {
   DoctorProbeResult,
   DoctorReport,
   DoctorSettings,
+  IncidentAudience,
   IncidentStatus,
   ProbeStatus,
   SessionScanInput,

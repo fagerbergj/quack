@@ -15,6 +15,8 @@ export type DoctorToolDeps = {
     openTotal: number;
     openCritical: number;
     openWarn: number;
+    openOperator: number;
+    openInternal: number;
     incidents: DoctorIncident[];
   };
   evidence: (opts: { fingerprint?: string; sessionKey?: string; limit?: number }) => {
