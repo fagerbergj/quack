@@ -1,7 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
 import { StatusMark } from '../../StatusIcon.tsx';
-import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Meter, Textarea } from '../../ui/index.ts';
 import { cancelEvalRun, compareEvalRuns, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
@@ -34,30 +34,32 @@ function buildJudgeSubject(fields: LaunchFields) {
 const buildSubject = (track: EvalTrack, fields: LaunchFields) => (track === 'agent' ? buildAgentSubject(fields) : buildJudgeSubject(fields));
 
 export function useWatchActiveRun(runs: EvalRun[], reload: () => void) {
-  const activeId = runs.find((r) => r.status === 'queued' || r.status === 'running')?.id;
+  const activeKey = runs.filter((r) => r.status === 'queued' || r.status === 'running').map((r) => r.id).sort().join(',');
   useEffect(() => {
-    if (!activeId || typeof EventSource === 'undefined') return;
-    let es: EventSource | undefined;
-    let retry: ReturnType<typeof setTimeout> | undefined;
+    if (!activeKey || typeof EventSource === 'undefined') return;
+    const ids = activeKey.split(',');
+    const sources: EventSource[] = [];
+    const timers: Array<ReturnType<typeof setTimeout>> = [];
     let live = true;
-    const open = () => {
+    const open = (id: string) => {
       if (!live) return;
-      es = new EventSource(`apps/eval/runs/${encodeURIComponent(activeId)}/watch`);
+      const es = new EventSource(`apps/eval/runs/${encodeURIComponent(id)}/watch`);
+      sources.push(es);
       es.addEventListener('update', () => reload());
       es.onerror = () => {
-        if (es?.readyState === EventSource.CLOSED && live) {
+        if (es.readyState === EventSource.CLOSED && live) {
           void probeSignIn();
-          retry = setTimeout(open, REOPEN_MS);
+          timers.push(setTimeout(() => open(id), REOPEN_MS));
         }
       };
     };
-    open();
+    for (const id of ids) open(id);
     return () => {
       live = false;
-      clearTimeout(retry);
-      es?.close();
+      for (const t of timers) clearTimeout(t);
+      for (const es of sources) es.close();
     };
-  }, [activeId, reload]);
+  }, [activeKey, reload]);
 }
 
 function sameCompareScope(a: EvalRun, b: EvalRun): boolean {
@@ -253,9 +255,38 @@ function RunMenu({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline 
   );
 }
 
+function progressDetail(status: string, total: number, done: number, passed: number, failed: number): string {
+  if (total <= 0) return status === 'running' ? 'Starting trials…' : 'Waiting in queue';
+  const pct = Math.round((done / total) * 100);
+  const parts = [`${done}/${total} trials`, `${pct}%`];
+  if (done > 0) parts.push(`${passed}/${done} passed`);
+  if (failed > 0) parts.push(plural(failed, 'error'));
+  return parts.join(' · ');
+}
+
+function RunProgressBar({ run }: { run: EvalRun }) {
+  const p = run.progress ?? run.summary;
+  const total = p?.totalTrials ?? 0;
+  const done = p ? p.completedTrials + p.failedTrials : 0;
+  const passed = p?.passedTrials ?? 0;
+  const failed = p?.failedTrials ?? 0;
+  const tone = failed > 0 ? 'warning' : run.status === 'running' ? 'info' : 'accent';
+  return (
+    <Meter
+      value={total > 0 ? done : 0}
+      max={total > 0 ? total : 1}
+      label={run.status === 'running' ? 'Running' : 'Queued'}
+      tone={tone}
+      detail={progressDetail(run.status, total, done, passed, failed)}
+      className="max-w-md pt-0.5"
+    />
+  );
+}
+
 function RunDetails({ run }: { run: EvalRun }) {
+  if (run.status === 'running' || run.status === 'queued') return <RunProgressBar run={run} />;
   if (!run.summary) {
-    const label = run.status === 'running' ? 'Running' : run.status === 'queued' ? 'Queued' : run.status === 'cancelled' ? 'Cancelled' : 'Failed';
+    const label = run.status === 'cancelled' ? 'Cancelled' : 'Failed';
     return <span className="text-[12.5px] text-muted">{label}</span>;
   }
   const s = run.summary;

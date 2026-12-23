@@ -8,6 +8,8 @@ import type { EnvironmentProfile, EvalSubject, EvalTrack, ModelRate } from './ty
 
 export class BadRequest extends Error {}
 export class NotFound extends Error {}
+export class Conflict extends Error {}
+export class UnprocessableEntity extends Error {}
 export class TooLarge extends Error {}
 
 const http = serviceHttp();
@@ -153,6 +155,36 @@ export function validateCaseBody(track: EvalTrack, body: unknown) {
     throw new BadRequest('agent case body.fixture.docs is required');
   }
   validateWebSearchFixture((b.fixture as Record<string, unknown>).webSearch);
+}
+
+function parseRateNumber(raw: unknown, field: string): number {
+  if (raw === undefined) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    throw new UnprocessableEntity(`${field} must be a non-negative finite number`);
+  }
+  return raw;
+}
+
+export function validateRateInput(provider: string, modelId: string, b: JsonBody): ModelRate {
+  if (!provider.trim() || !modelId.trim()) throw new UnprocessableEntity('provider and modelId must be non-empty');
+  let effectiveFrom: string | undefined;
+  if (b.effectiveFrom !== undefined) {
+    if (typeof b.effectiveFrom !== 'string' || !Number.isFinite(Date.parse(b.effectiveFrom))) {
+      throw new UnprocessableEntity('effectiveFrom must be a valid ISO timestamp');
+    }
+    effectiveFrom = new Date(Date.parse(b.effectiveFrom)).toISOString();
+  }
+  return {
+    provider,
+    modelId,
+    inputPerMillion: parseRateNumber(b.inputPerMillion, 'inputPerMillion'),
+    cacheReadPerMillion: parseRateNumber(b.cacheReadPerMillion, 'cacheReadPerMillion'),
+    cacheWritePerMillion: parseRateNumber(b.cacheWritePerMillion, 'cacheWritePerMillion'),
+    outputPerMillion: parseRateNumber(b.outputPerMillion, 'outputPerMillion'),
+    reasoningPerMillion: parseRateNumber(b.reasoningPerMillion, 'reasoningPerMillion'),
+    localEquivalent: Boolean(b.localEquivalent),
+    ...(effectiveFrom && { effectiveFrom }),
+  };
 }
 
 export function resolveRunInputs(store: EvalStore, raw: JsonBody) {
