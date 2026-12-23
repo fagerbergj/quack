@@ -17,7 +17,7 @@ import { sleeperSessionExtensions } from './tools.ts';
 import { SLEEPER_EMITS } from './watch.ts';
 
 const env = ['QUACK_EXA_API_KEY'];
-const CLEF = { provider: 'clef', modelId: 'clef', maxInputTokens: 16384 };
+const CLEF = { provider: 'local', modelId: 'clef', maxInputTokens: 16384 };
 const readPrompt = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 /** A card job built from the environment, judged with the decision model its workflow spec names. */
 const job = (fromEnv: (env: NodeJS.ProcessEnv, config: never) => Workflow, promptRel: string, alias: string, memory = true) => ({

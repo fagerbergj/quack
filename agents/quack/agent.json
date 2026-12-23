@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 28,
+  "version": 29,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -40,7 +40,7 @@
     "judge": {
       "maxRevisions": 2,
       "decisionModel": {
-        "provider": "clef",
+        "provider": "local",
         "modelId": "clef",
         "maxInputTokens": 16384
       }
