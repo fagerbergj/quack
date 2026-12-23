@@ -33,6 +33,7 @@ type DateRangeState = { preset: DatePreset; after: string; before: string };
 type DateBounds = { after?: string; before?: string; invalid: boolean };
 
 const SESSION_LIMIT = 50;
+const MULTI_SCOPE_SEARCH_LIMIT = 25;
 const POLL_MS = 2_500;
 const DAY_MS = 86_400_000;
 const EMPTY_SCOPES: ReadonlySet<SourceKind> = new Set();
@@ -198,6 +199,7 @@ function useArchiveSearch(setActionError: (msg: string) => void) {
           query: trimmed,
           mode,
           ...(sourceKind && { sourceKind }),
+          ...(scopes.size > 1 && { limit: MULTI_SCOPE_SEARCH_LIMIT }),
           ...(bounds.after && { after: bounds.after }),
           ...(bounds.before && { before: bounds.before }),
         });

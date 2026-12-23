@@ -660,8 +660,8 @@ describe('Memory page', () => {
     expect(screen.queryByRole('link', { name: 'Tool hit' })).toBeNull();
 
     const searchBodies = api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').map((c) => c.body);
-    expect(searchBodies[0]).toEqual({ query: 'token', mode: 'rrf', after: '2026-11-13' });
-    expect(searchBodies.at(-1)).toEqual({ query: 'token', mode: 'rrf', after: '2026-11-01', before: '2026-11-16' });
+    expect(searchBodies[0]).toEqual({ query: 'token', mode: 'rrf', limit: 25, after: '2026-11-13' });
+    expect(searchBodies.at(-1)).toEqual({ query: 'token', mode: 'rrf', limit: 25, after: '2026-11-01', before: '2026-11-16' });
 
     // Collapse panel and verify removable chips for both scopes and custom date range.
     await user.click(screen.getByRole('button', { name: 'Filter memory (3 active)' }));
@@ -670,12 +670,13 @@ describe('Memory page', () => {
     const dateChip = screen.getByRole('button', { name: 'Remove filter: Date: 2026-11-01 – 2026-11-16' });
     expect(dateChip).toBeInTheDocument();
 
-    // Removing the date chip clears the date filter and re-runs search without after/before.
+    // Removing the date chip clears the date filter and re-runs search without after/before (keeping limit: 25 for multi-scope).
     await user.click(dateChip);
     expect(screen.queryByRole('button', { name: /Remove filter: Date:/ })).toBeNull();
     expect(api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').at(-1)?.body).toEqual({
       query: 'token',
       mode: 'rrf',
+      limit: 25,
     });
   });
 });

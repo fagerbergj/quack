@@ -18,8 +18,8 @@ const MAX_HEADLINE = 120;
 const TOAST_MS = 6_000;
 const INLINE_LABEL_SPLIT = /(?:^|(?<=[.!?])\s+)(?=[A-Z][a-z]+(?:\s+[a-z]+){0,2}:\s)/;
 const LABELED_BLOCK = /^([A-Z][A-Za-z0-9 ]{1,24}):\s+([\s\S]+)$/;
-const HIGH_RISK_TOOL = /(?:^|[_:\-\s/])(delete|del|trash|remove|rm|drop|purge|destroy|wipe|merge|push|send|post|publish|deliver|bash|shell|exec|deploy|rotate|revoke|dismiss|transfer|pay|reset|kill|comment|reply)(?:$|[_:\-\s/])/i;
-const ROUTINE_TOOL = /(?:^|[_:\-\s/])(read|get|list|search|fetch|find|inspect|label|tag|archive|draft|hold|snooze|mark|mute|star|pin|triage|classify|note|summarize|digest|check|sync|ingest|propose|plan|filter)(?:$|[_:\-\s/])/i;
+const HIGH_RISK_TOOL = /(?:^|[_:\-\s/])(delete|del|trash|remove|rm|drop|purge|destroy|wipe|discard|unsubscribe|forward|grant|merge|push|send|post|publish|deliver|bash|shell|exec|deploy|rotate|revoke|dismiss|transfer|pay|reset|kill|comment|reply)(?:$|[_:\-\s/])/i;
+const ROUTINE_TOOL = /(?:^|[_:\-\s/])(read|get|list|search|fetch|find|inspect|label|labels|tag|tags|archive|draft|hold|snooze|mark|mute|star|pin|triage|classify|summarize|digest)(?:$|[_:\-\s/])/i;
 const HIGH_RISK_SUMMARY = /^(?:delete|trash|remove|drop|purge|destroy|merge|push|send|post|publish|deploy|rotate|revoke|dismiss)\b/i;
 
 const RISK_META: Record<ApprovalRisk, { border: string; kicker: string; badge: string; tone: BadgeTone; why: string; next: string }> = {

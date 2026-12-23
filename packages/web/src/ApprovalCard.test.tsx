@@ -103,10 +103,10 @@ test('ApprovalCard shows approvalSummary as headline and summary as body when bo
 });
 
 test('classifyApprovalRisk separates destructive/external mutations from routine non-destructive actions', () => {
-  for (const tool of ['gmail_delete', 'gmail_trash', 'github_merge_pr', 'git_push', 'gmail_send', 'bash', 'deploy_prod', 'rotate_secret']) {
+  for (const tool of ['gmail_delete', 'gmail_trash', 'gmail_create_filter', 'gmail_unsubscribe', 'discard_draft', 'github_merge_pr', 'git_push', 'gmail_send', 'bash', 'deploy_prod', 'rotate_secret']) {
     expect(classifyApprovalRisk(tool)).toBe('high');
   }
-  for (const tool of ['file_read', 'gmail_label', 'gmail_archive', 'gmail_create_draft', 'hold_email']) {
+  for (const tool of ['file_read', 'gmail_label', 'gmail_modify_labels', 'gmail_archive', 'gmail_create_draft', 'hold_email']) {
     expect(classifyApprovalRisk(tool)).toBe('routine');
   }
 });
