@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DoctorCard } from './DoctorCard.tsx';
-import { DoctorPage } from './DoctorPage.tsx';
+import { DoctorPage, summarizeExcerpt } from './DoctorPage.tsx';
 import type { DoctorReportData } from './api.ts';
 
 afterEach(() => {
@@ -97,5 +97,18 @@ describe('DoctorPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Run healthcheck' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('apps/doctor/investigate'), expect.objectContaining({ method: 'POST' })));
+  });
+});
+
+describe('summarizeExcerpt', () => {
+  it('condenses git identity, missing command, module errors, judge scores, and tracebacks', () => {
+    expect(summarizeExcerpt('fatal: Author identity unknown\n*** Please tell me who you are.')).toBe('Git user.name and user.email are not configured in the sandbox.');
+    expect(summarizeExcerpt('/bin/bash: line 1: rg: command not found')).toBe('rg: command not found');
+    expect(summarizeExcerpt("Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'foo' imported from /app/x.ts")).toBe("Cannot find package 'foo'");
+    expect(summarizeExcerpt('Not delivered; github.pr v2: 67% (2/3), failed missing tests')).toBe('github.pr scored 67% — failed missing tests');
+    expect(summarizeExcerpt('sleeper.cards v1: 50% (1/2), failed: - missed bye_coverage (2): open hole')).toBe('Scored 50% — open hole');
+    expect(summarizeExcerpt('Traceback (most recent call last):\n  File "a.py", line 1\nValueError: bad input')).toBe('ValueError: bad input');
+    expect(summarizeExcerpt('Traceback (most recent call last):\n  File "a.py", line 1')).toBe('Python script raised an unhandled exception (expand for traceback).');
+    expect(summarizeExcerpt('```json\n{"big":true}\n```\nPlain failure message')).toBe('Plain failure message');
   });
 });

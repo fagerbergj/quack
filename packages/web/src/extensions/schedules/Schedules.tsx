@@ -81,13 +81,14 @@ function Reveal({ short, full }: { short: string; full: string }) {
 }
 
 function Detail({ s }: { s: ScheduleItem }) {
-  const who = sessionOf(s) ? formatTargetName(targetOf(s)) : 'New session each run';
+  const rawTarget = sessionOf(s) ? targetOf(s) : undefined;
+  const who = rawTarget ? formatTargetName(rawTarget) : 'New session each run';
   // One set time is the default and says nothing; several say how many are coming.
-  if (!s.cron) return <span className="text-[12.5px] text-muted">{(s.times?.length ?? 0) > 1 ? `${who} · ${s.times!.length} set times` : who}</span>;
+  if (!s.cron) return <span title={rawTarget} className="text-[12.5px] text-muted">{(s.times?.length ?? 0) > 1 ? `${who} · ${s.times!.length} set times` : who}</span>;
   const { short, full, named } = cadence(s.cron, s.tz);
   return (
     <span className="truncate text-[12.5px] text-muted">
-      {who} · <span title={full} className="text-accent-ink">
+      <span title={rawTarget}>{who}</span> · <span title={full} className="text-accent-ink">
         <svg width="12" height="12" className="mr-1 inline align-[-1px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={REPEAT} /></svg>
         {named ? <span aria-hidden="true">{short}</span> : <Reveal short={short} full={full} />}<span className="sr-only">{full}</span>
       </span>

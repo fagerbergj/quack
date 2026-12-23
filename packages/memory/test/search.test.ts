@@ -374,4 +374,29 @@ describe('MemoryDb & Hybrid RRF search', () => {
       db.close();
     }
   });
+
+  test('stats counts toolResultChunks separately and listSessions scopes artifactKinds to artifact chunks only', () => {
+    const db = openMemoryDb(':memory:');
+    try {
+      db.replaceSessionChunks(
+        { sessionKey: 'github:acme/repo#9', agent: 'quack', title: 'Tool + Artifact', updatedAt: 5000, contentHash: 'ht1', indexedAt: 5000 },
+        [
+          makeChunk({ id: 'github:acme/repo#9#c0', sessionKey: 'github:acme/repo#9', chunkIdx: 0, sourceKind: 'artifact', artifactKind: 'pr.review', text: 'PR review body' }),
+          makeChunk({ id: 'github:acme/repo#9#c1', sessionKey: 'github:acme/repo#9', chunkIdx: 1, sourceKind: 'tool_result', artifactKind: 'bash', text: 'bash output text' }),
+          makeChunk({ id: 'github:acme/repo#9#c2', sessionKey: 'github:acme/repo#9', chunkIdx: 2, sourceKind: 'tool_result', artifactKind: 'web_search', text: 'search result text' }),
+        ],
+      );
+      const stats = db.stats();
+      assert.equal(stats.artifactChunks, 1);
+      assert.equal(stats.toolResultChunks, 2);
+      assert.deepEqual(stats.artifactsByKind, { 'pr.review': 1 });
+
+      const sessions = db.listSessions();
+      assert.equal(sessions.length, 1);
+      assert.deepEqual(sessions[0]!.artifactKinds, ['pr.review']);
+      assert.deepEqual([...sessions[0]!.sourceKinds].sort(), ['artifact', 'tool_result']);
+    } finally {
+      db.close();
+    }
+  });
 });

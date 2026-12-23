@@ -8,12 +8,6 @@ export const weekday = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZo
 
 export const slot = (ms: number) => `${weekday(ms)} ${new Intl.DateTimeFormat('en-US', { timeZone: ET, hour: 'numeric', minute: '2-digit' }).format(ms)}`;
 
-/** Green for rising snap share ("34%→68%"), warning for falling or flat. */
-export const snapTone = (t: string) => {
-  const [a, b] = t.split('→').map((x) => parseInt(x, 10));
-  return Number.isFinite(a) && Number.isFinite(b) && b > a ? 'bg-success-bg text-success' : 'bg-warning-bg text-warning';
-};
-
 const host = (url: string) => new URL(url, 'http://x').hostname.replace(/^www\./, '');
 
 // Grouped by player only when more than one is named.

@@ -117,7 +117,7 @@ const EXCERPT_RULES: ReadonlyArray<[RegExp, (m: RegExpExecArray) => string]> = [
   [/^Traceback \(most recent call last\):/, () => 'Python script raised an unhandled exception (expand for traceback).'],
 ];
 
-function summarizeExcerpt(raw: string): string {
+export function summarizeExcerpt(raw: string): string {
   const cleaned = raw.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/\s+/g, ' ').trim();
   for (const [re, format] of EXCERPT_RULES) {
     const m = re.exec(cleaned);

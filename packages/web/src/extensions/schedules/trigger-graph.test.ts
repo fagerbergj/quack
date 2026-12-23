@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import type { ScheduleItem } from './api.ts';
-import { buildTriggerGraph, formatMatchFilters, layoutTriggerGraph, parseMatchFilters, peakRound, relativeAge } from './trigger-graph.ts';
+import { buildTriggerGraph, formatMatchFilters, humanizeEvent, layoutTriggerGraph, parseMatchFilters, peakRound, relativeAge } from './trigger-graph.ts';
 
 const ev = (id: string, over: Partial<ScheduleItem>): ScheduleItem => ({
   id,
@@ -94,4 +94,8 @@ test('parseMatchFilters / formatMatchFilters round-trip arrays, booleans, and ex
     on: { event: 'e', when: { maxRounds: 3 } },
     rounds: [{ roundKey: 'k1', count: 3, updated: '2026-12-12T00:00:00Z' }],
   }))).toEqual({ count: 3, max: 3, capped: true });
+
+  expect(humanizeEvent('github.dependabot_alert.created')).toBe('GitHub dependabot alert created');
+  expect(humanizeEvent('remarkable.document.deleted')).toBe('reMarkable document deleted');
+  expect(humanizeEvent('github.pr.labeled')).toBe('PR labeled');
 });

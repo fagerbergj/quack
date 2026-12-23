@@ -21,18 +21,27 @@ function readJson(path: string): Record<string, unknown> | undefined {
   }
 }
 
+const SKIP_WORKSPACE_DIRS = new Set(['node_modules', '.git']);
+
+function expandWorkspaceGlob(repoDir: string, base: string, dirs: Set<string>): boolean {
+  if (base === '' || isAbsolute(base)) return false;
+  const parent = resolve(repoDir, base);
+  if ((parent !== repoDir && !inside(repoDir, parent)) || !existsSync(parent)) return true;
+  for (const entry of readdirSync(parent, { withFileTypes: true })) {
+    if (entry.isDirectory() && !SKIP_WORKSPACE_DIRS.has(entry.name)) {
+      dirs.add(relative(repoDir, join(parent, entry.name)));
+    }
+  }
+  return true;
+}
+
 function workspaceDirs(repoDir: string, patterns: unknown): string[] | undefined {
   const list = Array.isArray(patterns) ? patterns : Array.isArray((patterns as { packages?: unknown } | undefined)?.packages) ? (patterns as { packages: unknown[] }).packages : [];
   const dirs = new Set<string>();
   for (const raw of list) {
     if (typeof raw !== 'string' || raw.startsWith('!')) continue;
     if (raw.endsWith('/*') && !raw.slice(0, -2).includes('*')) {
-      const base = raw.slice(0, -2);
-      const parent = resolve(repoDir, base);
-      if (!inside(repoDir, parent) || !existsSync(parent)) continue;
-      for (const entry of readdirSync(parent, { withFileTypes: true })) {
-        if (entry.isDirectory()) dirs.add(join(base, entry.name));
-      }
+      if (!expandWorkspaceGlob(repoDir, raw.slice(0, -2), dirs)) return undefined;
     } else if (raw.includes('*')) {
       // Unsupported wildcard pattern (e.g. `packages/**` or `*`): bail out instead of linking stale source workspaces.
       return undefined;

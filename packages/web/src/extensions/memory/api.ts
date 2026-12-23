@@ -19,6 +19,7 @@ export type MemoryStats = {
   totalSessions: number;
   sessionChunks: number;
   artifactChunks: number;
+  toolResultChunks?: number;
   artifactsByKind: Record<string, number>;
   excludedSessions: number;
   dbBytes: number;

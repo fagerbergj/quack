@@ -151,7 +151,7 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const here = tree ? walk(tree, path) : [];
-  const hereNotebooks = here.filter((e) => !e.folder);
+  const hereNotebooks = notebooks(here);
   const allHereSelected = hereNotebooks.length > 0 && hereNotebooks.every((e) => picked.has(e.id));
   const ingesting = tree ? stateCounts(tree).ingesting > 0 : false;
 
