@@ -482,6 +482,31 @@ describe('Memory page', () => {
 
     await vi.waitFor(() => expect(screen.queryByText('Excluded')).toBeNull());
   });
+
+  test('shows 50 of N only when the 50-session cap truncates the active or all-sessions view', async () => {
+    const user = userEvent.setup();
+    const fifty = Array.from({ length: 50 }, (_, i) => makeSession(`s:${i}`, { title: `Session ${i}` }));
+    let total = 55;
+    createMockServer({
+      stats: () => makeStats({ totalSessions: total, excludedSessions: 5 }),
+      sessions: () => fifty,
+    });
+
+    const view = render(<Memory rows={undefined} />);
+    // 55 total minus 5 excluded = 50 active, so the active view is complete (no "50 of 55").
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50' })).toBeInTheDocument();
+
+    // Toggling "Show excluded sessions" makes all 55 sessions eligible, so 50 of 55 is shown.
+    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 55' })).toBeInTheDocument();
+
+    // With 75 total and 5 excluded (70 active), the active view shows 50 of 70.
+    total = 75;
+    view.unmount();
+    render(<Memory rows={undefined} />);
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 70' })).toBeInTheDocument();
+  });
 });
 
 describe('memory extension transcript step labels', () => {

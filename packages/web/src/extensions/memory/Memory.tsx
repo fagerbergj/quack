@@ -311,8 +311,9 @@ function ResultsOrBrowse({
 }
 
 function cappedTotalOf(scope: Scope, showExcluded: boolean, sessions: ArchivedSession[] | undefined, stats: MemoryStats): number | undefined {
-  if (scope !== 'all' || showExcluded || !sessions) return undefined;
-  return sessions.length >= SESSION_LIMIT && stats.totalSessions > sessions.length ? stats.totalSessions : undefined;
+  if (scope !== 'all' || !sessions || sessions.length < SESSION_LIMIT) return undefined;
+  const total = showExcluded ? stats.totalSessions : Math.max(0, stats.totalSessions - stats.excludedSessions);
+  return total > sessions.length ? total : undefined;
 }
 
 export function Memory(_props: { rows: Row[] | undefined }) {
