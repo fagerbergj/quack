@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { inProcessFetch, type AppContext } from '@quack/sdk';
+import { gateGenerations, inProcessFetch, type AppContext } from '@quack/sdk';
 import { combineSwappedVerdicts, computeAbAgreement, runBlindAbJudge } from '../src/ab-judge.ts';
 import { runEvalCli } from '../src/cli.ts';
 import { buildDashboard, buildLeaderboard, compareRuns, createEvalApp, emptyTokens, openEvalStore, renderComparisonMarkdown } from '../src/index.ts';
@@ -575,4 +575,54 @@ test('runBlindAbJudge handles missing sessionKey as one-sided, isolates loadOutp
     /decision model not available/,
   );
   store.close();
+});
+
+test('runBlindAbJudge gates both decision-model classify and fallback judge calls with provider and modelId', async () => {
+  const store = openEvalStore(':memory:');
+  const { r1, r2 } = seedTwoRuns(store);
+
+  const faux = fauxProvider({ models: [{ id: 'judge-gated' }] });
+  faux.setResponses([
+    () => fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'B', reason: 'B is better' }), { stopReason: 'toolUse' }),
+    () => fauxAssistantMessage(fauxToolCall('record_verdict', { winner: 'A', reason: 'A is better' }), { stopReason: 'toolUse' }),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const jm = faux.getModel();
+
+  // Register an unsure classifier on `local/clef` so both classifier passes run and then escalate to the judge model.
+  const origGetAll = models.getAllModels.bind(models);
+  models.getAllModels = ((provider?: string) => (
+    provider === 'local'
+      ? [{ id: 'clef', name: 'clef', type: 'classifier', api: 'typesafe-system-one', provider: 'local', baseUrl: 'http://local/v1', input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 16384 }] as never
+      : origGetAll(provider)
+  )) as typeof models.getAllModels;
+  models.classify = (async () => ({
+    stopReason: 'stop',
+    answers: { better: { type: 'choice', probabilities: { A: 0.55, B: 0.4, TIE: 0.05 } } },
+  }) as never) as typeof models.classify;
+
+  const gated: string[] = [];
+  const off = gateGenerations({
+    before: async (provider, _sig, _shared, modelId) => { gated.push(modelId ? `${provider}/${modelId}` : provider); return undefined; },
+    after: () => {},
+  });
+  try {
+    const report = await runBlindAbJudge(
+      {
+        leftRunId: r1.id, rightRunId: r2.id,
+        judgeModel: { provider: jm.provider, modelId: jm.id },
+        decisionModel: { provider: 'local', modelId: 'clef' },
+        caseIds: ['case-1'],
+      },
+      { store, models, readOutput: async (key) => `output for ${key}` },
+    );
+    assert.equal(report.evaluated, 1);
+    assert.equal(report.winsRight, 1);
+  } finally {
+    off();
+    store.close();
+  }
+  // Pass 1 is unsure (0.55 < 0.85), so pass 2 short-circuits and both fallback judge passes run gated.
+  assert.deepEqual(gated, ['local/clef', `${jm.provider}/${jm.id}`, `${jm.provider}/${jm.id}`]);
 });

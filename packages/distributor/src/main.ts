@@ -18,7 +18,7 @@ import { defaultServices } from './keyed-services.ts';
 import { crossSession, declaredApps, loadManifests } from '@quack/runtime/catalog';
 import { rubricFrom } from './rubrics.ts';
 import { appStream, appsGateway } from './apps.ts';
-import { createExtensionManager } from './extension-manager.ts';
+import { appManifestNames, createExtensionManager } from './extension-manager.ts';
 import { sessionModels } from './models.ts';
 
 function env(name: string, fallback?: string): string {
@@ -60,11 +60,7 @@ if (backfilled !== undefined) console.log(`catalog: backfilled ${backfilled} ses
 const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key), 'utf8').then(JSON.parse, () => null);
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
 const stream = appStream(granted, (key) => readSessionTrust(dataDir, key));
-const appDeployment = () => {
-  const names = new Set<string>();
-  for (const m of extensionsRef?.manifests ?? manifests) if (m.app) names.add(m.name);
-  return configStore.toDeploymentFile(names);
-};
+const appDeployment = () => configStore.toDeploymentFile(appManifestNames(extensionsRef?.manifests ?? manifests));
 let extensionsRef: Awaited<ReturnType<typeof createExtensionManager>> | undefined;
 // The extensions in config.sqlite (plus dynamically loaded/downloaded ones) run in this process in topological dependency order.
 const extensions = await createExtensionManager({

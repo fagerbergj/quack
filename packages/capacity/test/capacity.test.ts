@@ -1119,6 +1119,35 @@ test('CapacityGate resolves provider/modelId to canonical buckets so shared ride
   }
 });
 
+test('CapacityGate re-resolves limits on queue so removing a per-model override mid-run does not deadlock behind a kept provider lease', async () => {
+  // Start with a dedicated `local/judge` override; swap the backing service to remove it within the 30s limits cache window.
+  let svc = createCapacityService({ dbPath: ':memory:', capacity: { local: 1, 'local/judge': 1 }, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  const reloaded = createCapacityService({ dbPath: ':memory:', capacity: { local: 1 }, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  try {
+    const client = httpClient('http://cap', 'tok', (input, init) => inProcessFetch(svc.handle)(input, init));
+    const g = new CapacityGate({ client, holder: 's', clock });
+
+    // Session holds a kept lease on `local` and caches `{ local: 1, 'local/judge': 1 }`.
+    const first = await g.begin('local/chat');
+    g.end(first);
+
+    // Simulate a live reload removing `local/judge`'s override while `s` still holds `local` on the server.
+    svc.stop();
+    svc = reloaded;
+    await client.acquire('local', 's');
+
+    // Within the 30s TTL window, shared `local/judge` initially tries `local/judge` as `s#1`, queues behind `s`,
+    // refreshes `/limits`, sees `local/judge` now maps to `local`, drops `s#1`, and immediately rides the kept `local` lease.
+    const ride = await g.begin('local/judge', undefined, true);
+    assert.equal(ride.ride, true);
+    assert.equal(ride.lease?.endpoint, 'local');
+    g.end(ride);
+    await g.release();
+  } finally {
+    svc.stop();
+  }
+});
+
 test('the wait history keeps the newest 100 grants per endpoint, so it does not grow with every grant', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'quack-capacity-'));
   const dbPath = join(dir, 'capacity.db');

@@ -42,11 +42,50 @@ test('manifest requires, optional, and peers form an acyclic graph over installe
 });
 
 // Root @quack/sdk loads Node-only modules (node:async_hooks, node:sqlite) at module top level, crashing the browser bundle.
+const ROOT_SDK_DYNAMIC_OR_SIDE_EFFECT = /\bimport\s+['"]@quack\/sdk['"]|\bimport\s*\(\s*['"`]@quack\/sdk['"`]\s*\)|\brequire\s*\(\s*['"`]@quack\/sdk['"`]\s*\)/;
+const ROOT_SDK_FROM = /\b(?:import|export)\s+([^;]+?)\s+from\s+['"]@quack\/sdk['"]/g;
+
+function hasRuntimeRootSdkImport(src: string): boolean {
+  if (ROOT_SDK_DYNAMIC_OR_SIDE_EFFECT.test(src)) return true;
+  for (const m of src.matchAll(ROOT_SDK_FROM)) {
+    const clause = m[1]!.trim();
+    if (/^type\b/.test(clause)) continue;
+    const named = /^\{([\s\S]*)\}$/.exec(clause);
+    if (!named) return true;
+    const specs = named[1]!.split(',').map((s) => s.trim()).filter(Boolean);
+    if (specs.some((s) => !/^type\s+/.test(s))) return true;
+  }
+  return false;
+}
+
 test('packages/web never runtime-imports root @quack/sdk (use import type or browser-safe subpaths)', () => {
+  for (const bad of [
+    "import { x } from '@quack/sdk';",
+    "import '@quack/sdk';",
+    "export * from '@quack/sdk';",
+    "export * as ns from '@quack/sdk';",
+    "export { x } from '@quack/sdk';",
+    "import { type X, y } from '@quack/sdk';",
+    "export { type X, y } from '@quack/sdk';",
+    "const m = await import('@quack/sdk');",
+    'const m = await import(`@quack/sdk`);',
+    "const m = require('@quack/sdk');",
+  ]) {
+    assert.ok(hasRuntimeRootSdkImport(bad), `expected guard to catch: ${bad}`);
+  }
+  for (const ok of [
+    "import type { ExtensionManifest } from '@quack/sdk';",
+    "export type { ExtensionManifest } from '@quack/sdk';",
+    "import { type ExtensionManifest } from '@quack/sdk';",
+    "export { type ExtensionManifest, type App } from '@quack/sdk';",
+    "import { defaultProviderApi } from '@quack/sdk/config-schema';",
+  ]) {
+    assert.ok(!hasRuntimeRootSdkImport(ok), `expected guard to allow: ${ok}`);
+  }
   const webSrc = join(packages, 'web', 'src');
   const offenders = readdirSync(webSrc, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile() && /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
-    .filter((e) => /\bimport\s+(?!type\b)[^;]*from\s+['"]@quack\/sdk['"]/.test(readFileSync(join(e.parentPath, e.name), 'utf8')))
+    .filter((e) => hasRuntimeRootSdkImport(readFileSync(join(e.parentPath, e.name), 'utf8')))
     .map((e) => join(e.parentPath, e.name));
   assert.deepEqual(offenders, []);
 });

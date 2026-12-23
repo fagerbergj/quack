@@ -257,6 +257,13 @@ async function parseOptionalJson(req: IncomingMessage): Promise<Record<string, u
   }
 }
 
+/** Returns the names of every manifest that mounts a distributor HTTP app, excluding session-only extensions. */
+export function appManifestNames(list: readonly ExtensionManifest[]): Set<string> {
+  const names = new Set<string>();
+  for (const m of list) if (m.app) names.add(m.name);
+  return names;
+}
+
 /** Manages the live plugin dependency graph, topological mount/unmount, and dynamic download/removal of extensions. */
 export async function createExtensionManager(opts: ExtensionManagerOptions) {
   const currentDeployment = () => opts.getDeployment?.() ?? opts.deployment;

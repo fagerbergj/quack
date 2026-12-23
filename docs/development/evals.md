@@ -28,7 +28,7 @@ quack eval pin review-bench --note "v1 baseline"
 quack eval run --dataset review-bench --agent quack --model local/qwen4-35b --network strict-offline
 
 # Single judge run
-quack eval judge-run --dataset judge-bench --kind research.report --judge local/qwen3.8-27b --decision-model clef/clef
+quack eval judge-run --dataset judge-bench --kind research.report --judge local/qwen3.8-27b --decision-model local/clef
 
 # Multi-model matrix on a suite (drains one model at a time to avoid GPU thrash)
 quack eval matrix --suite my-suite --models local/qwen4-35b,local/qwen3.8-27b --agent quack
