@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqlite } from '@quack/sdk';
+import { resolveCapacityBucket } from './limits.ts';
 
 /** A holder's place on an endpoint; `expireTime` is absent on an endpoint with no configured capacity, which keeps no row. */
 export type Lease = ({ state: 'granted' } | { state: 'queued'; ahead: number }) & { expireTime?: string };
@@ -46,17 +47,9 @@ export class LeaseLedger {
     this.#db.close();
   }
 
-  #bucket(endpoint: string): string | undefined {
-    if (Object.hasOwn(this.#config.capacity, endpoint)) {
-      return this.#config.capacity[endpoint]! > 0 ? endpoint : undefined;
-    }
-    const slash = endpoint.indexOf('/');
-    if (slash > 0) {
-      const provider = endpoint.slice(0, slash);
-      if (Object.hasOwn(this.#config.capacity, provider) && this.#config.capacity[provider]! > 0) return provider;
-    }
-    return undefined;
-  }
+  #bucket = (endpoint: string) => resolveCapacityBucket(endpoint, this.#config.capacity);
+
+  capacity = (): Record<string, number> => ({ ...this.#config.capacity });
 
   gated = (endpoint: string) => this.#bucket(endpoint) !== undefined;
 

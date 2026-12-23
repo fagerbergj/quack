@@ -1,5 +1,6 @@
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { limiter, type DecisionModelRef } from '@quack/judge';
+import { withGenerationGate } from '@quack/sdk';
 import type { NewsSearch, Searchable, SubjectCheck } from './ports.ts';
 import type { NewsItem } from './lineup/facts.ts';
 
@@ -105,7 +106,7 @@ export function clefSubject(api: ToolExecutionApi, ref: DecisionModelRef, signal
     if (!model) return undefined;
     const state = { player: who(p), report: { title: n.title, ...(n.excerpt ? { excerpt: n.excerpt } : {}) } };
     try {
-      const r = await api.models.classify(model, { state, questions: { q0: { type: 'bool', instructions: subjectQuestion(p), criteria: CRITERIA } } }, { maxRetries: 0, signal });
+      const r = await withGenerationGate(ref.provider, ref.modelId, signal, () => api.models.classify(model, { state, questions: { q0: { type: 'bool', instructions: subjectQuestion(p), criteria: CRITERIA } } }, { maxRetries: 0, signal }));
       const a = r.stopReason === 'stop' ? r.answers.q0 : undefined;
       return a?.type === 'bool' && a.probability !== undefined ? a.probability >= 0.5 : undefined;
     } catch {

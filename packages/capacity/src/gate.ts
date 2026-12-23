@@ -1,5 +1,6 @@
 import type { ModelWait } from '@quack/sdk';
 import type { Lease } from './ledger.ts';
+import { resolveCapacityBucket } from './limits.ts';
 
 export type LeaseClient = {
   /** With `ahead`, the place last seen, the service holds the request until that place changes or its hold time passes. */
@@ -7,6 +8,8 @@ export type LeaseClient = {
   /** The extended lease, or undefined when it is lost (lapsed or released). */
   heartbeat(endpoint: string, holder: string): Promise<Lease | undefined>;
   release(endpoint: string, holder: string): Promise<void>;
+  /** Optional capacity map so clients resolve `provider/modelId` to its canonical bucket before keying shared leases. */
+  capacity?(signal?: AbortSignal): Promise<Record<string, number>>;
 };
 
 /** Time seam: tests drive it by hand, so no test sleeps or races a real timer. */
@@ -50,6 +53,8 @@ const free = (l: Held) => !l.busy && !l.rides;
 const MIN_BEAT_MS = 1000;
 // Above the service's hold time, so a held acquire is answered before the client gives up on it.
 const HELD_TIMEOUT_MS = 60_000;
+// Re-reads the service's capacity map periodically so live config reloads take effect without extra calls per turn.
+const LIMITS_TTL_MS = 30_000;
 
 /** A run's leases on model endpoints: one per model call in flight, and one per endpoint kept between generations until the run ends or waits. */
 export class CapacityGate {
@@ -63,6 +68,8 @@ export class CapacityGate {
   #releasing = Promise.resolve();
   #downUntil = 0;
   #warned = false;
+  #limits?: { at: number; map: Record<string, number> };
+  #loadingLimits?: Promise<Record<string, number> | undefined>;
   // Keyed by a lease queued at the service, or by a ride waiting its turn on a held lease.
   #queued = new Map<object, ModelWait>();
 
@@ -73,13 +80,41 @@ export class CapacityGate {
   // The first lease keeps the session's holder name, so a restarted process takes its old place back.
   #holder = (l: Held) => (l.idx ? `${this.#o.holder}#${l.idx}` : this.#o.holder);
 
+  async #loadLimits(signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+    if (!this.#o.client.capacity) return undefined;
+    const now = this.#o.clock.now();
+    if (this.#limits && now - this.#limits.at < LIMITS_TTL_MS) return this.#limits.map;
+    if (!this.#loadingLimits) {
+      this.#loadingLimits = this.#o.client.capacity(signal)
+        .then((map) => ((this.#limits = { at: this.#o.clock.now(), map }), map))
+        .catch((err) => {
+          if (signal?.aborted) throw signal.reason;
+          this.#downUntil = this.#o.clock.now() + this.#o.downMs;
+          if (!this.#warned) this.#o.log(`capacity: service unreachable, generations run ungated: ${(err as Error).message}`);
+          this.#warned = true;
+          return undefined;
+        })
+        .finally(() => { this.#loadingLimits = undefined; });
+    }
+    return this.#loadingLimits;
+  }
+
+  async #resolve(endpoint: string, signal?: AbortSignal): Promise<string | undefined> {
+    if (!this.#o.client.capacity || !endpoint.includes('/')) return endpoint;
+    const limits = await this.#loadLimits(signal);
+    return limits ? resolveCapacityBucket(endpoint, limits) : undefined;
+  }
+
   /** Holds a lease on `endpoint` before a model request, one per call in flight; resolves when granted, or at once if the service is down (fail-open).
    * A `shared` call (the judge's) runs under the run's own lease, taking one only when the run holds none, and waits while another call is in flight on it. */
   async begin(endpoint: string, signal?: AbortSignal, shared = false): Promise<GatedCall> {
     const call: GatedCall = {};
     this.#calls.add(call);
     try {
-      if (this.#o.clock.now() >= this.#downUntil) call.lease = await (shared ? this.#share(endpoint, signal) : this.#lease(endpoint, signal));
+      if (this.#o.clock.now() >= this.#downUntil) {
+        const bucket = this.#o.client.capacity && endpoint.includes('/') ? await this.#resolve(endpoint, signal) : endpoint;
+        if (bucket) call.lease = await (shared ? this.#share(bucket, signal) : this.#lease(bucket, signal));
+      }
     } catch (err) {
       this.#calls.delete(call);
       throw err;
@@ -333,5 +368,12 @@ export function httpClient(url: string, token: string, doFetch: typeof fetch = f
     acquire: async (e, h, o) => (await call('PUT', e, h, '', o))!,
     heartbeat: (e, h) => call('POST', e, h, ':heartbeat'),
     release: async (e, h) => { await call('DELETE', e, h); },
+    capacity: async (signal) => {
+      const timeout = AbortSignal.timeout(5000);
+      const res = await doFetch(`${url}/limits`, { method: 'GET', headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      if (!res.ok) throw new Error(`capacity service answered ${res.status}`);
+      const body = (await res.json()) as { capacity?: Record<string, number> };
+      return body.capacity ?? {};
+    },
   };
 }

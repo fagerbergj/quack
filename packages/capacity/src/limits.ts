@@ -11,3 +11,14 @@ export function capacityLimits(deployment: { providers: Record<string, { capacit
   }
   return out;
 }
+
+/** Resolves an endpoint (`provider` or `provider/modelId`) to its canonical capacity bucket, or undefined when ungated / opted out (`0`). */
+export function resolveCapacityBucket(endpoint: string, capacity: Record<string, number>): string | undefined {
+  if (Object.hasOwn(capacity, endpoint)) return capacity[endpoint]! > 0 ? endpoint : undefined;
+  const slash = endpoint.indexOf('/');
+  if (slash > 0) {
+    const provider = endpoint.slice(0, slash);
+    if (Object.hasOwn(capacity, provider) && capacity[provider]! > 0) return provider;
+  }
+  return undefined;
+}
