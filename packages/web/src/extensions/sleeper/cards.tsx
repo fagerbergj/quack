@@ -1,6 +1,7 @@
 import type { ComponentType, ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
+import { DecisionToggle, tradeItemKey, waiverItemKey, type DecisionTracker } from './decisions.tsx';
 import { JOB_META, jobTitle, parseKey, type JobMeta } from './meta.ts';
 import { NewsList } from './parts.tsx';
 import {
@@ -15,7 +16,9 @@ const who = (p: PlayerRef) => `${p.name} · ${p.pos}${p.team ? ` · ${p.team}` :
 const chip = 'rounded-md bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2';
 const Chip = ({ children, tone = chip }: { children: ReactNode; tone?: string }) => <span className={tone}>{children}</span>;
 const H = ({ children }: { children: ReactNode }) => <h3 className="m-0 mt-4 mb-1 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">{children}</h3>;
-const Row = ({ children }: { children: ReactNode }) => <li className="flex min-w-0 flex-col gap-1 border-t border-line py-3 first:border-t-0">{children}</li>;
+const Row = ({ children, className = '' }: { children: ReactNode; className?: string }) => (
+  <li className={`flex min-w-0 flex-col gap-1 border-t border-line py-3 first:border-t-0 ${className}`.trim()}>{children}</li>
+);
 const List = ({ children }: { children: ReactNode }) => <ul className="m-0 flex list-none flex-col p-0">{children}</ul>;
 const Figure = ({ n, label }: { n: string; label: string }) => <div className="min-w-0"><p className="m-0 text-[22px] font-semibold tabular-nums tracking-[-0.02em]">{n}</p><p className="m-0 text-[12px] text-muted">{label}</p></div>;
 const Sum = ({ text }: { text: string }) => <Blurb text={text} whole />;
@@ -43,10 +46,12 @@ function CandidateBadges({ x }: { x: WaiverCandidateData }) {
   );
 }
 
-function WaiverCandidate({ x }: { x: WaiverCandidateData }) {
+function WaiverCandidate({ x, decisions }: { x: WaiverCandidateData; decisions?: DecisionTracker }) {
   const details = [x.player.pos, x.player.team, x.owned_pct != null && `${x.owned_pct}% owned`, x.bye != null && `bye ${x.bye}`].filter(Boolean).join(' · ');
+  const itemKey = waiverItemKey(x.player);
+  const skipped = decisions?.get(itemKey) === 'skipped';
   return (
-    <Row>
+    <Row className={skipped ? 'opacity-60' : ''}>
       <div className="flex min-w-0 items-baseline gap-2">
         <span className="w-5 flex-none text-[12px] text-muted">{x.rank}</span>
         <span className="min-w-0 flex-1 break-words text-[14px] font-medium">
@@ -58,19 +63,23 @@ function WaiverCandidate({ x }: { x: WaiverCandidateData }) {
       <p className="m-0 pl-7 text-[12px] text-muted">{details}</p>
       <CandidateBadges x={x} />
       {x.drop && <p className="m-0 pl-7 text-[13px] text-ink-2">{`− ${x.drop.player.name}`}{x.drop.role === 'starter' && <> <Chip>Starter</Chip></>}{x.drop.player.inj && <> <Chip>{x.drop.player.inj}</Chip></>}</p>}
-      <div className="pl-7"><Blurb text={x.why} /><NewsList items={x.news ?? []} /></div>
+      <div className="pl-7">
+        <Blurb text={x.why} />
+        <NewsList items={x.news ?? []} />
+        <DecisionToggle itemKey={itemKey} label={x.player.name} tracker={decisions} />
+      </div>
     </Row>
   );
 }
 
-function Waivers({ c: raw }: { c: CardData }) {
+function Waivers({ c: raw, decisions }: { c: CardData; decisions?: DecisionTracker }) {
   const c = raw as WaiversCard;
   const also = c.also_checked ?? [];
   return (
     <>
       <Sum text={c.summary} />
       <p className="m-0 mt-2 text-[12px] text-muted">{waiverHeader(c)}</p>
-      <List>{c.candidates.map((x) => <WaiverCandidate key={x.rank} x={x} />)}</List>
+      <List>{c.candidates.map((x) => <WaiverCandidate key={x.rank} x={x} decisions={decisions} />)}</List>
       {also.length > 0 && (
         <details className="text-[13px]">
           <summary className="flex min-h-11 cursor-pointer items-center text-ink-2">{`${also.length} more players checked`}</summary>
@@ -81,21 +90,26 @@ function Waivers({ c: raw }: { c: CardData }) {
   );
 }
 
-function Trades({ c: raw }: { c: CardData }) {
+function Trades({ c: raw, decisions }: { c: CardData; decisions?: DecisionTracker }) {
   const c = raw as TradesCard;
   const deals = c.suggestions ?? [];
   return (
     <>
       <Sum text={c.summary} />
       <List>
-        {deals.map((d, i) => (
-          <Row key={i}>
-            <span className="break-words text-[14px] font-medium">{d.partner!.team}</span>
-            <p className="m-0 text-[13px] text-ink-2">{`Give ${d.give!.name}, get ${d.get!.name}`}</p>
-            <Blurb text={d.note} />
-            <NewsList items={d.news ?? []} />
-          </Row>
-        ))}
+        {deals.map((d, i) => {
+          const itemKey = tradeItemKey(d);
+          const skipped = decisions?.get(itemKey) === 'skipped';
+          return (
+            <Row key={i} className={skipped ? 'opacity-60' : ''}>
+              <span className="break-words text-[14px] font-medium">{d.partner!.team}</span>
+              <p className="m-0 text-[13px] text-ink-2">{`Give ${d.give!.name}, get ${d.get!.name}`}</p>
+              <Blurb text={d.note} />
+              <NewsList items={d.news ?? []} />
+              <DecisionToggle itemKey={itemKey} label={`${d.partner!.team}: ${d.give!.name} for ${d.get!.name}`} tracker={decisions} />
+            </Row>
+          );
+        })}
       </List>
     </>
   );
@@ -209,7 +223,7 @@ function History({ c: raw }: { c: CardData }) {
 /** One Sleeper job: its `label` wherever the job itself is named, the `title` of a week's result (Week 9 recap), the line under that title in
  * a past week, its running line, its colour on the week strip, its closed card (Shape, meta beside the title, width) and its opened View. */
 type Job = JobMeta & {
-  what: string; tone: string; View?: ComponentType<{ c: CardData }>;
+  what: string; tone: string; View?: ComponentType<{ c: CardData; decisions?: DecisionTracker }>;
   Shape?: ComponentType<Shape>; meta?: (c: CardData) => string | undefined; width?: (c: CardData) => 'wide' | 'quiet' | undefined;
 };
 
@@ -239,7 +253,7 @@ export const titleOf = (r: Result) => jobTitle(r.job, r.week, r.card);
 export const whatIs = (r: Result) => (preview(r.job, r.card) ? 'Preview of the week' : JOBS[r.job]?.what ?? '');
 
 /** The opened view of a result; the lineup has its own. */
-export function Full({ r }: { r: Result }) {
+export function Full({ r, decisions }: { r: Result; decisions?: DecisionTracker }) {
   const Body = JOBS[r.job]?.View;
-  return Body ? <Body c={r.card} /> : <Markdown text={(r.card.summary as string | undefined) ?? ''} />;
+  return Body ? <Body c={r.card} decisions={decisions} /> : <Markdown text={(r.card.summary as string | undefined) ?? ''} />;
 }

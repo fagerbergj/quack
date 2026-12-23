@@ -30,6 +30,7 @@ const NOW = () => Date.parse('2026-11-01T15:00:00Z');
 let live: number | undefined;
 const calls: Array<[string, RequestInit | undefined]> = [];
 beforeEach(() => {
+  window.localStorage.clear();
   calls.length = 0;
   live = 9;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -433,4 +434,126 @@ test('a run past the end of the week track is labelled Next, so it is not read a
   } finally {
     RUNS.pop();
   }
+});
+
+test('the week picker jumps straight to any available week and back to the current week', async () => {
+  page();
+  await screen.findByRole('article', { name: 'Week 8 waivers' });
+  const select = screen.getByRole('combobox', { name: 'Select week' });
+  expect(select).toHaveValue('9');
+  await userEvent.selectOptions(select, '7');
+  expect(screen.getByRole('heading', { name: 'Week 7' })).toBeInTheDocument();
+  expect(await screen.findByRole('region', { name: 'Week 7 result' })).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Select week' }), '9');
+  expect(screen.getByRole('heading', { name: 'Week 9' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Run a job' })).toBeInTheDocument();
+});
+
+test('the section jump bar shows only sections present on the viewed week and scrolls smoothly to their anchors', async () => {
+  const scrolled: string[] = [];
+  const orig = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value(this: Element) { scrolled.push(this.id); } });
+  try {
+    page();
+    await screen.findByRole('article', { name: 'League history' });
+    const nav = screen.getByRole('navigation', { name: 'Jump to section' });
+    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Start/Sit', 'Waivers', 'Trades', 'Trends', 'Recap', 'History']);
+    await userEvent.click(within(nav).getByRole('button', { name: 'Waivers' }));
+    expect(scrolled).toEqual(['sleeper-waivers']);
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Select week' }), '7');
+    await screen.findByRole('article', { name: 'Week 7 retro' });
+    const pastNav = screen.getByRole('navigation', { name: 'Jump to section' });
+    expect(within(pastNav).getAllByRole('button').map((b) => b.textContent)).toEqual(['Recap', 'Retro']);
+  } finally {
+    if (orig) Object.defineProperty(Element.prototype, 'scrollIntoView', orig);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  }
+});
+
+test('active-week waiver, trade and lineup start/sit decisions toggle acted/skipped and persist in localStorage', async () => {
+  const lineup = JSON.parse(lineup8.content);
+  lineup.starters[0].action = 'start';
+  lineup.starters[0].replaces = { id: '999', name: 'Backup QB', pos: 'QB', team: 'CIN', inj: null };
+  const trades = {
+    ...JSON.parse(finder8.content),
+    summary: 'One deal worth sending.',
+    suggestions: [{ partner: { team: 'Rice Cooker' }, give: { name: 'Keenan Allen' }, get: { name: 'DeVonta Smith' }, note: 'Mutual positional need.' }],
+  };
+  SEALED['8:lineup'] = { ...lineup8, content: JSON.stringify(lineup) };
+  SEALED['8:trade-finder'] = { ...finder8, content: JSON.stringify(trades) };
+  try {
+    live = 8;
+    const activeRows = ALL.filter((r) => !r.key.endsWith(':9:lineup'));
+    const first = page(activeRows);
+
+    // Lineup START recommendation toggles Acted ✓; unchanged/locked rows have no toggle.
+    const lineupCard = await card('Week 8 lineup');
+    const qbGroup = within(lineupCard.getByRole('group', { name: 'Decision for QB Joe Burrow' }));
+    expect(lineupCard.queryByRole('group', { name: /Bucky Irving/ })).toBeNull();
+    await userEvent.click(qbGroup.getByRole('button', { name: 'Mark acted' }));
+    expect(qbGroup.getByRole('button', { name: 'Acted ✓' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Waivers top claim (closed) toggles Skip -> Skipped and stays synced when opened.
+    const waiversCard = await card('Week 8 waivers');
+    const topGroup = within(waiversCard.getByRole('group', { name: 'Decision for Pat Freiermuth' }));
+    await userEvent.click(topGroup.getByRole('button', { name: 'Skip' }));
+    expect(topGroup.getByRole('button', { name: 'Skipped' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Trade proposal toggles Acted ✓.
+    const tradesCard = await card('Week 8 trade finder');
+    const dealGroup = within(tradesCard.getByRole('group', { name: 'Decision for Rice Cooker: Keenan Allen for DeVonta Smith' }));
+    await userEvent.click(dealGroup.getByRole('button', { name: 'Mark acted' }));
+    expect(dealGroup.getByRole('button', { name: 'Acted ✓' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Persists across remount via localStorage keyed by (season, week, itemKey).
+    first.unmount();
+    page(activeRows);
+    const reloadedLineup = await card('Week 8 lineup');
+    expect(within(reloadedLineup.getByRole('group', { name: 'Decision for QB Joe Burrow' })).getByRole('button', { name: 'Acted ✓' })).toHaveAttribute('aria-pressed', 'true');
+    const reloadedWaivers = await card('Week 8 waivers');
+    expect(within(reloadedWaivers.getByRole('group', { name: 'Decision for Pat Freiermuth' })).getByRole('button', { name: 'Skipped' })).toHaveAttribute('aria-pressed', 'true');
+
+    // Past weeks do not render active decision toggles.
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Select week' }), '7');
+    await screen.findByRole('article', { name: 'Week 7 recap' });
+    expect(screen.queryByRole('button', { name: /Mark acted|Acted ✓|Skip/ })).toBeNull();
+  } finally {
+    SEALED['8:lineup'] = lineup8;
+    SEALED['8:trade-finder'] = finder8;
+  }
+});
+
+test('decision toggles wait for pending history to avoid switching season buckets, and fall back to UTC year when no history session exists', async () => {
+  const jan2027 = () => Date.parse('2027-01-15T15:00:00Z');
+  const stub = vi.mocked(fetch);
+  const real = stub.getMockImplementation()!;
+  const urlOf = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
+  let resolveHistory!: (r: Response) => void;
+  stub.mockImplementation((url, init) => (
+    urlOf(url).includes(encodeURIComponent(':history'))
+      ? new Promise<Response>((ok) => { resolveHistory = ok; })
+      : real(url, init)
+  ));
+
+  const first = render(<Sleeper rows={ALL} now={jan2027} />);
+  const waivers = await card('Week 8 waivers');
+  expect(waivers.queryByRole('group', { name: /Decision for/ })).toBeNull();
+
+  resolveHistory(new Response(JSON.stringify({ artifacts: [listed(key(8, 'history'), history8)] })));
+  const group = within(await waivers.findByRole('group', { name: 'Decision for Pat Freiermuth' }));
+  await userEvent.click(group.getByRole('button', { name: 'Mark acted' }));
+  expect(group.getByRole('button', { name: 'Acted ✓' })).toHaveAttribute('aria-pressed', 'true');
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2026:w8')).toBe(JSON.stringify({ 'waivers:7600': 'acted' }));
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2027:w8')).toBeNull();
+  first.unmount();
+
+  // With no history session at all, toggles render immediately using the UTC-year fallback.
+  window.localStorage.clear();
+  stub.mockImplementation(real);
+  render(<Sleeper rows={ALL.filter((r) => !r.key.endsWith(':history'))} now={jan2027} />);
+  const fallbackWaivers = await card('Week 8 waivers');
+  const fallbackGroup = within(await fallbackWaivers.findByRole('group', { name: 'Decision for Pat Freiermuth' }));
+  await userEvent.click(fallbackGroup.getByRole('button', { name: 'Skip' }));
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2027:w8')).toBe(JSON.stringify({ 'waivers:7600': 'skipped' }));
 });

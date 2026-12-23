@@ -5,9 +5,9 @@ import { resolveCapacityBucket } from './limits.ts';
 export type LeaseClient = {
   /** With `ahead`, the place last seen, the service holds the request until that place changes or its hold time passes. */
   acquire(endpoint: string, holder: string, opts?: { ahead?: number; signal?: AbortSignal }): Promise<Lease>;
-  /** The extended lease, or undefined when it is lost (lapsed or released). */
-  heartbeat(endpoint: string, holder: string): Promise<Lease | undefined>;
-  release(endpoint: string, holder: string): Promise<void>;
+  /** The extended lease, or undefined when it is lost (lapsed, mismatched token, or released). */
+  heartbeat(endpoint: string, holder: string, token?: string): Promise<Lease | undefined>;
+  release(endpoint: string, holder: string, token?: string): Promise<void>;
   /** Optional capacity map so clients resolve `provider/modelId` to its canonical bucket before keying shared leases. */
   capacity?(signal?: AbortSignal): Promise<Record<string, number>>;
 };
@@ -42,7 +42,7 @@ export type GateOptions = {
 /** `busy` or `rides` (0 or 1) is the one call in flight on the lease, which is then neither reused nor released by `end`; `riders` are the shared calls queued for their turn.
  * A `lent` lease is one a shared call was granted during a wait: it goes back once free, instead of staying as the run's kept lease. */
 type Held = {
-  idx: number; endpoint: string; busy: boolean; rides: number; riders: Array<() => void>; granted?: true; lent?: true; stopBeat: () => void;
+  idx: number; endpoint: string; busy: boolean; rides: number; riders: Array<() => void>; granted?: true; lent?: true; token?: string; stopBeat: () => void;
   // While queued at the service: `take` hands it a lease of the run's that came free, `cut` ends its held request.
   take?: (spare: Held) => boolean; cut?: () => void;
 };
@@ -236,7 +236,7 @@ export class CapacityGate {
       if (shared && got === lease && this.#waiting) lease.lent = true;
       if (got) return got;
     } catch (err) {
-      void this.#releaseAt(endpoint, this.#holder(lease));
+      void this.#releaseAt(endpoint, this.#holder(lease), lease.token);
       this.#remove(lease);
       throw err;
     }
@@ -254,18 +254,18 @@ export class CapacityGate {
 
   async #drop(lease: Held): Promise<void> {
     this.#remove(lease);
-    await this.#releaseAt(lease.endpoint, this.#holder(lease));
+    await this.#releaseAt(lease.endpoint, this.#holder(lease), lease.token);
   }
 
-  #releaseAt(endpoint: string, holder: string): Promise<void> {
-    return (this.#releasing = this.#releasing.then(() => this.#o.client.release(endpoint, holder).catch(() => {})));
+  #releaseAt(endpoint: string, holder: string, token?: string): Promise<void> {
+    return (this.#releasing = this.#releasing.then(() => this.#o.client.release(endpoint, holder, token).catch(() => {})));
   }
 
   // A run end dropped this lease while it queued: whatever the service now holds for its name goes back, unless a live lease took the name.
   async #orphaned(lease: Held): Promise<boolean> {
     if (this.#leases.includes(lease)) return false;
     const holder = this.#holder(lease);
-    if (!this.#leases.some((l) => l.endpoint === lease.endpoint && this.#holder(l) === holder)) await this.#releaseAt(lease.endpoint, holder);
+    if (!this.#leases.some((l) => l.endpoint === lease.endpoint && this.#holder(l) === holder)) await this.#releaseAt(lease.endpoint, holder, lease.token);
     return true;
   }
 
@@ -275,7 +275,7 @@ export class CapacityGate {
     const ms = Math.max(MIN_BEAT_MS, (Date.parse(granted.expireTime) - this.#o.clock.now()) / 3);
     lease.stopBeat = this.#o.clock.setTimer(() => {
       // A failed beat reads as alive: the service being down must not cost the lease.
-      void this.#o.client.heartbeat(lease.endpoint, this.#holder(lease)).catch(() => granted).then((next) => {
+      void this.#o.client.heartbeat(lease.endpoint, this.#holder(lease), lease.token).catch(() => granted).then((next) => {
         if (!next) {
           this.#remove(lease);
           this.#o.log(`capacity: lost the ${lease.endpoint} lease; the next generation asks again`);
@@ -349,6 +349,7 @@ export class CapacityGate {
           return taken;
         }
         if (r === undefined || r === 'cut') return undefined;
+        if (r.leaseToken) lease.token = r.leaseToken;
         if (!this.#leases.includes(lease)) { await this.#orphaned(lease); return undefined; }
         if (r.state === 'granted') {
           lease.granted = true;
@@ -379,19 +380,21 @@ export class CapacityGate {
 
 /** The service over HTTP; a network error or an unexpected status throws, which the gate treats as the service being down. */
 export function httpClient(url: string, token: string, doFetch: typeof fetch = fetch): LeaseClient {
-  const call = async (method: string, endpoint: string, holder: string, verb = '', o: { ahead?: number; signal?: AbortSignal } = {}) => {
+  const call = async (method: string, endpoint: string, holder: string, verb = '', o: { ahead?: number; signal?: AbortSignal; leaseToken?: string } = {}) => {
     const at = `${url}/endpoints/${encodeURIComponent(endpoint)}/leases/${encodeURIComponent(holder)}${verb}${o.ahead === undefined ? '' : `?ahead=${o.ahead}`}`;
     const timeout = AbortSignal.timeout(o.ahead === undefined ? 5000 : HELD_TIMEOUT_MS);
-    const res = await doFetch(at, { method, headers: { authorization: `Bearer ${token}` }, signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout });
-    // 404 and 409 on a heartbeat are the lease being lost, not the service.
-    if (verb && (res.status === 404 || res.status === 409)) return undefined;
+    const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(o.leaseToken && { 'x-lease-token': o.leaseToken }) };
+    const res = await doFetch(at, { method, headers, signal: o.signal ? AbortSignal.any([o.signal, timeout]) : timeout });
+    // 403/404/409 on a heartbeat are a lost or superseded lease; 403 on DELETE means a newer incarnation owns the slot.
+    if (verb && (res.status === 403 || res.status === 404 || res.status === 409)) return undefined;
+    if (method === 'DELETE' && res.status === 403) return undefined;
     if (!res.ok) throw new Error(`capacity service answered ${res.status}`);
     return res.status === 204 ? undefined : ((await res.json()) as Lease);
   };
   return {
     acquire: async (e, h, o) => (await call('PUT', e, h, '', o))!,
-    heartbeat: (e, h) => call('POST', e, h, ':heartbeat'),
-    release: async (e, h) => { await call('DELETE', e, h); },
+    heartbeat: (e, h, leaseToken) => call('POST', e, h, ':heartbeat', { leaseToken }),
+    release: async (e, h, leaseToken) => { await call('DELETE', e, h, '', { leaseToken }); },
     capacity: async (signal) => {
       const timeout = AbortSignal.timeout(5000);
       const res = await doFetch(`${url}/limits`, { method: 'GET', headers: { authorization: `Bearer ${token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });

@@ -37,7 +37,12 @@ function begin(g: CapacityGate) {
   void g.begin('swap').then(() => (state.granted = true));
   return state;
 }
-const bare = (lease: Lease): Omit<Lease, 'expireTime'> => { const rest = { ...lease }; delete rest.expireTime; return rest; };
+const bare = (lease: Lease): Omit<Lease, 'expireTime' | 'leaseToken'> => {
+  const rest = { ...lease };
+  delete rest.expireTime;
+  delete rest.leaseToken;
+  return rest;
+};
 const heldBy = () => table.endpoints()[0].held;
 
 test('seven concurrent runs on capacity 6: six hold leases, the seventh waits and gets one when a run ends', async () => {
@@ -922,8 +927,8 @@ test('a call aborted before afterResponse ends with its invocation, so the next 
 function served(capacity: Record<string, number>, now: () => number = clock.now) {
   const app = createCapacityService({ dbPath: ':memory:', capacity, leaseTtlMs: TTL, now, setTimer: clock.setTimer });
   const fetch = inProcessFetch((req, res) => app.handle(req, res));
-  const call = async (method: string, path: string) => {
-    const r = await fetch(`http://capacity${path}`, { method });
+  const call = async (method: string, path: string, headers?: Record<string, string>) => {
+    const r = await fetch(`http://capacity${path}`, { method, headers });
     const text = await r.text();
     return { status: r.status, type: r.headers.get('content-type'), allow: r.headers.get('allow'), json: text ? JSON.parse(text) : undefined };
   };
@@ -934,8 +939,13 @@ const at = (ms: number) => new Date(ms).toISOString();
 test('a lease is acquired with PUT, read with GET, extended with :heartbeat and released with DELETE', async () => {
   const { call, stop } = served({ swap: 1 });
   const t0 = clock.now();
-  assert.deepEqual((await call('PUT', '/endpoints/swap/leases/a')).json, { state: 'granted', expireTime: at(t0 + TTL) });
-  assert.deepEqual((await call('PUT', '/endpoints/swap/leases/b')).json, { state: 'queued', ahead: 0, expireTime: at(t0 + TTL) });
+  const a = (await call('PUT', '/endpoints/swap/leases/a')).json;
+  assert.equal(typeof a.leaseToken, 'string');
+  assert.ok(a.leaseToken.length > 0);
+  assert.deepEqual({ state: a.state, expireTime: a.expireTime }, { state: 'granted', expireTime: at(t0 + TTL) });
+  const b = (await call('PUT', '/endpoints/swap/leases/b')).json;
+  assert.equal(typeof b.leaseToken, 'string');
+  assert.deepEqual({ state: b.state, ahead: b.ahead, expireTime: b.expireTime }, { state: 'queued', ahead: 0, expireTime: at(t0 + TTL) });
   assert.deepEqual((await call('GET', '/endpoints/swap/leases/a')).json, { state: 'granted', expireTime: at(t0 + TTL) });
   await clock.advance(5000);
   assert.deepEqual((await call('POST', '/endpoints/swap/leases/a:heartbeat')).json, { state: 'granted', expireTime: at(t0 + 5000 + TTL) });
@@ -1166,6 +1176,110 @@ test('the wait history keeps the newest 100 grants per endpoint, so it does not 
     assert.equal(ledger.endpoints()[0].waits.length, 100);
   } finally {
     ledger.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('GET /resolve authoritatively resolves provider, model override, model opt-out, and ungated endpoints', async () => {
+  const { call, stop } = served({ local: 4, 'local/omni': 1, 'local/clef': 0 });
+  try {
+    assert.deepEqual(
+      (await call('GET', '/resolve?provider=local&model=muse')).json,
+      { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' },
+    );
+    assert.deepEqual(
+      (await call('GET', '/resolve?provider=local')).json,
+      { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' },
+    );
+    assert.deepEqual(
+      (await call('GET', '/resolve?provider=local&model=omni')).json,
+      { gated: true, endpoint: 'local/omni', maxConcurrent: 1, source: 'model', pool: 'local/omni' },
+    );
+    assert.deepEqual(
+      (await call('GET', '/resolve?provider=local&model=clef')).json,
+      { gated: false, endpoint: null, maxConcurrent: 0, source: 'model_opt_out', pool: null },
+    );
+    assert.deepEqual(
+      (await call('GET', '/resolve?provider=openrouter&model=claude')).json,
+      { gated: false, endpoint: null, maxConcurrent: null, source: 'default', pool: null },
+    );
+    for (const path of ['/resolve', '/resolve?model=omni', '/resolve?provider=%20']) {
+      const r = await call('GET', path);
+      assert.deepEqual([r.status, r.type], [422, 'application/problem+json'], path);
+    }
+    const badMethod = await call('POST', '/resolve?provider=local');
+    assert.deepEqual([badMethod.status, badMethod.allow, badMethod.type], [405, 'GET', 'application/problem+json']);
+  } finally {
+    stop();
+  }
+});
+
+test('X-Lease-Token guards heartbeat and release against stale callers while staying backwards-compatible when omitted', async () => {
+  const { call, fetch, stop } = served({ swap: 1 });
+  try {
+    const first = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
+    assert.equal(first.state, 'granted');
+    assert.ok(first.leaseToken);
+    // Idempotent re-acquire keeps the same leaseToken; GET omits it.
+    assert.equal((await call('PUT', '/endpoints/swap/leases/a')).json.leaseToken, first.leaseToken);
+    assert.equal('leaseToken' in (await call('GET', '/endpoints/swap/leases/a')).json, false);
+
+    // Matching token succeeds on heartbeat; wrong or empty token answers 403 lease_token_mismatch.
+    assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 200);
+    for (const bad of ['wrong-token', '']) {
+      const beat = await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': bad });
+      assert.deepEqual([beat.status, beat.type, beat.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
+      const del = await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': bad });
+      assert.deepEqual([del.status, del.type, del.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
+    }
+    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['a'], 'mismatched DELETE leaves the lease held');
+
+    // Expiry followed by re-acquire mints a fresh token, fencing out the stale holder.
+    await clock.advance(TTL + 1);
+    const second = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
+    assert.notEqual(second.leaseToken, first.leaseToken);
+    assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 403);
+    assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': first.leaseToken })).status, 403);
+    assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': second.leaseToken })).status, 204);
+
+    // httpClient treats a 403 on heartbeat as a lost lease and ignores 403 on stale release.
+    const client = httpClient('http://capacity', 't', fetch);
+    const granted = await client.acquire('swap', 'c1');
+    assert.ok(granted.leaseToken);
+    assert.equal((await client.heartbeat('swap', 'c1', granted.leaseToken))?.state, 'granted');
+    assert.equal(await client.heartbeat('swap', 'c1', 'stale-token'), undefined);
+    await client.release('swap', 'c1', 'stale-token');
+    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['c1']);
+    await client.release('swap', 'c1', granted.leaseToken);
+    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, []);
+  } finally {
+    stop();
+  }
+});
+
+test('LeaseLedger migrates legacy SQLite tables without a token column and persists lease tokens across reopen', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-capacity-tok-'));
+  const dbPath = join(dir, 'capacity.db');
+  try {
+    const raw = new DatabaseSync(dbPath);
+    raw.exec('CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE (endpoint, holder));');
+    raw.exec('CREATE TABLE waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);');
+    raw.close();
+
+    const first = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+    const lease = first.acquire('swap', 'a');
+    assert.ok(lease.leaseToken);
+    first.close();
+
+    const reopened = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+    try {
+      assert.equal(reopened.heartbeat('swap', 'a', lease.leaseToken)?.state, 'granted');
+      assert.throws(() => reopened.release('swap', 'a', 'wrong'), /lease token/);
+      reopened.release('swap', 'a', lease.leaseToken);
+    } finally {
+      reopened.close();
+    }
+  } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });

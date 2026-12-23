@@ -192,6 +192,7 @@ export function createCatalog(opts: { store: SessionCatalogStore; journal: Journ
 
     getSession: (key: string) => read(() => store.getSession(key)),
     getAsk: (key: string, id: string) => read(() => store.getAsk(key, id)),
+    getArtifact: (key: string, kind: string, version?: number) => read(() => store.getArtifact(key, kind, version)),
     listSessions: (req: ListRequest) => read(() => store.listSessions({ where: parseQuery('sessions', req.q), orderBy: orderOf(SESSION_ORDERS, req.orderBy) as SessionOrder, ...pageOf(req) })),
     listAsks: (req: ListRequest & { session?: string }) => read(() => store.listAsks({
       where: scoped(req.session === undefined ? 'asks' : 'sessionAsks', req.q, req.session),

@@ -59,11 +59,40 @@ export const sessionWire = (s: SessionRow) => ({
 
 export const askWire = (a: AskRow) => ({ ...a, createdAt: iso(a.createdAt), ...(a.resolvedAt !== undefined && { resolvedAt: iso(a.resolvedAt) }) });
 
-// The cross-session list carries metadata; the per-session list carries the content.
+// Full reads carry content; summary and cross-session lists omit it and report UTF-8 byte length instead.
 export const artifactWire = (a: ArtifactRow, content: boolean) => {
   const { content: body, sealedAt, deliveries, ...rest } = a;
-  return { ...rest, ...(content && { content: body }), sealedAt: iso(sealedAt), ...(deliveries && { deliveries: deliveries.map((d) => ({ ...d, at: iso(d.at) })) }) };
+  return {
+    ...rest,
+    ...(content ? { content: body } : { bytes: Buffer.byteLength(body, 'utf8') }),
+    sealedAt: iso(sealedAt),
+    ...(deliveries && { deliveries: deliveries.map((d) => ({ ...d, at: iso(d.at) })) }),
+  };
 };
+
+function parseBoolParam(name: string, raw: string): boolean {
+  if (raw === 'true' || raw === '1') return true;
+  if (raw === 'false' || raw === '0') return false;
+  throw new Problem(400, `${name} must be true or false`);
+}
+
+function includeContentOf(params: URLSearchParams, fallback: boolean): boolean {
+  const inc = params.get('includeContent');
+  const sum = params.get('summary');
+  const incVal = inc === null ? undefined : parseBoolParam('includeContent', inc);
+  const sumVal = sum === null ? undefined : parseBoolParam('summary', sum);
+  if (incVal !== undefined && sumVal !== undefined && incVal === sumVal) {
+    throw new Problem(400, 'includeContent and summary cannot contradict each other');
+  }
+  return incVal ?? (sumVal === undefined ? fallback : !sumVal);
+}
+
+function shapeOf(rest: string[]): string {
+  if (rest.length === 2 && rest[0] === 'asks') return 'asks/:id';
+  if (rest.length === 2 && rest[0] === 'artifacts') return 'artifacts/:kind';
+  if (rest.length === 3 && rest[0] === 'artifacts') return 'artifacts/:kind/:version';
+  return rest.join('/');
+}
 
 function listRequest(params: URLSearchParams): ListRequest {
   const size = params.get('pageSize');
@@ -210,6 +239,22 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return withModel(wire(row));
   }
 
+  async function readArtifact(key: string, kindRaw: string, versionRaw: string | undefined, caller: Caller) {
+    mayRead(caller, key);
+    const kind = safeDecode(kindRaw);
+    if (!kind) throw new Problem(400, 'invalid artifact kind');
+    let version: number | undefined;
+    if (versionRaw !== undefined) {
+      const raw = safeDecode(versionRaw);
+      if (!raw || !/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Problem(400, 'invalid artifact version');
+      version = Number(raw);
+    }
+    if (!(await catalog.getSession(key))) throw new Problem(404, 'no such session');
+    const row = await catalog.getArtifact(key, kind, version);
+    if (!row) throw new Problem(404, 'no such artifact');
+    return artifactWire(row, true);
+  }
+
   async function sub(req: IncomingMessage, url: URL, key: string, rest: string[], caller: Caller): Promise<unknown> {
     if (rest[0] === 'asks' && rest.length === 2) {
       const id = safeDecode(rest[1]!);
@@ -220,11 +265,13 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
       if (!ask) throw new Problem(404, 'no such ask');
       return askWire(ask);
     }
+    if (rest[0] === 'artifacts' && rest.length >= 2) return readArtifact(key, rest[1]!, rest[2], caller);
     mayRead(caller, key);
     if (!(await catalog.getSession(key))) throw new Problem(404, 'no such session');
     const req2 = { ...listRequest(url.searchParams), session: key };
     if (rest[0] === 'asks') return paged('asks', await catalog.listAsks(req2), askWire);
-    return paged('artifacts', await catalog.listArtifacts(req2), (a) => artifactWire(a, true));
+    const includeContent = includeContentOf(url.searchParams, true);
+    return paged('artifacts', await catalog.listArtifacts(req2), (a) => artifactWire(a, includeContent));
   }
 
   async function top(url: URL, caller: Caller): Promise<unknown> {
@@ -236,13 +283,20 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
   }
 
   // The methods each route under /sessions/{key} answers.
-  const METHODS: Record<string, string[]> = { '': ['GET', 'PATCH', 'DELETE'], asks: ['GET'], 'asks/:id': ['GET', 'PATCH'], artifacts: ['GET'] };
+  const METHODS: Record<string, string[]> = {
+    '': ['GET', 'PATCH', 'DELETE'],
+    asks: ['GET'],
+    'asks/:id': ['GET', 'PATCH'],
+    artifacts: ['GET'],
+    'artifacts/:kind': ['GET'],
+    'artifacts/:kind/:version': ['GET'],
+  };
 
   // Which route a request is, or undefined for one this adapter does not serve.
   function routeOf(req: IncomingMessage, url: URL): ((caller: Caller) => Promise<unknown>) | undefined {
     if (req.method === 'GET' && ['/sessions', '/asks', '/artifacts'].includes(url.pathname)) return (c) => top(url, c);
     const [root, key, ...rest] = url.pathname.split('/').slice(1);
-    const shape = rest.length === 2 && rest[0] === 'asks' ? 'asks/:id' : rest.join('/');
+    const shape = shapeOf(rest);
     if (root !== 'sessions' || key === undefined || !METHODS[shape]?.includes(req.method ?? '')) return undefined;
     return (c) => (shape === '' ? one(req, keyOf(key), c) : sub(req, url, keyOf(key), rest, c));
   }

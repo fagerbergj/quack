@@ -22,3 +22,25 @@ export function resolveCapacityBucket(endpoint: string, capacity: Record<string,
   }
   return undefined;
 }
+
+export type CapacityResolution = {
+  gated: boolean;
+  endpoint: string | null;
+  maxConcurrent: number | null;
+  source: 'model' | 'model_opt_out' | 'provider' | 'default';
+  pool: string | null;
+};
+
+/** Authoritatively resolves a provider and optional model against the configured capacity limits. */
+export function resolveCapacity(provider: string, model: string | undefined, capacity: Record<string, number>): CapacityResolution {
+  const target = model ? `${provider}/${model}` : provider;
+  const bucket = resolveCapacityBucket(target, capacity);
+  if (bucket !== undefined) {
+    const source = bucket.includes('/') ? 'model' : 'provider';
+    return { gated: true, endpoint: bucket, maxConcurrent: capacity[bucket]!, source, pool: bucket };
+  }
+  if (target.includes('/') && Object.hasOwn(capacity, target)) {
+    return { gated: false, endpoint: null, maxConcurrent: 0, source: 'model_opt_out', pool: null };
+  }
+  return { gated: false, endpoint: null, maxConcurrent: null, source: 'default', pool: null };
+}

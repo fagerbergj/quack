@@ -1,5 +1,6 @@
 import type { SealedArtifact } from '../../api.ts';
 import { sentence } from '../../extension.ts';
+import { DecisionToggle, lineupItemKey, type DecisionTracker } from './decisions.tsx';
 import { NewsList, TitleTick, Verdict, when, type News } from './parts.tsx';
 
 // The slice of @quack/sleeper's lineup card the page reads; the card file is the contract.
@@ -43,30 +44,45 @@ export const lockTime = (card: Card | undefined) => {
   return kicks.length ? Math.min(...kicks) : undefined;
 };
 
-function StarterRow({ s }: { s: Starter }) {
-  const change = s.action === 'start';
-  const g = s.game;
+function StarterBadges({ s }: { s: Starter }) {
   return (
-    <li className={`flex flex-col gap-1 px-4 py-3 ${change ? 'bg-success-bg/60' : ''}`}>
+    <>
+      {s.action === 'start' && <span className="ml-1.5 rounded-md bg-success-bg px-1.5 py-0.5 text-[10px] font-bold text-success">START</span>}
+      {s.player.inj && <span className="ml-1.5 rounded-md bg-warning-bg px-1.5 py-0.5 text-[10px] font-bold text-warning">{s.player.inj}</span>}
+      {s.locked && <span className="ml-1.5 rounded-md bg-soft px-1.5 py-0.5 text-[10px] font-bold text-muted">LOCKED</span>}
+    </>
+  );
+}
+
+function starterSubtitle(s: Starter): string {
+  const g = s.game;
+  const parts = [`${s.player.pos} · ${s.player.team ?? 'FA'}`];
+  if (g) parts.push(`${g.home ? 'vs' : '@'} ${g.opponent}${g.kickoff ? ` · ${when(g.kickoff)}` : ''}`);
+  if (s.replaces) parts.push(`replaces ${s.replaces.name}`);
+  return parts.join(' · ');
+}
+
+function StarterRow({ s, decisions }: { s: Starter; decisions?: DecisionTracker }) {
+  const change = s.action === 'start';
+  const itemKey = lineupItemKey(s.slot, s.player.id);
+  const trackable = Boolean(decisions && change && !s.locked);
+  const skipped = trackable && decisions?.get(itemKey) === 'skipped';
+  return (
+    <li className={`flex flex-col gap-1 px-4 py-3 ${change ? 'bg-success-bg/60' : ''} ${skipped ? 'opacity-60' : ''}`}>
       <div className="flex min-w-0 items-baseline gap-2">
         <span className={`w-10 flex-none font-mono text-[11.5px] ${change ? 'text-success' : 'text-muted'}`}>{s.slot}</span>
         <span className="min-w-0 flex-1 break-words text-[14px] font-medium">
           {s.player.name}
-          {change && <span className="ml-1.5 rounded-md bg-success-bg px-1.5 py-0.5 text-[10px] font-bold text-success">START</span>}
-          {s.player.inj && <span className="ml-1.5 rounded-md bg-warning-bg px-1.5 py-0.5 text-[10px] font-bold text-warning">{s.player.inj}</span>}
-          {s.locked && <span className="ml-1.5 rounded-md bg-soft px-1.5 py-0.5 text-[10px] font-bold text-muted">LOCKED</span>}
+          <StarterBadges s={s} />
         </span>
         <span className="flex-none text-[14px] font-semibold tabular-nums">{s.proj.toFixed(1)}</span>
       </div>
       <div className="flex flex-col gap-1 pl-12">
-        <p className="m-0 text-[12px] text-muted">
-          {`${s.player.pos} · ${s.player.team ?? 'FA'}`}
-          {g && ` · ${g.home ? 'vs' : '@'} ${g.opponent}${g.kickoff ? ` · ${when(g.kickoff)}` : ''}`}
-          {s.replaces && ` · replaces ${s.replaces.name}`}
-        </p>
+        <p className="m-0 text-[12px] text-muted">{starterSubtitle(s)}</p>
         <SignalPills s={s} />
         <p className="m-0 break-words text-[13px] text-ink-2">{s.why}</p>
         <NewsList items={s.news ?? []} />
+        {trackable && <DecisionToggle itemKey={itemKey} label={`${s.slot} ${s.player.name}`} tracker={decisions} />}
       </div>
     </li>
   );
@@ -74,7 +90,7 @@ function StarterRow({ s }: { s: Starter }) {
 
 const groupHead = 'm-0 bg-soft/60 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-[0.06em] text-muted';
 
-export function LineupCard({ card, artifact, sessionKey }: { card: Card; artifact: SealedArtifact; sessionKey: string }) {
+export function LineupCard({ card, artifact, sessionKey, decisions }: { card: Card; artifact: SealedArtifact; sessionKey: string; decisions?: DecisionTracker }) {
   const calls = card.starters.filter(isAlert);
   const steady = card.starters.filter((s) => !isAlert(s));
   const split = calls.length > 0 && steady.length > 0;
@@ -102,12 +118,12 @@ export function LineupCard({ card, artifact, sessionKey }: { card: Card; artifac
       {split ? (
         <>
           <p className={groupHead}>Calls &amp; alerts</p>
-          <ul className="m-0 flex list-none flex-col divide-y divide-line border-b border-line p-0">{calls.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+          <ul className="m-0 flex list-none flex-col divide-y divide-line border-b border-line p-0">{calls.map((s) => <StarterRow key={s.slot} s={s} decisions={decisions} />)}</ul>
           <p className={groupHead}>Steady starters</p>
-          <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{steady.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+          <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{steady.map((s) => <StarterRow key={s.slot} s={s} decisions={decisions} />)}</ul>
         </>
       ) : (
-        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{card.starters.map((s) => <StarterRow key={s.slot} s={s} />)}</ul>
+        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{card.starters.map((s) => <StarterRow key={s.slot} s={s} decisions={decisions} />)}</ul>
       )}
       <details className="border-t border-line px-4 py-3 text-[13px]">
         <summary className="flex min-h-11 cursor-pointer items-center text-ink-2 lg:min-h-6">{`Bench · ${card.bench.length}`}</summary>

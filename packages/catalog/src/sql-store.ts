@@ -299,6 +299,13 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
       });
     },
 
+    async getArtifact(key, kind, version) {
+      const row = await driver.read((sql) => (version === undefined
+        ? sql.all(`select ${ARTIFACT_COLS} from catalog_artifacts r where r.session = ? and r.kind = ? order by r.version desc limit 1`, [key, kind]).then((rows) => rows[0])
+        : loadArtifact(sql, key, kind, version)));
+      return row && artifactRow(row);
+    },
+
     listArtifacts: (options) => list('artifacts', 'r', ARTIFACT_COLS, options, artifactRow),
   } as SessionCatalogStore;
 }
