@@ -84,7 +84,10 @@ async function atHead(api: ToolExecutionApi, dir: string, sha: string, config: S
 
 async function prepareRepo(api: ToolExecutionApi, dir: string, cloned: boolean, hasBase: boolean, pinnedReadOnly: boolean, config: SessionConfig, remote: string, ctx: Context) {
   if (!cloned) {
-    if (!hasBase) return void (await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx));
+    if (!hasBase) {
+      await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx);
+      return;
+    }
     await git(api, ['init', '-q', dir], config, remote, ctx);
     if (!pinnedReadOnly) await git(api, ['-C', dir, 'remote', 'add', 'origin', remote], config, remote, ctx);
     return;
