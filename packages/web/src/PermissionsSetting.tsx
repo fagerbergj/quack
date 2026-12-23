@@ -5,7 +5,7 @@ import { useLoad } from './useLoad.ts';
 const EMPTY: { defaultPermissions?: PermissionsMode } = {};
 const OPTIONS: Array<{ value: PermissionsMode; label: string; help: string }> = [
   { value: 'ask', label: 'Ask', help: 'Ask before running destructive or external actions.' },
-  { value: 'auto', label: 'Auto', help: 'Ask the decision model whether an action was explicitly requested and matches your goal; uncertain actions and plan/contract reviews still ask.' },
+  { value: 'auto', label: 'Auto', help: 'Auto-approve actions matching your request; uncertain actions and reviews still ask.' },
 ];
 
 /** Default approval permissions mode across sessions; kept on the server so it applies on every device. */
@@ -20,7 +20,7 @@ export function PermissionsSetting() {
     setDefaultPermissions(next).then(reload, (e: Error) => setError(e.message)).finally(() => setBusy(false));
   };
   return (
-    <fieldset className="m-0 min-w-0 rounded-[18px] border border-line bg-surface p-3.5 shadow-card">
+    <fieldset className="m-0 min-w-0 rounded-xl border border-line bg-surface p-4 shadow-card">
       <legend className="px-1 text-xs font-semibold tracking-wider text-muted uppercase">Permissions</legend>
       <p className="m-0 mb-2 px-1 text-[13.5px] text-ink-2">Default for sessions. A session can switch between Ask and Auto in the message box.</p>
       <div className="flex flex-col gap-1">

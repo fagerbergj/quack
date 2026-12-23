@@ -2,7 +2,7 @@ import type { ComponentType, ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb, Markdown } from '../../Markdown.tsx';
 import { JOB_META, jobTitle, parseKey, type JobMeta } from './meta.ts';
-import { NewsList, snapTone } from './parts.tsx';
+import { NewsList } from './parts.tsx';
 import {
   faabBid, KINDS, SHAPES, metas, pts, record, unid,
   type CardData, type DigestCard, type HistoryCard, type MissRow, type PlayerRef, type RetroCard,
@@ -28,13 +28,17 @@ function waiverHeader(c: WaiversCard): string {
 
 function CandidateBadges({ x }: { x: WaiverCandidateData }) {
   const bid = faabBid(x);
-  if (!bid && !x.market_rank && !x.snap_trend && !x.playoff_sched) return null;
+  const meta = [x.market_rank && `ROS ${x.market_rank}`, x.snap_trend && `Snaps ${x.snap_trend}`, x.playoff_sched].filter((v): v is string => Boolean(v));
+  if (!bid && !meta.length) return null;
   return (
-    <div className="flex flex-wrap gap-1.5 pl-7">
-      {bid && <Chip tone="rounded-md bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warning">{bid}</Chip>}
-      {x.market_rank && <Chip>{`ROS ${x.market_rank}`}</Chip>}
-      {x.snap_trend && <Chip tone={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</Chip>}
-      {x.playoff_sched && <Chip>{x.playoff_sched}</Chip>}
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-7 text-[11.5px] tabular-nums text-muted">
+      {bid && <Chip tone="rounded bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warning">{bid}</Chip>}
+      {meta.map((item, i) => (
+        <span key={item} className="inline-flex items-center gap-1.5 font-mono">
+          {i > 0 && <span aria-hidden="true">·</span>}
+          <span>{item}</span>
+        </span>
+      ))}
     </div>
   );
 }

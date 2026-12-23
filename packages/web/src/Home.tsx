@@ -82,8 +82,8 @@ function Ask({ failed }: { failed: boolean }) {
 function SessionLink({ r, now }: { r: Row; now: number }) {
   const l = look(r);
   return (
-    <a href={`#/s/${encodeURIComponent(r.key)}`} className="flex min-h-11 items-center gap-3 rounded-2xl border border-line bg-surface px-3.5 py-2.5 text-ink no-underline hover:bg-soft">
-      <span aria-hidden="true" className={`size-2 flex-none rounded-full ${r.waiting ? 'bg-line-strong' : 'pulse-dot bg-accent-ink'}`} />
+    <a href={`#/s/${encodeURIComponent(r.key)}`} className="flex min-h-11 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-ink no-underline hover:bg-soft">
+      <span aria-hidden="true" className={`size-2 flex-none rounded-full ${r.waiting ? 'bg-line-strong' : 'bg-accent-ink'}`} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-[14.5px] font-semibold">{titleOf(r)}</span>
         <span className="truncate text-[12.5px] text-muted">{[...new Set([l.label, l.wait ? '' : l.line, age(r.createdAt, now)])].filter(Boolean).join(' · ')}{l.wait && <> · <Waiting w={l.wait} /></>}</span>
@@ -116,7 +116,6 @@ export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; er
       <Needs rows={rows ?? []} now={now} reload={reload} />
       <Running rows={g.running} now={now} />
       {rows && !g.running.length && <a href="#/sessions" className="grid min-h-11 lg:hidden place-items-center self-start text-[13.5px] text-link no-underline">All sessions</a>}
-      <div className="feet w-full" aria-hidden="true" />
     </div>
   );
 }

@@ -1,7 +1,6 @@
 import { useId, useState, type ReactNode, type SubmitEvent } from 'react';
 import { Dialog } from './Dialog.tsx';
-
-const btn = 'min-h-11 cursor-pointer rounded-full border px-4 text-[14px] font-medium lg:min-h-9';
+import { Button } from './ui/index.ts';
 
 export function Modal({ title, onClose, onSubmit, children, action, danger, busy, error }: { title: string; onClose: () => void; onSubmit: () => void; children: ReactNode; action: string; danger?: boolean; busy: boolean; error: string }) {
   const id = useId();
@@ -10,14 +9,14 @@ export function Modal({ title, onClose, onSubmit, children, action, danger, busy
     onSubmit();
   };
   return (
-    <Dialog labelledBy={id} onClose={onClose} className="fixed inset-x-3 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-2xl border border-line bg-canvas p-4 shadow-lift">
+    <Dialog labelledBy={id} onClose={onClose} className="fixed inset-x-3 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-xl border border-line bg-surface p-4 shadow-float">
       <form onSubmit={submit} className="flex flex-col gap-3">
-        <h2 id={id} className="m-0 font-sans text-base font-semibold">{title}</h2>
+        <h2 id={id} className="m-0 font-sans text-base font-semibold text-ink">{title}</h2>
         {children}
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
         <div className="flex justify-end gap-2">
-          <button type="button" onClick={onClose} className={`${btn} border-line bg-transparent text-ink-2 hover:bg-soft`}>Cancel</button>
-          <button type="submit" disabled={busy} className={`${btn} border-0 disabled:opacity-50 ${danger ? 'bg-danger text-canvas' : 'bg-ink text-on-ink'}`}>{action}</button>
+          <Button variant="ghost" size="sm" onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant={danger ? 'danger' : 'primary'} size="sm" disabled={busy}>{action}</Button>
         </div>
       </form>
     </Dialog>

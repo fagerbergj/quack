@@ -113,18 +113,16 @@ describe('Mockup Studio extension', () => {
     const frame = screen.getByTitle('Settings Redesign') as HTMLIFrameElement;
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
 
-    // Switch viewport & theme and inspect raw HTML source.
+    // Switch viewport & theme and inspect raw HTML source via Mockup actions menu.
     await user.click(screen.getByRole('button', { name: 'Mobile' }));
     await user.click(screen.getByRole('button', { name: /Switch to (light|dark) theme/i }));
-    await user.click(screen.getByRole('button', { name: 'HTML' }));
-    expect(screen.getByText(/<title>Settings Redesign<\/title>/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'HTML' }));
-
-    // Copy and Download live inside the compact Mockup actions overflow menu.
     await user.click(screen.getByRole('button', { name: 'Mockup actions' }));
     expect(screen.getByRole('menuitem', { name: 'Copy HTML' })).toBeInTheDocument();
     expect(screen.getByRole('menuitem', { name: 'Download HTML' })).toBeInTheDocument();
-    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('menuitem', { name: 'View HTML' }));
+    expect(screen.getByText(/<title>Settings Redesign<\/title>/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Mockup actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Show preview' }));
 
     // Enable Comment mode and simulate a pick event from the sandboxed iframe.
     await user.click(screen.getByRole('button', { name: 'Comment' }));

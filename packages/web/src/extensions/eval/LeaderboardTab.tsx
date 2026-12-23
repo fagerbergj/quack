@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Card, EmptyState, Meter, Segmented, Select } from '../../ui/index.ts';
+import { Card, EmptyState, Meter, Segmented, Select } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getLeaderboard, type EvalTrack, type LeaderboardCell, type LeaderboardMode, type LeaderboardRow, type LeaderboardSummary } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
@@ -56,15 +56,23 @@ function LeaderboardTable({ models }: { models: LeaderboardRow[] }) {
               <td className="py-2.5 pr-3 font-semibold text-muted">#{m.rank}</td>
               <td className="py-2.5 pr-3">
                 <div className="font-semibold text-ink">{m.modelLabel}</div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[11px] text-muted">
-                  {m.rank === 1 && <Badge tone="accent">Leader</Badge>}
-                  {m.paretoSpeed && <Badge tone="info">Pareto speed</Badge>}
-                  {m.paretoCost && <Badge tone="success">Pareto $</Badge>}
-                  {m.timeoutTrials > 0 && <Badge tone="danger">{m.timeoutTrials} TO</Badge>}
-                </div>
+                {(m.rank === 1 || m.paretoSpeed || m.paretoCost || m.timeoutTrials > 0) && (
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
+                    {m.rank === 1 && <span className="font-semibold text-accent-ink">Leader</span>}
+                    {m.paretoSpeed && <span>Fastest frontier</span>}
+                    {m.paretoCost && <span>Best $/task</span>}
+                    {m.timeoutTrials > 0 && (
+                      <span title={`${m.timeoutTrials} timed out`} className="font-medium text-danger">
+                        {m.timeoutTrials} timeout{m.timeoutTrials === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </div>
+                )}
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap">
-                <Badge tone={m.suitesCovered === m.totalSuites ? 'success' : 'neutral'}>{m.suitesCovered}/{m.totalSuites}</Badge>
+                <span className={m.suitesCovered === m.totalSuites ? 'font-medium text-ink' : 'text-muted'}>
+                  {m.suitesCovered}/{m.totalSuites}
+                </span>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap">
                 <div className="flex items-center gap-2">
@@ -98,8 +106,10 @@ function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => 
       className="focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center rounded-[10px] border-0 bg-transparent px-2 py-1 text-left transition hover:bg-soft sm:min-h-[34px]"
     >
       <div className="flex items-center gap-1.5 whitespace-nowrap">
-        <Badge tone={passTone(cell.passRate)}>{cell.passedTrials}/{cell.totalTrials}</Badge>
-        <span className="text-ink">{fmtPct(cell.passRate)}</span>
+        <span className={`font-semibold ${passTone(cell.passRate) === 'success' ? 'text-success' : passTone(cell.passRate) === 'warning' ? 'text-warning' : 'text-danger'}`}>
+          {fmtPct(cell.passRate)}
+        </span>
+        <span className="text-[11px] text-muted">{cell.passedTrials}/{cell.totalTrials}</span>
       </div>
       <div className="mt-0.5 text-[11px] text-muted whitespace-nowrap">
         {cell.meanScore != null ? `${cell.meanScore.toFixed(2)} · ` : ''}{fmtDuration(cell.medianActiveMs)}

@@ -80,7 +80,7 @@ function Line({ e, kid }: { e: Entry; kid?: boolean }) {
         <span className="flex flex-none items-center gap-2.5 text-[13px] text-ink-2 tabular-nums">
           {e.row.end}
           {' '}
-          <time dateTime={newest.sealedAt} className="hidden min-w-[58px] text-right text-muted sm:block">{CLOCK.format(e.at)}</time>
+          <time dateTime={newest.sealedAt} className="min-w-[52px] text-right text-xs text-muted sm:min-w-[58px] sm:text-[13px]">{CLOCK.format(e.at)}</time>
         </span>
       </a>
     </li>
