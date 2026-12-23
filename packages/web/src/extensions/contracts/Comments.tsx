@@ -51,7 +51,7 @@ export function CommentsProvider({ sessionKey, pending, newest, viewing, version
   );
 }
 
-const icon = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-link focus-visible:outline-2 focus-visible:outline-link';
+const icon = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-link focus-visible:outline-2 focus-visible:outline-accent-ink';
 const BUBBLE = 'M5 5h14v10H10l-4 4v-4H5z';
 const bubble = <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><path d={BUBBLE} /></svg>;
 
@@ -64,7 +64,7 @@ export const commentsUnder = (all: Comment[], ptr: string) => all.filter((c) => 
 function Marker({ target, n }: { target: Target; n: number }) {
   const { open } = useComments();
   return (
-    <button type="button" aria-label={`${n} ${n === 1 ? 'comment' : 'comments'} on ${target.name}`} onClick={() => open({ kind: 'thread', target })} className="-my-2 inline-flex min-h-11 min-w-11 flex-none cursor-pointer items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1 text-[12px] font-semibold text-link hover:bg-soft focus-visible:outline-2 focus-visible:outline-link">
+    <button type="button" aria-label={`${n} ${n === 1 ? 'comment' : 'comments'} on ${target.name}`} onClick={() => open({ kind: 'thread', target })} className="-my-2 inline-flex min-h-11 min-w-11 flex-none cursor-pointer items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1 text-[12px] font-semibold text-link hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent-ink">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={BUBBLE} /></svg>{n}
     </button>
   );
@@ -107,7 +107,7 @@ function CommentIcon({ target }: { target: Target }) {
 export function StripComment({ target }: { target: Target }) {
   const { canComment, byKey, open } = useComments();
   const n = byKey.get(anchorKey(target.anchor))?.length ?? 0;
-  const btn = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
+  const btn = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
   return (
     <>
       {canComment && <button type="button" onClick={() => open({ kind: 'new', target })} className={btn}>{bubble}Comment</button>}

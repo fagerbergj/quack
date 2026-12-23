@@ -69,7 +69,7 @@ export function TabBar<T extends string>({ label, value, options, onChange, trai
               aria-selected={active}
               tabIndex={active ? 0 : -1}
               onClick={() => onChange(v)}
-              className={`focus-ring inline-flex min-h-10 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 border-b-2 bg-transparent px-3 py-2 text-[13.5px] transition sm:min-h-9 sm:text-[13px] ${active ? 'border-accent font-semibold text-ink' : 'border-transparent font-medium text-muted hover:text-ink'}`}
+              className={`focus-ring inline-flex min-h-10 flex-none cursor-pointer items-center gap-1.5 whitespace-nowrap border-0 border-b-2 bg-transparent px-3 py-2 text-[13.5px] transition focus-visible:outline-offset-[-2px] sm:min-h-9 sm:text-[13px] ${active ? 'border-accent font-semibold text-ink' : 'border-transparent font-medium text-muted hover:text-ink'}`}
             >
               {text}
             </button>

@@ -74,8 +74,14 @@
 
 /* Free-text fields grow with what you type and stop at their own max height, so a multi-line message stays all visible. */
 .field-grow { field-sizing: content; }
-/* One focus ring for the fields and the wrappers that hold them: an outline, so it survives forced-colors mode and clears 3:1 in both schemes. */
-.focus-ring:is(:focus-visible, :focus-within) { outline: 2px solid var(--color-link); outline-offset: 2px; }
+/* Show focus rings on keyboard focus or wrapped text inputs, never on pointer clicks/taps; outline survives forced-colors mode. */
+@layer components {
+  .focus-ring:focus-visible,
+  .focus-ring:has(input:focus-visible, textarea:focus-visible) {
+    outline: 2px solid var(--color-accent-ink);
+    outline-offset: 2px;
+  }
+}
 
 @keyframes bob { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-4px) rotate(2deg); } }
 details[open] > summary > .chev { transform: rotate(90deg); }
@@ -159,6 +165,6 @@ details[open] > summary > .chev { transform: rotate(90deg); }
   --xy-controls-button-border-color: var(--color-line);
   --xy-controls-box-shadow: var(--shadow-float);
 }
-.class-diagram .react-flow__node:focus-visible { outline: 2px solid var(--color-link); outline-offset: 2px; border-radius: 8px; }
+.class-diagram .react-flow__node:focus-visible { outline: 2px solid var(--color-accent-ink); outline-offset: 2px; border-radius: 8px; }
 /* On a touch screen one finger scrolls the page past the diagram; React Flow's own drag is off there (ClassDiagram's panOnDrag). */
 .class-diagram.diagram-touch .react-flow__pane { touch-action: pan-y; }

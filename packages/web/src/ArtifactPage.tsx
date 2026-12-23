@@ -9,7 +9,7 @@ import { useLoad } from './useLoad.ts';
 
 export { parseArtifactRoute };
 
-const iconBtn = 'grid h-11 w-11 flex-none place-items-center rounded-full text-ink-2 no-underline hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
+const iconBtn = 'grid h-11 w-11 flex-none place-items-center rounded-full text-ink-2 no-underline hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
 const BACK = 'M15 5l-7 7 7 7';
 const CHAT = 'M5 5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-7l-5 4v-4H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z';
 

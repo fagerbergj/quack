@@ -87,7 +87,7 @@ const btn = 'inline-flex min-h-11 cursor-pointer items-center justify-center rou
 
 // The title button is the toggle; its ::after stretches over the header row so the meta and chevron open the card too.
 // The tick sits above it (relative) so its tooltip still shows; a tap there does not toggle.
-const toggle = "cursor-pointer border-0 bg-transparent p-0 text-left outline-none after:absolute after:inset-0 after:rounded-[22px] focus-visible:after:outline-2 focus-visible:after:outline-link";
+const toggle = "cursor-pointer border-0 bg-transparent p-0 text-left outline-none after:absolute after:inset-0 after:rounded-[22px] focus-visible:after:outline-2 focus-visible:after:outline-accent-ink";
 
 type HeadProps = { r: Result; title: string; meta?: string; open: boolean; quiet: boolean; onToggle: () => void };
 
@@ -146,7 +146,7 @@ const PAST = ['digest', 'retro', ...ORDER.filter((j) => j !== 'digest' && j !== 
 type LiveKey = (job: string) => string | undefined;
 type SheetProps = { found: Result[]; runs: Run[]; live: LiveKey; status: string; onRun: (job: string, name: string) => void; onClose: () => void };
 
-const jobRow = 'flex min-h-14 w-full items-center gap-3 rounded-xl border-0 bg-transparent px-3 py-2 text-left no-underline hover:bg-soft focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-link';
+const jobRow = 'flex min-h-14 w-full items-center gap-3 rounded-xl border-0 bg-transparent px-3 py-2 text-left no-underline hover:bg-soft focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent-ink';
 const glyph = (d: string) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted"><path d={d} /></svg>;
 
 // The whole row runs the job; once started it becomes a link to the run, so a second tap cannot start another.
@@ -193,7 +193,7 @@ function JobSheet({ found, runs, live, status, onRun, onClose }: SheetProps) {
   );
 }
 
-const nav = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[22px] text-ink-2 hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent';
+const nav = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[22px] text-ink-2 hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent';
 
 type HeaderProps = { week?: number; team?: string; prev?: number; next?: number; past: boolean; onWeek: (w: number | undefined) => void; onMenu: () => void };
 

@@ -1,11 +1,11 @@
 import { useId, type ReactNode } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 
-const btn = 'min-h-11 cursor-pointer rounded-full px-4 text-[14px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
+const btn = 'min-h-11 cursor-pointer rounded-full px-4 text-[14px] font-semibold disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
 export const prim = `${btn} border-0 bg-ink text-on-ink hover:bg-ink-2`;
 export const sec = `${btn} border border-line bg-surface text-ink hover:bg-soft`;
 
-const close = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft focus-visible:outline-2 focus-visible:outline-link';
+const close = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent-ink';
 
 /** A bottom sheet on a phone, a centred panel on a wider screen; `actions` sit in its footer. */
 export function Sheet({ title, onClose, children, actions }: { title: string; onClose: () => void; children: ReactNode; actions?: ReactNode }) {

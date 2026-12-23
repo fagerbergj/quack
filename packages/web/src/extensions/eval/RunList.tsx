@@ -282,7 +282,7 @@ function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, 
       <RunStatus run={run} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {canOpen ? (
-          <button type="button" onClick={canCompare ? onCompare : onInspect} title={run.name} className="line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] leading-snug font-semibold text-ink outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-link">
+          <button type="button" onClick={canCompare ? onCompare : onInspect} title={run.name} className="line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-[14.5px] leading-snug font-semibold text-ink outline-none [overflow-wrap:anywhere] after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:outline-accent-ink">
             {run.name}
           </button>
         ) : (

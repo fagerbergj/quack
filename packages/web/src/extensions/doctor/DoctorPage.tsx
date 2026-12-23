@@ -184,7 +184,7 @@ function AudienceTabs({
     onChange(next);
     document.getElementById(`doctor-tab-${next}`)?.focus();
   };
-  const cls = 'focus-ring inline-flex min-h-11 flex-none cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3.5 text-sm font-medium text-muted transition hover:text-ink aria-selected:border-accent aria-selected:font-semibold aria-selected:text-ink sm:min-h-10';
+  const cls = 'focus-ring inline-flex min-h-11 flex-none cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3.5 text-sm font-medium text-muted transition hover:text-ink focus-visible:outline-offset-[-2px] aria-selected:border-accent aria-selected:font-semibold aria-selected:text-ink sm:min-h-10';
   return (
     <div role="tablist" aria-label="Diagnostic views" onKeyDown={onKeyDown} className="flex max-w-full overflow-x-auto border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <button
