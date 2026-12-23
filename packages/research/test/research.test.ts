@@ -10,7 +10,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, type Extension } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
-import { Artifacts } from '@quack/sdk';
+import { Alerts, Artifacts } from '@quack/sdk';
 import { findingItems } from '@quack/sdk/report';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
 import { readSession } from '@quack/eval';
@@ -452,6 +452,38 @@ test('subagent web_search and web_fetch share the root SourcesDoc so read_source
       assert.deepEqual(kinds.versions.map((v) => (v.verdict as { passed?: boolean })?.passed), [true]);
     } finally {
       await session.close();
+    }
+  });
+});
+
+test('Exa HTTP 402 raises one billing alert on the root session and fails the tool call; HTTP 500 raises no alert', async () => {
+  await withExaKey('test-key', async () => {
+    let status = 402;
+    const exaUrl = await listen((_req, res) => res.writeHead(status).end(JSON.stringify({ error: 'No API credits available' })));
+    const { seen, session } = await run({ exaUrl }, (step) => [
+      call('web_search', { queries: ['q1', 'q2'], count: 2 }),
+      step(call('web_search', { queries: ['q3'], count: 2 })),
+      step(fauxAssistantMessage('Done.')),
+    ]);
+    try {
+      assert.match(seen[0], /"isError":true/);
+      const alerts = (await session.harness.snapshot(Alerts, session.root.id, BACKGROUND_CONTEXT))?.items ?? [];
+      assert.equal(alerts.length, 1, 'multiple 402 queries across calls record one alert');
+      assert.equal(alerts[0]!.type, 'research.alert');
+      assert.equal(alerts[0]!.dedupeKey, 'research:exa-402');
+      assert.equal(alerts[0]!.url, 'https://dashboard.exa.ai/billing');
+    } finally {
+      await session.close();
+    }
+
+    status = 500;
+    const r500 = await run({ exaUrl }, (step) => [call('web_search', { queries: ['q1'], count: 2 }), step(fauxAssistantMessage('Done.'))]);
+    try {
+      assert.match(r500.seen[0], /"isError":true/);
+      const alerts = (await r500.session.harness.snapshot(Alerts, r500.session.root.id, BACKGROUND_CONTEXT))?.items ?? [];
+      assert.equal(alerts.length, 0, 'transient 500 errors do not raise a billing alert');
+    } finally {
+      await r500.session.close();
     }
   });
 });

@@ -10,7 +10,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { num, obj, str } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog, type CatalogEvent } from '@quack/catalog';
-import { gated, inProcessFetch, pendingApprovals, resolveApproval, setDefaultSessionTitle } from '@quack/sdk';
+import { gated, inProcessFetch, pendingApprovals, raiseAlert, resolveApproval, setDefaultSessionTitle } from '@quack/sdk';
 import { openSession, sessionFacts, startLifecycleSender } from '@quack/session';
 import { manifests } from '@quack/runtime/catalog';
 import { artifactLabelFrom, openNotifications as openPush } from '../src/notifications.ts';
@@ -325,4 +325,84 @@ test("a contract's approval push names the contract; after a person's rename, a 
   assert.deepEqual(await listed(), ['Report contract']);
   await s.catalog.rename(s.key, null);
   assert.deepEqual(await listed(), ['research.report artifact, parsed'], 'the newest set title is the default under the rename');
+});
+
+test('extension alerts push once per dedupeKey cooldown window across sessions and sanitize unsafe URLs', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-push-alert-'));
+  dirs.push(dir);
+  let clock = NOW;
+  const sent: Array<{ title: string; body: string; url: string; tag: string }> = [];
+  const push = openPush({
+    dataDir: dir, now: () => clock,
+    send: async (_s, p) => void sent.push(JSON.parse(p)),
+  });
+  const server = createServer((req, res) => void push.routes(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
+  server.close();
+
+  const alertEv = (at: number, extra: Record<string, unknown> = {}) => ({
+    seq: ++seq, id: `alert:exa:${seq}`, at, type: 'research.alert', extension: true as const,
+    data: { title: 'Exa API credits exhausted', body: 'web_search returned HTTP 402', dedupeKey: 'research:exa-402', url: 'https://dashboard.exa.ai/billing', ...extra },
+  }) as CatalogEvent;
+
+  await push.notify('sess-1', [alertEv(clock)]);
+  // A second session hitting the same dedupeKey within 6h does not spam another push.
+  await push.notify('sess-2', [alertEv(clock + 60_000)]);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0], {
+    title: 'Exa API credits exhausted',
+    body: 'web_search returned HTTP 402',
+    url: 'https://dashboard.exa.ai/billing',
+    tag: 'alert:research:exa-402',
+    session: 'sess-1',
+  });
+
+  // Past the 6h cooldown window, a fresh alert pushes again; an unsafe URL falls back to the session route.
+  clock += 6 * 3600_000 + 1;
+  await push.notify('sess-3', [alertEv(clock, { url: 'javascript:alert(1)' })]);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1]!.url, '#/s/sess-3');
+  push.close();
+});
+
+test('a session raising an alert via raiseAlert delivers a push through the lifecycle channel', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'quack-push-alert-e2e-'));
+  dirs.push(dir);
+  const key = 'research:exa-e2e';
+  await writeFile(join(dir, 'session-key'), key);
+  await writeFile(join(dir, 'created'), String(NOW));
+  const trigger = defineTool({
+    name: 'trigger_alert', description: 'raises an operator alert', parameters: obj({}, { open: true }), replay: 'safe',
+    async execute(_args, api, c) {
+      await raiseAlert(api, { id: 'research.exa-credits', type: 'research.alert', dedupeKey: 'research:exa-402', title: 'Exa API credits exhausted', body: 'web_search returned HTTP 402', url: 'https://dashboard.exa.ai/billing' }, c);
+      return { output: [{ type: 'text', text: 'alerted' }], isError: true };
+    },
+  });
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  faux.setResponses([fauxAssistantMessage(fauxToolCall('trigger_alert', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('Done.')]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const session = await openSession({ dir, models, now: () => new Date(NOW), agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'research', tools: [trigger] })] } });
+  const catalog = createCatalog({ store: sqliteCatalog(join(dir, 'catalog.sqlite'), { currency: 'USD' }), journal: fileJournal(join(dir, 'journal')), now: () => NOW, log: () => {} });
+  const sent: Array<{ title: string; body: string; url: string; tag: string }> = [];
+  const push = openPush({ dataDir: dir, now: () => NOW, send: async (_s, p) => void sent.push(JSON.parse(p)) });
+  const route = eventsRoute(catalog, (k, events) => push.notify(k, events));
+  const fetcher = inProcessFetch(async (req, res) => { if (!(await route(req, res, key))) res.writeHead(404).end(); });
+  const sender = await startLifecycleSender(session, { url: 'http://d', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {}, now: () => NOW });
+  const server = createServer((req, res) => void push.routes(req, res));
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
+  server.close();
+  try {
+    await session.submit('Run search', undefined, true);
+    for (let i = 0; i < 50 && sent.length === 0; i++) { await sender.flush(); await new Promise((r) => setImmediate(r)); }
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]!.title, 'Exa API credits exhausted');
+    assert.equal(sent[0]!.url, 'https://dashboard.exa.ai/billing');
+    assert.equal(sent[0]!.tag, 'alert:research:exa-402');
+  } finally {
+    await sender.stop(); await session.close(); await catalog.close(); push.close();
+  }
 });
