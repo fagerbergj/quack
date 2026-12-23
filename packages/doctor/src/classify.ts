@@ -45,11 +45,14 @@ export type ExtractOptions = {
 
 const MAX_EXCERPT = 280;
 const REPEATED_TOOL_THRESHOLD = 3;
-const CLASSIFIER_VERSION = 'v4';
+const CLASSIFIER_VERSION = 'v5';
 const ROUTINE_NOISE_PATTERNS: readonly RegExp[] = [
   /^\s*Rejected by\s+[^:\n]+(?::|$)/,
   /Tool\s+\S+\s+was interrupted/i,
+  /validation failed for tool\s+["'][^"']+["']/i,
   /could not find the exact text in\b/i,
+  /found\s+\d+\s+occurrences of the text in\b/i,
+  /nothing was pushed:.*moved from [0-9a-f]+ to [0-9a-f]+ since checkout/i,
   /not delivered;\s*[a-z0-9._-]+\s+v\d+:/i,
   /(?:^|\b)[a-z][a-z0-9._-]+\.[a-z0-9._-]+\s+v\d+:\s*\d+%[^\n]*\bfailed:/i,
   /does not match\s+[a-z][a-z0-9._-]+\.[a-z0-9._-]+\s*:/i,
@@ -115,11 +118,14 @@ const CANONICAL_PATTERNS: CanonicalPattern[] = [
   },
 ];
 
+const HTTP_STATUS_PREFIX = String.raw`\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_\s-]?code)?|code|error|answered|returned|responded(?:\s+with)?|failed(?:\s+with)?)(?:\s*[:=]\s*|\s+)|(?<!["']):\s+`;
+const httpStatus = (codes: string) => `(?:${HTTP_STATUS_PREFIX})(?:${codes})\\b(?!['"])`;
+
 const RULES: Array<{ re: RegExp; category: DiagnosticCategory; severity: DiagnosticSeverity; label: string }> = [
-  { re: /\b402\b|payment required|insufficient credits?|quota exceeded|billing|out of credits/i, category: 'quota', severity: 'critical', label: 'Quota or billing exhausted' },
-  { re: /\b401\b|invalid_grant|token (?:has been )?expired|unauthorized|authentication failed|\b403\b.*(?:forbidden|permission|token|auth)/i, category: 'auth', severity: 'critical', label: 'Authentication or authorization failure' },
+  { re: new RegExp(`${httpStatus('402')}|payment required|insufficient credits?|quota exceeded|billing|out of credits`, 'i'), category: 'quota', severity: 'critical', label: 'Quota or billing exhausted' },
+  { re: new RegExp(`${httpStatus('401')}|invalid_grant|token (?:has been )?expired|unauthorized|authentication failed|${httpStatus('403')}.*(?:forbidden|permission|token|auth)|(?<!['"])\\b403\\s+forbidden\\b`, 'i'), category: 'auth', severity: 'critical', label: 'Authentication or authorization failure' },
   { re: /compaction failed|model_error|context_length|token limit|summarization hit the token limit/i, category: 'model_fault', severity: 'critical', label: 'Model or compaction fault' },
-  { re: /econnrefused|etimedout|enotfound|econnreset|socket hang up|fetch failed|\b50[234]\b|\b429\b|rate limit|bad gateway|service unavailable/i, category: 'connection', severity: 'warn', label: 'Upstream connection or rate-limit failure' },
+  { re: new RegExp(`econnrefused|etimedout|enotfound|econnreset|socket hang up|fetch failed|${httpStatus('50[234]|429')}|too many requests|rate limit|bad gateway|service unavailable|gateway time-?out`, 'i'), category: 'connection', severity: 'warn', label: 'Upstream connection or rate-limit failure' },
   { re: /\bcommand not found\b|author identity unknown|\beacces\b|permission denied/i, category: 'sandbox_env', severity: 'warn', label: 'Sandbox environment or missing dependency' },
   { re: /loop guard|unknown tool|repeated identical/i, category: 'loop_guard', severity: 'warn', label: 'Loop guard or unknown tool call' },
 ];
