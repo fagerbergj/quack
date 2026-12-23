@@ -357,6 +357,81 @@ test('extractDiagnostics ignores routine coding noise while surfacing real sandb
   );
 });
 
+test('extractDiagnostics suppresses tool validation, non-unique edit, branch-moved deliver, and quoted status dumps', () => {
+  const errEntry = (ts: number, toolName: string, text: string) => ({
+    kind: 'pi.tool-result',
+    ts,
+    model: [{ role: 'toolResult', toolName, isError: true, content: [{ type: 'text', text }] }],
+  });
+  const res = extractDiagnostics({
+    session: { key: 'coding:prod-fp-1', agent: 'quack', title: 'Prod false positives', lastActivity: '2026-12-23T12:00:00Z' },
+    transcript: [
+      errEntry(1700000101000, 'ask_question', '<harness> [error] Validation failed for tool "ask_question": - question: missing Received arguments: { "id": "auth-audience", "header": "Auth", "title": "Who calls this operator API, and how do they authenticate?", "detail": "Unauthorized callers get HTTP 401" }'),
+      errEntry(1700000102000, 'ask_question', '<harness> [error] Validation failed for tool "ask_question": - question: missing Received arguments: { "id": "rate-limit", "header": "Rate limit", "title": "What rate limit applies?" }'),
+      errEntry(1700000103000, 'edit', '<harness> [error] Found 2 occurrences of the text in artifacts/spec.json. The text must be unique. Please provide more context to make it unique. </harness>'),
+      errEntry(1700000104000, 'deliver', 'Nothing was pushed: dependabot/npm_and_yarn/foo moved from a1b2c3d4e5f6 to 9876543210ab since checkout; call checkout_task again to rebase onto the new head.'),
+      errEntry(1700000105000, 'bash', "/v1/health get getHealth ['200', '401', '503', 'default']\n/v1/leases post acquireLease ['200', '201', '400', '401', '402', '403', '429', '502', '503', '504']"),
+      errEntry(1700000106000, 'bash', '{"responses": {"401": {"description": "missing"}, "403": {"description": "token mismatch"}, "402": {}, "429": {}, "502": {}, "503": {}, "504": {}}}'),
+      errEntry(1700000107000, 'bash', '{"count": 401, "total": 402, "port": 503, "retries": 429}'),
+    ],
+    artifacts: [],
+  }, { outcome: 'succeeded' });
+
+  assert.deepEqual(res.events, []);
+  assert.equal(res.silentSuccess, false);
+});
+
+test('classifyError matches real HTTP status errors without matching quoted or bare data literals', () => {
+  const realCases: Array<[string, string, 'quota' | 'auth' | 'connection']> = [
+    ['web_search', 'HTTP 402', 'quota'],
+    ['web_search', 'HTTP/1.1 402', 'quota'],
+    ['web_search', 'status: 402', 'quota'],
+    ['web_search', 'status=402', 'quota'],
+    ['web_search', '402 Payment Required', 'quota'],
+    ['web_search', 'Exa API returned 402', 'quota'],
+    ['gmail_search', 'HTTP 401', 'auth'],
+    ['gmail_search', 'HTTP/1.1 401', 'auth'],
+    ['gmail_search', 'rmfakecloud login: status 401', 'auth'],
+    ['gmail_search', 'api answered 401', 'auth'],
+    ['gmail_search', 'api returned 401', 'auth'],
+    ['gmail_search', 'auth failed with code 401', 'auth'],
+    ['gmail_search', '401 Unauthorized', 'auth'],
+    ['github', 'HTTP 403 Forbidden', 'auth'],
+    ['github', '403 Forbidden', 'auth'],
+    ['github', 'status: 403 token lacks permission', 'auth'],
+    ['github', 'HTTP 403: API rate limit exceeded', 'connection'],
+    ['web_fetch', 'HTTP 429', 'connection'],
+    ['web_fetch', 'status=429', 'connection'],
+    ['web_fetch', '429 Too Many Requests', 'connection'],
+    ['web_fetch', 'HTTP 502 Bad Gateway', 'connection'],
+    ['web_fetch', '502 Bad Gateway', 'connection'],
+    ['web_fetch', 'error 502', 'connection'],
+    ['web_fetch', 'upstream: 502 ', 'connection'],
+    ['web_fetch', 'capacity service answered 503', 'connection'],
+    ['web_fetch', '503 Service Unavailable', 'connection'],
+    ['web_fetch', '504 Gateway Timeout', 'connection'],
+  ];
+  for (const [tool, msg, expected] of realCases) {
+    assert.equal(classifyError(tool, msg).category, expected, `expected ${expected} for: ${msg}`);
+  }
+
+  // Quoted status literals and non-HTTP numbers must stay generic tool_error, not critical auth/quota/connection.
+  const benignCases = [
+    "/v1/health get getHealth ['200', '401', '503', 'default']",
+    '["200", "401", "402", "403", "429", "502", "503", "504"]',
+    "'401'",
+    '"401"',
+    'status: "401"',
+    "status: '402'",
+    '{"responses": {"403": {"description": "token mismatch"}}}',
+    '{"count": 401, "port": 503}',
+    'line 401: expected [200, 402, 429, 502, 503, 504]',
+  ];
+  for (const msg of benignCases) {
+    assert.equal(classifyError('bash', msg).category, 'tool_error', `expected tool_error for benign text: ${msg}`);
+  }
+});
+
 test('classifyAudience splits operator config/env categories from internal code/model defects', () => {
   for (const cat of ['auth', 'quota', 'connection', 'sandbox_env'] as const) {
     assert.equal(classifyAudience(cat), 'operator', `${cat} should route to operator`);
