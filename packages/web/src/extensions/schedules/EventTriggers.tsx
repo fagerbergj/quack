@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Badge, Button, ListCard, Section, Segmented } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, ListCard, MenuItem, Section, Segmented } from '../../ui/index.ts';
 import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { formatActionParams, formatMatchFilters, matchChips, parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 import { TriggerGraph } from './TriggerGraph.tsx';
@@ -157,14 +157,14 @@ function TriggerPayloadBlock({ s }: { s: ScheduleItem }) {
     return (
       <div className="flex flex-col gap-0.5 sm:col-span-2">
         <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Params</dt>
-        <dd className="m-0 whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 font-mono text-[12px] text-ink [overflow-wrap:anywhere]">{JSON.stringify(s.params, null, 2)}</dd>
+        <dd className="m-0 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 font-mono text-[12px] text-ink [overflow-wrap:anywhere]">{JSON.stringify(s.params, null, 2)}</dd>
       </div>
     );
   }
   return (
     <div className="flex flex-col gap-0.5 sm:col-span-2">
       <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Input</dt>
-      <dd className="m-0 whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 text-[12.5px] text-ink [overflow-wrap:anywhere]">{s.input}</dd>
+      <dd className="m-0 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-surface px-2.5 py-2 text-[12.5px] text-ink [overflow-wrap:anywhere]">{s.input}</dd>
     </div>
   );
 }
@@ -348,7 +348,9 @@ function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } &
       <div className="flex flex-wrap items-center justify-end gap-2">
         <Button variant="secondary" size="sm" onClick={() => setEditing(true)}>Edit trigger</Button>
         <Button variant="secondary" size="sm" onClick={onToggle}>{s.enabled === false ? 'Resume trigger' : 'Pause trigger'}</Button>
-        <Button variant="danger" size="sm" onClick={onDelete}>Delete trigger</Button>
+        <ActionMenu label={`More for ${s.id}`} widthClass="min-w-40">
+          <MenuItem tone="danger" onSelect={onDelete}>Delete trigger</MenuItem>
+        </ActionMenu>
       </div>
     </div>
   );

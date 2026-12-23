@@ -41,7 +41,7 @@ export function Section({ title, label, action, className = '', children }: {
     <section aria-label={ariaLabel} className={className || undefined}>
       {action ? (
         <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-          <h2 className={HEAD_CLASS}>{title}</h2>
+          <h2 className={`${HEAD_CLASS} flex items-baseline gap-2`}>{title}</h2>
           {action}
         </div>
       ) : (

@@ -182,3 +182,23 @@ test('a failing GET /workflows surfaces an error instead of silently hiding work
   open('#/agents');
   expect(await main().findByRole('alert')).toHaveTextContent(/workflows failed/);
 });
+
+test('AgentView renders arrays of objects in settings without [object Object]', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === 'agents/quack') {
+      return Response.json({
+        name: 'quack',
+        version: 2,
+        status: 'promoted',
+        versions: [{ version: 2, status: 'promoted' }],
+        prompt: 'Be helpful.',
+        definition: { name: 'quack', rules: [{ path: 'src/', action: 'allow' }] },
+      });
+    }
+    return Response.json({ sessions: [] });
+  }));
+  open('#/agents/quack');
+  expect(await main().findByText('src/')).toBeInTheDocument();
+  expect(main().getByText('allow')).toBeInTheDocument();
+  expect(main().queryByText(/\[object Object\]/)).toBeNull();
+});

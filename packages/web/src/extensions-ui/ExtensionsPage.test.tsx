@@ -97,13 +97,17 @@ describe('ExtensionsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Extension memory (loaded)' }));
     await waitFor(() => expect(screen.getByText(/Required by currently loaded: doctor/)).toBeInTheDocument());
 
-    // Clicking Unload on an extension with loaded dependents opens a confirmation dialog before cascading.
+    // Clicking Unload on an extension with loaded dependents opens a confirmation dialog (Escape dismissible) before cascading.
     const memoryRow = screen.getByRole('button', { name: 'memory' }).closest('li')!;
     fireEvent.click(within(memoryRow).getByRole('button', { name: 'Unload' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent(/Unload “memory”\?/);
     expect(dialog).toHaveTextContent(/1 loaded extension requires it: doctor/);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Unload 2 extensions' }));
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    fireEvent.click(within(memoryRow).getByRole('button', { name: 'Unload' }));
+    const dialog2 = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog2).getByRole('button', { name: 'Unload 2 extensions' }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('extensions/memory/unload'), expect.objectContaining({ method: 'POST' })));
 
     // Funnel filter icon reveals search input and filters rows by description.

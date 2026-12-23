@@ -17,16 +17,21 @@ export function EmptyState({ title, detail, action, className = '' }: {
 const FIXED_POS = 'fixed bottom-[calc(64px+var(--safe-b))] left-1/2 z-40 max-w-[calc(100vw-2rem)] -translate-x-1/2 lg:bottom-8 lg:left-[calc(50%+9rem)]';
 
 /** Status toast with an Undo action; focuses Undo on mount by default so deleted-row focus is never lost. */
-export function UndoBanner({ message, actionLabel = 'Undo', onUndo, autoFocus = true, inline = false, className = '' }: {
-  message: string; actionLabel?: string; onUndo: () => void; autoFocus?: boolean; inline?: boolean; className?: string;
+export function UndoBanner({ message, actionLabel = 'Undo', onUndo, onDismiss, autoDismissMs = 8_000, autoFocus = true, inline = false, className = '' }: {
+  message: string; actionLabel?: string; onUndo: () => void; onDismiss?: () => void; autoDismissMs?: number; autoFocus?: boolean; inline?: boolean; className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (autoFocus) button.current?.focus();
   }, [autoFocus]);
+  useEffect(() => {
+    if (!onDismiss || autoDismissMs <= 0) return;
+    const id = setTimeout(onDismiss, autoDismissMs);
+    return () => clearTimeout(id);
+  }, [onDismiss, autoDismissMs]);
   const pos = inline ? 'w-fit max-w-full' : FIXED_POS;
   return (
-    <div role="status" className={`${pos} flex items-center gap-3 rounded-xl border border-line-strong bg-surface py-1 pr-1 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
+    <div role="status" className={`${pos} flex items-center gap-2 rounded-xl border border-line-strong bg-surface py-1 pr-1.5 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
       <span className="truncate">{message}</span>
       <button
         ref={button}
@@ -36,6 +41,16 @@ export function UndoBanner({ message, actionLabel = 'Undo', onUndo, autoFocus = 
       >
         {actionLabel}
       </button>
+      {onDismiss && (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          onClick={onDismiss}
+          className="focus-ring grid h-9 w-9 flex-none cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-muted hover:bg-soft hover:text-ink"
+        >
+          ×
+        </button>
+      )}
     </div>
   );
 }

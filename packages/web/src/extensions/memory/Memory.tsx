@@ -262,7 +262,7 @@ function BrowseBody({
       />
     );
   }
-  return <SessionList sessions={sessions} onExclude={onExclude} onRestore={onRestore} />;
+  return <SessionList sessions={sessions} totalSessions={stats.totalSessions} onExclude={onExclude} onRestore={onRestore} />;
 }
 
 function ResultsOrBrowse({
@@ -429,6 +429,7 @@ export function Memory(_props: { rows: Row[] | undefined }) {
           key={undoTarget.sessionKey}
           message={`Excluded ${undoTarget.title}`}
           onUndo={() => void handleRestore(undoTarget.sessionKey)}
+          onDismiss={() => setUndoTarget(undefined)}
         />
       )}
     </div>

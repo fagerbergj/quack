@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ActionMenu, Badge, Button, EmptyState, ListCard, MenuDivider, MenuItem, Section } from '../../ui/index.ts';
 import type { ArchivedSession, SearchHit } from './api.ts';
 import { ChunkViewer, SourceUrls } from './ChunkViewer.tsx';
-import { kindTone, plural } from './format.ts';
+import { kindLabel, plural } from './format.ts';
 
 function SearchHitRow({ hit }: { hit: SearchHit }) {
   const [open, setOpen] = useState(false);
@@ -15,9 +15,12 @@ function SearchHitRow({ hit }: { hit: SearchHit }) {
           <a href={href} className="focus-ring text-[14.5px] font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]">
             {title}
           </a>
-          <Badge tone={hit.sourceKind === 'tool_result' ? 'neutral' : kindTone(hit.artifactKind)}>
-            {hit.sourceKind === 'tool_result' ? `tool:${hit.artifactKind ?? 'tool'}` : (hit.artifactKind ?? 'session')}
-          </Badge>
+          <span
+            title={hit.artifactKind ?? undefined}
+            className="rounded border border-line bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
+          >
+            {hit.sourceKind === 'tool_result' ? `tool:${hit.artifactKind ?? 'tool'}` : kindLabel(hit.artifactKind)}
+          </span>
         </div>
         <span className="flex-none text-xs text-muted tabular-nums">{hit.date}</span>
       </div>
@@ -88,6 +91,8 @@ function SessionRow({
   const href = `#/s/${encodeURIComponent(session.sessionKey)}`;
   const showSessionBadge = session.artifactKinds.length === 0 || session.sourceKinds.includes('session');
 
+  const kinds = [...session.artifactKinds.map((k) => kindLabel(k)), ...(showSessionBadge && session.artifactKinds.length === 0 ? ['Session'] : [])];
+
   return (
     <li className="px-4 py-3">
       <div className="flex items-center gap-3">
@@ -97,12 +102,15 @@ function SessionRow({
               {title}
             </a>
             {session.excluded && <Badge tone="danger">Excluded</Badge>}
-            {session.artifactKinds.map((kind) => (
-              <Badge key={kind} tone={kindTone(kind)}>
-                {kind}
-              </Badge>
+            {kinds.map((label, i) => (
+              <span
+                key={`${label}-${i}`}
+                title={session.artifactKinds[i]}
+                className="rounded border border-line bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
+              >
+                {label}
+              </span>
             ))}
-            {showSessionBadge && <Badge tone="neutral">session</Badge>}
           </div>
           <span className="text-[12.5px] text-muted tabular-nums">
             {[session.date, plural(session.chunks, 'chunk'), session.agent].filter(Boolean).join(' · ')}
@@ -130,19 +138,22 @@ function SessionRow({
 
 export function SessionList({
   sessions,
+  totalSessions,
   onExclude,
   onRestore,
 }: {
   sessions: ArchivedSession[];
+  totalSessions?: number;
   onExclude: (session: ArchivedSession) => void;
   onRestore: (session: ArchivedSession) => void;
 }) {
+  const capped = totalSessions !== undefined && totalSessions > sessions.length;
   return (
     <Section
       title={
         <>
           <span>Archived sessions</span>
-          <span className="font-normal tabular-nums">{sessions.length}</span>
+          <span className="font-normal tabular-nums">{capped ? `${sessions.length} of ${totalSessions}` : sessions.length}</span>
         </>
       }
       label="Archived sessions"

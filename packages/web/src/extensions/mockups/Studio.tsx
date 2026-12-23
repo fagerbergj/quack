@@ -37,7 +37,7 @@ const defaultTheme = (): ThemeMode => {
   return 'light';
 };
 
-const TOOL_BTN = 'focus-ring inline-flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-[8px] border transition';
+const TOOL_BTN = 'focus-ring inline-flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-[8px] border transition sm:h-8 sm:w-8';
 
 function ToolIcon({ d }: { d: string }) {
   return (
@@ -72,7 +72,7 @@ function ViewportThemeControls({
               aria-pressed={active}
               title={label}
               onClick={() => onViewport(v)}
-              className={`focus-ring inline-flex h-7 w-7 flex-none cursor-pointer items-center justify-center rounded-[7px] border-0 transition ${active ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted hover:text-ink'}`}
+              className={`focus-ring inline-flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-[7px] border-0 transition sm:h-7 sm:w-7 ${active ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted hover:text-ink'}`}
             >
               <ToolIcon d={d} />
             </button>

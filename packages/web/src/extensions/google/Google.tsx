@@ -1,4 +1,5 @@
 import { Suspense, useCallback, useEffect, useRef, useState, type RefObject, type SubmitEvent } from 'react';
+import { Dialog } from '../../Dialog.tsx';
 import { lazyPick } from '../../extension.ts';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
@@ -59,6 +60,7 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   account: GoogleAccount; onUpdated: () => void; onReconnect: () => void; onError: (m: string) => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [label, setLabel] = useState(account.label);
   const [busy, setBusy] = useState(false);
 
@@ -86,11 +88,15 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   };
 
   const disconnect = async () => {
+    setBusy(true);
     try {
       await disconnectGoogleAccount(account.email);
+      setConfirmDisconnect(false);
       onUpdated();
     } catch (err) {
       onError((err as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -114,9 +120,29 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
           <MenuItem onSelect={() => (setLabel(account.label), setEditing((v) => !v))}>Edit label</MenuItem>
           {!account.isDefault && <MenuItem onSelect={() => void setDefault()}>Set as default</MenuItem>}
           <MenuItem onSelect={onReconnect}>Reconnect</MenuItem>
-          <MenuItem tone="danger" onSelect={() => void disconnect()}>Disconnect</MenuItem>
+          <MenuItem tone="danger" onSelect={() => setConfirmDisconnect(true)}>Disconnect</MenuItem>
         </ActionMenu>
       </div>
+      {confirmDisconnect && (
+        <Dialog
+          labelledBy={`disconnect-${account.email}`}
+          onClose={() => setConfirmDisconnect(false)}
+          className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
+        >
+          <h3 id={`disconnect-${account.email}`} className="m-0 text-[15px] font-semibold text-ink">
+            Disconnect {account.email}?
+          </h3>
+          <p className="m-0 text-[13px] text-ink-2">
+            Quack will stop accessing Gmail and Calendar for this account until you reconnect it.
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button size="sm" data-autofocus disabled={busy} onClick={() => setConfirmDisconnect(false)}>Cancel</Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void disconnect()}>
+              {busy ? 'Disconnecting…' : 'Disconnect'}
+            </Button>
+          </div>
+        </Dialog>
+      )}
       {editing && (
         <form onSubmit={saveLabel} className="flex flex-wrap items-end gap-2 pt-1">
           <Field label="Nickname" value={label} onChange={(e) => setLabel(e.target.value)} placeholder="e.g. personal or work" wrapperClassName="min-w-44 flex-1" />
@@ -202,9 +228,11 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
           <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="text-xs font-medium text-link no-underline hover:underline">
             Briefing session
           </a>
-          <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>
-            {refreshing ? 'Refreshing…' : artifact ? 'Refresh' : 'Generate dashboard'}
-          </Button>
+          {artifact && (
+            <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>
+              {refreshing ? 'Refreshing…' : 'Refresh'}
+            </Button>
+          )}
         </div>
       }
     >
@@ -214,7 +242,7 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
       ) : (
         <Card className="flex flex-col items-start gap-2.5">
           <p className="m-0 text-sm text-ink-2">
-            No A2UI email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.
+            No email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.
           </p>
           <Button size="sm" variant="primary" disabled={refreshing} onClick={() => void triggerRefresh()}>
             {refreshing ? 'Generating…' : 'Generate dashboard'}

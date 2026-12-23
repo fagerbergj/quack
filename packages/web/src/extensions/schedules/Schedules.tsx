@@ -311,17 +311,24 @@ function NewScheduleModal({ onClose, onCreated }: { onClose: () => void; onCreat
   const [sessionKey, setSessionKey] = useState('');
   const [input, setInput] = useState('');
   const [paramsText, setParamsText] = useState('');
+  const [validationError, setValidationError] = useState('');
   const { busy, error: submitError, go } = useAction(async () => {
     const id = `ui-${crypto.randomUUID().slice(0, 8)}`;
     await upsertSchedule(id, buildSchedulePayload({ mode, target, sessionKey, cron, tz, eventName, matchText, maxRounds, trust, input, paramsText }));
   }, onCreated);
-  const triggerReady = mode === 'time' ? Boolean(cron.trim()) : Boolean(eventName.trim());
-  const ready = Boolean(target && triggerReady && (isAction || input.trim()));
-  const error = submitError || (loadError ? `Could not load targets: ${loadError}` : '');
+  const submit = () => {
+    if (!target) return setValidationError('Wait for targets to finish loading before creating a schedule.');
+    if (mode === 'time' && !cron.trim()) return setValidationError('Enter a cron expression.');
+    if (mode === 'event' && !eventName.trim()) return setValidationError('Enter an event name.');
+    if (!isAction && !input.trim()) return setValidationError('Enter an input prompt for each run.');
+    setValidationError('');
+    go();
+  };
+  const error = validationError || submitError || (loadError ? `Could not load targets: ${loadError}` : '');
   const selectedAction = isAction ? catalog.actions.find((a) => `action:${a.id}` === target) : undefined;
   const paramsPlaceholder = selectedAction?.params.map((k) => `${k}={{${k}}}`).join(', ') || 'key={{field}}';
   return (
-    <Modal title="New schedule" onClose={onClose} onSubmit={() => ready && go()} action="Create" busy={busy} error={error}>
+    <Modal title="New schedule" onClose={onClose} onSubmit={submit} action="Create" busy={busy} error={error}>
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-[13px] text-muted">

@@ -1,5 +1,5 @@
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { byVersion, Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
@@ -78,6 +78,10 @@ describe('Google extension page', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Actions for me@gmail.com' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Disconnect' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('Disconnect me@gmail.com?');
+    expect(fetchMock.mock.calls.some(([u, i]) => String(u) === 'apps/google/accounts/me%40gmail.com' && i?.method === 'DELETE')).toBe(false);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u, i]) => String(u) === 'apps/google/accounts/me%40gmail.com' && i?.method === 'DELETE')).toBe(true));
   });
 
@@ -139,8 +143,8 @@ describe('Google extension page', () => {
   test('triggers briefing dashboard generation from the Google page when none exists yet', async () => {
     const user = userEvent.setup();
     render(<Google />);
-    expect(await screen.findByText(/No A2UI email & calendar dashboard yet/i)).toBeInTheDocument();
-    await user.click(screen.getAllByRole('button', { name: 'Generate dashboard' })[0]!);
+    expect(await screen.findByText(/No email & calendar dashboard yet/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Generate dashboard' }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=quack') && i?.method === 'POST')).toBe(true),
     );

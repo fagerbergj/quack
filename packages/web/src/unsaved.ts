@@ -4,6 +4,6 @@ const TEXT = new Set(['text', 'url', 'email', 'number', 'textarea']);
 export function unsaved(doc: Document = document) {
   if (doc.querySelector('[role="dialog"], [data-unsaved]')) return true;
   return [...doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input, textarea')].some(
-    (el) => !el.hasAttribute('data-ephemeral') && TEXT.has(el.type) && el.value.trim() !== '',
+    (el) => TEXT.has(el.type) && el.value.trim() !== '',
   );
 }

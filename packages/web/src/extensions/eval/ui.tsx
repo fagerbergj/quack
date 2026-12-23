@@ -21,8 +21,11 @@ export function buildParetoPoints<T>(
   }));
 }
 
-export function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
-  title: string; xLabel: string; yLabel: string; points: ScatterPoint[]; fmtX: (n: number) => string;
+const defaultFmtY = (n: number) => `${(n * 100).toFixed(0)}%`;
+const defaultFmtYDetail = (n: number) => `${(n * 100).toFixed(1)}%`;
+
+export function ScatterCurve({ title, xLabel, yLabel, points, fmtX, fmtY = defaultFmtY, fmtYDetail = defaultFmtYDetail }: {
+  title: string; xLabel: string; yLabel: string; points: ScatterPoint[]; fmtX: (n: number) => string; fmtY?: (n: number) => string; fmtYDetail?: (n: number) => string;
 }) {
   const [W, H, PAD] = [360, 210, 42];
   const maxX = Math.max(...points.map((p) => p.x), 0.0001) * 1.12;
@@ -42,7 +45,7 @@ export function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
         {[0, 0.5, 1].map((t) => (
           <g key={t}>
             <line x1={PAD} y1={sy(t)} x2={W - 16} y2={sy(t)} stroke="currentColor" strokeOpacity={0.12} />
-            <text x={PAD - 6} y={sy(t) + 3} textAnchor="end" fill="currentColor" opacity={0.6}>{(t * 100).toFixed(0)}%</text>
+            <text x={PAD - 6} y={sy(t) + 3} textAnchor="end" fill="currentColor" opacity={0.6}>{fmtY(t)}</text>
           </g>
         ))}
         <line x1={PAD} y1={H - PAD} x2={W - 16} y2={H - PAD} stroke="currentColor" strokeOpacity={0.25} />
@@ -53,7 +56,7 @@ export function ScatterCurve({ title, xLabel, yLabel, points, fmtX }: {
         {points.map((p) => (
           <g key={p.id}>
             <circle cx={sx(p.x)} cy={sy(p.y)} r={p.pareto ? 5.5 : 4} fill={p.pareto ? 'var(--color-accent-ink, currentColor)' : 'currentColor'} fillOpacity={p.pareto ? 0.9 : 0.45}>
-              <title>{`${p.label}: ${(p.y * 100).toFixed(1)}% @ ${fmtX(p.x)}${p.pareto ? ' (Pareto)' : ''}`}</title>
+              <title>{`${p.label}: ${fmtYDetail(p.y)} @ ${fmtX(p.x)}${p.pareto ? ' (Pareto)' : ''}`}</title>
             </circle>
             {inlineLabels && <text x={sx(p.x) + 7} y={sy(p.y) + 3} fill="currentColor" opacity={p.pareto ? 0.95 : 0.65}>{p.label.slice(0, 20)}</text>}
           </g>

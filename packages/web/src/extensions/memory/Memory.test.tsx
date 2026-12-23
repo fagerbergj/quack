@@ -193,8 +193,8 @@ describe('Memory page', () => {
     const authLink = screen.getByRole('link', { name: 'Auth architecture' });
     expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
-    expect(screen.getByText('research.report')).toBeInTheDocument();
-    expect(screen.getByText('remarkable.transcript')).toBeInTheDocument();
+    expect(screen.getByText('Report')).toBeInTheDocument();
+    expect(screen.getByText('Note')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Actions for Standup notes' }));
     await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));

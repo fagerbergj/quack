@@ -1,4 +1,3 @@
-import type { BadgeTone } from '../../ui/index.ts';
 import type { BackfillStatus, MemoryStats } from './api.ts';
 
 const KIND_WORDS: Record<string, string> = {
@@ -7,14 +6,7 @@ const KIND_WORDS: Record<string, string> = {
   'sleeper.cards': 'card',
   'github.review': 'review',
   'contract.spec': 'spec',
-};
-
-const KIND_TONES: Record<string, BadgeTone> = {
-  'research.report': 'info',
-  'remarkable.transcript': 'accent',
-  'sleeper.cards': 'merged',
-  'github.review': 'success',
-  'contract.spec': 'warning',
+  'mockup.html': 'mockup',
 };
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -31,16 +23,17 @@ export function formatBytes(bytes: number): string {
   return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))} ${units[i]}`;
 }
 
-export function kindTone(artifactKind: string | null): BadgeTone {
-  if (!artifactKind) return 'neutral';
-  return KIND_TONES[artifactKind] ?? 'info';
-}
-
 function kindWord(kind: string): string {
   const mapped = KIND_WORDS[kind];
   if (mapped) return mapped;
   const tail = kind.split('.').pop()?.replace(/s$/, '') || 'artifact';
   return tail;
+}
+
+export function kindLabel(kind: string | null): string {
+  if (!kind) return 'Session';
+  const word = kindWord(kind);
+  return `${word[0]!.toUpperCase()}${word.slice(1)}`;
 }
 
 export function statsLead(stats: MemoryStats): string {
