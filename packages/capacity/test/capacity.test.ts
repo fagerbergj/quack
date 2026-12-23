@@ -1022,8 +1022,55 @@ test('an agent that selects no capacity entry is gated when the session has a di
   assert.deepEqual(await names(undefined), []);
 });
 
-test('capacity comes from the providers that name it', () => {
-  assert.deepEqual(capacityLimits({ providers: { local: { capacity: 6 }, clef: {} } }), { local: 6 });
+test('capacity comes from providers and optional per-model overrides (0 = ungated)', () => {
+  assert.deepEqual(
+    capacityLimits({
+      providers: {
+        local: {
+          capacity: 4,
+          models: {
+            'muse-glimmer': {},
+            'qwen3-omni': { capacity: 1 },
+            clef: { capacity: 0 },
+          },
+        },
+        clef: {},
+      },
+    }),
+    { local: 4, 'local/qwen3-omni': 1, 'local/clef': 0 },
+  );
+});
+
+test('per-model capacity overrides isolate dedicated buckets, 0 opts out, and unconfigured models share the provider bucket', async () => {
+  const limits = { local: 1, 'local/omni': 1, 'local/clef': 0 };
+  const svc = createCapacityService({ dbPath: ':memory:', capacity: limits, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  try {
+    const client = httpClient('http://cap', 'tok', inProcessFetch(svc.handle));
+    // Two different models without overrides share the provider bucket (`local`, capacity 1).
+    assert.equal((await client.acquire('local/muse', 's1')).state, 'granted');
+    assert.equal((await client.acquire('local/qwen', 's2')).state, 'queued');
+
+    // A model with its own capacity gets its own independent bucket (`local/omni`, capacity 1).
+    assert.equal((await client.acquire('local/omni', 's3')).state, 'granted');
+    assert.equal((await client.acquire('local/omni', 's4')).state, 'queued');
+
+    // A model with capacity: 0 explicitly opts out of the provider limit even while `local` is full.
+    assert.equal((await client.acquire('local/clef', 's5')).state, 'granted');
+
+    // Releasing s1 unblocks s2 on the shared provider bucket.
+    await client.release('local/muse', 's1');
+    assert.equal((await client.acquire('local/qwen', 's2')).state, 'granted');
+
+    // Operate view lists only gated (> 0) buckets, omitting 0-capacity opt-out entries.
+    const res = await inProcessFetch(svc.handle)('http://cap/endpoints');
+    const body = (await res.json()) as { endpoints: Array<{ endpoint: string; capacity: number }> };
+    assert.deepEqual(
+      body.endpoints.map((e) => [e.endpoint, e.capacity] as const).sort((a, b) => a[0].localeCompare(b[0])),
+      [['local', 1], ['local/omni', 1]],
+    );
+  } finally {
+    svc.stop();
+  }
 });
 
 test('the wait history keeps the newest 100 grants per endpoint, so it does not grow with every grant', async () => {

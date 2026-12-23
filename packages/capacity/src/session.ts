@@ -26,8 +26,8 @@ export function capacitySessionExtensions(config: CapacityConfig, gate?: Capacit
   if (!gate && !(config.serviceUrl && config.serviceToken)) return [];
   const g = gate ?? new CapacityGate({ ...config, holder, client: httpClient(config.serviceUrl!, config.serviceToken!), setWait: (w) => modelWait.set(w) });
   onWaiting((n) => g.setWaiting(n > 0));
-  // Direct completions (the judge, workflow model steps) bypass GenerationTask, so they take the same lease.
-  gateGenerations({ before: (provider, signal, shared) => g.begin(provider, signal, shared), after: (call) => g.end(call as GatedCall) });
+  // Direct completions (the judge, workflow model steps, classifiers) bypass GenerationTask, so they take the same lease.
+  gateGenerations({ before: (provider, signal, shared, modelId) => g.begin(modelId ? `${provider}/${modelId}` : provider, signal, shared), after: (call) => g.end(call as GatedCall) });
   // A generation's lease is paired with its task, so calls finishing out of order free their own.
   const calls = new Map<string, GatedCall>();
   // The run's end gives every lease back, the one kept between generations included.
@@ -35,9 +35,10 @@ export function capacitySessionExtensions(config: CapacityConfig, gate?: Capacit
   return [defineExtension({
     name: 'capacity',
     hooks: [hook(GenerationTask, {
-      // The lease is keyed by the agent's provider: one provider is one model endpoint.
+      // The lease is keyed by `provider/modelId`, which the ledger resolves to a per-model limit or falls back to the provider limit.
       async beforeRequest(_request, api, ctx) {
-        const endpoint = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model?.provider;
+        const model = (await api.snapshot(AgentDoc, api.conversationId, ctx))?.model;
+        const endpoint = model?.provider ? (model.modelId ? `${model.provider}/${model.modelId}` : model.provider) : undefined;
         if (!endpoint) return undefined;
         const key = String(api.taskId);
         const stale = calls.get(key);

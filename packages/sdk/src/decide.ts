@@ -119,7 +119,7 @@ export function modelResolver(provider: string, modelId: string, seams?: RetrySe
     async resolve(point, api, ctx) {
       const model = api.models.getModel(provider, modelId);
       if (!model) return undefined;
-      const request = { provider: model.provider, signal: ctx.abortSignal, messages: [{ role: 'user' as const, content: prompt(point), timestamp: api.now() }] };
+      const request = { provider: model.provider, modelId: model.id, signal: ctx.abortSignal, messages: [{ role: 'user' as const, content: prompt(point), timestamp: api.now() }] };
       const reply = await retryModelCall(`${provider}/${modelId}`, (fetch) => observeGeneration(request, (r) => api.models.completeSimple(model, r, { signal: ctx.abortSignal, fetch })), ctx.abortSignal, seams);
       if (reply.stopReason === 'error') {
         console.error(`decide: ${provider}/${modelId} answered with an error: ${reply.errorMessage}`);

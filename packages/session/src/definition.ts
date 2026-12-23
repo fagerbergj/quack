@@ -28,7 +28,7 @@ export function providerApis(p: Pick<ProviderConfig, 'api' | 'apis'>): ProviderA
 }
 
 /** `images` declares image input; without it pi-ai replaces image blocks with a text placeholder before the request. A model with no `contextWindow` runs with UNKNOWN_CONTEXT_WINDOW. */
-export type ModelLimits = { /** Protocol override when a multi-protocol provider serves both chat and decision models. */ api?: ProviderApi; contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; /** Default client-side `reasoning_effort` for this model; an agent's own `reasoningEffort` overrides it. */ reasoningEffort?: ReasoningEffort; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
+export type ModelLimits = { /** Protocol override when a multi-protocol provider serves both chat and decision models. */ api?: ProviderApi; /** Optional per-model capacity override (0 = explicitly ungated, positive = dedicated slots, omitted = inherit provider). */ capacity?: number; contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; /** Default client-side `reasoning_effort` for this model; an agent's own `reasoningEffort` overrides it. */ reasoningEffort?: ReasoningEffort; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
 type Price = { input: number; output: number; cacheRead: number; cacheWrite: number };
 const PRICE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
 /** Providers speak one or more protocols (`openai-completions` for chat; `systemone`, `openai-decisions`, `llama-cpp-classify`, `pi-decision` for classifiers). */
@@ -76,6 +76,9 @@ function limitProblems(at: string, l: unknown): string[] {
   const problems = ['contextWindow', 'maxTokens', 'thinkingBudget'].filter((k) => l[k] !== undefined && !positive(l[k])).map((k) => `${at}.${k} must be a positive integer`);
   problems.push(...['reasoning', 'images'].filter((k) => l[k] !== undefined && typeof l[k] !== 'boolean').map((k) => `${at}.${k} must be a boolean`));
   if (l.api !== undefined && !isProviderApi(l.api)) problems.push(`${at}.api must be one of ${PROVIDER_APIS.join(', ')}`);
+  if (l.capacity !== undefined && (typeof l.capacity !== 'number' || !Number.isInteger(l.capacity) || l.capacity < 0)) {
+    problems.push(`${at}.capacity must be a non-negative integer`);
+  }
   if (l.reasoningEffort !== undefined && !validEffort(l.reasoningEffort)) problems.push(`${at}.${EFFORT_MESSAGE}`);
   return [...problems, ...priceProblems(`${at}.price`, l.price)];
 }

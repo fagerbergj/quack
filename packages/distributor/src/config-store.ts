@@ -413,11 +413,18 @@ function validatePricingObject(modelId: string, field: string, value: unknown): 
   }
 }
 
-function validateModelDef(modelId: string, def: unknown): void {
-  if (!isPlainObject(def)) throw new ConfigError(400, `model ${modelId} definition must be an object`);
+function assertModelApiAndCapacity(modelId: string, def: Record<string, unknown>): void {
   if (def.api !== undefined && (typeof def.api !== 'string' || !ALLOWED_PROVIDER_APIS.has(def.api))) {
     throw new ConfigError(400, `model ${modelId}.api must be one of ${PROVIDER_APIS.join(', ')}`);
   }
+  if (def.capacity !== undefined && (typeof def.capacity !== 'number' || !Number.isInteger(def.capacity) || def.capacity < 0)) {
+    throw new ConfigError(400, `model ${modelId}.capacity must be a non-negative integer`);
+  }
+}
+
+function validateModelDef(modelId: string, def: unknown): void {
+  if (!isPlainObject(def)) throw new ConfigError(400, `model ${modelId} definition must be an object`);
+  assertModelApiAndCapacity(modelId, def);
   for (const numField of ['contextWindow', 'maxTokens', 'thinkingBudget'] as const) {
     const v = def[numField];
     if (v !== undefined && positiveFinite(v) === undefined) {
