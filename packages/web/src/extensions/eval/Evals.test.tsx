@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Fail, fetchMock, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
@@ -219,10 +219,10 @@ describe('Evals', () => {
     },
   }));
 
-  test('renders Suite-first hub with no top tab bar, compares recent runs, inspects sessions, and toggles baseline', async () => {
+  test('opens on Suites tab when selected, compares recent runs, inspects sessions, and toggles baseline', async () => {
     render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
     expect(screen.getByText('clef + qwen · 120ms · $0.01')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
     expect(screen.getByText('1/4')).toBeInTheDocument();
@@ -280,6 +280,7 @@ describe('Evals', () => {
 
   test('drills into a suite scoped by suiteId (isolating sibling suites on the same dataset), shows Pareto curves, runs suite, and launches A/B matrix', async () => {
     render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
     expect(screen.getByText('qwen-27b · 250ms · $0.02')).toBeInTheDocument();
     expect(screen.getByText('hy4-flash · 30s · $0.12')).toBeInTheDocument();
@@ -316,7 +317,7 @@ describe('Evals', () => {
 
   test('opens New run and New suite from header actions menu and validates malformed model input', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Leaderboard' })).toHaveAttribute('aria-selected', 'true');
 
     openMenuItem('Eval actions', 'New run');
     fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'no-slash' } });
@@ -361,6 +362,7 @@ describe('Evals', () => {
 
   test('navigates to All runs SearchFilter, Datasets, and Model rates views', async () => {
     render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'All runs ›' }));
@@ -397,30 +399,41 @@ describe('Evals', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Saved');
   });
 
-  test('switches to top-level Leaderboard and Dashboards tabs, toggles mode/track, and drills into suite from matrix', async () => {
+  test('opens on Leaderboard by default, renders desktop table and mobile cards, filters run/sort, switches tabs, and drills into suite from matrix', async () => {
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Leaderboard' }));
     expect(await screen.findByText('Model Rankings')).toBeInTheDocument();
-    expect(screen.getAllByText('local/qwen4-35b').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('Leader')).toBeInTheDocument();
-    expect(screen.getByText('80% (32/0/8)')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Leaderboard' })).toHaveAttribute('aria-selected', 'true');
+
+    const leaderboardSection = screen.getByRole('region', { name: 'Model leaderboard' });
+    const desktopTable = within(leaderboardSection).getByRole('table');
+    expect(within(desktopTable).getByText('local/qwen4-35b')).toBeInTheDocument();
+    expect(within(desktopTable).getByText('Leader')).toBeInTheDocument();
+    expect(within(desktopTable).getByText('80% (32/0/8)')).toBeInTheDocument();
+
+    const mobileCards = within(leaderboardSection).getByRole('list', { name: 'Model rankings' });
+    expect(within(mobileCards).getByText('local/qwen4-35b')).toBeInTheDocument();
+    expect(within(mobileCards).getByText('Leader')).toBeInTheDocument();
+
     expect(screen.getByRole('img', { name: 'Model Speed Frontier' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Model Cost Frontier' })).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
     fireEvent.click(screen.getByRole('button', { name: 'Best run' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/leaderboard?track=agent&mode=best')).toBe(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Judge' }));
+    // Collapsing filter panel shows removable chip for non-default mode.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard (1 active)' }));
+    expect(screen.getByRole('button', { name: 'Remove filter: Best run' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Judge' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/leaderboard?track=judge&mode=best')).toBe(true));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Dashboards' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboards' }));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
     expect(screen.getByLabelText('Dataset')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Leaderboard' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
     expect(await screen.findByText('Cross-Suite Matrix')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'agent-suite' }));
     expect(await screen.findByRole('heading', { name: 'agent-suite' })).toBeInTheDocument();
@@ -476,6 +489,7 @@ describe('Evals', () => {
   test('inspects single-run trials/errors, regrades judge runs, and sends judge flags and agent environment options', async () => {
     const user = userEvent.setup();
     render(<Evals rows={undefined} />);
+    await user.click(await screen.findByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
 
     // Open All runs to test single-run inspection (r-adhoc-base has no baseline to compare) and regrade on judge run r2.
@@ -525,7 +539,7 @@ describe('Evals', () => {
     });
     const user = userEvent.setup();
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: 'Leaderboard' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Eval actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'New run' }));
     await user.selectOptions(screen.getByLabelText('Track'), 'agent');
@@ -549,6 +563,7 @@ describe('Evals', () => {
       ],
     };
     render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     await screen.findByText('judge-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     const region = await screen.findByRole('region', { name: 'Comparison report' });
@@ -599,7 +614,7 @@ describe('Evals', () => {
   test('RatesTab shows live sample cost preview on desktop table and reflows to stacked cards on mobile', async () => {
     // Desktop viewport: compact table + live cost preview (100k in * $1 + 100k cache * $0.1 + 20k out * $2 = $0.15).
     render(<Evals rows={undefined} />);
-    await screen.findByText('judge-suite');
+    await screen.findByRole('tab', { name: 'Leaderboard' });
     openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByText('local/qwen')).toBeInTheDocument();
     const table = screen.getByRole('table');
@@ -617,7 +632,7 @@ describe('Evals', () => {
   test('RatesTab renders stacked labeled mobile cards with zero horizontal table on narrow viewports', async () => {
     stubViewport(false);
     render(<Evals rows={undefined} />);
-    await screen.findByText('judge-suite');
+    await screen.findByRole('tab', { name: 'Leaderboard' });
     openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByText('local/qwen')).toBeInTheDocument();
     expect(screen.queryByRole('table')).toBeNull();
@@ -643,7 +658,7 @@ describe('Evals', () => {
     });
 
     render(<Evals rows={undefined} />);
-    await screen.findByText('judge-suite');
+    await screen.findByRole('tab', { name: 'Leaderboard' });
     openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByRole('table')).toBeInTheDocument();
 

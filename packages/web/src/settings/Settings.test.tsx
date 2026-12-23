@@ -314,18 +314,21 @@ describe('SettingsPage', () => {
     expect(screen.getByText('Advanced').closest('details')).toHaveAttribute('open');
   });
 
-  it('switches across all 6 categories directly without index bouncing and defaults permissions to Auto', async () => {
+  it('switches across all 6 categories directly via desktop rail and mobile select without scrolling strip', async () => {
     const fetchMock = mockSettingsFetch(makeSnapshot());
     render(<SettingsPage />);
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Settings categories' })).toBeInTheDocument());
 
     const rail = screen.getByRole('navigation', { name: 'Settings categories' });
-    const mobileTabs = screen.getByRole('navigation', { name: 'Settings sections' });
-    expect(within(mobileTabs).getAllByRole('button')).toHaveLength(6);
+    const mobilePicker = screen.getByRole('combobox', { name: 'Settings section' }) as HTMLSelectElement;
+    expect(within(mobilePicker).getAllByRole('option').map((o) => o.textContent)).toEqual([
+      'General', 'Models & Providers', 'Extensions', 'Permissions & Safety', 'Secrets & Security', 'System',
+    ]);
+    expect(screen.queryByRole('navigation', { name: 'Settings sections' })).not.toBeInTheDocument();
 
     expect(screen.getByRole('combobox', { name: /Default model/i })).toBeInTheDocument();
 
-    fireEvent.click(within(rail).getByRole('button', { name: 'Models & Providers' }));
+    fireEvent.change(mobilePicker, { target: { value: 'models' } });
     expect(screen.getByText('Local Server')).toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Extensions' }));
@@ -383,9 +386,14 @@ describe('SettingsPage', () => {
     render(<SettingsPage initialHash="#/settings/extensions" />);
     await waitFor(() => expect(screen.getByText('exa')).toBeInTheDocument());
 
+    fireEvent.click(screen.getByRole('button', { name: 'Filter extensions' }));
     fireEvent.click(screen.getByRole('button', { name: 'Needs setup' }));
     expect(screen.getByText('exa')).toBeInTheDocument();
     expect(screen.queryByText('memory')).not.toBeInTheDocument();
+
+    // Collapsing the filter panel shows a removable active filter chip.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter extensions (1 active)' }));
+    expect(screen.getByRole('button', { name: 'Remove filter: Needs setup' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
     fireEvent.change(screen.getByPlaceholderText('Enter secret'), { target: { value: 'exa-secret-123' } });
@@ -394,7 +402,7 @@ describe('SettingsPage', () => {
       expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('config/extensions/exa'), expect.objectContaining({ method: 'PATCH' })),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Browse' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Browse' }));
     await waitFor(() => expect(screen.getByText('@acme/quack-ext-weather')).toBeInTheDocument());
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search extension packages' }), { target: { value: 'weather' } });
     fireEvent.click(screen.getByRole('button', { name: 'Search' }));
@@ -419,7 +427,7 @@ describe('SettingsPage', () => {
       ),
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Graph' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
     await waitFor(() => expect(screen.getByRole('img', { name: 'Extension dependency graph' })).toBeInTheDocument());
   });
 

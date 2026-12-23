@@ -8,6 +8,8 @@ import {
   Card,
   EmptyState,
   Field,
+  FilterButton,
+  FilterChip,
   IconButton,
   ListCard,
   MenuDivider,
@@ -17,6 +19,7 @@ import {
   Section,
   Segmented,
   Select,
+  TabBar,
   Textarea,
   ToggleChip,
   UndoBanner,
@@ -48,6 +51,8 @@ function applyPreviewTheme(mode: ThemeMode) {
 export function Design() {
   const [theme, setTheme] = useState<ThemeMode>(() => (document.documentElement.dataset.theme as ThemeMode | undefined) ?? 'system');
   const [density, setDensity] = useState<'cozy' | 'compact'>('cozy');
+  const [tab, setTab] = useState<'primary' | 'secondary' | 'third'>('primary');
+  const [filterOpen, setFilterOpen] = useState(false);
   const [flagged, setFlagged] = useState(true);
   const [lastAction, setLastAction] = useState('None');
   const [note, setNote] = useState('');
@@ -111,10 +116,20 @@ export function Design() {
         </Card>
       </Section>
 
-      <Section title="Segmented & toggle chips">
-        <Card className="flex flex-wrap items-center gap-3">
-          <Segmented label="Density" value={density} options={[['cozy', 'Cozy'], ['compact', 'Compact']]} onChange={setDensity} />
-          <ToggleChip active={flagged} onToggle={() => setFlagged((v) => !v)}>Only failing</ToggleChip>
+      <Section title="Tabs, filters & chips">
+        <Card className="flex flex-col gap-3">
+          <TabBar
+            label="Specimen tabs"
+            value={tab}
+            options={[['primary', 'Primary'], ['secondary', 'Secondary'], ['third', 'Third']]}
+            onChange={setTab}
+            trailing={<FilterButton open={filterOpen} activeCount={flagged ? 1 : 0} onToggle={() => setFilterOpen((v) => !v)} />}
+          />
+          <div className="flex flex-wrap items-center gap-3">
+            <Segmented label="Density" value={density} options={[['cozy', 'Cozy'], ['compact', 'Compact']]} onChange={setDensity} />
+            <ToggleChip active={flagged} onToggle={() => setFlagged((v) => !v)}>Only failing</ToggleChip>
+            {flagged && <FilterChip label="Only failing" onRemove={() => setFlagged(false)} />}
+          </div>
         </Card>
       </Section>
 

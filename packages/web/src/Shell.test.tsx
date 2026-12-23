@@ -28,3 +28,10 @@ test('More opens when navigating to a rest route and can still be collapsed', as
   rerender(<Shell route="settings"><div /></Shell>);
   expect(more().open).toBe(true);
 });
+
+test('deep-linking to extensions maps to Settings without duplicating Extensions in More', () => {
+  render(<Shell route="extensions"><div /></Shell>);
+  expect(more().open).toBe(true);
+  expect(screen.queryByRole('link', { name: 'Extensions' })).toBeNull();
+  expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+});

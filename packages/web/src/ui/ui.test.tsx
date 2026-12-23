@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Design } from '../Design.tsx';
-import { ActionMenu, Badge, Button, EmptyState, MenuDivider, MenuItem, Meter, Segmented, ToggleChip, UndoBanner } from './index.ts';
+import { ActionMenu, Badge, Button, EmptyState, FilterButton, FilterChip, MenuDivider, MenuItem, Meter, Segmented, TabBar, ToggleChip, UndoBanner } from './index.ts';
 
 afterEach(() => {
   delete document.documentElement.dataset.theme;
@@ -48,6 +48,36 @@ describe('ui primitives', () => {
     expect(screen.getByRole('button', { name: 'Undo' })).toHaveFocus();
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
     expect(onUndo).toHaveBeenCalledTimes(1);
+  });
+
+  test('TabBar supports keyboard navigation and FilterButton / FilterChip manage filter state', () => {
+    const onTab = vi.fn();
+    const onToggleFilter = vi.fn();
+    const onRemove = vi.fn();
+    render(
+      <>
+        <TabBar
+          label="Views"
+          value="first"
+          options={[['first', 'First'], ['second', 'Second'], ['third', 'Third']]}
+          onChange={onTab}
+          trailing={<FilterButton open={false} activeCount={2} onToggle={onToggleFilter} label="Filter view" />}
+        />
+        <FilterChip label="Status: Open" onRemove={onRemove} />
+      </>,
+    );
+    const first = screen.getByRole('tab', { name: 'First' });
+    const second = screen.getByRole('tab', { name: 'Second' });
+    expect(first).toHaveAttribute('aria-selected', 'true');
+    expect(second).toHaveAttribute('aria-selected', 'false');
+    fireEvent.keyDown(first, { key: 'ArrowRight' });
+    expect(onTab).toHaveBeenCalledWith('second');
+    fireEvent.keyDown(first, { key: 'End' });
+    expect(onTab).toHaveBeenLastCalledWith('third');
+    fireEvent.click(screen.getByRole('button', { name: 'Filter view (2 active)' }));
+    expect(onToggleFilter).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Status: Open' }));
+    expect(onRemove).toHaveBeenCalledTimes(1);
   });
 
   test('Design specimen renders all primitives and switches theme preview', () => {

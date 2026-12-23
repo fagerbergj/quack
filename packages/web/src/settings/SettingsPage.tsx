@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Card, PageHeader } from '../ui/index.ts';
+import { Badge, Button, Card, PageHeader, Select } from '../ui/index.ts';
 import { errMsg, getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
 import { ExtensionsSection } from './ExtensionsSection.tsx';
 import { GeneralSection } from './GeneralSection.tsx';
@@ -9,15 +9,15 @@ import { ProvidersSection } from './ProvidersSection.tsx';
 import { SecretsSection } from './SecretsSection.tsx';
 import { SystemSection } from './SystemSection.tsx';
 
-type CategoryMeta = { id: ConfigCategory; label: string; mobileLabel: string };
+type CategoryMeta = { id: ConfigCategory; label: string };
 
 const CATEGORIES: readonly CategoryMeta[] = [
-  { id: 'general', label: 'General', mobileLabel: 'General' },
-  { id: 'models', label: 'Models & Providers', mobileLabel: 'Models' },
-  { id: 'extensions', label: 'Extensions', mobileLabel: 'Extensions' },
-  { id: 'permissions', label: 'Permissions & Safety', mobileLabel: 'Permissions' },
-  { id: 'secrets', label: 'Secrets & Security', mobileLabel: 'Secrets' },
-  { id: 'system', label: 'System', mobileLabel: 'System' },
+  { id: 'general', label: 'General' },
+  { id: 'models', label: 'Models & Providers' },
+  { id: 'extensions', label: 'Extensions' },
+  { id: 'permissions', label: 'Permissions & Safety' },
+  { id: 'secrets', label: 'Secrets & Security' },
+  { id: 'system', label: 'System' },
 ];
 
 const CATEGORY_LABELS: Record<ConfigCategory, string> = {
@@ -392,20 +392,19 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
         }}
       />
 
-      {/* Mobile (<768px): single-row horizontally scrollable underline tab strip. */}
-      <nav aria-label="Settings sections" className="flex flex-nowrap gap-1 overflow-x-auto border-b border-line md:hidden">
-        {CATEGORIES.map((c) => (
-          <button
-            key={c.id}
-            type="button"
-            aria-current={category === c.id ? 'page' : undefined}
-            onClick={() => navigate(c.id)}
-            className={`focus-ring min-h-10 flex-none cursor-pointer border-0 border-b-2 bg-transparent px-3 py-2 text-[13px] whitespace-nowrap transition ${category === c.id ? 'border-accent font-semibold text-ink' : 'border-transparent font-medium text-muted hover:text-ink'}`}
-          >
-            {c.mobileLabel}
-          </button>
-        ))}
-      </nav>
+      {/* Mobile (<768px): full-width section picker with zero horizontal scrolling. */}
+      <div className="md:hidden">
+        <Select
+          aria-label="Settings section"
+          value={category}
+          onChange={(e) => navigate(e.target.value as ConfigCategory)}
+          className="w-full bg-surface font-medium shadow-card"
+        >
+          {CATEGORIES.map((c) => (
+            <option key={c.id} value={c.id}>{c.label}</option>
+          ))}
+        </Select>
+      </div>
 
       {/* Desktop (>=768px): persistent 220px left rail + right content panel. */}
       <div className="min-w-0 md:grid md:grid-cols-[220px_minmax(0,1fr)] md:items-start md:gap-6">

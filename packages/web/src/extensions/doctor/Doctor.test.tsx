@@ -159,10 +159,18 @@ describe('DoctorPage', () => {
     expect(exaProbeBtn).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/env:exa · Error/)).toBeInTheDocument();
 
-    // Filter panel is collapsed behind the funnel icon button by default.
+    // Filter panel holds status, severity, and search behind the funnel icon button.
     expect(screen.queryByPlaceholderText('Search issues…')).not.toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Incident status' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Filter' }));
     expect(screen.getByPlaceholderText('Search issues…')).toBeInTheDocument();
+    const statusGroup = screen.getByRole('group', { name: 'Incident status' });
+    fireEvent.click(within(statusGroup).getByRole('button', { name: 'Acknowledged' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Filter (1 active)' }));
+    const statusChip = screen.getByRole('button', { name: 'Remove filter: Status: Acknowledged' });
+    expect(statusChip).toBeInTheDocument();
+    fireEvent.click(statusChip);
+    expect(screen.queryByRole('button', { name: 'Remove filter: Status: Acknowledged' })).not.toBeInTheDocument();
 
     // Clicking the issue row expands evidence, affected session link, and lifecycle actions.
     fireEvent.click(screen.getByText('web_search: Quota exhausted'));

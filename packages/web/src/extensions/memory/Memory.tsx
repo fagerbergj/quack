@@ -5,10 +5,10 @@ import {
   Button,
   Card,
   EmptyState,
-  Field,
+  FilterButton,
+  FilterChip,
   MenuItem,
   PageHeader,
-  Segmented,
   ToggleChip,
   UndoBanner,
 } from '../../ui/index.ts';
@@ -25,7 +25,7 @@ import {
   type SearchMode,
   type SourceKind,
 } from './api.ts';
-import { backfillSummary, isNotMountedError, statsLead } from './format.ts';
+import { backfillSummary, isNotMountedError, statsLeadParts } from './format.ts';
 import { SearchResults, SessionList } from './Results.tsx';
 
 type Scope = 'all' | SourceKind;
@@ -43,6 +43,18 @@ const MODE_OPTIONS: ReadonlyArray<readonly [SearchMode, string]> = [
   ['fts', 'Keyword'],
   ['vector', 'Semantic'],
 ];
+
+const SCOPE_LABELS: Record<Scope, string> = {
+  all: 'All',
+  artifact: 'Artifacts',
+  session: 'Sessions',
+  tool_result: 'Tool results',
+};
+const MODE_LABELS: Record<SearchMode, string> = {
+  rrf: 'Hybrid',
+  fts: 'Keyword',
+  vector: 'Semantic',
+};
 
 const sourceKindOf = (scope: Scope): SourceKind | undefined => (scope === 'all' ? undefined : scope);
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -146,17 +158,91 @@ function useArchiveSearch(setActionError: (msg: string) => void) {
   return { query, setQuery, activeQuery, hits, searching, runSearch, clear };
 }
 
-function SearchCard({
+function StatsLead({ stats }: { stats: MemoryStats }) {
+  const parts = statsLeadParts(stats);
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] tabular-nums">
+      {parts.map((part, i) => (
+        <span key={part} className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span>{part}</span>
+          {i < parts.length - 1 && <span aria-hidden="true" className="text-muted">·</span>}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function OptionFilterRow<T extends string>({
+  heading,
+  groupLabel,
+  value,
+  options,
+  onChange,
+}: {
+  heading: string;
+  groupLabel: string;
+  value: T;
+  options: ReadonlyArray<readonly [T, string]>;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+      <span className="w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">{heading}</span>
+      <div role="group" aria-label={groupLabel} className="flex flex-wrap items-center gap-1.5">
+        {options.map(([val, text]) => (
+          <ToggleChip key={val} active={value === val} onToggle={() => onChange(val)}>
+            {text}
+          </ToggleChip>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function MemoryFilterPanel({
+  scope,
+  mode,
+  showExcluded,
+  onScopeChange,
+  onModeChange,
+  onToggleExcluded,
+}: {
+  scope: Scope;
+  mode: SearchMode;
+  showExcluded: boolean;
+  onScopeChange: (v: Scope) => void;
+  onModeChange: (v: SearchMode) => void;
+  onToggleExcluded: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3 shadow-card">
+      <OptionFilterRow heading="Scope" groupLabel="Archive scope" value={scope} options={SCOPE_OPTIONS} onChange={onScopeChange} />
+      <OptionFilterRow heading="Mode" groupLabel="Search mode" value={mode} options={MODE_OPTIONS} onChange={onModeChange} />
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+        <span className="w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Archive</span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <ToggleChip active={showExcluded} onToggle={onToggleExcluded}>
+            Show excluded sessions
+          </ToggleChip>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SearchToolbar({
   query,
   scope,
   mode,
   searching,
   showClear,
   showExcluded,
+  filtersOpen,
   onQueryChange,
   onScopeChange,
   onModeChange,
   onToggleExcluded,
+  onToggleFilters,
   onSubmit,
   onClear,
 }: {
@@ -166,45 +252,79 @@ function SearchCard({
   searching: boolean;
   showClear: boolean;
   showExcluded: boolean;
+  filtersOpen: boolean;
   onQueryChange: (v: string) => void;
   onScopeChange: (v: Scope) => void;
   onModeChange: (v: SearchMode) => void;
   onToggleExcluded: () => void;
+  onToggleFilters: () => void;
   onSubmit: (e: SubmitEvent) => void;
   onClear: () => void;
 }) {
+  const activeCount = (scope !== 'all' ? 1 : 0) + (mode !== 'rrf' ? 1 : 0) + (showExcluded ? 1 : 0);
   return (
-    <Card>
-      <form onSubmit={onSubmit} className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Field
+    <form onSubmit={onSubmit} className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <div className="focus-ring flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-3 shadow-card sm:min-h-[38px]">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+            <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
             type="search"
             aria-label="Search archive"
-            placeholder="Search past sessions, reports, and notes..."
+            placeholder="Search past sessions, reports, and notes…"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
-            className="min-w-[200px] flex-1"
+            className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-ink outline-none placeholder:text-muted sm:text-[13.5px] [&::-webkit-search-cancel-button]:hidden"
           />
-          <Button type="submit" variant="primary" disabled={searching || !query.trim()}>
-            {searching ? 'Searching…' : 'Search'}
-          </Button>
           {showClear && (
-            <Button variant="ghost" onClick={onClear}>
-              Clear
-            </Button>
+            <button
+              type="button"
+              aria-label="Clear search"
+              onClick={onClear}
+              className="focus-ring grid size-7 flex-none cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted hover:bg-soft hover:text-ink"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" />
+              </svg>
+            </button>
+          )}
+          {query.trim() && (
+            <button
+              type="submit"
+              disabled={searching}
+              className="focus-ring inline-flex h-7 flex-none cursor-pointer items-center rounded-lg border-0 bg-ink px-2.5 text-xs font-medium text-on-ink transition hover:bg-ink-2 disabled:opacity-50"
+            >
+              {searching ? 'Searching…' : 'Search'}
+            </button>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Segmented label="Archive scope" value={scope} options={SCOPE_OPTIONS} onChange={onScopeChange} />
-          <Segmented label="Search mode" value={mode} options={MODE_OPTIONS} onChange={onModeChange} />
-          {showExcluded && (
-            <ToggleChip active onToggle={onToggleExcluded}>
-              Showing excluded
-            </ToggleChip>
-          )}
+        <FilterButton
+          open={filtersOpen}
+          activeCount={activeCount}
+          onToggle={onToggleFilters}
+          label="Filter memory"
+          className="h-11 w-11 sm:h-[38px] sm:w-[38px]"
+        />
+      </div>
+      {filtersOpen && (
+        <MemoryFilterPanel
+          scope={scope}
+          mode={mode}
+          showExcluded={showExcluded}
+          onScopeChange={onScopeChange}
+          onModeChange={onModeChange}
+          onToggleExcluded={onToggleExcluded}
+        />
+      )}
+      {!filtersOpen && activeCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {scope !== 'all' && <FilterChip label={`Scope: ${SCOPE_LABELS[scope]}`} onRemove={() => onScopeChange('all')} />}
+          {mode !== 'rrf' && <FilterChip label={`Mode: ${MODE_LABELS[mode]}`} onRemove={() => onModeChange('rrf')} />}
+          {showExcluded && <FilterChip label="Showing excluded" onRemove={onToggleExcluded} />}
         </div>
-      </form>
-    </Card>
+      )}
+    </form>
   );
 }
 
@@ -320,6 +440,7 @@ export function Memory(_props: { rows: Row[] | undefined }) {
   const [scope, setScope] = useState<Scope>('all');
   const [mode, setMode] = useState<SearchMode>('rrf');
   const [showExcluded, setShowExcluded] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [actionError, setActionError] = useState('');
   const [undoTarget, setUndoTarget] = useState<{ sessionKey: string; title: string }>();
@@ -385,15 +506,12 @@ export function Memory(_props: { rows: Row[] | undefined }) {
     <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-4 pb-10 sm:px-6 lg:pt-8">
       <PageHeader
         title="Memory"
-        lead={stats ? statsLead(stats) : undefined}
+        lead={stats ? <StatsLead stats={stats} /> : undefined}
         desktopOnlyTitle
         actions={
           !notMounted && (
-            <ActionMenu label="Memory actions" widthClass="min-w-52">
+            <ActionMenu label="Memory actions" widthClass="min-w-44">
               <MenuItem onSelect={() => void handleBackfill()}>Backfill archive</MenuItem>
-              <MenuItem onSelect={() => setShowExcluded((v) => !v)}>
-                {showExcluded ? 'Hide excluded sessions' : 'Show excluded sessions'}
-              </MenuItem>
             </ActionMenu>
           )
         }
@@ -407,17 +525,19 @@ export function Memory(_props: { rows: Row[] | undefined }) {
       {stats && <BackfillBanner stats={stats} />}
       {stats && !notMounted && (
         <>
-          <SearchCard
+          <SearchToolbar
             query={search.query}
             scope={scope}
             mode={mode}
             searching={search.searching}
             showClear={Boolean(search.query || search.activeQuery)}
             showExcluded={showExcluded}
+            filtersOpen={filtersOpen}
             onQueryChange={search.setQuery}
             onScopeChange={handleScopeChange}
             onModeChange={handleModeChange}
             onToggleExcluded={() => setShowExcluded((v) => !v)}
+            onToggleFilters={() => setFiltersOpen((v) => !v)}
             onSubmit={handleSubmit}
             onClear={search.clear}
           />

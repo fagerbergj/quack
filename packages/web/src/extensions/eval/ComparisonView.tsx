@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, Card, Segmented, Select, type BadgeTone } from '../../ui/index.ts';
+import { Badge, Button, Card, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { fetchComparisonMarkdown, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
@@ -60,7 +60,13 @@ function CaseComparisonSection({ cases, onInspect, onOpenDiff }: {
   ];
   return (
     <div className="flex flex-col gap-2.5">
-      <Segmented label="Filter cases" value={filter} options={options} onChange={setFilter} />
+      <div role="group" aria-label="Filter cases" className="flex flex-wrap items-center gap-1.5">
+        {options.map(([val, text]) => (
+          <ToggleChip key={val} active={filter === val} onToggle={() => setFilter(val)}>
+            {text}
+          </ToggleChip>
+        ))}
+      </div>
       {visible.length === 0 ? (
         <p className="m-0 py-3 text-xs text-muted">No matching cases.</p>
       ) : (

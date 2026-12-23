@@ -9,7 +9,7 @@ const KIND_WORDS: Record<string, string> = {
   'mockup.html': 'mockup',
 };
 
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
 export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -36,24 +36,17 @@ export function kindLabel(kind: string | null): string {
   return `${word[0]!.toUpperCase()}${word.slice(1)}`;
 }
 
-export function statsLead(stats: MemoryStats): string {
+export function statsLeadParts(stats: MemoryStats): string[] {
   if (stats.totalChunks === 0) {
     return stats.excludedSessions > 0
-      ? `No indexed chunks · ${stats.excludedSessions} excluded`
-      : 'No indexed chunks yet';
+      ? ['No indexed chunks', `${stats.excludedSessions.toLocaleString('en-US')} excluded`]
+      : ['No indexed chunks yet'];
   }
   const parts: string[] = [plural(stats.totalChunks, 'chunk')];
-  const byKind = Object.entries(stats.artifactsByKind)
-    .filter(([, count]) => count > 0)
-    .sort((a, b) => b[1] - a[1]);
-  if (byKind.length > 0) {
-    for (const [kind, count] of byKind.slice(0, 3)) parts.push(plural(count, kindWord(kind)));
-  } else if (stats.totalSessions > 0) {
-    parts.push(plural(stats.totalSessions, 'session'));
-  }
-  if (stats.excludedSessions > 0) parts.push(`${stats.excludedSessions} excluded`);
+  if (stats.totalSessions > 0) parts.push(plural(stats.totalSessions, 'session'));
+  if (stats.excludedSessions > 0) parts.push(`${stats.excludedSessions.toLocaleString('en-US')} excluded`);
   if (stats.dbBytes > 0) parts.push(formatBytes(stats.dbBytes));
-  return parts.join(' · ');
+  return parts;
 }
 
 export function backfillSummary(status: BackfillStatus): string {
