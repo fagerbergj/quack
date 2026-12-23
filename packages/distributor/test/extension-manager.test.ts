@@ -97,9 +97,10 @@ test('createExtensionManager mounts in topo order, guards unload on dependents, 
   assert.equal(instRes.status, 201);
   assert.ok(mgr.apps['custom-ext']);
 
-  // Removing a built-in extension is refused; removing downloaded extension unloads and uninstalls it.
+  // Removing a built-in extension is refused with 403 problem+json; removing downloaded extension unloads and uninstalls it.
   const badDel = await fetchApi('http://x/extensions/memory', { method: 'DELETE' });
-  assert.equal(badDel.status, 400);
+  assert.equal(badDel.status, 403);
+  assert.equal(badDel.headers.get('content-type'), 'application/problem+json');
   const okDel = await fetchApi('http://x/extensions/custom-ext', { method: 'DELETE' });
   assert.equal(okDel.status, 200);
   assert.equal(mgr.apps['custom-ext'], undefined);
@@ -339,4 +340,133 @@ test('first-time configuration reload mounts a deferred app extension with its n
 
   await mgr.stopAll();
   store.close();
+});
+
+test('install restricts package spec schemes and remove enforces transitive/builtin guards with RFC 9457 problem+json', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ext-hardening-'));
+  dirs.push(dir);
+  const uninstalled: string[] = [];
+  const mkApp = (name: string, extra: Partial<ExtensionManifest> = {}): ExtensionManifest => ({
+    name,
+    ...extra,
+    app: () => ({ handle: async (_req, res) => { res.writeHead(200).end(name); } }),
+  });
+
+  const pkgTable = new Map<string, { packageName: string; manifest: ExtensionManifest }>([
+    ['@scope/ext-base@^1.0.0', { packageName: '@scope/ext-base', manifest: mkApp('ext-base') }],
+    ['https://example.com/ext-child-1.0.0.tgz', { packageName: 'ext-child-pkg', manifest: mkApp('ext-child', { requires: ['ext-base'] }) }],
+    ['git+https://github.com/acme/ext-leaf.git#v1.0.0', { packageName: 'ext-leaf-pkg', manifest: mkApp('ext-leaf') }],
+    ['github:acme/ext-pinned#main', { packageName: 'ext-pinned-pkg', manifest: mkApp('ext-pinned') }],
+  ]);
+  const byEntry = new Map<string, ExtensionManifest>();
+  const installer: PackageInstaller = {
+    install: async (_dir, spec) => {
+      const entry = pkgTable.get(spec);
+      if (!entry) throw new Error(`unexpected spec: ${spec}`);
+      byEntry.set(`/fake/${entry.packageName}`, entry.manifest);
+      return { packageName: entry.packageName, version: '1.0.0', entryPath: `/fake/${entry.packageName}` };
+    },
+    uninstall: async (_dir, packageName) => { uninstalled.push(packageName); },
+    loadManifest: async (entryPath) => byEntry.get(entryPath)!,
+  };
+
+  // Built-in extension depends on downloaded `ext-pinned` once installed (simulated via optional -> hard dep test).
+  const builtinCore = mkApp('builtin-core', { requires: ['ext-pinned'] });
+  const mgr = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: {} },
+    builtinManifests: [mkApp('builtin-only')],
+    distributorUrl: 'http://dist.local',
+    distributor: (_req, res) => { res.writeHead(200).end('{}'); },
+    stream: appStream(async () => new Set()),
+    installer,
+  });
+
+  const fetchApi = inProcessFetch(async (req, res) => {
+    const handled = await mgr.routes(req, res);
+    if (!handled) res.writeHead(404).end('not found');
+  });
+
+  const rejectedSpecs = [
+    'file:///etc/passwd',
+    'file:../local-ext',
+    '/tmp/local-ext',
+    './local-ext',
+    '../local-ext',
+    'ssh://git@github.com/acme/ext.git',
+    'git+ssh://git@github.com/acme/ext.git',
+    'http://example.com/ext.tgz',
+    'git+http://example.com/ext.git',
+    'git://github.com/acme/ext.git',
+    'acme/ext',
+    'foo@file:../bar',
+    'https://user:pass@example.com/ext.tgz',
+    'github:acme/..',
+    'github:acme/ext#../escape',
+  ];
+  for (const spec of rejectedSpecs) {
+    const res = await fetchApi('http://x/extensions/install', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ spec }),
+    });
+    assert.equal(res.status, 400, `spec ${spec} must be rejected`);
+    assert.equal(res.headers.get('content-type'), 'application/problem+json');
+    const problem = (await res.json()) as { type: string; status: number; detail: string };
+    assert.equal(problem.type, 'about:blank');
+    assert.equal(problem.status, 400);
+    assert.match(problem.detail, /invalid package specifier/);
+  }
+
+  for (const spec of pkgTable.keys()) {
+    const res = await fetchApi('http://x/extensions/install', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ spec }),
+    });
+    assert.equal(res.status, 201, `allowed spec ${spec} must succeed`);
+  }
+
+  // Removing ext-base is blocked even though ext-child is unloaded; RFC 9457 body preserves blockedBy.
+  const blocked = await fetchApi('http://x/extensions/ext-base', { method: 'DELETE' });
+  assert.equal(blocked.status, 409);
+  assert.equal(blocked.headers.get('content-type'), 'application/problem+json');
+  const blockedBody = (await blocked.json()) as { type: string; status: number; blockedBy: string[] };
+  assert.equal(blockedBody.type, 'about:blank');
+  assert.equal(blockedBody.status, 409);
+  assert.deepEqual(blockedBody.blockedBy, ['ext-child']);
+
+  // Cascade removal uninstalls both unloaded dependent ext-child and ext-base cleanly.
+  const cascaded = await fetchApi('http://x/extensions/ext-base?cascade=true', { method: 'DELETE' });
+  assert.equal(cascaded.status, 200);
+  assert.deepEqual(uninstalled, ['ext-child-pkg', '@scope/ext-base']);
+  assert.equal(mgr.snapshot().nodes.some((n) => n.name === 'ext-base' || n.name === 'ext-child'), false);
+
+  // Simulate a built-in dependent of ext-pinned; cascade removal must fail with 403 and keep ext-pinned intact.
+  const mgr2 = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: {} },
+    builtinManifests: [mkApp('builtin-only'), builtinCore],
+    distributorUrl: 'http://dist.local',
+    distributor: (_req, res) => { res.writeHead(200).end('{}'); },
+    stream: appStream(async () => new Set()),
+    installer,
+  });
+  const fetchApi2 = inProcessFetch(async (req, res) => {
+    const handled = await mgr2.routes(req, res);
+    if (!handled) res.writeHead(404).end('not found');
+  });
+  // Restore ext-pinned into mgr2's manifests for the built-in dependent guard test.
+  mgr2.manifests.push(mkApp('ext-pinned'));
+
+  const noCascade = await fetchApi2('http://x/extensions/ext-pinned', { method: 'DELETE' });
+  assert.equal(noCascade.status, 409);
+  const builtinCascade = await fetchApi2('http://x/extensions/ext-pinned?cascade=true', { method: 'DELETE' });
+  assert.equal(builtinCascade.status, 403);
+  assert.equal(builtinCascade.headers.get('content-type'), 'application/problem+json');
+  const bcBody = (await builtinCascade.json()) as { blockedBy: string[] };
+  assert.deepEqual(bcBody.blockedBy, ['builtin-core']);
+
+  await mgr.stopAll();
+  await mgr2.stopAll();
 });

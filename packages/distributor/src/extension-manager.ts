@@ -26,7 +26,22 @@ import { rejectMutationCsrf } from './http-utils.ts';
 
 const execFileAsync = promisify(execFile);
 const http = serviceHttp();
-const isSafeSpec = (s: string) => !s.startsWith('-') && /^[!-~]{1,256}$/.test(s);
+const NPM_SPEC_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[~^]?[0-9A-Za-z][0-9A-Za-z._+-]*)?$/;
+const GITHUB_SPEC_RE = /^github:[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]*(?:#[A-Za-z0-9][A-Za-z0-9._/-]*)?$/;
+
+function isSafeHttpsSpec(s: string): boolean {
+  const raw = s.startsWith('git+') ? s.slice(4) : s;
+  if (!raw.startsWith('https://') || !URL.canParse(raw)) return false;
+  const parsed = new URL(raw);
+  return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+}
+
+function isSafeSpec(s: string): boolean {
+  if (!s || s.length > 256 || s.startsWith('-') || !/^[!-~]+$/.test(s)) return false;
+  if (s.startsWith('https://') || s.startsWith('git+https://')) return isSafeHttpsSpec(s);
+  if (s.startsWith('github:')) return !s.includes('..') && GITHUB_SPEC_RE.test(s);
+  return !s.includes('..') && NPM_SPEC_RE.test(s);
+}
 const SAFE_NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;
 const RESERVED_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 
@@ -511,19 +526,32 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     return { installed: name, graph };
   }
 
+  async function purgeExtensionLocked(target: string): Promise<void> {
+    if (apps[target]) await unmountOne(target);
+    const rec = state.downloaded[target];
+    if (rec) await installer.uninstall(extDir, rec.packageName);
+    delete state.downloaded[target];
+    state.loaded = state.loaded.filter((x) => x !== target);
+    state.unloaded = state.unloaded.filter((x) => x !== target);
+    errors.delete(target);
+    const idx = manifests.findIndex((m) => m.name === target);
+    if (idx >= 0) manifests.splice(idx, 1);
+  }
+
   async function remove(name: string, removeOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
     return exclusive(async () => {
-      if (builtinNames.has(name)) throw new ExtensionError(400, `cannot remove built-in extension ${name}`);
-      const rec = state.downloaded[name];
-      if (!rec) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
-      if (apps[name]) await unloadLocked(name, { cascade: removeOpts.cascade });
-      await installer.uninstall(extDir, rec.packageName);
-      delete state.downloaded[name];
-      state.loaded = state.loaded.filter((x) => x !== name);
-      state.unloaded = state.unloaded.filter((x) => x !== name);
-      errors.delete(name);
-      const idx = manifests.findIndex((m) => m.name === name);
-      if (idx >= 0) manifests.splice(idx, 1);
+      if (builtinNames.has(name)) throw new ExtensionError(403, `cannot remove built-in extension ${name}`);
+      if (!state.downloaded[name]) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
+      const allInstalled = new Set(manifests.map((m) => m.name));
+      const dependents = transitiveDependents(manifests, name, allInstalled);
+      if (dependents.length && !removeOpts.cascade) {
+        throw new ExtensionError(409, `cannot remove ${name} while required by ${dependents.join(', ')}`, dependents);
+      }
+      const builtinDeps = dependents.filter((d) => builtinNames.has(d));
+      if (builtinDeps.length) {
+        throw new ExtensionError(403, `cannot cascade remove ${name}: required by built-in extension ${builtinDeps.join(', ')}`, builtinDeps);
+      }
+      for (const target of [...dependents, name]) await purgeExtensionLocked(target);
       saveState();
       return snapshot();
     });
@@ -588,8 +616,7 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     } catch (err) {
       if (err instanceof ExtensionError) {
         const msg = safeErr(err);
-        const extra = err.blockedBy ? { blockedBy: err.blockedBy } : undefined;
-        return http.send(res, err.status, { error: msg, detail: msg, status: err.status, ...extra }), true;
+        return sendProblem(res, err.status, msg, err.blockedBy ? { blockedBy: err.blockedBy } : undefined), true;
       }
       console.error(`extension route error (${method} ${url.pathname}):`, safeErr(err));
       return sendProblem(res, 500, 'internal server error'), true;

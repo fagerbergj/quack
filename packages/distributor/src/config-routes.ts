@@ -252,8 +252,14 @@ async function handleExtensionRoute(
   const name = safeDecode(match[1]!);
   if (!name) throw new ConfigError(400, 'invalid extension name');
   const body = await readJsonObject(req);
+  const prev = opts.store.snapshotExtensionConfig(name);
   const updated = opts.store.setExtensionConfig(name, body as ExtensionConfigPatch, opts.getLoaded());
-  await opts.onExtensionChange?.(name);
+  try {
+    await opts.onExtensionChange?.(name);
+  } catch (err) {
+    opts.store.restoreExtensionConfig(name, prev);
+    throw err;
+  }
   return http.send(res, 200, { extension: updated.view }), true;
 }
 
@@ -330,9 +336,14 @@ export function createConfigRoutes(opts: ConfigRoutesOptions) {
     if (rawUrl.startsWith('//')) return sendProblem(res, 400, 'invalid request url'), true;
     const url = new URL(rawUrl, 'http://x');
     const { pathname } = url;
-    const isOurs = pathname === '/config' || pathname.startsWith('/config/') || pathname === '/extensions/search';
+    const isConfig = pathname === '/config' || pathname.startsWith('/config/');
+    const isOurs = isConfig || pathname === '/extensions/search';
     if (!isOurs) return false;
-    if (!who) return sendProblem(res, 401, 'unauthorized'), true;
+    if (isConfig) res.setHeader('cache-control', 'no-store');
+    if (!who) {
+      res.setHeader('www-authenticate', 'Bearer');
+      return sendProblem(res, 401, 'unauthorized'), true;
+    }
     if (who.kind !== 'person' && who.kind !== 'tailnet') return sendProblem(res, 403, 'forbidden'), true;
 
     const method = req.method ?? 'GET';

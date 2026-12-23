@@ -73,10 +73,12 @@ test('an identity header from a session is refused on both listeners, so it can 
   await catalog.publish(key, [{ seq: 1, id: `session:${key}`, at: 0, type: 'session.created', data: { agent: 'reviewer', createdAt: 0 } }]);
   const forged = await fetch(base + path(key), { method: 'DELETE', headers: { 'x-authentik-username': 'jason' } });
   assert.equal(forged.status, 401, 'the public listener believes an identity only beside the proxy\'s proof');
+  assert.equal(forged.headers.get('www-authenticate'), 'Bearer');
   // The Sessions API refuses a session credential's write (401); any other route is the listener's policy (403).
   for (const [method, rest, status] of [['DELETE', '', 401], ['PATCH', '', 401], ['POST', '/delete', 403]] as const) {
     const res = await asSession(key, path(key, rest), { method, headers: { ...PERSON, 'content-type': 'application/json' }, body: method === 'DELETE' ? undefined : '{"title":"x"}' });
     assert.equal(res.status, status, `${method} ${rest} from a session, even with the proxy's proof`);
+    if (status === 401) assert.equal(res.headers.get('www-authenticate'), 'Bearer');
   }
   assert.equal((await fetch(base + path(key))).status, 200, 'the session is still there');
 });
@@ -112,7 +114,9 @@ test('the home agent lists and reads other sessions; any other agent reaches onl
   for (const url of ['/sessions', '/asks', '/artifacts', path('quack:home')]) assert.equal((await asSession(reviewer, url)).status, 404, url);
   for (const url of [path('quack:home', '/messages'), '/index/approvals']) assert.equal((await asSession(reviewer, url)).status, 403, url);
   assert.equal((await asSession(reviewer, path(reviewer, '/ping'))).status, 200, 'its own key');
-  assert.equal((await fetch(sessionBase + '/sessions')).status, 401, 'no credential, no answer');
+  const unauthSess = await fetch(sessionBase + '/sessions');
+  assert.equal(unauthSess.status, 401, 'no credential, no answer');
+  assert.equal(unauthSess.headers.get('www-authenticate'), 'Bearer');
 });
 
 // Seals a version straight into a stopped session's store, as its artifacts extension would have.

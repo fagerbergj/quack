@@ -132,12 +132,18 @@ export function createDoctorApp(
     http.send(res, 200, { incidents: db.listIncidents(parsed) });
   }
 
+  function sendAcceptedSession(res: ServerResponse, session: string, title: string) {
+    res.setHeader('location', `/sessions/${encodeURIComponent(session)}`);
+    http.send(res, 202, { session, title });
+  }
+
   async function handleFixPr(fp: string, res: ServerResponse) {
     const inc = db.getIncident(fp);
     if (!inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+    if (inc.status === 'resolved') return sendProblem(res, 409, 'incident is already resolved');
     if (inc.audience !== 'internal') return sendProblem(res, 422, 'fix-pr is only for internal defects');
     const title = `Fix: ${inc.title}`;
-    if (inc.fixSessionKey) return http.send(res, 202, { session: inc.fixSessionKey, title });
+    if (inc.fixSessionKey) return sendAcceptedSession(res, inc.fixSessionKey, title);
     const occurrences = db.listOccurrences(inc.fingerprint, 5);
     const evidence = occurrences.length
       ? occurrences.map((o) => `- session \`${o.sessionKey}\` (${o.tool}, ${o.outcome}): ${o.excerpt}`).join('\n')
@@ -155,7 +161,7 @@ export function createDoctorApp(
     );
     if (!reply.ok) return sendProblem(res, 502, `could not start fix session: HTTP ${reply.status}`);
     if (!db.setFixSession(inc.fingerprint, session, now())) return sendProblem(res, 500, 'could not persist fix session');
-    http.send(res, 202, { session, title });
+    sendAcceptedSession(res, session, title);
   }
 
   async function handleIncidentRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -202,7 +208,7 @@ export function createDoctorApp(
       : 'Load the doctor skill and run a full Quack healthcheck: run doctor_probe and doctor_summary, investigate open incidents with doctor_evidence and memory search_tool_results, group duplicates by root cause, validate whether each issue is still active or stale, and deliver a concise doctor.report artifact.';
     const reply = await submitToSession(ctx.distributorUrl, { key: session, agent: 'quack', title, requestId: `doctor:${id}`, input }, ctx.fetch);
     if (!reply.ok) return sendProblem(res, 502, `could not start doctor session: HTTP ${reply.status}`);
-    http.send(res, 202, { session, title });
+    sendAcceptedSession(res, session, title);
   }
 
   async function handleActionRoute(url: URL, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {

@@ -440,3 +440,76 @@ test('config routes enforce CSRF checks, static JSON parse errors, secret hooks,
 
   store.close();
 });
+
+test('config routes send Cache-Control: no-store and roll back failed PATCH /config/extensions/:name reloads', async () => {
+  const dataDir = makeTempDir('quack-cfg-rollback-');
+  const store = openConfigStore({ dataDir, manifests: MANIFESTS, env: {} });
+  let shouldFail = false;
+  const routes = createConfigRoutes({
+    store,
+    getLoaded: () => new Set(['github']),
+    onExtensionChange: async () => {
+      if (shouldFail) throw new Error('extension mount failed');
+    },
+  });
+  const api = makeClient(routes, PERSON);
+  const anonApi = makeClient(routes, undefined);
+
+  // All /config* responses carry Cache-Control: no-store, including 200, 401, and 404.
+  const snapRes = await api('http://x/config');
+  assert.equal(snapRes.status, 200);
+  assert.equal(snapRes.headers.get('cache-control'), 'no-store');
+
+  const unauthRes = await anonApi('http://x/config');
+  assert.equal(unauthRes.status, 401);
+  assert.equal(unauthRes.headers.get('cache-control'), 'no-store');
+  assert.equal(unauthRes.headers.get('www-authenticate'), 'Bearer');
+
+  const notFoundRes = await api('http://x/config/nope');
+  assert.equal(notFoundRes.status, 404);
+  assert.equal(notFoundRes.headers.get('cache-control'), 'no-store');
+
+  // First-time PATCH fails reload -> rolled back cleanly with no lingering config or secret.
+  shouldFail = true;
+  const firstFail = await api('http://x/config/extensions/github', {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      values: { owner: 'broken-first' },
+      secrets: { token: { source: 'stored', value: 'ghp_first_fail_1111' } },
+    }),
+  });
+  assert.equal(firstFail.status, 500);
+  assert.equal(firstFail.headers.get('cache-control'), 'no-store');
+  assert.equal(store.resolveSecret('ext:github', 'token'), undefined);
+  assert.deepEqual(store.getSnapshot().extensions[0]?.values, {});
+
+  // Successful PATCH persists values and secret.
+  shouldFail = false;
+  const okPatch = await api('http://x/config/extensions/github', {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      values: { owner: 'good-owner' },
+      secrets: { token: { source: 'stored', value: 'ghp_good_secret_1234' } },
+    }),
+  });
+  assert.equal(okPatch.status, 200);
+  assert.equal(okPatch.headers.get('cache-control'), 'no-store');
+
+  // Subsequent failing PATCH rolls back both values and secret to the previous good state.
+  shouldFail = true;
+  const secondFail = await api('http://x/config/extensions/github', {
+    method: 'PATCH',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      values: { owner: 'broken-second' },
+      secrets: { token: { source: 'stored', value: 'ghp_broken_9999' } },
+    }),
+  });
+  assert.equal(secondFail.status, 500);
+  assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_secret_1234');
+  assert.deepEqual(store.getSnapshot().extensions[0]?.values, { owner: 'good-owner' });
+
+  store.close();
+});

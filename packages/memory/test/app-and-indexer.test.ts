@@ -166,10 +166,11 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       const chunksData = (await chunksRes.json()) as ChunkWindow;
       assert.deepEqual(chunksData.chunks[0]!.urls, ['https://rust-lang.github.io/rust-clippy/']);
 
-      // DELETE excludes and purges chunks; POST /restore un-excludes and re-indexes.
+      // DELETE excludes and purges chunks (410 Gone, distinct from 404 for unknown); POST /restore un-excludes and re-indexes.
       const delRes = await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}`, { method: 'DELETE' });
       assert.equal(delRes.status, 200);
-      assert.equal((await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/chunks`)).status, 404);
+      assert.equal((await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/chunks`)).status, 410);
+      assert.equal((await api(`http://memory.local/sessions/${encodeURIComponent('unknown:session')}/chunks`)).status, 404);
 
       const restoreRes = await api(`http://memory.local/sessions/${encodeURIComponent('research:lint')}/restore`, { method: 'POST' });
       assert.equal(restoreRes.status, 200);
@@ -189,6 +190,74 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       assert.equal(boundedRes.status, 200);
       assert.equal(((await boundedRes.json()) as { hits: SearchHit[] }).hits.length, 0);
       assert.equal((await api('http://memory.local/nope')).status, 404);
+
+      // Semantic search contradictions return 422; invalid maxPerSession returns 400.
+      const inverted = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'clippy', after: '2026-12-01', before: '2026-11-01' }),
+      });
+      assert.equal(inverted.status, 422);
+
+      const contradictory = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'clippy', sourceKind: 'session', artifactKind: 'research.report' }),
+      });
+      assert.equal(contradictory.status, 422);
+
+      for (const badCap of [0, -1, 21, 1.5, '2']) {
+        const res = await api('http://memory.local/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: 'clippy', maxPerSession: badCap }),
+        });
+        assert.equal(res.status, 400, `maxPerSession=${String(badCap)} must be 400`);
+      }
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test('POST /search forwards maxPerSession to cap per-session hits', async () => {
+    const multiExport: ExportedSession = {
+      session: { key: 'home:multi', agent: 'quack', title: 'Multi', lastActivity: '2026-11-23T10:00:00Z' },
+      transcript: [
+        { kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch port 1 uses 10G SFP+ DAC uplink.' }] },
+        { kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch port 2 connects to NAS SFP+ uplink.' }] },
+        { kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch port 3 connects to Proxmox SFP+ uplink.' }] },
+      ],
+    };
+    const app = createMemoryApp(
+      {
+        settings: {},
+        dbPath: ':memory:',
+        distributorUrl: 'http://distributor.local',
+        fetch: async () => new Response(JSON.stringify(multiExport), { status: 200 }),
+        deployment: {},
+        env: {},
+        subscribe: () => () => {},
+      },
+      { embedder: async (texts) => texts.map(() => Float32Array.from([1, 0, 0])) },
+    );
+    const api = inProcessFetch((req, res) => app.handle(req, res));
+    try {
+      await app.indexer.indexSession('home:multi');
+      const cap1 = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'rack switch uplink', mode: 'fts', limit: 5, maxPerSession: 1 }),
+      });
+      assert.equal(cap1.status, 200);
+      assert.equal(((await cap1.json()) as { hits: SearchHit[] }).hits.length, 1);
+
+      const cap3 = await api('http://memory.local/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'rack switch uplink', mode: 'fts', limit: 5, maxPerSession: 3 }),
+      });
+      assert.equal(cap3.status, 200);
+      assert.equal(((await cap3.json()) as { hits: SearchHit[] }).hits.length, 3);
     } finally {
       await app.stop();
     }

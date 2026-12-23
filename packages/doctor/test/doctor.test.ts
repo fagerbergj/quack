@@ -249,6 +249,7 @@ test('createDoctorApp indexes run.ended events, emits doctor.incident once per n
     });
     assert.equal(invRes.status, 202);
     const invBody = (await invRes.json()) as { session: string; title: string };
+    assert.equal(invRes.headers.get('location'), `/sessions/${encodeURIComponent(invBody.session)}`);
     assert.match(invBody.session, /^doctor:issue-/);
     assert.ok(seenUrls.some((u) => u.includes('/invocations?agent=quack')));
   } finally {
@@ -485,6 +486,7 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
 
     const fixRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
     assert.equal(fixRes.status, 202);
+    assert.equal(fixRes.headers.get('location'), `/sessions/${encodeURIComponent(`impl:doctor-${fp}`)}`);
     const fixBody = (await fixRes.json()) as { session: string; title: string };
     assert.equal(fixBody.session, `impl:doctor-${fp}`);
     assert.equal(fixBody.title, `Fix: ${intRes.incidents[0]!.title}`);
@@ -497,9 +499,10 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
     assert.match(String(submitted[0]!.body.input), /coding:mixed-1/);
     assert.match(String(submitted[0]!.body.input), /Compaction failed: token limit exceeded/);
 
-    // Repeat fix-pr returns the existing fixSessionKey idempotently without re-submitting.
+    // Repeat fix-pr returns the existing fixSessionKey idempotently with Location header without re-submitting.
     const repeatRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
     assert.equal(repeatRes.status, 202);
+    assert.equal(repeatRes.headers.get('location'), `/sessions/${encodeURIComponent(`impl:doctor-${fp}`)}`);
     assert.deepEqual(await repeatRes.json(), fixBody);
     assert.equal(submitted.length, 1);
 
@@ -513,6 +516,16 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
     });
     const mcpBody = (await mcpSum.json()) as { result?: { content?: Array<{ text?: string }> } };
     assert.match(mcpBody.result?.content?.[0]?.text ?? '', /operator=1, internal=1/);
+
+    // Resolving an incident causes POST /incidents/:fp/fix-pr to reject with 409 Conflict.
+    const resolveRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/ack`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ status: 'resolved', note: 'fixed in PR' }),
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolvedFix = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(resolvedFix.status, 409);
+    assert.equal(submitted.length, 1);
   } finally {
     await app.stop();
   }

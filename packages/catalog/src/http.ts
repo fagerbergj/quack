@@ -259,7 +259,10 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
       const out = await route(caller);
       if (out !== STREAMED) send(res, 200, out);
     } catch (err) {
-      if (err instanceof Problem) sendProblem(res, err.status, err.message);
+      if (err instanceof Problem) {
+        if (err.status === 401) res.setHeader('www-authenticate', 'Bearer');
+        sendProblem(res, err.status, err.message);
+      }
       else if (err instanceof QueryError || err instanceof CursorError) sendProblem(res, 400, err.message);
       else sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);
     }

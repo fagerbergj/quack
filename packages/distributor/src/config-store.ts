@@ -683,10 +683,12 @@ export function openConfigStore(opts: ConfigStoreOptions) {
   );
   const deleteProviderStmt = db.prepare('DELETE FROM providers WHERE id = ?');
   const getExtStmt = db.prepare('SELECT values_json FROM extension_settings WHERE ext_name = ?');
+  const getExtRowStmt = db.prepare('SELECT values_json, updated_at FROM extension_settings WHERE ext_name = ?');
   const listExtStmt = db.prepare('SELECT ext_name, values_json FROM extension_settings ORDER BY ext_name');
   const upsertExtStmt = db.prepare(
     'INSERT INTO extension_settings (ext_name, values_json, updated_at) VALUES (?, ?, ?) ON CONFLICT (ext_name) DO UPDATE SET values_json = excluded.values_json, updated_at = excluded.updated_at',
   );
+  const deleteExtStmt = db.prepare('DELETE FROM extension_settings WHERE ext_name = ?');
   const getSecretStmt = db.prepare('SELECT * FROM secrets WHERE scope = ? AND key = ?');
   const listSecretsStmt = db.prepare('SELECT * FROM secrets ORDER BY scope, key');
   const listStoredSecretsStmt = db.prepare("SELECT * FROM secrets WHERE source = 'stored' ORDER BY scope, key");
@@ -696,6 +698,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
   );
   const updateSecretCipherStmt = db.prepare('UPDATE secrets SET ciphertext = ?, nonce = ?, tag = ? WHERE scope = ? AND key = ?');
   const deleteSecretStmt = db.prepare('DELETE FROM secrets WHERE scope = ? AND key = ?');
+  const deleteScopeSecretsStmt = db.prepare('DELETE FROM secrets WHERE scope = ?');
 
   const getMeta = (k: string): string | undefined => (getMetaStmt.get(k) as { value: string } | undefined)?.value;
   const setMeta = (k: string, v: string) => { setMetaStmt.run(k, v); };
@@ -969,6 +972,32 @@ export function openConfigStore(opts: ConfigStoreOptions) {
       else next[k] = v;
     }
     return { ...next };
+  }
+
+  function snapshotExtensionConfig(extName: string) {
+    const extRow = getExtRowStmt.get(extName) as { values_json: string; updated_at: string } | undefined;
+    const secretRows = listScopeSecretsStmt.all(`ext:${extName}`) as SecretRow[];
+    return {
+      extRow: extRow ? { ...extRow } : undefined,
+      secrets: secretRows.map((r) => ({
+        ...r,
+        ciphertext: r.ciphertext ? Buffer.from(r.ciphertext) : null,
+        nonce: r.nonce ? Buffer.from(r.nonce) : null,
+        tag: r.tag ? Buffer.from(r.tag) : null,
+      })),
+    };
+  }
+
+  function restoreExtensionConfig(extName: string, snap: ReturnType<typeof snapshotExtensionConfig>): void {
+    const scope = `ext:${extName}`;
+    withTransaction(db, () => {
+      if (snap.extRow) upsertExtStmt.run(extName, snap.extRow.values_json, snap.extRow.updated_at);
+      else deleteExtStmt.run(extName);
+      deleteScopeSecretsStmt.run(scope);
+      for (const r of snap.secrets) {
+        upsertSecretStmt.run(r.scope, r.key, r.source, r.ciphertext, r.nonce, r.tag, r.ref_key, r.hint, r.updated_at);
+      }
+    });
   }
 
   function setExtensionConfig(
@@ -1284,6 +1313,8 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     deleteProvider,
     testProvider,
     setExtensionConfig,
+    snapshotExtensionConfig,
+    restoreExtensionConfig,
     setSecret,
     deleteSecret,
     resolveSecret,
