@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Badge, Button, Card, Field, ListCard, Select } from '../ui/index.ts';
+import { isDecisionApi, PROVIDER_APIS } from '@quack/sdk/config-schema';
+import { Badge, Button, Card, Field, ListCard, ToggleChip } from '../ui/index.ts';
 import {
   completeOnboarding,
   errMsg,
@@ -8,13 +9,14 @@ import {
   upsertProvider,
   type ConfigSnapshot,
   type ExtensionConfigView,
+  type ProviderApi,
   type ProviderModelDef,
   type ProviderTestResult,
   type SecretRef,
   type SecretWrite,
 } from './api.ts';
 import { ExtensionConfigForm } from './ExtensionsSection.tsx';
-import { buildProviderTestPayload, ProviderPresetChips, ProviderTestBanner, type ProviderPreset } from './ProvidersSection.tsx';
+import { API_LABELS, buildProviderTestPayload, ProviderPresetChips, ProviderTestBanner, type ProviderPreset } from './ProvidersSection.tsx';
 import { SecretInput } from './SecretInput.tsx';
 
 type Step = 1 | 2 | 3 | 4 | 5;
@@ -31,7 +33,7 @@ type ProviderDraft = {
   id: string;
   name: string;
   baseUrl: string;
-  api: string;
+  apis: ProviderApi[];
   apiKeyDraft?: SecretWrite;
 };
 
@@ -61,17 +63,30 @@ function Step1Provider({
       <p className="m-0 text-[13.5px] text-ink-2">
         Connect at least one model provider and test the connection before continuing.
       </p>
-      <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.api} onSelect={onPreset} />
+      <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.apis[0] ?? 'openai-completions'} onSelect={onPreset} />
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Provider ID" value={draft.id} placeholder="local" onChange={(e) => onDraft({ id: e.target.value }, true)} className="w-full font-mono" />
         <Field label="Display name" value={draft.name} placeholder="Local" onChange={(e) => onDraft({ name: e.target.value })} className="w-full" />
       </div>
       <Field label="Base URL" type="url" value={draft.baseUrl} placeholder="http://localhost:11434/v1" onChange={(e) => onDraft({ baseUrl: e.target.value }, true)} className="w-full font-mono" />
-      <Select label="API format" value={draft.api} onChange={(e) => onDraft({ api: e.target.value }, true)} className="w-full">
-        <option value="openai-completions">OpenAI-compatible (chat completions)</option>
-        <option value="openai-responses">OpenAI Responses API</option>
-        <option value="anthropic-messages">Anthropic Messages API</option>
-      </Select>
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-ink-2">Protocols</span>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label="API protocols">
+          {PROVIDER_APIS.map((proto) => (
+            <ToggleChip
+              key={proto}
+              active={draft.apis.includes(proto)}
+              onToggle={() => {
+                const has = draft.apis.includes(proto);
+                if (has && draft.apis.length === 1) return;
+                onDraft({ apis: has ? draft.apis.filter((a) => a !== proto) : [...draft.apis, proto] }, true);
+              }}
+            >
+              {API_LABELS[proto]}
+            </ToggleChip>
+          ))}
+        </div>
+      </div>
       <SecretInput label="API key" current={savedApiKey} description="Optional for local endpoints." onChange={(write) => onDraft({ apiKeyDraft: write }, true)} />
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
         <Button size="md" variant="secondary" disabled={testing || !draft.baseUrl.trim()} onClick={onTest}>
@@ -299,18 +314,27 @@ type Props = {
 
 function initialProviderDraft(snapshot: ConfigSnapshot): ProviderDraft {
   const first = snapshot.providers[0];
+  const apis: ProviderApi[] = first?.apis?.length
+    ? [...first.apis]
+    : first?.api && (PROVIDER_APIS as readonly string[]).includes(first.api)
+      ? [first.api as ProviderApi]
+      : ['openai-completions'];
   return {
     id: first?.id ?? 'local',
     name: first?.name ?? 'Local',
     baseUrl: first?.baseUrl ?? 'http://localhost:11434/v1',
-    api: first?.api ?? 'openai-completions',
+    apis,
   };
 }
 
-function buildModelsMap(result: ProviderTestResult): Record<string, ProviderModelDef> {
+function buildModelsMap(result: ProviderTestResult, apis: readonly ProviderApi[]): Record<string, ProviderModelDef> {
   const models: Record<string, ProviderModelDef> = {};
+  const decisionProto = apis.find((a) => isDecisionApi(a));
   for (const m of result.models) {
-    models[m.id] = m.contextWindow ? { contextWindow: m.contextWindow } : {};
+    models[m.id] = {
+      ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+      ...(m.decision && decisionProto ? { api: decisionProto } : {}),
+    };
   }
   return models;
 }
@@ -352,7 +376,7 @@ export function OnboardingWizard({ snapshot, onSnapshot, onComplete, onCancel }:
   };
 
   const applyPreset = (p: ProviderPreset) => {
-    updateDraft({ id: p.id || 'custom', name: p.name || 'Custom', baseUrl: p.baseUrl, api: p.api }, true);
+    updateDraft({ id: p.id || 'custom', name: p.name || 'Custom', baseUrl: p.baseUrl, apis: [p.api] }, true);
   };
 
   const providerPrefix = draft.id.trim() || 'provider';
@@ -364,9 +388,10 @@ export function OnboardingWizard({ snapshot, onSnapshot, onComplete, onCancel }:
     setTesting(true);
     setError('');
     try {
-      const res = await testProvider(buildProviderTestPayload(baseUrl, draft.api, draft.apiKeyDraft, savedProvider));
+      const res = await testProvider(buildProviderTestPayload(baseUrl, draft.apis[0] ?? 'openai-completions', draft.apiKeyDraft, savedProvider));
       setTestResult(res);
-      if (res.ok && res.models.length > 0) setSelectedModel(`${providerPrefix}/${res.models[0]!.id}`);
+      const firstChat = res.models.find((m) => !m.decision) ?? res.models[0];
+      if (res.ok && firstChat) setSelectedModel(`${providerPrefix}/${firstChat.id}`);
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -394,8 +419,8 @@ export function OnboardingWizard({ snapshot, onSnapshot, onComplete, onCancel }:
     const payload = {
       name: draft.name.trim() || id,
       baseUrl: draft.baseUrl.trim(),
-      api: draft.api,
-      models: buildModelsMap(testResult),
+      apis: draft.apis,
+      models: buildModelsMap(testResult, draft.apis),
       ...(draft.apiKeyDraft !== undefined ? { apiKey: draft.apiKeyDraft } : {}),
     };
     void runStepSave(async () => {

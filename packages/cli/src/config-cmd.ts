@@ -1,5 +1,5 @@
 // Configuration and onboarding commands for the quack CLI.
-import { validateSecretWrite, type ConfigSnapshot, type SecretRef, type SecretWrite } from '@quack/sdk';
+import { PROVIDER_APIS, validateSecretWrite, type ConfigSnapshot, type SecretRef, type SecretWrite } from '@quack/sdk';
 import { ApiError, type Client } from './api.ts';
 
 export type CliOut = { stdout: (s: string) => void; stderr: (s: string) => void; stdin?: () => Promise<string> };
@@ -280,6 +280,9 @@ async function providerAdd(c: Client, [id]: string[], o: ConfigOpts, out: CliOut
   const baseUrl = httpUrl(o.url);
   const apiKey = await providerApiKey(o, out);
   const apis = o.api ? o.api.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+  if (apis?.some((a) => !(PROVIDER_APIS as readonly string[]).includes(a))) {
+    throw usageError(`--api entries must be one of ${PROVIDER_APIS.join(', ')}`);
+  }
   const data = await c.saveProvider(id, { ...(o.name && { name: o.name }), baseUrl, ...(apis?.length && { apis }), ...(apiKey && { apiKey }) });
   const keyNote = data.provider.apiKey ? ` (${secretRefSummary(data.provider.apiKey)})` : '';
   return { data, text: `saved provider ${id}: ${data.provider.baseUrl}${keyNote}` };

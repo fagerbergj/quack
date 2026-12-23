@@ -26,6 +26,7 @@ export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
 export {
+  defaultProviderApi,
   isDecisionApi,
   isDeniedEnvVar,
   PROVIDER_APIS,

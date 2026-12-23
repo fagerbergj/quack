@@ -454,18 +454,26 @@ function parseStoredApis(raw: string | null): ProviderApi[] {
   return list.length ? [...new Set(list)] : ['openai-completions'];
 }
 
+function parseApiArray(items: unknown): ProviderApi[] {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new ConfigError(400, `apis must be a non-empty list of ${PROVIDER_APIS.join(', ')}`);
+  }
+  const clean: ProviderApi[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string' || !ALLOWED_PROVIDER_APIS.has(item.trim())) {
+      throw new ConfigError(400, `apis entries must be one of ${PROVIDER_APIS.join(', ')}`);
+    }
+    const val = item.trim() as ProviderApi;
+    if (!clean.includes(val)) clean.push(val);
+  }
+  return clean;
+}
+
 function parseInputApis(input: ProviderUpsertInput): string | null {
   if (input.apis !== undefined && input.apis !== null) {
-    if (!Array.isArray(input.apis) || input.apis.length === 0) {
-      throw new ConfigError(400, `apis must be a non-empty list of ${PROVIDER_APIS.join(', ')}`);
-    }
-    const clean: ProviderApi[] = [];
-    for (const item of input.apis) {
-      if (typeof item !== 'string' || !ALLOWED_PROVIDER_APIS.has(item.trim())) {
-        throw new ConfigError(400, `apis entries must be one of ${PROVIDER_APIS.join(', ')}`);
-      }
-      const val = item.trim() as ProviderApi;
-      if (!clean.includes(val)) clean.push(val);
+    const clean = parseApiArray(input.apis);
+    if (typeof input.api === 'string' && input.api.trim() && !clean.includes(input.api.trim() as ProviderApi)) {
+      throw new ConfigError(400, 'api conflicts with apis; omit api or include it in apis');
     }
     return clean.join(',');
   }

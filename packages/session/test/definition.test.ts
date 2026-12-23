@@ -628,4 +628,22 @@ test('multi-protocol providers discover chat + decision models, skip embeddings,
   assert.equal(built.getModelOfType('classifier', 'local', 'clef')?.api, 'typesafe-system-one');
   assert.equal(built.getModelOfType('classifier', 'local', 'clef-extra')?.api, 'pi-decision');
   assert.equal(built.getModelOfType('classifier', 'classify', 'llama-clf')?.api, 'llama-cpp-classify');
+
+  // Reversed apis order (decision-first) must still default api-less models to chat and support openai-decisions.
+  const reversed = parseDeployment({
+    providers: {
+      mixed: {
+        baseUrl: 'http://swap/v1',
+        apis: ['openai-decisions', 'openai-completions'],
+        models: {
+          'chat-default': { contextWindow: 32768 },
+          'dec-1': { api: 'openai-decisions', contextWindow: 8192 },
+        },
+      },
+    },
+  });
+  assert.deepEqual(availableModels(reversed).map((m) => m.name), ['mixed/chat-default']);
+  const builtRev = buildModels(reversed);
+  assert.equal(builtRev.getModel('mixed', 'chat-default')?.api, 'openai-completions');
+  assert.equal(builtRev.getModelOfType('classifier', 'mixed', 'dec-1')?.api, 'openai-decisions');
 });

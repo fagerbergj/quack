@@ -65,6 +65,13 @@ export function isDecisionApi(api: string | undefined): boolean {
   return Boolean(api && DECISION_APIS.has(api as ProviderApi));
 }
 
+/** Canonical default protocol for a model lacking an explicit `api` on a provider: chat if supported, else first decision protocol. */
+export function defaultProviderApi(apis: readonly ProviderApi[] | undefined, fallback?: string): ProviderApi {
+  const list = apis?.length ? apis : fallback ? [fallback as ProviderApi] : [];
+  if (list.includes('openai-completions')) return 'openai-completions';
+  return list.find((a) => isDecisionApi(a)) ?? 'openai-completions';
+}
+
 export type ProviderModelDef = {
   api?: ProviderApi;
   contextWindow?: number;

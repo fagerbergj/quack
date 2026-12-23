@@ -61,7 +61,7 @@ function sameOrigin(a: string, b: string): boolean {
   }
 }
 
-const API_LABELS: Record<ProviderApi, string> = {
+export const API_LABELS: Record<ProviderApi, string> = {
   'openai-completions': 'OpenAI completions',
   systemone: 'System One',
   'openai-decisions': 'OpenAI Decisions',

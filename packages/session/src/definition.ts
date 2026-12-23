@@ -7,7 +7,7 @@ import { openAIDecisionsApi } from '@earendil-works/pi-ai/api/openai-decisions.l
 import { piDecisionApi } from '@earendil-works/pi-ai/api/pi-decision.lazy';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import type { Extension } from '@earendil-works/pi-durable';
-import { isDecisionApi, isPermissionsMode, PROVIDER_APIS, retryEngineBusy, type ExtensionEntry, type PermissionsMode, type ProviderApi, type StoreEntry } from '@quack/sdk';
+import { defaultProviderApi, isDecisionApi, isPermissionsMode, PROVIDER_APIS, retryEngineBusy, type ExtensionEntry, type PermissionsMode, type ProviderApi, type StoreEntry } from '@quack/sdk';
 import type { ExecPolicy } from './exec.ts';
 import type { CompactionConfig } from './idle-compact.ts';
 import type { AgentSpec } from './runtime.ts';
@@ -288,8 +288,7 @@ export async function resolveDeployment(deployment: DeploymentConfig, fetchFn: t
 /** The session models a resolved deployment offers, as provider/model, decision models left out. */
 export function availableModels(deployment: DeploymentConfig): Array<{ name: string } & ModelLimits> {
   return Object.entries(deployment.providers).flatMap(([id, p]) => {
-    const apis = providerApis(p);
-    const defaultApi = apis[0] ?? 'openai-completions';
+    const defaultApi = defaultProviderApi(providerApis(p));
     return Object.entries(p.models ?? {})
       .filter(([, l]) => !isDecisionApi(l.api ?? defaultApi))
       .map(([m, l]) => ({ name: `${id}/${m}`, ...l }));
@@ -555,7 +554,7 @@ function buildChatModel(id: string, p: ProviderConfig, m: string, l: ModelLimits
 
 function buildOneProvider(id: string, p: ProviderConfig) {
   const apis = providerApis(p);
-  const defaultApi = apis[0] ?? 'openai-completions';
+  const defaultApi = defaultProviderApi(apis);
   const auth = { apiKey: envApiKeyAuth(id, [providerEnv({ providers: { [id]: p } })[0]]) };
   const classifiers: Record<string, ProviderClassifier> = {};
   for (const api of apis) if (api !== 'openai-completions') classifiers[CLASSIFIER_WIRE_ID[api]] = makeClassifier(api);
