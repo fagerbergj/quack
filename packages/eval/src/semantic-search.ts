@@ -310,6 +310,9 @@ async function indexDocs(db: MemoryDb, embedder: Embedder, docs: readonly WebSea
   }
   const allInputs = pending.flatMap((p) => p.embedInputs);
   const allVecs = allInputs.length ? await embedder(allInputs) : [];
+  if (allVecs.length !== allInputs.length) {
+    throw new Error(`web search embedder returned ${allVecs.length} vectors for ${allInputs.length} chunks`);
+  }
   let cursor = 0;
   for (const { doc, chunks } of pending) {
     const date = normalizeIsoDate(doc.publishedDate) ?? '';
@@ -326,7 +329,7 @@ async function indexDocs(db: MemoryDb, embedder: Embedder, docs: readonly WebSea
       date,
       text,
       urls: [doc.url],
-      embedding: toEmbeddingBlob(allVecs[cursor++] ?? new Float32Array(1)),
+      embedding: toEmbeddingBlob(allVecs[cursor++]!),
     }));
     db.replaceSessionChunks({ sessionKey: doc.url, agent: 'web-search', title, updatedAt: 0, contentHash: '', indexedAt: 0 }, rows);
   }
@@ -369,7 +372,7 @@ async function queryFilteredHits(
   }
   const broad = await searchArchive(db, embedder, { query, mode, after, before, limit: MAX_NUM_RESULTS, maxPerSession: 1 });
   const hits = broad.filter((h) => matchesDomains(h.sessionKey, include, exclude));
-  if (hits.length >= limit || docsByUrl.size <= MAX_NUM_RESULTS) return hits.slice(0, limit);
+  if (hits.length >= limit) return hits.slice(0, limit);
   return expandFilteredHits(db, embedder, hits, matchingHosts, { query, mode, after, before, limit });
 }
 

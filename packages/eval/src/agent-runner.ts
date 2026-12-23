@@ -296,13 +296,13 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
   return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
 }
 
-function resolveFixtureSearchDocs(body: AgentCaseBody, cassette: VcrCassette | undefined, blobs: BlobStore): { explicit: WebSearchDoc[]; merged: WebSearchDoc[] } {
+function resolveFixtureSearchDocs(body: AgentCaseBody, cassette: VcrCassette | undefined, blobs: BlobStore): WebSearchDoc[] {
   const ws = body.fixture.webSearch;
   const blobRaw = ws?.corpusBlob ? blobs.getText(ws.corpusBlob) : undefined;
   const fromBlob = blobRaw ? parseWebSearchCorpus(blobRaw) : [];
   const explicit = mergeWebSearchDocs(fromBlob, ws?.docs ?? []);
   const fromCassette = cassette ? extractWebSearchDocsFromCassette(cassette) : [];
-  return { explicit, merged: mergeWebSearchDocs(fromCassette, explicit) };
+  return mergeWebSearchDocs(fromCassette, explicit);
 }
 
 function seedCassetteWithSearchDocs(cassette: VcrCassette | undefined, docs: readonly WebSearchDoc[]): VcrCassette | undefined {
@@ -319,45 +319,54 @@ function seedCassetteWithSearchDocs(cassette: VcrCassette | undefined, docs: rea
 
 async function maybeStartSemanticSearch(
   body: AgentCaseBody,
-  searchDocs: { explicit: WebSearchDoc[]; merged: WebSearchDoc[] } | undefined,
+  searchDocs: WebSearchDoc[] | undefined,
   deps: AgentRunnerDeps,
   hostEnv: NodeJS.ProcessEnv,
 ): Promise<SemanticSearchServer | undefined> {
-  if (!searchDocs || (body.fixture.webSearch === undefined && !searchDocs.merged.length)) return undefined;
+  if (!searchDocs || (body.fixture.webSearch === undefined && !searchDocs.length)) return undefined;
   const embedEndpoint = !deps.webSearchEmbedder && deps.embedProvider && deps.embedModel
     ? resolveEmbedEndpoint(deps.deployment, hostEnv, deps.embedProvider, deps.embedModel)
     : undefined;
   return startSemanticSearchServer({
-    docs: searchDocs.merged, embedder: deps.webSearchEmbedder, embedEndpoint, embedFetch: deps.embedFetch,
+    docs: searchDocs, embedder: deps.webSearchEmbedder, embedEndpoint, embedFetch: deps.embedFetch,
   });
+}
+
+function writePinnedFacts(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, blobs: BlobStore): string | undefined {
+  if (environment.sleeperMode !== 'pinned-facts' || !body.fixture.workflowFactsBlob) return undefined;
+  const raw = blobs.getText(body.fixture.workflowFactsBlob);
+  if (!raw) return undefined;
+  const factsFile = join(scratchDir, 'sleeper-facts.json');
+  writeFileSync(factsFile, raw, 'utf8');
+  return factsFile;
 }
 
 async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps, hostEnv: NodeJS.ProcessEnv) {
   const services = servicesOf(deps.adapters);
   const doubles: EvalService[] = [];
-  for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
-    if (services[docKind]) doubles.push(await services[docKind]!(pin));
-  }
-  const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
-  const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
-  const searchDocs = environment.networkMode === 'strict-offline' ? resolveFixtureSearchDocs(body, cassette, deps.blobs) : undefined;
-  const effectiveCassette = searchDocs ? seedCassetteWithSearchDocs(cassette, searchDocs.explicit) : cassette;
-  const vcr: VcrServer | undefined = environment.networkMode !== 'live'
-    ? await startVcrServer({
+  let vcr: VcrServer | undefined;
+  let semanticSearch: SemanticSearchServer | undefined;
+  try {
+    for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
+      if (services[docKind]) doubles.push(await services[docKind]!(pin));
+    }
+    const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
+    const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
+    const searchDocs = environment.networkMode === 'strict-offline' ? resolveFixtureSearchDocs(body, cassette, deps.blobs) : undefined;
+    const effectiveCassette = searchDocs ? seedCassetteWithSearchDocs(cassette, searchDocs) : cassette;
+    if (environment.networkMode !== 'live') {
+      vcr = await startVcrServer({
         mode: environment.networkMode, cassette: effectiveCassette, fetchImpl: deps.vcrFetch,
         upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app', fantasycalc: 'https://api.fantasycalc.com' },
-      })
-    : undefined;
-  const semanticSearch = await maybeStartSemanticSearch(body, searchDocs, deps, hostEnv);
-  let factsFile: string | undefined;
-  if (environment.sleeperMode === 'pinned-facts' && body.fixture.workflowFactsBlob) {
-    const raw = deps.blobs.getText(body.fixture.workflowFactsBlob);
-    if (raw) {
-      factsFile = join(scratchDir, 'sleeper-facts.json');
-      writeFileSync(factsFile, raw, 'utf8');
+      });
     }
+    semanticSearch = await maybeStartSemanticSearch(body, searchDocs, deps, hostEnv);
+    const factsFile = writePinnedFacts(body, environment, scratchDir, deps.blobs);
+    return { doubles, vcr, semanticSearch, factsFile };
+  } catch (err) {
+    await Promise.allSettled([semanticSearch?.close(), vcr?.close(), ...doubles.map((d) => d.close())]);
+    throw err;
   }
-  return { doubles, vcr, semanticSearch, factsFile };
 }
 
 function persistRecordedCassette(vcr: VcrServer | undefined, networkMode: EnvironmentProfile['networkMode'], blobs: BlobStore, sessionDir: string, preserve: boolean): string | undefined {

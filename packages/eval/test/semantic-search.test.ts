@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { createModels } from '@earendil-works/pi-ai';
 import { cosineSimilarity } from '@quack/memory';
+import type { EvalAdapter } from '@quack/sdk';
 import { validateCaseBody } from '../src/app-validation.ts';
 import {
   createLocalEmbedder,
@@ -203,6 +204,40 @@ test('startSemanticSearchServer applies domain filtering, date bounds, chunk ded
   }
 });
 
+test('multi-host includeDomains expands past multi-chunk POOL_SIZE exhaustion even when doc count <= 25, and mismatched embeddings throw', async () => {
+  // 20 filler docs x 3 chunks = 60 chunks saturating searchArchive's POOL_SIZE=40 before the 2 target hosts.
+  const multiChunkFillers: WebSearchDoc[] = Array.from({ length: 20 }, (_, i) => ({
+    url: `https://filler.example/doc-${i}`,
+    title: `Quantum Routing Benchmark ${i}`,
+    text: `${'quantum routing latency benchmark throughput '.repeat(45)}section ${i} ${'quantum routing latency benchmark '.repeat(45)}`,
+  }));
+  const targets: WebSearchDoc[] = [
+    { url: 'https://a.example/note', title: 'Alpha Note', text: 'Overview of routing notes for cluster A.' },
+    { url: 'https://b.example/note', title: 'Beta Note', text: 'Overview of routing notes for cluster B.' },
+  ];
+  const server = await startSemanticSearchServer({ docs: [...multiChunkFillers, ...targets] });
+  try {
+    assert.equal(server.docCount, 22);
+    const out = await server.search({
+      query: 'quantum routing latency benchmark',
+      includeDomains: ['a.example', 'b.example'],
+      numResults: 5,
+    });
+    assert.deepEqual(out.results.map((r) => r.url).sort(), ['https://a.example/note', 'https://b.example/note']);
+  } finally {
+    await server.close();
+  }
+
+  // Embedder returning fewer vectors than chunks fails fast instead of silently padding.
+  await assert.rejects(
+    () => startSemanticSearchServer({
+      docs: targets,
+      embedder: async () => [Float32Array.from([1, 0])],
+    }),
+    /returned 1 vectors for 2 chunks/,
+  );
+});
+
 test('extractWebSearchDocsFromCassette parses UTF-8 & base64 Exa entries, enriches from plain GETs, and skips non-Exa cassettes', () => {
   const b64Payload = Buffer.from(JSON.stringify({
     results: [{ title: 'B64 Hit', url: 'https://b64.example/page', text: 'short snippet', publishedDate: '2026-04-10' }],
@@ -336,6 +371,10 @@ test('runAgentTrial wires semantic web_search double from fixture corpus, corpus
           assert.equal(sRes.status, 200);
           const body = (await sRes.json()) as ExaSearchResponse;
           assert.equal(body.results[0]?.url, 'https://security.example/oauth-guide');
+          // Cassette-derived search hits are also seeded into the VCR fetch proxy for offline web_fetch.
+          const fRes = await fetch(`${ctx.env.QUACK_EVAL_FETCH_PROXY}?url=${encodeURIComponent('https://security.example/oauth-guide')}`);
+          assert.equal(fRes.status, 200);
+          assert.match(await fRes.text(), /PKCE authorization codes/);
           return { sessionKey: ctx.sessionKey, delivered: [], verdict: null, assertions: { delivered: true, codeScores: {}, finalScore: 1, regraded: false }, passed: true, metrics: STUB_METRICS };
         },
       },
@@ -413,6 +452,34 @@ test('runAgentTrial wires semantic web_search double from fixture corpus, corpus
     assert.throws(() => validateCaseBody('agent', { agentKind: 'researcher', inputs: [], fixture: { docs: {}, webSearch: 'bad' } }));
     assert.throws(() => validateCaseBody('agent', { agentKind: 'researcher', inputs: [], fixture: { docs: {}, webSearch: { docs: [{ url: 'https://a.example' }] } } }));
     assert.throws(() => validateCaseBody('agent', { agentKind: 'researcher', inputs: [], fixture: { docs: {}, webSearch: { corpusBlob: '   ' } } }));
+
+    // If semantic search startup fails, already-started VCR and adapter doubles are closed cleanly with no leaks.
+    let doubleClosed = false;
+    const failingDoubleAdapter: EvalAdapter = {
+      kind: 'test.double',
+      services: {
+        'test.pin': async () => ({ env: { TEST_DOUBLE: '1' }, captured: [], close: async () => { doubleClosed = true; } }),
+      },
+    };
+    const failingCase: EvalCase = {
+      hash: 'h-ws-fail', id: 'ws-fail', datasetId: 'ds-ws', track: 'agent', title: 'Embedder startup failure', tags: [], labels: {},
+      provenance: { capturedAt: '2026-12-01T00:00:00Z' }, draft: false, createdAt: '2026-12-01T00:00:00Z',
+      body: { agentKind: 'researcher', inputs: ['Search'], fixture: { docs: { 'test.pin': { ok: true } }, webSearch: { docs: SAMPLE_CORPUS.slice(0, 1) } } },
+    };
+    await assert.rejects(
+      () => runAgentTrial(
+        failingCase, { track: 'agent', agent: 'researcher' }, { networkMode: 'strict-offline' }, { track: 'agent' },
+        {
+          adapters: [failingDoubleAdapter], blobs, deployment: { providers: {} } as never, models: createModels(),
+          rateOf: () => undefined, agentsDir: tmpdir(),
+          webSearchEmbedder: async () => { throw new Error('embedder boom'); },
+          executeTrial: async () => { throw new Error('should not execute trial'); },
+        },
+        { runId: 'run-ws-fail', repeatIndex: 0 },
+      ),
+      /embedder boom/,
+    );
+    assert.equal(doubleClosed, true, 'started adapter doubles are closed when semantic search startup fails');
   } finally {
     store.close();
   }
