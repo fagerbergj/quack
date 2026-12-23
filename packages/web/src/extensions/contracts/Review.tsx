@@ -318,7 +318,7 @@ export function Stepper({ onTop }: { onTop: () => void }) {
   return (
     <div className="sticky top-0 z-10 -mx-4 flex min-h-14 items-center gap-3 border-b border-line bg-canvas/95 px-4 py-1.5 backdrop-blur sm:-mx-5 sm:px-5">
       <p aria-live="polite" className="m-0 min-w-0 flex-1 text-[14px] text-ink-2">{at < 0 ? <><strong className="text-ink">{n} {n === 1 ? 'change' : 'changes'}</strong> against {base}</> : <>Change <strong className="text-ink">{at + 1} of {n}</strong> against {base}</>}</p>
-      <button type="button" onClick={next} className="flex min-h-11 flex-none cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link">
+      <button type="button" onClick={next} className="flex min-h-11 flex-none cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink">
         {!last && <Glyph m={upcoming?.breaking ? 'breaking' : 'changed'} />}
         {at < 0 ? 'First change' : last ? 'Back to the top' : 'Next change'}
       </button>

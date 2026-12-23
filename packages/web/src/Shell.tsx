@@ -119,7 +119,7 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
   return (
     <>
       {/* First tab stop on desktop, where the nav and the session list come before the page. The app routes on the hash, so the link focuses main itself. */}
-      <a href="#main" onClick={(e) => (e.preventDefault(), document.getElementById('main')?.focus())} className="max-lg:hidden lg:sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:border focus:border-link focus:bg-surface focus:px-3 focus:py-2 focus:text-[13px] focus:text-ink focus:shadow-float">Skip to main content</a>
+      <a href="#main" onClick={(e) => (e.preventDefault(), document.getElementById('main')?.focus())} className="max-lg:hidden lg:sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-lg focus:border focus:border-accent-ink focus:bg-surface focus:px-3 focus:py-2 focus:text-[13px] focus:text-ink focus:shadow-float">Skip to main content</a>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-72 flex-col border-r border-line bg-canvas/90 backdrop-blur-md lg:flex">
         <a href="#/" className="logo-link wordmark relative flex items-center gap-2.5 px-5 pt-5 pb-3 text-[19px] text-ink no-underline">
           <span aria-hidden="true" className="quack-bubble absolute top-[-2px] left-[54px] rounded-full rounded-bl-none bg-warm px-2 text-[13px] text-warning">quack!</span>

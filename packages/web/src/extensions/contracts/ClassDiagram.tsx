@@ -156,7 +156,7 @@ function fitting(flow: { nodes: BoxNode[]; width: number; height: number } | und
 function Strip({ decl, items, centred, onCentre }: { decl: Decl; items: Item[]; centred: boolean; onCentre: () => void }) {
   const { show } = useReview();
   const m = worst(items);
-  const btn = 'min-h-11 cursor-pointer rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link';
+  const btn = 'min-h-11 cursor-pointer rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-link/40 bg-link-bg/60 p-3">
       <p className="m-0 flex flex-wrap items-center gap-2"><code className="font-mono text-[14px] font-semibold">{decl.name}</code><span className="rounded bg-soft px-1.5 text-[11px] tracking-wide text-muted uppercase">{decl.kind}</span></p>

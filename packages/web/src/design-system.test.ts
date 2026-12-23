@@ -50,4 +50,16 @@ describe('web design system guard', () => {
     expect(scanText('ui/Bad.tsx', "import { X } from '../extensions/eval/ui.tsx';")).toHaveLength(1);
     expect(scanText('extensions/x/Ok.tsx', '<div className="rounded-[10px] text-[14px] bg-surface text-ink border-line bg-danger-bg text-danger" />')).toEqual([]);
   });
+
+  test('focus-ring gates on :focus-visible (never :focus-within on pointer tap) and uses Mallard accent-ink', () => {
+    const css = readFileSync(join(SRC_ROOT, 'index.css'), 'utf8');
+    const rule = css.match(/\.focus-ring[^{]+\{[^}]+\}/)?.[0] ?? '';
+    expect(rule).toContain(':focus-visible');
+    expect(rule).not.toContain(':focus-within');
+    expect(rule).toContain('var(--color-accent-ink)');
+    expect(rule).not.toContain('var(--color-link)');
+    expect(css).not.toContain('outline: 2px solid var(--color-link)');
+    const blueFocus = sourceFiles(SRC_ROOT).filter((f) => /focus(?:-visible)?:(?:after:)?(?:outline|border|ring)-link\b/.test(readFileSync(f, 'utf8')));
+    expect(blueFocus).toEqual([]);
+  });
 });

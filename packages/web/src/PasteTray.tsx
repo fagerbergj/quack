@@ -102,7 +102,7 @@ export function PasteTray({ paste }: { paste: PasteState }) {
               }
             }}
             rows={Math.min(10, Math.max(3, expanded.lines))}
-            className="max-h-56 w-full resize-y rounded-lg border border-line bg-soft p-2 font-mono text-[12.5px] leading-relaxed text-ink outline-none focus-visible:border-link"
+            className="max-h-56 w-full resize-y rounded-lg border border-line bg-soft p-2 font-mono text-[12.5px] leading-relaxed text-ink outline-none focus-visible:border-accent-ink"
           />
         </div>
       )}

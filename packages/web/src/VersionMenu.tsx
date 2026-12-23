@@ -7,7 +7,7 @@ export type Mark = 'ok' | 'bad' | 'you' | 'draft' | 'checking';
 /** One version as the picker lists it: `short` ("v2") and its mark on screen; `status` is the words, spoken and shown as the tooltip only. */
 export type VersionItem = { id: number; short: string; status?: string; mark?: Mark };
 
-export const iconButton = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link disabled:cursor-default disabled:opacity-40';
+export const iconButton = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:cursor-default disabled:opacity-40';
 const glyph = (d: string) => <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 const MARKS: Record<Mark, [string, ReactNode]> = {
   ok: ['bg-success-bg text-success', glyph('M5 12.5l4.5 4.5L19 7.5')],
@@ -83,7 +83,7 @@ export function VersionMenu({ name, items, value, since, compare, onPick }: { na
   const older = v ? newest.slice(newest.indexOf(v) + 1) : [];
   return (
     <div ref={menu.root} onKeyDown={menu.keys} className="relative">
-      <button ref={menu.button} type="button" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${name}: ${v ? spoken(v) : 'none'}`} title={v && spoken(v)} onClick={menu.toggle} className={`flex min-h-11 cursor-pointer items-center gap-1.5 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-link lg:min-h-9 ${since ? 'rounded-full border-0 bg-transparent pr-1 pl-3 text-ink-2 hover:text-ink' : 'rounded-full border border-line bg-soft pr-2 pl-3'}`}>
+      <button ref={menu.button} type="button" aria-haspopup="menu" aria-expanded={menu.open} aria-label={`${name}: ${v ? spoken(v) : 'none'}`} title={v && spoken(v)} onClick={menu.toggle} className={`flex min-h-11 cursor-pointer items-center gap-1.5 text-[13px] text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink lg:min-h-9 ${since ? 'rounded-full border-0 bg-transparent pr-1 pl-3 text-ink-2 hover:text-ink' : 'rounded-full border border-line bg-soft pr-2 pl-3'}`}>
         {since ? <span>since {v?.short}</span> : <><span className="font-mono font-semibold">{v?.short}</span><VersionMark mark={v?.mark} /></>}{chevron}
       </button>
       {menu.open && <MenuList name={name} v={v} newest={newest} older={older} value={value} compare={compare} onPick={onPick} root={menu.root} close={menu.close} />}
