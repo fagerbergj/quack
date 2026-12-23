@@ -58,7 +58,7 @@ function EvidenceFold({ d, rich }: { d: Question; rich: boolean }) {
 }
 
 /** A question an extension escalated to a person; each option is a button. */
-export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: string; d: Question; now: number; title?: string; done?: () => void }) {
+export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: string; d: Question; now: number; title?: string; done?: (answer?: Resolution) => void }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [answered, setAnswered] = useState<number>();
@@ -66,7 +66,7 @@ export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: 
     if (busy) return;
     setBusy(true);
     setError('');
-    void answerQuestion(sessionKey, d.id, answer).then(() => { setAnswered(d.askedAt); done?.(); }, (e: Error) => setError(e.message)).finally(() => setBusy(false));
+    void answerQuestion(sessionKey, d.id, answer).then(() => { setAnswered(d.askedAt); done?.(answer); }, (e: Error) => setError(e.message)).finally(() => setBusy(false));
   };
   const rich = !!(d.header || d.title || d.detail || d.suggested != null || d.freeText || Object.keys(d.optionDescriptions ?? {}).length);
   if (answered === d.askedAt) return null; // a re-ask has a newer askedAt

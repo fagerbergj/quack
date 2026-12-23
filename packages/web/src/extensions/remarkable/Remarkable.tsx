@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Row } from '../../sessions.ts';
-import { Badge, Button, EmptyState, IconButton, ListCard, PageHeader, type BadgeTone } from '../../ui/index.ts';
+import { Badge, Button, EmptyState, IconButton, ListCard, PageHeader, TabBar, type BadgeTone } from '../../ui/index.ts';
 import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
+
+type ViewMode = 'folders' | 'attention';
+type AttentionItem = { entry: Entry; folderPath: string };
 
 const STATE_BADGE: Partial<Record<State, { label: string; tone: BadgeTone }>> = {
   changed: { label: 'Changed', tone: 'warning' },
@@ -10,20 +13,79 @@ const STATE_BADGE: Partial<Record<State, { label: string; tone: BadgeTone }>> = 
   ingesting: { label: 'Ingesting', tone: 'info' },
 };
 
+const ATTENTION_RANK: Partial<Record<State, number>> = { failed: 0, changed: 1, ingesting: 2 };
+
 const day = (iso: string) => (iso ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(iso)) : '');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const walk = (tree: Entry[], path: Entry[]): Entry[] => (path.length ? (path[path.length - 1]!.children ?? []) : tree);
 
-function FolderRow({ entry, open }: { entry: Entry; open: () => void }) {
+function collectAttention(entries: Entry[], trail: string[] = []): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  for (const entry of entries) {
+    if (entry.folder) {
+      items.push(...collectAttention(entry.children ?? [], [...trail, entry.name]));
+    } else if (entry.state && ATTENTION_RANK[entry.state] !== undefined) {
+      items.push({ entry, folderPath: trail.join(' / ') });
+    }
+  }
+  return trail.length === 0
+    ? items.sort((a, b) => (ATTENTION_RANK[a.entry.state!] ?? 9) - (ATTENTION_RANK[b.entry.state!] ?? 9))
+    : items;
+}
+
+function TriStateCheckbox({ checked, mixed, disabled, label, onChange }: {
+  checked: boolean;
+  mixed: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: () => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = mixed;
+  }, [mixed]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={mixed ? false : checked}
+      aria-checked={mixed ? 'mixed' : undefined}
+      disabled={disabled}
+      onChange={onChange}
+      aria-label={label}
+      className="size-4 flex-none cursor-pointer accent-accent disabled:cursor-default disabled:opacity-40"
+    />
+  );
+}
+
+function FolderRow({ entry, picked, open, onToggleIds }: {
+  entry: Entry;
+  picked: ReadonlySet<string>;
+  open: () => void;
+  onToggleIds: (ids: string[], allSelected: boolean) => void;
+}) {
   const children = entry.children ?? [];
-  const n = notebooks(children).length;
+  const allNotebooks = notebooks(children);
+  const n = allNotebooks.length;
+  const selectedCount = allNotebooks.filter((nb) => picked.has(nb.id)).length;
+  const allSelected = n > 0 && selectedCount === n;
+  const partial = selectedCount > 0 && selectedCount < n;
   const { failed, changed, ingesting } = stateCounts(children);
   return (
-    <li>
+    <li className={`flex items-center transition-colors ${allSelected || partial ? 'bg-soft/40' : ''}`}>
+      <div className="flex items-center pl-3.5 sm:pl-4">
+        <TriStateCheckbox
+          checked={allSelected}
+          mixed={partial}
+          disabled={n === 0}
+          label={`Select folder ${entry.name}`}
+          onChange={() => onToggleIds(allNotebooks.map((nb) => nb.id), allSelected)}
+        />
+      </div>
       <button
         type="button"
         onClick={open}
-        className="focus-ring flex min-h-12 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left text-ink hover:bg-soft sm:px-4"
+        className="focus-ring flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent py-2.5 pr-3.5 pl-3 text-left text-ink hover:bg-soft sm:pr-4"
       >
         <span aria-hidden="true" className="grid size-8 flex-none place-items-center rounded-lg bg-soft text-ink-2">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -45,11 +107,12 @@ function FolderRow({ entry, open }: { entry: Entry; open: () => void }) {
   );
 }
 
-function NotebookRow({ entry, on, busy, retrying, toggle, onRetry }: {
-  entry: Entry; on: boolean; busy: boolean; retrying: boolean; toggle: () => void; onRetry: () => void;
+function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }: {
+  entry: Entry; folderPath?: string; on: boolean; busy: boolean; retrying: boolean; toggle: () => void; onRetry: () => void;
 }) {
   const badge = STATE_BADGE[entry.state ?? 'current'];
   const modified = day(entry.modified);
+  const subtitle = [folderPath, modified].filter(Boolean).join(' · ');
   const linkLabel = entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript';
   return (
     <li className={`px-3.5 py-2.5 transition-colors sm:px-4 ${on ? 'bg-soft/60' : ''}`}>
@@ -67,7 +130,7 @@ function NotebookRow({ entry, on, busy, retrying, toggle, onRetry }: {
               <span className="truncate text-[14px] font-medium text-ink">{entry.name}</span>
               {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
             </span>
-            {modified && <span className="block text-xs text-muted tabular-nums">{modified}</span>}
+            {subtitle && <span className="block text-xs text-muted tabular-nums">{subtitle}</span>}
           </span>
         </label>
         {entry.state !== 'new' && (
@@ -132,6 +195,53 @@ function Crumbs({ path, go, hasNotebooks, allSelected, onToggleAll }: {
   );
 }
 
+function AttentionList({ items, picked, busy, retryingId, onToggle, onToggleIds, onRetry }: {
+  items: AttentionItem[];
+  picked: ReadonlySet<string>;
+  busy: boolean;
+  retryingId: string | null;
+  onToggle: (id: string) => void;
+  onToggleIds: (ids: string[], allSelected: boolean) => void;
+  onRetry: (id: string) => void;
+}) {
+  if (items.length === 0) {
+    return (
+      <EmptyState
+        title="Everything is up to date"
+        detail="No failed, changed, or ingesting notebooks across your folders."
+      />
+    );
+  }
+  const ids = items.map((i) => i.entry.id);
+  const allSelected = ids.every((id) => picked.has(id));
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2 px-1">
+        <span className="text-[13px] text-muted tabular-nums">
+          {`${plural(items.length, 'notebook')} across all folders`}
+        </span>
+        <Button size="sm" variant="ghost" onClick={() => onToggleIds(ids, allSelected)}>
+          {allSelected ? 'Clear attention items' : 'Select all needing attention'}
+        </Button>
+      </div>
+      <ListCard>
+        {items.map(({ entry, folderPath }) => (
+          <NotebookRow
+            key={entry.id}
+            entry={entry}
+            folderPath={folderPath}
+            on={picked.has(entry.id)}
+            busy={busy}
+            retrying={retryingId === entry.id}
+            toggle={() => onToggle(entry.id)}
+            onRetry={() => onRetry(entry.id)}
+          />
+        ))}
+      </ListCard>
+    </>
+  );
+}
+
 const treeError = (e: unknown) => ((e as Error).message === 'no such app' ? 'reMarkable is not connected.' : (e as Error).message);
 
 function useTree() {
@@ -174,15 +284,70 @@ function subtitleOf(tree: Entry[]): string {
   return parts.length ? parts.join(' · ') : 'Everything is up to date';
 }
 
+function attentionBadgeTone(tree: Entry[]): BadgeTone {
+  const { failed, changed } = stateCounts(tree);
+  if (failed > 0) return 'danger';
+  if (changed > 0) return 'warning';
+  return 'info';
+}
+
+function FolderBrowser({ here, path, picked, busy, retryingId, onGo, onOpenFolder, onToggle, onToggleIds, onRetry }: {
+  here: Entry[];
+  path: Entry[];
+  picked: ReadonlySet<string>;
+  busy: boolean;
+  retryingId: string | null;
+  onGo: (depth: number) => void;
+  onOpenFolder: (entry: Entry) => void;
+  onToggle: (id: string) => void;
+  onToggleIds: (ids: string[], allSelected: boolean) => void;
+  onRetry: (id: string) => void;
+}) {
+  const hereNotebooks = notebooks(here);
+  const allHereSelected = hereNotebooks.length > 0 && hereNotebooks.every((e) => picked.has(e.id));
+  return (
+    <>
+      <Crumbs
+        path={path}
+        go={onGo}
+        hasNotebooks={hereNotebooks.length > 0}
+        allSelected={allHereSelected}
+        onToggleAll={() => onToggleIds(hereNotebooks.map((n) => n.id), allHereSelected)}
+      />
+      {here.length === 0 ? (
+        <EmptyState title="Nothing in this folder." />
+      ) : (
+        <ListCard>
+          {[...here]
+            .sort((a, b) => Number(b.folder) - Number(a.folder))
+            .map((e) => (e.folder
+              ? <FolderRow key={e.id} entry={e} picked={picked} open={() => onOpenFolder(e)} onToggleIds={onToggleIds} />
+              : (
+                <NotebookRow
+                  key={e.id}
+                  entry={e}
+                  on={picked.has(e.id)}
+                  busy={busy}
+                  retrying={retryingId === e.id}
+                  toggle={() => onToggle(e.id)}
+                  onRetry={() => onRetry(e.id)}
+                />
+              )))}
+        </ListCard>
+      )}
+    </>
+  );
+}
+
 export function Remarkable(_props: { rows: Row[] | undefined }) {
   const { tree, error, picked, setPicked, reload } = useTree();
+  const [view, setView] = useState<ViewMode>('folders');
   const [path, setPath] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [failure, setFailure] = useState('');
   const here = tree ? walk(tree, path) : [];
-  const hereNotebooks = notebooks(here);
-  const allHereSelected = hereNotebooks.length > 0 && hereNotebooks.every((e) => picked.has(e.id));
+  const attentionItems = tree ? collectAttention(tree) : [];
   const ingesting = tree ? stateCounts(tree).ingesting > 0 : false;
 
   useEffect(() => {
@@ -197,11 +362,11 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
     return next;
   });
 
-  const toggleFolder = () => setPicked((s) => {
+  const toggleIds = (ids: string[], allSelected: boolean) => setPicked((s) => {
     const next = new Set(s);
-    for (const n of hereNotebooks) {
-      if (allHereSelected) next.delete(n.id);
-      else next.add(n.id);
+    for (const id of ids) {
+      if (allSelected) next.delete(id);
+      else next.add(id);
     }
     return next;
   });
@@ -248,33 +413,46 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
       {!tree && !error && <p className="m-0 px-1 text-sm text-muted">Loading notebooks…</p>}
       {tree && (
         <>
-          <Crumbs
-            path={path}
-            go={(depth) => setPath(path.slice(0, depth))}
-            hasNotebooks={hereNotebooks.length > 0}
-            allSelected={allHereSelected}
-            onToggleAll={toggleFolder}
+          <TabBar
+            label="reMarkable views"
+            value={view}
+            onChange={setView}
+            options={[
+              ['folders', 'All folders'],
+              [
+                'attention',
+                <>
+                  <span>Needs attention</span>
+                  {attentionItems.length > 0 && (
+                    <Badge tone={attentionBadgeTone(tree)} className="tabular-nums">{attentionItems.length}</Badge>
+                  )}
+                </>,
+              ],
+            ]}
           />
-          {here.length === 0 ? (
-            <EmptyState title="Nothing in this folder." />
+          {view === 'attention' ? (
+            <AttentionList
+              items={attentionItems}
+              picked={picked}
+              busy={busy}
+              retryingId={retryingId}
+              onToggle={toggle}
+              onToggleIds={toggleIds}
+              onRetry={(id) => void retry(id)}
+            />
           ) : (
-            <ListCard>
-              {[...here]
-                .sort((a, b) => Number(b.folder) - Number(a.folder))
-                .map((e) => (e.folder
-                  ? <FolderRow key={e.id} entry={e} open={() => setPath([...path, e])} />
-                  : (
-                    <NotebookRow
-                      key={e.id}
-                      entry={e}
-                      on={picked.has(e.id)}
-                      busy={busy}
-                      retrying={retryingId === e.id}
-                      toggle={() => toggle(e.id)}
-                      onRetry={() => void retry(e.id)}
-                    />
-                  )))}
-            </ListCard>
+            <FolderBrowser
+              here={here}
+              path={path}
+              picked={picked}
+              busy={busy}
+              retryingId={retryingId}
+              onGo={(depth) => setPath(path.slice(0, depth))}
+              onOpenFolder={(entry) => setPath([...path, entry])}
+              onToggle={toggle}
+              onToggleIds={toggleIds}
+              onRetry={(id) => void retry(id)}
+            />
           )}
         </>
       )}

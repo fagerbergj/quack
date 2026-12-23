@@ -260,8 +260,43 @@ function ProbeRow({ p, open, onToggle }: { p: DoctorProbeResult; open: boolean; 
   );
 }
 
+function shortProbeName(name: string): string {
+  const idx = name.indexOf(':');
+  return idx >= 0 ? name.slice(idx + 1) : name;
+}
+
+function HealthyProbesStrip({ probes, expanded, onToggle }: {
+  probes: DoctorProbeResult[];
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const names = probes.map((p) => shortProbeName(p.name)).join(', ');
+  return (
+    <li>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="focus-ring flex min-h-11 w-full cursor-pointer items-center gap-2.5 border-0 bg-soft/30 px-3.5 py-2.5 text-left text-xs transition hover:bg-soft/60 sm:min-h-[38px] sm:px-4"
+      >
+        <span className="h-2 w-2 flex-none rounded-full bg-success" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-medium text-ink tabular-nums">{`${probes.length} healthy`}</span>
+          {' · '}
+          <span className="text-muted">{names}</span>
+        </span>
+        <span className="flex-none text-[11px] font-medium text-muted">
+          {expanded ? 'Hide' : 'Show'}
+        </span>
+        <Chevron open={expanded} />
+      </button>
+    </li>
+  );
+}
+
 function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResult[]; probing: boolean; onProbe: () => void }) {
   const [openProbes, setOpenProbes] = useState<ReadonlySet<string>>(() => new Set());
+  const [healthyExpanded, setHealthyExpanded] = useState(false);
   const toggleProbe = (name: string) => {
     setOpenProbes((prev) => {
       const next = new Set(prev);
@@ -270,8 +305,10 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
       return next;
     });
   };
-  const passing = probes ? probes.filter((p) => p.status === 'ok').length : 0;
-  const label = probes ? `${passing} of ${probes.length} passing` : undefined;
+  const attentionProbes = probes ? probes.filter((p) => p.status !== 'ok') : [];
+  const healthyProbes = probes ? probes.filter((p) => p.status === 'ok') : [];
+  const label = probes ? `${healthyProbes.length} of ${probes.length} passing` : undefined;
+  const showColumns = attentionProbes.length > 0 || (healthyExpanded && healthyProbes.length > 0);
   return (
     <Section
       title="Live probes"
@@ -292,15 +329,27 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
         </div>
       ) : (
         <ListCard>
-          <li aria-hidden="true" className="hidden grid-cols-[8px_minmax(0,1.25fr)_92px_minmax(0,1fr)_72px_18px] items-center gap-3 px-4 py-2 text-[11px] font-medium tracking-[0.04em] text-muted uppercase sm:grid">
-            <span />
-            <span>Service</span>
-            <span>Status</span>
-            <span>Result</span>
-            <span className="text-right">Latency</span>
-            <span />
-          </li>
-          {probes.map((p) => (
+          {showColumns && (
+            <li aria-hidden="true" className="hidden grid-cols-[8px_minmax(0,1.25fr)_92px_minmax(0,1fr)_72px_18px] items-center gap-3 px-4 py-2 text-[11px] font-medium tracking-[0.04em] text-muted uppercase sm:grid">
+              <span />
+              <span>Service</span>
+              <span>Status</span>
+              <span>Result</span>
+              <span className="text-right">Latency</span>
+              <span />
+            </li>
+          )}
+          {attentionProbes.map((p) => (
+            <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} />
+          ))}
+          {healthyProbes.length > 0 && (
+            <HealthyProbesStrip
+              probes={healthyProbes}
+              expanded={healthyExpanded}
+              onToggle={() => setHealthyExpanded((v) => !v)}
+            />
+          )}
+          {healthyExpanded && healthyProbes.map((p) => (
             <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} />
           ))}
         </ListCard>
