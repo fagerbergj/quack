@@ -102,9 +102,9 @@ export class CapacityGate {
     return this.#loadingLimits;
   }
 
-  async #resolve(endpoint: string, signal?: AbortSignal, force = false): Promise<string | undefined> {
+  async #resolve(endpoint: string, signal?: AbortSignal): Promise<string | undefined> {
     if (!this.#o.client.capacity || !endpoint.includes('/')) return endpoint;
-    const limits = await this.#loadLimits(signal, force);
+    const limits = await this.#loadLimits(signal);
     return limits ? resolveCapacityBucket(endpoint, limits) : undefined;
   }
 
@@ -310,8 +310,9 @@ export class CapacityGate {
   // Re-checks limits when a per-model acquire queues so a removed override does not deadlock behind a kept provider lease.
   async #bucketChanged(lease: Held, rawEndpoint: string | undefined, signal?: AbortSignal): Promise<boolean> {
     if (!rawEndpoint || !rawEndpoint.includes('/') || !this.#o.client.capacity) return false;
-    const fresh = await this.#resolve(rawEndpoint, signal, true);
-    if (fresh === lease.endpoint) return false;
+    const limits = await this.#loadLimits(signal, true);
+    if (!limits) return false;
+    if (resolveCapacityBucket(rawEndpoint, limits) === lease.endpoint) return false;
     await this.#drop(lease);
     return true;
   }
