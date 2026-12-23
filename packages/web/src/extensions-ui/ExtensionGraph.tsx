@@ -80,28 +80,24 @@ function layoutGraph(nodes: readonly ExtensionNode[], edges: readonly ExtensionE
   let maxY = PAD;
   let maxX = PAD;
 
-  colKeys.forEach((col, ci) => {
-    const items = columns.get(col)!.sort((a, b) => a.name.localeCompare(b.name));
-    const x = PAD + ci * (NODE_W + COL_GAP);
-    const laneTitle = col === 0 ? 'FOUNDATION' : 'EXTENDS';
-    labels.push({ text: laneTitle, x, y: PAD + 10 });
+  const placeColumn = (title: string, items: readonly ExtensionNode[], colIdx: number) => {
+    const x = PAD + colIdx * (NODE_W + COL_GAP);
+    labels.push({ text: title, x, y: PAD + 10 });
     items.forEach((n, ri) => {
       const y = PAD + HEADER_H + ri * (NODE_H + ROW_GAP);
       pos.set(n.name, { x, y });
       maxX = Math.max(maxX, x + NODE_W);
       maxY = Math.max(maxY, y + NODE_H);
     });
+  };
+
+  colKeys.forEach((col, ci) => {
+    const items = columns.get(col)!.sort((a, b) => a.name.localeCompare(b.name));
+    placeColumn(col === 0 ? 'FOUNDATION' : 'EXTENDS', items, ci);
   });
 
   if (addonNodes.length) {
-    const x = PAD + colKeys.length * (NODE_W + COL_GAP);
-    labels.push({ text: 'OPTIONAL ADD-ON', x, y: PAD + 10 });
-    addonNodes.forEach((n, ri) => {
-      const y = PAD + HEADER_H + ri * (NODE_H + ROW_GAP);
-      pos.set(n.name, { x, y });
-      maxX = Math.max(maxX, x + NODE_W);
-      maxY = Math.max(maxY, y + NODE_H);
-    });
+    placeColumn('OPTIONAL ADD-ON', addonNodes, colKeys.length);
   }
 
   let dividerY: number | null = null;

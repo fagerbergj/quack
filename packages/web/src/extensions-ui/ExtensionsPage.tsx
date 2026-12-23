@@ -310,6 +310,119 @@ function DownloadPanel({
   );
 }
 
+function ExtensionRow({
+  node,
+  selected,
+  busy,
+  onSelect,
+  onLoad,
+  onRequestUnload,
+  onRemove,
+}: {
+  node: ExtensionNode;
+  selected: boolean;
+  busy: boolean;
+  onSelect: (name: string | null) => void;
+  onLoad: (name: string) => void;
+  onRequestUnload: (node: ExtensionNode) => void;
+  onRemove: (name: string) => void;
+}) {
+  return (
+    <li className={`flex items-start justify-between gap-3 px-3.5 py-2.5 transition-colors sm:px-4 ${selected ? 'bg-soft/65' : ''}`}>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={`inline-block h-2 w-2 flex-none rounded-full ${DOT_CLS[node.state]}`} aria-hidden="true" />
+          <button
+            type="button"
+            onClick={() => onSelect(selected ? null : node.name)}
+            className="cursor-pointer border-0 bg-transparent p-0 font-mono text-[13.5px] font-semibold text-ink hover:underline"
+          >
+            {node.name}
+          </button>
+          {node.state === 'error' && <Badge tone="danger">error</Badge>}
+          {node.state === 'unloaded' && <span className="text-[11px] text-muted">unloaded</span>}
+          {node.source === 'downloaded' && <Badge tone="neutral">downloaded</Badge>}
+        </div>
+        {node.description && <p className="m-0 mt-0.5 text-xs leading-snug text-ink-2">{node.description}</p>}
+        <DepChips node={node} onSelect={onSelect} />
+      </div>
+      <RowActions node={node} busy={busy} onLoad={onLoad} onRequestUnload={onRequestUnload} onRemove={onRemove} />
+    </li>
+  );
+}
+
+function InstalledSection({
+  filtered,
+  filter,
+  filterOpen,
+  query,
+  selected,
+  busy,
+  onFilter,
+  onToggleFilter,
+  onQuery,
+  onSelect,
+  onLoad,
+  onRequestUnload,
+  onRemove,
+}: {
+  filtered: readonly ExtensionNode[];
+  filter: Filter;
+  filterOpen: boolean;
+  query: string;
+  selected: string | null;
+  busy: boolean;
+  onFilter: (f: Filter) => void;
+  onToggleFilter: () => void;
+  onQuery: (q: string) => void;
+  onSelect: (name: string | null) => void;
+  onLoad: (name: string) => void;
+  onRequestUnload: (node: ExtensionNode) => void;
+  onRemove: (name: string) => void;
+}) {
+  return (
+    <Section title="Installed" label="Installed extensions">
+      <div className="mb-2.5 flex items-center justify-between gap-2">
+        <Segmented label="Filter extensions" value={filter} onChange={onFilter} options={FILTER_OPTIONS} />
+        <FilterButton open={filterOpen} activeCount={query.trim() ? 1 : 0} label="Search extensions" onToggle={onToggleFilter} />
+      </div>
+
+      {filterOpen && (
+        <div className="mb-2.5 flex items-center gap-2">
+          <input
+            type="search"
+            aria-label="Search extensions"
+            value={query}
+            onChange={(e) => onQuery(e.target.value)}
+            placeholder="Filter by name, description, or dependency…"
+            className="focus-ring min-h-9 w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-muted"
+          />
+          {query && <Button size="sm" variant="ghost" onClick={() => onQuery('')}>Clear</Button>}
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <EmptyState title="No matching extensions" detail="Adjust filters or download an external extension package." />
+      ) : (
+        <ListCard>
+          {filtered.map((n) => (
+            <ExtensionRow
+              key={n.name}
+              node={n}
+              selected={selected === n.name}
+              busy={busy}
+              onSelect={onSelect}
+              onLoad={onLoad}
+              onRequestUnload={onRequestUnload}
+              onRemove={onRemove}
+            />
+          ))}
+        </ListCard>
+      )}
+    </Section>
+  );
+}
+
 function matchesFilter(node: ExtensionNode, filter: Filter, query: string): boolean {
   if (filter === 'loaded' && node.state !== 'loaded') return false;
   if (filter === 'unloaded' && node.state !== 'unloaded') return false;
@@ -465,71 +578,21 @@ export function ExtensionsPage() {
         />
       )}
 
-      <Section title="Installed" label="Installed extensions">
-        <div className="mb-2.5 flex items-center justify-between gap-2">
-          <Segmented label="Filter extensions" value={filter} onChange={setFilter} options={FILTER_OPTIONS} />
-          <FilterButton
-            open={filterOpen}
-            activeCount={trimmedQuery ? 1 : 0}
-            label="Search extensions"
-            onToggle={() => setFilterOpen((v) => !v)}
-          />
-        </div>
-
-        {filterOpen && (
-          <div className="mb-2.5 flex items-center gap-2">
-            <input
-              type="search"
-              aria-label="Search extensions"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter by name, description, or dependency…"
-              className="focus-ring min-h-9 w-full rounded-[10px] border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-muted"
-            />
-            {query && (
-              <Button size="sm" variant="ghost" onClick={() => setQuery('')}>Clear</Button>
-            )}
-          </div>
-        )}
-
-        {filtered.length === 0 ? (
-          <EmptyState title="No matching extensions" detail="Adjust filters or download an external extension package." />
-        ) : (
-          <ListCard>
-            {filtered.map((n) => (
-              <li
-                key={n.name}
-                className={`flex items-start justify-between gap-3 px-3.5 py-2.5 transition-colors sm:px-4 ${selected === n.name ? 'bg-soft/65' : ''}`}
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className={`inline-block h-2 w-2 flex-none rounded-full ${DOT_CLS[n.state]}`} aria-hidden="true" />
-                    <button
-                      type="button"
-                      onClick={() => setSelected(selected === n.name ? null : n.name)}
-                      className="cursor-pointer border-0 bg-transparent p-0 font-mono text-[13.5px] font-semibold text-ink hover:underline"
-                    >
-                      {n.name}
-                    </button>
-                    {n.state === 'error' && <Badge tone="danger">error</Badge>}
-                    {n.state === 'unloaded' && <span className="text-[11px] text-muted">unloaded</span>}
-                    {n.source === 'downloaded' && <Badge tone="neutral">downloaded</Badge>}
-                  </div>
-                  {n.description && <p className="m-0 mt-0.5 text-xs leading-snug text-ink-2">{n.description}</p>}
-                  <DepChips node={n} onSelect={setSelected} />
-                </div>
-                <RowActions
-                  node={n}
-                  busy={busy}
-                  onLoad={(name) => void runAction(`Loaded ${name}`, () => loadExtension(name, true))}
-                  onRequestUnload={requestUnload}
-                  onRemove={(name) => void runAction(`Removed ${name}`, () => removeExtension(name, true))}
-                />
-              </li>
-            ))}
-          </ListCard>
-        )}
-      </Section>
+      <InstalledSection
+        filtered={filtered}
+        filter={filter}
+        filterOpen={filterOpen}
+        query={query}
+        selected={selected}
+        busy={busy}
+        onFilter={setFilter}
+        onToggleFilter={() => setFilterOpen((v) => !v)}
+        onQuery={setQuery}
+        onSelect={setSelected}
+        onLoad={(name) => void runAction(`Loaded ${name}`, () => loadExtension(name, true))}
+        onRequestUnload={requestUnload}
+        onRemove={(name) => void runAction(`Removed ${name}`, () => removeExtension(name, true))}
+      />
 
       {confirmUnload && (
         <UnloadConfirmDialog
