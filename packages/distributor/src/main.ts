@@ -60,17 +60,22 @@ if (backfilled !== undefined) console.log(`catalog: backfilled ${backfilled} ses
 const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key), 'utf8').then(JSON.parse, () => null);
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
 const stream = appStream(granted, (key) => readSessionTrust(dataDir, key));
+const appDeployment = () => {
+  const names = new Set<string>(extensionsRef?.loadedNames() ?? []);
+  for (const m of extensionsRef?.manifests ?? manifests) if (m.app) names.add(m.name);
+  return configStore.toDeploymentFile(names);
+};
 let extensionsRef: Awaited<ReturnType<typeof createExtensionManager>> | undefined;
 // The extensions in config.sqlite (plus dynamically loaded/downloaded ones) run in this process in topological dependency order.
 const extensions = await createExtensionManager({
   dataDir,
   deployment,
-  getDeployment: () => configStore.toDeploymentFile(extensionsRef?.loadedNames()),
+  getDeployment: appDeployment,
   getEnv: currentEnv,
   getExtensionEnv: (name) => configStore.resolvedExtensionEnv(name, process.env),
   sanitizeError: (msg) => configStore.redactSecrets(msg),
   getResolvedExtensionConfig: (name) => {
-    const dep = configStore.toDeploymentFile(extensionsRef?.loadedNames());
+    const dep = appDeployment();
     const manifest = (extensionsRef?.manifests ?? manifests).find((m) => m.name === name);
     const secrets: Record<string, string | undefined> = {};
     for (const f of manifest?.configSchema ?? []) {
