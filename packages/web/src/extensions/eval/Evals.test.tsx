@@ -282,14 +282,14 @@ describe('Evals', () => {
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
     expect(screen.queryByText('other-suite-run')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
-    expect(screen.getAllByText(/Pareto \$/)).toHaveLength(1);
+    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(1);
     expect(screen.getByText('100% (1/0/0)')).toBeInTheDocument();
     expect(screen.getByText('2.5k')).toBeInTheDocument();
-    expect(screen.getByText('1.0k in · 500 out · 1.0k cr')).toBeInTheDocument();
+    expect(screen.getByText('1.0k in · 500 out · 1.0k cached')).toBeInTheDocument();
     expect(screen.getByText('2.6s / 1.3s')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
-    expect(screen.getAllByText(/Pareto \$/)).toHaveLength(2);
+    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
     expect(screen.getByText('aborted-draft')).toBeInTheDocument();

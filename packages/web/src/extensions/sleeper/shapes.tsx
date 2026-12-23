@@ -79,7 +79,9 @@ export const metas: Record<string, (c: CardData) => string | undefined> = {
   },
   digest: (raw) => {
     const c = raw as DigestCard;
-    return c.playoff_line?.remaining_weeks == null ? undefined : `${plural(c.playoff_line.remaining_weeks, 'week')} to the playoffs`;
+    const w = c.playoff_line?.remaining_weeks;
+    if (w == null) return undefined;
+    return w <= 0 ? 'Playoffs underway' : `${plural(w, 'week')} to the playoffs`;
   },
   history: (raw) => {
     const c = raw as HistoryCard;
@@ -96,7 +98,7 @@ function Claim({ x }: { x: WaiverCandidateData }) {
     <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3">
       <span className="row-span-2 grid h-7 w-7 place-items-center rounded-full bg-warning-bg font-display font-bold text-warning"><span className="sr-only">Rank </span>{x.rank}</span>
       <span className="min-w-0 break-words text-[15px] font-semibold">
-        {`+ ${x.player.name}`}
+        {`+ ${x.player.name}`}{' '}
         <Pos>{x.player.pos}</Pos>
         {x.breakout && <span className="ml-1.5 rounded-[5px] bg-success-bg px-1.5 py-px align-[1px] text-[10.5px] font-semibold text-success">Breakout</span>}
       </span>
@@ -141,7 +143,7 @@ function Chips({ items }: { items: NamedTrendItem[] }) {
         return (
           <li key={n} className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-line bg-surface py-1 pr-2.5 pl-1.5 text-[13px]">
             <span aria-hidden="true" className={`grid h-[18px] w-[18px] flex-none place-items-center rounded-full text-[11px] font-bold ${tone}`}>{glyph}</span>
-            <span className="min-w-0 break-words">{i.player.name}{i.player.pos && <Pos>{i.player.pos}</Pos>}</span>
+            <span className="min-w-0 break-words">{i.player.name}{i.player.pos && <>{' '}<Pos>{i.player.pos}</Pos></>}</span>
             {i.player.inj && <span className="text-[12px] text-muted">{i.player.inj}</span>}
           </li>
         );
@@ -364,7 +366,7 @@ function Trades({ c: raw }: Shape) {
       {(c.suggestions ?? []).map((d, i) => (
         <li key={i} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <span className="font-medium">{d.partner?.team}</span>
-          <span className="text-ink-2"><span className="sr-only">Give </span>{d.give?.name} <span aria-hidden="true">⇄</span><span className="sr-only">, get</span> {d.get?.name}</span>
+          <span className="text-ink-2"><span className="sr-only">Give </span>{d.give?.name}<span aria-hidden="true" className="mx-1">⇄</span><span className="sr-only">, get </span>{d.get?.name}</span>
         </li>
       ))}
     </ul>

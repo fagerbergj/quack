@@ -37,7 +37,8 @@ export type ExtractOptions = {
 
 const MAX_EXCERPT = 280;
 const REPEATED_TOOL_THRESHOLD = 3;
-const CLASSIFIER_VERSION = 'v2';
+const CLASSIFIER_VERSION = 'v3';
+const HUMAN_REJECTION_RE = /^\s*Rejected by\s+[^:\n]+(?::|$)/;
 
 type CanonicalPattern = {
   re: RegExp;
@@ -75,6 +76,20 @@ const CANONICAL_PATTERNS: CanonicalPattern[] = [
     severity: 'warn',
     key: (m, tool) => `rubric-failed:${tool}:${m[1]!.toLowerCase()}`,
     title: (m) => `${m[1]!} delivery blocked by rubric`,
+  },
+  {
+    re: /(?:^|\b)([a-z][a-z0-9._-]+\.[a-z0-9._-]+)\s+v\d+:\s*\d+%[^\n]*\bfailed:/i,
+    category: 'tool_error',
+    severity: 'warn',
+    key: (m, tool) => `rubric-check:${tool}:${m[1]!.toLowerCase()}`,
+    title: (m) => `${m[1]!} failed rubric check`,
+  },
+  {
+    re: /does not match\s+([a-z][a-z0-9._-]+\.[a-z0-9._-]+)\s*:/i,
+    category: 'tool_error',
+    severity: 'warn',
+    key: (m, tool) => `artifact-format:${tool}:${m[1]!.toLowerCase()}`,
+    title: (m) => `${m[1]!} format check failed`,
   },
   {
     re: /could not find the exact text in\b/i,
@@ -185,7 +200,7 @@ function extractTranscriptEvents(transcript: ExportedTranscriptEntry[], fallback
       if (!msg.isError) continue;
       const tool = msg.toolName || 'tool';
       const text = extractText(msg.content);
-      if (!text.trim()) continue;
+      if (!text.trim() || HUMAN_REJECTION_RE.test(text)) continue;
       events.push(makeEvent(tool, text, seenAt));
       const prev = toolFailCounts.get(tool);
       toolFailCounts.set(tool, { count: (prev?.count ?? 0) + 1, lastText: text, seenAt });

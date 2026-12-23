@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
-import { lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
+import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
 import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
@@ -81,7 +81,7 @@ function Reveal({ short, full }: { short: string; full: string }) {
 }
 
 function Detail({ s }: { s: ScheduleItem }) {
-  const who = sessionOf(s) ? targetOf(s) : 'New session each run';
+  const who = sessionOf(s) ? formatTargetName(targetOf(s)) : 'New session each run';
   // One set time is the default and says nothing; several say how many are coming.
   if (!s.cron) return <span className="text-[12.5px] text-muted">{(s.times?.length ?? 0) > 1 ? `${who} · ${s.times!.length} set times` : who}</span>;
   const { short, full, named } = cadence(s.cron, s.tz);

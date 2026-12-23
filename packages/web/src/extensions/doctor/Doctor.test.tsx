@@ -41,7 +41,12 @@ describe('DoctorPage', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('apps/doctor/probe') && init?.method === 'POST') {
-        return new Response(JSON.stringify({ probes: [{ name: 'provider:local', status: 'ok', latencyMs: 12, detail: 'HTTP 200' }] }), { status: 200 });
+        return new Response(JSON.stringify({
+          probes: [
+            { name: 'provider:local', status: 'ok', latencyMs: 12, detail: 'HTTP 200' },
+            { name: 'env:exa', status: 'ok', detail: 'QUACK_EXA_API_KEY set (env presence only; not live-probed)' },
+          ],
+        }), { status: 200 });
       }
       if (url.includes('apps/doctor/summary')) {
         return new Response(JSON.stringify({ scannedSessions: 5, silentSuccessSessions: 1, openTotal: 1, openCritical: 1, openWarn: 0, incidents: [] }), { status: 200 });
@@ -73,6 +78,10 @@ describe('DoctorPage', () => {
 
     render(<DoctorPage />);
     await waitFor(() => expect(screen.getByText('web_search: Quota exhausted')).toBeInTheDocument());
+    expect(screen.getAllByText('Local models').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Exa web search').length).toBeGreaterThan(0);
+    expect(screen.getByText('Configured')).toBeInTheDocument();
+    expect(screen.queryByText(/env presence only/)).not.toBeInTheDocument();
 
     // Filter panel is collapsed behind the funnel icon button by default.
     expect(screen.queryByPlaceholderText('Search issues…')).not.toBeInTheDocument();

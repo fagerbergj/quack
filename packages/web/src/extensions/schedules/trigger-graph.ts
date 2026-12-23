@@ -30,6 +30,61 @@ export function matchChips(match?: EventTriggerDef['match'], notMatch?: EventTri
   return [...include, ...exclude];
 }
 
+const EVENT_LABELS: Record<string, string> = {
+  'artifact.approved': 'Artifact approved',
+  'artifact.delivered': 'Artifact delivered',
+  'github.dependabot_alert.*': 'Dependabot alert',
+  'github.issue_comment': 'Issue or PR comment',
+  'github.issue.labeled': 'Issue labeled',
+  'github.pr.checks_completed': 'PR checks completed',
+  'github.pr.labeled': 'PR labeled',
+  'github.pr.review_submitted': 'PR review submitted',
+  'github.pr.synchronize': 'PR commits pushed',
+  'remarkable.document.changed': 'Notebook changed',
+};
+
+/** Plain-English label for a dot-delimited trigger event ID. */
+export function humanizeEvent(event: string): string {
+  if (EVENT_LABELS[event]) return EVENT_LABELS[event]!;
+  return event
+    .replace(/\.\*$/, '')
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((w, i) => {
+      const lower = w.toLowerCase();
+      if (UPPER_WORDS.has(lower)) return lower.toUpperCase();
+      return i === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(' ');
+}
+
+const EXACT_CHIP_LABELS: Record<string, string> = {
+  'isPr=true': 'PR',
+  'isPr=false': 'issue',
+  'conclusion=failure': 'CI failed',
+  'conclusion=success': 'CI passed',
+  'state=changes_requested': 'changes requested',
+  'state=approved': 'approved',
+  'state=open': 'open',
+  'author=dependabot[bot]': 'dependabot',
+  'prAuthor=dependabot[bot]': 'dependabot',
+  'author!=dependabot[bot]': 'not dependabot',
+  'prAuthor!=dependabot[bot]': 'not dependabot',
+};
+
+/** Concise human-readable text for a match/notMatch filter chip on graph cards. */
+export function humanizeChip(chip: { text: string; exclude: boolean }): string {
+  if (EXACT_CHIP_LABELS[chip.text]) return EXACT_CHIP_LABELS[chip.text]!;
+  const sep = chip.exclude ? '!=' : '=';
+  const idx = chip.text.indexOf(sep);
+  if (idx <= 0) return chip.text;
+  const key = chip.text.slice(0, idx);
+  const val = chip.text.slice(idx + sep.length);
+  if (key === 'command' || key === 'label') return chip.exclude ? `not ${val}` : val;
+  const label = key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  return chip.exclude ? `not ${label}: ${val}` : `${label}: ${val}`;
+}
+
 function parseFilterValue(raw: string, prior?: string | number | boolean | string[]): string | number | boolean | string[] {
   if (typeof prior === 'number' && String(prior) === raw) return prior;
   if (raw.includes('|')) return raw.split('|').map((s) => s.trim()).filter(Boolean);

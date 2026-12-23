@@ -8,7 +8,19 @@ import { useLoad } from './useLoad.ts';
 
 const card = 'rounded-[18px] border border-line bg-surface p-3.5 shadow-card';
 const label = 'm-0 mb-2 px-1 text-xs font-semibold tracking-wider text-muted uppercase';
-const humanize = (key: string) => key.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/^./, (c) => c.toUpperCase());
+const BRAND_LABELS: Record<string, string> = { github: 'GitHub', remarkable: 'reMarkable', pr: 'PR', id: 'ID' };
+const humanize = (key: string) =>
+  key
+    .replace(/[_-]+/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w, i) => {
+      const lower = w.toLowerCase();
+      if (BRAND_LABELS[lower]) return BRAND_LABELS[lower]!;
+      return i === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
+    })
+    .join(' ');
 
 const MARK = { promoted: { mark: 'ok', label: 'Promoted: runs unattended' }, draft: { mark: 'draft', label: 'Draft' } } as const;
 const markOf = (status: 'draft' | 'promoted') => MARK[status];
@@ -81,7 +93,7 @@ function WorkflowRow({ w, prefix }: { w: WorkflowSummary; prefix: string }) {
           {w.description && ' '}
           {w.description && <span className="truncate text-[12.5px] text-muted">{w.description}</span>}
         </span>{' '}
-        {w.retention && <><span className={chip}>{`${w.retention.idleDays}d`}</span>{' '}</>}
+        {w.retention && <><span className={chip} title={`Retained for ${w.retention.idleDays} idle days`}>{`${w.retention.idleDays}d retention`}</span>{' '}</>}
         <span aria-hidden="true" className="flex-none text-muted">›</span>
       </a>
     </li>
@@ -151,10 +163,23 @@ function formatPrimitiveOrObj(item: unknown): string {
   return JSON.stringify(item);
 }
 
+const SNAKE_ENUM = /^[a-z]+(?:_[a-z]+)+$/;
+
+function formatScalar(value: unknown): string {
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'number') return Number.isInteger(value) && Math.abs(value) >= 1000 ? value.toLocaleString() : String(value);
+  if (typeof value === 'string' && SNAKE_ENUM.test(value)) return humanize(value);
+  return String(value);
+}
+
 function Value({ value }: { value: unknown }) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const entries = Object.entries(value);
-    return entries.length ? <Fields entries={entries} nested /> : <span>Enabled</span>;
+    if (entries.length === 0) return <span>Enabled</span>;
+    if (entries.length === 1 && entries[0]![0] === 'deferred' && entries[0]![1] === true) {
+      return <span title="Deferred: loaded on demand">On demand</span>;
+    }
+    return <Fields entries={entries} nested />;
   }
   if (Array.isArray(value)) {
     if (value.some((x) => x && typeof x === 'object')) {
@@ -170,9 +195,21 @@ function Value({ value }: { value: unknown }) {
         </ul>
       );
     }
+    if (value.length >= 3) {
+      return (
+        <span className="flex flex-wrap gap-1">
+          {value.map((item, idx) => (
+            <span key={idx} className="rounded-md border border-line bg-soft px-1.5 py-0.5 font-mono text-[11.5px] text-ink-2">
+              {String(item)}
+            </span>
+          ))}
+        </span>
+      );
+    }
     return <span className="[overflow-wrap:anywhere]">{value.join(', ')}</span>;
   }
-  return <span className="[overflow-wrap:anywhere]">{String(value)}</span>;
+  const formatted = formatScalar(value);
+  return <span title={typeof value === 'string' && formatted !== value ? value : undefined} className="[overflow-wrap:anywhere]">{formatted}</span>;
 }
 
 // Nested groups stack label over value: a second pair of columns inside the first is too narrow at phone width.

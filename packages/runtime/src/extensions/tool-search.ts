@@ -3,7 +3,7 @@ import type { ExtensionManifest } from '@quack/sdk';
 
 export const manifest: ExtensionManifest = {
   name: 'tool-search',
-  description: 'Discovers and loads deferred tools by semantic query',
+  description: 'Finds and loads extra tools on demand when a task needs them',
   trust: 'public',
   session: () => [createToolSearchExtension()],
 };

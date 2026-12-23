@@ -292,4 +292,46 @@ test('openDoctorDb reconciles stale occurrences on rescan and classifyError grou
   assert.equal(cmd.title, 'Missing command in sandbox: curl');
   const edit = classifyError('edit', '<harness> [error] Could not find the exact text in src/app.ts');
   assert.equal(edit.title, 'File edit failed: target text mismatch');
+
+  // Rubric review/format failures group canonically instead of spawning one incident per score.
+  const rev1 = classifyError('submit_review', 'github.review v2: 69% (github.reviewer@23), failed: - missed check');
+  const rev2 = classifyError('submit_review', 'github.review v1: 55% (github.reviewer@23), failed: - missed other');
+  assert.equal(rev1.title, 'github.review failed rubric check');
+  assert.equal(
+    fingerprintError(rev1.category, 'submit_review', 'github.review v2: 69% (github.reviewer@23), failed: - missed check'),
+    fingerprintError(rev2.category, 'submit_review', 'github.review v1: 55% (github.reviewer@23), failed: - missed other'),
+  );
+  const fmt = classifyError('submit_review', 'artifacts/review.md does not match github.review: - missing Findings');
+  assert.equal(fmt.title, 'github.review format check failed');
+});
+
+test('extractDiagnostics ignores intentional human approval rejections even when notes mention billing or 402', () => {
+  const res = extractDiagnostics({
+    session: { key: 'mockups:doctor-1', agent: 'quack', title: 'Mockup revision', lastActivity: '2026-12-22T12:00:00Z' },
+    transcript: [
+      {
+        kind: 'pi.tool-result',
+        ts: 1700000001000,
+        model: [{
+          role: 'toolResult',
+          toolName: 'submit_mockup',
+          isError: true,
+          content: [{ type: 'text', text: 'Rejected by tailnet: Revise v2 — billing and 402 copy looks jargony. ```mockup-review []```' }],
+        }],
+      },
+      {
+        kind: 'pi.tool-result',
+        ts: 1700000002000,
+        model: [{
+          role: 'toolResult',
+          toolName: 'deliver_artifact',
+          isError: true,
+          content: [{ type: 'text', text: 'Rejected by operator: quota card is too wide' }],
+        }],
+      },
+    ],
+    artifacts: [],
+  }, { outcome: 'succeeded' });
+  assert.equal(res.events.length, 0);
+  assert.equal(res.silentSuccess, false);
 });

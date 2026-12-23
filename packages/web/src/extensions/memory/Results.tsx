@@ -1,12 +1,19 @@
-import { useState } from 'react';
+import { useContext, useState } from 'react';
+import { formatTargetName, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { ActionMenu, Badge, Button, EmptyState, ListCard, MenuDivider, MenuItem, Section } from '../../ui/index.ts';
 import type { ArchivedSession, SearchHit } from './api.ts';
 import { ChunkViewer, SourceUrls } from './ChunkViewer.tsx';
 import { kindLabel, plural } from './format.ts';
 
+function displayTitle(naming: SessionNaming, key: string, title: string, agent = ''): string {
+  if (title && title !== key) return title;
+  return naming.titleOf({ key, agent, title: undefined });
+}
+
 function SearchHitRow({ hit }: { hit: SearchHit }) {
   const [open, setOpen] = useState(false);
-  const title = hit.title || hit.sessionKey;
+  const naming = useContext(SessionNamingContext);
+  const title = displayTitle(naming, hit.sessionKey, hit.title);
   const href = `#/s/${encodeURIComponent(hit.sessionKey)}`;
   return (
     <li className="flex flex-col gap-2 px-4 py-3.5">
@@ -87,7 +94,8 @@ function SessionRow({
   onRestore: (session: ArchivedSession) => void;
 }) {
   const [inspecting, setInspecting] = useState(false);
-  const title = session.title || session.sessionKey;
+  const naming = useContext(SessionNamingContext);
+  const title = displayTitle(naming, session.sessionKey, session.title, session.agent);
   const href = `#/s/${encodeURIComponent(session.sessionKey)}`;
   const showSessionBadge = session.artifactKinds.length === 0 || session.sourceKinds.includes('session');
 
@@ -113,7 +121,7 @@ function SessionRow({
             ))}
           </div>
           <span className="text-[12.5px] text-muted tabular-nums">
-            {[session.date, plural(session.chunks, 'chunk'), session.agent].filter(Boolean).join(' · ')}
+            {[session.date, plural(session.chunks, 'chunk'), formatTargetName(session.agent)].filter(Boolean).join(' · ')}
           </span>
         </div>
         <ActionMenu label={`Actions for ${title}`}>

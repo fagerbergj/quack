@@ -58,6 +58,14 @@ function MockupList({ title, entries }: { title: string; entries: MockupRowItem[
   );
 }
 
+function buildLead(inProgress: number, approved: number): string {
+  if (inProgress === 0 && approved === 0) return 'UI prototypes';
+  const parts: string[] = [];
+  if (inProgress > 0) parts.push(`${inProgress} in progress`);
+  if (approved > 0) parts.push(`${approved} approved`);
+  return parts.join(' · ');
+}
+
 /** #/mockups page listing active and approved UI mockups with a New mockup launcher. */
 export function Mockups({ rows }: { rows: Row[] | undefined }) {
   const [creating, setCreating] = useState(false);
@@ -78,13 +86,13 @@ export function Mockups({ rows }: { rows: Row[] | undefined }) {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
       <PageHeader
         title="Mockups"
-        lead="Interactive HTML/CSS prototypes with Desktop/Mobile preview and click-to-comment review"
+        lead={buildLead(inProgress.length, approved.length)}
         actions={<Button variant="primary" onClick={() => setCreating(true)}>New mockup</Button>}
       />
       {rows && all.length === 0 && (
         <EmptyState
           title="No UI mockups yet."
-          detail="Start a mockup session to design interactive screens, preview Light/Dark and Mobile layouts, pin review comments, and approve before building."
+          detail="Start a mockup session to design a screen, test light/dark and mobile views, and review before building."
         />
       )}
       <MockupList title="In progress" entries={inProgress} />

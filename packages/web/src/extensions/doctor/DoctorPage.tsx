@@ -62,6 +62,49 @@ const PROBE_LABEL: Record<DoctorProbeResult['status'], string> = {
   na: 'Unconfigured',
 };
 
+const PROBE_NAMES: Record<string, string> = {
+  'provider:local': 'Local models',
+  'provider:clef': 'Clef decision model',
+  'env:exa': 'Exa web search',
+  'env:github': 'GitHub',
+  'env:google': 'Google',
+  'env:remarkable': 'reMarkable',
+};
+
+function formatProbeName(name: string): string {
+  if (PROBE_NAMES[name]) return PROBE_NAMES[name]!;
+  const [prefix, raw] = name.split(':', 2);
+  if (!raw) return name;
+  const label = raw.charAt(0).toUpperCase() + raw.slice(1);
+  return prefix === 'provider' ? `${label} models` : label;
+}
+
+function formatProbeDetail(p: DoctorProbeResult): string {
+  if (p.status === 'ok' && /set \(env presence only/i.test(p.detail)) return 'Configured';
+  if (p.status === 'na' && /not set \(env presence only/i.test(p.detail)) return 'Not configured';
+  if (p.status === 'ok' && /^HTTP 200\b/.test(p.detail)) return 'Reachable';
+  return p.detail;
+}
+
+const EXCERPT_RULES: ReadonlyArray<[RegExp, (m: RegExpExecArray) => string]> = [
+  [/author identity unknown/i, () => 'Git user.name and user.email are not configured in the sandbox.'],
+  [/(?:\/bin\/bash|bash|sh):(?:\s*line\s+\d+:)?\s*([a-z0-9._-]+:\s*command not found)/i, (m) => m[1]!],
+  [/Error \[ERR_MODULE_NOT_FOUND\]:\s*([^\n]+)/i, (m) => m[1]!.replace(/\s+imported from\b.*$/, '')],
+  [/^Not delivered;\s*([a-z0-9._-]+)\s+v\d+:\s*(\d+%)\s*(?:\([^)]*\))?\s*(?:,\s*)?(.*)$/i, (m) => `${m[1]!} scored ${m[2]!}${m[3] ? ` — ${m[3]}` : ''}`],
+  [/^([a-z][a-z0-9._-]+\.[a-z0-9._-]+)\s+v\d+:\s*(\d+%)\s*(?:\([^)]*\))?,?\s*failed:\s*(?:-\s*)?(.*)$/i, (m) => `Scored ${m[2]!} — ${m[3]!.replace(/^missed\s+[a-z0-9._-]+\s*(?:\([^)]*\))?:\s*/i, '')}`],
+  [/^Traceback \(most recent call last\):[\s\S]*?([A-Za-z_][\w.]*(?:Error|Exception):\s*[^\n]+)$/, (m) => m[1]!],
+  [/^Traceback \(most recent call last\):/, () => 'Python script raised an unhandled exception (expand for traceback).'],
+];
+
+function summarizeExcerpt(raw: string): string {
+  const cleaned = raw.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/\s+/g, ' ').trim();
+  for (const [re, format] of EXCERPT_RULES) {
+    const m = re.exec(cleaned);
+    if (m) return format(m).trim();
+  }
+  return cleaned;
+}
+
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function relativeAge(ts: number): string {
@@ -110,14 +153,14 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
             <tbody className="divide-y divide-line">
               {probes.map((p) => (
                 <tr key={p.name} className="hover:bg-soft/40">
-                  <td className="px-4 py-2 font-medium text-ink">
+                  <td className="px-4 py-2 font-medium text-ink" title={p.name}>
                     <span className="inline-flex items-center gap-2">
                       <span className={`h-2 w-2 flex-none rounded-full ${PROBE_DOT[p.status]}`} />
-                      {p.name}
+                      {formatProbeName(p.name)}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-ink-2">{PROBE_LABEL[p.status]}</td>
-                  <td className={`px-3 py-2 ${p.status === 'error' ? 'text-danger' : p.status === 'warn' ? 'text-warning' : 'text-muted'}`}>{p.detail}</td>
+                  <td title={p.detail} className={`px-3 py-2 ${p.status === 'error' ? 'text-danger' : p.status === 'warn' ? 'text-warning' : 'text-muted'}`}>{formatProbeDetail(p)}</td>
                   <td className="px-4 py-2 text-right font-mono tabular-nums text-muted">
                     {p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—'}
                   </td>
@@ -131,16 +174,16 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
             {probes.map((p) => (
               <li key={p.name} className="flex flex-col gap-0.5 px-3.5 py-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
+                  <span title={p.name} className="inline-flex min-w-0 items-center gap-2 font-medium text-ink">
                     <span className={`h-2 w-2 flex-none rounded-full ${PROBE_DOT[p.status]}`} />
-                    <span className="truncate">{p.name}</span>
+                    <span className="truncate">{formatProbeName(p.name)}</span>
                   </span>
                   <span className="flex-none font-mono tabular-nums text-muted">
                     {p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—'}
                   </span>
                 </div>
                 {(p.status === 'warn' || p.status === 'error') && (
-                  <p className={`m-0 pl-4 text-[11px] ${p.status === 'error' ? 'text-danger' : 'text-warning'}`}>{p.detail}</p>
+                  <p className={`m-0 pl-4 text-[11px] ${p.status === 'error' ? 'text-danger' : 'text-warning'}`}>{formatProbeDetail(p)}</p>
                 )}
               </li>
             ))}
@@ -257,7 +300,7 @@ function IssueRow({
           {/* Title + 1-line clamped summary */}
           <div className="min-w-0 flex-1">
             <div className="text-[14px] font-medium leading-snug text-ink">{inc.title}</div>
-            <div className="mt-0.5 truncate text-xs text-muted">{inc.sampleExcerpt}</div>
+            <div className="mt-0.5 truncate text-xs text-muted">{summarizeExcerpt(inc.sampleExcerpt)}</div>
           </div>
 
           {/* Desktop right metadata */}

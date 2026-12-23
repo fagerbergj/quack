@@ -6,6 +6,8 @@ import { useMedia } from '../../useDesktop.ts';
 import type { ScheduleItem } from './api.ts';
 import {
   buildTriggerGraph,
+  humanizeChip,
+  humanizeEvent,
   layoutTriggerGraph,
   relativeAge,
   type EventNodeModel,
@@ -31,9 +33,11 @@ function EventNodeView({ data: { model } }: NodeProps<EventFlowNode>) {
   const { selection, activeNodeIds, select } = useContext(Ctx);
   const selected = selection?.kind === 'event' && selection.id === model.id;
   const dimmed = selection !== undefined && !activeNodeIds.has(model.id);
+  const label = humanizeEvent(model.event);
   return (
     <button
       type="button"
+      aria-label={`${label} (${model.event})`}
       onClick={(e) => (e.stopPropagation(), select({ kind: 'event', id: model.id }))}
       style={{ width: model.width, height: model.height }}
       className={`nodrag nopan focus-ring flex cursor-pointer flex-col justify-center gap-1 rounded-xl border bg-surface px-3 py-2 text-left transition ${selected ? 'border-link shadow-ring' : 'border-line-strong hover:border-ink-2'} ${dimmed ? 'opacity-45' : ''}`}
@@ -42,7 +46,7 @@ function EventNodeView({ data: { model } }: NodeProps<EventFlowNode>) {
         <span>Event</span>
         {model.triggerIds.length > 1 && <span className="rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-ink-2">{model.triggerIds.length}×</span>}
       </span>
-      <span title={model.event} className="truncate font-mono text-[12px] font-semibold text-ink">{model.event}</span>
+      <span title={model.event} className="truncate text-[13px] font-semibold text-ink">{label}</span>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </button>
   );
@@ -81,19 +85,17 @@ function TriggerNodeView({ data: { model } }: NodeProps<TriggerFlowNode>) {
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <span className="flex items-center justify-between gap-2">
         <span title={model.schedule.id} className="truncate text-[13px] font-semibold text-ink">{model.title}</span>
-        {age ? (
+        {age && (
           <span title={`Last ran ${model.schedule.lastRun}`} className="flex-none text-[10.5px] tabular-nums text-muted">{age}</span>
-        ) : model.namespace && (
-          <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.namespace}</span>
         )}
       </span>
       <TriggerBadges schedule={model.schedule} paused={model.paused} round={model.round} />
       {visibleChips.length > 0 && (
         <span className="flex items-center gap-1 overflow-hidden">
           {visibleChips.map((c) => (
-            <code key={c.key} title={c.text} className="max-w-[160px] truncate rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2">
-              {c.text}
-            </code>
+            <span key={c.key} title={c.text} className="max-w-[160px] truncate rounded bg-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+              {humanizeChip(c)}
+            </span>
           ))}
           {extra > 0 && <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[11px] text-ink-2">+{extra}</span>}
         </span>

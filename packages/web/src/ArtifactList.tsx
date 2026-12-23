@@ -69,13 +69,20 @@ function Body({ title, line }: { title: string; line: ReactNode }) {
 
 const ROW = 'flex min-h-15 w-full items-center gap-3 py-2.5 pr-3 text-left text-ink no-underline hover:bg-soft sm:pr-4';
 
+// Strips HTML comments (including clipped trailing ones) that occasionally open markdown artifacts.
+function cleanSummary(s: string | undefined): string | undefined {
+  if (!s) return s;
+  const cleaned = s.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/\s+/g, ' ').trim();
+  return cleaned || undefined;
+}
+
 function Line({ e, kid }: { e: Entry; kid?: boolean }) {
   const newest = e.latest[0]!;
   return (
     <li>
       <a href={artifactHref(e.key, e.row.open ?? newest.kind)} className={`${ROW} ${kid ? 'pl-5 sm:pl-[60px]' : 'pl-3 sm:pl-4'}`}>
         {!kid && <Tile e={e} />}
-        <Body title={e.title} line={e.row.line === undefined ? newest.summary : e.row.line} />
+        <Body title={e.title} line={e.row.line === undefined ? cleanSummary(newest.summary) : e.row.line} />
         {' '}
         <span className="flex flex-none items-center gap-2.5 text-[13px] text-ink-2 tabular-nums">
           {e.row.end}

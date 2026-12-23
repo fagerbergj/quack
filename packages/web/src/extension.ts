@@ -133,3 +133,13 @@ export const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export const plain = (full: string, text = cut(full)): Named => ({ title: text, full });
 export const textArg = (args: Record<string, unknown>, key: string): string =>
   typeof args[key] === 'string' ? args[key].trim() : '';
+
+const TARGET_BRANDS: Record<string, string> = { remarkable: 'reMarkable', github: 'GitHub' };
+
+/** Formats a dotted workflow or target ID (e.g. `sleeper.waivers`) into plain English (`Sleeper waivers`). */
+export function formatTargetName(raw: string): string {
+  if (!raw.includes('.')) return raw;
+  const [ns, ...rest] = raw.split('.');
+  const head = TARGET_BRANDS[ns!] ?? sentence(ns!);
+  return `${head} ${rest.join(' ').replace(/[-_]+/g, ' ')}`;
+}

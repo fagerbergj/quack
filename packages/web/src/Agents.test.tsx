@@ -170,7 +170,7 @@ test('the list displays grouped workflows alongside the top-level agent', async 
   const workflowsRegion = main().getByRole('region', { name: 'Workflows' });
   expect(within(workflowsRegion).getByRole('link', { name: /sleeper\.lineup/ })).toHaveAttribute('href', '#/agents/sleeper.lineup');
   expect(within(workflowsRegion).getByRole('link', { name: /remarkable\.ingest/ })).toHaveAttribute('href', '#/agents/remarkable.ingest');
-  expect(within(workflowsRegion).getAllByText('30d')).toHaveLength(2);
+  expect(within(workflowsRegion).getAllByText('30d retention')).toHaveLength(2);
 });
 
 test('a failing GET /workflows surfaces an error instead of silently hiding workflows', async () => {
