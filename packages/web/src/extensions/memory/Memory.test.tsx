@@ -1,6 +1,7 @@
 import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { SessionNamingContext } from '../../extension.ts';
 import { stepLabel } from '../../step.ts';
 import type { ArchiveChunk, ArchivedSession, BackfillStatus, MemoryStats, SearchHit, SessionChunksResponse } from './api.ts';
 import { Memory } from './Memory.tsx';
@@ -513,6 +514,28 @@ describe('Memory page', () => {
     await user.click(screen.getByRole('button', { name: 'Memory actions' }));
     await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
     expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 60' })).toBeInTheDocument();
+  });
+
+  test('formats untitled Sleeper session keys and dotted workflow agents into readable labels', async () => {
+    createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [
+        makeSession('sleeper:1356407594683482112:16:waivers', {
+          title: '',
+          agent: 'sleeper.waivers',
+          chunks: 1,
+          sourceKinds: ['artifact'],
+          artifactKinds: ['sleeper.cards'],
+        }),
+      ],
+    });
+    render(
+      <SessionNamingContext value={{ titleOf: (s) => (s.key.endsWith(':16:waivers') ? 'Week 16 waivers' : s.key), iconOf: () => '' }}>
+        <Memory rows={undefined} />
+      </SessionNamingContext>,
+    );
+    expect(await screen.findByRole('link', { name: 'Week 16 waivers' })).toBeInTheDocument();
+    expect(screen.getByText(/Sleeper waivers/)).toBeInTheDocument();
   });
 });
 

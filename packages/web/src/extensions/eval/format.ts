@@ -38,6 +38,7 @@ export function fmtDuration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms)) return '—';
   const sign = ms < 0 ? '-' : '';
   const abs = Math.abs(ms);
+  if (abs === 0) return '0s';
   if (abs < 1_000) return `${sign}${Math.round(abs)}ms`;
   if (abs < 10_000) return `${sign}${(abs / 1_000).toFixed(1)}s`;
   if (abs < 60_000) return `${sign}${Math.round(abs / 1_000)}s`;

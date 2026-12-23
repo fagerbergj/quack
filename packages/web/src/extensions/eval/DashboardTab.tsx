@@ -18,9 +18,9 @@ function TokenCell({ arm }: { arm: DashboardArm }) {
   const total = arm.totalTokens ?? (t ? t.input + t.cacheRead + t.cacheWrite + t.output + t.reasoning : null);
   if (total == null) return <>—</>;
   const parts = t ? [
-    `${fmtTokens(t.input)} in`, `${fmtTokens(t.output)} out`, `${fmtTokens(t.cacheRead)} cr`,
-    ...(t.reasoning > 0 ? [`${fmtTokens(t.reasoning)} r`] : []),
-    ...(t.cacheWrite > 0 ? [`${fmtTokens(t.cacheWrite)} cw`] : []),
+    `${fmtTokens(t.input)} in`, `${fmtTokens(t.output)} out`, `${fmtTokens(t.cacheRead)} cached`,
+    ...(t.reasoning > 0 ? [`${fmtTokens(t.reasoning)} reasoning`] : []),
+    ...(t.cacheWrite > 0 ? [`${fmtTokens(t.cacheWrite)} cache write`] : []),
   ] : [];
   return (
     <div>
@@ -35,7 +35,7 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
 }) {
   return (
     <Card as="section" aria-label="Efficiency summary" className="overflow-x-auto">
-      <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Model & Arm Efficiency</h2>
+      <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Run Efficiency</h2>
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-line text-muted">
@@ -43,8 +43,8 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
             <th className="py-2 pr-3 font-medium">Pass</th>
             <th className="py-2 pr-3 font-medium">Score</th>
             <th className="py-2 pr-3 font-medium">{perPassed ? '$/Passed' : '$/Task'}</th>
-            <th className="py-2 pr-3 font-medium">Wall (tot / p50)</th>
-            <th className="py-2 pr-3 font-medium">Tokens (in / out / cr)</th>
+            <th className="py-2 pr-3 font-medium">Time (total / median)</th>
+            <th className="py-2 pr-3 font-medium">Tokens (in / out / cached)</th>
             <th className="py-2 pr-3 font-medium">Cache</th>
             <th className="py-2 pr-3 font-medium">tok/s</th>
             <th className="py-2 font-medium">A/B (W/T/L)</th>
@@ -57,8 +57,8 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
                 <div className="font-semibold text-ink">{a.name}</div>
                 <div className="text-[11px] text-muted">
                   {a.modelLabel}
-                  {paretoCost.has(a.runId) && <span className="text-accent-ink"> · Pareto $</span>}
-                  {paretoSpeed.has(a.runId) && <span className="text-accent-ink"> · Pareto speed</span>}
+                  {paretoCost.has(a.runId) && <span className="text-accent-ink"> · Best $/task</span>}
+                  {paretoSpeed.has(a.runId) && <span className="text-accent-ink"> · Fastest</span>}
                 </div>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtPct(a.passRate)} <span className="text-muted">({a.passedTrials}/{a.totalTrials})</span></td>
@@ -66,7 +66,7 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd)}</td>
               <td className="py-2.5 pr-3 whitespace-nowrap">
                 <div>{fmtDuration(a.totalWallMs ?? a.medianActiveMs)} / {fmtDuration(a.medianWallMs ?? a.medianActiveMs)}</div>
-                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns}t` : ''}</div>
+                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns} turns` : ''}</div>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap"><TokenCell arm={a} /></td>
               <td className="py-2.5 pr-3">{fmtPct(a.cacheHitRate)}</td>
@@ -178,7 +178,7 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
         <>
           <div className="grid gap-4 md:grid-cols-2">
             <ScatterCurve title="Price / Task Curve" xLabel={perPassed ? '$/passed' : '$/task'} yLabel={metric.label} points={costPoints} fmtX={fmtCost} fmtY={metric.fmtY} fmtYDetail={metric.fmtYDetail} />
-            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'time/passed' : 'p50 time'} yLabel={metric.label} points={speedPoints} fmtX={fmtDuration} fmtY={metric.fmtY} fmtYDetail={metric.fmtYDetail} />
+            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'time/passed' : 'median time'} yLabel={metric.label} points={speedPoints} fmtX={fmtDuration} fmtY={metric.fmtY} fmtYDetail={metric.fmtYDetail} />
           </div>
           <EfficiencyTable arms={data.arms} perPassed={perPassed} paretoCost={paretoCost} paretoSpeed={paretoSpeed} />
           {data.cases.length > 0 && <CaseMatrix arms={data.arms} cases={data.cases} />}

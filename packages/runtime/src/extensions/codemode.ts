@@ -4,7 +4,7 @@ import type { ExtensionManifest } from '@quack/sdk';
 
 export const manifest: ExtensionManifest = {
   name: 'codemode',
-  description: 'Sandboxed JavaScript execution for batching tool calls',
+  description: 'Runs small scripts to batch multiple tool calls at once',
   trust: 'public',
   session: () => [createCodemodeExtension({ sandbox: new CodemodeSandbox(), models: false })],
 };

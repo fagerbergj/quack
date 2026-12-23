@@ -47,6 +47,6 @@ export const googleExtension: Extension = {
     calendar_create_event: (a) => (textArg(a, 'summary') ? `Creating event "${textArg(a, 'summary')}"` : 'Creating calendar event'),
     calendar_update_event: () => 'Updating calendar event',
     calendar_delete_event: () => 'Deleting calendar event',
-    render_ui: (a) => (textArg(a, 'title') ? `Rendering "${textArg(a, 'title')}"` : 'Rendering A2UI dashboard'),
+    render_ui: (a) => (textArg(a, 'title') ? `Rendering "${textArg(a, 'title')}"` : 'Rendering dashboard'),
   },
 };

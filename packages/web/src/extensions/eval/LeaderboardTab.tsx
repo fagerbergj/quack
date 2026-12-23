@@ -43,7 +43,7 @@ function LeaderboardTable({ models }: { models: LeaderboardRow[] }) {
             <th className="py-2 pr-3 font-medium">Suites</th>
             <th className="py-2 pr-3 font-medium">Pass Rate</th>
             <th className="py-2 pr-3 font-medium">Score</th>
-            <th className="py-2 pr-3 font-medium">p50 Speed</th>
+            <th className="py-2 pr-3 font-medium">Median speed</th>
             <th className="py-2 pr-3 font-medium">tok/s</th>
             <th className="py-2 pr-3 font-medium">Cache</th>
             <th className="py-2 pr-3 font-medium">$/Task</th>
@@ -59,7 +59,7 @@ function LeaderboardTable({ models }: { models: LeaderboardRow[] }) {
                 {(m.rank === 1 || m.paretoSpeed || m.paretoCost || m.timeoutTrials > 0) && (
                   <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
                     {m.rank === 1 && <span className="font-semibold text-accent-ink">Leader</span>}
-                    {m.paretoSpeed && <span>Fastest frontier</span>}
+                    {m.paretoSpeed && <span>Fastest</span>}
                     {m.paretoCost && <span>Best $/task</span>}
                     {m.timeoutTrials > 0 && (
                       <span title={`${m.timeoutTrials} timed out`} className="font-medium text-danger">
@@ -187,7 +187,7 @@ export function LeaderboardTab({ setError, onOpenSuite }: { setError: (m: string
           <option value="rank">Sort: Overall rank</option>
           <option value="passRate">Sort: Pass rate</option>
           <option value="meanScore">Sort: Mean score</option>
-          <option value="speed">Sort: Fastest p50</option>
+          <option value="speed">Sort: Fastest</option>
           <option value="cost">Sort: Lowest $/task</option>
         </Select>
       </div>
@@ -199,7 +199,7 @@ export function LeaderboardTab({ setError, onOpenSuite }: { setError: (m: string
           <LeaderboardTable models={sorted} />
           {data.suites.length > 0 && <CrossSuiteMatrix models={sorted} suites={data.suites} onOpenSuite={onOpenSuite} />}
           <div className="grid gap-4 md:grid-cols-2">
-            <ScatterCurve title="Model Speed Frontier" xLabel="median p50" yLabel="Pass rate" points={speedPoints} fmtX={fmtDuration} />
+            <ScatterCurve title="Model Speed Frontier" xLabel="median time" yLabel="Pass rate" points={speedPoints} fmtX={fmtDuration} />
             <ScatterCurve title="Model Cost Frontier" xLabel="$/task" yLabel="Pass rate" points={costPoints} fmtX={fmtCost} />
           </div>
         </>

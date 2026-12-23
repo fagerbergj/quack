@@ -132,8 +132,8 @@ test('each job closes to its own shape', async () => {
   expect(w.getByText('Rostered in 42% of leagues')).toBeInTheDocument();
   expect(w.getByText('52 more players checked')).toBeInTheDocument();
   const t = await card('Week 8 scout');
-  expect(t.getByText('Lamar Jackson').closest('li')).toHaveTextContent('↓Lamar JacksonQBOut');
-  expect(t.getByText('James Cook III').closest('li')).toHaveTextContent('?James Cook IIIRBQuestionable');
+  expect(t.getByText('Lamar Jackson').closest('li')).toHaveTextContent('↓Lamar Jackson QBOut');
+  expect(t.getByText('James Cook III').closest('li')).toHaveTextContent('?James Cook III RBQuestionable');
   expect(t.getByText('Wire & breakouts · adds')).toBeInTheDocument();
   expect(t.getByText('Devin Singletary').closest('li')).toHaveTextContent('Devin Singletary RB563k adds');
   const h = await card('League history');

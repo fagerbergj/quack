@@ -120,3 +120,14 @@ test('a review row shows its repo#number and a chip per finding count, or No fin
   expect(within(link).getByText('3 nits')).toBeInTheDocument();
   expect(day('Yesterday').getByRole('link')).toHaveTextContent(/home-server#31 No findings/);
 });
+
+test('strips HTML comments from artifact summaries so template boilerplate never renders', async () => {
+  serve([
+    art('github:fix-1', 'github.pr', 1, at(22, 14), '<!-- Conventional-commit title: feat(scope): ...'),
+    art('github:fix-2', 'github.pr', 1, at(22, 13), '<!-- hidden --> fix(web): tidy copy'),
+  ]);
+  render(<ArtifactList rows={[row('github:fix-1', { title: 'Fix CI #1' }), row('github:fix-2', { title: 'Fix CI #2' })]} now={NOW} />);
+  await listed();
+  expect(screen.queryByText(/Conventional-commit/)).toBeNull();
+  expect(day('Today').getByText('fix(web): tidy copy')).toBeInTheDocument();
+});

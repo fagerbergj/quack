@@ -472,7 +472,8 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
   expect(triggersTab).toHaveAttribute('aria-pressed', 'true');
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   expect(await within(graph).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
-  expect(graph).toHaveTextContent('author!=dependabot[bot]');
+  expect(graph).toHaveTextContent('not dependabot');
+  expect(within(graph).getByTitle('author!=dependabot[bot]')).toHaveTextContent('not dependabot');
   expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 
