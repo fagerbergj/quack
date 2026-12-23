@@ -145,12 +145,34 @@ export function AgentList() {
 
 const HIDDEN = new Set(['name', 'version', 'status', 'model', 'description', 'prompt', 'rubric']);
 
+function formatPrimitiveOrObj(item: unknown): string {
+  if (item === null || item === undefined) return '';
+  if (typeof item === 'string' || typeof item === 'number' || typeof item === 'boolean') return String(item);
+  return JSON.stringify(item);
+}
+
 function Value({ value }: { value: unknown }) {
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const entries = Object.entries(value);
     return entries.length ? <Fields entries={entries} nested /> : <span>Enabled</span>;
   }
-  return <span className="[overflow-wrap:anywhere]">{Array.isArray(value) ? value.join(', ') : String(value)}</span>;
+  if (Array.isArray(value)) {
+    if (value.some((x) => x && typeof x === 'object')) {
+      return (
+        <ul className="m-0 flex list-none flex-col gap-1 p-0">
+          {value.map((item, idx) => (
+            <li key={idx} className="rounded-lg border border-line bg-soft/60 px-2.5 py-1.5">
+              {item && typeof item === 'object' && !Array.isArray(item)
+                ? <Fields entries={Object.entries(item)} nested />
+                : <span className="font-mono text-xs [overflow-wrap:anywhere]">{formatPrimitiveOrObj(item)}</span>}
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    return <span className="[overflow-wrap:anywhere]">{value.join(', ')}</span>;
+  }
+  return <span className="[overflow-wrap:anywhere]">{String(value)}</span>;
 }
 
 // Nested groups stack label over value: a second pair of columns inside the first is too narrow at phone width.
@@ -228,7 +250,7 @@ export function AgentsRoute({ hash }: { hash: string }) {
   const name = /^#\/agents\/([^/?]+)$/.exec(hash)?.[1];
   // A malformed escape in the hash falls back to the list rather than throwing.
   const decoded = name && (() => { try { return decodeURIComponent(name); } catch { return undefined; } })();
-  return decoded ? <AgentView name={decoded} /> : <AgentList />;
+  return decoded ? <AgentView key={decoded} name={decoded} /> : <AgentList />;
 }
 
 function preloadedSkillsOf(def: Record<string, unknown>): string[] {

@@ -6,13 +6,10 @@ import { titleOf } from './kinds.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
+import { Button } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
-const btn = 'min-h-11 cursor-pointer rounded-[10px] px-4 text-[13.5px] lg:min-h-0 lg:px-3.5 lg:py-1.5 lg:text-[13px]';
-const prim = `${btn} bg-ink font-semibold text-on-ink hover:bg-ink-2 disabled:opacity-50`;
-const sec = `${btn} border border-line-strong bg-soft font-medium text-ink hover:border-danger-line hover:text-danger disabled:opacity-50`;
-const cancelBtn = `${btn} border border-line-strong bg-soft font-medium text-ink-2 hover:text-ink disabled:opacity-50`;
-const card = 'flex flex-col gap-3 rounded-2xl border p-4';
+const card = 'flex flex-col gap-3 rounded-xl border p-4';
 const PREVIEW_LIMIT = 6;
 const MAX_HEADLINE = 120;
 const INLINE_LABEL_SPLIT = /(?:^|(?<=[.!?])\s+)(?=[A-Z][a-z]+(?:\s+[a-z]+){0,2}:\s)/;
@@ -161,16 +158,24 @@ export function ApprovalCard({ sessionKey, title, a, now, done, inSession = fals
         </label>
       )}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-      <div className="flex flex-wrap gap-2 border-t border-line pt-3">
+      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
         {rejecting ? (
           <>
-            <button type="button" aria-label={`Confirm reject ${title}`} disabled={!!busy} onClick={() => decide('reject')} className={prim}>{busy === 'reject' ? 'Rejecting…' : 'Confirm reject'}</button>
-            <button type="button" disabled={!!busy} onClick={() => { setRejecting(false); setReason(''); }} className={cancelBtn}>Cancel</button>
+            <Button size="sm" variant="danger" aria-label={`Confirm reject ${title}`} disabled={!!busy} onClick={() => decide('reject')}>
+              {busy === 'reject' ? 'Rejecting…' : 'Confirm reject'}
+            </Button>
+            <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { setRejecting(false); setReason(''); }}>
+              Cancel
+            </Button>
           </>
         ) : (
           <>
-            <button type="button" aria-label={`Approve ${title}`} disabled={!!busy} onClick={() => decide('approve')} className={prim}>{busy === 'approve' ? 'Approving…' : 'Approve'}</button>
-            <button type="button" aria-label={`Reject ${title}`} disabled={!!busy} onClick={() => setRejecting(true)} className={sec}>Reject</button>
+            <Button size="sm" variant="primary" aria-label={`Approve ${title}`} disabled={!!busy} onClick={() => decide('approve')}>
+              {busy === 'approve' ? 'Approving…' : 'Approve'}
+            </Button>
+            <Button size="sm" variant="ghost" aria-label={`Reject ${title}`} disabled={!!busy} onClick={() => setRejecting(true)} className="text-muted hover:text-ink">
+              Reject
+            </Button>
           </>
         )}
       </div>
@@ -186,7 +191,7 @@ function FailedCard({ row, done }: { row: Row; done: () => void }) {
       <a href={`#/s/${encodeURIComponent(row.key)}`} className="text-[14.5px] font-semibold text-ink no-underline [overflow-wrap:anywhere]">{title}</a>
       <p className="m-0 text-[13px] text-danger [overflow-wrap:anywhere]">{failedLine(row.failures[0]!)}</p>
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-      <span className="flex"><button type="button" aria-label={`Run ${title} again`} disabled={busy} onClick={run} className={prim}>Run again</button></span>
+      <span className="flex"><Button size="sm" variant="primary" aria-label={`Run ${title} again`} disabled={busy} onClick={run}>Run again</Button></span>
     </section>
   );
 }
@@ -221,7 +226,7 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
   if (!count && !error) return null;
   return (
     <section aria-label="Needs you" className="flex flex-col gap-2">
-      <h2 className="m-0 font-sans text-xs font-semibold tracking-[.06em] text-warning uppercase">{`Needs you · ${count}`}</h2>
+      <h2 className="m-0 font-sans text-xs font-semibold tracking-[.06em] tabular-nums text-warning uppercase">{`Needs you · ${count}`}</h2>
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       {open.map((a) => a.type === 'question'
         ? <QuestionCard key={askId(a)} sessionKey={a.session} d={questionOf(a)} now={now} title={titled(a.session)} done={done(a)} />

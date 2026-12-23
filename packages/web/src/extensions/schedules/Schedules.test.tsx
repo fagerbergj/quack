@@ -502,6 +502,12 @@ test('Event trigger modal rejects invalid max rounds or malformed match rules in
   await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
   expect(await within(dialog).findByRole('alert')).toHaveTextContent(/expected key=value/i);
   expect(puts).toHaveLength(0);
+
+  // Submitting with empty input surfaces an inline validation message instead of silently doing nothing.
+  await userEvent.clear(within(dialog).getByLabelText('Input'));
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent(/Enter an input prompt/i);
+  expect(puts).toHaveLength(0);
 });
 
 test('Trigger graph renders safely when a trigger carries a non-ISO lastRun string', async () => {

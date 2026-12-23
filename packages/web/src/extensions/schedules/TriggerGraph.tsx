@@ -40,7 +40,7 @@ function EventNodeView({ data: { model } }: NodeProps<EventFlowNode>) {
     >
       <span className="flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wider text-muted uppercase">
         <span>Event</span>
-        {model.triggerIds.length > 1 && <span className="rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.triggerIds.length}×</span>}
+        {model.triggerIds.length > 1 && <span className="rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-ink-2">{model.triggerIds.length}×</span>}
       </span>
       <span title={model.event} className="truncate font-mono text-[12px] font-semibold text-ink">{model.event}</span>
       <Handle type="source" position={Position.Right} isConnectable={false} />
@@ -82,7 +82,7 @@ function TriggerNodeView({ data: { model } }: NodeProps<TriggerFlowNode>) {
       <span className="flex items-center justify-between gap-2">
         <span title={model.schedule.id} className="truncate text-[13px] font-semibold text-ink">{model.title}</span>
         {age ? (
-          <span title={`Last ran ${model.schedule.lastRun}`} className="flex-none text-[10.5px] text-muted">{age}</span>
+          <span title={`Last ran ${model.schedule.lastRun}`} className="flex-none text-[10.5px] tabular-nums text-muted">{age}</span>
         ) : model.namespace && (
           <span className="flex-none rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.namespace}</span>
         )}
@@ -117,7 +117,7 @@ function TargetNodeView({ data: { model } }: NodeProps<TargetFlowNode>) {
       <Handle type="target" position={Position.Left} isConnectable={false} />
       <span className="flex items-center justify-between gap-2 text-[10.5px] font-semibold tracking-wider text-muted uppercase">
         <span>{model.subtitle}</span>
-        {model.triggerIds.length > 1 && <span className="rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium text-ink-2">{model.triggerIds.length}×</span>}
+        {model.triggerIds.length > 1 && <span className="rounded bg-soft px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-ink-2">{model.triggerIds.length}×</span>}
       </span>
       <span title={model.label} className="truncate font-mono text-[12.5px] font-semibold text-ink">{model.label}</span>
     </button>
@@ -166,8 +166,10 @@ function useFlowLayout(model: TriggerGraphModel, selection: Selection | undefine
         source: e.source,
         target: e.target,
         type: 'smoothstep',
-        markerEnd: { type: MarkerType.ArrowClosed, color: lit ? 'var(--color-link)' : undefined },
-        style: lit ? { stroke: 'var(--color-link)', strokeWidth: 2 } : hasSelection ? { opacity: 0.25 } : undefined,
+        markerEnd: { type: MarkerType.ArrowClosed, color: lit ? 'var(--color-link)' : 'var(--color-muted)' },
+        style: lit
+          ? { stroke: 'var(--color-link)', strokeWidth: 2 }
+          : { stroke: 'var(--color-muted)', opacity: hasSelection ? 0.25 : 0.7 },
       };
     });
     return { nodes, edges };
@@ -246,37 +248,51 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
 
   return (
     <section aria-label="Event trigger graph" className="flex flex-col gap-3">
-      <div ref={frameRef} className={`class-diagram h-[420px] overflow-hidden rounded-2xl border border-line bg-surface sm:h-[520px] ${touch ? 'diagram-touch' : ''}`}>
-        <Ctx value={ctx}>
-          {flow && (
-            <ReactFlow
-              key={layoutKey}
-              nodes={flow.nodes}
-              edges={flow.edges}
-              nodeTypes={nodeTypes}
-              fitView
-              minZoom={0.25}
-              maxZoom={1.5}
-              fitViewOptions={{ padding: 0.14 }}
-              nodesDraggable={false}
-              nodesConnectable={false}
-              panOnDrag={!touch}
-              zoomOnScroll={false}
-              preventScrolling={false}
-              onPaneClick={() => setPicked(undefined)}
-              proOptions={{ hideAttribution: true }}
-            >
-              <Background gap={20} size={1} />
-              <Controls showInteractive={false} orientation="horizontal" />
-              {room >= 640 && <MiniMap pannable zoomable ariaLabel="Overview of event triggers" />}
-            </ReactFlow>
-          )}
-        </Ctx>
+      <div className="overflow-hidden rounded-xl border border-line bg-surface">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-3 py-1.5 text-[11px] text-muted">
+          <span className="font-semibold tracking-[0.06em] uppercase">Events → Triggers → Targets</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="inline-flex items-center gap-1">
+              <span className="inline-block h-2.5 w-3.5 rounded-[3px] border border-dashed border-muted" aria-hidden="true" />
+              Paused
+            </span>
+            <span>N× Shared</span>
+            {selection && (
+              <button type="button" onClick={() => setPicked(undefined)} className="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-link hover:underline">
+                Clear selection
+              </button>
+            )}
+          </div>
+        </div>
+        <div ref={frameRef} className={`class-diagram h-[420px] overflow-hidden bg-surface sm:h-[520px] ${touch ? 'diagram-touch' : ''}`}>
+          <Ctx value={ctx}>
+            {flow && (
+              <ReactFlow
+                key={layoutKey}
+                nodes={flow.nodes}
+                edges={flow.edges}
+                nodeTypes={nodeTypes}
+                fitView
+                minZoom={0.25}
+                maxZoom={1.5}
+                fitViewOptions={{ padding: 0.14 }}
+                nodesDraggable={false}
+                nodesConnectable={false}
+                panOnDrag={!touch}
+                zoomOnScroll={false}
+                preventScrolling={false}
+                onPaneClick={() => setPicked(undefined)}
+                proOptions={{ hideAttribution: true }}
+              >
+                <Background gap={20} size={1} />
+                <Controls showInteractive={false} orientation="horizontal" />
+                {room >= 640 && <MiniMap pannable zoomable ariaLabel="Overview of event triggers" />}
+              </ReactFlow>
+            )}
+          </Ctx>
+        </div>
       </div>
       <div aria-live="polite">
-        {!selection && (
-          <p className="m-0 px-1 text-[13px] text-muted">Click any node in the graph to highlight its path, inspect details, or edit a trigger.</p>
-        )}
         {selectedTrigger && (
           <div className="overflow-hidden rounded-2xl border border-line bg-surface">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">

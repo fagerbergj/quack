@@ -193,8 +193,10 @@ describe('Memory page', () => {
     const authLink = screen.getByRole('link', { name: 'Auth architecture' });
     expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
-    expect(screen.getByText('research.report')).toBeInTheDocument();
-    expect(screen.getByText('remarkable.transcript')).toBeInTheDocument();
+    expect(screen.getByText('Report')).toBeInTheDocument();
+    expect(screen.getByText('Note')).toBeInTheDocument();
+    // Unfiltered list below the 50-session limit shows its own count rather than "2 of 22".
+    expect(screen.getByRole('heading', { name: 'Archived sessions 2' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Actions for Standup notes' }));
     await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));
@@ -479,6 +481,38 @@ describe('Memory page', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Restore to archive' }));
 
     await vi.waitFor(() => expect(screen.queryByText('Excluded')).toBeNull());
+  });
+
+  test('shows 50 of N only when the 50-session cap truncates the active or all-sessions view', async () => {
+    const user = userEvent.setup();
+    const activeSessions = Array.from({ length: 50 }, (_, i) => makeSession(`s:${i}`, { title: `Session ${i}` }));
+    const excludedSessions = Array.from({ length: 5 }, (_, i) => makeSession(`ex:${i}`, { title: `Excluded ${i}`, excluded: true, chunks: 0 }));
+    let totalActive = 50;
+    createMockServer({
+      stats: () => makeStats({ totalSessions: totalActive, excludedSessions: excludedSessions.length }),
+      sessions: (params) => {
+        const list = params.get('includeExcluded') === 'true' ? [...activeSessions, ...excludedSessions] : activeSessions;
+        return list.slice(0, 50);
+      },
+    });
+
+    const view = render(<Memory rows={undefined} />);
+    // 50 active sessions (totalSessions excludes purged excluded sessions) -> active view is complete.
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50' })).toBeInTheDocument();
+
+    // Toggling "Show excluded sessions" includes the 5 excluded rows -> 50 of 55.
+    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 55' })).toBeInTheDocument();
+
+    // With 55 active + 5 excluded, active view shows 50 of 55 and show-excluded shows 50 of 60.
+    totalActive = 55;
+    view.unmount();
+    render(<Memory rows={undefined} />);
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 55' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 60' })).toBeInTheDocument();
   });
 });
 

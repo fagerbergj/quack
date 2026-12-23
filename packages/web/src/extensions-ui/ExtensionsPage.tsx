@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type SubmitEvent } from 'react';
+import { Dialog } from '../Dialog.tsx';
 import {
   Badge,
   Button,
@@ -53,8 +54,10 @@ function formatCapabilities(node: ExtensionNode): string {
   return caps.length ? caps.join(', ') : 'none';
 }
 
+const hardDeps = (node: ExtensionNode): string[] => [...new Set([...node.requires, ...node.peers])];
+
 function DepChips({ node, onSelect }: { node: ExtensionNode; onSelect: (name: string) => void }) {
-  const hard = [...node.requires, ...node.peers];
+  const hard = hardDeps(node);
   if (!hard.length && !node.optional.length && !node.dependents.length) return null;
   return (
     <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -98,40 +101,40 @@ function DepChips({ node, onSelect }: { node: ExtensionNode; onSelect: (name: st
 function UnloadConfirmDialog({
   node,
   busy,
+  error,
   onCancel,
   onConfirm,
 }: {
   node: ExtensionNode;
   busy: boolean;
+  error: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const count = node.blockedBy.length;
   const total = count + 1;
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="unload-dialog-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[1px]"
+    <Dialog
+      labelledBy="unload-dialog-title"
+      onClose={() => { if (!busy) onCancel(); }}
+      className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
     >
-      <Card className="flex w-full max-w-md flex-col gap-3 p-4 shadow-float">
-        <h3 id="unload-dialog-title" className="m-0 text-[15px] font-semibold text-ink">
-          Unload “{node.name}”?
-        </h3>
-        <p className="m-0 text-[13px] leading-relaxed text-ink-2">
-          {count} loaded {count === 1 ? 'extension requires' : 'extensions require'} it:{' '}
-          <span className="font-mono text-ink">{node.blockedBy.join(', ')}</span>. Unloading stops{' '}
-          {count === 1 ? 'both' : `all ${total}`}. Settings are kept.
-        </p>
-        <div className="flex justify-end gap-2 pt-1">
-          <Button size="sm" autoFocus disabled={busy} onClick={onCancel}>Cancel</Button>
-          <Button size="sm" variant="danger" disabled={busy} onClick={onConfirm}>
-            {busy ? 'Unloading…' : `Unload ${total} extensions`}
-          </Button>
-        </div>
-      </Card>
-    </div>
+      <h3 id="unload-dialog-title" className="m-0 text-[15px] font-semibold text-ink">
+        Unload “{node.name}”?
+      </h3>
+      <p className="m-0 text-[13px] leading-relaxed text-ink-2">
+        {count} loaded {count === 1 ? 'extension requires' : 'extensions require'} it:{' '}
+        <span className="font-mono text-ink">{node.blockedBy.join(', ')}</span>. Unloading stops{' '}
+        {count === 1 ? 'both' : `all ${total}`}. Settings are kept.
+      </p>
+      {error && <p role="alert" className="m-0 rounded-lg bg-danger-bg px-3 py-2 text-xs text-danger">{error}</p>}
+      <div className="flex justify-end gap-2 pt-1">
+        <Button size="sm" data-autofocus disabled={busy} onClick={onCancel}>Cancel</Button>
+        <Button size="sm" variant="danger" disabled={busy} onClick={onConfirm}>
+          {busy ? 'Unloading…' : `Unload ${total} extensions`}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -152,7 +155,7 @@ function RowActions({
     <div className="flex flex-none items-center gap-1">
       {node.hasApp && node.state !== 'loaded' && (
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => onLoad(node.name)} className="min-h-8 px-2.5 text-xs">
-          Load
+          {node.missingDeps.length ? `Load (+${node.missingDeps.length})` : 'Load'}
         </Button>
       )}
       {node.hasApp && node.state === 'loaded' && (
@@ -217,7 +220,7 @@ function ExtensionInspector({
   onSelect: (name: string) => void;
   onClose: () => void;
 }) {
-  const hard = [...node.requires, ...node.peers];
+  const hard = hardDeps(node);
   return (
     <Card className="flex flex-col gap-2.5 p-4">
       <div className="flex items-start justify-between gap-2">
@@ -428,7 +431,7 @@ function matchesFilter(node: ExtensionNode, filter: Filter, query: string): bool
   if (filter === 'unloaded' && node.state !== 'unloaded') return false;
   if (filter === 'downloaded' && node.source !== 'downloaded') return false;
   if (!query) return true;
-  const hay = [node.name, node.description ?? '', ...node.requires, ...node.optional, ...node.dependents].join(' ').toLowerCase();
+  const hay = [node.name, node.description ?? '', ...node.requires, ...node.peers, ...node.optional, ...node.dependents].join(' ').toLowerCase();
   return hay.includes(query);
 }
 
@@ -465,7 +468,7 @@ export function ExtensionsPage() {
     return () => { active = false; };
   }, []);
 
-  const runAction = async (label: string, fn: () => Promise<ExtensionGraphResponse>) => {
+  const runAction = async (label: string, fn: () => Promise<ExtensionGraphResponse>): Promise<boolean> => {
     setBusy(true);
     setError('');
     setNotice('');
@@ -473,8 +476,10 @@ export function ExtensionsPage() {
       const next = await fn();
       setData(next);
       setNotice(label);
+      return true;
     } catch (err) {
       setError(errMsg(err));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -482,6 +487,7 @@ export function ExtensionsPage() {
 
   const requestUnload = (node: ExtensionNode) => {
     if (node.blockedBy.length > 0) {
+      setError('');
       setConfirmUnload(node);
       return;
     }
@@ -491,8 +497,8 @@ export function ExtensionsPage() {
   const confirmCascadeUnload = async () => {
     if (!confirmUnload) return;
     const target = confirmUnload;
-    await runAction(`Unloaded ${target.name} (+${target.blockedBy.length})`, () => unloadExtension(target.name, true));
-    setConfirmUnload(null);
+    const ok = await runAction(`Unloaded ${target.name} (+${target.blockedBy.length})`, () => unloadExtension(target.name, true));
+    if (ok) setConfirmUnload(null);
   };
 
   const onInstall = async (ev: SubmitEvent) => {
@@ -598,6 +604,7 @@ export function ExtensionsPage() {
         <UnloadConfirmDialog
           node={confirmUnload}
           busy={busy}
+          error={error}
           onCancel={() => setConfirmUnload(null)}
           onConfirm={() => void confirmCascadeUnload()}
         />

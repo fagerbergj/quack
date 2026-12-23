@@ -82,24 +82,24 @@ function EmailRowActions({
   setConfirmTrash: (v: boolean) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-1.5 pl-11">
+    <div className="flex flex-wrap items-center gap-1 pl-11">
       {replyPrompt && (
-        <Button size="sm" variant="primary" disabled={busy !== null} onClick={onReply}>
+        <Button size="sm" variant="secondary" disabled={busy !== null} onClick={onReply}>
           {busy === 'reply' ? 'Sending…' : sentReply ? 'Sent to Home' : replyLabel}
         </Button>
       )}
       {allowed.includes('archive') && (
-        <Button size="sm" disabled={busy !== null} onClick={onArchive}>
+        <Button size="sm" variant="secondary" disabled={busy !== null} onClick={onArchive}>
           {busy === 'archive' ? 'Archiving…' : 'Archive'}
         </Button>
       )}
       {allowed.includes('mark_read') && triage !== 'read' && (
-        <Button size="sm" disabled={busy !== null} onClick={onMarkRead}>
+        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={onMarkRead}>
           {busy === 'read' ? 'Marking…' : 'Mark read'}
         </Button>
       )}
       {allowed.includes('trash') && !confirmTrash && (
-        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmTrash(true)}>
+        <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirmTrash(true)} className="text-muted hover:text-ink">
           Trash
         </Button>
       )}

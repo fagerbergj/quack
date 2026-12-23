@@ -46,7 +46,7 @@ function Response({ o, code, res, ctx }: { o: Operation; code: string; res: Json
   return (
     <div ref={flash.ref} tabIndex={-1} data-ptr={at} className={`flex scroll-mt-16 flex-col gap-2 rounded-xl border border-line px-3 py-2.5 outline-none ${flash.cls}`}>
       <div className="group/c flex items-center gap-2">
-        <code className={`flex-none rounded-md px-2 py-0.5 font-mono text-xs ${code.startsWith('2') ? 'bg-success-bg text-success' : 'bg-danger-bg text-danger'}`}>{code}</code>
+        <code className={`flex-none rounded-md px-2 py-0.5 font-mono text-xs ${code.startsWith('2') ? 'bg-success-bg text-success' : code.startsWith('3') ? 'bg-info-bg text-info' : 'bg-danger-bg text-danger'}`}>{code}</code>
         <span className="min-w-0 flex-1 text-[13.5px] [overflow-wrap:anywhere]">{desc}</span>
         <MarkTag m={m} />
         <CommentButton target={docTarget(at, desc)} />

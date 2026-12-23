@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button } from '../../ui/index.ts';
 import { getSessionChunks, type ArchiveChunk, type SessionChunksResponse } from './api.ts';
-import { formatUrlLabel, kindTone, safeExternalUrl } from './format.ts';
+import { formatUrlLabel, kindLabel, safeExternalUrl } from './format.ts';
 
 const PAGE_SIZE = 5;
 
@@ -38,20 +38,35 @@ export function SourceUrls({ urls, maxVisible = 3 }: { urls: string[]; maxVisibl
 }
 
 function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const longText = chunk.text.length > 480 || chunk.text.split('\n').length > 8;
   return (
-    <article className={`rounded-lg border p-3 ${matched ? 'border-accent bg-surface' : 'border-line bg-surface/70'}`}>
-      <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        <span className="font-mono font-semibold text-ink-2">#{chunk.chunkIdx}</span>
-        <Badge tone={kindTone(chunk.artifactKind)}>{chunk.artifactKind ?? 'session'}</Badge>
+    <article className={`border-l-2 py-2.5 pl-3 ${matched ? 'border-l-accent' : 'border-l-line'}`}>
+      <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
+        <span className="font-mono font-semibold tabular-nums text-ink-2">#{chunk.chunkIdx}</span>
+        <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
+          {kindLabel(chunk.artifactKind)}
+        </span>
         {matched && <Badge tone="accent">Matched</Badge>}
         {chunk.heading && <span className="font-medium text-ink-2">{chunk.heading}</span>}
         {chunk.date && <span className="ml-auto tabular-nums">{chunk.date}</span>}
       </div>
-      <p className="m-0 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink">{chunk.text}</p>
+      <p className={`m-0 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink ${!expanded && longText ? 'line-clamp-6' : ''}`}>
+        {chunk.text}
+      </p>
+      {longText && (
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline"
+        >
+          {expanded ? 'Show less' : 'Show full chunk'}
+        </button>
+      )}
       {chunk.context && (
-        <div className="mt-2 rounded-lg border border-line bg-soft px-2.5 py-2">
-          <div className="mb-1 text-[11px] font-semibold tracking-wide text-muted uppercase">Assistant reply</div>
-          <p className="m-0 text-xs leading-relaxed break-words whitespace-pre-wrap text-ink-2">{chunk.context}</p>
+        <div className="mt-2 border-l border-line pl-2.5">
+          <div className="mb-0.5 text-[11px] font-semibold tracking-wide text-muted uppercase">Assistant reply</div>
+          <p className="m-0 max-h-40 overflow-y-auto text-xs leading-relaxed break-words whitespace-pre-wrap text-ink-2">{chunk.context}</p>
         </div>
       )}
       {chunk.urls.length > 0 && (

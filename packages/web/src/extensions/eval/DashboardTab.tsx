@@ -136,6 +136,11 @@ function DashboardControls({ pinned, fixedDatasetId, chosen, onDataset, yMetric,
   );
 }
 
+const Y_METRICS = {
+  passRate: { label: 'Pass rate', value: (a: DashboardArm) => a.passRate, fmtY: undefined, fmtYDetail: undefined },
+  meanScore: { label: 'Mean score', value: (a: DashboardArm) => a.meanScore, fmtY: (n: number) => n.toFixed(1), fmtYDetail: (n: number) => n.toFixed(2) },
+} as const;
+
 export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError }: { datasets: Dataset[]; fixedDatasetId?: string; fixedSuiteId?: string; setError: (m: string) => void }) {
   const pinned = datasets.filter((d) => d.latestVersion > 0);
   const [datasetId, setDatasetId] = useState(fixedDatasetId ?? pinned[0]?.id ?? '');
@@ -151,10 +156,9 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
 
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
-  const yOf = (a: DashboardArm) => (yMetric === 'meanScore' ? a.meanScore : a.passRate);
-  const yLabel = yMetric === 'passRate' ? 'Pass rate' : 'Mean score';
-  const costPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), yOf);
-  const speedPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null)), yOf);
+  const metric = Y_METRICS[yMetric];
+  const costPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd), metric.value);
+  const speedPoints = buildParetoPoints(data.arms, (a) => a.runId, (a) => a.name, (a) => (perPassed ? a.activeMsPerPassedTask : (a.passedTrials > 0 || a.medianActiveMs > 0 ? a.medianActiveMs : null)), metric.value);
   const paretoCost = new Set(costPoints.filter((p) => p.pareto).map((p) => p.id));
   const paretoSpeed = new Set(speedPoints.filter((p) => p.pareto).map((p) => p.id));
 
@@ -173,8 +177,8 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
       ) : (
         <>
           <div className="grid gap-4 md:grid-cols-2">
-            <ScatterCurve title="Price / Task Curve" xLabel={perPassed ? '$/passed' : '$/task'} yLabel={yLabel} points={costPoints} fmtX={fmtCost} />
-            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'time/passed' : 'p50 time'} yLabel={yLabel} points={speedPoints} fmtX={fmtDuration} />
+            <ScatterCurve title="Price / Task Curve" xLabel={perPassed ? '$/passed' : '$/task'} yLabel={metric.label} points={costPoints} fmtX={fmtCost} fmtY={metric.fmtY} fmtYDetail={metric.fmtYDetail} />
+            <ScatterCurve title="Speed / Task Curve" xLabel={perPassed ? 'time/passed' : 'p50 time'} yLabel={metric.label} points={speedPoints} fmtX={fmtDuration} fmtY={metric.fmtY} fmtYDetail={metric.fmtYDetail} />
           </div>
           <EfficiencyTable arms={data.arms} perPassed={perPassed} paretoCost={paretoCost} paretoSpeed={paretoSpeed} />
           {data.cases.length > 0 && <CaseMatrix arms={data.arms} cases={data.cases} />}
