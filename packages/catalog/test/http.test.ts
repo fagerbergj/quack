@@ -62,7 +62,7 @@ const call = async (method: string, path: string, opts: { body?: unknown; caller
     method, headers: { ...(opts.caller && { 'x-caller': JSON.stringify(opts.caller) }), ...(opts.body !== undefined && { 'content-type': opts.type ?? 'application/json' }) },
     ...(opts.body !== undefined && { body: typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body) }),
   });
-  return { status: res.status, type: res.headers.get('content-type'), body: (await res.json()) as Record<string, unknown> & { detail?: string } };
+  return { status: res.status, type: res.headers.get('content-type'), wwwAuthenticate: res.headers.get('www-authenticate'), body: (await res.json()) as Record<string, unknown> & { detail?: string } };
 };
 const k = (key: string) => encodeURIComponent(key);
 
@@ -115,7 +115,9 @@ test('a session credential reaches its own key, and a cross-session list only wi
   assert.equal((await call('GET', `/sessions/${k('sleeper:platinum:1')}`, { caller: own })).status, 404);
   for (const path of ['/sessions', '/asks', '/artifacts']) assert.equal((await call('GET', path, { caller: own })).status, 404, path);
   assert.equal((await call('GET', '/asks', { caller: { ...own, crossSession: true } })).status, 200);
-  assert.equal((await call('PATCH', `/sessions/${k('review:monorepo')}`, { caller: own, body: { title: 'x' } })).status, 401, 'never a write');
+  const deniedWrite = await call('PATCH', `/sessions/${k('review:monorepo')}`, { caller: own, body: { title: 'x' } });
+  assert.equal(deniedWrite.status, 401, 'never a write');
+  assert.equal(deniedWrite.wwwAuthenticate, 'Bearer');
   assert.equal((await call('GET', '/sessions/bad%20key')).status, 400);
   assert.equal((await call('GET', `/sessions/${k('nope:1')}`)).status, 404);
 });

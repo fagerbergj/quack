@@ -11,6 +11,7 @@ const http = serviceHttp();
 const MODES = new Set<SearchMode>(['rrf', 'fts', 'vector']);
 const SOURCE_KINDS = new Set<SourceKind>(['session', 'artifact', 'tool_result']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_PER_SESSION = 20;
 
 const isIsoDate = (v: unknown): v is string => {
   if (typeof v !== 'string' || !ISO_DATE_RE.test(v)) return false;
@@ -35,6 +36,7 @@ type ParsedSearchBody = {
   after?: string;
   before?: string;
   limit?: number;
+  maxPerSession?: number;
 };
 
 function parseIntParam(raw: string | null, fallback: number): number | undefined {
@@ -48,37 +50,55 @@ function parseSourceKind(raw: string | null): SourceKind | undefined | null {
   return SOURCE_KINDS.has(raw as SourceKind) ? (raw as SourceKind) : null;
 }
 
-function optionalSearchFilterProblem(b: Record<string, unknown>): string | undefined {
+function isIntInRange(v: unknown, min: number, max = Infinity): boolean {
+  return typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max;
+}
+
+function searchFilterSyntaxProblem(b: Record<string, unknown>): string | undefined {
   if (b.sessionKey !== undefined && (typeof b.sessionKey !== 'string' || !isSessionKey(b.sessionKey))) return 'sessionKey must be a valid session key';
   if (b.sourceKind !== undefined && !SOURCE_KINDS.has(b.sourceKind as SourceKind)) return 'sourceKind must be session, artifact, or tool_result';
   if (b.artifactKind !== undefined && typeof b.artifactKind !== 'string') return 'artifactKind must be a string';
   if (b.after !== undefined && !isIsoDate(b.after)) return 'after must be a YYYY-MM-DD date';
   if (b.before !== undefined && !isIsoDate(b.before)) return 'before must be a YYYY-MM-DD date';
-  if (b.limit !== undefined && (!Number.isInteger(b.limit) || (b.limit as number) < 1)) return 'limit must be a positive integer';
   return undefined;
 }
 
-function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | { ok: false; detail: string } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, detail: 'body must be a JSON object' };
+function searchBoundsSyntaxProblem(b: Record<string, unknown>): string | undefined {
+  if (b.limit !== undefined && !isIntInRange(b.limit, 1)) return 'limit must be a positive integer';
+  if (b.maxPerSession !== undefined && !isIntInRange(b.maxPerSession, 1, MAX_PER_SESSION)) {
+    return `maxPerSession must be an integer between 1 and ${MAX_PER_SESSION}`;
+  }
+  return undefined;
+}
+
+function searchSemanticProblem(v: ParsedSearchBody): string | undefined {
+  if (v.after && v.before && v.after > v.before) return 'after must not be later than before';
+  if (v.sourceKind === 'session' && v.artifactKind !== undefined) return 'artifactKind cannot be combined with sourceKind "session"';
+  return undefined;
+}
+
+function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | { ok: false; status: number; detail: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, status: 400, detail: 'body must be a JSON object' };
   const b = raw as Record<string, unknown>;
-  if (typeof b.query !== 'string' || !b.query.trim()) return { ok: false, detail: 'query must be a non-empty string' };
+  if (typeof b.query !== 'string' || !b.query.trim()) return { ok: false, status: 400, detail: 'query must be a non-empty string' };
   const mode = (b.mode ?? 'rrf') as SearchMode;
-  if (!MODES.has(mode)) return { ok: false, detail: 'mode must be one of rrf, fts, vector' };
-  const filterErr = optionalSearchFilterProblem(b);
-  if (filterErr) return { ok: false, detail: filterErr };
-  return {
-    ok: true,
-    value: {
-      query: b.query.trim(),
-      mode,
-      sessionKey: b.sessionKey as string | undefined,
-      sourceKind: b.sourceKind as SourceKind | undefined,
-      artifactKind: b.artifactKind as string | undefined,
-      after: b.after as string | undefined,
-      before: b.before as string | undefined,
-      limit: b.limit as number | undefined,
-    },
+  if (!MODES.has(mode)) return { ok: false, status: 400, detail: 'mode must be one of rrf, fts, vector' };
+  const syntaxErr = searchFilterSyntaxProblem(b) ?? searchBoundsSyntaxProblem(b);
+  if (syntaxErr) return { ok: false, status: 400, detail: syntaxErr };
+  const value: ParsedSearchBody = {
+    query: b.query.trim(),
+    mode,
+    sessionKey: b.sessionKey as string | undefined,
+    sourceKind: b.sourceKind as SourceKind | undefined,
+    artifactKind: b.artifactKind as string | undefined,
+    after: b.after as string | undefined,
+    before: b.before as string | undefined,
+    limit: b.limit as number | undefined,
+    maxPerSession: b.maxPerSession as number | undefined,
   };
+  const semanticErr = searchSemanticProblem(value);
+  if (semanticErr) return { ok: false, status: 422, detail: semanticErr };
+  return { ok: true, value };
 }
 
 async function readJsonBody(req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; value: unknown } | { ok: false }> {
@@ -124,6 +144,7 @@ export function createMemoryApp(
     const end = endRaw === null || endRaw === '' ? undefined : parseIntParam(endRaw, 0);
     if (start === undefined || start < 0) return sendProblem(res, 400, 'start must be a non-negative integer');
     if (endRaw !== null && endRaw !== '' && (end === undefined || end < 0)) return sendProblem(res, 400, 'end must be a non-negative integer');
+    if (db.getSession(key)?.excluded) return sendProblem(res, 410, `session ${key} is excluded from memory`);
     const window = readChunkWindow(db, key, start, end);
     if (!window) return sendProblem(res, 404, `session ${key} is not archived`);
     http.send(res, 200, window);
@@ -133,7 +154,7 @@ export function createMemoryApp(
     const parsedBody = await readJsonBody(req, res);
     if (!parsedBody.ok) return;
     const valid = parseSearchBody(parsedBody.value);
-    if (!valid.ok) return sendProblem(res, 400, valid.detail);
+    if (!valid.ok) return sendProblem(res, valid.status, valid.detail);
     const hits = await searchArchive(db, embedder, valid.value);
     http.send(res, 200, { query: valid.value.query, mode: valid.value.mode, hits });
   }

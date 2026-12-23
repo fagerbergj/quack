@@ -406,7 +406,10 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
 
   const server = createServer((req, res) => {
     const who = principalOf(req, opts.proxySecret);
-    if (!who) return sendProblem(res, 401, 'identity header without the proxy\'s proof');
+    if (!who) {
+      res.setHeader('www-authenticate', 'Bearer');
+      return sendProblem(res, 401, 'identity header without the proxy\'s proof');
+    }
     void route(req, res, who);
   });
   if (opts.refuse) server.on('connection', (socket) => { if (opts.refuse!(socket.remoteAddress)) socket.destroy(); });
@@ -473,7 +476,10 @@ function sessionListener(route: (req: IncomingMessage, res: ServerResponse, who:
   const handle = async (req: IncomingMessage, res: ServerResponse) => {
     try {
       const who = await caller(req);
-      if (!who) return sendProblem(res, 401, 'unauthorized');
+      if (!who) {
+        res.setHeader('www-authenticate', 'Bearer');
+        return sendProblem(res, 401, 'unauthorized');
+      }
       delete req.headers['x-authentik-username'];
       delete req.headers[PROXY_PROOF];
       // Routed by the normalized path the policy saw, so a `..` cannot reach a route it refused.
