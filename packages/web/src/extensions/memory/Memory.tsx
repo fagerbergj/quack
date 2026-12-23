@@ -229,6 +229,7 @@ function BackfillBanner({ stats }: { stats: MemoryStats }) {
 function BrowseBody({
   stats,
   sessions,
+  cappedTotal,
   backfilling,
   onBackfill,
   onExclude,
@@ -236,6 +237,7 @@ function BrowseBody({
 }: {
   stats: MemoryStats;
   sessions: ArchivedSession[];
+  cappedTotal?: number;
   backfilling: boolean;
   onBackfill: () => void;
   onExclude: (s: ArchivedSession) => void;
@@ -262,12 +264,13 @@ function BrowseBody({
       />
     );
   }
-  return <SessionList sessions={sessions} totalSessions={stats.totalSessions} onExclude={onExclude} onRestore={onRestore} />;
+  return <SessionList sessions={sessions} cappedTotal={cappedTotal} onExclude={onExclude} onRestore={onRestore} />;
 }
 
 function ResultsOrBrowse({
   stats,
   sessions,
+  cappedTotal,
   activeQuery,
   hits,
   searching,
@@ -279,6 +282,7 @@ function ResultsOrBrowse({
 }: {
   stats: MemoryStats;
   sessions: ArchivedSession[] | undefined;
+  cappedTotal?: number;
   activeQuery: string;
   hits: SearchHit[] | undefined;
   searching: boolean;
@@ -297,12 +301,18 @@ function ResultsOrBrowse({
     <BrowseBody
       stats={stats}
       sessions={sessions}
+      cappedTotal={cappedTotal}
       backfilling={backfilling}
       onBackfill={onBackfill}
       onExclude={onExclude}
       onRestore={onRestore}
     />
   );
+}
+
+function cappedTotalOf(scope: Scope, showExcluded: boolean, sessions: ArchivedSession[] | undefined, stats: MemoryStats): number | undefined {
+  if (scope !== 'all' || showExcluded || !sessions) return undefined;
+  return sessions.length >= SESSION_LIMIT && stats.totalSessions > sessions.length ? stats.totalSessions : undefined;
 }
 
 export function Memory(_props: { rows: Row[] | undefined }) {
@@ -413,6 +423,7 @@ export function Memory(_props: { rows: Row[] | undefined }) {
           <ResultsOrBrowse
             stats={stats}
             sessions={sessions}
+            cappedTotal={cappedTotalOf(scope, showExcluded, sessions, stats)}
             activeQuery={search.activeQuery}
             hits={search.hits}
             searching={search.searching}

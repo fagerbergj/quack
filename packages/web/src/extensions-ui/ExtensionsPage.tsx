@@ -116,7 +116,7 @@ function UnloadConfirmDialog({
   return (
     <Dialog
       labelledBy="unload-dialog-title"
-      onClose={onCancel}
+      onClose={() => { if (!busy) onCancel(); }}
       className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
     >
       <h3 id="unload-dialog-title" className="m-0 text-[15px] font-semibold text-ink">

@@ -50,7 +50,7 @@ export function SearchResults({ hits, query, onClear }: { hits: SearchHit[]; que
     <Section
       title={
         <>
-          <span>Results</span>
+          <span>Results</span>{' '}
           <span className="font-normal tabular-nums">{hits.length}</span>
         </>
       }
@@ -91,7 +91,7 @@ function SessionRow({
   const href = `#/s/${encodeURIComponent(session.sessionKey)}`;
   const showSessionBadge = session.artifactKinds.length === 0 || session.sourceKinds.includes('session');
 
-  const kinds = [...session.artifactKinds.map((k) => kindLabel(k)), ...(showSessionBadge && session.artifactKinds.length === 0 ? ['Session'] : [])];
+  const kinds = [...session.artifactKinds.map((k) => kindLabel(k)), ...(showSessionBadge ? ['Session'] : [])];
 
   return (
     <li className="px-4 py-3">
@@ -138,22 +138,21 @@ function SessionRow({
 
 export function SessionList({
   sessions,
-  totalSessions,
+  cappedTotal,
   onExclude,
   onRestore,
 }: {
   sessions: ArchivedSession[];
-  totalSessions?: number;
+  cappedTotal?: number;
   onExclude: (session: ArchivedSession) => void;
   onRestore: (session: ArchivedSession) => void;
 }) {
-  const capped = totalSessions !== undefined && totalSessions > sessions.length;
   return (
     <Section
       title={
         <>
-          <span>Archived sessions</span>
-          <span className="font-normal tabular-nums">{capped ? `${sessions.length} of ${totalSessions}` : sessions.length}</span>
+          <span>Archived sessions</span>{' '}
+          <span className="font-normal tabular-nums">{cappedTotal !== undefined ? `${sessions.length} of ${cappedTotal}` : sessions.length}</span>
         </>
       }
       label="Archived sessions"

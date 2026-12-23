@@ -195,6 +195,8 @@ describe('Memory page', () => {
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
     expect(screen.getByText('Report')).toBeInTheDocument();
     expect(screen.getByText('Note')).toBeInTheDocument();
+    // Unfiltered list below the 50-session limit shows its own count rather than "2 of 22".
+    expect(screen.getByRole('heading', { name: 'Archived sessions 2' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Actions for Standup notes' }));
     await user.click(screen.getByRole('menuitem', { name: 'Inspect chunks' }));

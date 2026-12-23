@@ -21,14 +21,19 @@ export function UndoBanner({ message, actionLabel = 'Undo', onUndo, onDismiss, a
   message: string; actionLabel?: string; onUndo: () => void; onDismiss?: () => void; autoDismissMs?: number; autoFocus?: boolean; inline?: boolean; className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
+  const dismissRef = useRef(onDismiss);
+  useEffect(() => {
+    dismissRef.current = onDismiss;
+  }, [onDismiss]);
   useEffect(() => {
     if (autoFocus) button.current?.focus();
   }, [autoFocus]);
+  const hasDismiss = Boolean(onDismiss);
   useEffect(() => {
-    if (!onDismiss || autoDismissMs <= 0) return;
-    const id = setTimeout(onDismiss, autoDismissMs);
+    if (!hasDismiss || autoDismissMs <= 0) return;
+    const id = setTimeout(() => dismissRef.current?.(), autoDismissMs);
     return () => clearTimeout(id);
-  }, [onDismiss, autoDismissMs]);
+  }, [hasDismiss, autoDismissMs]);
   const pos = inline ? 'w-fit max-w-full' : FIXED_POS;
   return (
     <div role="status" className={`${pos} flex items-center gap-2 rounded-xl border border-line-strong bg-surface py-1 pr-1.5 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
