@@ -81,11 +81,13 @@ test('PUT /rates rejects invalid or negative numbers with 422 Problem JSON and p
     });
     assert.equal(r2.status, 200);
 
-    // Recording a backdated entry preserves audit history without overriding the newer current default.
+    // Recording a backdated entry preserves audit history and returns the current effective rate.
     const rBack = await req(app, 'PUT', '/rates/local/qwen', {
       inputPerMillion: 0.8, outputPerMillion: 1.6, effectiveFrom: '2026-11-15T00:00:00Z',
     });
     assert.equal(rBack.status, 200);
+    assert.equal((rBack.data as ModelRate).inputPerMillion, 1.5);
+    assert.equal((rBack.data as ModelRate).outputPerMillion, 3.0);
 
     const models = (await req(app, 'GET', '/models')).data as { models: Array<{ modelId: string; rate?: ModelRate }>; rates: ModelRate[] };
     const current = models.models.find((m) => m.modelId === 'qwen')?.rate;
@@ -260,9 +262,14 @@ test('server-enforced wire blinding hides run and model identities until vote, r
     assert.equal(reveal1.agreement?.overlap, 1);
     assert.equal(reveal1.agreement?.exactRate, 1);
 
-    // Double voting the same pairToken returns 409 Conflict.
+    // Double voting the same pairToken or refetching a fresh token for the already-judged case returns 409 Conflict.
     const dup = await req(app, 'POST', '/ab/blind-vote', { pairToken: queue.items[0]!.pairToken, winner: 'b' });
     assert.equal(dup.status, 409);
+    const refetched = (await req(app, 'GET', `/comparisons/${cmp.id}/blind-queue`)).data as BlindQueueResponse;
+    const votedItem = refetched.items.find((i) => i.caseId === 'c1')!;
+    assert.equal(votedItem.alreadyVoted, true);
+    const dupRefetched = await req(app, 'POST', '/ab/blind-vote', { pairToken: votedItem.pairToken, winner: 'b' });
+    assert.equal(dupRefetched.status, 409);
 
     // Standalone POST /ab/blind-pair also works and rejects bad winner values with 400.
     const single = await req(app, 'POST', '/ab/blind-pair', { leftRunId: baseRun.id, rightRunId: candRun.id, caseId: 'c2' });

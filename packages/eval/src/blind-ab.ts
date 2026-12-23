@@ -44,7 +44,10 @@ async function readBlindSlot(trial: EvalTrial | undefined, ctx: BlindAbContext):
       const artifacts: BlindSlotPayload['artifacts'] = Object.fromEntries(
         Object.entries(rec.artifacts).map(([k, vs]) => [k, vs.map(({ version, content }) => ({ version, content }))]),
       );
-      return { turns: rec.turns, outcome: rec.outcome, usage: rec.usage, artifacts };
+      const outcome = 'reason' in rec.outcome && rec.outcome.reason
+        ? { status: rec.outcome.status, reason: rec.outcome.reason }
+        : { status: rec.outcome.status };
+      return { turns: rec.turns, outcome, usage: rec.usage, artifacts };
     }
   }
   if (key && ctx.readAbOutput) {
@@ -98,6 +101,11 @@ async function mintBlindPair(
   return { pairToken, caseId, title, positionA, positionB, ...(alreadyVoted !== undefined && { alreadyVoted }) };
 }
 
+function hasHumanPreference(store: EvalStore, datasetId: string, caseId: string, leftRunId: string, rightRunId: string): boolean {
+  return store.listPreferences({ datasetId, leftRunId, rightRunId })
+    .some((p) => p.caseId === caseId && (p.source ?? 'human') === 'human');
+}
+
 /** Creates one wire-blinded A/B pair backed by an opaque server-side token. */
 export async function createBlindPairForCase(
   ctx: BlindAbContext,
@@ -108,8 +116,7 @@ export async function createBlindPairForCase(
   const rightTrial = firstTrialByCase(ctx.store.listTrials(right.id)).get(input.caseId);
   if (!leftTrial || !rightTrial) throw new NotFound(`case ${input.caseId} not found in both runs`);
   const caseMeta = ctx.store.getVersionCases(left.datasetId, left.datasetVersion).find((c) => c.id === input.caseId);
-  const humanVoted = ctx.store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id })
-    .some((p) => p.caseId === input.caseId && (p.source ?? 'human') === 'human');
+  const humanVoted = hasHumanPreference(ctx.store, left.datasetId, input.caseId, left.id, right.id);
   return mintBlindPair(ctx, left, right, input.caseId, caseMeta?.title ?? input.caseId, leftTrial, rightTrial, humanVoted);
 }
 
@@ -151,6 +158,25 @@ function mapBlindWinner(winner: BlindVoteWinner, positionARunId: string, leftRun
   return winner === 'a' ? (aIsLeft ? 'left' : 'right') : (aIsLeft ? 'right' : 'left');
 }
 
+function buildVoteReveal(
+  store: EvalStore,
+  pair: { leftRunId: string; rightRunId: string; positionARunId: string; positionBRunId: string },
+  winner: BlindVoteWinner,
+): BlindVoteReveal['revealed'] {
+  const leftId = identityFor(store.getRun(pair.leftRunId)!, 'baseline');
+  const rightId = identityFor(store.getRun(pair.rightRunId)!, 'candidate');
+  const positionA = pair.positionARunId === pair.leftRunId ? leftId : rightId;
+  const positionB = pair.positionBRunId === pair.leftRunId ? leftId : rightId;
+  const winningIdentity = winner === 'tie' ? null : winner === 'a' ? positionA : positionB;
+  return {
+    positionA,
+    positionB,
+    winnerRunId: winningIdentity?.runId ?? null,
+    winnerName: winningIdentity?.runName ?? null,
+    winnerModelLabel: winningIdentity?.modelLabel ?? null,
+  };
+}
+
 /** Records a human vote against an opaque blind pair token and reveals identities + running agreement. */
 export function submitBlindVote(
   store: EvalStore,
@@ -162,36 +188,25 @@ export function submitBlindVote(
   }
   const pair = store.getBlindPair(input.pairToken);
   if (!pair) throw new NotFound('no such blind pair token');
+  if (hasHumanPreference(store, pair.datasetId, pair.caseId, pair.leftRunId, pair.rightRunId)) {
+    throw new Conflict('case has already been judged by a human');
+  }
   if (!store.markBlindPairVoted(pair.token)) throw new Conflict('blind pair has already been voted');
-  const realWinner = mapBlindWinner(winner, pair.positionARunId, pair.leftRunId);
   const preference = store.savePreference({
     datasetId: pair.datasetId,
     caseId: pair.caseId,
     leftRunId: pair.leftRunId,
     rightRunId: pair.rightRunId,
-    winner: realWinner,
+    winner: mapBlindWinner(winner, pair.positionARunId, pair.leftRunId),
     note: input.note?.trim() || undefined,
     blind: true,
     source: 'human',
   });
-  const leftRun = store.getRun(pair.leftRunId)!;
-  const rightRun = store.getRun(pair.rightRunId)!;
-  const leftId = identityFor(leftRun, 'baseline');
-  const rightId = identityFor(rightRun, 'candidate');
-  const positionA = pair.positionARunId === pair.leftRunId ? leftId : rightId;
-  const positionB = pair.positionBRunId === pair.leftRunId ? leftId : rightId;
-  const winningIdentity = winner === 'tie' ? null : winner === 'a' ? positionA : positionB;
   const prefs = store.listPreferences({ datasetId: pair.datasetId, leftRunId: pair.leftRunId, rightRunId: pair.rightRunId });
   const abBySource = summarizeAbBySource(pair.leftRunId, pair.rightRunId, prefs);
   return {
     preference,
-    revealed: {
-      positionA,
-      positionB,
-      winnerRunId: winningIdentity?.runId ?? null,
-      winnerName: winningIdentity?.runName ?? null,
-      winnerModelLabel: winningIdentity?.modelLabel ?? null,
-    },
+    revealed: buildVoteReveal(store, pair, winner),
     abBySource,
     ...(abBySource.agreement && { agreement: abBySource.agreement }),
   };

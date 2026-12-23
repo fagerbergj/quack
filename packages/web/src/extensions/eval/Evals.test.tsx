@@ -799,6 +799,72 @@ describe('Evals', () => {
     expect(within(panel).getByText('Response B · cand-v2')).toBeInTheDocument();
   });
 
+  test('unblinding a server-swapped item before voting keeps Response A label aligned with Response A content and disables alreadyVoted items', async () => {
+    routes['POST /apps/eval/comparisons'] = {
+      ...REPORT,
+      cases: [
+        { caseId: 'c1', title: 'Case One', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 },
+        { caseId: 'c2', title: 'Case Two', status: 'improved', baselinePassRate: 0, candidatePassRate: 1, baselineSessionKey: 'eval:r1:c2:0', candidateSessionKey: 'eval:r2:c2:0', baselineActiveMs: 150, candidateActiveMs: 110 },
+      ],
+    };
+    routes['GET /apps/eval/comparisons/cmp1/blind-queue'] = {
+      comparisonId: 'cmp1',
+      datasetId: 'ds1',
+      totalCases: 2,
+      votedCases: 1,
+      abBySource: REPORT.abBySource,
+      items: [
+        {
+          // Server swapped A=candidate, B=baseline while unblinded client shows A=baseline, B=candidate.
+          pairToken: 'bp_swapped_1',
+          caseId: 'c1',
+          title: 'Case One',
+          alreadyVoted: false,
+          positionA: { turns: 4, outcome: { status: 'done' }, usage: { input: 500, cacheRead: 200, output: 120 }, artifacts: { 'github.review': [{ version: 1, content: 'Server-swapped cand content' }] } },
+          positionB: { turns: 3, outcome: { status: 'done' }, usage: { input: 400, cacheRead: 100, output: 90 }, artifacts: { 'github.review': [{ version: 1, content: 'Server-swapped base content' }] } },
+        },
+        {
+          pairToken: 'bp_already_2',
+          caseId: 'c2',
+          title: 'Case Two',
+          alreadyVoted: true,
+          positionA: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 40 }, artifacts: { 'github.review': [{ version: 1, content: 'Already judged A' }] } },
+          positionB: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 45 }, artifacts: { 'github.review': [{ version: 1, content: 'Already judged B' }] } },
+        },
+      ],
+    };
+
+    render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+    await screen.findByText('judge-suite');
+    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
+    await screen.findByRole('region', { name: 'Comparison report' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start blind review' }));
+    const panel = await screen.findByRole('region', { name: 'Side-by-side A/B diff' });
+    expect(within(panel).getByText('Server-swapped cand content')).toBeInTheDocument();
+
+    // Unblind before voting -> switches to client slots (A=base-v1/Base review body, B=cand-v2/LGTM review body).
+    fireEvent.click(within(panel).getByLabelText('Blind mode'));
+    expect(await within(panel).findByText('Base review body')).toBeInTheDocument();
+    expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
+
+    // Vote on the unblinded item -> Response A MUST stay base-v1 with Base review body (not revert to server-swapped cand content).
+    fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: false }));
+    expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
+    expect(within(panel).getByText('Base review body')).toBeInTheDocument();
+    expect(within(panel).queryByText('Server-swapped cand content')).toBeNull();
+
+    // Stepping to alreadyVoted item disables voting and shows "Already judged".
+    fireEvent.click(within(panel).getByRole('button', { name: 'Next' }));
+    expect(within(panel).getByText('Case 2 of 2')).toBeInTheDocument();
+    expect(within(panel).getByRole('status')).toHaveTextContent('Already judged');
+    expect(within(panel).getByRole('button', { name: 'Prefer A' })).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Tie' })).toBeDisabled();
+    expect(within(panel).getByRole('button', { name: 'Prefer B' })).toBeDisabled();
+  });
+
   test('RunList renders Mallard Meter progress bars with trial counts and pass-so-far for running and queued arms', async () => {
     routes['GET /apps/eval/runs'] = {
       runs: [

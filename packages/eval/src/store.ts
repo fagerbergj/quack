@@ -98,12 +98,13 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     const key = modelKey(rate.provider, rate.modelId);
     const clean: ModelRate = { ...rate, effectiveFrom, updatedAt: at };
     const histId = `rate_${randomUUID().slice(0, 12)}`;
+    let latestRate: ModelRate;
     db.exec('BEGIN');
     try {
       db.prepare('INSERT INTO model_rate_history (id, model_key, provider, model_id, rates_json, effective_from, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(histId, key, rate.provider, rate.modelId, JSON.stringify(clean), effectiveFrom, at);
       const latest = db.prepare('SELECT rates_json, effective_from, created_at FROM model_rate_history WHERE model_key = ? ORDER BY effective_from DESC, rowid DESC LIMIT 1').get(key) as DbRow;
-      const latestRate = hydrateRateRow(latest);
+      latestRate = hydrateRateRow(latest);
       db.prepare(`INSERT INTO model_rates (model_key, provider, model_id, rates_json, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(model_key) DO UPDATE SET rates_json = excluded.rates_json, updated_at = excluded.updated_at`)
         .run(key, rate.provider, rate.modelId, JSON.stringify(latestRate), latestRate.updatedAt ?? at);
@@ -112,7 +113,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
       db.exec('ROLLBACK');
       throw err;
     }
-    return clean;
+    return latestRate;
   }
 
   function hydrateDataset(r: DbRow): Dataset {

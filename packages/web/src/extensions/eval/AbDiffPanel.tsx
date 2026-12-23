@@ -27,6 +27,7 @@ export type AbReviewQueue =
   | { kind: 'client'; cases: ReviewableCase[]; initialIndex: number; initialSession?: { caseId: string; base: EvalSessionRecord; cand: EvalSessionRecord } };
 
 type VoteRecord = {
+  source: 'server' | 'client';
   message: string;
   revealed?: BlindVoteReveal['revealed'];
 };
@@ -202,11 +203,14 @@ function resolveSlots(opts: {
   if (!opts.loadedSessions) return {};
   const baseId: BlindRevealIdentity = { runId: opts.baseRunId, runName: opts.baseName, modelLabel: opts.baseName, role: 'baseline' };
   const candId: BlindRevealIdentity = { runId: opts.candRunId, runName: opts.candName, modelLabel: opts.candName, role: 'candidate' };
-  const aId = opts.swapped ? candId : baseId;
-  const bId = opts.swapped ? baseId : candId;
+  const aIsCand = opts.voteRec?.source === 'client' && opts.voteRec.revealed
+    ? opts.voteRec.revealed.positionA.role === 'candidate'
+    : opts.swapped;
+  const aId = aIsCand ? candId : baseId;
+  const bId = aIsCand ? baseId : candId;
   return {
-    slotA: { slot: opts.swapped ? opts.loadedSessions.cand : opts.loadedSessions.base, identity: aId, runId: aId.runId },
-    slotB: { slot: opts.swapped ? opts.loadedSessions.base : opts.loadedSessions.cand, identity: bId, runId: bId.runId },
+    slotA: { slot: aIsCand ? opts.loadedSessions.cand : opts.loadedSessions.base, identity: aId, runId: aId.runId },
+    slotB: { slot: aIsCand ? opts.loadedSessions.base : opts.loadedSessions.cand, identity: bId, runId: bId.runId },
   };
 }
 
@@ -241,7 +245,7 @@ function useSessionPair(
 async function persistServerVote(pairToken: string, choice: BlindVoteWinner, note?: string): Promise<{ vote: VoteRecord; abBySource: AbSourceBreakdown }> {
   const res = await submitBlindVote({ pairToken, winner: choice, note });
   const message = choice === 'tie' ? 'Recorded tie' : `Recorded preference: ${res.revealed.winnerName ?? choice.toUpperCase()}`;
-  return { vote: { message, revealed: res.revealed }, abBySource: res.abBySource };
+  return { vote: { source: 'server', message, revealed: res.revealed }, abBySource: res.abBySource };
 }
 
 async function persistClientVote(
@@ -259,6 +263,7 @@ async function persistClientVote(
   const message = winId ? `Recorded preference: ${winId.runName}` : 'Recorded tie';
   return {
     vote: {
+      source: 'client',
       message,
       revealed: {
         positionA: slotA.identity!,
@@ -286,6 +291,18 @@ async function persistVote(opts: {
   if (opts.useServerBlind && opts.serverItem) return persistServerVote(opts.serverItem.pairToken, opts.choice, cleanNote);
   if (!opts.slotA?.runId || !opts.slotB?.runId || !opts.slotA.identity || !opts.slotB.identity) return undefined;
   return persistClientVote(opts.datasetId, opts.caseId, opts.choice, opts.blind, opts.slotA, opts.slotB, cleanNote);
+}
+
+function shouldUseServerBlind(entry: QueueEntry, voteRec: VoteRecord | undefined, blind: boolean): boolean {
+  if (voteRec) return voteRec.source === 'server';
+  return Boolean(entry.serverItem && (blind || !entry.reviewable));
+}
+
+function voteBarState(saving: boolean, voteRec: VoteRecord | undefined, alreadyVoted: boolean, ready: boolean) {
+  return {
+    disabled: saving || Boolean(voteRec) || alreadyVoted || !ready,
+    votedMessage: voteRec?.message ?? (alreadyVoted ? 'Already judged' : undefined),
+  };
 }
 
 export function AbDiffPanel({
@@ -316,7 +333,8 @@ export function AbDiffPanel({
 
   const entry = queueEntryAt(queue, index);
   const voteRec = votes[entry.caseId];
-  const useServerBlind = Boolean(entry.serverItem && (blind || Boolean(voteRec?.revealed) || !entry.reviewable));
+  const alreadyVoted = Boolean(entry.serverItem?.alreadyVoted);
+  const useServerBlind = shouldUseServerBlind(entry, voteRec, blind);
   const { pair: loadedSessions, loading } = useSessionPair(
     entry.reviewable,
     !useServerBlind && Boolean(entry.reviewable),
@@ -356,6 +374,7 @@ export function AbDiffPanel({
 
   const showIdentity = useServerBlind ? Boolean(voteRec?.revealed) : (!blind || Boolean(voteRec));
   const ready = !loading && Boolean(slotA && slotB);
+  const voteUi = voteBarState(saving, voteRec, alreadyVoted, ready);
 
   return (
     <div role="region" aria-label="Side-by-side A/B diff" className="flex flex-col gap-3 rounded-xl border border-line bg-soft p-3.5 text-xs">
@@ -384,8 +403,8 @@ export function AbDiffPanel({
       <VoteActionBar
         note={note}
         onNote={setNote}
-        disabled={saving || Boolean(voteRec) || !ready}
-        votedMessage={voteRec?.message}
+        disabled={voteUi.disabled}
+        votedMessage={voteUi.votedMessage}
         onVote={vote}
       />
 
