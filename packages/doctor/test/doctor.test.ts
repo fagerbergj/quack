@@ -477,6 +477,12 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
     const missing = await baseFetch('http://doctor/incidents/does-not-exist/fix-pr', { method: 'POST' });
     assert.equal(missing.status, 404);
 
+    // Operator-audience incidents are rejected with 422 instead of opening a code-fix PR session.
+    const opFp = opRes.incidents[0]!.fingerprint;
+    const opReject = await baseFetch(`http://doctor/incidents/${encodeURIComponent(opFp)}/fix-pr`, { method: 'POST' });
+    assert.equal(opReject.status, 422);
+    assert.equal(submitted.length, 0);
+
     const fixRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
     assert.equal(fixRes.status, 202);
     const fixBody = (await fixRes.json()) as { session: string; title: string };
@@ -491,8 +497,22 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
     assert.match(String(submitted[0]!.body.input), /coding:mixed-1/);
     assert.match(String(submitted[0]!.body.input), /Compaction failed: token limit exceeded/);
 
+    // Repeat fix-pr returns the existing fixSessionKey idempotently without re-submitting.
+    const repeatRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(repeatRes.status, 202);
+    assert.deepEqual(await repeatRes.json(), fixBody);
+    assert.equal(submitted.length, 1);
+
     const after = (await (await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}`)).json()) as { incident: { fixSessionKey: string | null } };
     assert.equal(after.incident.fixSessionKey, `impl:doctor-${fp}`);
+
+    // MCP doctor_summary head line includes operator and internal counts.
+    const mcpSum = await baseFetch('http://doctor/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'doctor_summary', arguments: {} } }),
+    });
+    const mcpBody = (await mcpSum.json()) as { result?: { content?: Array<{ text?: string }> } };
+    assert.match(mcpBody.result?.content?.[0]?.text ?? '', /operator=1, internal=1/);
   } finally {
     await app.stop();
   }

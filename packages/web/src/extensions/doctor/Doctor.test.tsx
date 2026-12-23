@@ -182,12 +182,16 @@ describe('DoctorPage', () => {
     const opTab = await screen.findByRole('tab', { name: /Operator health/i });
     const intTab = screen.getByRole('tab', { name: /Internal defects/i });
     expect(opTab).toHaveAttribute('aria-selected', 'true');
+    expect(opTab).toHaveAttribute('aria-controls', 'doctor-panel-operator');
     expect(intTab).toHaveAttribute('aria-selected', 'false');
+    expect(intTab).not.toHaveAttribute('aria-controls');
     expect(within(intTab).getByText('1')).toBeInTheDocument();
 
     // ArrowRight switches from Operator health to Internal defects per WAI-ARIA APG tabs.
     fireEvent.keyDown(opTab, { key: 'ArrowRight' });
     expect(intTab).toHaveAttribute('aria-selected', 'true');
+    expect(intTab).toHaveAttribute('aria-controls', 'doctor-panel-internal');
+    expect(opTab).not.toHaveAttribute('aria-controls');
     await waitFor(() => expect(screen.getByText('model: Model or compaction fault')).toBeInTheDocument());
     expect(screen.queryByText('Live probes')).not.toBeInTheDocument();
 
@@ -197,6 +201,63 @@ describe('DoctorPage', () => {
 
     const progressLink = await screen.findByRole('link', { name: 'Fix in progress' });
     expect(progressLink).toHaveAttribute('href', '#/s/impl%3Adoctor-fp_model');
+  });
+
+  it('routes auth and non-Exa quota incidents to Secrets even when excerpt mentions model', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('apps/doctor/probe') && init?.method === 'POST') return new Response(JSON.stringify({ probes: [] }), { status: 200 });
+      if (url.includes('apps/doctor/summary')) {
+        return new Response(JSON.stringify({
+          scannedSessions: 2, silentSuccessSessions: 0, openTotal: 2, openCritical: 2, openWarn: 0, openOperator: 2, openInternal: 0, incidents: [],
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/incidents')) {
+        return new Response(JSON.stringify({
+          incidents: [
+            {
+              fingerprint: 'fp_auth_model',
+              category: 'auth',
+              audience: 'operator',
+              severity: 'critical',
+              tool: 'api_call',
+              title: 'Anthropic API key expired',
+              sampleExcerpt: '401 Unauthorized calling model claude-sonnet',
+              firstSeen: 1000,
+              lastSeen: 2000,
+              count: 1,
+              sessionCount: 1,
+              silentSuccessCount: 0,
+              status: 'open',
+              fixSessionKey: null,
+            },
+            {
+              fingerprint: 'fp_quota_other',
+              category: 'quota',
+              audience: 'operator',
+              severity: 'warn',
+              tool: 'openai_image',
+              title: 'OpenAI billing limit reached',
+              sampleExcerpt: '402 Payment Required for image model',
+              firstSeen: 1000,
+              lastSeen: 1500,
+              count: 1,
+              sessionCount: 1,
+              silentSuccessCount: 0,
+              status: 'open',
+              fixSessionKey: null,
+            },
+          ],
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DoctorPage />);
+    await waitFor(() => expect(screen.getByText('Anthropic API key expired')).toBeInTheDocument());
+    const links = screen.getAllByRole('link', { name: 'Update API key' });
+    expect(links).toHaveLength(2);
+    for (const link of links) expect(link).toHaveAttribute('href', '#/settings/secrets');
   });
 });
 

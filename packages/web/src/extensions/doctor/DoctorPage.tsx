@@ -63,12 +63,20 @@ const PROBE_ACTIONS: Record<string, ContextualAction> = {
 };
 
 const OPERATOR_ACTION_RULES: ReadonlyArray<{ test: (inc: DoctorIncident, hay: string) => boolean; action: ContextualAction }> = [
-  { test: (i, h) => i.tool === 'web_search' || i.category === 'quota' || /\bexa\b/i.test(h), action: { label: 'Update API key', href: '#/settings/extensions/research?field=exaApiKey' } },
-  { test: (i, h) => i.tool.startsWith('gmail_') || i.tool.startsWith('calendar_') || /\bgoogle\b|gmail|calendar/i.test(h), action: { label: 'Reconnect Google', href: '#/settings/extensions/google' } },
-  { test: (i, h) => i.tool.startsWith('github') || i.tool.startsWith('gh_') || /\bgithub\b/i.test(h), action: { label: 'Configure GitHub', href: '#/settings/extensions/github?field=appId' } },
-  { test: (i, h) => i.tool.startsWith('remarkable') || /\bremarkable\b/i.test(h), action: { label: 'Configure reMarkable', href: '#/settings/extensions/remarkable?field=url' } },
-  { test: (i, h) => i.tool.startsWith('provider:') || i.category === 'model_fault' || /\bollama\b|llm-swap|\bprovider\b|\bmodel\b/i.test(h), action: { label: 'Configure models', href: '#/settings/models' } },
+  { test: (i) => i.tool === 'web_search', action: { label: 'Update API key', href: '#/settings/extensions/research?field=exaApiKey' } },
+  { test: (i) => i.tool.startsWith('gmail_') || i.tool.startsWith('calendar_'), action: { label: 'Reconnect Google', href: '#/settings/extensions/google' } },
+  { test: (i) => i.tool.startsWith('github') || i.tool.startsWith('gh_'), action: { label: 'Configure GitHub', href: '#/settings/extensions/github?field=appId' } },
+  { test: (i) => i.tool.startsWith('remarkable'), action: { label: 'Configure reMarkable', href: '#/settings/extensions/remarkable?field=url' } },
+  { test: (i) => i.tool.startsWith('provider:'), action: { label: 'Configure models', href: '#/settings/models' } },
   { test: (i) => i.category === 'auth', action: { label: 'Update API key', href: '#/settings/secrets' } },
+  { test: (i, h) => i.category === 'quota' && /\bexa\b/i.test(h), action: { label: 'Update API key', href: '#/settings/extensions/research?field=exaApiKey' } },
+  { test: (i) => i.category === 'quota', action: { label: 'Update API key', href: '#/settings/secrets' } },
+  { test: (i) => i.category === 'model_fault', action: { label: 'Configure models', href: '#/settings/models' } },
+  { test: (_i, h) => /\bexa\b/i.test(h), action: { label: 'Update API key', href: '#/settings/extensions/research?field=exaApiKey' } },
+  { test: (_i, h) => /\bgoogle\b|gmail|calendar/i.test(h), action: { label: 'Reconnect Google', href: '#/settings/extensions/google' } },
+  { test: (_i, h) => /\bgithub\b/i.test(h), action: { label: 'Configure GitHub', href: '#/settings/extensions/github?field=appId' } },
+  { test: (_i, h) => /\bremarkable\b/i.test(h), action: { label: 'Configure reMarkable', href: '#/settings/extensions/remarkable?field=url' } },
+  { test: (_i, h) => /\bollama\b|llm-swap|\bprovider\b|\bmodel\b/i.test(h), action: { label: 'Configure models', href: '#/settings/models' } },
 ];
 
 const EXCERPT_RULES: ReadonlyArray<[RegExp, (m: RegExpExecArray) => string]> = [
@@ -178,7 +186,7 @@ function AudienceTabs({
         type="button"
         role="tab"
         aria-selected={tab === 'operator'}
-        aria-controls="doctor-panel-operator"
+        aria-controls={tab === 'operator' ? 'doctor-panel-operator' : undefined}
         tabIndex={tab === 'operator' ? 0 : -1}
         onClick={() => onChange('operator')}
         className={cls}
@@ -191,7 +199,7 @@ function AudienceTabs({
         type="button"
         role="tab"
         aria-selected={tab === 'internal'}
-        aria-controls="doctor-panel-internal"
+        aria-controls={tab === 'internal' ? 'doctor-panel-internal' : undefined}
         tabIndex={tab === 'internal' ? 0 : -1}
         onClick={() => onChange('internal')}
         className={cls}

@@ -135,12 +135,14 @@ export function createDoctorApp(
   async function handleFixPr(fp: string, res: ServerResponse) {
     const inc = db.getIncident(fp);
     if (!inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+    if (inc.audience !== 'internal') return sendProblem(res, 422, 'fix-pr is only for internal defects');
+    const title = `Fix: ${inc.title}`;
+    if (inc.fixSessionKey) return http.send(res, 202, { session: inc.fixSessionKey, title });
     const occurrences = db.listOccurrences(inc.fingerprint, 5);
     const evidence = occurrences.length
       ? occurrences.map((o) => `- session \`${o.sessionKey}\` (${o.tool}, ${o.outcome}): ${o.excerpt}`).join('\n')
       : `- sample (${inc.tool}): ${inc.sampleExcerpt}`;
     const session = `impl:doctor-${inc.fingerprint}`;
-    const title = `Fix: ${inc.title}`;
     const input = [
       `Load the implementer skill and investigate and fix the defect in \`fagerbergj/quack\` for doctor incident \`${inc.fingerprint}\` ("${inc.title}", category: ${inc.category}, severity: ${inc.severity}, tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions).`,
       `Verbatim evidence and affected session keys:\n${evidence}`,
@@ -152,7 +154,7 @@ export function createDoctorApp(
       ctx.fetch,
     );
     if (!reply.ok) return sendProblem(res, 502, `could not start fix session: HTTP ${reply.status}`);
-    db.setFixSession(inc.fingerprint, session, now());
+    if (!db.setFixSession(inc.fingerprint, session, now())) return sendProblem(res, 500, 'could not persist fix session');
     http.send(res, 202, { session, title });
   }
 
