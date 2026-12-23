@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { DiagnosticCategory, DiagnosticEvent, DiagnosticSeverity } from './types.ts';
+import type { DiagnosticCategory, DiagnosticEvent, DiagnosticSeverity, IncidentAudience } from './types.ts';
+
+export const OPERATOR_CATEGORIES: readonly DiagnosticCategory[] = ['auth', 'quota', 'connection', 'sandbox_env'];
+const OPERATOR_CATEGORY_SET = new Set<DiagnosticCategory>(OPERATOR_CATEGORIES);
+
+/** Maps a diagnostic category to its primary remediation audience (`operator` config/env vs `internal` code/model defects). */
+export function classifyAudience(category: DiagnosticCategory): IncidentAudience {
+  return OPERATOR_CATEGORY_SET.has(category) ? 'operator' : 'internal';
+}
 
 export type ExportedTranscriptEntry = {
   kind: string;

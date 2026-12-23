@@ -9,6 +9,7 @@ export type DiagnosticCategory =
   | 'loop_guard';
 
 export type DiagnosticSeverity = 'critical' | 'warn' | 'info';
+export type IncidentAudience = 'operator' | 'internal';
 export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
 export type ProbeStatus = 'ok' | 'warn' | 'error' | 'na';
 
@@ -34,6 +35,7 @@ export type SessionScanInput = {
 export type DoctorIncident = {
   fingerprint: string;
   category: DiagnosticCategory;
+  audience: IncidentAudience;
   severity: DiagnosticSeverity;
   tool: string;
   title: string;
@@ -46,6 +48,7 @@ export type DoctorIncident = {
   status: IncidentStatus;
   ackNote: string | null;
   ackedAt: number | null;
+  fixSessionKey: string | null;
 };
 
 export type DoctorOccurrence = {

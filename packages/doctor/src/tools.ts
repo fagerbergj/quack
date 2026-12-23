@@ -15,6 +15,8 @@ export type DoctorToolDeps = {
     openTotal: number;
     openCritical: number;
     openWarn: number;
+    openOperator: number;
+    openInternal: number;
     incidents: DoctorIncident[];
   };
   evidence: (opts: { fingerprint?: string; sessionKey?: string; limit?: number }) => {
@@ -60,7 +62,7 @@ export const DOCTOR_TOOL_INFOS: readonly McpToolInfo[] = [
 const iso = (ms: number) => new Date(ms).toISOString();
 
 function formatSummary(s: ReturnType<DoctorToolDeps['summary']>): string {
-  const head = `Doctor summary: scanned=${s.scannedSessions} sessions (silentSuccess=${s.silentSuccessSessions}), open=${s.openTotal} (critical=${s.openCritical}, warn=${s.openWarn})`;
+  const head = `Doctor summary: scanned=${s.scannedSessions} sessions (silentSuccess=${s.silentSuccessSessions}), open=${s.openTotal} (critical=${s.openCritical}, warn=${s.openWarn}, operator=${s.openOperator}, internal=${s.openInternal})`;
   if (!s.incidents.length) return `${head}\nNo open incidents.`;
   const lines = s.incidents.map((i) =>
     `- [${i.severity}] ${i.fingerprint} (${i.category}) ${i.title} | count=${i.count} sessions=${i.sessionCount} silent=${i.silentSuccessCount} last=${iso(i.lastSeen)}\n  sample: ${i.sampleExcerpt}`,

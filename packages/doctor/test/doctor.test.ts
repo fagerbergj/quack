@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { inProcessFetch, type AppContext, type DomainEvent } from '@quack/sdk';
 import { createDoctorApp } from '../src/app.ts';
-import { classifyError, extractDiagnostics, fingerprintError } from '../src/classify.ts';
+import { classifyAudience, classifyError, extractDiagnostics, fingerprintError } from '../src/classify.ts';
 import { openDoctorDb } from '../src/db.ts';
+import { manifest } from '../src/manifest.ts';
 import { runProbes } from '../src/probes.ts';
 import { doctorReportKind } from '../src/report.ts';
 
@@ -349,4 +354,166 @@ test('extractDiagnostics ignores routine coding noise while surfacing real sandb
     real.events.filter((e) => e.category === 'sandbox_env').map((e) => e.title),
     ['Git author identity not configured', 'Missing command in sandbox: curl', 'Missing module in sandbox: react'],
   );
+});
+
+test('classifyAudience splits operator config/env categories from internal code/model defects', () => {
+  for (const cat of ['auth', 'quota', 'connection', 'sandbox_env'] as const) {
+    assert.equal(classifyAudience(cat), 'operator', `${cat} should route to operator`);
+  }
+  for (const cat of ['model_fault', 'judge_outage', 'tool_error', 'loop_guard'] as const) {
+    assert.equal(classifyAudience(cat), 'internal', `${cat} should route to internal`);
+  }
+});
+
+test('openDoctorDb migrates legacy DB without fix_session_key, splits audiences, and persists fixSessionKey', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-doctor-migrate-'));
+  const dbPath = join(dir, 'doctor.sqlite');
+  try {
+    // Seed a pre-v2 database lacking the fix_session_key column.
+    const legacy = new DatabaseSync(dbPath);
+    legacy.exec(`
+      CREATE TABLE scanned_sessions (session_key TEXT PRIMARY KEY, content_hash TEXT NOT NULL, outcome TEXT NOT NULL, silent_success INTEGER NOT NULL DEFAULT 0, error_count INTEGER NOT NULL DEFAULT 0, scanned_at INTEGER NOT NULL);
+      CREATE TABLE incidents (fingerprint TEXT PRIMARY KEY, category TEXT NOT NULL, severity TEXT NOT NULL, tool TEXT NOT NULL, title TEXT NOT NULL, sample_excerpt TEXT NOT NULL, first_seen INTEGER NOT NULL, last_seen INTEGER NOT NULL, count INTEGER NOT NULL DEFAULT 1, session_count INTEGER NOT NULL DEFAULT 1, silent_success_count INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'open', ack_note TEXT, acked_at INTEGER, updated_at INTEGER NOT NULL);
+      CREATE TABLE occurrences (id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT NULL, session_key TEXT NOT NULL, tool TEXT NOT NULL, excerpt TEXT NOT NULL, excerpt_hash TEXT NOT NULL, outcome TEXT NOT NULL, seen_at INTEGER NOT NULL, UNIQUE(fingerprint, session_key, excerpt_hash));
+    `);
+    legacy.prepare(`
+      INSERT INTO incidents (fingerprint, category, severity, tool, title, sample_excerpt, first_seen, last_seen, count, session_count, silent_success_count, status, updated_at)
+      VALUES ('fp_legacy_op', 'quota', 'critical', 'web_search', 'Exa quota', '402 Payment Required', 1000, 1000, 1, 1, 0, 'open', 1000)
+    `).run();
+    legacy.close();
+
+    const db = openDoctorDb(dbPath);
+    try {
+      const legacyInc = db.getIncident('fp_legacy_op')!;
+      assert.equal(legacyInc.audience, 'operator');
+      assert.equal(legacyInc.fixSessionKey, null);
+
+      db.recordSessionScan({
+        sessionKey: 's:internal-1', contentHash: 'hi1', outcome: 'failed', silentSuccess: false, scannedAt: 2000,
+        events: [{ fingerprint: 'fp_int', category: 'model_fault', severity: 'critical', tool: 'model', title: 'Compaction crash', excerpt: 'Compaction failed: token limit', seenAt: 2000 }],
+      });
+      assert.equal(db.setFixSession('fp_int', 'impl:doctor-fp_int', 2500), true);
+      assert.equal(db.getIncident('fp_int')?.fixSessionKey, 'impl:doctor-fp_int');
+
+      const opList = db.listIncidents({ audience: 'operator' });
+      const intList = db.listIncidents({ audience: 'internal' });
+      assert.deepEqual(opList.map((i) => i.fingerprint), ['fp_legacy_op']);
+      assert.deepEqual(intList.map((i) => i.fingerprint), ['fp_int']);
+
+      const sum = db.summary();
+      assert.equal(sum.openOperator, 1);
+      assert.equal(sum.openInternal, 1);
+      assert.equal(sum.openTotal, 2);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('createDoctorApp filters incidents by audience, reports openOperator/openInternal, and launches fix-pr sessions', async () => {
+  const submitted: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let listener: ((session: string, event: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  const distFetch: typeof fetch = async (url, init) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'coding:mixed-1', agent: 'quack', title: 'Mixed run', lastActivity: '2026-12-22T12:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required' }] }] },
+          { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'model', isError: true, content: [{ type: 'text', text: 'Compaction failed: token limit exceeded' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200 });
+    }
+    if (u.includes('/invocations')) {
+      const raw = typeof init?.body === 'string' ? init.body : '{}';
+      submitted.push({ url: u, body: JSON.parse(raw) as Record<string, unknown> });
+      return new Response(JSON.stringify({ submissionId: 'sub-fix', status: 'placed' }), { status: 202 });
+    }
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+  const ctx: AppContext = {
+    settings: {},
+    dbPath: ':memory:',
+    distributorUrl: 'http://dist.local',
+    fetch: distFetch,
+    peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: {}, extensions: {} } as never,
+    env: {},
+    subscribe: (fn) => { listener = fn as never; return () => {}; },
+    emit: () => {},
+  };
+  const app = createDoctorApp(ctx, { probeFetch: async () => new Response('{}', { status: 200 }), now: () => 1700000010000 });
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    listener!('coding:mixed-1', { type: 'run.ended', data: { outcome: 'failed', failedSteps: [] } });
+    await app.waitIdle();
+
+    const sum = (await (await baseFetch('http://doctor/summary')).json()) as { openOperator: number; openInternal: number; openTotal: number };
+    assert.equal(sum.openTotal, 2);
+    assert.equal(sum.openOperator, 1);
+    assert.equal(sum.openInternal, 1);
+
+    const opRes = (await (await baseFetch('http://doctor/incidents?audience=operator')).json()) as { incidents: Array<{ fingerprint: string; audience: string; category: string }> };
+    const intRes = (await (await baseFetch('http://doctor/incidents?audience=internal')).json()) as { incidents: Array<{ fingerprint: string; audience: string; category: string; title: string; fixSessionKey: string | null }> };
+    assert.equal(opRes.incidents.length, 1);
+    assert.equal(opRes.incidents[0]!.audience, 'operator');
+    assert.equal(intRes.incidents.length, 1);
+    assert.equal(intRes.incidents[0]!.audience, 'internal');
+    assert.equal(intRes.incidents[0]!.fixSessionKey, null);
+
+    const badAudience = await baseFetch('http://doctor/incidents?audience=unknown');
+    assert.equal(badAudience.status, 400);
+
+    const fp = intRes.incidents[0]!.fingerprint;
+    // Manifest pages must expose the fix-pr route for the distributor proxy.
+    assert.ok(manifest.pages?.some((p) => p.method === 'POST' && p.path instanceof RegExp && p.path.test(`/incidents/${fp}/fix-pr`)));
+
+    const wrongMethod = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`);
+    assert.equal(wrongMethod.status, 405);
+
+    const missing = await baseFetch('http://doctor/incidents/does-not-exist/fix-pr', { method: 'POST' });
+    assert.equal(missing.status, 404);
+
+    // Operator-audience incidents are rejected with 422 instead of opening a code-fix PR session.
+    const opFp = opRes.incidents[0]!.fingerprint;
+    const opReject = await baseFetch(`http://doctor/incidents/${encodeURIComponent(opFp)}/fix-pr`, { method: 'POST' });
+    assert.equal(opReject.status, 422);
+    assert.equal(submitted.length, 0);
+
+    const fixRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(fixRes.status, 202);
+    const fixBody = (await fixRes.json()) as { session: string; title: string };
+    assert.equal(fixBody.session, `impl:doctor-${fp}`);
+    assert.equal(fixBody.title, `Fix: ${intRes.incidents[0]!.title}`);
+
+    assert.equal(submitted.length, 1);
+    assert.ok(submitted[0]!.url.includes(`/sessions/${encodeURIComponent(`impl:doctor-${fp}`)}/invocations?agent=quack`));
+    assert.equal(submitted[0]!.body.title, `Fix: ${intRes.incidents[0]!.title}`);
+    assert.match(String(submitted[0]!.body.input), /implementer/);
+    assert.match(String(submitted[0]!.body.input), /fagerbergj\/quack/);
+    assert.match(String(submitted[0]!.body.input), /coding:mixed-1/);
+    assert.match(String(submitted[0]!.body.input), /Compaction failed: token limit exceeded/);
+
+    // Repeat fix-pr returns the existing fixSessionKey idempotently without re-submitting.
+    const repeatRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(repeatRes.status, 202);
+    assert.deepEqual(await repeatRes.json(), fixBody);
+    assert.equal(submitted.length, 1);
+
+    const after = (await (await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}`)).json()) as { incident: { fixSessionKey: string | null } };
+    assert.equal(after.incident.fixSessionKey, `impl:doctor-${fp}`);
+
+    // MCP doctor_summary head line includes operator and internal counts.
+    const mcpSum = await baseFetch('http://doctor/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'doctor_summary', arguments: {} } }),
+    });
+    const mcpBody = (await mcpSum.json()) as { result?: { content?: Array<{ text?: string }> } };
+    assert.match(mcpBody.result?.content?.[0]?.text ?? '', /operator=1, internal=1/);
+  } finally {
+    await app.stop();
+  }
 });

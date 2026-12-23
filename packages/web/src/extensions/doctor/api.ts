@@ -1,12 +1,14 @@
 import { apiFetch, json } from '../../api.ts';
 
 export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
+export type IncidentAudience = 'operator' | 'internal';
 
 export type DoctorIncident = {
   fingerprint: string;
   title: string;
   tool: string;
   category: string;
+  audience: IncidentAudience;
   severity: 'critical' | 'warn' | 'info';
   status: IncidentStatus;
   sampleExcerpt: string;
@@ -15,6 +17,7 @@ export type DoctorIncident = {
   count: number;
   sessionCount: number;
   silentSuccessCount: number;
+  fixSessionKey?: string | null;
 };
 
 export type DoctorOccurrence = {
@@ -38,6 +41,8 @@ export type DoctorSummary = {
   openTotal: number;
   openCritical: number;
   openWarn: number;
+  openOperator: number;
+  openInternal: number;
 };
 
 export type DoctorReportData = {
@@ -71,8 +76,13 @@ export const parseDoctorReport = (content?: string): DoctorReportData | undefine
 export const getDoctorSummary = async (windowHours?: number): Promise<DoctorSummary> =>
   json(await apiFetch(`apps/doctor/summary${windowHours ? `?windowHours=${windowHours}` : ''}`));
 
-export const listDoctorIncidents = async (status?: IncidentStatus): Promise<{ incidents: DoctorIncident[] }> =>
-  json(await apiFetch(`apps/doctor/incidents${status ? `?status=${status}` : ''}`));
+export const listDoctorIncidents = async (status?: IncidentStatus, audience?: IncidentAudience): Promise<{ incidents: DoctorIncident[] }> => {
+  const params = new URLSearchParams();
+  if (status) params.set('status', status);
+  if (audience) params.set('audience', audience);
+  const qs = params.toString();
+  return json(await apiFetch(`apps/doctor/incidents${qs ? `?${qs}` : ''}`));
+};
 
 export const getDoctorIncident = async (fp: string): Promise<{ incident: DoctorIncident; occurrences: DoctorOccurrence[] }> =>
   json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}`));
@@ -82,6 +92,9 @@ export const ackDoctorIncident = async (fp: string, status: IncidentStatus, note
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ status, ...(note ? { note } : {}) }),
   }));
+
+export const fixDoctorIncidentPr = async (fp: string): Promise<{ session: string; title: string }> =>
+  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' }));
 
 export const runDoctorProbes = async (): Promise<{ probes: DoctorProbeResult[] }> =>
   json(await apiFetch('apps/doctor/probe', { method: 'POST' }));
