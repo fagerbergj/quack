@@ -221,7 +221,7 @@ export function openDoctorDb(dbPath: string) {
     return res.changes > 0;
   }
 
-  function setFixSession(fingerprint: string, sessionKey: string, atMs: number): boolean {
+  function setFixSession(fingerprint: string, sessionKey: string | null, atMs: number): boolean {
     const res = db.prepare('UPDATE incidents SET fix_session_key = ?, updated_at = ? WHERE fingerprint = ?')
       .run(sessionKey, atMs, fingerprint);
     return res.changes > 0;

@@ -19,7 +19,10 @@ export function appsGateway(apps: Record<string, App>, sessionOf: (token: string
     if (!name) return false;
     const presented = sessionToken(req);
     const session = presented === undefined ? undefined : sessionOf(presented);
-    if (presented !== undefined && session === undefined) return sendProblem(res, 401, 'unauthorized'), true;
+    if (presented !== undefined && session === undefined) {
+      res.setHeader('www-authenticate', 'Bearer');
+      return sendProblem(res, 401, 'unauthorized'), true;
+    }
     // The resolved session rides on the request so the app can scope a session's call to the caller's own data; a client-presented value never does.
     if (session === undefined) delete req.headers[SESSION_CALL_HEADER];
     else req.headers[SESSION_CALL_HEADER] = session;
@@ -30,7 +33,10 @@ export function appsGateway(apps: Record<string, App>, sessionOf: (token: string
     if (!app || !`${target.pathname}/`.startsWith(`${mount}/`)) return sendProblem(res, 404, 'no such app'), true;
     const path = target.pathname.slice(mount.length) || '/';
     const refusal = await refuse(app, name, session, req.method ?? 'GET', path, granted);
-    if (refusal) return sendProblem(res, refusal[0], refusal[1]), true;
+    if (refusal) {
+      if (refusal[0] === 401) res.setHeader('www-authenticate', 'Bearer');
+      return sendProblem(res, refusal[0], refusal[1]), true;
+    }
     req.url = `${path}${target.search}`;
     await app.handle(req, res).catch((err) => sendFailure(res, err));
     return true;

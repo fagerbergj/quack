@@ -126,7 +126,7 @@ const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
               role="tab"
               aria-selected={selected}
               onClick={() => setActive(i)}
-              className={`focus-ring min-h-9 flex-none cursor-pointer rounded-[8px] border-0 px-3 py-1.5 text-[13px] transition sm:min-h-[30px] ${
+              className={`focus-ring min-h-9 flex-none cursor-pointer rounded-[8px] border-0 px-3 py-1.5 text-[13px] transition focus-visible:outline-offset-[-2px] sm:min-h-[30px] ${
                 selected ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink'
               }`}
             >

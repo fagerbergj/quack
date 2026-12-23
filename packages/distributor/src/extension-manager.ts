@@ -551,8 +551,10 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       if (builtinDeps.length) {
         throw new ExtensionError(403, `cannot cascade remove ${name}: required by built-in extension ${builtinDeps.join(', ')}`, builtinDeps);
       }
-      for (const target of [...dependents, name]) await purgeExtensionLocked(target);
-      saveState();
+      for (const target of [...dependents, name]) {
+        await purgeExtensionLocked(target);
+        saveState();
+      }
       return snapshot();
     });
   }
