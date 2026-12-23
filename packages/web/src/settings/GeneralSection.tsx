@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { isDecisionApi } from '@quack/sdk/config-schema';
 import { listModels } from '../api.ts';
 import { BottomBarSetting } from '../BottomBarSetting.tsx';
 import { NotificationsSetting } from '../NotificationsSetting.tsx';
@@ -30,9 +31,10 @@ function applyTheme(choice: ThemeChoice) {
 function availableModels(snapshot: ConfigSnapshot): string[] {
   const out: string[] = [];
   for (const p of snapshot.providers) {
+    const defaultApi = p.apis?.[0] ?? p.api ?? 'openai-completions';
     const hidden = new Set(p.hide);
-    for (const modelId of Object.keys(p.models)) {
-      if (!hidden.has(modelId)) out.push(`${p.id}/${modelId}`);
+    for (const [modelId, def] of Object.entries(p.models)) {
+      if (!hidden.has(modelId) && !isDecisionApi(def.api ?? defaultApi)) out.push(`${p.id}/${modelId}`);
     }
   }
   return out;

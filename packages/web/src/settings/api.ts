@@ -3,6 +3,7 @@ import type {
   ConfigFieldDef,
   ConfigSnapshot,
   ExtensionConfigView,
+  ProviderApi,
   ProviderConfigView,
   ProviderModelDef,
   ProviderTestResult,
@@ -28,6 +29,7 @@ export type {
   ExtensionConfigView,
   ExtensionGraphResponse,
   ExtensionNode,
+  ProviderApi,
   ProviderConfigView,
   ProviderModelDef,
   ProviderTestResult,
@@ -54,6 +56,7 @@ export type ProviderWritePayload = {
   name?: string;
   baseUrl: string;
   api?: string;
+  apis?: ProviderApi[];
   capacity?: number | null;
   models?: Record<string, ProviderModelDef>;
   hide?: string[];

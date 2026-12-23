@@ -7,6 +7,7 @@ export type CliResult = { data: unknown; text: string; streamed?: boolean; next?
 export type ConfigOpts = {
   url?: string;
   name?: string;
+  api?: string;
   env?: string;
   file?: string;
   stdin?: boolean;
@@ -22,7 +23,7 @@ export const CONFIG_USAGE = 'config [list | set <scope>.<key> <value> | secret s
 export const ONBOARD_USAGE = 'onboard --url <url> [--id local] [--model M] [--permissions auto|ask] [--api-key-env VAR | --api-key-file PATH | --api-key-stdin]';
 
 const SECRET_USAGE = 'config secret set <scope>.<key> (--env <VAR> | --file <PATH> | --stdin) | rm <scope>.<key>';
-const PROVIDER_USAGE = 'config provider list | add <id> --url <url> [--name N] [--api-key-env VAR | --api-key-file PATH | --api-key-stdin] | test <id> | rm <id>';
+const PROVIDER_USAGE = 'config provider list | add <id> --url <url> [--name N] [--api P1,P2] [--api-key-env VAR | --api-key-file PATH | --api-key-stdin] | test <id> | rm <id>';
 
 const usageError = (m: string) => new ApiError(m, -1);
 
@@ -278,7 +279,8 @@ async function providerAdd(c: Client, [id]: string[], o: ConfigOpts, out: CliOut
   if (!id || !o.url) throw usageError(`usage: quack ${PROVIDER_USAGE}`);
   const baseUrl = httpUrl(o.url);
   const apiKey = await providerApiKey(o, out);
-  const data = await c.saveProvider(id, { ...(o.name && { name: o.name }), baseUrl, ...(apiKey && { apiKey }) });
+  const apis = o.api ? o.api.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+  const data = await c.saveProvider(id, { ...(o.name && { name: o.name }), baseUrl, ...(apis?.length && { apis }), ...(apiKey && { apiKey }) });
   const keyNote = data.provider.apiKey ? ` (${secretRefSummary(data.provider.apiKey)})` : '';
   return { data, text: `saved provider ${id}: ${data.provider.baseUrl}${keyNote}` };
 }

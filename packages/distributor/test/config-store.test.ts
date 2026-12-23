@@ -475,3 +475,40 @@ test('openConfigStore automatically recovers from an interrupted auto master-key
   assert.equal(existsSync(nextPath), false);
   recovered.close();
 });
+
+test('multi-protocol providers persist apis, synthesize deployment apis, and detect decision/embedding capabilities in testProvider', async () => {
+  const dataDir = makeTempDir('quack-cfg-multi-proto-');
+  const store = openConfigStore({
+    dataDir,
+    manifests: SAMPLE_MANIFESTS,
+    env: {},
+    fetch: async () =>
+      new Response(JSON.stringify({
+        data: [
+          { id: 'chat-m', context_length: 65536, supported_parameters: ['tools'] },
+          { id: 'clef', context_length: 16384, capabilities: { decisions: true }, architecture: { output_modalities: ['decisions'] } },
+          { id: 'embed-m', context_length: 4096, capabilities: { embeddings: true } },
+        ],
+      }), { status: 200 }),
+  });
+
+  const saved = store.upsertProvider('local', {
+    name: 'Local Multi',
+    baseUrl: 'http://localhost:11436/v1',
+    apis: ['openai-completions', 'systemone', 'openai-decisions'],
+    models: {
+      'chat-m': { contextWindow: 65536 },
+      clef: { api: 'systemone', contextWindow: 16384 },
+    },
+  });
+  assert.deepEqual(saved.apis, ['openai-completions', 'systemone', 'openai-decisions']);
+  assert.equal(saved.api, 'openai-completions');
+
+  const dep = store.toDeploymentFile();
+  assert.deepEqual(dep.providers.local?.apis, ['openai-completions', 'systemone', 'openai-decisions']);
+
+  const testRes = await store.testProvider({ id: 'local', baseUrl: 'http://localhost:11436/v1' });
+  assert.equal(testRes.ok, true);
+  assert.deepEqual(testRes.models.map((m) => [m.id, Boolean(m.decision)]), [['chat-m', false], ['clef', true]]);
+  store.close();
+});

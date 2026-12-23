@@ -26,7 +26,9 @@ export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
 export {
+  isDecisionApi,
   isDeniedEnvVar,
+  PROVIDER_APIS,
   validateConfigValue,
   validateSecretWrite,
   type ConfigCategory,
@@ -36,6 +38,7 @@ export {
   type ExtensionConfigHookContext,
   type ExtensionConfigView,
   type MasterKeyStatus,
+  type ProviderApi,
   type ProviderConfigView,
   type ProviderModelDef,
   type ProviderTestResult,

@@ -6,6 +6,7 @@ import {
   HttpError,
   isDeniedEnvVar,
   openSqlite,
+  PROVIDER_APIS,
   validateConfigValue,
   validateSecretWrite,
   type ConfigFieldDef,
@@ -14,6 +15,7 @@ import {
   type ExtensionConfigView,
   type ExtensionManifest,
   type MasterKeyStatus,
+  type ProviderApi,
   type ProviderConfigView,
   type ProviderModelDef,
   type ProviderTestResult,
@@ -88,7 +90,7 @@ const MAX_TEST_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_LISTED_MODELS = 2_000;
 const MAX_PROVIDER_MODELS = 500;
 const MAX_MODEL_ID_LEN = 120;
-const ALLOWED_PROVIDER_APIS = new Set(['openai-completions', 'systemone']);
+const ALLOWED_PROVIDER_APIS = new Set<string>(PROVIDER_APIS);
 const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 const SAFE_EXTENSION_HOST_ENV = [
   'PATH',
@@ -126,6 +128,7 @@ export type ProviderUpsertInput = {
   name?: string;
   baseUrl: string;
   api?: string | null;
+  apis?: ProviderApi[] | null;
   capacity?: number | null;
   models?: Record<string, ProviderModelDef>;
   hide?: string[];
@@ -156,7 +159,8 @@ export type SynthesizedDeployment = DeploymentFile & {
   providers: Record<string, {
     baseUrl: string;
     apiKeyEnv?: string;
-    api?: string;
+    api?: ProviderApi;
+    apis?: ProviderApi[];
     capacity?: number;
     models?: Record<string, ProviderModelDef>;
     hide?: string[];
@@ -362,12 +366,23 @@ async function readBoundedText(res: Response, maxBytes: number): Promise<string>
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
+function isListedEmbedding(item: Record<string, unknown>): boolean {
+  return isPlainObject(item.capabilities) && item.capabilities.embeddings === true;
+}
+
+function isListedDecision(item: Record<string, unknown>): boolean {
+  if (isPlainObject(item.capabilities) && item.capabilities.decisions === true) return true;
+  return isPlainObject(item.architecture)
+    && Array.isArray(item.architecture.output_modalities)
+    && item.architecture.output_modalities.includes('decisions');
+}
+
 function parseListedModels(body: unknown): ProviderTestResult['models'] {
   const data = isPlainObject(body) && Array.isArray(body.data) ? body.data : [];
   const out: ProviderTestResult['models'] = [];
   for (const item of data) {
     if (out.length >= MAX_LISTED_MODELS) break;
-    if (!isPlainObject(item) || typeof item.id !== 'string') continue;
+    if (!isPlainObject(item) || typeof item.id !== 'string' || isListedEmbedding(item)) continue;
     const metaCtx = isPlainObject(item.meta) ? item.meta.n_ctx : undefined;
     const contextWindow = [item.context_window, item.context_length, item.max_model_len, metaCtx]
       .map(positiveFinite)
@@ -377,10 +392,12 @@ function parseListedModels(body: unknown): ProviderTestResult['models'] {
       : Array.isArray(item.supported_parameters)
         ? item.supported_parameters.includes('tools')
         : undefined;
+    const decision = isListedDecision(item);
     out.push({
       id: item.id,
       ...(contextWindow !== undefined && { contextWindow }),
       ...(toolsSupported !== undefined && { toolsSupported }),
+      ...(decision && { decision: true }),
     });
   }
   return out;
@@ -398,6 +415,9 @@ function validatePricingObject(modelId: string, field: string, value: unknown): 
 
 function validateModelDef(modelId: string, def: unknown): void {
   if (!isPlainObject(def)) throw new ConfigError(400, `model ${modelId} definition must be an object`);
+  if (def.api !== undefined && (typeof def.api !== 'string' || !ALLOWED_PROVIDER_APIS.has(def.api))) {
+    throw new ConfigError(400, `model ${modelId}.api must be one of ${PROVIDER_APIS.join(', ')}`);
+  }
   for (const numField of ['contextWindow', 'maxTokens', 'thinkingBudget'] as const) {
     const v = def[numField];
     if (v !== undefined && positiveFinite(v) === undefined) {
@@ -428,17 +448,40 @@ function validateProviderModels(models: unknown): Record<string, ProviderModelDe
   return { ...clean };
 }
 
+function parseStoredApis(raw: string | null): ProviderApi[] {
+  if (!raw) return ['openai-completions'];
+  const list = raw.split(',').map((s) => s.trim()).filter((s): s is ProviderApi => ALLOWED_PROVIDER_APIS.has(s));
+  return list.length ? [...new Set(list)] : ['openai-completions'];
+}
+
+function parseInputApis(input: ProviderUpsertInput): string | null {
+  if (input.apis !== undefined && input.apis !== null) {
+    if (!Array.isArray(input.apis) || input.apis.length === 0) {
+      throw new ConfigError(400, `apis must be a non-empty list of ${PROVIDER_APIS.join(', ')}`);
+    }
+    const clean: ProviderApi[] = [];
+    for (const item of input.apis) {
+      if (typeof item !== 'string' || !ALLOWED_PROVIDER_APIS.has(item.trim())) {
+        throw new ConfigError(400, `apis entries must be one of ${PROVIDER_APIS.join(', ')}`);
+      }
+      const val = item.trim() as ProviderApi;
+      if (!clean.includes(val)) clean.push(val);
+    }
+    return clean.join(',');
+  }
+  if (input.api === undefined || input.api === null) return null;
+  if (typeof input.api !== 'string') throw new ConfigError(400, 'api must be a string');
+  const parts = input.api.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  for (const p of parts) {
+    if (!ALLOWED_PROVIDER_APIS.has(p)) throw new ConfigError(400, `api must be one of ${PROVIDER_APIS.join(', ')}`);
+  }
+  return [...new Set(parts)].join(',');
+}
+
 function assertProviderOptionalFields(input: ProviderUpsertInput): string | null {
   if (input.name !== undefined && typeof input.name !== 'string') throw new ConfigError(400, 'name must be a string');
-  let api: string | null = null;
-  if (input.api !== undefined && input.api !== null) {
-    if (typeof input.api !== 'string') throw new ConfigError(400, 'api must be a string');
-    const trimmed = input.api.trim();
-    if (trimmed && !ALLOWED_PROVIDER_APIS.has(trimmed)) {
-      throw new ConfigError(400, 'api must be "openai-completions" or "systemone"');
-    }
-    api = trimmed || null;
-  }
+  const api = parseInputApis(input);
   if (input.capacity !== undefined && input.capacity !== null) {
     if (typeof input.capacity !== 'number' || !Number.isInteger(input.capacity) || input.capacity <= 0) {
       throw new ConfigError(400, 'capacity must be a positive integer');
@@ -764,11 +807,13 @@ export function openConfigStore(opts: ConfigStoreOptions) {
 
   function toProviderView(row: ProviderRow): ProviderConfigView {
     const secretRow = getSecretStmt.get(`provider:${row.id}`, 'apiKey') as SecretRow | undefined;
+    const apis = parseStoredApis(row.api);
     return {
       id: row.id,
       name: row.name,
       baseUrl: row.base_url,
-      ...(row.api ? { api: row.api } : {}),
+      ...(row.api ? { api: apis[0] } : {}),
+      apis,
       ...(row.capacity !== null ? { capacity: row.capacity } : {}),
       models: sanitizeObjectMap<ProviderModelDef>(JSON.parse(row.models_json)),
       hide: JSON.parse(row.hide_json) as string[],
@@ -1092,9 +1137,10 @@ export function openConfigStore(opts: ConfigStoreOptions) {
       const models = sanitizeObjectMap<ProviderModelDef>(JSON.parse(row.models_json));
       const hide = JSON.parse(row.hide_json) as string[];
       const hasKey = resolveSecret(`provider:${row.id}`, 'apiKey') !== undefined;
+      const apis = parseStoredApis(row.api);
       providersMap[row.id] = {
         baseUrl: row.base_url,
-        ...(row.api ? { api: row.api } : {}),
+        ...(apis.length > 1 ? { apis } : row.api ? { api: apis[0] } : {}),
         ...(row.capacity !== null ? { capacity: row.capacity } : {}),
         ...(Object.keys(models).length > 0 ? { models } : {}),
         ...(hide.length > 0 ? { hide } : {}),

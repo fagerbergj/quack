@@ -1,12 +1,14 @@
 import { useState } from 'react';
+import { isDecisionApi, PROVIDER_APIS } from '@quack/sdk/config-schema';
 import { Dialog } from '../Dialog.tsx';
-import { Badge, Button, Card, EmptyState, Field, Section, Select, ToggleChip } from '../ui/index.ts';
+import { Badge, Button, Card, EmptyState, Field, Section, ToggleChip } from '../ui/index.ts';
 import {
   deleteProvider,
   errMsg,
   testProvider,
   upsertProvider,
   type ConfigSnapshot,
+  type ProviderApi,
   type ProviderConfigView,
   type ProviderModelDef,
   type ProviderTestResult,
@@ -21,13 +23,13 @@ export type ProviderPreset = {
   id: string;
   name: string;
   baseUrl: string;
-  api: string;
+  api: ProviderApi;
 };
 
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { key: 'local', label: 'Local OpenAI-compatible', id: 'local', name: 'Local', baseUrl: 'http://localhost:11434/v1', api: 'openai-completions' },
-  { key: 'anthropic', label: 'Anthropic', id: 'anthropic', name: 'Anthropic', baseUrl: 'https://api.anthropic.com', api: 'anthropic-messages' },
-  { key: 'openai', label: 'OpenAI', id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' },
+  { key: 'openai', label: 'OpenAI-compatible cloud', id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', api: 'openai-completions' },
+  { key: 'decision', label: 'Decision (System One)', id: 'decision', name: 'Decision', baseUrl: 'http://localhost:11434/v1', api: 'systemone' },
   { key: 'custom', label: 'Custom', id: '', name: '', baseUrl: '', api: 'openai-completions' },
 ];
 
@@ -59,11 +61,19 @@ function sameOrigin(a: string, b: string): boolean {
   }
 }
 
-const API_FORMATS: ReadonlyArray<readonly [string, string]> = [
-  ['openai-completions', 'OpenAI-compatible (chat completions)'],
-  ['openai-responses', 'OpenAI Responses API'],
-  ['anthropic-messages', 'Anthropic Messages API'],
-];
+const API_LABELS: Record<ProviderApi, string> = {
+  'openai-completions': 'OpenAI completions',
+  systemone: 'System One',
+  'openai-decisions': 'OpenAI Decisions',
+  'llama-cpp-classify': 'llama.cpp Classify',
+  'pi-decision': 'Pi Decision',
+};
+
+function resolvedApis(p?: ProviderConfigView): ProviderApi[] {
+  if (p?.apis?.length) return [...p.apis];
+  if (p?.api && (PROVIDER_APIS as readonly string[]).includes(p.api)) return [p.api as ProviderApi];
+  return ['openai-completions'];
+}
 
 function keyStatusLabel(ref?: SecretRef): { text: string; tone: 'neutral' | 'success' | 'warning' } {
   if (!ref) return { text: 'No API key', tone: 'neutral' };
@@ -115,7 +125,7 @@ type Draft = {
   id: string;
   name: string;
   baseUrl: string;
-  api: string;
+  apis: ProviderApi[];
   capacity: string;
   models: Record<string, ProviderModelDef>;
   hide: string[];
@@ -127,7 +137,7 @@ function draftFromProvider(p?: ProviderConfigView): Draft {
     id: p?.id ?? '',
     name: p?.name ?? '',
     baseUrl: p?.baseUrl ?? '',
-    api: p?.api ?? 'openai-completions',
+    apis: resolvedApis(p),
     capacity: p?.capacity !== undefined ? String(p.capacity) : '',
     models: p ? { ...p.models } : {},
     hide: p ? [...p.hide] : [],
@@ -140,7 +150,7 @@ function isProviderDirty(draft: Draft, original?: ProviderConfigView): boolean {
   return (
     draft.name !== original.name ||
     draft.baseUrl !== original.baseUrl ||
-    draft.api !== (original.api ?? 'openai-completions') ||
+    draft.apis.join(',') !== resolvedApis(original).join(',') ||
     draft.capacity !== origCap ||
     JSON.stringify(draft.models) !== JSON.stringify(original.models) ||
     JSON.stringify(draft.hide) !== JSON.stringify(original.hide)
@@ -257,9 +267,17 @@ function ProviderEditor({
   const openAdvanced = Boolean(highlightField && /\.(capacity|api|hide)$/.test(highlightField));
 
   const applyPreset = (preset: ProviderPreset) => {
-    setDraft((d) => ({ ...d, id: preset.id, name: preset.name, baseUrl: preset.baseUrl, api: preset.api }));
+    setDraft((d) => ({ ...d, id: preset.id, name: preset.name, baseUrl: preset.baseUrl, apis: [preset.api] }));
     setTestResult(null);
     setError('');
+  };
+
+  const toggleProtocol = (proto: ProviderApi) => {
+    setDraft((d) => {
+      const has = d.apis.includes(proto);
+      if (has && d.apis.length === 1) return d;
+      return { ...d, apis: has ? d.apis.filter((a) => a !== proto) : [...d.apis, proto] };
+    });
   };
 
   const runTest = async () => {
@@ -268,7 +286,7 @@ function ProviderEditor({
     setTesting(true);
     setError('');
     try {
-      const res = await testProvider(buildProviderTestPayload(baseUrl, draft.api, draft.apiKeyDraft, provider));
+      const res = await testProvider(buildProviderTestPayload(baseUrl, draft.apis[0] ?? 'openai-completions', draft.apiKeyDraft, provider));
       setTestResult(res);
     } catch (err) {
       setError(errMsg(err));
@@ -281,8 +299,13 @@ function ProviderEditor({
     if (!testResult?.models.length) return;
     setDraft((d) => {
       const nextModels = { ...d.models };
+      const decisionProto = d.apis.find((a) => isDecisionApi(a));
       for (const m of testResult.models) {
-        nextModels[m.id] = { ...nextModels[m.id], ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}) };
+        nextModels[m.id] = {
+          ...nextModels[m.id],
+          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+          ...(m.decision && decisionProto ? { api: decisionProto } : {}),
+        };
       }
       return { ...d, models: nextModels };
     });
@@ -301,7 +324,7 @@ function ProviderEditor({
       const next = await upsertProvider(id, {
         name: draft.name.trim() || id,
         baseUrl,
-        api: draft.api,
+        apis: draft.apis,
         capacity: cap,
         models: draft.models,
         hide: draft.hide,
@@ -321,7 +344,7 @@ function ProviderEditor({
     const next = await upsertProvider(provider.id, {
       name: provider.name,
       baseUrl: provider.baseUrl,
-      api: provider.api,
+      apis: resolvedApis(provider),
       capacity: provider.capacity ?? null,
       models: provider.models,
       hide: provider.hide,
@@ -334,7 +357,7 @@ function ProviderEditor({
 
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
-      {isNew && <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.api} onSelect={applyPreset} />}
+      {isNew && <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.apis[0] ?? 'openai-completions'} onSelect={applyPreset} />}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <Field label="Provider ID" value={draft.id} disabled={!isNew} placeholder="my-provider" onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))} className="w-full font-mono" />
@@ -376,13 +399,21 @@ function ProviderEditor({
           <span className="chev inline-block transition-transform" aria-hidden="true">▸</span>
           Advanced
         </summary>
-        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <Select label="API format" value={draft.api} onChange={(e) => setDraft((d) => ({ ...d, api: e.target.value }))} className="w-full">
-            {API_FORMATS.map(([val, lbl]) => (
-              <option key={val} value={val}>{lbl}</option>
-            ))}
-          </Select>
-          <Field label="Concurrency capacity" type="number" min={1} value={draft.capacity} placeholder="Unlimited" onChange={(e) => setDraft((d) => ({ ...d, capacity: e.target.value }))} className="w-full" />
+        <div className="mt-3 flex flex-col gap-3">
+          <div className="flex flex-col gap-1.5">
+            <span className="text-xs font-medium text-ink-2">Protocols</span>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="API protocols">
+              {PROVIDER_APIS.map((proto) => (
+                <ToggleChip key={proto} active={draft.apis.includes(proto)} onToggle={() => toggleProtocol(proto)}>
+                  {API_LABELS[proto]}
+                </ToggleChip>
+              ))}
+            </div>
+            <span className="text-xs text-muted">
+              Select all wire protocols this endpoint serves (chat completions and/or decision models).
+            </span>
+          </div>
+          <Field label="Concurrency capacity" type="number" min={1} value={draft.capacity} placeholder="Unlimited" onChange={(e) => setDraft((d) => ({ ...d, capacity: e.target.value }))} className="w-full sm:max-w-[220px]" />
         </div>
       </details>
 
@@ -483,6 +514,9 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[14.5px] font-semibold text-ink">{p.name}</span>
                         <Badge tone="neutral" className="font-mono text-[11px]">{p.id}</Badge>
+                        {resolvedApis(p).map((proto) => (
+                          <Badge key={proto} tone="neutral" className="text-[11px]">{API_LABELS[proto]}</Badge>
+                        ))}
                         <Badge tone={keyInfo.tone} className="text-[11px]">{keyInfo.text}</Badge>
                         <span className="text-xs text-muted tabular-nums">
                           {modelCount} {modelCount === 1 ? 'model' : 'models'}
