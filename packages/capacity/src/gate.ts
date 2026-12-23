@@ -55,6 +55,8 @@ const MIN_BEAT_MS = 1000;
 const HELD_TIMEOUT_MS = 60_000;
 // Re-reads the service's capacity map periodically so live config reloads take effect without extra calls per turn.
 const LIMITS_TTL_MS = 30_000;
+const REBUCKET = Symbol('rebucket');
+type AcquireResult = Held | undefined | typeof REBUCKET;
 
 /** A run's leases on model endpoints: one per model call in flight, and one per endpoint kept between generations until the run ends or waits. */
 export class CapacityGate {
@@ -63,7 +65,7 @@ export class CapacityGate {
   #leases: Held[] = [];
   #calls = new Set<GatedCall>();
   // A shared call's pending lease per endpoint, which the round's other shared calls wait for instead of queueing their own.
-  #taking = new Map<string, Promise<Held | undefined>>();
+  #taking = new Map<string, Promise<AcquireResult>>();
   // Releases go out in order and land before the next acquire, so a reused holder name is never released after its new grant.
   #releasing = Promise.resolve();
   #downUntil = 0;
@@ -80,12 +82,12 @@ export class CapacityGate {
   // The first lease keeps the session's holder name, so a restarted process takes its old place back.
   #holder = (l: Held) => (l.idx ? `${this.#o.holder}#${l.idx}` : this.#o.holder);
 
-  async #loadLimits(signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+  async #loadLimits(signal?: AbortSignal, force = false): Promise<Record<string, number> | undefined> {
     if (!this.#o.client.capacity) return undefined;
     const now = this.#o.clock.now();
-    if (this.#limits && now - this.#limits.at < LIMITS_TTL_MS) return this.#limits.map;
-    if (!this.#loadingLimits) {
-      this.#loadingLimits = this.#o.client.capacity(signal)
+    if (!force && this.#limits && now - this.#limits.at < LIMITS_TTL_MS) return this.#limits.map;
+    if (force || !this.#loadingLimits) {
+      const pending = this.#o.client.capacity(signal)
         .then((map) => ((this.#limits = { at: this.#o.clock.now(), map }), map))
         .catch((err) => {
           if (signal?.aborted) throw signal.reason;
@@ -94,14 +96,15 @@ export class CapacityGate {
           this.#warned = true;
           return undefined;
         })
-        .finally(() => { this.#loadingLimits = undefined; });
+        .finally(() => { if (this.#loadingLimits === pending) this.#loadingLimits = undefined; });
+      this.#loadingLimits = pending;
     }
     return this.#loadingLimits;
   }
 
-  async #resolve(endpoint: string, signal?: AbortSignal): Promise<string | undefined> {
+  async #resolve(endpoint: string, signal?: AbortSignal, force = false): Promise<string | undefined> {
     if (!this.#o.client.capacity || !endpoint.includes('/')) return endpoint;
-    const limits = await this.#loadLimits(signal);
+    const limits = await this.#loadLimits(signal, force);
     return limits ? resolveCapacityBucket(endpoint, limits) : undefined;
   }
 
@@ -112,8 +115,17 @@ export class CapacityGate {
     this.#calls.add(call);
     try {
       if (this.#o.clock.now() >= this.#downUntil) {
-        const bucket = this.#o.client.capacity && endpoint.includes('/') ? await this.#resolve(endpoint, signal) : endpoint;
-        if (bucket) call.lease = await (shared ? this.#share(bucket, signal) : this.#lease(bucket, signal));
+        if (this.#o.client.capacity && endpoint.includes('/')) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const bucket = await this.#resolve(endpoint, signal);
+            if (!bucket) break;
+            const got = await (shared ? this.#share(bucket, signal, endpoint) : this.#lease(bucket, signal, false, endpoint));
+            if (got !== REBUCKET) { call.lease = got; break; }
+          }
+        } else {
+          const got = await (shared ? this.#share(endpoint, signal) : this.#lease(endpoint, signal));
+          if (got !== REBUCKET) call.lease = got;
+        }
       }
     } catch (err) {
       this.#calls.delete(call);
@@ -162,16 +174,17 @@ export class CapacityGate {
   }
 
   // Every shared call rides a granted lease, the one it took included; with none held, the first takes one and the rest wait for it.
-  async #share(endpoint: string, signal?: AbortSignal): Promise<Held | undefined> {
+  async #share(endpoint: string, signal?: AbortSignal, rawEndpoint?: string): Promise<AcquireResult> {
     const ours = this.#leases.filter((l) => l.granted && l.endpoint === endpoint);
     const held = ours.find(free) ?? ours[0];
     if (held) return this.#ride(held, signal);
     const pending = this.#taking.get(endpoint);
     if (pending) {
       const got = await pending.catch(() => undefined);
+      if (got === REBUCKET) return REBUCKET;
       return got && this.#leases.includes(got) ? this.#ride(got, signal) : undefined;
     }
-    const taking = this.#lease(endpoint, signal, true).then((l) => l && Object.assign(l, { busy: false, rides: 1 }));
+    const taking = this.#lease(endpoint, signal, true, rawEndpoint).then((l) => (l && l !== REBUCKET ? Object.assign(l, { busy: false, rides: 1 }) : l));
     this.#taking.set(endpoint, taking);
     try {
       return await taking;
@@ -210,7 +223,7 @@ export class CapacityGate {
 
   // A run keeps one slot per gated endpoint until it ends or waits: gating a second provider the judge or decide uses
   // would park a slot there for every judging run.
-  async #lease(endpoint: string, signal?: AbortSignal, shared = false): Promise<Held | undefined> {
+  async #lease(endpoint: string, signal?: AbortSignal, shared = false, rawEndpoint?: string): Promise<AcquireResult> {
     const idle = this.#leases.find((l) => free(l) && l.endpoint === endpoint);
     if (idle) return Object.assign(idle, { busy: true });
     // Pushed before the first await, so a concurrent call takes the next index.
@@ -218,7 +231,7 @@ export class CapacityGate {
     const lease: Held = { idx, endpoint, busy: true, rides: 0, riders: [], stopBeat: () => {} };
     this.#leases.push(lease);
     try {
-      const got = await this.#acquire(lease, signal);
+      const got = await this.#acquire(lease, signal, rawEndpoint);
       // Decided at the grant, not the take: a wait that opened while this take queued still lends it; a spare it adopted stays the run's.
       if (shared && got === lease && this.#waiting) lease.lent = true;
       if (got) return got;
@@ -274,9 +287,9 @@ export class CapacityGate {
   }
 
   // Undefined when no lease was taken (service down, cut, or its run ended); the generation goes ungated.
-  async #acquire(lease: Held, signal?: AbortSignal): Promise<Held | undefined> {
+  async #acquire(lease: Held, signal?: AbortSignal, rawEndpoint?: string): Promise<AcquireResult> {
     try {
-      return await this.#poll(lease, signal);
+      return await this.#poll(lease, signal, rawEndpoint);
     } finally {
       this.#queued.delete(lease);
       this.#publish();
@@ -294,8 +307,17 @@ export class CapacityGate {
     this.#o.setWait(all.length ? { ...first } : null);
   }
 
+  // Re-checks limits when a per-model acquire queues so a removed override does not deadlock behind a kept provider lease.
+  async #bucketChanged(lease: Held, rawEndpoint: string | undefined, signal?: AbortSignal): Promise<boolean> {
+    if (!rawEndpoint || !rawEndpoint.includes('/') || !this.#o.client.capacity) return false;
+    const fresh = await this.#resolve(rawEndpoint, signal, true);
+    if (fresh === lease.endpoint) return false;
+    await this.#drop(lease);
+    return true;
+  }
+
   // Each acquire after the first is held by the service until the place it reports changes, so nothing here polls.
-  async #poll(lease: Held, signal?: AbortSignal): Promise<Held | undefined> {
+  async #poll(lease: Held, signal?: AbortSignal, rawEndpoint?: string): Promise<AcquireResult> {
     const cut = new AbortController();
     lease.cut = () => cut.abort();
     const stop = signal ? AbortSignal.any([signal, cut.signal]) : cut.signal;
@@ -332,6 +354,7 @@ export class CapacityGate {
           this.#beat(lease, r);
           return lease;
         }
+        if (ahead === undefined && await this.#bucketChanged(lease, rawEndpoint, signal)) return REBUCKET;
         ahead = r.ahead;
         this.#queue(lease, ahead);
       }

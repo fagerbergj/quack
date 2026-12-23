@@ -1,5 +1,6 @@
 import { contentText, type ClassifierModel, type MutableModels, type ThinkingLevel, type Tool } from '@earendil-works/pi-ai';
 import { obj, oneOf, str } from '@earendil-works/pi-schema';
+import { withGenerationGate } from '@quack/sdk';
 import { resolveEvalSessionDir } from './agent-runner.ts';
 import { abWinRateOf, modelKey } from './rates.ts';
 import { readSession } from './record.ts';
@@ -278,7 +279,7 @@ async function classifyPairPass(
   const req = { state: { task, candidateA: outA, candidateB: outB }, questions: CLASSIFY_QUESTION };
   if (JSON.stringify(req).length / BYTES_PER_TOKEN > classifier.maxInputTokens) return undefined;
   try {
-    const res = await models.classify(classifier.model, req, { signal, maxRetries: 0 });
+    const res = await withGenerationGate(classifier.model.provider, classifier.model.id, signal, () => models.classify(classifier.model, req, { signal, maxRetries: 0 }));
     if (res.stopReason !== 'stop') return undefined;
     const ans = res.answers.better as { type?: string; probabilities?: Record<string, number> } | undefined;
     return ans?.type === 'choice' ? topChoice(ans.probabilities, classifier.act) : undefined;
@@ -310,11 +311,11 @@ async function judgePass(
     '',
     'Call record_verdict with winner ("A", "B", or "TIE") and a concise reason.',
   ].join('\n');
-  const reply = await models.completeSimple(model, {
+  const reply = await withGenerationGate(judge.provider, judge.modelId, signal, () => models.completeSimple(model, {
     systemPrompt: SYSTEM_PROMPT,
     messages: [{ role: 'user', content: prompt, timestamp: Date.now() }],
     tools: [VERDICT_TOOL],
-  }, { signal, ...(reasoning !== 'off' && { reasoning }) });
+  }, { signal, ...(reasoning !== 'off' && { reasoning }) }));
   if (reply.stopReason === 'error') throw new Error(reply.errorMessage ?? 'judge model error');
   const verdict = extractVerdictFromReply(reply.content);
   if (!verdict) throw new Error('judge model did not return a valid record_verdict response');

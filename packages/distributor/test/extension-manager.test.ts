@@ -7,7 +7,8 @@ import { Readable, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { inProcessFetch, type ExtensionManifest } from '@quack/sdk';
 import { appStream } from '../src/apps.ts';
-import { createExtensionManager, detectInstalledPackageName, resolvePackageEntry, type PackageInstaller } from '../src/extension-manager.ts';
+import { openConfigStore } from '../src/config-store.ts';
+import { appManifestNames, createExtensionManager, detectInstalledPackageName, resolvePackageEntry, type PackageInstaller } from '../src/extension-manager.ts';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
 
@@ -295,4 +296,47 @@ test('loadedNames includes session-only extensions alongside mounted apps', asyn
   assert.equal(loaded.has('with-app'), true);
   await mgr.stopAll();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('first-time configuration reload mounts a deferred app extension with its newly saved settings', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ext-deferred-'));
+  dirs.push(dir);
+  const seenSettings: unknown[] = [];
+  const deferredApp: ExtensionManifest = {
+    name: 'deferred-app',
+    description: 'Deferred until configured',
+    configSchema: [{ key: 'league', label: 'League', kind: 'string', required: true }],
+    settings: (raw) => (raw && typeof raw === 'object' && typeof (raw as { league?: unknown }).league === 'string' ? [] : ['league is required']),
+    app: (ctx) => {
+      seenSettings.push(ctx.settings);
+      return { handle: async () => false, stop: async () => {} };
+    },
+  };
+  const sessionOnly: ExtensionManifest = { name: 'session-only', description: 'Tools only', session: () => [] };
+  const all = [deferredApp, sessionOnly];
+  const store = openConfigStore({ dataDir: dir, manifests: () => all, env: {} });
+  let mgrRef: Awaited<ReturnType<typeof createExtensionManager>> | undefined;
+  const appDeployment = () => store.toDeploymentFile(appManifestNames(mgrRef?.manifests ?? all));
+  // Initial boot: deferred-app is absent from deployment.extensions (unconfigured) and not explicitly unloaded.
+  const mgr = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: {} },
+    getDeployment: appDeployment,
+    builtinManifests: all,
+    distributorUrl: 'http://distributor.local',
+    distributor: async () => {},
+    stream: appStream(async () => new Set()),
+  });
+  mgrRef = mgr;
+  assert.equal(mgr.loadedNames().has('deferred-app'), false);
+  assert.equal(appManifestNames(all).has('session-only'), false);
+
+  // Saving config for the first time and triggering reload must supply the new settings and mount the app.
+  store.setExtensionConfig('deferred-app', { values: { league: '12345' } });
+  await mgr.reload('deferred-app');
+  assert.equal(mgr.loadedNames().has('deferred-app'), true);
+  assert.deepEqual(seenSettings, [{ league: '12345' }]);
+
+  await mgr.stopAll();
+  store.close();
 });

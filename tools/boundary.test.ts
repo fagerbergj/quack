@@ -42,11 +42,31 @@ test('manifest requires, optional, and peers form an acyclic graph over installe
 });
 
 // Root @quack/sdk loads Node-only modules (node:async_hooks, node:sqlite) at module top level, crashing the browser bundle.
+const RUNTIME_ROOT_SDK_IMPORT = /\bimport\s+(?!type\b)[^;]*from\s+['"]@quack\/sdk['"]|\bimport\s+['"]@quack\/sdk['"]|\bexport\s+(?!type\b)(?:\*|\{[^}]*\})\s*from\s+['"]@quack\/sdk['"]|\bimport\s*\(\s*['"`]@quack\/sdk['"`]\s*\)|\brequire\s*\(\s*['"`]@quack\/sdk['"`]\s*\)/;
+
 test('packages/web never runtime-imports root @quack/sdk (use import type or browser-safe subpaths)', () => {
+  for (const bad of [
+    "import { x } from '@quack/sdk';",
+    "import '@quack/sdk';",
+    "export * from '@quack/sdk';",
+    "export { x } from '@quack/sdk';",
+    "const m = await import('@quack/sdk');",
+    'const m = await import(`@quack/sdk`);',
+    "const m = require('@quack/sdk');",
+  ]) {
+    assert.ok(RUNTIME_ROOT_SDK_IMPORT.test(bad), `expected guard to catch: ${bad}`);
+  }
+  for (const ok of [
+    "import type { ExtensionManifest } from '@quack/sdk';",
+    "export type { ExtensionManifest } from '@quack/sdk';",
+    "import { defaultProviderApi } from '@quack/sdk/config-schema';",
+  ]) {
+    assert.ok(!RUNTIME_ROOT_SDK_IMPORT.test(ok), `expected guard to allow: ${ok}`);
+  }
   const webSrc = join(packages, 'web', 'src');
   const offenders = readdirSync(webSrc, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile() && /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
-    .filter((e) => /\bimport\s+(?!type\b)[^;]*from\s+['"]@quack\/sdk['"]/.test(readFileSync(join(e.parentPath, e.name), 'utf8')))
+    .filter((e) => RUNTIME_ROOT_SDK_IMPORT.test(readFileSync(join(e.parentPath, e.name), 'utf8')))
     .map((e) => join(e.parentPath, e.name));
   assert.deepEqual(offenders, []);
 });
