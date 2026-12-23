@@ -2,7 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import type { AssistantMessage, Message, ToolResultMessage } from '@earendil-works/pi-ai';
 import { Thumbs, type Img } from './Attach.tsx';
 import { EXTENSIONS } from './extensions/index.ts';
-import { ledger, LedgerItem } from './Artifacts.tsx';
+import { ledger, ledgerId, LedgerItem } from './Artifacts.tsx';
 import type { AutoApproved, SealedArtifact } from './api.ts';
 import type { MarkOf } from './delivered.ts';
 import { Args } from './JsonView.tsx';
@@ -194,12 +194,12 @@ function UserRow({ m, meta }: { m: Message; meta: Meta }) {
   );
 }
 
-type RowProps = { item: Item; meta: Meta; load: Load; running: boolean; onOpen: (a: SealedArtifact) => void; markOf?: MarkOf };
+type RowProps = { item: Item; meta: Meta; load: Load; running: boolean; viewing: boolean; onOpen: (a: SealedArtifact) => void; markOf?: MarkOf };
 
-function RowView({ item, meta, load, running, onOpen, markOf }: RowProps): ReactNode {
+function RowView({ item, meta, load, running, viewing, onOpen, markOf }: RowProps): ReactNode {
   switch (item.k) {
     case 'user': return <UserRow m={item.m} meta={meta} />;
-    case 'artifact': return <LedgerItem a={item.a} round={item.round} draft={item.draft} running={running} onOpen={onOpen} markOf={markOf} />;
+    case 'artifact': return <LedgerItem a={item.a} round={item.round} draft={item.draft} running={running} viewing={viewing} onOpen={onOpen} markOf={markOf} />;
     case 'compact': return <Compacted m={item.m} />;
     case 'subagent': return <SubagentResult m={item.m} ok={item.ok} />;
     case 'prose': return <article aria-label="Assistant" className="min-w-0 text-[14.5px] leading-relaxed text-ink"><Markdown text={item.text} /></article>;
@@ -211,7 +211,7 @@ function RowView({ item, meta, load, running, onOpen, markOf }: RowProps): React
 }
 
 // Every commit resends the transcript as fresh objects, so a row compares its item by value: only the streaming row and changed ones render.
-const Row = memo(RowView, (p, n) => same(p.meta, n.meta) && p.load === n.load && p.running === n.running && p.onOpen === n.onOpen && p.markOf === n.markOf && same(p.item, n.item));
+const Row = memo(RowView, (p, n) => same(p.meta, n.meta) && p.load === n.load && p.running === n.running && p.viewing === n.viewing && p.onOpen === n.onOpen && p.markOf === n.markOf && same(p.item, n.item));
 
 function blocks(m: AssistantMessage, key: string, results: Map<string, ToolResultMessage>, autoByCall: Map<string, AutoApproved>): (Item | Step)[] {
   const out: (Item | Step)[] = m.content.flatMap((b, i): (Item | Step)[] => {
@@ -298,13 +298,13 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
   return items;
 }
 
-export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, autoApproved = NO_AUTO_APPROVED, running = false, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; autoApproved?: readonly AutoApproved[]; running?: boolean; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
+export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, autoApproved = NO_AUTO_APPROVED, running = false, viewingId, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; autoApproved?: readonly AutoApproved[]; running?: boolean; viewingId?: string; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
   const { items: viewItems, partial } = view;
   const items = useMemo(() => build({ items: viewItems, partial }, artifacts, autoApproved), [viewItems, partial, artifacts, autoApproved]);
   // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.
   return (
     <div role="log" aria-label="Transcript" aria-busy={view.partial !== undefined} className="flex min-w-0 flex-col gap-5">
-      {items.map((item) => <Row key={item.key} item={item} meta={meta} load={load} running={item.k === 'artifact' && running} onOpen={onOpen} markOf={markOf} />)}
+      {items.map((item) => <Row key={item.key} item={item} meta={meta} load={load} running={item.k === 'artifact' && running} viewing={item.k === 'artifact' && viewingId === ledgerId(item.a)} onOpen={onOpen} markOf={markOf} />)}
     </div>
   );
 }

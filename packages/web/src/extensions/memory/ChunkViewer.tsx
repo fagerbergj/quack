@@ -29,11 +29,37 @@ export function SourceUrls({ urls, maxVisible = 3 }: { urls: string[]; maxVisibl
         </a>
       ))}
       {hiddenCount > 0 && (
-        <Button size="sm" variant="ghost" onClick={() => setExpanded(true)} className="h-auto min-h-6 px-1.5 py-0.5 text-xs">
+        <Button size="sm" variant="ghost" onClick={() => setExpanded(true)} className="h-auto min-h-7 px-2 py-1 text-xs">
           +{hiddenCount} more
         </Button>
       )}
     </div>
+  );
+}
+
+function CopyChunkButton({ text, chunkIdx }: { text: string; chunkIdx: number }) {
+  const [copied, setCopied] = useState<'ok' | 'failed'>();
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(undefined), 2000);
+    return () => clearTimeout(t);
+  }, [copied]);
+  const copy = () => {
+    if (!navigator.clipboard) return setCopied('failed');
+    void navigator.clipboard.writeText(text).then(() => setCopied('ok'), () => setCopied('failed'));
+  };
+  return (
+    <>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={copied === 'ok' ? `Copied chunk #${chunkIdx}` : `Copy chunk #${chunkIdx}`}
+        className="focus-ring inline-flex min-h-7 cursor-pointer items-center rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-2 hover:bg-soft hover:text-ink"
+      >
+        {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Failed' : 'Copy'}
+      </button>
+      {copied && <span role="status" className="sr-only">{copied === 'ok' ? 'Copied' : 'Could not copy'}</span>}
+    </>
   );
 }
 
@@ -49,7 +75,10 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
         </span>
         {matched && <Badge tone="accent">Matched</Badge>}
         {chunk.heading && <span className="font-medium text-ink-2">{chunk.heading}</span>}
-        {chunk.date && <span className="ml-auto tabular-nums">{chunk.date}</span>}
+        <span className="ml-auto flex items-center gap-1.5">
+          {chunk.date && <span className="tabular-nums">{chunk.date}</span>}
+          <CopyChunkButton text={chunk.text} chunkIdx={chunk.chunkIdx} />
+        </span>
       </div>
       <p className={`m-0 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink ${!expanded && longText ? 'line-clamp-6' : ''}`}>
         {chunk.text}
@@ -58,7 +87,7 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline"
+          className="focus-ring mt-1 inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-1 py-1 text-xs font-medium text-link hover:underline"
         >
           {expanded ? 'Show less' : 'Show full chunk'}
         </button>

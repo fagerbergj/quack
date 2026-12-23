@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { getSessionModel, listModels, onSessionModelChange, setSessionModel, type ModelInfo, type SessionModel } from './api.ts';
 import { useLoad } from './useLoad.ts';
 
@@ -58,6 +58,42 @@ export function useSessionPick(sessionKey: string) {
   return { now, saving: same ? busy.saving : false, error: same ? busy.error : '', save };
 }
 
+function ModelSelect({ models, value, defaultModel, tip, saving, error, onChange }: {
+  models: ModelInfo[]; value: string; defaultModel?: string; tip: string;
+  saving?: boolean; error?: string; onChange: (next: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="flex items-center gap-1 px-3 text-[11px] leading-4 text-muted">
+      <label htmlFor={id}>Model:</label>
+      <span id={`${id}-detail`} className="sr-only">{tip}</span>
+      <select id={id} value={value} disabled={saving} aria-busy={saving || undefined} onChange={(e) => onChange(e.target.value)} onKeyDown={keepDraft}
+        title={tip} aria-describedby={`${id}-detail`} aria-invalid={error ? true : undefined}
+        className={`focus-ring min-h-8 max-w-[10rem] min-w-0 cursor-pointer truncate rounded border-0 bg-transparent py-0.5 text-[11px] hover:text-ink disabled:cursor-default disabled:opacity-50 ${error ? 'text-danger' : ''}`}>
+        {modelOptions(models, value).map((o) => <option key={o.name} value={o.name} title={o.name === defaultModel ? 'Settings model; choosing it follows Settings again' : undefined}>{o.label}</option>)}
+      </select>
+    </div>
+  );
+}
+
+/** Pre-session model selector for composers whose session does not exist yet; follows Settings until changed. */
+export function DraftModelPicker({ value, onChange }: { value: string | null; onChange: (next: string | null) => void }) {
+  const { data: list, error: loadError } = useLoad(listModels, [], NONE);
+  const runs = value ?? list.defaultModel ?? list.models[0]?.name;
+  if (loadError || !list.models.length || !runs) return null;
+  const source = value && value !== list.defaultModel ? 'this session\'s pick' : 'from Settings';
+  const detail = `Model for the next run: ${modelDetail(runs, list.models)}, ${source}`;
+  return (
+    <ModelSelect
+      models={list.models}
+      value={runs}
+      defaultModel={list.defaultModel}
+      tip={detail}
+      onChange={(next) => onChange(next === list.defaultModel ? null : next)}
+    />
+  );
+}
+
 /** The session's model for its next run, in the composer; hidden until the model list and the session's model have loaded. */
 export function ModelPicker({ sessionKey }: { sessionKey: string }) {
   const { data: list, error: loadError } = useLoad(listModels, [], NONE);
@@ -69,16 +105,5 @@ export function ModelPicker({ sessionKey }: { sessionKey: string }) {
   // Choosing the Settings model clears the pick, so the session follows Settings again.
   // shortcut: a session whose agent names its own model then runs that one; no shipped agent names one.
   const change = (next: string) => save(() => setSessionModel(sessionKey, next === list.defaultModel ? null : next));
-  const tip = error || detail;
-  return (
-    <div className="flex items-center gap-1 px-3 text-[11px] leading-4 text-muted">
-      <label htmlFor="model-pick">Model:</label>
-      <span id="model-pick-detail" className="sr-only">{tip}</span>
-      <select id="model-pick" value={runs} disabled={saving} aria-busy={saving || undefined} onChange={(e) => change(e.target.value)} onKeyDown={keepDraft}
-        title={tip} aria-describedby="model-pick-detail" aria-invalid={error ? true : undefined}
-        className={`focus-ring min-h-8 max-w-[10rem] min-w-0 cursor-pointer truncate rounded border-0 bg-transparent py-0.5 text-[11px] hover:text-ink disabled:cursor-default disabled:opacity-50 ${error ? 'text-danger' : ''}`}>
-        {modelOptions(list.models, runs).map((o) => <option key={o.name} value={o.name} title={o.name === list.defaultModel ? 'Settings model; choosing it follows Settings again' : undefined}>{o.label}</option>)}
-      </select>
-    </div>
-  );
+  return <ModelSelect models={list.models} value={runs} defaultModel={list.defaultModel} tip={error || detail} saving={saving} error={error} onChange={change} />;
 }

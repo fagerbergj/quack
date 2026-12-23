@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event';
 import { expect, test } from 'vitest';
 import { App } from './App.tsx';
-import { Fail, FakeSocket, fetchMock, routes, snapshot, useHarness } from './test-harness.ts';
+import { Fail, FakeSocket, fetchMock, routes, sess, snapshot, useHarness } from './test-harness.ts';
 
 const MODELS = { models: [{ name: 'local/flash', contextWindow: 262144 }, { name: 'local/big', contextWindow: 131072, images: true }, { name: 'local/peer/deepseek' }], defaultModel: 'local/flash' };
 
@@ -145,4 +145,35 @@ test('the Settings page names a refused default', async () => {
   await userEvent.selectOptions(select, 'local/big');
   expect(await screen.findByRole('alert')).toHaveTextContent('model local/big is not available');
   expect(select).toHaveValue('local/flash');
+});
+
+test('the Home composer lets users pick a model before creating home:main and applies it on submit', async () => {
+  routes['POST /sessions/home%3Amain/invocations?agent=quack'] = { status: 'accepted' };
+  routes['PATCH /sessions/home%3Amain'] = { key: 'home:main', model: 'local/big', resolvedModel: 'local/big' };
+  render(<App />);
+  const picker = await screen.findByRole('combobox', { name: 'Model:' });
+  await waitFor(() => expect(picker).toHaveValue('local/flash'));
+  expect(within(picker).getAllByRole('option').map((o) => o.textContent)).toEqual(['flash', 'big', 'deepseek']);
+  await userEvent.selectOptions(picker, 'local/big');
+  expect(picker).toHaveValue('local/big');
+  // Enter on the focused picker must not submit the Home draft.
+  picker.focus();
+  expect(fireEvent.keyDown(picker, { key: 'Enter' })).toBe(false);
+  await userEvent.type(screen.getByRole('textbox', { name: 'What do you need?' }), 'start with big');
+  await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+  await waitFor(() => expect(FakeSocket.all).toHaveLength(1));
+  expect(fetchMock.mock.calls.some(([u, i]) => i?.method === 'POST' && String(u).includes('home%3Amain/invocations'))).toBe(true);
+  expect(patches('sessions/home%3Amain')).toEqual([{ model: 'local/big' }]);
+});
+
+test('the Home composer binds ModelPicker directly to home:main once the session exists', async () => {
+  routes['GET /sessions'] = { sessions: [sess('home:main', { agent: 'quack' })] };
+  routes['GET /sessions/home%3Amain'] = { key: 'home:main', resolvedModel: 'local/flash' };
+  routes['PATCH /sessions/home%3Amain'] = { key: 'home:main', model: 'local/big', resolvedModel: 'local/big' };
+  render(<App />);
+  const picker = await screen.findByRole('combobox', { name: 'Model:' });
+  await waitFor(() => expect(picker).toHaveValue('local/flash'));
+  await userEvent.selectOptions(picker, 'local/big');
+  await waitFor(() => expect(picker).toHaveValue('local/big'));
+  expect(patches('sessions/home%3Amain')).toEqual([{ model: 'local/big' }]);
 });

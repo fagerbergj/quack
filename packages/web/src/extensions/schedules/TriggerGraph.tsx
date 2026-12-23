@@ -260,7 +260,7 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
             </span>
             <span>N× Shared</span>
             {selection && (
-              <button type="button" onClick={() => setPicked(undefined)} className="cursor-pointer border-0 bg-transparent p-0 text-[11px] font-medium text-link hover:underline">
+              <button type="button" onClick={() => setPicked(undefined)} className="focus-ring inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-2 text-[11px] font-medium text-link hover:underline">
                 Clear selection
               </button>
             )}

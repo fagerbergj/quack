@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import { formatTargetName, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { ActionMenu, Badge, Button, EmptyState, ListCard, MenuDivider, MenuItem, Section } from '../../ui/index.ts';
 import type { ArchivedSession, SearchHit } from './api.ts';
@@ -10,7 +10,27 @@ function displayTitle(naming: SessionNaming, key: string, title: string, agent =
   return naming.titleOf({ key, agent, title: undefined });
 }
 
-function SearchHitRow({ hit }: { hit: SearchHit }) {
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function queryTokens(query: string): string[] {
+  const raw = query.trim().split(/[\s"'()[\]{},;:]+/).filter((t) => t.length >= 2);
+  return [...new Set(raw.map((t) => t.toLowerCase()))].sort((a, b) => b.length - a.length);
+}
+
+// Pure React highlighting avoids dangerouslySetInnerHTML while marking matched query tokens.
+function highlightSnippet(text: string, query: string): ReactNode {
+  const tokens = queryTokens(query);
+  if (!tokens.length || !text) return text;
+  const re = new RegExp(`(${tokens.map(escapeRegex).join('|')})`, 'gi');
+  const parts = text.split(re);
+  return parts.map((part, i) => (
+    i % 2 === 1
+      ? <mark key={i} className="rounded-sm bg-warning-bg px-0.5 text-ink">{part}</mark>
+      : part
+  ));
+}
+
+function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
   const [open, setOpen] = useState(false);
   const naming = useContext(SessionNamingContext);
   const title = displayTitle(naming, hit.sessionKey, hit.title);
@@ -32,7 +52,7 @@ function SearchHitRow({ hit }: { hit: SearchHit }) {
         <span className="flex-none text-xs text-muted tabular-nums">{hit.date}</span>
       </div>
       {hit.heading && <p className="m-0 text-xs font-medium text-ink-2">{hit.heading}</p>}
-      <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{hit.snippet}</p>
+      <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{highlightSnippet(hit.snippet, query)}</p>
       <SourceUrls urls={hit.urls} maxVisible={3} />
       <div className="flex items-center gap-2 pt-0.5">
         <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -76,7 +96,7 @@ export function SearchResults({ hits, query, onClear }: { hits: SearchHit[]; que
       ) : (
         <ListCard>
           {hits.map((hit) => (
-            <SearchHitRow key={hit.id} hit={hit} />
+            <SearchHitRow key={hit.id} hit={hit} query={query} />
           ))}
         </ListCard>
       )}

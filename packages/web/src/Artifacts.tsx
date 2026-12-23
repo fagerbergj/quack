@@ -4,6 +4,7 @@ import { EXTENSIONS } from './extensions/index.ts';
 import type { SealedArtifact } from './api.ts';
 import { CheckResult } from './CheckResult.tsx';
 import { byVerdict, versionOf, type MarkOf } from './delivered.ts';
+import { Badge } from './ui/index.ts';
 import { VersionMark } from './VersionMenu.tsx';
 
 // An extension may draw its artifact as a card; undefined leaves the plain line. A card that throws falls back to the saved text.
@@ -47,7 +48,7 @@ const retry = (draft: number | undefined, round: number) => (draft ? `save ${dra
 
 // One version in the transcript: its line, its number and mark (standing, save and retries in the tooltip) and, when it failed, its check result.
 // The socket carries only a kind's newest content, so an older version's notes show without their claims here; its pane reads them.
-export function LedgerItem({ a, round, draft, running, onOpen, markOf = byVerdict }: { a: SealedArtifact; round: number; draft?: number; running: boolean; onOpen: (a: SealedArtifact) => void; markOf?: MarkOf }) {
+export function LedgerItem({ a, round, draft, running, viewing = false, onOpen, markOf = byVerdict }: { a: SealedArtifact; round: number; draft?: number; running: boolean; viewing?: boolean; onOpen: (a: SealedArtifact) => void; markOf?: MarkOf }) {
   const named = namedBy(a, running);
   const hasCard = Boolean(artifactCard(a));
   const n = versionOf(a);
@@ -56,13 +57,15 @@ export function LedgerItem({ a, round, draft, running, onOpen, markOf = byVerdic
   const m = a.verdict === null && s.mark === 'checking' ? {} : s;
   const detail = [`v${n}`, m.status, retry(draft, round)].filter(Boolean).join(', ');
   return (
-    <div data-ledger id={ledgerId(a)} className="flex flex-col gap-1 text-[13px] text-muted">
+    <div data-ledger data-viewing={viewing || undefined} id={ledgerId(a)} className={`flex flex-col gap-1 text-[13px] text-muted ${viewing ? '-mx-2.5 rounded-lg bg-soft/70 px-2.5 py-1.5' : ''}`}>
       <div className="flex items-center gap-2">
-        <span className="min-w-0 truncate">{lineOf(a, named)}</span>
+        <span className={`min-w-0 truncate ${viewing ? 'font-medium text-ink' : ''}`}>{lineOf(a, named)}</span>
         <span data-detail title={detail} className="flex flex-none items-center gap-1.5 text-[12px]">
           <span aria-hidden="true" className="font-mono font-semibold text-ink-2">{`v${n}`}</span>{!named?.previous && <VersionMark mark={m.mark} />}<span className="sr-only">{detail}</span>
         </span>
-        <button type="button" aria-label={`Open ${artifactName(a)} ${detail}`} onClick={() => onOpen(a)} className={link}>Open</button>
+        {viewing
+          ? <Badge tone="accent" aria-current="true">Viewing</Badge>
+          : <button type="button" aria-label={`Open ${artifactName(a)} ${detail}`} onClick={() => onOpen(a)} className={link}>Open</button>}
         {!hasCard && a.links?.map((l) => <a key={l.url} href={l.url} target="_blank" rel="noopener noreferrer" className={link}>{`${l.label} ↗`}</a>)}
       </div>
       {a.verdict && !a.verdict.passed && <CheckResult verdict={a.verdict} open />}
