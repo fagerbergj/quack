@@ -27,6 +27,7 @@ import {
   fsyncParentDir,
   loadMasterKey,
   parseMasterKey,
+  readKeyFileStrict,
   resolveEnvSecret,
   resolveFileSecret,
   secretHint,
@@ -547,6 +548,38 @@ function buildFileSecretOptions(dataDir: string, masterKeyPath: string | undefin
   return { forbiddenPaths, ...(allowedDirs.length ? { allowedDirs } : {}) };
 }
 
+function unwrapDekWithRecovery(parsed: WrappedDek, masterKey: ReturnType<typeof loadMasterKey>): Buffer {
+  const nextPath = masterKey.source === 'auto' && masterKey.path ? `${masterKey.path}.next` : undefined;
+  try {
+    const out = unwrapDek(parsed, masterKey.key);
+    if (nextPath && existsSync(nextPath)) rmSync(nextPath, { force: true });
+    return out;
+  } catch (err) {
+    if (!nextPath || !masterKey.path || !existsSync(nextPath)) throw err;
+    const nextKey = readKeyFileStrict(nextPath);
+    try {
+      const out = unwrapDek(parsed, nextKey);
+      renameSync(nextPath, masterKey.path);
+      fsyncParentDir(masterKey.path);
+      masterKey.key.fill(0);
+      masterKey.key = nextKey;
+      return out;
+    } catch {
+      nextKey.fill(0);
+      throw err;
+    }
+  }
+}
+
+function settingsOnlyValues(schema: readonly ConfigFieldDef[], values: Record<string, unknown>): Record<string, unknown> {
+  const excluded = new Set(schema.filter((f) => f.kind === 'secret' || f.envOnly).map((f) => f.key));
+  const out: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(values)) {
+    if (!isReservedKey(k) && !excluded.has(k)) out[k] = v;
+  }
+  return { ...out };
+}
+
 function parseRotationKey(source: MasterKeyStatus['source'], newKeyRaw?: string): Buffer {
   if (source === 'file') {
     throw new ConfigError(400, 'file-backed master keys cannot be rotated via API; replace the key file offline');
@@ -628,7 +661,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     if (storedVersion !== undefined && storedVersion !== String(parsed.keyVersion)) {
       throw new ConfigError(500, 'key_version metadata mismatch');
     }
-    return { dek: unwrapDek(parsed, masterKey.key), keyVersion: parsed.keyVersion };
+    return { dek: unwrapDekWithRecovery(parsed, masterKey), keyVersion: parsed.keyVersion };
   });
   tightenDbPermissions(dbPath);
 
@@ -889,8 +922,10 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     validateExtensionPatch(extName, schema, input);
 
     const nextStored = computeNextStoredExtValues(extName, input.values);
+    const mergedAll = mergedExtValues(schema, nextStored);
+    const settingsOnly = settingsOnlyValues(schema, mergedAll);
     if (manifest.settings) {
-      const problems = manifest.settings(mergedExtValues(schema, nextStored));
+      const problems = manifest.settings(settingsOnly);
       if (problems.length > 0) throw new ConfigError(400, problems.join('; '));
     }
 
@@ -1084,7 +1119,8 @@ export function openConfigStore(opts: ConfigStoreOptions) {
       if (isReservedKey(name)) continue;
       const m = manifestsByName.get(name);
       if (!loadedExtensions && !m?.app) continue;
-      const merged = mergedExtValues(m?.configSchema ?? [], persisted.get(name) ?? {});
+      const schema = m?.configSchema ?? [];
+      const merged = settingsOnlyValues(schema, mergedExtValues(schema, persisted.get(name) ?? {}));
       extensionsMap[name] = Object.keys(merged).length > 0 ? { settings: merged } : {};
     }
 

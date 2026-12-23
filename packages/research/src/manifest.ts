@@ -24,6 +24,7 @@ const RESEARCH_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     default: 'https://api.exa.ai',
     placeholder: 'https://api.exa.ai',
     envVar: 'QUACK_EXA_URL',
+    envOnly: true,
     aliases: ['exa', 'search endpoint'],
   },
   {

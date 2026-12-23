@@ -17,6 +17,7 @@ const REMARKABLE_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: 'https://cloud.example.com',
     envVar: 'RMFAKECLOUD_URL',
+    envOnly: true,
     aliases: ['rmfakecloud', 'tablet', 'notebooks'],
   },
   {
@@ -28,6 +29,7 @@ const REMARKABLE_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: 'you@example.com',
     envVar: 'RMFAKECLOUD_EMAIL',
+    envOnly: true,
     aliases: ['rmfakecloud', 'remarkable login'],
   },
   {

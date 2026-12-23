@@ -15,6 +15,7 @@ const GOOGLE_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: '1234567890-abc.apps.googleusercontent.com',
     envVar: 'GOOGLE_CLIENT_ID',
+    envOnly: true,
     aliases: ['oauth', 'gmail', 'calendar', 'google client'],
   },
   {

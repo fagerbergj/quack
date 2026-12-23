@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
+import { loadManifests } from '@quack/runtime/catalog';
 import type { ExtensionManifest } from '@quack/sdk';
 import { openConfigStore, providerApiKeyEnvName } from '../src/config-store.ts';
 
@@ -410,4 +411,67 @@ test('extension config, file secrets outside dataDir, redactSecrets, and resolve
   assert.equal(store.getSnapshot().onboardingNeeded, true);
 
   store.close();
+});
+
+test('real github, google, and remarkable manifests accept env-only fields via setExtensionConfig and exclude them from deployment settings', async () => {
+  const dataDir = makeTempDir('quack-cfg-real-manifests-');
+  const realManifests = await loadManifests();
+  const store = openConfigStore({ dataDir, manifests: realManifests, env: {} });
+
+  const gh = store.setExtensionConfig('github', {
+    values: { appId: '987654', publicBaseUrl: 'https://quack.example' },
+  });
+  assert.equal(gh.view.values.appId, '987654');
+  assert.equal(store.resolvedExtensionEnv('github', {}).QUACK_GH_APP_ID, '987654');
+
+  const goog = store.setExtensionConfig('google', {
+    values: { clientId: 'client-id-123', publicBaseUrl: 'https://quack.example', pollIntervalMs: 0 },
+  });
+  assert.equal(goog.view.values.clientId, 'client-id-123');
+  assert.equal(store.resolvedExtensionEnv('google', {}).GOOGLE_CLIENT_ID, 'client-id-123');
+
+  const rm = store.setExtensionConfig('remarkable', {
+    values: { url: 'https://cloud.example', email: 'me@example.com', pollIntervalMs: 0 },
+  });
+  assert.equal(rm.view.values.url, 'https://cloud.example');
+  assert.equal(rm.view.values.email, 'me@example.com');
+  const rmEnv = store.resolvedExtensionEnv('remarkable', {});
+  assert.equal(rmEnv.RMFAKECLOUD_URL, 'https://cloud.example');
+  assert.equal(rmEnv.RMFAKECLOUD_EMAIL, 'me@example.com');
+
+  const dep = store.toDeploymentFile(new Set(['github', 'google', 'remarkable']));
+  assert.deepEqual(dep.extensions?.github?.settings, { publicBaseUrl: 'https://quack.example' });
+  assert.equal((dep.extensions?.google?.settings as Record<string, unknown>)?.clientId, undefined);
+  assert.deepEqual(dep.extensions?.remarkable?.settings, { pollIntervalMs: 0 });
+  for (const name of ['github', 'google', 'remarkable']) {
+    const m = realManifests.find((x) => x.name === name)!;
+    assert.deepEqual(m.settings?.(dep.extensions?.[name]?.settings) ?? [], [], `${name} deployment settings must pass manifest validator`);
+  }
+
+  store.close();
+});
+
+test('openConfigStore automatically recovers from an interrupted auto master-key rotation', () => {
+  const dataDir = makeTempDir('quack-cfg-crash-recover-');
+  const keyPath = join(dataDir, 'master.key');
+  const nextPath = `${keyPath}.next`;
+
+  const store = openConfigStore({ dataDir, manifests: SAMPLE_MANIFESTS, env: {} });
+  store.setSecret('provider:local', 'apiKey', { source: 'stored', value: 'sk-survives-crash-123456' });
+  const oldKeyText = readFileSync(keyPath, 'utf8');
+
+  store.rotateMasterKey();
+  const newKeyText = readFileSync(keyPath, 'utf8');
+  assert.notEqual(oldKeyText, newKeyText);
+  store.close();
+
+  // Simulate crash after DB committed nextWrapped but before renameSync promoted master.key.next.
+  writeFileSync(nextPath, newKeyText, { mode: 0o600 });
+  writeFileSync(keyPath, oldKeyText, { mode: 0o600 });
+
+  const recovered = openConfigStore({ dataDir, manifests: SAMPLE_MANIFESTS, env: {} });
+  assert.equal(recovered.resolveSecret('provider:local', 'apiKey'), 'sk-survives-crash-123456');
+  assert.equal(readFileSync(keyPath, 'utf8'), newKeyText);
+  assert.equal(existsSync(nextPath), false);
+  recovered.close();
 });

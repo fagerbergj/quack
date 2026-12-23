@@ -92,7 +92,7 @@ const configRoutes = createConfigRoutes({
   sanitizeError: (msg) => configStore.redactSecrets(msg),
   onGeneralChange: async (g) => {
     await models.setDefaultPermissions(g.defaultPermissions, driver.running());
-    if (g.defaultModel !== undefined) await models.setDefault(g.defaultModel);
+    await models.setDefault(g.defaultModel ?? null);
   },
   onProviderChange: (id) => {
     broker.unregisterPrefix(`PROVIDER_${id.replace(/\W/g, '_')}`);

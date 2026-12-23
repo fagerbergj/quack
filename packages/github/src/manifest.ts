@@ -20,6 +20,7 @@ const GITHUB_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: '123456',
     envVar: 'QUACK_GH_APP_ID',
+    envOnly: true,
     aliases: ['github app', 'gh app'],
   },
   {

@@ -30,6 +30,8 @@ export type ConfigFieldDef = {
   options?: readonly { value: string; label: string }[];
   /** Runtime process env var populated from this field (e.g. `QUACK_EXA_API_KEY`). */
   envVar?: string;
+  /** True when this field feeds `envVar` only and must not be passed inside `extensions.<name>.settings`. */
+  envOnly?: boolean;
   /** Extra search terms indexed by global Settings search. */
   aliases?: readonly string[];
 };

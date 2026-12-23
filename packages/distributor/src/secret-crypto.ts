@@ -107,7 +107,8 @@ function assertKeyFileStat(fd: number, filePath: string): void {
   }
 }
 
-function readKeyFileStrict(filePath: string): Buffer {
+/** Opens, verifies mode/owner/size, and parses a master key file in one O_NOFOLLOW handle. */
+export function readKeyFileStrict(filePath: string): Buffer {
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
   const fd = openSync(filePath, flags);
   let buf: Buffer | null = null;

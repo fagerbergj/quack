@@ -11,6 +11,7 @@ const TRACES_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: 'https://traces.example.com',
     envVar: 'LANGFUSE_BASE_URL',
+    envOnly: true,
     aliases: ['langfuse', 'otel', 'telemetry', 'observability'],
   },
   {
@@ -22,6 +23,7 @@ const TRACES_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     required: true,
     placeholder: 'pk-lf-...',
     envVar: 'LANGFUSE_PUBLIC_KEY',
+    envOnly: true,
     aliases: ['langfuse', 'otel'],
   },
   {
