@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { sentence } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
+import { Select } from '../../ui/index.ts';
 import { CURRENT, Full, JOBS, ORDER, RUNNABLE, titleOf, whatIs } from './cards.tsx';
 import { runJob, sleeperLeague, upcoming, type Live, type Run } from './api.ts';
+import { useWeekDecisions, type DecisionTracker } from './decisions.tsx';
 import { LineupCard, lockTime, type Card } from './LineupCard.tsx';
 import { TitleTick, Verdict, slot, weekday } from './parts.tsx';
+import type { HistoryCard } from './shapes.tsx';
 import { sessionsOf, useResults, wanted, weekResult, type Result, type Sess } from './week.ts';
 import { Dialog } from '../../Dialog.tsx';
 import { MoreIcon } from '../../MoreIcon.tsx';
@@ -103,11 +106,11 @@ function Head({ r, title, meta, open, quiet, onToggle }: HeadProps) {
   );
 }
 
-function ResultCard({ r, compact, team }: { r: Result; compact?: boolean; team?: string }) {
+function ResultCard({ r, compact, team, decisions }: { r: Result; compact?: boolean; team?: string; decisions?: DecisionTracker }) {
   const [open, setOpen] = useState(false);
   const title = titleOf(r);
   if (open && r.job === 'lineup' && Array.isArray(r.card.starters)) {
-    return <div className="flex flex-col gap-1"><LineupCard card={r.card as Card} artifact={r.artifact} sessionKey={r.key} /><button type="button" onClick={() => setOpen(false)} className={`${btn} self-end`} aria-label={`Close ${title}`}>Close</button></div>;
+    return <div id={`sleeper-${r.job}`} className="flex scroll-mt-4 flex-col gap-1"><LineupCard card={r.card as Card} artifact={r.artifact} sessionKey={r.key} decisions={decisions} /><button type="button" onClick={() => setOpen(false)} className={`${btn} self-end`} aria-label={`Close ${title}`}>Close</button></div>;
   }
   const job = JOBS[r.job];
   const width = job?.width?.(r.card);
@@ -118,7 +121,7 @@ function ResultCard({ r, compact, team }: { r: Result; compact?: boolean; team?:
     <article id={`sleeper-${r.job}`} aria-label={title} className={`@container scroll-mt-4 rounded-[22px] border border-line bg-surface shadow-card ${width ? '@3xl:col-span-2' : ''} ${width === 'quiet' ? 'order-last' : ''}`}>
       <Head r={r} title={title} meta={meta} open={open} quiet={quiet} onToggle={() => setOpen(!open)} />
       <div className="flex min-w-0 flex-col gap-3 px-4 pb-4 [overflow-wrap:anywhere] empty:hidden">
-        {open ? <Full r={r} /> : !compact && !quiet && Shape && <Shape c={r.card} team={team} />}
+        {open ? <Full r={r} decisions={decisions} /> : !compact && !quiet && Shape && <Shape c={r.card} team={team} decisions={decisions} />}
         <Verdict artifact={r.artifact} />
         {open && <a href={`#/s/${encodeURIComponent(r.key)}`} className={`${btn} self-start`}>Ask about this</a>}
       </div>
@@ -195,20 +198,70 @@ function JobSheet({ found, runs, live, status, onRun, onClose }: SheetProps) {
 
 const nav = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-[22px] text-ink-2 hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent';
 
-type HeaderProps = { week?: number; team?: string; prev?: number; next?: number; past: boolean; onWeek: (w: number | undefined) => void; onMenu: () => void };
+const JUMP_LABELS: Record<string, string> = {
+  lineup: 'Start/Sit',
+  waivers: 'Waivers',
+  'trade-finder': 'Trades',
+  trends: 'Trends',
+  digest: 'Recap',
+  retro: 'Retro',
+  history: 'History',
+};
+
+function JumpBar({ jobs }: { jobs: string[] }) {
+  const unique = [...new Set(jobs)].filter((j) => Object.hasOwn(JUMP_LABELS, j));
+  if (unique.length < 2) return null;
+  const scrollTo = (job: string) => {
+    document.getElementById(`sleeper-${job}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  return (
+    <nav aria-label="Jump to section" className="flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 text-[13px] text-ink-2">
+      {unique.map((job, i) => (
+        <span key={job} className="inline-flex items-center gap-1">
+          {i > 0 && <span aria-hidden="true" className="text-muted">·</span>}
+          <button
+            type="button"
+            onClick={() => scrollTo(job)}
+            className="focus-ring cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-1 text-[13px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink"
+          >
+            {JUMP_LABELS[job]}
+          </button>
+        </span>
+      ))}
+    </nav>
+  );
+}
+
+type HeaderProps = { week?: number; weeks: number[]; current?: number; team?: string; prev?: number; next?: number; past: boolean; onWeek: (w: number | undefined) => void; onMenu: () => void };
 
 // The trailing action has a fixed column mirrored by an empty one, so Week N stays centred whichever action shows.
-function Header({ week, team, prev, next, past, onWeek, onMenu }: HeaderProps) {
+function Header({ week, weeks, current, team, prev, next, past, onWeek, onMenu }: HeaderProps) {
   return (
     <header className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center">
       <span aria-hidden="true" />
-      <div className="flex min-w-0 items-center justify-center gap-1">
-        <button type="button" aria-label="Earlier week" title="Earlier week" disabled={prev === undefined} onClick={() => onWeek(prev)} className={nav}>‹</button>
-        <div className="min-w-0 text-center">
+      <div className="flex min-w-0 flex-col items-center">
+        <div className="flex min-w-0 items-center justify-center gap-1">
+          <button type="button" aria-label="Earlier week" title="Earlier week" disabled={prev === undefined} onClick={() => onWeek(prev)} className={nav}>‹</button>
           <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">{week === undefined ? 'Sleeper' : `Week ${week}`}</h1>
-          {team && <p className="m-0 truncate text-[13px] text-ink-2">{team}</p>}
+          <button type="button" aria-label="Later week" title="Later week" disabled={next === undefined} onClick={() => onWeek(next)} className={nav}>›</button>
+          {weeks.length > 1 && week !== undefined && (
+            <Select
+              compact
+              aria-label="Select week"
+              value={String(week)}
+              onChange={(e) => {
+                const w = Number(e.target.value);
+                onWeek(w === current ? undefined : w);
+              }}
+              className="ml-1 w-auto cursor-pointer bg-surface text-ink-2"
+            >
+              {[...weeks].reverse().map((w) => (
+                <option key={w} value={w}>{w === current ? `Wk ${w} · now` : `Wk ${w}`}</option>
+              ))}
+            </Select>
+          )}
         </div>
-        <button type="button" aria-label="Later week" title="Later week" disabled={next === undefined} onClick={() => onWeek(next)} className={nav}>›</button>
+        {team && <p className="m-0 max-w-full truncate text-[13px] text-ink-2">{team}</p>}
       </div>
       {past
         ? <button type="button" aria-label="This week" title="This week" onClick={() => onWeek(undefined)} className={nav}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" /><circle cx="12" cy="15" r="1.6" fill="currentColor" /></svg></button>
@@ -217,10 +270,10 @@ function Header({ week, team, prev, next, past, onWeek, onMenu }: HeaderProps) {
   );
 }
 
-function Lineup({ r, running }: { r: Result | undefined; running: boolean }) {
-  if (r && Array.isArray(r.card.starters)) return <div id="sleeper-lineup" className="scroll-mt-4"><LineupCard card={r.card as Card} artifact={r.artifact} sessionKey={r.key} /></div>;
+function Lineup({ r, running, decisions }: { r: Result | undefined; running: boolean; decisions?: DecisionTracker }) {
+  if (r && Array.isArray(r.card.starters)) return <div id="sleeper-lineup" className="scroll-mt-4"><LineupCard card={r.card as Card} artifact={r.artifact} sessionKey={r.key} decisions={decisions} /></div>;
   return (
-    <section id="sleeper-lineup" aria-label="Start / sit" className="rounded-[22px] border border-line bg-surface p-4 shadow-card">
+    <section id="sleeper-lineup" aria-label="Start / sit" className="scroll-mt-4 rounded-[22px] border border-line bg-surface p-4 shadow-card">
       <h2 className="m-0 text-[15px] font-semibold">Start / sit</h2>
       <p className="m-0 mt-1 text-[13px] text-ink-2">{running ? 'Running now' : 'No lineup yet this week'}</p>
     </section>
@@ -263,6 +316,11 @@ function useJobs(all: Sess[], current: number | undefined, started: () => void) 
   return { run, running, live, status };
 }
 
+function seasonOf(found: Result[], nowMs: number): string {
+  const history = found.find((r) => r.job === 'history')?.card as HistoryCard | undefined;
+  return String(history?.seasons?.find((s) => s.in_progress)?.season ?? new Date(nowMs).getUTCFullYear());
+}
+
 export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now?: () => number }) {
   const [league, setLeague] = useState<string>();
   const [unconfigured, setUnconfigured] = useState('');
@@ -290,14 +348,18 @@ export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now
   const lineup = found.find((r) => r.job === 'lineup' && r.week === week);
   const shown = (past ? PAST : CURRENT).flatMap((j) => found.filter((r) => r.job === j && (!past || r.week === week)));
   const team = found.find((r) => r.card.team)?.card.team as string | undefined;
+  const trackerFor = useWeekDecisions(seasonOf(found, now()));
+  const jumpJobs = week === undefined ? [] : [...(past ? [] : ['lineup']), ...shown.map((r) => r.job)];
+  const active = week !== undefined && !past;
   return (
     <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 px-4 pt-4 pb-10 sm:px-6">
-      <Header week={week} team={team} prev={weeks.filter((w) => w < (week ?? 0)).at(-1)} next={weeks.find((w) => w > (week ?? 0))} past={past} onWeek={setPicked} onMenu={() => setMenu(true)} />
+      <Header week={week} weeks={weeks} current={current} team={team} prev={weeks.filter((w) => w < (week ?? 0)).at(-1)} next={weeks.find((w) => w > (week ?? 0))} past={past} onWeek={setPicked} onMenu={() => setMenu(true)} />
+      <JumpBar jobs={jumpJobs} />
       <Alerts note={unconfigured} error={error} />
       {league && week === undefined && <p className="m-0 text-[13px] text-ink-2">No results yet. Run a job from the menu.</p>}
-      {week !== undefined && !past && <><WeekStrip lock={lockTime(lineup?.card as Card | undefined)} now={now()} runs={runs} /><Lineup r={lineup} running={jobs.running('lineup') !== undefined} /></>}
+      {active && <><WeekStrip lock={lockTime(lineup?.card as Card | undefined)} now={now()} runs={runs} /><Lineup r={lineup} running={jobs.running('lineup') !== undefined} decisions={lineup ? trackerFor(lineup.week) : undefined} /></>}
       {past && <Outcome week={week!} results={found} />}
-      <div className="@container"><div className="grid items-start gap-4 @3xl:grid-cols-2">{shown.map((r) => <ResultCard key={r.key} r={r} compact={past} team={team} />)}</div></div>
+      <div className="@container"><div className="grid items-start gap-4 @3xl:grid-cols-2">{shown.map((r) => <ResultCard key={r.key} r={r} compact={past} team={team} decisions={past ? undefined : trackerFor(r.week)} />)}</div></div>
       {past && shown.length === 0 && <p className="m-0 text-[13px] text-ink-2">Nothing from this week.</p>}
       {menu && <JobSheet found={found} runs={runs} live={jobs.live} status={jobs.status} onRun={jobs.run} onClose={() => setMenu(false)} />}
     </div>

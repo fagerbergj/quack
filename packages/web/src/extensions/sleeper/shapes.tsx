@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb } from '../../Markdown.tsx';
+import { DecisionToggle, tradeItemKey, waiverItemKey, type DecisionTracker } from './decisions.tsx';
 import { weekday, type News } from './parts.tsx';
 
 export type CardData = Record<string, unknown>;
@@ -45,7 +46,7 @@ export type SeasonRow = RecordRow & {
 export type HistoryCard = { summary: string; seasons?: SeasonRow[] };
 
 /** A job's closed card: its own shape, drawn from the card fields alone. `team` is the user's team, when the page knows it. */
-export type Shape = { c: CardData; team?: string };
+export type Shape = { c: CardData; team?: string; decisions?: DecisionTracker };
 
 export const pts = (n: number) => String(Math.round(n * 100) / 100);
 export const record = (s: RecordRow) => `${s.wins}-${s.losses}${s.ties ? `-${s.ties}` : ''}`;
@@ -91,12 +92,14 @@ export const metas: Record<string, (c: CardData) => string | undefined> = {
 
 export const faabBid = (x: Pick<WaiverCandidateData, 'size'>): string | undefined => (x.size?.kind === 'faab' ? `$${x.size.bid} FAAB (${x.size.pct}%)` : undefined);
 
-function Claim({ x }: { x: WaiverCandidateData }) {
+function Claim({ x, decisions }: { x: WaiverCandidateData; decisions?: DecisionTracker }) {
   const drop = x.drop;
   const bid = faabBid(x);
   const meta = [x.market_rank && `ROS ${x.market_rank}`, x.snap_trend && `Snaps ${x.snap_trend}`, x.playoff_sched].filter((v): v is string => Boolean(v));
+  const itemKey = waiverItemKey(x.player);
+  const skipped = decisions?.get(itemKey) === 'skipped';
   return (
-    <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3">
+    <div className={`grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3 ${skipped ? 'opacity-60' : ''}`}>
       <span className="row-span-2 grid h-7 w-7 place-items-center rounded-full bg-warning-bg font-display font-bold text-warning"><span className="sr-only">Rank </span>{x.rank}</span>
       <span className="min-w-0 break-words text-[15px] font-semibold">
         {`+ ${x.player.name}`}{' '}
@@ -117,17 +120,18 @@ function Claim({ x }: { x: WaiverCandidateData }) {
         </span>
       )}
       {x.owned_pct != null && <span className="col-start-2 col-end-4 flex items-center gap-2 text-[11.5px] text-muted">{`Rostered in ${Math.round(x.owned_pct)}% of leagues`}<Bar pct={x.owned_pct} tone="bg-muted" /></span>}
+      {decisions && <div className="col-start-2 col-end-4"><DecisionToggle itemKey={itemKey} label={x.player.name} tracker={decisions} /></div>}
     </div>
   );
 }
 
-function Waivers({ c: raw }: Shape) {
+function Waivers({ c: raw, decisions }: Shape) {
   const c = raw as WaiversCard;
   const top = c.candidates?.[0];
   const also = c.also_checked?.length ?? 0;
   return (
     <>
-      {top && <Claim x={top} />}
+      {top && <Claim x={top} decisions={decisions} />}
       {c.summary && <Blurb text={c.summary} />}
       {also > 0 && <p className="m-0 text-[12.5px] text-muted">{`${also} more players checked`}</p>}
     </>
@@ -363,16 +367,23 @@ function History({ c: raw }: Shape) {
   );
 }
 
-function Trades({ c: raw }: Shape) {
+function Trades({ c: raw, decisions }: Shape) {
   const c = raw as TradesCard;
   return (
-    <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[13px]">
-      {(c.suggestions ?? []).map((d, i) => (
-        <li key={i} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span className="font-medium">{d.partner?.team}</span>
-          <span className="text-ink-2"><span className="sr-only">Give </span>{d.give?.name}<span aria-hidden="true" className="mx-1">⇄</span><span className="sr-only">, get </span>{d.get?.name}</span>
-        </li>
-      ))}
+    <ul className="m-0 flex list-none flex-col gap-2 p-0 text-[13px]">
+      {(c.suggestions ?? []).map((d, i) => {
+        const itemKey = tradeItemKey(d);
+        const skipped = decisions?.get(itemKey) === 'skipped';
+        return (
+          <li key={i} className={`flex min-w-0 flex-col gap-0.5 ${skipped ? 'opacity-60' : ''}`}>
+            <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+              <span className="font-medium">{d.partner?.team}</span>
+              <span className="text-ink-2"><span className="sr-only">Give </span>{d.give?.name}<span aria-hidden="true" className="mx-1">⇄</span><span className="sr-only">, get </span>{d.get?.name}</span>
+            </div>
+            <DecisionToggle itemKey={itemKey} label={`${d.partner?.team ?? 'Trade'}: ${d.give?.name ?? ''} for ${d.get?.name ?? ''}`} tracker={decisions} />
+          </li>
+        );
+      })}
     </ul>
   );
 }
