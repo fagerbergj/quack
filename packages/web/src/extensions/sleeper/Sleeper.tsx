@@ -316,9 +316,16 @@ function useJobs(all: Sess[], current: number | undefined, started: () => void) 
   return { run, running, live, status };
 }
 
-function seasonOf(found: Result[], nowMs: number): string {
+function seasonOf(need: Sess[], found: Result[], nowMs: number): string | undefined {
   const history = found.find((r) => r.job === 'history')?.card as HistoryCard | undefined;
+  if (need.some((s) => s.job === 'history') && !history) return undefined;
   return String(history?.seasons?.find((s) => s.in_progress)?.season ?? new Date(nowMs).getUTCFullYear());
+}
+
+function useSeasonDecisions(need: Sess[], found: Result[], nowMs: number, past: boolean) {
+  const season = seasonOf(need, found, nowMs);
+  const trackerFor = useWeekDecisions(season ?? '');
+  return (w: number) => (season && !past ? trackerFor(w) : undefined);
 }
 
 export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now?: () => number }) {
@@ -348,7 +355,7 @@ export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now
   const lineup = found.find((r) => r.job === 'lineup' && r.week === week);
   const shown = (past ? PAST : CURRENT).flatMap((j) => found.filter((r) => r.job === j && (!past || r.week === week)));
   const team = found.find((r) => r.card.team)?.card.team as string | undefined;
-  const trackerFor = useWeekDecisions(seasonOf(found, now()));
+  const decisionsFor = useSeasonDecisions(need, found, now(), past);
   const jumpJobs = week === undefined ? [] : [...(past ? [] : ['lineup']), ...shown.map((r) => r.job)];
   const active = week !== undefined && !past;
   return (
@@ -357,9 +364,9 @@ export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now
       <JumpBar jobs={jumpJobs} />
       <Alerts note={unconfigured} error={error} />
       {league && week === undefined && <p className="m-0 text-[13px] text-ink-2">No results yet. Run a job from the menu.</p>}
-      {active && <><WeekStrip lock={lockTime(lineup?.card as Card | undefined)} now={now()} runs={runs} /><Lineup r={lineup} running={jobs.running('lineup') !== undefined} decisions={lineup ? trackerFor(lineup.week) : undefined} /></>}
+      {active && <><WeekStrip lock={lockTime(lineup?.card as Card | undefined)} now={now()} runs={runs} /><Lineup r={lineup} running={jobs.running('lineup') !== undefined} decisions={lineup ? decisionsFor(lineup.week) : undefined} /></>}
       {past && <Outcome week={week!} results={found} />}
-      <div className="@container"><div className="grid items-start gap-4 @3xl:grid-cols-2">{shown.map((r) => <ResultCard key={r.key} r={r} compact={past} team={team} decisions={past ? undefined : trackerFor(r.week)} />)}</div></div>
+      <div className="@container"><div className="grid items-start gap-4 @3xl:grid-cols-2">{shown.map((r) => <ResultCard key={r.key} r={r} compact={past} team={team} decisions={decisionsFor(r.week)} />)}</div></div>
       {past && shown.length === 0 && <p className="m-0 text-[13px] text-ink-2">Nothing from this week.</p>}
       {menu && <JobSheet found={found} runs={runs} live={jobs.live} status={jobs.status} onRun={jobs.run} onClose={() => setMenu(false)} />}
     </div>

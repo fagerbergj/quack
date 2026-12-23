@@ -523,3 +523,37 @@ test('active-week waiver, trade and lineup start/sit decisions toggle acted/skip
     SEALED['8:trade-finder'] = finder8;
   }
 });
+
+test('decision toggles wait for pending history to avoid switching season buckets, and fall back to UTC year when no history session exists', async () => {
+  const jan2027 = () => Date.parse('2027-01-15T15:00:00Z');
+  const stub = vi.mocked(fetch);
+  const real = stub.getMockImplementation()!;
+  const urlOf = (u: Parameters<typeof fetch>[0]) => (typeof u === 'string' ? u : u instanceof URL ? u.href : u.url);
+  let resolveHistory!: (r: Response) => void;
+  stub.mockImplementation((url, init) => (
+    urlOf(url).includes(encodeURIComponent(':history'))
+      ? new Promise<Response>((ok) => { resolveHistory = ok; })
+      : real(url, init)
+  ));
+
+  const first = render(<Sleeper rows={ALL} now={jan2027} />);
+  const waivers = await card('Week 8 waivers');
+  expect(waivers.queryByRole('group', { name: /Decision for/ })).toBeNull();
+
+  resolveHistory(new Response(JSON.stringify({ artifacts: [listed(key(8, 'history'), history8)] })));
+  const group = within(await waivers.findByRole('group', { name: 'Decision for Pat Freiermuth' }));
+  await userEvent.click(group.getByRole('button', { name: 'Mark acted' }));
+  expect(group.getByRole('button', { name: 'Acted ✓' })).toHaveAttribute('aria-pressed', 'true');
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2026:w8')).toBe(JSON.stringify({ 'waivers:7600': 'acted' }));
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2027:w8')).toBeNull();
+  first.unmount();
+
+  // With no history session at all, toggles render immediately using the UTC-year fallback.
+  window.localStorage.clear();
+  stub.mockImplementation(real);
+  render(<Sleeper rows={ALL.filter((r) => !r.key.endsWith(':history'))} now={jan2027} />);
+  const fallbackWaivers = await card('Week 8 waivers');
+  const fallbackGroup = within(await fallbackWaivers.findByRole('group', { name: 'Decision for Pat Freiermuth' }));
+  await userEvent.click(fallbackGroup.getByRole('button', { name: 'Skip' }));
+  expect(window.localStorage.getItem('quack:sleeper:decisions:2027:w8')).toBe(JSON.stringify({ 'waivers:7600': 'skipped' }));
+});
