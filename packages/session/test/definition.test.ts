@@ -589,3 +589,61 @@ test('compaction.idle validates enabled and threshold in (0, 1) and forwards to 
   const spec = await agentSpec(def, {});
   assert.deepEqual(spec.compaction, { idle: { enabled: true, threshold: 0.15 } });
 });
+
+test('multi-protocol providers discover chat + decision models, skip embeddings, hide decision models from availableModels, and build both on one provider', async () => {
+  const deployment = parseDeployment({
+    providers: {
+      local: {
+        baseUrl: 'http://swap/v1',
+        apis: ['openai-completions', 'systemone'],
+        models: {
+          'chat-a': { contextWindow: 32768 },
+          'clef-extra': { api: 'pi-decision', contextWindow: 8192 },
+        },
+      },
+      classify: {
+        baseUrl: 'http://classify/v1',
+        api: 'llama-cpp-classify',
+        models: { 'llama-clf': { contextWindow: 4096 } },
+      },
+    },
+  });
+  const fakeFetch: typeof fetch = async () =>
+    new Response(JSON.stringify({
+      data: [
+        { id: 'chat-a', context_length: 32768, architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] } },
+        { id: 'clef', context_length: 16384, architecture: { input_modalities: ['text', 'image'], output_modalities: ['decisions'] }, capabilities: { decisions: true, vision: true } },
+        { id: 'qwen3-embed', context_length: 4096, architecture: { input_modalities: ['text'], output_modalities: ['text'] }, capabilities: { embeddings: true } },
+      ],
+    }), { status: 200 });
+
+  const resolved = await resolveDeployment(deployment, fakeFetch);
+  assert.equal(resolved.providers.local.models?.['qwen3-embed'], undefined, 'embedding models are skipped automatically');
+  assert.equal(resolved.providers.local.models?.clef?.api, 'systemone');
+  assert.equal(resolved.providers.local.models?.clef?.contextWindow, 16384);
+  assert.deepEqual(availableModels(resolved).map((m) => m.name), ['local/chat-a']);
+
+  const built = buildModels(resolved);
+  assert.equal(built.getModel('local', 'chat-a')?.api, 'openai-completions');
+  assert.equal(built.getModelOfType('classifier', 'local', 'clef')?.api, 'typesafe-system-one');
+  assert.equal(built.getModelOfType('classifier', 'local', 'clef-extra')?.api, 'pi-decision');
+  assert.equal(built.getModelOfType('classifier', 'classify', 'llama-clf')?.api, 'llama-cpp-classify');
+
+  // Reversed apis order (decision-first) must still default api-less models to chat and support openai-decisions.
+  const reversed = parseDeployment({
+    providers: {
+      mixed: {
+        baseUrl: 'http://swap/v1',
+        apis: ['openai-decisions', 'openai-completions'],
+        models: {
+          'chat-default': { contextWindow: 32768 },
+          'dec-1': { api: 'openai-decisions', contextWindow: 8192 },
+        },
+      },
+    },
+  });
+  assert.deepEqual(availableModels(reversed).map((m) => m.name), ['mixed/chat-default']);
+  const builtRev = buildModels(reversed);
+  assert.equal(builtRev.getModel('mixed', 'chat-default')?.api, 'openai-completions');
+  assert.equal(builtRev.getModelOfType('classifier', 'mixed', 'dec-1')?.api, 'openai-decisions');
+});

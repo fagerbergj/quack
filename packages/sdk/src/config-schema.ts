@@ -42,7 +42,38 @@ export type ExtensionConfigHookContext = {
   reload: () => Promise<void>;
 };
 
+/** Supported wire protocols for model providers (chat + decision/classifier endpoints). */
+export const PROVIDER_APIS = [
+  'openai-completions',
+  'systemone',
+  'openai-decisions',
+  'llama-cpp-classify',
+  'pi-decision',
+] as const;
+
+export type ProviderApi = (typeof PROVIDER_APIS)[number];
+
+const DECISION_APIS: ReadonlySet<ProviderApi> = new Set([
+  'systemone',
+  'openai-decisions',
+  'llama-cpp-classify',
+  'pi-decision',
+]);
+
+/** Returns true when `api` is a decision/classifier protocol rather than a chat generation protocol. */
+export function isDecisionApi(api: string | undefined): boolean {
+  return Boolean(api && DECISION_APIS.has(api as ProviderApi));
+}
+
+/** Canonical default protocol for a model lacking an explicit `api` on a provider: chat if supported, else first decision protocol. */
+export function defaultProviderApi(apis: readonly ProviderApi[] | undefined, fallback?: string): ProviderApi {
+  const list = apis?.length ? apis : fallback ? [fallback as ProviderApi] : [];
+  if (list.includes('openai-completions')) return 'openai-completions';
+  return list.find((a) => isDecisionApi(a)) ?? 'openai-completions';
+}
+
 export type ProviderModelDef = {
+  api?: ProviderApi;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
@@ -56,6 +87,7 @@ export type ProviderConfigView = {
   name: string;
   baseUrl: string;
   api?: string;
+  apis?: ProviderApi[];
   capacity?: number;
   models: Record<string, ProviderModelDef>;
   hide: string[];
@@ -67,7 +99,7 @@ export type ProviderTestResult = {
   ok: boolean;
   latencyMs: number;
   detail: string;
-  models: Array<{ id: string; contextWindow?: number; toolsSupported?: boolean }>;
+  models: Array<{ id: string; contextWindow?: number; toolsSupported?: boolean; decision?: boolean }>;
 };
 
 export type ExtensionConfigView = {

@@ -589,5 +589,14 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     }
   }
 
-  return { apps, manifests, snapshot, load, unload, reload, loadedNames: loadedAppSet, install, remove, startAll, stopAll, routes };
+  function loadedExtensionSet(): Set<string> {
+    const mounted = loadedAppSet();
+    const out = new Set<string>();
+    for (const m of manifests) {
+      if (m.app ? mounted.has(m.name) : !errors.has(m.name)) out.add(m.name);
+    }
+    return out;
+  }
+
+  return { apps, manifests, snapshot, load, unload, reload, loadedNames: loadedExtensionSet, install, remove, startAll, stopAll, routes };
 }

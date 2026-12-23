@@ -61,7 +61,7 @@ const pinnedDefinition = (key: string) => readFile(pinnedAgentPath(dataDir, key)
 const granted = async (key: string) => declaredApps(await pinnedDefinition(key), manifests);
 const stream = appStream(granted, (key) => readSessionTrust(dataDir, key));
 const appDeployment = () => {
-  const names = new Set<string>(extensionsRef?.loadedNames() ?? []);
+  const names = new Set<string>();
   for (const m of extensionsRef?.manifests ?? manifests) if (m.app) names.add(m.name);
   return configStore.toDeploymentFile(names);
 };

@@ -419,7 +419,7 @@ const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
 const OPTIONS = {
   state: string, agent: string, key: string, version: string, session: string, server: string, token: string, text: string, reason: string, messages: string, 'order-by': string, 'page-size': string, 'page-token': string,
-  name: string, env: string, file: string, 'api-key-env': string, 'api-key-file': string, id: string, model: string, permissions: string,
+  name: string, api: string, env: string, file: string, 'api-key-env': string, 'api-key-file': string, id: string, model: string, permissions: string,
   json: flag, url: string, help: { ...flag, short: 'h' }, print: { ...flag, short: 'p' }, follow: { ...flag, short: 'f' }, keys: flag, verdict: flag, cascade: flag, 'no-load': flag, stdin: flag, 'api-key-stdin': flag,
 } as const;
 

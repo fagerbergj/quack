@@ -336,6 +336,16 @@ describe('quack config', () => {
     assert.equal(calls.length, 0);
   });
 
+  it('parses comma-separated --api protocols on provider add and rejects invalid protocols', async () => {
+    const ok = await cli(['config', 'provider', 'add', 'multi', '--url', 'http://localhost:11436/v1', '--api', 'systemone, openai-completions']);
+    assert.equal(ok.code, 0, ok.stderr);
+    assert.deepEqual(calls.at(-1)!.body, { baseUrl: 'http://localhost:11436/v1', apis: ['systemone', 'openai-completions'] });
+
+    const bad = await cli(['config', 'provider', 'add', 'multi', '--url', 'http://localhost:11436/v1', '--api', 'bogus-proto']);
+    assert.equal(bad.code, 1);
+    assert.match(bad.stderr, /--api entries must be one of/);
+  });
+
   it('rejects piped stdin secrets exceeding 64 KiB incrementally and suppresses TTY echo', async () => {
     let chunksRead = 0;
     const oversized = new PassThrough();

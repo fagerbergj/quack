@@ -273,3 +273,26 @@ test('detectInstalledPackageName resolves fresh installs, upgrades, and repeated
     'quack-tgz',
   );
 });
+
+test('loadedNames includes session-only extensions alongside mounted apps', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ext-loaded-'));
+  const sessionOnly: ExtensionManifest = { name: 'session-only', description: 'Tools only', session: () => [] };
+  const appExt: ExtensionManifest = {
+    name: 'with-app',
+    description: 'Has app',
+    app: () => ({ handle: async () => false, stop: async () => {} }),
+  };
+  const mgr = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: { 'with-app': {} } },
+    builtinManifests: [sessionOnly, appExt],
+    distributorUrl: 'http://distributor.local',
+    distributor: async () => {},
+    stream: appStream(async () => new Set()),
+  });
+  const loaded = mgr.loadedNames();
+  assert.equal(loaded.has('session-only'), true);
+  assert.equal(loaded.has('with-app'), true);
+  await mgr.stopAll();
+  rmSync(dir, { recursive: true, force: true });
+});

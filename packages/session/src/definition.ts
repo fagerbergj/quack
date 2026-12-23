@@ -1,10 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { createModels, createProvider, envApiKeyAuth, type MutableModels, type ThinkingLevel } from '@earendil-works/pi-ai';
+import { createModels, createProvider, envApiKeyAuth, type MutableModels, type ProviderClassifier, type ThinkingLevel } from '@earendil-works/pi-ai';
+import { llamaCppClassifyApi } from '@earendil-works/pi-ai/api/llama-cpp-classify.lazy';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
+import { openAIDecisionsApi } from '@earendil-works/pi-ai/api/openai-decisions.lazy';
+import { piDecisionApi } from '@earendil-works/pi-ai/api/pi-decision.lazy';
 import { typesafeSystemOneApi } from '@earendil-works/pi-ai/api/typesafe-system-one.lazy';
 import type { Extension } from '@earendil-works/pi-durable';
-import { isPermissionsMode, retryEngineBusy, type ExtensionEntry, type PermissionsMode, type StoreEntry } from '@quack/sdk';
+import { defaultProviderApi, isDecisionApi, isPermissionsMode, PROVIDER_APIS, retryEngineBusy, type ExtensionEntry, type PermissionsMode, type ProviderApi, type StoreEntry } from '@quack/sdk';
 import type { ExecPolicy } from './exec.ts';
 import type { CompactionConfig } from './idle-compact.ts';
 import type { AgentSpec } from './runtime.ts';
@@ -15,12 +18,21 @@ const REASONING_EFFORTS: readonly ReasoningEffort[] = ['minimal', 'low', 'medium
 const validEffort = (v: unknown): v is ReasoningEffort => typeof v === 'string' && (REASONING_EFFORTS as readonly string[]).includes(v);
 const EFFORT_MESSAGE = `reasoningEffort must be one of ${REASONING_EFFORTS.join(', ')}`;
 
+const VALID_PROVIDER_APIS = new Set<string>(PROVIDER_APIS);
+const isProviderApi = (v: unknown): v is ProviderApi => typeof v === 'string' && VALID_PROVIDER_APIS.has(v);
+
+/** Normalized list of wire protocols a provider speaks (defaults to `['openai-completions']`). */
+export function providerApis(p: Pick<ProviderConfig, 'api' | 'apis'>): ProviderApi[] {
+  const raw = p.apis?.length ? p.apis : p.api ? [p.api] : ['openai-completions'];
+  return [...new Set(raw.filter(isProviderApi))];
+}
+
 /** `images` declares image input; without it pi-ai replaces image blocks with a text placeholder before the request. A model with no `contextWindow` runs with UNKNOWN_CONTEXT_WINDOW. */
-export type ModelLimits = { contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; /** Default client-side `reasoning_effort` for this model; an agent's own `reasoningEffort` overrides it. */ reasoningEffort?: ReasoningEffort; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
+export type ModelLimits = { /** Protocol override when a multi-protocol provider serves both chat and decision models. */ api?: ProviderApi; contextWindow?: number; maxTokens?: number; /** Caps per-request thinking tokens via `thinking_token_budget` (Strata / vLLM). */ thinkingBudget?: number; /** Default client-side `reasoning_effort` for this model; an agent's own `reasoningEffort` overrides it. */ reasoningEffort?: ReasoningEffort; reasoning?: boolean; images?: boolean; /** A notional price per million tokens (power, say); omitted parts are free. pi-ai turns it into each call's `usage.cost`. */ price?: Partial<Price> };
 type Price = { input: number; output: number; cacheRead: number; cacheWrite: number };
 const PRICE_KEYS = ['input', 'output', 'cacheRead', 'cacheWrite'];
-/** `systemone` providers are decision models such as Clef: an input cap and no generation. */
-type ProviderConfig = { baseUrl: string; api?: 'openai-completions' | 'systemone'; apiKeyEnv?: string; /** How many sessions the capacity gate lets this provider serve at once. */ capacity?: number; /** Hand-written entries; `resolveDeployment` merges them over what `GET {baseUrl}/models` states. */ models?: Record<string, ModelLimits>; /** Listed ids that are not session models, such as embedding models; matched as hand-written names are (see sameModel). */ hide?: string[] };
+/** Providers speak one or more protocols (`openai-completions` for chat; `systemone`, `openai-decisions`, `llama-cpp-classify`, `pi-decision` for classifiers). */
+type ProviderConfig = { baseUrl: string; api?: ProviderApi; apis?: ProviderApi[]; apiKeyEnv?: string; /** How many sessions the capacity gate lets this provider serve at once. */ capacity?: number; /** Hand-written entries; `resolveDeployment` merges them over what `GET {baseUrl}/models` states. */ models?: Record<string, ModelLimits>; /** Listed ids that are not session models, such as embedding models; matched as hand-written names are (see sameModel). */ hide?: string[] };
 
 /** Per deployment: the OpenAI-compatible providers sessions may use. */
 export type DeploymentConfig = { providers: Record<string, ProviderConfig>; /** The provider/model of agents that name none, below the Settings default; absent, the first available model. */ defaultModel?: string; timeZone?: string; /** Named stores consumers reference by name. */ stores?: Record<string, StoreEntry>; /** The core session catalog's store, a stores name; absent is a sqlite file in the data dir. */ catalog?: { store?: string }; /** Extensions mounted in-process under /apps/<name>; the shape of each one's `settings` is the extension's own. */ extensions?: Record<string, ExtensionEntry>; /** How agent shells are confined; see ExecPolicy. */ exec?: ExecPolicy; /** How long a run waits out a failing model endpoint before it ends in error; default 6. */ modelOutageHours?: number };
@@ -38,12 +50,20 @@ const positive = (v: unknown) => typeof v === 'number' && Number.isInteger(v) &&
 
 const idList = (v: unknown) => v === undefined || (Array.isArray(v) && v.every((h) => typeof h === 'string'));
 
+function providerApiProblems(id: string, p: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  if (p.api !== undefined && !isProviderApi(p.api)) out.push(`providers.${id}.api must be one of ${PROVIDER_APIS.join(', ')}`);
+  if (p.apis !== undefined && (!Array.isArray(p.apis) || p.apis.length === 0 || !p.apis.every(isProviderApi))) {
+    out.push(`providers.${id}.apis must be a non-empty list of ${PROVIDER_APIS.join(', ')}`);
+  }
+  return out;
+}
+
 function providerProblems(id: string, p: unknown): string[] {
   if (!isObject(p)) return [`providers.${id} must be an object`];
-  const problems: string[] = [];
+  const problems: string[] = [...providerApiProblems(id, p)];
   if (typeof p.baseUrl !== 'string' || !/^https?:\/\//.test(p.baseUrl)) problems.push(`providers.${id}.baseUrl must be an http(s) URL`);
   if (p.apiKeyEnv !== undefined && typeof p.apiKeyEnv !== 'string') problems.push(`providers.${id}.apiKeyEnv must be a string`);
-  if (p.api !== undefined && p.api !== 'openai-completions' && p.api !== 'systemone') problems.push(`providers.${id}.api must be openai-completions or systemone`);
   if (p.capacity !== undefined && !positive(p.capacity)) problems.push(`providers.${id}.capacity must be a positive integer`);
   if (!idList(p.hide)) problems.push(`providers.${id}.hide must be a list of model ids`);
   if (p.models === undefined) return problems;
@@ -55,6 +75,7 @@ function limitProblems(at: string, l: unknown): string[] {
   if (!isObject(l)) return [`${at} must be an object`];
   const problems = ['contextWindow', 'maxTokens', 'thinkingBudget'].filter((k) => l[k] !== undefined && !positive(l[k])).map((k) => `${at}.${k} must be a positive integer`);
   problems.push(...['reasoning', 'images'].filter((k) => l[k] !== undefined && typeof l[k] !== 'boolean').map((k) => `${at}.${k} must be a boolean`));
+  if (l.api !== undefined && !isProviderApi(l.api)) problems.push(`${at}.api must be one of ${PROVIDER_APIS.join(', ')}`);
   if (l.reasoningEffort !== undefined && !validEffort(l.reasoningEffort)) problems.push(`${at}.${EFFORT_MESSAGE}`);
   return [...problems, ...priceProblems(`${at}.price`, l.price)];
 }
@@ -169,17 +190,37 @@ const UNKNOWN_MAX_TOKENS = 8_192;
 
 // The context field names llama.cpp (`meta.n_ctx`), OpenRouter and llama-swap (`context_length`) and vLLM (`max_model_len`) list.
 const statedContext = (m: Record<string, unknown>) => [isObject(m.meta) ? m.meta.n_ctx : undefined, m.context_length, m.max_model_len].find(positive) as number | undefined;
+const isEmbeddingModel = (m: Record<string, unknown>) => isObject(m.capabilities) && m.capabilities.embeddings === true;
+const isDecisionModel = (m: Record<string, unknown>) =>
+  (isObject(m.capabilities) && m.capabilities.decisions === true)
+  || (isObject(m.architecture) && Array.isArray(m.architecture.output_modalities) && m.architecture.output_modalities.includes('decisions'));
 // A model whose stated outputs leave out text (an embedding model, say) writes no chat replies.
-const chats = (m: Record<string, unknown>) => !isObject(m.architecture) || !Array.isArray(m.architecture.output_modalities) || m.architecture.output_modalities.includes('text');
+const chats = (m: Record<string, unknown>) => !isEmbeddingModel(m) && !isDecisionModel(m) && (!isObject(m.architecture) || !Array.isArray(m.architecture.output_modalities) || m.architecture.output_modalities.includes('text'));
 
-/** What `GET {baseUrl}/models` states: ids always, a context window and input modalities where listed. */
-function listed(body: unknown): Record<string, ModelLimits> {
+function listedModelLimits(m: Record<string, unknown>, allowChat: boolean, decisionApi: ProviderApi | undefined): ModelLimits | undefined {
+  const decision = isDecisionModel(m);
+  if (decision ? !decisionApi : !allowChat || !chats(m)) return undefined;
+  const context = statedContext(m);
+  const modalities = isObject(m.architecture) && Array.isArray(m.architecture.input_modalities) ? m.architecture.input_modalities : undefined;
+  return {
+    ...(decision && decisionApi ? { api: decisionApi } : {}),
+    ...(context && { contextWindow: context }),
+    ...(modalities && { images: modalities.includes('image') }),
+  };
+}
+
+/** What `GET {baseUrl}/models` states: ids always, a context window, input modalities, and decision protocol where listed. */
+function listed(body: unknown, apis: readonly ProviderApi[] = ['openai-completions']): Record<string, ModelLimits> {
   const data = isObject(body) && Array.isArray(body.data) ? body.data : [];
-  return Object.fromEntries(data.filter((m): m is Record<string, unknown> => isObject(m) && typeof m.id === 'string' && chats(m)).map((m) => {
-    const context = statedContext(m);
-    const modalities = isObject(m.architecture) && Array.isArray(m.architecture.input_modalities) ? m.architecture.input_modalities : undefined;
-    return [m.id as string, { ...(context && { contextWindow: context }), ...(modalities && { images: modalities.includes('image') }) }];
-  }));
+  const allowChat = apis.includes('openai-completions');
+  const decisionApi = apis.find((a) => isDecisionApi(a));
+  const out: Record<string, ModelLimits> = Object.create(null) as Record<string, ModelLimits>;
+  for (const m of data) {
+    if (!isObject(m) || typeof m.id !== 'string' || RESERVED_MODEL_KEYS.has(m.id)) continue;
+    const limits = listedModelLimits(m, allowChat, decisionApi);
+    if (limits) out[m.id] = limits;
+  }
+  return { ...out };
 }
 
 /** A listed id is a hand-written model when it is that name or ends in `/<name>`, as a proxy lists a peer's model (`peer/qwen`). */
@@ -196,12 +237,13 @@ function modelsEndpoint(baseUrl: string): string {
 }
 
 async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, ModelLimits>> {
-  // Decision-model endpoints such as Clef list no models; their limits are always hand-written.
-  if (p.api === 'systemone') return {};
+  const apis = providerApis(p);
+  // Dedicated decision-only endpoints (no openai-completions) list no models; their limits are hand-written.
+  if (!apis.includes('openai-completions')) return {};
   const key = env[providerEnv({ providers: { [id]: p } })[0]];
   try {
     const res = await fetchFn(modelsEndpoint(p.baseUrl), { signal: AbortSignal.timeout(10_000), redirect: 'error', headers: key ? { authorization: `Bearer ${key}` } : {} });
-    if (res.ok) return listed(await res.json());
+    if (res.ok) return listed(await res.json(), apis);
     console.error(`providers.${id}: listing models failed with ${res.status}, using the hand-written ones`);
     return {};
   } catch (err) {
@@ -243,10 +285,14 @@ export async function resolveDeployment(deployment: DeploymentConfig, fetchFn: t
   return resolved;
 }
 
-/** The session models a resolved deployment offers, as provider/model, decision-model providers left out. */
+/** The session models a resolved deployment offers, as provider/model, decision models left out. */
 export function availableModels(deployment: DeploymentConfig): Array<{ name: string } & ModelLimits> {
-  return Object.entries(deployment.providers).filter(([, p]) => p.api !== 'systemone').flatMap(([id, p]) =>
-    Object.entries(p.models ?? {}).map(([m, l]) => ({ name: `${id}/${m}`, ...l })));
+  return Object.entries(deployment.providers).flatMap(([id, p]) => {
+    const defaultApi = defaultProviderApi(providerApis(p));
+    return Object.entries(p.models ?? {})
+      .filter(([, l]) => !isDecisionApi(l.api ?? defaultApi))
+      .map(([m, l]) => ({ name: `${id}/${m}`, ...l }));
+  });
 }
 
 /** What a person chose outside the agent's bundle: the session's own pick and the Settings default, which the distributor writes into the session dir. */
@@ -483,26 +529,62 @@ export const priceOf = (d: DeploymentConfig) => (key: string): Partial<Price> | 
   return d.providers[key.slice(0, i)]?.models?.[key.slice(i + 1)]?.price;
 };
 
-export function buildModels(deployment: DeploymentConfig): MutableModels {
-  const models = createModels();
-  const priced = (l: ModelLimits): Price => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...l.price });
-  for (const [id, p] of Object.entries(deployment.providers)) {
-    const entries = Object.entries(p.models ?? {});
-    const auth = { apiKey: envApiKeyAuth(id, [providerEnv({ providers: { [id]: p } })[0]]) };
-    // Clef answers on another upstream, so it never returns these refusals: retryEngineBusy wraps the openai-completions providers only.
-    if (p.api === 'systemone') {
-      const list = entries.filter(([, l]) => l.contextWindow).map(([m, l]) => ({ id: m, name: m, type: 'classifier', api: 'typesafe-system-one', provider: id, baseUrl: p.baseUrl, input: ['text'], cost: priced(l), contextWindow: l.contextWindow }));
-      models.setProvider(createProvider({ id, baseUrl: p.baseUrl, auth, models: list as never, classifiers: { 'typesafe-system-one': typesafeSystemOneApi() } }));
+const CLASSIFIER_WIRE_ID: Record<Exclude<ProviderApi, 'openai-completions'>, string> = {
+  systemone: 'typesafe-system-one',
+  'openai-decisions': 'openai-decisions',
+  'llama-cpp-classify': 'llama-cpp-classify',
+  'pi-decision': 'pi-decision',
+};
+
+function makeClassifier(api: Exclude<ProviderApi, 'openai-completions'>): ProviderClassifier {
+  if (api === 'systemone') return typesafeSystemOneApi();
+  if (api === 'openai-decisions') return openAIDecisionsApi();
+  if (api === 'llama-cpp-classify') return llamaCppClassifyApi();
+  return piDecisionApi();
+}
+
+function buildChatModel(id: string, p: ProviderConfig, m: string, l: ModelLimits, cost: Price) {
+  // pi-ai clamps xhigh/max down to high unless thinkingLevelMap declares them; leave thinkingTokenBudgetField unset so effort never injects a default budget cap.
+  return {
+    id: m, name: m, api: 'openai-completions', provider: id, baseUrl: p.baseUrl, reasoning: l.reasoning ?? false, input: l.images ? ['text', 'image'] : ['text'], cost, contextWindow: l.contextWindow ?? UNKNOWN_CONTEXT_WINDOW, maxTokens: l.maxTokens ?? l.contextWindow ?? UNKNOWN_MAX_TOKENS,
+    ...(l.reasoning && { thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } }),
+    ...(l.thinkingBudget !== undefined && { samplingParams: { thinking_token_budget: l.thinkingBudget } }),
+  };
+}
+
+function buildOneProvider(id: string, p: ProviderConfig) {
+  const apis = providerApis(p);
+  const defaultApi = defaultProviderApi(apis);
+  const auth = { apiKey: envApiKeyAuth(id, [providerEnv({ providers: { [id]: p } })[0]]) };
+  const classifiers: Record<string, ProviderClassifier> = {};
+  for (const api of apis) if (api !== 'openai-completions') classifiers[CLASSIFIER_WIRE_ID[api]] = makeClassifier(api);
+  const list: unknown[] = [];
+  let hasChat = false;
+  for (const [m, l] of Object.entries(p.models ?? {})) {
+    const cost: Price = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ...l.price };
+    const mApi = l.api ?? defaultApi;
+    if (mApi !== 'openai-completions') {
+      if (!l.contextWindow) continue;
+      const wireApi = CLASSIFIER_WIRE_ID[mApi];
+      classifiers[wireApi] ??= makeClassifier(mApi);
+      list.push({ id: m, name: m, type: 'classifier', api: wireApi, provider: id, baseUrl: p.baseUrl, input: l.images ? ['text', 'image'] : ['text'], cost, contextWindow: l.contextWindow });
       continue;
     }
-    // pi-ai clamps xhigh/max down to high unless thinkingLevelMap declares them; leave thinkingTokenBudgetField unset so effort never injects a default budget cap.
-    const list = entries.map(([m, l]) => ({
-      id: m, name: m, api: 'openai-completions', provider: id, baseUrl: p.baseUrl, reasoning: l.reasoning ?? false, input: l.images ? ['text', 'image'] : ['text'], cost: priced(l), contextWindow: l.contextWindow ?? UNKNOWN_CONTEXT_WINDOW, maxTokens: l.maxTokens ?? l.contextWindow ?? UNKNOWN_MAX_TOKENS,
-      ...(l.reasoning && { thinkingLevelMap: { xhigh: 'xhigh', max: 'max' } }),
-      ...(l.thinkingBudget !== undefined && { samplingParams: { thinking_token_budget: l.thinkingBudget } }),
-    }));
-    models.setProvider(retryEngineBusy(createProvider({ id, baseUrl: p.baseUrl, auth, models: list as never, api: openAICompletionsApi() })));
+    hasChat = true;
+    list.push(buildChatModel(id, p, m, l, cost));
   }
+  const useChat = hasChat || apis.includes('openai-completions');
+  const created = createProvider({
+    id, baseUrl: p.baseUrl, auth, models: list as never,
+    ...(useChat ? { api: openAICompletionsApi() } : {}),
+    ...(Object.keys(classifiers).length ? { classifiers } : {}),
+  });
+  return useChat ? retryEngineBusy(created) : created;
+}
+
+export function buildModels(deployment: DeploymentConfig): MutableModels {
+  const models = createModels();
+  for (const [id, p] of Object.entries(deployment.providers)) models.setProvider(buildOneProvider(id, p));
   return models;
 }
 
