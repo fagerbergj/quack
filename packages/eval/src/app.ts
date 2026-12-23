@@ -113,7 +113,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       return runJudgeTrial(evalCase, run.subject as JudgeSubject, run.criteria as JudgeCriteria, { adapters, models: await modelsOf(), blobs, rateOf: effectiveRate, now: () => +now() }, `${run.id}:${trial.id}`, signal);
     }
     return runAgentTrial(evalCase, run.subject as AgentSubject, run.environment ?? { networkMode: 'strict-offline' }, run.criteria as AgentCriteria, {
-      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, workflows, sessionsDir, runtimePath: settings.runtimePath, now: () => +now(), hostEnv: ctx.env, executeTrial: deps.executeAgentTrial,
+      adapters, blobs, deployment: ctx.deployment, models: await modelsOf(), rateOf: effectiveRate, agentsDir, workflows, sessionsDir, runtimePath: settings.runtimePath,
+      embedProvider: settings.embedProvider, embedModel: settings.embedModel, now: () => +now(), hostEnv: ctx.env, executeTrial: deps.executeAgentTrial,
     }, { runId: run.id, repeatIndex: trial.repeatIndex }, signal);
   });
 

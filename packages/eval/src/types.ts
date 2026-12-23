@@ -59,12 +59,26 @@ export type WorkspaceFixture = {
   seedFilesBlob?: string;
 };
 
+export type WebSearchDoc = {
+  url: string;
+  title?: string;
+  text: string;
+  publishedDate?: string;
+  author?: string;
+};
+
+export type WebSearchFixture = {
+  docs?: WebSearchDoc[];
+  corpusBlob?: string;
+};
+
 export type AgentFixture = {
   frozenNow?: string;
   workspace?: WorkspaceFixture;
   docs: Record<string, JsonObject>;
   httpCassetteBlob?: string;
   workflowFactsBlob?: string;
+  webSearch?: WebSearchFixture;
 };
 
 export type AgentLabels = {

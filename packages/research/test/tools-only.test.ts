@@ -11,6 +11,7 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts, artifactsExtension, type ArtifactKind } from '@quack/sdk';
 import { buildModels, openSession, parseDeployment } from '@quack/session';
 import { manifest as judgeManifest } from '@quack/judge';
+import { startSemanticSearchServer, startVcrServer } from '@quack/eval';
 import { isPublicAddress, manifest, researchSessionExtensions, SourcesDoc } from '../src/index.ts';
 
 const servers: Server[] = [];
@@ -122,4 +123,75 @@ test('report: false exposes web tools without submit_report and coexists with ju
 test('default config still installs both research tools and the report artifact', () => {
   const exts = researchSessionExtensions({});
   assert.deepEqual(exts.map((e) => e.name), ['research', 'quack.artifacts:research.report']);
+});
+
+test('web_search and web_fetch work end-to-end offline against @quack/eval semantic search double', async () => {
+  const docs = [
+    {
+      url: 'https://docs.sqlite.example/fts5',
+      title: 'SQLite FTS5 Full-Text Search',
+      publishedDate: '2026-04-20T00:00:00Z',
+      text: 'FTS5 provides BM25 ranking and unicode61 tokenization for fast offline full-text indexing.',
+    },
+    {
+      url: 'https://docs.cache.example/redis',
+      title: 'Redis Eviction Policies',
+      publishedDate: '2026-02-10T00:00:00Z',
+      text: 'Configure maxmemory-policy allkeys-lru to evict cold keys under memory pressure.',
+    },
+  ];
+  const exa = await startSemanticSearchServer({ docs });
+  const vcr = await startVcrServer({
+    mode: 'strict-offline',
+    cassette: {
+      version: 1,
+      entries: docs.map((d) => ({ method: 'GET', url: d.url, status: 200, contentType: 'text/plain; charset=utf-8', body: d.text })),
+    },
+  });
+  const prevProxy = process.env.QUACK_EVAL_FETCH_PROXY;
+  process.env.QUACK_EVAL_FETCH_PROXY = vcr.fetchProxyUrl;
+  try {
+    await withExaKey('eval-vcr', async () => {
+      const exts = researchSessionExtensions({ exaUrl: exa.url, report: false });
+      const faux = fauxProvider({ models: [{ id: 'worker' }] });
+      const toolOutputs: string[] = [];
+      faux.setResponses([
+        call('web_search', { queries: ['BM25 full-text tokenization'], count: 2 }),
+        (ctx) => {
+          const last = ctx.messages.at(-1);
+          if (last && last.role === 'toolResult') {
+            toolOutputs.push(last.content.map((c) => ('text' in c ? c.text : '')).join('\n'));
+          }
+          return call('web_fetch', { urls: ['https://docs.sqlite.example/fts5'] });
+        },
+        fauxAssistantMessage('Indexed with FTS5.'),
+      ]);
+      const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
+      models.setProvider(faux.provider);
+      const m = faux.getModel();
+      const dir = await mkdtemp(join(tmpdir(), 'quack-research-sem-'));
+      dirs.push(dir);
+      const session = await openSession({
+        dir,
+        models,
+        agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...exts] },
+      });
+      try {
+        const done = await session.submit('How does FTS5 rank?', 'r-sem', true);
+        assert.equal(done.status === 'done' && done.answer, 'Indexed with FTS5.');
+        assert.match(toolOutputs[0] ?? '', /1\. SQLite FTS5 Full-Text Search \(2026-04-20\)/);
+        assert.match(toolOutputs[0] ?? '', /https:\/\/docs\.sqlite\.example\/fts5/);
+        const sources = await session.harness.snapshot(SourcesDoc, session.root.id, BACKGROUND_CONTEXT);
+        assert.equal(sources?.found?.[0]?.url, 'https://docs.sqlite.example/fts5');
+        assert.deepEqual(sources?.sources.map((s) => s.url), ['https://docs.sqlite.example/fts5']);
+      } finally {
+        await session.close();
+      }
+    });
+  } finally {
+    if (prevProxy === undefined) delete process.env.QUACK_EVAL_FETCH_PROXY;
+    else process.env.QUACK_EVAL_FETCH_PROXY = prevProxy;
+    await exa.close();
+    await vcr.close();
+  }
 });

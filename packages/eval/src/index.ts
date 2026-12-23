@@ -12,6 +12,21 @@ export { runJudgeTrial, type JudgeRunnerDeps, type JudgeTrialOutput } from './ju
 export { buildTrialEnv, runAgentTrial, defaultAgentsDir, type AgentRunnerDeps, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
 export { captureCase, bundleRepoRefs, hydrateDatasetBundles, type CaptureDeps, type CaptureRequest, type HydrateBundlesOptions, type HydrateBundlesResult } from './capture.ts';
 export { startVcrServer, type VcrCassette, type VcrEntry, type VcrMode, type VcrServer } from './vcr.ts';
+export {
+  createLocalEmbedder,
+  extractWebSearchDocsFromCassette,
+  mergeWebSearchDocs,
+  parseWebSearchCorpus,
+  startSemanticSearchServer,
+  type ExaContentsRequest,
+  type ExaSearchRequest,
+  type ExaSearchResponse,
+  type ExaSearchResult,
+  type ExaTextOptions,
+  type SemanticSearchOptions,
+  type SemanticSearchQueryLog,
+  type SemanticSearchServer,
+} from './semantic-search.ts';
 export { prepareWorkspace, type PreparedWorkspace } from './git-mirror.ts';
 export { mirrorRunToLangfuse } from './langfuse-mirror.ts';
 export { syncFromUpstream, type SyncRequest, type SyncResult } from './sync.ts';
