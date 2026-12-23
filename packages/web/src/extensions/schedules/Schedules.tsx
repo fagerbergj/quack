@@ -3,7 +3,7 @@ import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.
 import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, Section, Segmented, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, PageHeader, Section, TabBar, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, getTriggerCatalog, listSchedules, schedulePayload, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
 import { parseActionParams, parseMatchFilters } from './trigger-graph.ts';
@@ -422,19 +422,16 @@ function SchedulesToolbar({ hasBoth, activeView, timeCount, eventCount, onView, 
   onView: (v: 'upcoming' | 'triggers') => void; addButton: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 px-0.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-3">
-        <h1 className="m-0 hidden text-[20px] font-bold tracking-[-0.02em] text-ink lg:block">Schedules</h1>
-        {hasBoth && (
-          <Segmented
-            label="Schedules view"
-            value={activeView}
-            options={[['upcoming', `Upcoming (${timeCount})`], ['triggers', `Triggers (${eventCount})`]]}
-            onChange={onView}
-          />
-        )}
-      </div>
-      {addButton}
+    <div className="flex flex-col gap-3">
+      <PageHeader title="Schedules" desktopOnlyTitle actions={addButton} />
+      {hasBoth && (
+        <TabBar
+          label="Schedules view"
+          value={activeView}
+          options={[['upcoming', `Upcoming (${timeCount})`], ['triggers', `Triggers (${eventCount})`]]}
+          onChange={onView}
+        />
+      )}
     </div>
   );
 }

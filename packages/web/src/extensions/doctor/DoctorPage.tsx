@@ -6,12 +6,12 @@ import {
   EmptyState,
   Field,
   FilterButton,
+  FilterChip,
   IconButton,
   ListCard,
   MenuItem,
   PageHeader,
   Section,
-  Segmented,
   ToggleChip,
 } from '../../ui/index.ts';
 import {
@@ -39,6 +39,12 @@ const STATUS_OPTIONS: ReadonlyArray<readonly [IncidentStatus, string]> = [
   ['acknowledged', 'Acknowledged'],
   ['resolved', 'Resolved'],
 ];
+
+const STATUS_LABELS: Record<IncidentStatus, string> = {
+  open: 'Open',
+  acknowledged: 'Acknowledged',
+  resolved: 'Resolved',
+};
 
 const SEV_RANK: Record<string, number> = { critical: 0, warn: 1, info: 2 };
 const SEV_DOT: Record<string, string> = { critical: 'bg-danger', warn: 'bg-warning', info: 'bg-muted' };
@@ -178,9 +184,9 @@ function AudienceTabs({
     onChange(next);
     document.getElementById(`doctor-tab-${next}`)?.focus();
   };
-  const cls = 'focus-ring inline-flex min-h-11 flex-none cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3.5 text-sm font-medium text-muted transition hover:text-ink aria-selected:border-ink aria-selected:font-semibold aria-selected:text-ink sm:min-h-10';
+  const cls = 'focus-ring inline-flex min-h-11 flex-none cursor-pointer items-center gap-2 border-0 border-b-2 border-transparent bg-transparent px-3.5 text-sm font-medium text-muted transition hover:text-ink aria-selected:border-accent aria-selected:font-semibold aria-selected:text-ink sm:min-h-10';
   return (
-    <div role="tablist" aria-label="Diagnostic views" onKeyDown={onKeyDown} className="flex max-w-full overflow-x-auto border-b border-line">
+    <div role="tablist" aria-label="Diagnostic views" onKeyDown={onKeyDown} className="flex max-w-full overflow-x-auto border-b border-line [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       <button
         id="doctor-tab-operator"
         type="button"
@@ -496,6 +502,73 @@ function IssueRow({
   );
 }
 
+function IncidentsFilterBar({
+  statusFilter,
+  severityFilter,
+  search,
+  filtersOpen,
+  activeFilterCount,
+  onStatusChange,
+  onSeverityChange,
+  onSearchChange,
+}: {
+  statusFilter: IncidentStatus;
+  severityFilter: SeverityFilter;
+  search: string;
+  filtersOpen: boolean;
+  activeFilterCount: number;
+  onStatusChange: (next: IncidentStatus) => void;
+  onSeverityChange: (next: SeverityFilter) => void;
+  onSearchChange: (next: string) => void;
+}) {
+  if (filtersOpen) {
+    return (
+      <div className="mb-2.5 flex flex-col gap-2.5 rounded-xl border border-line bg-surface p-3 shadow-card">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div role="group" aria-label="Incident status" className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 text-[11px] font-medium tracking-wider text-muted uppercase">Status</span>
+            {STATUS_OPTIONS.map(([val, lbl]) => (
+              <ToggleChip key={val} active={statusFilter === val} onToggle={() => onStatusChange(val)}>
+                {lbl}
+              </ToggleChip>
+            ))}
+          </div>
+          <div role="group" aria-label="Incident severity" className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 text-[11px] font-medium tracking-wider text-muted uppercase">Severity</span>
+            {(['all', 'critical', 'warn'] as const).map((sev) => (
+              <ToggleChip key={sev} active={severityFilter === sev} onToggle={() => onSeverityChange(sev)}>
+                {sev === 'all' ? 'All' : SEV_LABEL[sev]}
+              </ToggleChip>
+            ))}
+          </div>
+        </div>
+        <Field
+          aria-label="Filter issues"
+          type="search"
+          value={search}
+          onChange={(e) => onSearchChange(e.target.value)}
+          placeholder="Search issues…"
+          className="w-full"
+        />
+      </div>
+    );
+  }
+  if (activeFilterCount === 0) return null;
+  return (
+    <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+      {statusFilter !== 'open' && (
+        <FilterChip label={`Status: ${STATUS_LABELS[statusFilter]}`} onRemove={() => onStatusChange('open')} />
+      )}
+      {severityFilter !== 'all' && (
+        <FilterChip label={`Severity: ${SEV_LABEL[severityFilter]}`} onRemove={() => onSeverityChange('all')} />
+      )}
+      {search.trim() && (
+        <FilterChip label={`Search: "${search.trim()}"`} onRemove={() => onSearchChange('')} />
+      )}
+    </div>
+  );
+}
+
 function IncidentsPanel({
   audience,
   statusFilter,
@@ -543,37 +616,23 @@ function IncidentsPanel({
   return (
     <Section
       title={isInternal ? 'Internal defects' : 'Needs attention'}
-      action={
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Segmented label="Incident status" value={statusFilter} onChange={onStatusChange} options={STATUS_OPTIONS} />
-          <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={onToggleFilters} />
-        </div>
-      }
+      action={<FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={onToggleFilters} />}
     >
       {isInternal && (
         <p className="mt-0 mb-2.5 px-1 text-xs text-ink-2">
           Server, model, or tool defects — not your configuration. Open a PR to fix and an automated session will prepare a patch for review.
         </p>
       )}
-      {filtersOpen && (
-        <div className="mb-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-3">
-          <div className="flex items-center gap-1.5">
-            {(['all', 'critical', 'warn'] as const).map((sev) => (
-              <ToggleChip key={sev} active={severityFilter === sev} onToggle={() => onSeverityChange(sev)}>
-                {sev === 'all' ? 'All' : SEV_LABEL[sev]}
-              </ToggleChip>
-            ))}
-          </div>
-          <Field
-            aria-label="Filter issues"
-            type="search"
-            value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Search issues…"
-            className="min-w-[160px] flex-1"
-          />
-        </div>
-      )}
+      <IncidentsFilterBar
+        statusFilter={statusFilter}
+        severityFilter={severityFilter}
+        search={search}
+        filtersOpen={filtersOpen}
+        activeFilterCount={activeFilterCount}
+        onStatusChange={onStatusChange}
+        onSeverityChange={onSeverityChange}
+        onSearchChange={onSearchChange}
+      />
 
       {visible.length === 0 ? (
         <EmptyState
@@ -760,7 +819,7 @@ export function DoctorPage() {
       .sort((a, b) => (SEV_RANK[a.severity] ?? 3) - (SEV_RANK[b.severity] ?? 3) || b.lastSeen - a.lastSeen);
   }, [incidents, audienceTab, severityFilter, search]);
 
-  const activeFilterCount = (severityFilter !== 'all' ? 1 : 0) + (search.trim() ? 1 : 0);
+  const activeFilterCount = (statusFilter !== 'open' ? 1 : 0) + (severityFilter !== 'all' ? 1 : 0) + (search.trim() ? 1 : 0);
 
   return (
     <div className="mx-auto flex w-full max-w-[920px] flex-col gap-5 px-4 pt-4 pb-12 sm:px-6 lg:pt-8">

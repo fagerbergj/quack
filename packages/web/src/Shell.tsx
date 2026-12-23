@@ -19,11 +19,16 @@ export const MAIN: Item[] = [HOME, ...CORE];
 export const GROUPS: { title: string; items: Item[] }[] = [
   { title: 'Apps', items: EXTENSIONS.flatMap((e) => e.nav ?? []).map((n): Item => ({ route: n.route, label: n.label, href: `#/${n.route}` })) },
   { title: 'Settings', items: [
-    { route: 'extensions', label: 'Extensions', href: '#/extensions' },
     { route: 'settings', label: 'Settings', href: '#/settings' },
   ] },
 ];
-const TITLES = Object.fromEntries([{ route: 'more', label: 'More' }, { route: 'design', label: 'Design' }, ...MAIN, ...GROUPS.flatMap((g) => g.items)].map((n) => [n.route, n.label])) as Record<Route, string>;
+const TITLES = Object.fromEntries([
+  { route: 'more', label: 'More' },
+  { route: 'design', label: 'Design' },
+  { route: 'extensions', label: 'Settings' },
+  ...MAIN,
+  ...GROUPS.flatMap((g) => g.items),
+].map((n) => [n.route, n.label])) as Record<Route, string>;
 const NAV_ICONS = Object.fromEntries(EXTENSIONS.flatMap((e) => e.nav ?? []).map((n) => [n.route, n.icon]));
 export const MORE = GROUPS.flatMap((g) => g.items);
 
@@ -94,11 +99,12 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
   const bar = useBar();
   const tabs = bar.flatMap((r) => PAGES.find((p) => p.route === r) ?? []);
   // The sidebar honours the same picks as the bottom bar; the rest sit under More, as on the More page.
+  const activeRoute = route === 'extensions' ? 'settings' : route;
   const rest = [...CORE, ...MORE].filter((n) => !bar.includes(n.route));
-  const inRest = rest.some((n) => n.route === route);
+  const inRest = rest.some((n) => n.route === activeRoute);
   const [more, setMore] = useState({ open: inRest, inRest });
   if (more.inRest !== inRest) setMore({ open: inRest ? true : more.open, inRest });
-  const cur = (r: Route) => (r === route ? ('page' as const) : undefined);
+  const cur = (r: Route) => (r === activeRoute ? ('page' as const) : undefined);
   const link = (n: Item, cls: string) => (
     <a key={n.route} href={n.href} aria-current={cur(n.route)} className={cls}>
       <Icon route={n.route} />

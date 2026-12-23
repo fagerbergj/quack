@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { StatusMark } from '../../StatusIcon.tsx';
-import { Card, EmptyState, Segmented, Select, ToggleChip } from '../../ui/index.ts';
+import { Card, EmptyState, Select, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct, fmtTokens, trackLabel } from './format.ts';
@@ -130,7 +130,10 @@ function DashboardControls({ pinned, fixedDatasetId, chosen, onDataset, yMetric,
           {pinned.map((d) => <option key={d.id} value={d.id}>{d.name} ({trackLabel(d.track)} v{d.latestVersion})</option>)}
         </Select>
       )}
-      <Segmented label="Quality axis" value={yMetric} options={[['passRate', 'Pass rate'], ['meanScore', 'Mean score']]} onChange={onMetric} />
+      <div role="group" aria-label="Quality axis" className="flex items-center gap-1.5">
+        <ToggleChip active={yMetric === 'passRate'} onToggle={() => onMetric('passRate')}>Pass rate</ToggleChip>
+        <ToggleChip active={yMetric === 'meanScore'} onToggle={() => onMetric('meanScore')}>Mean score</ToggleChip>
+      </div>
       <ToggleChip active={perPassed} onToggle={onPerPassed}>Per passed task</ToggleChip>
     </div>
   );

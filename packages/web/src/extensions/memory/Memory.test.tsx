@@ -190,12 +190,15 @@ describe('Memory page', () => {
 
     render(<Memory rows={undefined} />);
 
-    expect(await screen.findByText('795 chunks · 18 reports · 4 notes · 11.5 MB')).toBeInTheDocument();
+    expect(await screen.findByText('795 chunks')).toBeInTheDocument();
+    expect(screen.getByText('22 sessions')).toBeInTheDocument();
+    expect(screen.getByText('11.5 MB')).toBeInTheDocument();
     const authLink = screen.getByRole('link', { name: 'Auth architecture' });
     expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
-    expect(screen.getByText('Report')).toBeInTheDocument();
-    expect(screen.getByText('Note')).toBeInTheDocument();
+    expect(screen.getByText(/14 chunks · researcher · Report/)).toBeInTheDocument();
+    expect(screen.getByText(/5 chunks · remarkable · Note/)).toBeInTheDocument();
+    expect(screen.queryByText('Session')).toBeNull();
     // Unfiltered list below the 50-session limit shows its own count rather than "2 of 22".
     expect(screen.getByRole('heading', { name: 'Archived sessions 2' })).toBeInTheDocument();
 
@@ -373,7 +376,7 @@ describe('Memory page', () => {
     render(<Memory rows={undefined} />);
     await screen.findByRole('link', { name: 'Auth architecture' });
 
-    const input = screen.getByPlaceholderText('Search past sessions, reports, and notes...');
+    const input = screen.getByRole('searchbox', { name: 'Search archive' });
     await user.type(input, 'token rotation');
     await user.click(screen.getByRole('button', { name: 'Search' }));
 
@@ -398,12 +401,18 @@ describe('Memory page', () => {
     expect(await screen.findByText('Full verbatim chunk text explaining token rotation.')).toBeInTheDocument();
     expect(api.calls.some((c) => c.method === 'GET' && c.url === 'apps/memory/sessions/research%3Aauth-1/chunks?start=2&end=5')).toBe(true);
 
-    // Switching mode and scope re-runs search with the updated parameters.
+    // Switching mode and scope inside the filter panel re-runs search with the updated parameters.
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
     const modeGroup = screen.getByRole('group', { name: 'Search mode' });
     const scopeGroup = screen.getByRole('group', { name: 'Archive scope' });
     await user.click(within(modeGroup).getByRole('button', { name: 'Keyword' }));
     await user.click(within(scopeGroup).getByRole('button', { name: 'Artifacts' }));
     await user.click(within(modeGroup).getByRole('button', { name: 'Semantic' }));
+
+    // Collapsing the filter panel exposes removable active filter pills.
+    await user.click(screen.getByRole('button', { name: 'Filter memory (2 active)' }));
+    expect(screen.getByRole('button', { name: 'Remove filter: Scope: Artifacts' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove filter: Mode: Semantic' })).toBeInTheDocument();
 
     const searchBodies = api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').map((c) => c.body);
     expect(searchBodies).toEqual([
@@ -413,7 +422,7 @@ describe('Memory page', () => {
       { query: 'token rotation', mode: 'vector', sourceKind: 'artifact' },
     ]);
 
-    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    await user.click(screen.getByRole('button', { name: 'Clear search' }));
     expect(screen.getByRole('region', { name: 'Archived sessions' })).toBeInTheDocument();
   });
 
@@ -455,7 +464,7 @@ describe('Memory page', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  test('toggles excluded sessions from header menu and allows restoring an excluded row', async () => {
+  test('toggles excluded sessions from filter panel and allows restoring an excluded row', async () => {
     const user = userEvent.setup();
     let sessions = [
       makeSession('research:active', { title: 'Active note', excluded: false }),
@@ -477,8 +486,8 @@ describe('Memory page', () => {
     await screen.findByRole('link', { name: 'Active note' });
     expect(screen.queryByRole('link', { name: 'Hidden note' })).toBeNull();
 
-    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
+    await user.click(screen.getByRole('button', { name: 'Show excluded sessions' }));
 
     expect(await screen.findByRole('link', { name: 'Hidden note' })).toBeInTheDocument();
     expect(screen.getByText('Excluded')).toBeInTheDocument();
@@ -507,8 +516,8 @@ describe('Memory page', () => {
     expect(await screen.findByRole('heading', { name: 'Archived sessions 50' })).toBeInTheDocument();
 
     // Toggling "Show excluded sessions" includes the 5 excluded rows -> 50 of 55.
-    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
+    await user.click(screen.getByRole('button', { name: 'Show excluded sessions' }));
     expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 55' })).toBeInTheDocument();
 
     // With 55 active + 5 excluded, active view shows 50 of 55 and show-excluded shows 50 of 60.
@@ -516,8 +525,8 @@ describe('Memory page', () => {
     view.unmount();
     render(<Memory rows={undefined} />);
     expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 55' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Memory actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Show excluded sessions' }));
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
+    await user.click(screen.getByRole('button', { name: 'Show excluded sessions' }));
     expect(await screen.findByRole('heading', { name: 'Archived sessions 50 of 60' })).toBeInTheDocument();
   });
 
@@ -562,7 +571,7 @@ describe('Memory page', () => {
     render(<Memory rows={undefined} />);
     await screen.findByRole('link', { name: 'Auth architecture' });
 
-    const input = screen.getByPlaceholderText('Search past sessions, reports, and notes...');
+    const input = screen.getByRole('searchbox', { name: 'Search archive' });
     await user.type(input, '<script> C++');
     await user.click(screen.getByRole('button', { name: 'Search' }));
 

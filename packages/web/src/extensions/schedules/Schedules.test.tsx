@@ -423,8 +423,8 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   await userEvent.click(within(groups).getByRole('button', { name: 'All (3)' }));
 
   // Switching to List view shows the compact grouped list with expandable details.
-  const layout = screen.getByRole('group', { name: 'Trigger layout' });
-  await userEvent.click(within(layout).getByRole('button', { name: 'List' }));
+  const layout = screen.getByRole('tablist', { name: 'Trigger layout' });
+  await userEvent.click(within(layout).getByRole('tab', { name: 'List' }));
   const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
   const sdlcButtons = within(sdlc).getAllByRole('button');
   expect(sdlcButtons[0]).toHaveTextContent('Issue plan');
@@ -472,15 +472,15 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
     }),
   ]);
   render(<Schedules rows={undefined} />);
-  const switcher = await screen.findByRole('group', { name: 'Schedules view' });
-  const upcomingTab = within(switcher).getByRole('button', { name: 'Upcoming (1)' });
-  const triggersTab = within(switcher).getByRole('button', { name: 'Triggers (2)' });
-  expect(upcomingTab).toHaveAttribute('aria-pressed', 'true');
+  const switcher = await screen.findByRole('tablist', { name: 'Schedules view' });
+  const upcomingTab = within(switcher).getByRole('tab', { name: 'Upcoming (1)' });
+  const triggersTab = within(switcher).getByRole('tab', { name: 'Triggers (2)' });
+  expect(upcomingTab).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
   expect(screen.queryByRole('region', { name: 'Event trigger graph' })).toBeNull();
 
   await userEvent.click(triggersTab);
-  expect(triggersTab).toHaveAttribute('aria-pressed', 'true');
+  expect(triggersTab).toHaveAttribute('aria-selected', 'true');
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   expect(await within(graph).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
   expect(graph).toHaveTextContent('not dependabot');

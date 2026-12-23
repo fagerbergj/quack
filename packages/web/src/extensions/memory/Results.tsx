@@ -35,21 +35,20 @@ function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
   const naming = useContext(SessionNamingContext);
   const title = displayTitle(naming, hit.sessionKey, hit.title);
   const href = `#/s/${encodeURIComponent(hit.sessionKey)}`;
+  const hitKind = hit.sourceKind === 'tool_result'
+    ? `tool:${hit.artifactKind ?? 'tool'}`
+    : hit.artifactKind
+      ? kindLabel(hit.artifactKind)
+      : undefined;
   return (
     <li className="flex flex-col gap-2 px-4 py-3.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <a href={href} className="focus-ring text-[14.5px] font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]">
-            {title}
-          </a>
-          <span
-            title={hit.artifactKind ?? undefined}
-            className="rounded border border-line bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
-          >
-            {hit.sourceKind === 'tool_result' ? `tool:${hit.artifactKind ?? 'tool'}` : kindLabel(hit.artifactKind)}
-          </span>
-        </div>
-        <span className="flex-none text-xs text-muted tabular-nums">{hit.date}</span>
+      <div className="flex items-start justify-between gap-2">
+        <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
+          {title}
+        </a>
+        <span className="flex-none text-xs text-muted tabular-nums whitespace-nowrap">
+          {[hit.date, hitKind].filter(Boolean).join(' · ')}
+        </span>
       </div>
       {hit.heading && <p className="m-0 text-xs font-medium text-ink-2">{hit.heading}</p>}
       <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{highlightSnippet(hit.snippet, query)}</p>
@@ -119,35 +118,24 @@ function SessionRow({
   const href = `#/s/${encodeURIComponent(session.sessionKey)}`;
   const hasSession = session.sourceKinds.includes('session');
   const hasToolOnly = session.artifactKinds.length === 0 && !hasSession && session.sourceKinds.includes('tool_result');
-  const showSessionBadge = hasSession || (session.artifactKinds.length === 0 && !hasToolOnly);
-
-  const kinds = [
+  const kindTags = [
     ...session.artifactKinds.map((k) => kindLabel(k)),
-    ...(showSessionBadge ? ['Session'] : []),
     ...(hasToolOnly ? ['Tool results'] : []),
   ];
+  const metaParts = [session.date, plural(session.chunks, 'chunk'), formatTargetName(session.agent), ...kindTags].filter(Boolean);
 
   return (
     <li className="px-4 py-3">
-      <div className="flex items-center gap-3">
+      <div className="flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
-            <a href={href} className="focus-ring text-[14.5px] font-semibold text-ink no-underline hover:underline [overflow-wrap:anywhere]">
+            <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
               {title}
             </a>
             {session.excluded && <Badge tone="danger">Excluded</Badge>}
-            {kinds.map((label, i) => (
-              <span
-                key={`${label}-${i}`}
-                title={session.artifactKinds[i]}
-                className="rounded border border-line bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2"
-              >
-                {label}
-              </span>
-            ))}
           </div>
-          <span className="text-[12.5px] text-muted tabular-nums">
-            {[session.date, plural(session.chunks, 'chunk'), formatTargetName(session.agent)].filter(Boolean).join(' · ')}
+          <span className="text-[12px] text-muted tabular-nums">
+            {metaParts.join(' · ')}
           </span>
         </div>
         <ActionMenu label={`Actions for ${title}`}>

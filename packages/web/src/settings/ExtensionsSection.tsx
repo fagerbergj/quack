@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
 import { validateConfigValue } from '@quack/sdk/config-schema';
 import { Dialog } from '../Dialog.tsx';
 import { ExtensionGraph } from '../extensions-ui/ExtensionGraph.tsx';
-import { Badge, Button, Card, EmptyState, Field, ListCard, Section, Segmented, Select, Textarea } from '../ui/index.ts';
+import { Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, ListCard, Section, Select, TabBar, Textarea, ToggleChip } from '../ui/index.ts';
 import {
   downloadExtension,
   errMsg,
@@ -38,6 +38,13 @@ const FILTERS: ReadonlyArray<readonly [InstalledFilter, string]> = [
   ['loaded', 'Loaded'],
   ['unloaded', 'Unloaded'],
 ];
+
+const FILTER_LABELS: Record<InstalledFilter, string> = {
+  all: 'All',
+  needs_setup: 'Needs setup',
+  loaded: 'Loaded',
+  unloaded: 'Unloaded',
+};
 
 type MergedExtension = {
   name: string;
@@ -620,6 +627,76 @@ function GraphTab({
   );
 }
 
+function InstalledTab({
+  filter,
+  filtersOpen,
+  filtered,
+  activeName,
+  busy,
+  highlightField,
+  onFilter,
+  onToggleOpen,
+  onToggleLoad,
+  onRemove,
+  onSnapshot,
+  onNotice,
+}: {
+  filter: InstalledFilter;
+  filtersOpen: boolean;
+  filtered: readonly MergedExtension[];
+  activeName: string | null;
+  busy: boolean;
+  highlightField?: string;
+  onFilter: (next: InstalledFilter) => void;
+  onToggleOpen: (name: string) => void;
+  onToggleLoad: (ext: MergedExtension) => void;
+  onRemove: (ext: MergedExtension) => void;
+  onSnapshot: (next: ConfigSnapshot) => void;
+  onNotice: (msg: string) => void;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-3">
+      {filtersOpen && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-3 shadow-card">
+          <span className="text-[11px] font-medium tracking-wider text-muted uppercase">Status</span>
+          <div role="group" aria-label="Filter installed extensions" className="flex flex-wrap items-center gap-1.5">
+            {FILTERS.map(([val, text]) => (
+              <ToggleChip key={val} active={filter === val} onToggle={() => onFilter(val)}>
+                {text}
+              </ToggleChip>
+            ))}
+          </div>
+        </div>
+      )}
+      {!filtersOpen && filter !== 'all' && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <FilterChip label={FILTER_LABELS[filter]} onRemove={() => onFilter('all')} />
+        </div>
+      )}
+      {filtered.length === 0 ? (
+        <EmptyState title="No matching extensions" detail="Adjust the filter or browse packages to install one." />
+      ) : (
+        <ListCard>
+          {filtered.map((ext) => (
+            <InstalledRow
+              key={ext.name}
+              ext={ext}
+              isOpen={activeName === ext.name}
+              busy={busy}
+              highlightField={highlightField}
+              onToggleOpen={() => onToggleOpen(ext.name)}
+              onToggleLoad={() => onToggleLoad(ext)}
+              onRemove={() => onRemove(ext)}
+              onSnapshot={onSnapshot}
+              onNotice={onNotice}
+            />
+          ))}
+        </ListCard>
+      )}
+    </div>
+  );
+}
+
 type Props = {
   snapshot: ConfigSnapshot;
   focusedExtension?: string;
@@ -631,6 +708,7 @@ type Props = {
 export function ExtensionsSection({ snapshot, focusedExtension, highlightField, onFocusExtension, onSnapshot }: Props) {
   const [subTab, setSubTab] = useState<SubTab>('installed');
   const [filter, setFilter] = useState<InstalledFilter>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(focusedExtension ?? null);
   const [prevFocused, setPrevFocused] = useState<string | undefined>(focusedExtension);
   const [graph, setGraph] = useState<ExtensionGraphResponse | null>(null);
@@ -731,41 +809,45 @@ export function ExtensionsSection({ snapshot, focusedExtension, highlightField, 
         </nav>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Segmented label="Extensions view" value={subTab} options={SUBTABS} onChange={setSubTab} />
-      </div>
+      <TabBar
+        label="Extensions view"
+        value={subTab}
+        options={SUBTABS}
+        onChange={setSubTab}
+        trailing={
+          subTab === 'installed' && (
+            <FilterButton
+              open={filtersOpen}
+              activeCount={filter !== 'all' ? 1 : 0}
+              onToggle={() => setFiltersOpen((v) => !v)}
+              label="Filter extensions"
+            />
+          )
+        }
+      />
 
       {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-sm text-danger">{error}</p>}
       {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
 
       {subTab === 'installed' && (
-        <div className="flex min-w-0 flex-col gap-3">
-          <Segmented label="Filter installed extensions" value={filter} options={FILTERS} onChange={setFilter} />
-          {filtered.length === 0 ? (
-            <EmptyState title="No matching extensions" detail="Adjust the filter or browse packages to install one." />
-          ) : (
-            <ListCard>
-              {filtered.map((ext) => (
-                <InstalledRow
-                  key={ext.name}
-                  ext={ext}
-                  isOpen={activeName === ext.name}
-                  busy={busy}
-                  highlightField={highlightField}
-                  onToggleOpen={() => {
-                    const next = activeName === ext.name ? null : ext.name;
-                    setExpanded(next);
-                    onFocusExtension?.(next ?? undefined);
-                  }}
-                  onToggleLoad={() => handleToggleLoad(ext)}
-                  onRemove={() => void runGraphAction(`Removed ${ext.name}.`, () => removeExtension(ext.name, true))}
-                  onSnapshot={onSnapshot}
-                  onNotice={setNotice}
-                />
-              ))}
-            </ListCard>
-          )}
-        </div>
+        <InstalledTab
+          filter={filter}
+          filtersOpen={filtersOpen}
+          filtered={filtered}
+          activeName={activeName}
+          busy={busy}
+          highlightField={highlightField}
+          onFilter={setFilter}
+          onToggleOpen={(name) => {
+            const next = activeName === name ? null : name;
+            setExpanded(next);
+            onFocusExtension?.(next ?? undefined);
+          }}
+          onToggleLoad={handleToggleLoad}
+          onRemove={(ext) => void runGraphAction(`Removed ${ext.name}.`, () => removeExtension(ext.name, true))}
+          onSnapshot={onSnapshot}
+          onNotice={setNotice}
+        />
       )}
 
       {subTab === 'browse' && <BrowseTab busy={busy} onInstallSpec={handleInstallSpec} />}

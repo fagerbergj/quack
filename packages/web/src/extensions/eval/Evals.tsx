@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { listTargets } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, MenuDivider, MenuItem, PageHeader, Section, Segmented } from '../../ui/index.ts';
+import { ActionMenu, MenuDivider, MenuItem, PageHeader, Section, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { listDatasets, listModelsAndRates, listRuns, listSuites, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
@@ -14,7 +14,7 @@ import { RunsTab } from './RunsTab.tsx';
 import { CreateSuiteForm, MatrixLauncher, SuiteScorecard } from './SuitesTab.tsx';
 import { SuiteView } from './SuiteView.tsx';
 
-type TopTab = 'overview' | 'leaderboard' | 'dashboards';
+type TopTab = 'leaderboard' | 'suites' | 'dashboards';
 
 type View =
   | { kind: 'home' }
@@ -74,14 +74,12 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         actions={<HomeMenu hasSuites={data.suites.length > 0} onAction={onMenuAction} />}
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Segmented
-          label="Eval view"
-          value={tab}
-          options={[['overview', 'Overview'], ['leaderboard', 'Leaderboard'], ['dashboards', 'Dashboards']]}
-          onChange={onTab}
-        />
-      </div>
+      <TabBar
+        label="Eval view"
+        value={tab}
+        options={[['leaderboard', 'Leaderboard'], ['suites', 'Suites'], ['dashboards', 'Dashboards']]}
+        onChange={onTab}
+      />
 
       {sheet === 'new-run' && (
         <LaunchForm datasets={data.datasets} models={data.models} onStarted={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} onError={setError} />
@@ -94,6 +92,12 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
       )}
       <ActiveComparison actions={actions} models={data.models} onError={setError} />
 
+      {liveRuns.length > 0 && (
+        <Section title="Running">
+          <RunListCard items={liveRuns} allRuns={data.runs} actions={actions} />
+        </Section>
+      )}
+
       {tab === 'leaderboard' && (
         <LeaderboardTab setError={setError} onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />
       )}
@@ -102,14 +106,8 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         <DashboardTab datasets={data.datasets} setError={setError} />
       )}
 
-      {tab === 'overview' && (
+      {tab === 'suites' && (
         <>
-          {liveRuns.length > 0 && (
-            <Section title="Running">
-              <RunListCard items={liveRuns} allRuns={data.runs} actions={actions} />
-            </Section>
-          )}
-
           <Section title="Suites">
             <SuiteScorecard suites={data.suites} runs={data.runs} onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })} />
           </Section>
@@ -161,7 +159,7 @@ function EvalPage({ view, homeTab, onHomeTab, data, reload, setError, onNavigate
 
 export function Evals(_props: { rows: Row[] | undefined }) {
   const [view, setView] = useState<View>({ kind: 'home' });
-  const [homeTab, setHomeTab] = useState<TopTab>('overview');
+  const [homeTab, setHomeTab] = useState<TopTab>('leaderboard');
   const [actionError, setActionError] = useState('');
   const { data, error: loadError, reload } = useLoad<Loaded | undefined>(loadAll, [], undefined);
   useWatchActiveRun(data?.runs ?? [], reload);

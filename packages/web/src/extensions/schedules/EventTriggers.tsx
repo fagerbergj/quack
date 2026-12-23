@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ActionMenu, Badge, Button, ListCard, MenuItem, Section, Segmented } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, ListCard, MenuItem, Section, TabBar, ToggleChip } from '../../ui/index.ts';
 import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { formatActionParams, formatMatchFilters, matchChips, parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 import { TriggerGraph } from './TriggerGraph.tsx';
@@ -446,39 +446,24 @@ export function EventTriggersView({ items, nowMs, onToggle, onSave, onDelete }: 
   );
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <TabBar
+        label="Trigger layout"
+        value={display}
+        options={[['graph', 'Graph'], ['list', 'List']]}
+        onChange={setDisplay}
+      />
+      {groups.length > 1 && (
         <div role="group" aria-label="Trigger groups" className="flex flex-wrap items-center gap-1.5">
-          {groups.length > 1 && (
-            <>
-              <button
-                type="button"
-                aria-pressed={activeFilter === 'all'}
-                onClick={() => setGroupFilter('all')}
-                className={`focus-ring cursor-pointer rounded-full border px-3 py-1 text-[12.5px] font-medium transition ${activeFilter === 'all' ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}
-              >
-                All ({items.length})
-              </button>
-              {groups.map((g) => (
-                <button
-                  key={g.key}
-                  type="button"
-                  aria-pressed={activeFilter === g.key}
-                  onClick={() => setGroupFilter(g.key)}
-                  className={`focus-ring cursor-pointer rounded-full border px-3 py-1 text-[12.5px] font-medium transition ${activeFilter === g.key ? 'border-ink bg-ink text-on-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}
-                >
-                  {g.label} ({g.items.length})
-                </button>
-              ))}
-            </>
-          )}
+          <ToggleChip active={activeFilter === 'all'} onToggle={() => setGroupFilter('all')}>
+            All ({items.length})
+          </ToggleChip>
+          {groups.map((g) => (
+            <ToggleChip key={g.key} active={activeFilter === g.key} onToggle={() => setGroupFilter(g.key)}>
+              {g.label} ({g.items.length})
+            </ToggleChip>
+          ))}
         </div>
-        <Segmented
-          label="Trigger layout"
-          value={display}
-          options={[['graph', 'Graph'], ['list', 'List']]}
-          onChange={setDisplay}
-        />
-      </div>
+      )}
       {display === 'graph' ? (
         <TriggerGraph
           items={filtered}
