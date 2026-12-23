@@ -7,6 +7,7 @@ import { MOCKUP_KIND } from './spec.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'mockups',
+  description: 'Interactive HTML UI mockup studio with click-to-comment review',
   // Public planning sessions co-produce mockup.html; the app scopes session calls to the caller's own mockup.
   trust: 'public',
   actions: [designMockup],

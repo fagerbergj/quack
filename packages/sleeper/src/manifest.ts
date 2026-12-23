@@ -54,6 +54,7 @@ function sleeperNotificationLabel({ session }: { session: string }): string {
 /** Sleeper contributes workflows and an eval adapter per judged card; an agent binds one through the workflows extension. */
 export const manifest: ExtensionManifest = {
   name: 'sleeper',
+  description: 'Sleeper fantasy football rosters, matchups, and lineup briefs',
   optional: ['workflows'],
   settings: settingsProblems,
   app: sleeperApp,

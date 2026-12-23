@@ -123,6 +123,8 @@ export type AppContext = {
 /** What an extension package exports as `manifest`. `session` installs it for agents selecting `name` (every session if `deployment`); `env` is what it reads from the process. */
 export type ExtensionManifest = {
   name: string;
+  /** Short one-line summary shown in the Extensions UI and CLI. */
+  description?: string;
   session?: (config: unknown, workflows: ContributedWorkflows, actions: Action[]) => Extension[] | Promise<Extension[]>;
   env?: readonly string[] | ((config: unknown, workflows: ContributedWorkflows, actions: Action[]) => readonly string[]);
   /** Where a reopened session reads this extension's config: `'pinned'` (default) keeps the session's snapshot; `'current'` follows its agent's current bundle. */

@@ -6,6 +6,7 @@ import { memorySessionExtensions } from './tools.ts';
 /** Deterministic session & artifact search extension: SQLite L1 index app + 4 read-only agent tools. */
 export const manifest: ExtensionManifest = {
   name: 'memory',
+  description: 'Long-term facts and semantic search across past sessions',
   listen: ['run.ended'],
   settings: settingsProblems,
   pages: [

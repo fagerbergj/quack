@@ -5,6 +5,7 @@ import { capacityFromEnv } from './session.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'capacity',
+  description: 'Tracks provider rate limits and model capacity quotas',
   trust: 'public',
   deployment: true,
   session: () => capacityFromEnv(),

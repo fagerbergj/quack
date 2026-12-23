@@ -8,6 +8,7 @@ import { GOOGLE_EMITS } from './watch.ts';
 /** Multi-account Google (Gmail + Calendar) extension: credential-isolated OAuth app + read/gated-write tools. */
 export const manifest: ExtensionManifest = {
   name: 'google',
+  description: 'Google Calendar, Gmail, and Tasks integration',
   settings: settingsProblems,
   pages: [
     { method: 'GET', path: '/status' },

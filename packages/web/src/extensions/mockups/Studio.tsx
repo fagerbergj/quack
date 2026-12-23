@@ -1,7 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { decideApproval, type Approval } from '../../api.ts';
 import { SessionKeyContext, type StudioProps } from '../../extension.ts';
-import { Badge, Button, Card, Segmented, ToggleChip } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, Card, MenuItem } from '../../ui/index.ts';
 import { ContentState, useContent } from '../../useContent.tsx';
 import { FollowNewest, VersionMenu, type VersionItem } from '../../VersionMenu.tsx';
 import { MockupFrame, type PickedElement, type ThemeMode, type ViewportMode } from './MockupFrame.tsx';
@@ -9,19 +9,43 @@ import { formatMockupReview, loadDraftComments, parseMockupReview, saveDraftComm
 
 const MOCKUP_KIND = 'mockup.html';
 const TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
-const VIEWPORT_OPTIONS = [['desktop', 'Desktop'], ['tablet', 'Tablet'], ['mobile', 'Mobile']] as const;
-const THEME_OPTIONS = [['light', 'Light'], ['dark', 'Dark']] as const;
+
+const VIEWPORT_ICONS: ReadonlyArray<readonly [ViewportMode, string, string]> = [
+  ['desktop', 'Desktop', 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5zM8 20h8M12 16v4'],
+  ['tablet', 'Tablet', 'M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 17h.01'],
+  ['mobile', 'Mobile', 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 17h.01'],
+];
+
+const STANDING_LABELS: Record<string, string> = {
+  draft: 'Draft',
+  proposed: 'Waiting on you',
+  changes_requested: 'Changes requested',
+  approved: 'Approved',
+};
 
 const titleOf = (html: string | undefined, fallback = 'UI mockup') => {
   const m = html ? TITLE_RE.exec(html) : null;
   return m?.[1]?.replace(/\s+/g, ' ').trim() || fallback;
 };
 
+const defaultViewport = (): ViewportMode =>
+  typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 640 ? 'mobile' : 'desktop';
+
 const defaultTheme = (): ThemeMode => {
   if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return 'dark';
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
   return 'light';
 };
+
+const TOOL_BTN = 'focus-ring inline-flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-[8px] border transition';
+
+function ToolIcon({ d }: { d: string }) {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={d} />
+    </svg>
+  );
+}
 
 function ViewportThemeControls({
   viewport,
@@ -34,17 +58,43 @@ function ViewportThemeControls({
   onViewport: (v: ViewportMode) => void;
   onTheme: (t: ThemeMode) => void;
 }) {
+  const nextTheme: ThemeMode = theme === 'dark' ? 'light' : 'dark';
   return (
     <>
-      <Segmented label="Viewport" value={viewport} onChange={onViewport} options={VIEWPORT_OPTIONS} />
-      <Segmented label="Theme" value={theme} onChange={onTheme} options={THEME_OPTIONS} />
+      <div role="group" aria-label="Viewport" className="inline-flex flex-none items-center gap-0.5 rounded-[10px] border border-line bg-soft p-[2px]">
+        {VIEWPORT_ICONS.map(([v, label, d]) => {
+          const active = viewport === v;
+          return (
+            <button
+              key={v}
+              type="button"
+              aria-label={label}
+              aria-pressed={active}
+              title={label}
+              onClick={() => onViewport(v)}
+              className={`focus-ring inline-flex h-7 w-7 flex-none cursor-pointer items-center justify-center rounded-[7px] border-0 transition ${active ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted hover:text-ink'}`}
+            >
+              <ToolIcon d={d} />
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        aria-label={`Switch to ${nextTheme} theme`}
+        title={`Switch to ${nextTheme} theme`}
+        onClick={() => onTheme(nextTheme)}
+        className={`${TOOL_BTN} border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink`}
+      >
+        <ToolIcon d={theme === 'dark' ? 'M12 3v2M12 19v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M3 12h2M19 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' : 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z'} />
+      </button>
     </>
   );
 }
 
 /** Standalone HTML mockup viewer used in artifact panes and direct artifact pages. */
 export function StandaloneMockup({ html, title }: { html: string; title?: string }) {
-  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [viewport, setViewport] = useState<ViewportMode>(defaultViewport);
   const [theme, setTheme] = useState<ThemeMode>(defaultTheme);
   return (
     <div className="flex flex-col gap-2.5">
@@ -110,10 +160,7 @@ function CommentComposer({ picked, onAdd, onCancel }: { picked: PickedElement; o
   };
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-accent/40 bg-surface p-3 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate font-mono text-xs font-semibold text-accent-ink">Pin on {picked.label}</span>
-        <button type="button" onClick={onCancel} className="cursor-pointer border-0 bg-transparent text-xs text-muted hover:text-ink">Cancel</button>
-      </div>
+      <span className="truncate font-mono text-xs font-semibold text-accent-ink">Pin on {picked.label}</span>
       {picked.snippet && <p className="m-0 truncate text-xs text-muted">“{picked.snippet}”</p>}
       <textarea
         autoFocus
@@ -154,10 +201,10 @@ function DraftCommentPills({ comments, onRemove }: { comments: ReviewComment[]; 
 }
 
 function approvalCopy(proposal: Approval | undefined, versionLabel: string, standing: string, running: boolean) {
-  if (proposal) return { headline: `${versionLabel} waits on you`, detail: 'Preview Desktop/Mobile & Light/Dark, pin comments, or approve.' };
-  if (standing === 'approved') return { headline: `${versionLabel} is approved`, detail: 'Copy or download the HTML, or message the agent for a new revision.' };
-  if (running) return { headline: `Drafting ${versionLabel}…`, detail: 'The designer agent is editing artifacts/mockup.html.' };
-  return { headline: `${versionLabel} · ${standing.replace('_', ' ')}`, detail: 'Send a message in chat to iterate.' };
+  if (proposal) return { headline: `${versionLabel} waits on you`, detail: 'Pin comments or approve this revision.' };
+  if (standing === 'approved') return { headline: `${versionLabel} is approved`, detail: 'Message the agent in chat for a new revision.' };
+  if (running) return { headline: `Drafting ${versionLabel}…`, detail: 'Generating the next revision.' };
+  return { headline: `${versionLabel} · ${STANDING_LABELS[standing] ?? standing}`, detail: 'Send a message in chat to iterate.' };
 }
 
 function ApprovalBar({
@@ -212,14 +259,14 @@ function ApprovalBar({
   const sendLabel = comments.length ? `Send ${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}` : 'Send request';
 
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
+    <div className="flex flex-none flex-col gap-2 rounded-xl border border-line bg-surface px-3 py-2 shadow-card sm:px-3.5 sm:py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <p className="m-0 text-sm font-semibold text-ink">{copy.headline}</p>
-          <p className="m-0 text-xs text-muted">{copy.detail}</p>
+          <p className="m-0 text-[13px] font-semibold text-ink sm:text-sm">{copy.headline}</p>
+          <p className="m-0 hidden text-xs text-muted sm:block">{copy.detail}</p>
         </div>
         {proposal && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-none items-center gap-1.5">
             <Button size="sm" disabled={busy !== null} onClick={() => setAsking((v) => !v)}>
               {comments.length ? `Request changes (${comments.length})` : 'Request changes'}
             </Button>
@@ -296,22 +343,42 @@ function StudioToolbar({
   onCopy: () => void;
   onDownload: () => void;
 }) {
+  const toggleCls = (active: boolean) =>
+    `${TOOL_BTN} ${active ? 'border-accent bg-soft text-accent-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink'}`;
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-none flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+      <div className="flex min-w-0 items-center gap-1.5">
         <VersionMenu name="Version" items={items} value={activeVersion} onPick={onPickVersion} />
         {activeVersion !== newestVersion && <FollowNewest onClick={onFollowNewest} />}
-        <ViewportThemeControls viewport={viewport} theme={theme} onViewport={onViewport} onTheme={onTheme} />
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <ToggleChip active={commentMode} onToggle={onToggleComment}>
-          {commentMode ? 'Commenting' : 'Comment'}
-        </ToggleChip>
-        <ToggleChip active={showSource} onToggle={onToggleSource}>
-          HTML
-        </ToggleChip>
-        <Button size="sm" onClick={onCopy}>{copied ? 'Copied' : 'Copy'}</Button>
-        <Button size="sm" onClick={onDownload}>Download</Button>
+      <div className="flex flex-none items-center gap-1.5">
+        <ViewportThemeControls viewport={viewport} theme={theme} onViewport={onViewport} onTheme={onTheme} />
+        <button
+          type="button"
+          aria-label={commentMode ? 'Commenting' : 'Comment'}
+          aria-pressed={commentMode}
+          title={commentMode ? 'Exit comment mode' : 'Pin comments on elements'}
+          onClick={onToggleComment}
+          className={toggleCls(commentMode)}
+        >
+          <ToolIcon d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8zM9 12h6M12 9v6" />
+        </button>
+        <button
+          type="button"
+          aria-label="HTML"
+          aria-pressed={showSource}
+          title={showSource ? 'Show preview' : 'View HTML source'}
+          onClick={onToggleSource}
+          className={toggleCls(showSource)}
+        >
+          <ToolIcon d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" />
+        </button>
+        {copied && <span role="status" className="text-[11px] font-medium text-accent-ink">Copied</span>}
+        <ActionMenu label="Mockup actions" widthClass="min-w-40">
+          <MenuItem onSelect={onCopy}>{copied ? 'Copied HTML' : 'Copy HTML'}</MenuItem>
+          <MenuItem onSelect={onDownload}>Download HTML</MenuItem>
+        </ActionMenu>
       </div>
     </div>
   );
@@ -340,7 +407,7 @@ function StudioCanvas({
   if (showSource) {
     return <pre className="m-0 overflow-x-auto rounded-xl border border-line bg-surface p-3.5 font-mono text-xs leading-relaxed text-ink shadow-card">{html}</pre>;
   }
-  return <MockupFrame html={html} title={titleOf(html, `Mockup v${version}`)} viewport={viewport} theme={theme} commentMode={commentMode} onPick={onPick} />;
+  return <MockupFrame html={html} title={titleOf(html, `Mockup v${version}`)} viewport={viewport} theme={theme} commentMode={commentMode} onPick={onPick} minHeight={320} />;
 }
 
 function EmptyStudio({ running, activity }: { running: boolean; activity: string }) {
@@ -394,7 +461,7 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
   const [selectedVer, setSelectedVer] = useState<number | undefined>(undefined);
   const active = versions.find((v) => v.version === selectedVer) ?? newest;
 
-  const [viewport, setViewport] = useState<ViewportMode>('desktop');
+  const [viewport, setViewport] = useState<ViewportMode>(defaultViewport);
   const [theme, setTheme] = useState<ThemeMode>(defaultTheme);
   const [commentMode, setCommentMode] = useState(false);
   const [showSource, setShowSource] = useState(false);
@@ -425,7 +492,7 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5 sm:gap-3 sm:p-4">
       <StudioToolbar
         items={items}
         activeVersion={active.version}

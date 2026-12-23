@@ -268,4 +268,9 @@ export function subagentExtension(): Extension {
 }
 
 // Public-safe: spawns in-process child conversations that inherit the parent session's trust-filtered extensions.
-export const manifest: ExtensionManifest = { name: 'subagent', trust: 'public', session: () => [subagentExtension()] };
+export const manifest: ExtensionManifest = {
+  name: 'subagent',
+  description: 'Spawns isolated child agent sessions for delegated tasks',
+  trust: 'public',
+  session: () => [subagentExtension()],
+};

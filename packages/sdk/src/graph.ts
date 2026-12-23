@@ -10,6 +10,7 @@ export type PluginGraphEdge = {
 
 export type PluginGraphNode = {
   name: string;
+  description?: string;
   requires: string[];
   optional: string[];
   peers: string[];
@@ -77,6 +78,7 @@ function buildNodesAndEdges(manifests: readonly ExtensionManifest[], validateCat
 
   const nodes: PluginGraphNode[] = [...byName.values()].map((m) => ({
     name: m.name,
+    ...(m.description && { description: m.description }),
     requires: dedupe(m.requires),
     optional: dedupe(m.optional),
     peers: dedupe(m.peers),

@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Shell, type Route } from './Shell.tsx';
 import { SessionList } from './SessionList.tsx';
 import { SignInBanner } from './SignInBanner.tsx';
+import { restoreReturnHash } from './auth.ts';
 import { lazyPick, parseArtifactRoute, SessionNamingContext, type SessionNaming } from './extension.ts';
 import { EXTENSIONS } from './extensions/index.ts';
 import { sessionTitle, titleOf } from './kinds.ts';
@@ -35,7 +36,7 @@ function parseHash(hash: string): { key: string; agent?: string } | undefined {
 }
 
 function useHash() {
-  const [hash, setHash] = useState(location.hash);
+  const [hash, setHash] = useState(() => restoreReturnHash());
   useEffect(() => {
     const on = () => setHash(location.hash);
     addEventListener('hashchange', on);

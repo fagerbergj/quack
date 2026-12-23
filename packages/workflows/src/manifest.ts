@@ -17,6 +17,7 @@ export function visionProblems(config: unknown, deployment: DeploymentView): str
 // An agent selecting this binds its submissions to a workflow another extension contributed (WFL-1).
 export const manifest: ExtensionManifest = {
   name: 'workflows',
+  description: 'Runs multi-step durable agent workflows with checkpoints',
   trust: 'public',
   optional: ['judge'],
   validate: visionProblems,

@@ -115,10 +115,16 @@ describe('Mockup Studio extension', () => {
 
     // Switch viewport & theme and inspect raw HTML source.
     await user.click(screen.getByRole('button', { name: 'Mobile' }));
-    await user.click(screen.getByRole('button', { name: 'Dark' }));
+    await user.click(screen.getByRole('button', { name: /Switch to (light|dark) theme/i }));
     await user.click(screen.getByRole('button', { name: 'HTML' }));
     expect(screen.getByText(/<title>Settings Redesign<\/title>/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'HTML' }));
+
+    // Copy and Download live inside the compact Mockup actions overflow menu.
+    await user.click(screen.getByRole('button', { name: 'Mockup actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Copy HTML' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: 'Download HTML' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
 
     // Enable Comment mode and simulate a pick event from the sandboxed iframe.
     await user.click(screen.getByRole('button', { name: 'Comment' }));

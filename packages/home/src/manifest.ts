@@ -16,6 +16,7 @@ export function withCredential(token: string, doFetch: typeof fetch = fetch): ty
 /** The home agent offers every action the image's extensions declare. A session's distributor is the host that spawned it, reached with its launch credential. */
 export const manifest: ExtensionManifest = {
   name: 'home',
+  description: 'Routes personal requests to actions across installed extensions',
   env: (_config, _workflows, actions) => envOf(actions),
   session: (_config, _workflows, actions) => {
     const env = Object.fromEntries(envOf(actions).map((n) => [n, process.env[n]]));

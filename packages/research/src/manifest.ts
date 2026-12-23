@@ -6,6 +6,7 @@ import type { ResearchConfig } from './tools.ts';
 
 export const manifest: ExtensionManifest = {
   name: 'research',
+  description: 'Deep web research workflows with cited report artifacts',
   trust: 'public',
   optional: ['judge'],
   validate: researchConfigProblems,
