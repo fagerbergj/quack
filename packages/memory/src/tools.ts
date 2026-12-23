@@ -187,7 +187,7 @@ export function memoryMcpTools(request: MemoryRequester): McpToolDef[] {
   ];
 }
 
-/** Builds the 4 read-only closed-loop archive tools with hard per-turn caps on search and read calls. */
+/** Builds the 5 read-only closed-loop archive tools with hard per-turn caps on search and read calls. */
 export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
   const request = memoryClient(opts);
   const maxSearches = opts.maxSearchesPerTurn ?? MAX_SEARCH_CALLS_PER_TURN;
@@ -233,7 +233,7 @@ export function memoryTools(opts: MemoryToolsOptions = {}): ToolRegistration[] {
   });
 }
 
-/** Session extension exposing the 4 read-only archive search tools. */
+/** Session extension exposing the 5 read-only archive search tools. */
 export const memorySessionExtensions = (opts: MemoryToolsOptions = {}): Extension[] => [
   defineExtension({ name: 'memory', tools: memoryTools(opts) as never }),
 ];

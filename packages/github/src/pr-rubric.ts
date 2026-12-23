@@ -134,13 +134,15 @@ function addedLineMatches(block: string, re: RegExp): string | undefined {
   return added.length > removed ? added[0] : undefined;
 }
 
+const ARTIFACTS_DIR_RE = /^artifacts\//i;
+
 /** Flags newly committed Quack session artifact files (`artifacts/pr.md`, etc., or any new `artifacts/*` file when the repo had no `artifacts/` dir). */
 export function detectLeakedArtifacts(addedFiles: string[], baseHasArtifacts: boolean): string[] {
   const problems: string[] = [];
   for (const file of addedFiles) {
     if (SESSION_ARTIFACT_RE.test(file)) {
       problems.push(`${file} is a Quack session artifact; keep it in the workspace root (./artifacts/), not committed inside the repo`);
-    } else if (!baseHasArtifacts && file.startsWith('artifacts/')) {
+    } else if (!baseHasArtifacts && ARTIFACTS_DIR_RE.test(file)) {
       problems.push(`${file} adds a file under artifacts/ which is not tracked in this repo; keep session artifacts in the workspace root`);
     }
   }
@@ -148,8 +150,8 @@ export function detectLeakedArtifacts(addedFiles: string[], baseHasArtifacts: bo
 }
 
 async function findLeakedArtifacts(r: RepoCtx, from: string): Promise<string[]> {
-  const added = (await gitOut(r, 'diff', '--name-only', '--diff-filter=A', `${from}..HEAD`)).split('\n').filter(Boolean);
-  if (!added.some((f) => f.startsWith('artifacts/'))) return [];
+  const added = (await gitOut(r, 'diff', '--name-only', '--diff-filter=AR', `${from}..HEAD`)).split('\n').filter(Boolean);
+  if (!added.some((f) => ARTIFACTS_DIR_RE.test(f))) return [];
   const baseHasArtifacts = Boolean(await gitOut(r, 'ls-tree', '--name-only', from, '--', 'artifacts'));
   return detectLeakedArtifacts(added, baseHasArtifacts);
 }

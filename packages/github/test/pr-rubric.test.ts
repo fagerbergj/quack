@@ -118,6 +118,11 @@ test('detectCiGaming and prDescriptionProblems catch skipped tests, CI bypasses,
   assert.ok(prDescriptionProblems('# feat(app): add TTL\n').some((p) => p.includes('needs a body')));
   assert.deepEqual(prDescriptionProblems('# feat(app): add TTL\n\nAdds expiration to cache entries.'), []);
 
+  // Case-insensitive artifacts/ prefix detection catches uppercase Artifacts/pr.md and unknown Artifacts/* files.
+  assert.equal(detectLeakedArtifacts(['Artifacts/pr.md'], true).length, 1);
+  assert.equal(detectLeakedArtifacts(['Artifacts/scratch.md'], false).length, 1);
+  assert.deepEqual(detectLeakedArtifacts(['Artifacts/existing.md'], true), []);
+
   const codeFail = prCodeVerdict({
     commitProblems: [], dirtyTree: false, descriptionProblems: [], claimProblems: [], ciGamingProblems: gaming,
   }, '{}');

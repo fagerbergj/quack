@@ -62,7 +62,7 @@ export function RatesTab({ models, reload, setError, onBack }: { models: Deploym
       {!models.length ? (
         <EmptyState title="No deployment models configured." />
       ) : (
-        <Card className="overflow-x-auto p-0">
+        <Card padding="none" className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line text-muted">

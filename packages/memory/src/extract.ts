@@ -67,7 +67,7 @@ const MIN_TOOL_RESULT_CHARS = 15;
 const MAX_TOOL_RESULT_CHUNKS = 40;
 // Skip raw file/page/archive dumps on non-error calls; errors from any tool are always indexed.
 const SKIP_OK_TOOLS = new Set([
-  'read', 'write', 'edit', 'read_source', 'read_guide', 'read_archive', 'load_skill',
+  'read', 'write', 'edit', 'read_source', 'read_guide', 'read_archive', 'read_session', 'load_skill',
   'artifact_schema', 'web_fetch', 'list_sessions', 'search_sessions', 'search_artifacts', 'search_tool_results',
 ]);
 
@@ -402,7 +402,7 @@ function extractToolResults(
       const body = extractText(msg.content).trim();
       if (body.length < MIN_TOOL_RESULT_CHARS) continue;
       const text = clip(body, MAX_CHUNK_CHARS);
-      const dedupe = `${tool}\0${isError ? 1 : 0}\0${text.slice(0, 200)}`;
+      const dedupe = `${tool}\0${isError ? 1 : 0}\0${text}`;
       if (seen.has(dedupe)) continue;
       seen.add(dedupe);
       const chunk: DraftChunk = {

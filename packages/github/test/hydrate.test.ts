@@ -127,6 +127,16 @@ test('hydrateNodeModules dedupes overlapping workspace patterns and bails out on
   writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['packages/**'] }));
   assert.equal(hydrateNodeModules(repoDir, appDir), false);
   assert.equal(existsSync(join(repoDir, 'node_modules')), false);
+
+  // Absolute root wildcard `/*` must bail out; relative `./*` expands top-level workspace directories cleanly.
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['/*'] }));
+  assert.equal(hydrateNodeModules(repoDir, appDir), false);
+
+  mkdirSync(join(repoDir, 'top-pkg'), { recursive: true });
+  writeFileSync(join(repoDir, 'top-pkg/package.json'), JSON.stringify({ name: 'top-pkg' }));
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['./*'] }));
+  assert.equal(hydrateNodeModules(repoDir, appDir), true);
+  assert.equal(realpathSync(join(repoDir, 'node_modules/top-pkg')), realpathSync(join(repoDir, 'top-pkg')));
 });
 
 test('checkout_pr hydrates repo/node_modules from hydrateFrom while keeping git status clean', async () => {

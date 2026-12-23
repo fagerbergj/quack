@@ -67,7 +67,7 @@ test('Ingest sends the selected ids, then clears the selection', async () => {
   expect(screen.queryByRole('button', { name: /^Ingest/ })).toBeNull();
 });
 
-test('More lists every app as a tile and the reMarkable tile says how many changed', async () => {
+test('More lists every app as a row and the reMarkable row says how many changed', async () => {
   render(<More />);
   expect(screen.queryByRole('link', { name: /Sleeper/ })).toBeNull(); // it is in the default bottom bar
   expect(screen.getByRole('link', { name: /reMarkable/ })).toBeInTheDocument();

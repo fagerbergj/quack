@@ -45,7 +45,7 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
       <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs text-muted">
         <span className="font-mono font-semibold tabular-nums text-ink-2">#{chunk.chunkIdx}</span>
         <span className="rounded border border-line bg-surface px-1.5 py-0.5 text-[11px] font-medium text-ink-2">
-          {kindLabel(chunk.artifactKind)}
+          {chunk.sourceKind === 'tool_result' ? `tool:${chunk.artifactKind || 'tool'}` : kindLabel(chunk.artifactKind)}
         </span>
         {matched && <Badge tone="accent">Matched</Badge>}
         {chunk.heading && <span className="font-medium text-ink-2">{chunk.heading}</span>}

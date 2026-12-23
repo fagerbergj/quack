@@ -43,6 +43,11 @@ const EVENT_LABELS: Record<string, string> = {
   'remarkable.document.changed': 'Notebook changed',
 };
 
+const BRAND_WORDS: Record<string, string> = {
+  github: 'GitHub',
+  remarkable: 'reMarkable',
+};
+
 /** Plain-English label for a dot-delimited trigger event ID. */
 export function humanizeEvent(event: string): string {
   if (EVENT_LABELS[event]) return EVENT_LABELS[event]!;
@@ -52,6 +57,7 @@ export function humanizeEvent(event: string): string {
     .filter(Boolean)
     .map((w, i) => {
       const lower = w.toLowerCase();
+      if (Object.hasOwn(BRAND_WORDS, lower)) return BRAND_WORDS[lower]!;
       if (UPPER_WORDS.has(lower)) return lower.toUpperCase();
       return i === 0 ? lower[0]!.toUpperCase() + lower.slice(1) : lower;
     })

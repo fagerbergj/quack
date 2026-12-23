@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
 import { Blurb } from '../../Markdown.tsx';
-import { snapTone, weekday, type News } from './parts.tsx';
+import { weekday, type News } from './parts.tsx';
 
 export type CardData = Record<string, unknown>;
 export type PlayerRef = { id?: string; name: string; pos: string | null; team?: string | null; inj?: string | null };
@@ -94,6 +94,7 @@ export const faabBid = (x: Pick<WaiverCandidateData, 'size'>): string | undefine
 function Claim({ x }: { x: WaiverCandidateData }) {
   const drop = x.drop;
   const bid = faabBid(x);
+  const meta = [x.market_rank && `ROS ${x.market_rank}`, x.snap_trend && `Snaps ${x.snap_trend}`, x.playoff_sched].filter((v): v is string => Boolean(v));
   return (
     <div className="grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2.5 gap-y-1 rounded-2xl bg-soft p-3">
       <span className="row-span-2 grid h-7 w-7 place-items-center rounded-full bg-warning-bg font-display font-bold text-warning"><span className="sr-only">Rank </span>{x.rank}</span>
@@ -104,12 +105,15 @@ function Claim({ x }: { x: WaiverCandidateData }) {
       </span>
       <span className={`row-span-2 text-right text-[18px] ${big}`}>{Number(x.proj).toFixed(1)}<small className="block text-[10.5px] font-medium text-muted">proj</small></span>
       <span className="min-w-0 break-words text-[13px] text-danger">{drop && <>{`− ${drop.player.name} `}<span className="text-muted">{[drop.player.pos, drop.role === 'ir' ? 'IR' : drop.role && sentence(drop.role)].filter(Boolean).join(' · ')}</span></>}</span>
-      {(bid || x.market_rank || x.snap_trend || x.playoff_sched) && (
-        <span className="col-start-2 col-end-4 flex flex-wrap gap-1.5 text-[11px]">
+      {(bid || meta.length > 0) && (
+        <span className="col-start-2 col-end-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] tabular-nums text-muted">
           {bid && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 font-mono font-semibold text-warning">{bid}</span>}
-          {x.market_rank && <span className="rounded-md bg-surface px-1.5 py-0.5 font-mono font-medium text-ink-2">{`ROS ${x.market_rank}`}</span>}
-          {x.snap_trend && <span className={`rounded-md px-1.5 py-0.5 font-medium ${snapTone(x.snap_trend)}`}>{`Snaps ${x.snap_trend}`}</span>}
-          {x.playoff_sched && <span className="rounded-md bg-surface px-1.5 py-0.5 font-medium text-ink-2">{x.playoff_sched}</span>}
+          {meta.map((item, i) => (
+            <span key={item} className="inline-flex items-center gap-1.5 font-mono">
+              {i > 0 && <span aria-hidden="true">·</span>}
+              <span>{item}</span>
+            </span>
+          ))}
         </span>
       )}
       {x.owned_pct != null && <span className="col-start-2 col-end-4 flex items-center gap-2 text-[11.5px] text-muted">{`Rostered in ${Math.round(x.owned_pct)}% of leagues`}<Bar pct={x.owned_pct} tone="bg-muted" /></span>}
