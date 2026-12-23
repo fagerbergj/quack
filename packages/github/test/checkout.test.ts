@@ -10,6 +10,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { defineExtension } from '@earendil-works/pi-durable';
 import { openSession } from '@quack/session';
 import { checkoutTool, PullRequestDoc } from '../src/index.ts';
+import { syncTree } from '../src/checkout.ts';
 import { cleanup, fakeService, remotes, sh, tmp } from './fixtures.ts';
 
 after(cleanup);
@@ -127,4 +128,46 @@ test('the askpass helper answers git with a fresh token from the service', async
   assert.equal(await run("Username for 'https://github.com': "), 'x-access-token');
   assert.equal(await run("Password for 'https://x-access-token@github.com': "), 'ghs_from_service');
   await assert.rejects(run('Password: ', { QUACK_GITHUB_TOKEN: 'wrong' }));
+});
+
+test('syncTree strips origin on reused pinnedReadOnly sync and restores it on a subsequent non-pinned branch sync', async () => {
+  const { base, head } = await remotes();
+  const bare = join(fileURLToPath(base), 'acme/widgets.git');
+  const baseSha = sh(bare, 'rev-parse', 'main');
+  sh(bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+  const dir = join(await tmp(), 'repo');
+  const remote = `${base}/acme/widgets.git`;
+  const config = { serviceUrl: (await fakeService(head)).url, serviceToken: 'svc', gitBaseUrl: base };
+  const execFileAsync = promisify(execFile);
+  const api = {
+    env: {
+      readTextFile: async (path: string) => (existsSync(path) ? { ok: true, value: '' } : { ok: false }),
+      exec: async (argv: string[], opts: { env?: Record<string, string>; onOutput?: (t: string) => void }) => {
+        try {
+          const { stdout, stderr } = await execFileAsync(argv[0]!, argv.slice(1), { env: { ...process.env, ...opts.env } });
+          opts.onOutput?.(stdout + stderr);
+          return { ok: true, value: { exitCode: 0 } };
+        } catch (e) {
+          const err = e as { code?: number; stdout?: string; stderr?: string };
+          opts.onOutput?.((err.stdout ?? '') + (err.stderr ?? ''));
+          return { ok: true, value: { exitCode: err.code ?? 1 } };
+        }
+      },
+    },
+  } as never;
+  const pr = { owner: 'acme', repo: 'widgets', number: 7, state: 'open' as const, title: 't', body: '', author: 'alice', url: '', baseRef: 'main', headRef: 'feat', headSha: head, checks: [], feedback: { reviews: [], comments: [] }, linkedIssues: [] };
+
+  // 1) Initial non-pinned clone adds `origin`.
+  await syncTree(api, dir, pr, config, remote, BACKGROUND_CONTEXT);
+  assert.equal(sh(dir, 'remote'), 'origin');
+
+  // 2) Reused pinned read-only sync strips `origin`.
+  await syncTree(api, dir, { ...pr, baseSha }, config, remote, BACKGROUND_CONTEXT);
+  assert.equal(sh(dir, 'remote'), '');
+
+  // 3) Subsequent non-pinned branch sync restores `origin` and checks out the branch cleanly.
+  await syncTree(api, dir, { ...pr, baseSha }, config, remote, BACKGROUND_CONTEXT, 'feat');
+  assert.equal(sh(dir, 'remote'), 'origin');
+  assert.equal(sh(dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'feat');
+  assert.equal(sh(dir, 'rev-parse', 'HEAD'), head);
 });
