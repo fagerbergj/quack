@@ -7,7 +7,7 @@ import { Readable, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { inProcessFetch, type ConfigSnapshot, type ExtensionManifest, type Principal } from '@quack/sdk';
 import { createConfigRoutes, type ConfigPrincipal } from '../src/config-routes.ts';
-import { openConfigStore } from '../src/config-store.ts';
+import { ConfigError, openConfigStore } from '../src/config-store.ts';
 
 const dirs: string[] = [];
 const makeTempDir = (prefix: string) => {
@@ -510,6 +510,78 @@ test('config routes send Cache-Control: no-store and roll back failed PATCH /con
   assert.equal(secondFail.status, 500);
   assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_secret_1234');
   assert.deepEqual(store.getSnapshot().extensions[0]?.values, { owner: 'good-owner' });
+
+  store.close();
+});
+
+test('config routes roll back PUT and DELETE /config/secrets/:scope/:key when notifySecretScopeChange throws', async () => {
+  const dataDir = makeTempDir('quack-cfg-secret-rollback-');
+  const store = openConfigStore({ dataDir, manifests: MANIFESTS, env: { EXT_ENV_TOK: 'from-env' } });
+  let extErr: Error | undefined;
+  let provErr: Error | undefined;
+  const routes = createConfigRoutes({
+    store,
+    getLoaded: () => new Set(['github']),
+    onExtensionChange: async () => { if (extErr) throw extErr; },
+    onProviderChange: async () => { if (provErr) throw provErr; },
+  });
+  const api = makeClient(routes, PERSON);
+
+  // First-time ext secret PUT failure rolls back cleanly without persisting the secret.
+  extErr = new ConfigError(422, 'invalid github token');
+  const firstPut = await api('http://x/config/secrets/ext:github/token', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ source: 'stored', value: 'ghp_bad_first_1111' }),
+  });
+  assert.equal(firstPut.status, 422);
+  assert.equal(store.resolveSecret('ext:github', 'token'), undefined);
+
+  // Save a valid ext secret, then verify failing overwrite PUT and failing DELETE both restore it.
+  extErr = undefined;
+  assert.equal((await api('http://x/config/secrets/ext:github/token', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ source: 'stored', value: 'ghp_good_2222' }),
+  })).status, 200);
+
+  extErr = new Error('reload crashed');
+  const badOverwrite = await api('http://x/config/secrets/ext:github/token', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ source: 'stored', value: 'ghp_broken_3333' }),
+  });
+  assert.equal(badOverwrite.status, 500);
+  assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_2222');
+
+  extErr = new ConfigError(422, 'cannot drop active token');
+  const badDelete = await api('http://x/config/secrets/ext:github/token', { method: 'DELETE' });
+  assert.equal(badDelete.status, 422);
+  assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_2222');
+
+  // Provider secret PUT (new + overwrite) and DELETE also roll back cleanly for stored and env sources.
+  provErr = new ConfigError(422, 'provider reload rejected');
+  const badProvNew = await api('http://x/config/secrets/provider:local/apiKey', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ source: 'stored', value: 'sk-bad-1111' }),
+  });
+  assert.equal(badProvNew.status, 422);
+  assert.equal(store.resolveSecret('provider:local', 'apiKey'), undefined);
+
+  provErr = undefined;
+  assert.equal((await api('http://x/config/secrets/provider:local/apiKey', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ source: 'env', key: 'EXT_ENV_TOK' }),
+  })).status, 200);
+
+  provErr = new Error('provider reload boom');
+  const badProvDel = await api('http://x/config/secrets/provider:local/apiKey', { method: 'DELETE' });
+  assert.equal(badProvDel.status, 500);
+  assert.equal(store.resolveSecret('provider:local', 'apiKey'), 'from-env');
+  const envEntry = store.listSecrets().find((s) => s.scope === 'provider:local' && s.key === 'apiKey');
+  assert.equal(envEntry?.ref.source, 'env');
 
   store.close();
 });

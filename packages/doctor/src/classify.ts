@@ -118,7 +118,7 @@ const CANONICAL_PATTERNS: CanonicalPattern[] = [
   },
 ];
 
-const HTTP_STATUS_PREFIX = String.raw`\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_\s-]?code)?|code|error|answered|returned|responded(?:\s+with)?|failed(?:\s+with)?)(?:\s*[:=]\s*|\s+)|(?<!["']):\s+`;
+const HTTP_STATUS_PREFIX = String.raw`\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[_\s-]?code)?|code|error|answered|returned|responded(?:\s+with)?|failed(?:\s+with)?)(?:["']?\s*[:=]\s*|\s+)|(?<!["']):\s+`;
 const httpStatus = (codes: string) => `(?:${HTTP_STATUS_PREFIX})(?:${codes})\\b(?!['"])`;
 
 const RULES: Array<{ re: RegExp; category: DiagnosticCategory; severity: DiagnosticSeverity; label: string }> = [

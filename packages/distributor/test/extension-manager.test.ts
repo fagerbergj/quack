@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -469,4 +469,49 @@ test('install restricts package spec schemes and remove enforces transitive/buil
 
   await mgr.stopAll();
   await mgr2.stopAll();
+});
+
+test('cascade remove saves state after each purged extension so partial failure keeps disk consistent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ext-partial-cascade-'));
+  dirs.push(dir);
+  const mkApp = (name: string, extra: Partial<ExtensionManifest> = {}): ExtensionManifest => ({
+    name,
+    ...extra,
+    app: () => ({ handle: async (_req, res) => { res.writeHead(200).end(name); } }),
+  });
+  const pkgs = new Map<string, { packageName: string; manifest: ExtensionManifest }>([
+    ['ext-base-pkg', { packageName: 'ext-base-pkg', manifest: mkApp('ext-base') }],
+    ['ext-child-pkg', { packageName: 'ext-child-pkg', manifest: mkApp('ext-child', { requires: ['ext-base'] }) }],
+  ]);
+  const byEntry = new Map<string, ExtensionManifest>();
+  const installer: PackageInstaller = {
+    install: async (_dir, spec) => {
+      const entry = pkgs.get(spec)!;
+      byEntry.set(`/fake/${entry.packageName}`, entry.manifest);
+      return { packageName: entry.packageName, version: '1.0.0', entryPath: `/fake/${entry.packageName}` };
+    },
+    uninstall: async (_dir, packageName) => {
+      if (packageName === 'ext-base-pkg') throw new Error('disk busy during uninstall');
+    },
+    loadManifest: async (entryPath) => byEntry.get(entryPath)!,
+  };
+  const mgr = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: {} },
+    builtinManifests: [],
+    distributorUrl: 'http://dist.local',
+    distributor: (_req, res) => { res.writeHead(200).end('{}'); },
+    stream: appStream(async () => new Set()),
+    installer,
+  });
+
+  await mgr.install('ext-base-pkg');
+  await mgr.install('ext-child-pkg');
+  await assert.rejects(() => mgr.remove('ext-base', { cascade: true }), /disk busy during uninstall/);
+
+  const saved = JSON.parse(readFileSync(join(dir, 'extensions', 'state.json'), 'utf8')) as { downloaded: Record<string, unknown> };
+  assert.equal('ext-child' in saved.downloaded, false, 'already purged dependent must be removed from disk state');
+  assert.equal('ext-base' in saved.downloaded, true, 'failed target must remain in disk state');
+
+  await mgr.stopAll();
 });

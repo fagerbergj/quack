@@ -53,10 +53,14 @@ test('a session whose agent does not declare the app gets a 403 problem, and a b
   assert.equal(forbidden.status, 403);
   assert.equal(forbidden.headers.get('content-type'), 'application/problem+json');
   assert.equal(((await forbidden.json()) as { detail: string }).detail, 'agent has no grant for this app');
-  assert.equal((await fetch(`${base}/apps/demo/x`, { headers: as('nope') })).status, 401);
+  const badTok = await fetch(`${base}/apps/demo/x`, { headers: as('nope') });
+  assert.equal(badTok.status, 401);
+  assert.equal(badTok.headers.get('www-authenticate'), 'Bearer');
   const gone = broker.mint('allowed');
   broker.revoke(gone);
-  assert.equal((await fetch(`${base}/apps/demo/x`, { headers: as(gone) })).status, 401);
+  const revokedRes = await fetch(`${base}/apps/demo/x`, { headers: as(gone) });
+  assert.equal(revokedRes.status, 401);
+  assert.equal(revokedRes.headers.get('www-authenticate'), 'Bearer');
 });
 
 test('a credential-free request reaches only declared page and ingress routes; any other route is a 401 problem', async () => {
@@ -68,9 +72,11 @@ test('a credential-free request reaches only declared page and ingress routes; a
   const before = seen.length;
   for (const [method, path] of [['GET', '/private'], ['POST', '/'], ['GET', '/hook'], ['DELETE', '/item-x']]) {
     const r = await fetch(`${base}/apps/demo${path}`, { method });
-    assert.deepEqual([r.status, r.headers.get('content-type')], [401, 'application/problem+json'], `${method} ${path}`);
+    assert.deepEqual([r.status, r.headers.get('content-type'), r.headers.get('www-authenticate')], [401, 'application/problem+json', 'Bearer'], `${method} ${path}`);
   }
-  assert.equal((await fetch(`${base}/apps/other`)).status, 401, 'an app that declares no page routes has none');
+  const noPages = await fetch(`${base}/apps/other`);
+  assert.equal(noPages.status, 401, 'an app that declares no page routes has none');
+  assert.equal(noPages.headers.get('www-authenticate'), 'Bearer');
   assert.equal(seen.length, before, 'none of them reached a handler');
 });
 

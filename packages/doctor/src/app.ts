@@ -137,26 +137,69 @@ export function createDoctorApp(
     http.send(res, 202, { session, title });
   }
 
-  async function handleFixPr(fp: string, res: ServerResponse) {
+  type FixSessionStatus = 'active' | 'succeeded' | 'terminal' | 'missing' | 'unknown';
+
+  async function inspectFixSession(sessionKey: string): Promise<FixSessionStatus> {
+    const baseUrl = ctx.distributorUrl.replace(/\/+$/, '');
+    try {
+      const reply = await ctx.fetch(`${baseUrl}/sessions/${encodeURIComponent(sessionKey)}`);
+      if (reply.status === 404) return 'missing';
+      if (!reply.ok) return 'unknown';
+      const data = (await reply.json()) as { state?: unknown; lastRun?: { outcome?: unknown } };
+      if (typeof data.state !== 'string') return 'unknown';
+      if (data.state === 'running' || data.state === 'queued') return 'active';
+      return data.lastRun?.outcome === 'succeeded' ? 'succeeded' : 'terminal';
+    } catch {
+      return 'unknown';
+    }
+  }
+
+  function buildFixPrompt(inc: NonNullable<ReturnType<typeof db.getIncident>>): string {
+    const occurrences = db.listOccurrences(inc.fingerprint, 5);
+    const evidence = occurrences.length
+      ? occurrences.map((o) => `- session \`${o.sessionKey}\` (${o.tool}, ${o.outcome}): ${o.excerpt}`).join('\n')
+      : `- sample (${inc.tool}): ${inc.sampleExcerpt}`;
+    return [
+      `Load the implementer skill and investigate and fix the defect in \`fagerbergj/quack\` for doctor incident \`${inc.fingerprint}\` ("${inc.title}", category: ${inc.category}, severity: ${inc.severity}, tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions).`,
+      `Verbatim evidence and affected session keys:\n${evidence}`,
+      'Reproduce the defect with a regression test, implement the minimal root-cause fix, verify tests, typecheck, linters, and sloplint, and open a PR citing the verbatim evidence and affected session keys.',
+    ].join('\n\n');
+  }
+
+  async function resolveExistingFixSession(
+    inc: NonNullable<ReturnType<typeof db.getIncident>>,
+    title: string,
+    force: boolean,
+    res: ServerResponse,
+  ): Promise<boolean> {
+    if (!inc.fixSessionKey) return true;
+    const status = await inspectFixSession(inc.fixSessionKey);
+    if (status === 'active') {
+      sendProblem(res, 409, 'a fix session is already running for this incident', { existingSession: inc.fixSessionKey });
+      return false;
+    }
+    if (!force && (status === 'succeeded' || status === 'unknown')) {
+      sendAcceptedSession(res, inc.fixSessionKey, title);
+      return false;
+    }
+    if (status === 'terminal' || status === 'missing') db.setFixSession(inc.fingerprint, null, now());
+    return true;
+  }
+
+  async function handleFixPr(fp: string, req: IncomingMessage, res: ServerResponse) {
+    const parsed = await readJsonBody(req, res, true);
+    if (!parsed.ok) return;
+    const force = parsed.value.force === true;
     const inc = db.getIncident(fp);
     if (!inc) return sendProblem(res, 404, `incident not found: ${fp}`);
     if (inc.status === 'resolved') return sendProblem(res, 409, 'incident is already resolved');
     if (inc.audience !== 'internal') return sendProblem(res, 422, 'fix-pr is only for internal defects');
     const title = `Fix: ${inc.title}`;
-    if (inc.fixSessionKey) return sendAcceptedSession(res, inc.fixSessionKey, title);
-    const occurrences = db.listOccurrences(inc.fingerprint, 5);
-    const evidence = occurrences.length
-      ? occurrences.map((o) => `- session \`${o.sessionKey}\` (${o.tool}, ${o.outcome}): ${o.excerpt}`).join('\n')
-      : `- sample (${inc.tool}): ${inc.sampleExcerpt}`;
+    if (!(await resolveExistingFixSession(inc, title, force, res))) return;
     const session = `impl:doctor-${inc.fingerprint}`;
-    const input = [
-      `Load the implementer skill and investigate and fix the defect in \`fagerbergj/quack\` for doctor incident \`${inc.fingerprint}\` ("${inc.title}", category: ${inc.category}, severity: ${inc.severity}, tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions).`,
-      `Verbatim evidence and affected session keys:\n${evidence}`,
-      'Reproduce the defect with a regression test, implement the minimal root-cause fix, verify tests, typecheck, linters, and sloplint, and open a PR citing the verbatim evidence and affected session keys.',
-    ].join('\n\n');
     const reply = await submitToSession(
       ctx.distributorUrl,
-      { key: session, agent: 'quack', title, requestId: `doctor-fix:${randomUUID().slice(0, 8)}`, input },
+      { key: session, agent: 'quack', title, requestId: `doctor-fix:${randomUUID().slice(0, 8)}`, input: buildFixPrompt(inc) },
       ctx.fetch,
     );
     if (!reply.ok) return sendProblem(res, 502, `could not start fix session: HTTP ${reply.status}`);
@@ -164,33 +207,33 @@ export function createDoctorApp(
     sendAcceptedSession(res, session, title);
   }
 
+  function handleFixPrCancel(fp: string, res: ServerResponse) {
+    const inc = db.getIncident(fp);
+    if (!inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+    const cleared = inc.fixSessionKey;
+    if (cleared) db.setFixSession(inc.fingerprint, null, now());
+    http.send(res, 200, { incident: db.getIncident(fp), cleared });
+  }
+
+  function sendIncident(fp: string, res: ServerResponse) {
+    const inc = db.getIncident(fp);
+    if (inc) http.send(res, 200, { incident: inc, occurrences: db.listOccurrences(inc.fingerprint, 25) });
+    else sendProblem(res, 404, 'incident not found');
+  }
+
   async function handleIncidentRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    const ackMatch = /^\/incidents\/([^/]+)\/ack$/.exec(pathname);
-    if (ackMatch) {
-      if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
-      const fp = safeDecode(ackMatch[1]!);
-      if (fp) await handleAck(fp, req, res);
-      else sendProblem(res, 400, 'invalid fingerprint');
-      return true;
-    }
-    const fixMatch = /^\/incidents\/([^/]+)\/fix-pr$/.exec(pathname);
-    if (fixMatch) {
-      if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
-      const fp = safeDecode(fixMatch[1]!);
-      if (fp) await handleFixPr(fp, res);
-      else sendProblem(res, 400, 'invalid fingerprint');
-      return true;
-    }
-    const getMatch = /^\/incidents\/([^/]+)$/.exec(pathname);
-    if (getMatch) {
-      if (method !== 'GET') { methodNotAllowed(res, 'GET'); return true; }
-      const fp = safeDecode(getMatch[1]!);
-      const inc = fp ? db.getIncident(fp) : undefined;
-      if (inc) http.send(res, 200, { incident: inc, occurrences: db.listOccurrences(inc.fingerprint, 25) });
-      else sendProblem(res, 404, 'incident not found');
-      return true;
-    }
-    return false;
+    const match = /^\/incidents\/([^/]+)(?:\/(ack|fix-pr|fix-pr\/cancel))?$/.exec(pathname);
+    if (!match) return false;
+    const action = match[2];
+    const expected = action ? 'POST' : 'GET';
+    if (method !== expected) return methodNotAllowed(res, expected), true;
+    const fp = safeDecode(match[1]!);
+    if (!fp) return sendProblem(res, action ? 400 : 404, action ? 'invalid fingerprint' : 'incident not found'), true;
+    if (action === 'ack') await handleAck(fp, req, res);
+    else if (action === 'fix-pr') await handleFixPr(fp, req, res);
+    else if (action === 'fix-pr/cancel') handleFixPrCancel(fp, res);
+    else sendIncident(fp, res);
+    return true;
   }
 
   async function handleInvestigate(req: IncomingMessage, res: ServerResponse) {

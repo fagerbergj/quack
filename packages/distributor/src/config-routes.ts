@@ -213,6 +213,25 @@ async function notifySecretScopeChange(scope: string, opts: ConfigRoutesOptions)
   else if (scope.startsWith('ext:')) await opts.onExtensionChange?.(scope.slice('ext:'.length));
 }
 
+function snapshotSecret(store: ConfigStore, scope: string, key: string): () => void {
+  if (scope.startsWith('ext:')) {
+    const extName = scope.slice('ext:'.length);
+    const snap = store.snapshotExtensionConfig(extName);
+    return () => store.restoreExtensionConfig(extName, snap);
+  }
+  const entry = store.listSecrets().find((s) => s.scope === scope && s.key === key);
+  if (!entry) return () => { store.deleteSecret(scope, key); };
+  if (entry.ref.source === 'stored') {
+    const prevValue = store.resolveSecret(scope, key);
+    return () => {
+      if (prevValue !== undefined) store.setSecret(scope, key, { source: 'stored', value: prevValue });
+      else store.deleteSecret(scope, key);
+    };
+  }
+  const { source, key: refKey } = entry.ref;
+  return () => { store.setSecret(scope, key, { source, key: refKey }); };
+}
+
 async function handleSecretRoute(
   pathname: string,
   method: string,
@@ -227,13 +246,25 @@ async function handleSecretRoute(
   if (!scope || !key) throw new ConfigError(400, 'invalid secret scope or key');
   if (method === 'PUT') {
     const write = await readSecretBody(req);
+    const rollback = snapshotSecret(opts.store, scope, key);
     const ref = opts.store.setSecret(scope, key, write);
-    await notifySecretScopeChange(scope, opts);
+    try {
+      await notifySecretScopeChange(scope, opts);
+    } catch (err) {
+      rollback();
+      throw err;
+    }
     return http.send(res, 200, { ok: true, ref }), true;
   }
   if (method === 'DELETE') {
+    const rollback = snapshotSecret(opts.store, scope, key);
     if (!opts.store.deleteSecret(scope, key)) return sendProblem(res, 404, `secret ${scope}/${key} not found`), true;
-    await notifySecretScopeChange(scope, opts);
+    try {
+      await notifySecretScopeChange(scope, opts);
+    } catch (err) {
+      rollback();
+      throw err;
+    }
     return http.send(res, 200, { ok: true }), true;
   }
   return methodNotAllowed(res, 'PUT, DELETE'), true;

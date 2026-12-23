@@ -53,6 +53,7 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: /^\/incidents\/[^/]+$/ },
     { method: 'POST', path: /^\/incidents\/[^/]+\/ack$/ },
     { method: 'POST', path: /^\/incidents\/[^/]+\/fix-pr$/ },
+    { method: 'POST', path: /^\/incidents\/[^/]+\/fix-pr\/cancel$/ },
     { method: 'POST', path: '/probe' },
     { method: 'POST', path: '/scan' },
     { method: 'POST', path: '/investigate' },

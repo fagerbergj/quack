@@ -233,7 +233,12 @@ test('the broker forwards with the real token for a live session token and refus
   const token = broker.mint('a');
   assert.equal((await fetch(`${front}/proxy/PROVIDER_x/predict?x=1`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
   assert.equal(seen, 'GET /predict?x=1 Bearer long-lived undefined');
-  assert.equal((await fetch(`${front}/proxy/PROVIDER_x/predict`, { headers: { authorization: 'Bearer long-lived' } })).status, 401);
+  const badProxy = await fetch(`${front}/proxy/PROVIDER_x/predict`, { headers: { authorization: 'Bearer long-lived' } });
+  assert.equal(badProxy.status, 401);
+  assert.equal(badProxy.headers.get('www-authenticate'), 'Bearer');
+  const noAuthProxy = await fetch(`${front}/proxy/PROVIDER_x/predict`);
+  assert.equal(noAuthProxy.status, 401);
+  assert.equal(noAuthProxy.headers.get('www-authenticate'), 'Bearer');
   broker.register('QUACK_EXA', upstream, { 'x-api-key': 'real-exa' });
   assert.equal((await fetch(`${front}/proxy/QUACK_EXA/search`, { method: 'POST', headers: { 'x-api-key': token, 'content-type': 'application/json' }, body: '{}' })).status, 200);
   assert.equal(seen, 'POST /search undefined real-exa');
@@ -243,7 +248,9 @@ test('the broker forwards with the real token for a live session token and refus
   assert.equal(seen, 'POST /api/x Basic real undefined');
   assert.equal((await fetch(`${front}/proxy/NOPE/x`, { headers: { authorization: `Bearer ${token}` } })).status, 404);
   broker.revoke(token);
-  assert.equal((await fetch(`${front}/proxy/PROVIDER_x/predict`, { headers: { authorization: `Bearer ${token}` } })).status, 401, 'revoked');
+  const revokedProxy = await fetch(`${front}/proxy/PROVIDER_x/predict`, { headers: { authorization: `Bearer ${token}` } });
+  assert.equal(revokedProxy.status, 401, 'revoked');
+  assert.equal(revokedProxy.headers.get('www-authenticate'), 'Bearer');
 });
 
 test('the broker reaches http and https upstreams alike, trusting a CA it is given', async () => {

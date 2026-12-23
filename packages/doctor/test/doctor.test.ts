@@ -387,10 +387,14 @@ test('classifyError matches real HTTP status errors without matching quoted or b
     ['web_search', 'HTTP/1.1 402', 'quota'],
     ['web_search', 'status: 402', 'quota'],
     ['web_search', 'status=402', 'quota'],
+    ['web_search', '{"status_code": 402}', 'quota'],
     ['web_search', '402 Payment Required', 'quota'],
     ['web_search', 'Exa API returned 402', 'quota'],
     ['gmail_search', 'HTTP 401', 'auth'],
     ['gmail_search', 'HTTP/1.1 401', 'auth'],
+    ['gmail_search', '{"status": 401}', 'auth'],
+    ['gmail_search', '{"status":401}', 'auth'],
+    ['gmail_search', "{'status': 401}", 'auth'],
     ['gmail_search', 'rmfakecloud login: status 401', 'auth'],
     ['gmail_search', 'api answered 401', 'auth'],
     ['gmail_search', 'api returned 401', 'auth'],
@@ -398,6 +402,7 @@ test('classifyError matches real HTTP status errors without matching quoted or b
     ['gmail_search', '401 Unauthorized', 'auth'],
     ['github', 'HTTP 403 Forbidden', 'auth'],
     ['github', '403 Forbidden', 'auth'],
+    ['github', '{"status": 403, "message": "Forbidden"}', 'auth'],
     ['github', 'status: 403 token lacks permission', 'auth'],
     ['github', 'HTTP 403: API rate limit exceeded', 'connection'],
     ['web_fetch', 'HTTP 429', 'connection'],
@@ -406,7 +411,9 @@ test('classifyError matches real HTTP status errors without matching quoted or b
     ['web_fetch', 'HTTP 502 Bad Gateway', 'connection'],
     ['web_fetch', '502 Bad Gateway', 'connection'],
     ['web_fetch', 'error 502', 'connection'],
+    ['web_fetch', '{"error": 502}', 'connection'],
     ['web_fetch', 'upstream: 502 ', 'connection'],
+    ['web_fetch', '{"code": 503}', 'connection'],
     ['web_fetch', 'capacity service answered 503', 'connection'],
     ['web_fetch', '503 Service Unavailable', 'connection'],
     ['web_fetch', '504 Gateway Timeout', 'connection'],
@@ -423,6 +430,8 @@ test('classifyError matches real HTTP status errors without matching quoted or b
     '"401"',
     'status: "401"',
     "status: '402'",
+    '{"status": "401"}',
+    '{"code": "503"}',
     '{"responses": {"403": {"description": "token mismatch"}}}',
     '{"count": 401, "port": 503}',
     'line 401: expected [200, 402, 429, 502, 503, 504]',
@@ -601,6 +610,113 @@ test('createDoctorApp filters incidents by audience, reports openOperator/openIn
     const resolvedFix = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
     assert.equal(resolvedFix.status, 409);
     assert.equal(submitted.length, 1);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('createDoctorApp fix-pr lifecycle rejects active sessions with 409, retries failed/cancelled/missing sessions, and supports force/cancel', async () => {
+  const submitted: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let listener: ((session: string, event: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  let sessionLookup: () => Response = () => new Response('{}', { status: 404 });
+
+  const distFetch: typeof fetch = async (url, init) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'coding:fix-life-1', agent: 'quack', title: 'Lifecycle test', lastActivity: '2026-12-23T12:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'model', isError: true, content: [{ type: 'text', text: 'Compaction failed: token limit exceeded' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200 });
+    }
+    if (u.includes('/invocations')) {
+      const raw = typeof init?.body === 'string' ? init.body : '{}';
+      submitted.push({ url: u, body: JSON.parse(raw) as Record<string, unknown> });
+      return new Response(JSON.stringify({ submissionId: `sub-${submitted.length}`, status: 'placed' }), { status: 202 });
+    }
+    if (/\/sessions\/[^/?]+$/.test(u)) return sessionLookup();
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+
+  const ctx: AppContext = {
+    settings: {},
+    dbPath: ':memory:',
+    distributorUrl: 'http://dist.local',
+    fetch: distFetch,
+    peerFetch: () => async () => new Response('{}', { status: 404 }),
+    deployment: { providers: {}, extensions: {} } as never,
+    env: {},
+    subscribe: (fn) => { listener = fn as never; return () => {}; },
+    emit: () => {},
+  };
+  const app = createDoctorApp(ctx, { probeFetch: async () => new Response('{}', { status: 200 }), now: () => 1700000010000 });
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    listener!('coding:fix-life-1', { type: 'run.ended', data: { outcome: 'failed', failedSteps: [] } });
+    await app.waitIdle();
+
+    const intRes = (await (await baseFetch('http://doctor/incidents?audience=internal')).json()) as { incidents: Array<{ fingerprint: string }> };
+    const fp = intRes.incidents[0]!.fingerprint;
+    const expectedKey = `impl:doctor-${fp}`;
+
+    assert.ok(manifest.pages?.some((p) => p.method === 'POST' && p.path instanceof RegExp && p.path.test(`/incidents/${fp}/fix-pr/cancel`)));
+
+    const first = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(first.status, 202);
+    assert.equal(submitted.length, 1);
+
+    // Active running or queued session returns 409 Conflict with existingSession.
+    for (const activeState of ['running', 'queued'] as const) {
+      sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: activeState }), { status: 200 });
+      const conflict = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+      assert.equal(conflict.status, 409);
+      const conflictBody = (await conflict.json()) as { status: number; existingSession?: string };
+      assert.equal(conflictBody.existingSession, expectedKey);
+      assert.equal(submitted.length, 1);
+    }
+
+    // Failed, cancelled, and deleted (404) sessions clear stale fixSessionKey and re-launch.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'stopped', lastRun: { outcome: 'failed' } }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 2);
+
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'stopped', lastRun: { outcome: 'cancelled' } }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 3);
+
+    sessionLookup = () => new Response(JSON.stringify({ detail: 'no such session' }), { status: 404 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 4);
+
+    // Succeeded session returns 202 idempotently unless { force: true } is supplied.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'stopped', lastRun: { outcome: 'succeeded' } }), { status: 200 });
+    const idemp = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(idemp.status, 202);
+    assert.equal(submitted.length, 4);
+
+    const forced = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ force: true }),
+    });
+    assert.equal(forced.status, 202);
+    assert.equal(submitted.length, 5);
+
+    // POST /incidents/:fp/fix-pr/cancel clears fixSessionKey so a fresh run can start.
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr/cancel`)).status, 405);
+    assert.equal((await baseFetch('http://doctor/incidents/does-not-exist/fix-pr/cancel', { method: 'POST' })).status, 404);
+    const cancelRes = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr/cancel`, { method: 'POST' });
+    assert.equal(cancelRes.status, 200);
+    const cancelBody = (await cancelRes.json()) as { incident: { fixSessionKey: string | null }; cleared: string | null };
+    assert.equal(cancelBody.cleared, expectedKey);
+    assert.equal(cancelBody.incident.fixSessionKey, null);
+
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'running' }), { status: 200 });
+    const afterCancel = await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' });
+    assert.equal(afterCancel.status, 202);
+    assert.equal(submitted.length, 6);
   } finally {
     await app.stop();
   }

@@ -69,7 +69,10 @@ export function credentialBroker(opts: { ca?: TrustedCa } = {}) {
       const match = /^\/proxy\/([^/?]+)(\/[^?]*)?(\?.*)?$/.exec(req.url ?? '');
       if (!match) return false;
       const presented = sessionToken(req);
-      if (!presented || sessionOf(presented) === undefined) return sendProblem(res, 401, 'unauthorized'), true;
+      if (!presented || sessionOf(presented) === undefined) {
+        res.setHeader('www-authenticate', 'Bearer');
+        return sendProblem(res, 401, 'unauthorized'), true;
+      }
       const service = services.get(match[1]);
       if (!service) return sendProblem(res, 404, 'no such service'), true;
       await proxy(req, res, new URL(`${service.url}${match[2] ?? ''}${match[3] ?? ''}`), service.auth, opts.ca);

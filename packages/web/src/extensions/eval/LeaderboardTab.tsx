@@ -74,7 +74,7 @@ function LeaderboardMobileCards({ models }: { models: LeaderboardRow[] }) {
             </div>
           </div>
           <Meter value={m.passRate * 100} max={100} label={`${m.modelLabel} pass rate`} tone={passTone(m.passRate)} />
-          <dl className="m-0 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1.5 pt-0.5 text-xs">
+          <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-1.5 pt-0.5 text-xs">
             <div>
               <dt className="text-[10.5px] text-muted">Score</dt>
               <dd className="m-0 font-medium text-ink">{m.meanScore != null ? m.meanScore.toFixed(3) : '—'}</dd>
@@ -82,6 +82,14 @@ function LeaderboardMobileCards({ models }: { models: LeaderboardRow[] }) {
             <div>
               <dt className="text-[10.5px] text-muted">Speed</dt>
               <dd className="m-0 font-medium text-ink">{fmtDuration(m.medianActiveMs)}</dd>
+            </div>
+            <div>
+              <dt className="text-[10.5px] text-muted">tok/s</dt>
+              <dd className="m-0 font-medium text-ink">{m.tokensPerActiveSec ?? '—'}</dd>
+            </div>
+            <div>
+              <dt className="text-[10.5px] text-muted">Cache</dt>
+              <dd className="m-0 font-medium text-ink">{fmtPct(m.cacheHitRate)}</dd>
             </div>
             <div>
               <dt className="text-[10.5px] text-muted">$/Task</dt>

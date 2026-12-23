@@ -55,11 +55,12 @@ describe('web design system guard', () => {
     const css = readFileSync(join(SRC_ROOT, 'index.css'), 'utf8');
     const rule = css.match(/\.focus-ring[^{]+\{[^}]+\}/)?.[0] ?? '';
     expect(rule).toContain(':focus-visible');
+    expect(rule).toContain(':has(input:focus-visible, textarea:focus-visible)');
     expect(rule).not.toContain(':focus-within');
     expect(rule).toContain('var(--color-accent-ink)');
     expect(rule).not.toContain('var(--color-link)');
     expect(css).not.toContain('outline: 2px solid var(--color-link)');
-    const blueFocus = sourceFiles(SRC_ROOT).filter((f) => /focus(?:-visible)?:(?:after:)?(?:outline|border|ring)-link\b/.test(readFileSync(f, 'utf8')));
+    const blueFocus = sourceFiles(SRC_ROOT).filter((f) => /focus(?:-visible|-within)?:(?:after:)?(?:outline|border|ring)-link\b/.test(readFileSync(f, 'utf8')));
     expect(blueFocus).toEqual([]);
   });
 });
