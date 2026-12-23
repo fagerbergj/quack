@@ -17,7 +17,9 @@ export function mountGithub(ctx: AppContext): App {
   const { settings, distributorUrl, fetch, env } = ctx;
   const { issueBase, publicBaseUrl, autoMerge } = checkedSettings<GithubSettings>('github', settings, settingsProblems) ?? {};
   const dataDir = env.QUACK_DATA_DIR ?? '.';
-  const app = githubApp({ appId: required(env, 'QUACK_GH_APP_ID'), privateKey: readFileSync(required(env, 'QUACK_GH_PRIVATE_KEY_FILE'), 'utf8') });
+  const keyInput = required(env, 'QUACK_GH_PRIVATE_KEY_FILE');
+  const privateKey = keyInput.includes('-----BEGIN ') ? keyInput : readFileSync(keyInput, 'utf8');
+  const app = githubApp({ appId: required(env, 'QUACK_GH_APP_ID'), privateKey });
   const service = createGithubService(app, {
     webhookSecret: required(env, 'QUACK_GH_WEBHOOK_SECRET'),
     distributorUrl,

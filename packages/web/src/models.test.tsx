@@ -107,27 +107,41 @@ test('with no models listed the composer shows no picker', async () => {
   expect(screen.queryByRole('combobox', { name: 'Model:' })).toBeNull();
 });
 
-test('the Settings page shows the default model by name and sets another on the server', async () => {
-  routes['PATCH /settings'] = { defaultModel: 'local/big' };
+test('the Settings page shows the default model and updates it via /config/general', async () => {
+  const baseCfg = {
+    onboardingNeeded: false,
+    general: { defaultModel: 'local/flash', defaultPermissions: 'auto' },
+    providers: [],
+    extensions: [],
+    secrets: [],
+    masterKey: { source: 'auto', keyVersion: 1 },
+  };
+  routes['GET /config'] = baseCfg;
+  routes['PATCH /config/general'] = { general: { ...baseCfg.general, defaultModel: 'local/big' } };
   location.hash = '#/settings';
   render(<App />);
-  const select = await screen.findByRole('combobox', { name: /Default for new runs/ });
+  const select = await screen.findByRole('combobox', { name: 'Default model' });
   await waitFor(() => expect(select).toHaveValue('local/flash'));
-  expect(within(select).getAllByRole('option').map((o) => o.textContent)).toEqual(['flash', 'big', 'deepseek']);
-  expect(select).toHaveAccessibleDescription('local/flash, 256k context');
-  expect(screen.getByRole('main')).not.toHaveTextContent(/server default/i);
-  routes['GET /models'] = { ...MODELS, defaultModel: 'local/big' };
+  routes['GET /config'] = { ...baseCfg, general: { ...baseCfg.general, defaultModel: 'local/big' } };
   await userEvent.selectOptions(select, 'local/big');
   await waitFor(() => expect(select).toHaveValue('local/big'));
-  expect(patches('settings')).toEqual([{ defaultModel: 'local/big' }]);
+  expect(patches('config/general')).toEqual([{ defaultModel: 'local/big' }]);
 });
 
 test('the Settings page names a refused default', async () => {
-  routes['PATCH /settings'] = new Fail(400, { detail: 'model local/big is not available; available: local/flash' });
+  routes['GET /config'] = {
+    onboardingNeeded: false,
+    general: { defaultModel: 'local/flash', defaultPermissions: 'auto' },
+    providers: [],
+    extensions: [],
+    secrets: [],
+    masterKey: { source: 'auto', keyVersion: 1 },
+  };
+  routes['PATCH /config/general'] = new Fail(400, { detail: 'model local/big is not available; available: local/flash' });
   location.hash = '#/settings';
   render(<App />);
-  const select = await screen.findByRole('combobox', { name: /Default for new runs/ });
-  await waitFor(() => expect(select).toBeEnabled());
+  const select = await screen.findByRole('combobox', { name: 'Default model' });
+  await waitFor(() => expect(select).toHaveValue('local/flash'));
   await userEvent.selectOptions(select, 'local/big');
   expect(await screen.findByRole('alert')).toHaveTextContent('model local/big is not available');
   expect(select).toHaveValue('local/flash');

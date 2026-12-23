@@ -11,14 +11,14 @@ import { ExtensionProviders } from './slots.tsx';
 import { useDesktop } from './useDesktop.ts';
 import { useUpdates } from './useUpdates.ts';
 import { useWorkspaceData, Workspace } from './Workspace.tsx';
+import { getConfig } from './settings/api.ts';
 
 const AgentsRoute = lazyPick(() => import('./Agents.tsx'), 'AgentsRoute');
 const ArtifactPage = lazyPick(() => import('./ArtifactPage.tsx'), 'ArtifactPage');
 const ArtifactList = lazyPick(() => import('./ArtifactList.tsx'), 'ArtifactList');
 const Design = lazyPick(() => import('./Design.tsx'), 'Design');
-const ExtensionsPage = lazyPick(() => import('./extensions-ui/ExtensionsPage.tsx'), 'ExtensionsPage');
 const More = lazyPick(() => import('./More.tsx'), 'More');
-const Settings = lazyPick(() => import('./Settings.tsx'), 'Settings');
+const SettingsPage = lazyPick(() => import('./settings/SettingsPage.tsx'), 'SettingsPage');
 
 // shortcut: hash routing keeps the build static, so any file server can host it; move to a router with auth.
 function safeDecode(s: string): string | undefined {
@@ -50,7 +50,7 @@ const ROUTES = new Set<Route>([...(import.meta.env.DEV ? ['design'] : []), 'more
 
 function navRoute(hash: string): Route {
   if (hash === '#/' || hash === '') return 'home';
-  const name = /^#\/(\w+)(?:\/[^/?]+)?(?:\?[^?#]*)?\/?$/.exec(hash)?.[1];
+  const name = /^#\/(\w+)(?:\/[^?#]*)?(?:\?[^?#]*)?$/.exec(hash)?.[1];
   return name && ROUTES.has(name) ? name : 'sessions';
 }
 
@@ -78,8 +78,9 @@ function renderMain(
   if (Page) return <Suspense fallback={null}><Page rows={data.rows} /></Suspense>;
   if (nav === 'more') return <Suspense fallback={null}><More /></Suspense>;
   if (nav === 'design' && import.meta.env.DEV) return <Suspense fallback={null}><Design /></Suspense>;
-  if (nav === 'settings') return <Suspense fallback={null}><Settings /></Suspense>;
-  if (nav === 'extensions') return <Suspense fallback={null}><ExtensionsPage /></Suspense>;
+  if (nav === 'settings' || nav === 'extensions') {
+    return <Suspense fallback={null}><SettingsPage onOnboardingComplete={() => { location.hash = '#/'; }} /></Suspense>;
+  }
   if (nav === 'agents') return <Suspense fallback={null}><AgentsRoute hash={hash} /></Suspense>;
   if (nav === 'artifacts') return <Suspense fallback={null}><ArtifactList rows={data.rows} now={data.now} /></Suspense>;
   return <Workspace data={data} selected={session} home={nav === 'home'} list={inSidebar ? undefined : list} />;
@@ -97,6 +98,11 @@ export function App() {
   const openKey = session?.key;
   useEffect(() => { if (openKey) void syncNotifications({ openSession: openKey }); }, [openKey]);
   useEffect(() => { void syncNotifications({ rows: data.rows }); }, [data.rows]);
+  useEffect(() => {
+    void getConfig().then((cfg) => {
+      if (cfg.onboardingNeeded && !location.hash.startsWith('#/settings')) location.hash = '#/settings';
+    }, () => {});
+  }, []);
   const desktop = useDesktop();
   const list = <SessionList rows={data.rows} selected={session?.key} error={data.error} now={data.now} />;
   const inSidebar = listInSidebar(desktop, nav, Boolean(session));

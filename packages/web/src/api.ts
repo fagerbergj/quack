@@ -158,8 +158,6 @@ export const setSessionPermissions = async (key: string, permissions: Permission
   return next;
 };
 export const getSettings = () => coalesce('settings', async () => json<{ defaultModel?: string; defaultPermissions?: PermissionsMode }>(await apiFetch('settings')));
-export const setDefaultModel = (model: string | null) => housekeep('settings', 'PATCH', { defaultModel: model });
-export const setDefaultPermissions = (mode: PermissionsMode | null) => housekeep('settings', 'PATCH', { defaultPermissions: mode });
 /** Where the session downloads as one JSON file; a plain link, so the browser saves it. */
 export const exportUrl = (key: string) => `${base(key)}/export`;
 export const abortRun = async (key: string) => { await json(await apiFetch(`${base(key)}/abort`, { method: 'POST' })); };

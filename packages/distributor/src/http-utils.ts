@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { SESSION_KEY, type Caller } from '@quack/catalog';
-import { safeDecode, safeEqual, type Principal, type TrustLevel } from '@quack/sdk';
+import { safeDecode, safeEqual, sendProblem, type Principal, type TrustLevel } from '@quack/sdk';
 import { PRINCIPAL_HEADER } from '@quack/session';
 import { AgentError } from './process-driver.ts';
 
@@ -69,7 +69,7 @@ async function serveStatic(root: string, pathname: string, req: IncomingMessage,
 export async function serveWeb(root: string | undefined, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   if (!root || req.method !== 'GET') return false;
   const { pathname } = new URL(req.url ?? '', 'http://distributor');
-  return !/^\/(sessions|agents|workflows|version|models|settings)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
+  return !/^\/(sessions|agents|workflows|version|models|settings|config|extensions)(\/|$)/.test(pathname) && serveStatic(root, pathname, req, res);
 }
 
 function parseTrustParam(raw: string | null): TrustLevel | undefined {
@@ -154,4 +154,30 @@ export function announced<V>(announce: (key: string) => void): Map<string, V> {
     },
     delete: (key: string) => Map.prototype.delete.call(map, key) && (announce(key), true),
   });
+}
+
+function firstHeader(v: string | string[] | undefined): string | undefined {
+  return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
+}
+
+/** Rejects cross-site or non-JSON mutating requests; returns true if a 403/415 response was sent. */
+export function rejectMutationCsrf(
+  req: IncomingMessage,
+  res: ServerResponse,
+  method: string,
+  opts: { mutating: ReadonlySet<string>; bodyMethods: ReadonlySet<string> },
+): boolean {
+  if (!opts.mutating.has(method)) return false;
+  if (firstHeader(req.headers['sec-fetch-site'])?.trim().toLowerCase() === 'cross-site') {
+    return sendProblem(res, 403, 'cross-site mutation refused'), true;
+  }
+  const ct = firstHeader(req.headers['content-type'])?.trim().toLowerCase();
+  if (ct !== undefined && !ct.startsWith('application/json')) {
+    return sendProblem(res, 415, 'Content-Type must be application/json'), true;
+  }
+  const hasBody = Boolean(req.headers['transfer-encoding']) || Number(firstHeader(req.headers['content-length']) ?? 0) > 0;
+  if (opts.bodyMethods.has(method) && hasBody && !ct?.startsWith('application/json')) {
+    return sendProblem(res, 415, 'Content-Type must be application/json'), true;
+  }
+  return false;
 }

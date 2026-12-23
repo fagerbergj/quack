@@ -72,7 +72,7 @@ const PROBE_NAMES: Record<string, string> = {
 };
 
 function formatProbeName(name: string): string {
-  if (PROBE_NAMES[name]) return PROBE_NAMES[name]!;
+  if (Object.hasOwn(PROBE_NAMES, name)) return PROBE_NAMES[name]!;
   const [prefix, raw] = name.split(':', 2);
   if (!raw) return name;
   const label = raw.charAt(0).toUpperCase() + raw.slice(1);
@@ -84,6 +84,27 @@ function formatProbeDetail(p: DoctorProbeResult): string {
   if (p.status === 'na' && /not set \(env presence only/i.test(p.detail)) return 'Not configured';
   if (p.status === 'ok' && /^HTTP 200\b/.test(p.detail)) return 'Reachable';
   return p.detail;
+}
+
+const PROBE_LINKS: Record<string, string> = {
+  'env:exa': '#/settings/extensions/research?field=exaApiKey',
+  'env:github': '#/settings/extensions/github?field=appId',
+  'env:google': '#/settings/extensions/google?field=clientId',
+  'env:remarkable': '#/settings/extensions/remarkable?field=url',
+};
+
+function probeSettingsHref(name: string): string {
+  if (Object.hasOwn(PROBE_LINKS, name)) return PROBE_LINKS[name]!;
+  if (name.startsWith('provider:')) return '#/settings/models';
+  return '#/settings';
+}
+
+function incidentSettingsHref(inc: DoctorIncident): string | undefined {
+  if (inc.tool === 'web_search' || inc.category === 'quota') return '#/settings/extensions/research?field=exaApiKey';
+  if (inc.tool.startsWith('gmail_') || inc.tool.startsWith('calendar_')) return '#/settings/extensions/google';
+  if (inc.category === 'model_fault') return '#/settings/models';
+  if (inc.category === 'auth' || inc.category === 'connection') return '#/settings/secrets';
+  return undefined;
 }
 
 const EXCERPT_RULES: ReadonlyArray<[RegExp, (m: RegExpExecArray) => string]> = [
@@ -160,7 +181,14 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
                     </span>
                   </td>
                   <td className="px-3 py-2 text-ink-2">{PROBE_LABEL[p.status]}</td>
-                  <td title={p.detail} className={`px-3 py-2 ${p.status === 'error' ? 'text-danger' : p.status === 'warn' ? 'text-warning' : 'text-muted'}`}>{formatProbeDetail(p)}</td>
+                  <td title={p.detail} className={`px-3 py-2 ${p.status === 'error' ? 'text-danger' : p.status === 'warn' ? 'text-warning' : 'text-muted'}`}>
+                    <span>{formatProbeDetail(p)}</span>
+                    {p.status !== 'ok' && (
+                      <a href={probeSettingsHref(p.name)} className="ml-2 font-medium text-link no-underline hover:underline">
+                        Configure
+                      </a>
+                    )}
+                  </td>
                   <td className="px-4 py-2 text-right font-mono tabular-nums text-muted">
                     {p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—'}
                   </td>
@@ -182,8 +210,11 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
                     {p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—'}
                   </span>
                 </div>
-                {(p.status === 'warn' || p.status === 'error') && (
-                  <p className={`m-0 pl-4 text-[11px] ${p.status === 'error' ? 'text-danger' : 'text-warning'}`}>{formatProbeDetail(p)}</p>
+                {p.status !== 'ok' && (
+                  <p title={p.detail} className={`m-0 flex items-center justify-between gap-2 pl-4 text-[11px] ${p.status === 'error' ? 'text-danger' : p.status === 'warn' ? 'text-warning' : 'text-muted'}`}>
+                    <span className="min-w-0 truncate">{formatProbeDetail(p)}</span>
+                    <a href={probeSettingsHref(p.name)} className="flex-none font-medium text-link no-underline hover:underline">Configure</a>
+                  </p>
                 )}
               </li>
             ))}
@@ -232,6 +263,14 @@ function IssueEvidence({
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 pt-1">
+        {incidentSettingsHref(inc) && (
+          <a
+            href={incidentSettingsHref(inc)}
+            className="focus-ring inline-flex min-h-8 items-center rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-link no-underline hover:bg-soft"
+          >
+            Configure
+          </a>
+        )}
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => onInvestigate(inc.fingerprint)}>
           Investigate
         </Button>

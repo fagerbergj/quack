@@ -52,6 +52,10 @@ export function credentialBroker(opts: { ca?: TrustedCa } = {}) {
   return {
     /** `auth` is the header set sent upstream; a string is a bearer token. */
     register: (name: string, url: string, auth: string | Record<string, string>) => void services.set(name, { url: url.replace(/\/$/, ''), auth: typeof auth === 'string' ? { authorization: `Bearer ${auth}` } : auth }),
+    unregister: (name: string) => void services.delete(name),
+    unregisterPrefix: (prefix: string) => {
+      for (const key of services.keys()) if (key.startsWith(prefix)) services.delete(key);
+    },
     has: (name: string) => services.has(name),
     /** A new opaque token for one launch of the session; it lives until revoked or the distributor restarts. */
     mint(key: string): string {

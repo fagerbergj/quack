@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { inProcessFetch, type ExtensionManifest } from '@quack/sdk';
 import { appStream } from '../src/apps.ts';
 import { createExtensionManager, detectInstalledPackageName, resolvePackageEntry, type PackageInstaller } from '../src/extension-manager.ts';
+
+const JSON_HEADERS = { 'content-type': 'application/json' };
 
 const dirs: string[] = [];
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -66,26 +70,27 @@ test('createExtensionManager mounts in topo order, guards unload on dependents, 
   assert.equal(snap.nodes.find((n) => n.name === 'standalone')?.state, 'unloaded');
 
   // Unloading memory without cascade is refused with 409 naming doctor.
-  const refused = await fetchApi('http://x/extensions/memory/unload', { method: 'POST', body: '{}' });
+  const refused = await fetchApi('http://x/extensions/memory/unload', { method: 'POST', headers: JSON_HEADERS, body: '{}' });
   assert.equal(refused.status, 409);
   const refBody = (await refused.json()) as { blockedBy: string[] };
   assert.deepEqual(refBody.blockedBy, ['doctor']);
 
   // Cascade unload stops doctor before memory.
-  const casc = await fetchApi('http://x/extensions/memory/unload', { method: 'POST', body: JSON.stringify({ cascade: true }) });
+  const casc = await fetchApi('http://x/extensions/memory/unload', { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify({ cascade: true }) });
   assert.equal(casc.status, 200);
   assert.deepEqual(events.slice(-2), ['stop:doctor', 'stop:memory']);
   assert.equal(mgr.apps.doctor, undefined);
   assert.equal(mgr.apps.memory, undefined);
 
   // Loading doctor automatically loads its required dependency memory first.
-  const reload = await fetchApi('http://x/extensions/doctor/load', { method: 'POST', body: '{}' });
+  const reload = await fetchApi('http://x/extensions/doctor/load', { method: 'POST', headers: JSON_HEADERS, body: '{}' });
   assert.equal(reload.status, 200);
   assert.ok(mgr.apps.memory && mgr.apps.doctor);
 
   // Installing an external package validates manifest, registers it, and optionally loads it.
   const instRes = await fetchApi('http://x/extensions/install', {
     method: 'POST',
+    headers: JSON_HEADERS,
     body: JSON.stringify({ spec: 'quack-custom-ext@1.2.3', load: true }),
   });
   assert.equal(instRes.status, 201);
@@ -129,6 +134,123 @@ test('resolvePackageEntry handles string exports, conditional exports objects, a
 
   const d4 = writePkg('main-only', { version: '0.1.0', main: './lib/entry.js' });
   assert.deepEqual(resolvePackageEntry(root, 'main-only'), { entryPath: join(d4, 'lib/entry.js'), version: '0.1.0' });
+
+  // Path traversal via exports, main, pkgName, or symlink escape is rejected.
+  writePkg('evil-rel', { version: '1.0.0', main: '../../evil.js' });
+  assert.throws(() => resolvePackageEntry(root, 'evil-rel'), /escapes package directory/);
+
+  writePkg('evil-exp', { version: '1.0.0', exports: '../escape.js' });
+  assert.throws(() => resolvePackageEntry(root, 'evil-exp'), /escapes package directory/);
+
+  assert.throws(() => resolvePackageEntry(root, '../../outside'), /escapes package directory/);
+
+  const outsideFile = join(root, 'secret-outside.js');
+  writeFileSync(outsideFile, 'export default {};\n');
+  const dSym = writePkg('evil-sym', { version: '1.0.0', main: './escape.js' });
+  symlinkSync(outsideFile, join(dSym, 'escape.js'));
+  assert.throws(() => resolvePackageEntry(root, 'evil-sym'), /escapes package directory/);
+});
+
+test('extension manager enforces manifest validation, scoped env, error sanitization, and route CSRF guards', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'quack-ext-sec-'));
+  dirs.push(dataDir);
+  const seenEnvs: Record<string, NodeJS.ProcessEnv> = {};
+  const secretValue = 'ghp_secret_leak_test_1234';
+
+  const builtinManifests: ExtensionManifest[] = [
+    {
+      name: 'github',
+      configSchema: [{ key: 'token', label: 'Token', kind: 'secret', envVar: 'GITHUB_TOKEN' }],
+      app: (ctx) => {
+        seenEnvs.github = { ...ctx.env };
+        return { handle: async (_req, res) => { res.writeHead(200).end('ok'); } };
+      },
+    },
+    {
+      name: 'broken',
+      app: () => { throw new Error(`mount failed with ${secretValue}`); },
+    },
+  ];
+
+  let nextPkg = { packageName: 'pkg-alpha', manifest: { name: 'alpha', configSchema: [{ key: 'apiKey', label: 'Key', kind: 'secret' as const, envVar: 'ALPHA_KEY' }] } as ExtensionManifest };
+  const installer: PackageInstaller = {
+    install: async () => ({ packageName: nextPkg.packageName, version: '1.0.0', entryPath: '/fake/entry.js' }),
+    uninstall: async () => {},
+    loadManifest: async () => nextPkg.manifest,
+  };
+
+  const mgr = await createExtensionManager({
+    dataDir,
+    deployment: { extensions: { github: {}, broken: {} } },
+    builtinManifests,
+    distributorUrl: 'http://dist.local',
+    distributor: (_req, res) => { res.writeHead(200).end('{}'); },
+    stream: appStream(async () => new Set()),
+    installer,
+    getExtensionEnv: (name) => (name === 'github' ? { GITHUB_TOKEN: 'only-gh' } : {}),
+    sanitizeError: (msg) => msg.replaceAll(secretValue, '[REDACTED]'),
+  });
+
+  // Scoped env gives github only its own env vars.
+  assert.equal(seenEnvs.github?.GITHUB_TOKEN, 'only-gh');
+  assert.equal(seenEnvs.github?.ALPHA_KEY, undefined);
+
+  // Boot error recorded in snapshot is sanitized.
+  const brokenNode = mgr.snapshot().nodes.find((n) => n.name === 'broken');
+  assert.ok(brokenNode?.error?.includes('[REDACTED]'));
+  assert.ok(!brokenNode?.error?.includes(secretValue));
+
+  // Valid install succeeds, then a different package claiming the same manifest.name is rejected with 409.
+  await mgr.install('pkg-alpha');
+  nextPkg = { packageName: 'pkg-hijack', manifest: { name: 'alpha' } };
+  await assert.rejects(() => mgr.install('pkg-hijack'), /already owned by package/);
+
+  // Reserved prototype keys, denied envVars, and duplicate envVars are rejected.
+  nextPkg = { packageName: 'pkg-proto', manifest: { name: 'bad-proto', configSchema: [{ key: '__proto__', label: 'Bad', kind: 'string' }] } };
+  await assert.rejects(() => mgr.install('pkg-proto'), /invalid config schema field key/);
+
+  nextPkg = { packageName: 'pkg-denied', manifest: { name: 'bad-env', configSchema: [{ key: 'opts', label: 'Opts', kind: 'string', envVar: 'NODE_OPTIONS' }] } };
+  await assert.rejects(() => mgr.install('pkg-denied'), /reserved/);
+
+  nextPkg = { packageName: 'pkg-dup', manifest: { name: 'bad-dup', configSchema: [{ key: 'tok', label: 'Tok', kind: 'secret', envVar: 'GITHUB_TOKEN' }] } };
+  await assert.rejects(() => mgr.install('pkg-dup'), /already claimed/);
+
+  // Route CSRF and protocol-relative URL guards.
+  const fetchApi = inProcessFetch(async (req, res) => {
+    const handled = await mgr.routes(req, res);
+    if (!handled) res.writeHead(404).end('not found');
+  });
+  const csPost = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'sec-fetch-site': 'cross-site' },
+    body: JSON.stringify({ spec: 'pkg-alpha' }),
+  });
+  assert.equal(csPost.status, 403);
+
+  const badCt = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain' },
+    body: JSON.stringify({ spec: 'pkg-alpha' }),
+  });
+  assert.equal(badCt.status, 415);
+
+  const req = Object.assign(Readable.from([]), { method: 'GET', url: '//extensions', headers: {} }) as unknown as IncomingMessage;
+  let status = 200;
+  const res = Object.assign(new Writable({ write: (_c, _e, done) => done() }), {
+    setHeader() {},
+    writeHead(code: number) { status = code; return this; },
+  }) as unknown as ServerResponse;
+  assert.equal(await mgr.routes(req, res), true);
+  assert.equal(status, 400);
+
+  // Loading broken extension via HTTP sanitizes error message.
+  const loadBroken = await fetchApi('http://x/extensions/broken/load', { method: 'POST', headers: JSON_HEADERS, body: '{}' });
+  assert.equal(loadBroken.status, 500);
+  const brokenText = await loadBroken.text();
+  assert.ok(!brokenText.includes(secretValue));
+  assert.ok(brokenText.includes('[REDACTED]'));
+
+  await mgr.stopAll();
 });
 
 test('detectInstalledPackageName resolves fresh installs, upgrades, and repeated tarball or github installs', () => {

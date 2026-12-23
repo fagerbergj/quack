@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
 import type { Workflow } from '@quack/workflows';
 import { sleeperApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
@@ -51,12 +51,45 @@ function sleeperNotificationLabel({ session }: { session: string }): string {
   return (m && SLEEPER_LABELS[m[1]!]) || 'Sleeper ready';
 }
 
+const SLEEPER_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
+  {
+    key: 'league',
+    label: 'League ID',
+    description: 'Sleeper fantasy football league identifier.',
+    kind: 'string',
+    section: 'essential',
+    required: true,
+    placeholder: '123456789012345678',
+    aliases: ['fantasy', 'football', 'sleeper league'],
+  },
+  {
+    key: 'owner',
+    label: 'Owner username',
+    description: 'Sleeper username or owner ID used to schedule weekly lineup, waiver, and trade jobs.',
+    kind: 'string',
+    section: 'essential',
+    placeholder: 'username',
+    aliases: ['roster', 'manager', 'lineup'],
+  },
+  {
+    key: 'pollIntervalMs',
+    label: 'Polling interval (ms)',
+    description: 'Interval in milliseconds for polling league updates and emitting events (0 disables polling).',
+    kind: 'number',
+    section: 'advanced',
+    default: 0,
+    placeholder: '300000',
+    aliases: ['league sync', 'polling'],
+  },
+];
+
 /** Sleeper contributes workflows and an eval adapter per judged card; an agent binds one through the workflows extension. */
 export const manifest: ExtensionManifest = {
   name: 'sleeper',
   description: 'Sleeper fantasy football rosters, matchups, and lineup briefs',
   optional: ['workflows'],
   settings: settingsProblems,
+  configSchema: SLEEPER_CONFIG_SCHEMA,
   app: sleeperApp,
   peers: ['schedules'],
   session: (config) => sleeperSessionExtensions({ deferred: deferredFromConfig(config) }),

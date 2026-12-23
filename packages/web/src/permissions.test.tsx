@@ -54,22 +54,31 @@ test('the composer shows Permissions beside Model, toggles between Ask and Auto,
   expect(patches('sessions/ui%3Au1')).toEqual([{ permissions: 'auto' }, { permissions: null }]);
 });
 
-test('the Settings page toggles defaultPermissions between Ask and Auto and surfaces errors', async () => {
-  routes['PATCH /settings'] = { defaultModel: 'local/flash', defaultPermissions: 'auto' };
-  location.hash = '#/settings';
+test('the Settings page toggles defaultPermissions between Auto and Ask and surfaces errors', async () => {
+  const baseCfg = {
+    onboardingNeeded: false,
+    general: { defaultModel: 'local/flash', defaultPermissions: 'auto' },
+    providers: [],
+    extensions: [],
+    secrets: [],
+    masterKey: { source: 'auto', keyVersion: 1 },
+  };
+  routes['GET /config'] = baseCfg;
+  routes['PATCH /config/general'] = { general: { ...baseCfg.general, defaultPermissions: 'ask' } };
+  location.hash = '#/settings/permissions';
   render(<App />);
 
   const autoRadio = await screen.findByRole('radio', { name: /^Auto/ });
   const askRadio = screen.getByRole('radio', { name: /^Ask/ });
-  expect(askRadio).toBeChecked();
+  expect(autoRadio).toBeChecked();
 
-  routes['GET /settings'] = { defaultModel: 'local/flash', defaultPermissions: 'auto' };
-  await userEvent.click(autoRadio);
-  await waitFor(() => expect(autoRadio).toBeChecked());
-  expect(patches('settings')).toEqual([{ defaultPermissions: 'auto' }]);
-
-  routes['PATCH /settings'] = new Fail(500, { detail: 'disk full' });
+  routes['GET /config'] = { ...baseCfg, general: { ...baseCfg.general, defaultPermissions: 'ask' } };
   await userEvent.click(askRadio);
+  await waitFor(() => expect(askRadio).toBeChecked());
+  expect(patches('config/general')).toEqual([{ defaultPermissions: 'ask' }]);
+
+  routes['PATCH /config/general'] = new Fail(500, { detail: 'disk full' });
+  await userEvent.click(autoRadio);
   expect(await screen.findByRole('alert')).toHaveTextContent('disk full');
 });
 

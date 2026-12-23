@@ -2,7 +2,7 @@ import { BlockList, isIP, isIPv4 } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import type { ProxiedService } from '@quack/sdk';
+import type { DeploymentFile, ProxiedService } from '@quack/sdk';
 import { shellEnv } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import type { DockerCall } from './docker-api.ts';
@@ -30,6 +30,8 @@ export type DockerLauncherOptions = {
   /** The session network's only way out, e.g. http://10.213.0.3:3128; without it a session on an internal network reaches nothing beyond it. */
   egressProxy?: string;
   inherit: (agentPath: string | undefined) => NodeJS.ProcessEnv | Promise<NodeJS.ProcessEnv>;
+  /** Live deployment config provider (from config.sqlite), used when QUACK_CONFIG file is absent. */
+  getDeployment?: () => DeploymentFile;
   /** Variables copied into containers as they are; these are secrets the container then holds until they are proxied. */
   passthrough?: string[];
   proxiedServices?: readonly ProxiedService[];
@@ -109,10 +111,13 @@ export function dockerLauncher(opts: DockerLauncherOptions): Launch {
       const inherited = await opts.inherit(agentPath);
       const { env, dropped } = containerEnv(inherited, { key, token, broker: opts.broker, distributorUrl: opts.distributorUrl, egressProxy: opts.egressProxy, passthrough: opts.passthrough ?? [], proxiedServices: opts.proxiedServices, agentPath, dir });
       // Rewritten on every start, so a session that edits its copy keeps the change only until it next restarts.
-      if (inherited.QUACK_CONFIG) {
-        const proxied = proxyProviders(await readConfig(inherited.QUACK_CONFIG), inherited, { broker: opts.broker, distributorUrl: opts.distributorUrl, token });
-        Object.assign(env, proxied.env);
-        await writeFile(join(dir, 'deployment.json'), JSON.stringify(proxied.config));
+      const rawDeployment = opts.getDeployment ? opts.getDeployment() : inherited.QUACK_CONFIG ? await readConfig(inherited.QUACK_CONFIG) : undefined;
+      if (rawDeployment) {
+        const proxied = proxyProviders(rawDeployment, inherited, { broker: opts.broker, distributorUrl: opts.distributorUrl, token });
+        // Strip host-side extension app configs and DB store paths so session containers never see them.
+        const { extensions: _ext, stores: _stores, catalog: _cat, ...sessionDeployment } = proxied.config as Record<string, unknown>;
+        Object.assign(env, proxied.env, { QUACK_CONFIG: `${SESSION_MOUNT}/deployment.json` });
+        await writeFile(join(dir, 'deployment.json'), JSON.stringify(sessionDeployment));
       }
       const fresh = dropped.filter((n) => !(n in env) && !warned.has(n));
       if (fresh.length) console.warn(`docker driver: not passing ${fresh.join(', ')} to session containers; list a name in QUACK_SESSION_PASSTHROUGH to pass it`);

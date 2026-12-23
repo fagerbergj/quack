@@ -1,13 +1,35 @@
-import { checkedSettings, deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
+import { checkedSettings, deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
 import { createSchedulesService } from './service.ts';
 import { settingsProblems, type SchedulesSettings } from './settings.ts';
 import { schedulesSessionExtensions } from './tools.ts';
+
+const SCHEDULES_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
+  {
+    key: 'retentionSweep',
+    label: 'Daily retention sweep',
+    description: 'Automatically clean up idle sessions on a daily schedule.',
+    kind: 'boolean',
+    section: 'essential',
+    default: false,
+    aliases: ['cleanup', 'idle sessions', 'retention'],
+  },
+  {
+    key: 'jobs',
+    label: 'Static scheduled jobs',
+    description: 'JSON map of static cron schedules and event triggers synced on boot.',
+    kind: 'json',
+    section: 'advanced',
+    placeholder: '{}',
+    aliases: ['cron', 'triggers', 'automation'],
+  },
+];
 
 /** The schedules app mounts the time + event trigger service and exposes deferred, gated MCP tools to sessions. */
 export const manifest: ExtensionManifest = {
   name: 'schedules',
   description: 'Cron schedules and event-driven triggers across apps',
   settings: settingsProblems,
+  configSchema: SCHEDULES_CONFIG_SCHEMA,
   listen: ['*'],
   // Browser UI lists, creates/updates, deletes schedules/triggers, and inspects/resets links and round counters; `/mcp` and `/events` stay non-page.
   pages: [

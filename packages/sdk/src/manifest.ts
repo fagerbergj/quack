@@ -2,6 +2,7 @@ import type { Conversation, Extension, Harness, JsonObject } from '@earendil-wor
 import type { Schema, Static } from '@earendil-works/pi-schema';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SealedArtifact } from './artifacts.ts';
+import type { ConfigFieldDef, ExtensionConfigHookContext } from './config-schema.ts';
 import type { DeploymentFile } from './extensions.ts';
 
 /** Self-contained bundle metadata for a contributed workflow so it runs without a stub directory under agents/. */
@@ -134,6 +135,10 @@ export type ExtensionManifest = {
   deployment?: boolean;
   /** Problems with `extensions.<name>.settings` of the deployment file, where name is this manifest's; the app checks the same settings at boot. Absent means it takes none. */
   settings?: (settings: unknown) => string[];
+  /** Declarative settings & secrets schema powering the Settings UI, CLI, and Doctor setup checks. */
+  configSchema?: readonly ConfigFieldDef[];
+  /** Reactive hook invoked when this extension's config or secrets change in the config database. */
+  onConfigChange?: (ctx: ExtensionConfigHookContext) => void | Promise<void>;
   /** Mounts the extension's app when the deployment file lists it under `extensions`. */
   app?: (ctx: AppContext) => App | Promise<App>;
   /** The routes of the app a credential-free request reaches; every other route needs a launch credential. */
