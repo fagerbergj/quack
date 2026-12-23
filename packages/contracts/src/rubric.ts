@@ -55,55 +55,128 @@ function entriesOf(intent: Partial<Intent>, lists: IntentList[]): Entry[] {
   }));
 }
 
-const STOP = new Set(['that', 'this', 'with', 'from', 'have', 'which', 'what', 'when', 'will', 'does', 'into', 'also', 'than', 'then', 'there', 'their', 'each', 'only', 'more', 'over', 'such', 'both', 'been', 'they', 'them', 'where', 'while', 'about', 'after', 'before', 'never', 'other', 'same', 'must', 'every', 'none', 'unless', 'through', 'string', 'number', 'boolean', 'type', 'export', 'readonly', 'true', 'false', 'null', 'undefined', 'description', 'properties', 'required', 'object', 'array', 'items']);
-const termRe = /[a-z][a-z0-9]{3,}/g;
-// Whole identifiers and their camelCase parts both count, so "JudgeConfig" meets "judge config"; a plural meets its singular.
+const STOP = new Set([
+  'that', 'this', 'with', 'from', 'have', 'which', 'what', 'when', 'will', 'does', 'into', 'also', 'than', 'then', 'there', 'their',
+  'each', 'only', 'more', 'over', 'such', 'both', 'been', 'they', 'them', 'where', 'while', 'about', 'after', 'before', 'never', 'other',
+  'same', 'must', 'every', 'none', 'unless', 'through', 'string', 'number', 'boolean', 'type', 'export', 'readonly', 'true', 'false',
+  'null', 'undefined', 'description', 'properties', 'required', 'object', 'array', 'items',
+  'the', 'and', 'for', 'not', 'are', 'but', 'all', 'any', 'can', 'has', 'was', 'one', 'our', 'out', 'its', 'may', 'via', 'use', 'per', 'non',
+]);
+const ID_STOP = new Set(['components', 'schemas', 'responses', 'parameters', 'headers', 'requestbodies', 'defs', 'definitions', 'properties', 'choice', 'paths', 'webhooks', 'api', 'rest']);
+const termRe = /[a-z][a-z0-9]{2,}|[1-5]\d{2}/g;
+// Whole identifiers, their camelCase parts, and 3-digit HTTP status codes all count; a plural meets its singular.
 const termsOf = (s: string) => new Set([...(s.toLowerCase().match(termRe) ?? []), ...(s.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().match(termRe) ?? [])].filter((w) => !STOP.has(w)).map((w) => w.replace(/(?<!s)s$/, '')));
+const idTermsOf = (s: string) => new Set([...termsOf(s)].filter((t) => !ID_STOP.has(t)));
 
 // A guarantee's group key: its fact id, or for a grandfathered string its first words and a hash of its text, which an insert does not move.
 const guaranteeKey = (e: Entry) => e.label ?? `${e.text.split(/\s+/).slice(0, 6).join(' ')} #${createHash('sha256').update(e.text).digest('hex').slice(0, 6)}`;
 
 /** A part of the spec a guarantee may hold in: a definition, the rest of the document, or a decided choice. */
-type Part = { id: string; name?: string; text: string; evidence: unknown; root?: true };
+type Part = { id: string; name?: string; pointer?: string; isOp?: boolean; idTerms: Set<string>; text: string; evidence: unknown; root?: true };
+type ResolvedPart = { id: string; pointer: string; evidence: unknown };
 
-// The parts a guarantee is checked against, best first: one it names, then by shared terms; with none above the bar, the best few anyway,
-// so every guarantee is asked. The root holds spec-wide rules (additionalProperties, security, the stated scope), so it is always asked.
-function partsFor(text: string, parts: Part[], top: number, minShared: number): Part[] {
-  const terms = termsOf(text);
+const MAX_RESOLVED_REFS = 32;
+
+function collectLocalRefs(value: unknown, out = new Set<string>()): Set<string> {
+  if (typeof value !== 'object' || value === null) return out;
+  const ref = (value as { $ref?: unknown }).$ref;
+  if (typeof ref === 'string' && ref.startsWith('#/')) out.add(ref.slice(1));
+  for (const child of Object.values(value)) collectLocalRefs(child, out);
+  return out;
+}
+
+function resolveDef(ptr: string, byPointer: Map<string, Definition>): Definition | undefined {
+  const exact = byPointer.get(ptr);
+  if (exact) return exact;
+  for (const [k, def] of byPointer) if (ptr.startsWith(`${k}/`)) return def;
+  return undefined;
+}
+
+function refClosure(seeds: Array<{ pointer?: string; evidence: unknown }>, byPointer: Map<string, Definition>, limit = MAX_RESOLVED_REFS): ResolvedPart[] {
+  const seen = new Set(seeds.map((s) => s.pointer).filter((p): p is string => !!p));
+  const queue: unknown[] = seeds.map((s) => s.evidence);
+  const resolved: ResolvedPart[] = [];
+  while (queue.length && resolved.length < limit) {
+    for (const ptr of collectLocalRefs(queue.shift())) {
+      const def = resolveDef(ptr, byPointer);
+      const key = def?.pointer ?? ptr;
+      if (!def || seen.has(key)) continue;
+      seen.add(key);
+      resolved.push({ id: def.id, pointer: key, evidence: def.definition });
+      queue.push(def.definition);
+      if (resolved.length >= limit) break;
+    }
+  }
+  return resolved;
+}
+
+function opTitleText(def: unknown): string {
+  if (typeof def !== 'object' || def === null) return '';
+  const out: string[] = [];
+  for (const v of [def, ...Object.values(def)]) {
+    if (typeof v !== 'object' || v === null) continue;
+    const o = v as { operationId?: unknown; summary?: unknown };
+    if (typeof o.operationId === 'string') out.push(o.operationId);
+    if (typeof o.summary === 'string') out.push(o.summary);
+  }
+  return out.join(' ');
+}
+
+// The parts a guarantee is checked against, best first: exact id/name mentions, then identity-term matches, then body overlap.
+// Components already reachable via $ref from a selected part do not consume top slots; the root is always kept.
+function partsFor(entry: Entry, parts: Part[], byPointer: Map<string, Definition>, top: number, minShared: number): Array<{ id: string; evidence: unknown }> {
+  const terms = termsOf(`${entry.label ?? ''} ${entry.text}`);
   const scored = parts.map((p, i) => {
+    const idShared = [...p.idTerms].filter((t) => terms.has(t)).length;
     const shared = [...termsOf(p.text)].filter((t) => terms.has(t)).length;
-    return { p, i, shared, s: (p.name && mentions(p.name).test(text) ? 1000 : 0) + shared };
+    const exact = (mentions(p.id).test(entry.text) ? 2000 : 0) + (p.name && mentions(p.name).test(entry.text) ? 1000 : 0);
+    const idPrecision = idShared / Math.max(1, p.idTerms.size);
+    return { p, i, rank: idShared * 10 + shared, s: exact + idShared * 10 + Math.round(idPrecision * 5) + shared };
   });
-  const ranked = [...scored].sort((a, b) => b.s - a.s || a.i - b.i);
+  const ranked = [...scored].sort((a, b) => b.s - a.s || Number(!!b.p.isOp) - Number(!!a.p.isOp) || a.i - b.i);
   const kept = ranked.filter((x) => x.s >= minShared);
-  const best = (kept.length ? kept : ranked).slice(0, top);
+  const picked: typeof scored = [];
+  const covered = new Set<string>();
+  for (const x of kept.length ? kept : ranked) {
+    if (picked.length >= top) break;
+    if (x.p.pointer && covered.has(x.p.pointer)) continue;
+    picked.push(x);
+    if (x.p.pointer) covered.add(x.p.pointer);
+    for (const r of refClosure([x.p], byPointer)) covered.add(r.pointer);
+  }
   const root = scored.find((x) => x.p.root);
-  // Order evidence by shared terms so the most relevant part comes first: a name the guarantee only
-  // happens to use as a word ("session's") keeps a part in, not first.
-  return (root && !best.includes(root) ? [...best, root] : best).sort((a, b) => b.shared - a.shared).map((x) => x.p);
+  const base = (root && !picked.includes(root) ? [...picked, root] : picked).sort((a, b) => b.rank - a.rank).map((x) => x.p);
+  return [...base, ...refClosure(base, byPointer)];
 }
 
 // The definitions, the rest of the document and the decided choices: a guarantee the code cannot show, such as layering or a
 // budget the judge measures, is carried by the choice that decides it.
-function partsOf(spec: Pick<ContractSpec, 'document' | 'choices'>, kind: ContractSpec['kind']): Part[] {
+function partsOf(spec: Pick<ContractSpec, 'document' | 'choices'>, kind: ContractSpec['kind']): { parts: Part[]; byPointer: Map<string, Definition> } {
   const defs = kinds[kind].definitions(spec.document).filter((d) => /[\p{L}\p{N}]/u.test(textOf(d)));
+  const byPointer = new Map(defs.filter((d) => d.pointer).map((d) => [d.pointer!, d]));
   const choices = (spec.choices ?? []).map((c): Part => {
     const evidence = { decision: c.decision, why: c.why.map((w) => w.text) };
-    return { id: `choice ${c.id}`, text: JSON.stringify(evidence), evidence };
+    return { id: `choice ${c.id}`, idTerms: idTermsOf(c.id), text: JSON.stringify(evidence), evidence };
   });
   // The root goes with every promise, so its examples, which make nothing hold, stay out of the evidence.
   const shown = (d: Definition) => (d.rest && typeof d.definition === 'object' && d.definition !== null ? { ...d.definition, examples: undefined } : d.definition);
-  return [...defs.map((d): Part => ({ id: d.id, name: d.name, text: textOf(d), evidence: shown(d), ...(d.rest && { root: true as const }) })), ...choices];
+  const defParts = defs.map((d): Part => {
+    const isOp = Boolean(d.pointer?.startsWith('/paths/') || d.pointer?.startsWith('/webhooks/'));
+    const refText = refClosure([{ pointer: d.pointer, evidence: d.definition }], byPointer, 12).map((r) => `${r.id}\n${typeof r.evidence === 'string' ? r.evidence : JSON.stringify(r.evidence)}`).join('\n');
+    const idSource = isOp ? `${d.id} ${opTitleText(d.definition)}` : d.id;
+    return { id: d.id, name: d.name, pointer: d.pointer, isOp, idTerms: idTermsOf(idSource), text: `${d.id}\n${textOf(d)}${refText ? `\n${refText}` : ''}`, evidence: shown(d), ...(d.rest && { root: true as const }) };
+  });
+  return { parts: [...defParts, ...choices], byPointer };
 }
 
-// One item per promise; its evidence is the parts that may make it hold (named or sharing the most terms, the decided choices, the root),
+// One item per promise; its evidence is the parts that may make it hold plus their local $ref closure,
 // most relevant first, so one judge-model question per promise reads them together.
 function promiseItems(inputs: Inputs, o: SplitDecl, promisesOf: (intent: Partial<Intent> & { purpose: string }) => Entry[]): Chunk[] {
   const [specInput, kindInput] = [o.from].flat();
   const spec = JSON.parse(inputs[specInput]) as Pick<ContractSpec, 'intent' | 'document' | 'choices'>;
-  const parts = partsOf(spec, inputs[kindInput] as ContractSpec['kind']);
+  const { parts, byPointer } = partsOf(spec, inputs[kindInput] as ContractSpec['kind']);
   return promisesOf(spec.intent).map((g) => {
-    const evidence = partsFor(g.text, parts, o.top ?? 4, o.minShared ?? 2).map((p) => ({ part: p.id, text: p.evidence }));
+    const evidence = partsFor(g, parts, byPointer, o.top ?? 8, o.minShared ?? 2).map((p) => ({ part: p.id, text: p.evidence }));
     return { id: guaranteeKey(g), text: g.text, meta: { evidence } };
   });
 }
@@ -135,13 +208,12 @@ async function inputsIn(sealed: SealedArtifact, w: World): Promise<Inputs> {
 export const contractDeclaration: Declaration = {
   scopes: {
     facts: { split: { name: 'whole', from: 'facts' }, piece: 'facts' },
-    // One item per guarantee; the evidence is the parts it may hold in, at most four plus the root.
-    guarantee: { split: { name: 'contract.guarantees', from: ['spec', 'kind'], top: 4, minShared: 2 }, piece: 'guarantee', context: { evidence: { name: 'contract.evidence' } } },
+    // One item per guarantee; the evidence is the top parts it may hold in, plus the root and local $ref closure.
+    guarantee: { split: { name: 'contract.guarantees', from: ['spec', 'kind'], top: 8, minShared: 2 }, piece: 'guarantee', context: { evidence: { name: 'contract.evidence' } } },
   },
   checks: {
-    // The judge model answers every promise, with a reason; the decision model serves one request at a time, and many pair questions
-    // queued behind it made the round slower than the one question they replaced.
-    meets_intent: { scope: 'guarantee', aggregate: { name: 'all', pass: ['yes'] }, decisionModel: false, question: { type: 'bool', instructions: 'Does the evidence shown make this guarantee hold, through a field, type, operation, header, status code or schema rule it defines, or a behaviour its own text states?' } },
+    // Share with threshold 1 checks every guarantee in one pass and reports fractional score while still requiring 100% to pass.
+    meets_intent: { scope: 'guarantee', aggregate: { name: 'share', pass: ['yes'] }, decisionModel: false, question: { type: 'bool', instructions: 'Does the evidence shown make this guarantee hold, through a field, type, operation, header, status code or schema rule it defines, or a behaviour its own text states?' } },
   },
 };
 
@@ -200,8 +272,8 @@ function breakingNamed(_a: string, ev: Evidence): CodeResult {
 
 export const contractRubric: Rubric = {
   name: 'contract.spec',
-  version: 15,
-  // meets_intent is the one scored check and folds to a boolean, so the score is 0 or 1: any threshold above 0 means it must hold.
+  version: 16,
+  // meets_intent is the one scored check and reports the share of guarantees that held; threshold 1 requires every guarantee to hold.
   // It runs when a person approves, so a draft's score counts the gates alone.
   threshold: 1,
   criteria: [
