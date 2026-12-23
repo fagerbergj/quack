@@ -1,9 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { openSqlite } from '@quack/sdk';
+import { openSqlite, safeEqual } from '@quack/sdk';
 import { resolveCapacityBucket } from './limits.ts';
 
-/** A holder's place on an endpoint; `expireTime` is absent on an endpoint with no configured capacity, which keeps no row. */
-export type Lease = ({ state: 'granted' } | { state: 'queued'; ahead: number }) & { expireTime?: string };
+/** Thrown when a caller supplies an `X-Lease-Token` that does not match the active lease. */
+export class LeaseTokenMismatchError extends Error {}
+
+/** A holder's place on an endpoint; `expireTime` and `leaseToken` are absent on an endpoint with no configured capacity, which keeps no row. */
+export type Lease = ({ state: 'granted' } | { state: 'queued'; ahead: number }) & { expireTime?: string; leaseToken?: string };
 export type LedgerConfig = {
   dbPath: string;
   /** Capacity per model endpoint (a provider id); an endpoint with no entry is not gated. */
@@ -22,7 +26,9 @@ export const HOLD_MS = 25_000;
 
 type Waiter = { endpoint: string; holder: string; ahead: number; done: (lease: Lease) => void };
 
-type Entry = { seq: number; holder: string; state: 'held' | 'waiting'; since: number; expires: number };
+type Entry = { seq: number; holder: string; state: 'held' | 'waiting'; since: number; expires: number; token: string | null };
+
+const newToken = () => randomBytes(24).toString('base64url');
 
 // One row per holder or waiter. Every call first drops expired rows and promotes waiters FIFO,
 // so a crashed holder frees its place by the clock alone and no timer runs in the service.
@@ -36,9 +42,11 @@ export class LeaseLedger {
   constructor(config: LedgerConfig) {
     this.#config = config;
     this.#db = openSqlite(config.dbPath, `
-      CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE (endpoint, holder));
+      CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, token TEXT, UNIQUE (endpoint, holder));
       CREATE TABLE IF NOT EXISTS waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);
     `);
+    const cols = this.#db.prepare('PRAGMA table_info(entries)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'token')) this.#db.exec('ALTER TABLE entries ADD COLUMN token TEXT');
   }
 
   close() {
@@ -77,11 +85,17 @@ export class LeaseLedger {
     this.#db.prepare('UPDATE entries SET expires = ? WHERE endpoint = ? AND holder = ?').run(this.#config.now() + this.#config.ttlMs, endpoint, holder);
   }
 
-  #view(endpoint: string, e: Entry): Lease {
+  #view(endpoint: string, e: Entry, withToken = false): Lease {
     const expireTime = new Date(e.expires).toISOString();
-    if (e.state === 'held') return { state: 'granted', expireTime };
+    const token = withToken && e.token ? { leaseToken: e.token } : {};
+    if (e.state === 'held') return { state: 'granted', expireTime, ...token };
     const ahead = this.#db.prepare("SELECT COUNT(*) AS n FROM entries WHERE endpoint = ? AND state = 'waiting' AND seq < ?").get(endpoint, e.seq) as { n: number };
-    return { state: 'queued', ahead: ahead.n, expireTime };
+    return { state: 'queued', ahead: ahead.n, expireTime, ...token };
+  }
+
+  #verifyToken(e: Entry, token: string | undefined) {
+    if (token === undefined) return;
+    if (!e.token || !safeEqual(token, e.token)) throw new LeaseTokenMismatchError('lease token does not match the held lease');
   }
 
   /** The holder's lease, or undefined when a gated endpoint has no row for it; an ungated endpoint is always granted. */
@@ -98,12 +112,16 @@ export class LeaseLedger {
     const key = this.#bucket(endpoint);
     if (!key) return { state: 'granted' };
     this.#sweep(key);
-    if (this.#get(key, holder)) this.#touch(key, holder);
-    else {
+    const existing = this.#get(key, holder);
+    if (existing) {
+      this.#touch(key, holder);
+      if (!existing.token) this.#db.prepare('UPDATE entries SET token = ? WHERE endpoint = ? AND holder = ?').run(newToken(), key, holder);
+    } else {
       const now = this.#config.now();
-      this.#db.prepare("INSERT INTO entries (endpoint, holder, state, since, expires) VALUES (?, ?, 'waiting', ?, ?)").run(key, holder, now, now + this.#config.ttlMs);
+      this.#db.prepare("INSERT INTO entries (endpoint, holder, state, since, expires, token) VALUES (?, ?, 'waiting', ?, ?, ?)").run(key, holder, now, now + this.#config.ttlMs, newToken());
     }
-    const lease = this.lease(key, holder)!;
+    this.#sweep(key);
+    const lease = this.#view(key, this.#get(key, holder)!, true);
     this.#settle(key);
     return lease;
   }
@@ -133,20 +151,29 @@ export class LeaseLedger {
   }
 
   /** Extends a held lease; a queued one is answered unchanged, and undefined means the lease is gone (lapsed, possibly regranted). */
-  heartbeat(endpoint: string, holder: string): Lease | undefined {
+  heartbeat(endpoint: string, holder: string, token?: string): Lease | undefined {
     const key = this.#bucket(endpoint);
     if (!key) return { state: 'granted' };
-    const lease = this.lease(key, holder);
+    this.#sweep(key);
     // Its sweep may have expired a holder and promoted a waiter.
     this.#settle(key);
-    if (lease?.state !== 'granted' || !lease.expireTime) return lease;
+    const e = this.#get(key, holder);
+    if (!e) return undefined;
+    this.#verifyToken(e, token);
+    if (e.state !== 'held') return this.#view(key, e);
     this.#touch(key, holder);
-    return this.lease(key, holder);
+    return this.#view(key, this.#get(key, holder)!);
   }
 
-  release(endpoint: string, holder: string) {
+  release(endpoint: string, holder: string, token?: string) {
     const key = this.#bucket(endpoint);
     if (!key) return;
+    if (token !== undefined) {
+      this.#sweep(key);
+      const e = this.#get(key, holder);
+      if (!e) { this.#settle(key); return; }
+      this.#verifyToken(e, token);
+    }
     this.#db.prepare('DELETE FROM entries WHERE endpoint = ? AND holder = ?').run(key, holder);
     this.#sweep(key);
     this.#settle(key);
@@ -156,7 +183,7 @@ export class LeaseLedger {
   #settle(endpoint: string) {
     for (const w of this.#waiters) {
       const e = w.endpoint === endpoint ? this.#get(endpoint, w.holder) : undefined;
-      const lease = e && this.#view(endpoint, e);
+      const lease = e && this.#view(endpoint, e, true);
       if (lease && (lease.state === 'granted' || lease.ahead !== w.ahead)) w.done(lease);
     }
     this.#armExpiry(endpoint);
