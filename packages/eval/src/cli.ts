@@ -132,7 +132,7 @@ async function runBatchedAb(api: Api, leftRunId: string, rightRunId: string, bod
     api<{ trials: Array<{ caseId: string; repeatIndex: number }> }>('GET', `/runs/${encodeURIComponent(rightRunId)}/trials`),
   ]);
   const rightSet = new Set(rt.trials.filter((t) => t.repeatIndex === 0).map((t) => t.caseId));
-  const shared = lt.trials.filter((t) => t.repeatIndex === 0 && rightSet.has(t.caseId)).map((t) => t.caseId).sort();
+  const shared = lt.trials.filter((t) => t.repeatIndex === 0 && rightSet.has(t.caseId)).map((t) => t.caseId).sort().slice(0, 100);
   if (shared.length <= 1) return api<CliAbReport>('POST', '/ab', body);
   const workers = Math.min(Math.max(1, Number(body.concurrency ?? 1) || 1), 8, shared.length);
   const reports: CliAbReport[] = Array.from({ length: shared.length });

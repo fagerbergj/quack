@@ -204,12 +204,13 @@ export function buildTrialEnv(deployment: DeploymentFile, trialEnv: Record<strin
   return { ...shellEnv(source, allowed), ...trialEnv };
 }
 
+const hasSessionListenerEnv = (env: Record<string, string>) => Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
+
 async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, subject: AgentSubject, environment: EnvironmentProfile, scratchDir: string, sessionDir: string, deps: AgentRunnerDeps, signal?: AbortSignal) {
   const now = deps.now ?? Date.now;
   const deployFile = join(scratchDir, 'deployment.json');
   writeFileSync(deployFile, JSON.stringify(deps.deployment, null, 2), 'utf8');
-  const hasSessionListener = Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
-  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'), deps.workflows, { hasSessionListener });
+  const agentFile = mergeAgentBundle(deps.agentsDir, subject, join(scratchDir, 'agent'), deps.workflows, { hasSessionListener: hasSessionListenerEnv(env) });
   const token = randomUUID();
   const tokenFile = join(sessionDir, '.launch-token');
   writeFileSync(tokenFile, token, { mode: 0o600 });
@@ -369,11 +370,10 @@ export async function runAgentTrial(
       out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
     } else {
       const now = deps.now ?? Date.now;
-      const hasSessionListener = Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
       const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
         ? await runContainerTrial({
             sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
-            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener }),
+            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener: hasSessionListenerEnv(env) }),
             deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
           })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);

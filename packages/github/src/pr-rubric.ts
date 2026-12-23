@@ -150,9 +150,11 @@ export function detectLeakedArtifacts(addedFiles: string[], baseHasArtifacts: bo
 }
 
 async function findLeakedArtifacts(r: RepoCtx, from: string): Promise<string[]> {
-  const added = (await gitOut(r, 'diff', '--name-only', '--diff-filter=AR', `${from}..HEAD`)).split('\n').filter(Boolean);
+  // Pass -M explicitly so checkouts with diff.renames=false still report renames into artifacts/.
+  const added = (await gitOut(r, 'diff', '--name-only', '-M', '--diff-filter=AR', `${from}..HEAD`)).split('\n').filter(Boolean);
   if (!added.some((f) => ARTIFACTS_DIR_RE.test(f))) return [];
-  const baseHasArtifacts = Boolean(await gitOut(r, 'ls-tree', '--name-only', from, '--', 'artifacts'));
+  const topEntries = (await gitOut(r, 'ls-tree', '--name-only', from)).split('\n').filter(Boolean);
+  const baseHasArtifacts = topEntries.some((name) => /^artifacts$/i.test(name));
   return detectLeakedArtifacts(added, baseHasArtifacts);
 }
 

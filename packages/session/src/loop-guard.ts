@@ -29,9 +29,9 @@ export const loopGuardExtension = (limit = LOOP_LIMIT) => {
           const count = seen?.result === out ? Math.min(seen.count + 1, limit + 1) : 1;
           counts.calls.set(key, { result: out, count });
           if (count < limit) return undefined;
-          // While background subagents are still running, warn once without terminating so the model can end its turn and yield cleanly.
+          // While background subagent work is pending, warn once without terminating so the model can end its turn and yield cleanly.
           if (count === limit && await hasPendingWork(api, ctx)) {
-            const warn = `Stopped: ${call.name} was called with the same arguments ${limit} times and returned the same result each time. Background work is still running — stop calling tools and end your turn to wait for its results.`;
+            const warn = `Stopped: ${call.name} was called with the same arguments ${limit} times and returned the same result each time. Background work is still pending — stop calling tools and end your turn to wait for its results.`;
             return { ...result, isError: true, output: [{ type: 'text', text: warn }] };
           }
           const reason = `Stopped: ${call.name} was called with the same arguments ${limit} times and returned the same result each time, so repeating it cannot change anything. This turn is over.`;
