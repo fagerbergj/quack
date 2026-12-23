@@ -312,7 +312,7 @@ function ResultsOrBrowse({
 
 function cappedTotalOf(scope: Scope, showExcluded: boolean, sessions: ArchivedSession[] | undefined, stats: MemoryStats): number | undefined {
   if (scope !== 'all' || !sessions || sessions.length < SESSION_LIMIT) return undefined;
-  const total = showExcluded ? stats.totalSessions : Math.max(0, stats.totalSessions - stats.excludedSessions);
+  const total = showExcluded ? stats.totalSessions + stats.excludedSessions : stats.totalSessions;
   return total > sessions.length ? total : undefined;
 }
 
