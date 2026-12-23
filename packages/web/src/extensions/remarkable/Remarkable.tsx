@@ -15,7 +15,9 @@ const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const walk = (tree: Entry[], path: Entry[]): Entry[] => (path.length ? (path[path.length - 1]!.children ?? []) : tree);
 
 function FolderRow({ entry, open }: { entry: Entry; open: () => void }) {
-  const n = notebooks(entry.children ?? []).length;
+  const children = entry.children ?? [];
+  const n = notebooks(children).length;
+  const { failed, changed, ingesting } = stateCounts(children);
   return (
     <li>
       <button
@@ -29,7 +31,12 @@ function FolderRow({ entry, open }: { entry: Entry; open: () => void }) {
           </svg>
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[14px] font-semibold text-ink">{entry.name}</span>
+          <span className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-[14px] font-semibold text-ink">{entry.name}</span>
+            {failed > 0 && <Badge tone="danger" className="tabular-nums">{failed} failed</Badge>}
+            {changed > 0 && <Badge tone="warning" className="tabular-nums">{changed} changed</Badge>}
+            {ingesting > 0 && <Badge tone="info" className="tabular-nums">{ingesting} ingesting</Badge>}
+          </span>
           <span className="block text-xs text-muted tabular-nums">Folder · {plural(n, 'notebook')}</span>
         </span>
         <span aria-hidden="true" className="text-muted">›</span>
@@ -38,13 +45,16 @@ function FolderRow({ entry, open }: { entry: Entry; open: () => void }) {
   );
 }
 
-function NotebookRow({ entry, on, toggle }: { entry: Entry; on: boolean; toggle: () => void }) {
+function NotebookRow({ entry, on, busy, retrying, toggle, onRetry }: {
+  entry: Entry; on: boolean; busy: boolean; retrying: boolean; toggle: () => void; onRetry: () => void;
+}) {
   const badge = STATE_BADGE[entry.state ?? 'current'];
   const modified = day(entry.modified);
+  const linkLabel = entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript';
   return (
     <li className={`px-3.5 py-2.5 transition-colors sm:px-4 ${on ? 'bg-soft/60' : ''}`}>
       <div className="flex items-center gap-3">
-        <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+        <label className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-3">
           <input
             type="checkbox"
             checked={on}
@@ -63,17 +73,28 @@ function NotebookRow({ entry, on, toggle }: { entry: Entry; on: boolean; toggle:
         {entry.state !== 'new' && (
           <a
             href={`#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`}
-            className="focus-ring flex-none rounded px-2 py-1 text-xs font-medium text-link no-underline hover:underline"
+            className="focus-ring inline-flex min-h-8 flex-none items-center rounded-md px-2.5 text-xs font-medium text-link no-underline hover:bg-soft hover:underline"
           >
-            {entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript'}
+            {linkLabel}
           </a>
         )}
       </div>
-      {entry.state === 'failed' && entry.error && (
-        <details className="mt-1.5 pl-7">
-          <summary className="cursor-pointer text-xs text-muted hover:text-ink">Details</summary>
-          <p className="m-0 mt-1 rounded-lg bg-danger-bg px-2.5 py-1.5 font-mono text-xs break-words whitespace-pre-wrap text-danger">{entry.error}</p>
-        </details>
+      {entry.state === 'failed' && (
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 sm:ml-7">
+          <p className="m-0 min-w-0 flex-1 text-xs break-words text-danger">
+            {entry.error || 'Ingest failed.'}
+          </p>
+          <Button
+            size="sm"
+            variant="danger"
+            disabled={busy}
+            aria-label={retrying ? `Retrying ${entry.name}` : `Retry ${entry.name}`}
+            onClick={onRetry}
+            className="flex-none"
+          >
+            {retrying ? 'Retrying…' : 'Retry'}
+          </Button>
+        </div>
       )}
     </li>
   );
@@ -89,9 +110,13 @@ function Crumbs({ path, go, hasNotebooks, allSelected, onToggleAll }: {
           <span key={e.id} className="flex items-center gap-1">
             {i > 0 && <span aria-hidden="true" className="text-muted">/</span>}
             {i === all.length - 1 ? (
-              <span aria-current="page" className="font-semibold text-ink">{e.name}</span>
+              <span aria-current="page" className="inline-flex min-h-8 items-center px-1 font-semibold text-ink">{e.name}</span>
             ) : (
-              <button type="button" onClick={() => go(i)} className="focus-ring cursor-pointer rounded border-0 bg-transparent px-1 py-0.5 text-ink-2 hover:bg-soft hover:text-ink">
+              <button
+                type="button"
+                onClick={() => go(i)}
+                className="focus-ring inline-flex min-h-8 min-w-8 cursor-pointer items-center rounded-md border-0 bg-transparent px-2 py-1 text-ink-2 hover:bg-soft hover:text-ink"
+              >
                 {e.name}
               </button>
             )}
@@ -140,8 +165,12 @@ function useTree() {
 
 function subtitleOf(tree: Entry[]): string {
   const { changed, failed, ingesting, fresh } = stateCounts(tree);
-  if (changed) return `${changed} changed since last ingest`;
-  const parts = [failed && `${failed} failed`, ingesting && `${ingesting} ingesting`, fresh && `${fresh} new`].filter(Boolean);
+  const parts = [
+    failed && `${failed} failed`,
+    changed && `${changed} changed`,
+    ingesting && `${ingesting} ingesting`,
+    fresh && `${fresh} new`,
+  ].filter(Boolean);
   return parts.length ? parts.join(' · ') : 'Everything is up to date';
 }
 
@@ -149,6 +178,7 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
   const { tree, error, picked, setPicked, reload } = useTree();
   const [path, setPath] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
+  const [retryingId, setRetryingId] = useState<string | null>(null);
   const [failure, setFailure] = useState('');
   const here = tree ? walk(tree, path) : [];
   const hereNotebooks = notebooks(here);
@@ -176,18 +206,29 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
     return next;
   });
 
-  const start = async () => {
+  const runIngest = async (ids: string[], onSuccess: () => void, retryId: string | null = null) => {
     setBusy(true);
+    setRetryingId(retryId);
     setFailure('');
     try {
-      await ingest([...picked]);
-      setPicked(new Set());
+      await ingest(ids);
+      onSuccess();
       await reload();
     } catch (e) {
       setFailure(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      setRetryingId(null);
     }
-    setBusy(false);
   };
+
+  const start = () => runIngest([...picked], () => setPicked(new Set()));
+  const retry = (id: string) =>
+    runIngest([id], () => setPicked((s) => {
+      const next = new Set(s);
+      next.delete(id);
+      return next;
+    }), id);
 
   return (
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pt-3 pb-28 sm:px-4 lg:pt-8">
@@ -222,7 +263,17 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
                 .sort((a, b) => Number(b.folder) - Number(a.folder))
                 .map((e) => (e.folder
                   ? <FolderRow key={e.id} entry={e} open={() => setPath([...path, e])} />
-                  : <NotebookRow key={e.id} entry={e} on={picked.has(e.id)} toggle={() => toggle(e.id)} />))}
+                  : (
+                    <NotebookRow
+                      key={e.id}
+                      entry={e}
+                      on={picked.has(e.id)}
+                      busy={busy}
+                      retrying={retryingId === e.id}
+                      toggle={() => toggle(e.id)}
+                      onRetry={() => void retry(e.id)}
+                    />
+                  )))}
             </ListCard>
           )}
         </>
