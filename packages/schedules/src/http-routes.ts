@@ -1,16 +1,98 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createMcpHandler, methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, tooLarge, type DomainEvent, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
-import { nextAfter, SCHEDULE_FIELDS, validate, type Schedule } from './schedule.ts';
-import type { ScheduleRow, SchedulesStore } from './store.ts';
+import { nextAfter, SCHEDULE_FIELDS, validate, type EventTrigger, type Schedule } from './schedule.ts';
+import type { RunsCursor, ScheduleRow, SchedulesStore } from './store.ts';
 import { schedulesMcpTools } from './tools.ts';
 
 const DAY_MS = 86_400_000;
+const RUNS_DEFAULT_LIMIT = 50;
+const RUNS_MAX_LIMIT = 200;
 class BadRequest extends Error {}
+class Unprocessable extends Error {}
 class TooLarge extends Error {}
 
 const http = serviceHttp();
 const { send } = http;
 const cursor = pageCursor('schedules');
+const runsCursor = pageCursor('schedule-runs');
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+function mergeShallow(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete out[k];
+    else out[k] = v;
+  }
+  return out;
+}
+
+function mergeEventTrigger(base: EventTrigger, patch: Record<string, unknown>): EventTrigger {
+  const next: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === null) delete next[k];
+    else if (k === 'when' && isPlainObject(v) && isPlainObject(base.when)) {
+      const when = mergeShallow(base.when as Record<string, unknown>, v);
+      if (Object.keys(when).length) next.when = when;
+      else delete next.when;
+    } else next[k] = v;
+  }
+  return next as EventTrigger;
+}
+
+function applyMaxRounds(merged: Record<string, unknown>, value: unknown) {
+  if (!isPlainObject(merged.on)) throw new Unprocessable('maxRounds is only valid on event triggers');
+  const on = { ...(merged.on as Record<string, unknown>) };
+  const when = isPlainObject(on.when) ? { ...(on.when as Record<string, unknown>) } : {};
+  if (value === null) delete when.maxRounds;
+  else when.maxRounds = value;
+  if (Object.keys(when).length) on.when = when;
+  else delete on.when;
+  merged.on = on;
+}
+
+function applySchedulePatch(existing: Schedule, raw: Record<string, unknown>): Schedule {
+  const unknown = Object.keys(raw).filter((k) => !SCHEDULE_FIELDS.has(k) && k !== 'maxRounds');
+  if (unknown.length) throw new Unprocessable(`unknown field: ${unknown.join(', ')}`);
+  const merged: Record<string, unknown> = { ...existing };
+  for (const [k, v] of Object.entries(raw)) {
+    if (k === 'maxRounds') continue;
+    if (v === null) delete merged[k];
+    else if (k === 'on' && isPlainObject(v) && isPlainObject(existing.on)) merged.on = mergeEventTrigger(existing.on, v);
+    else merged[k] = v;
+  }
+  if ('maxRounds' in raw) applyMaxRounds(merged, raw.maxRounds);
+  try {
+    return validate({ ...(merged as Omit<Schedule, 'id'>), id: existing.id });
+  } catch (err) {
+    throw new Unprocessable((err as Error).message);
+  }
+}
+
+function parseRunsLimit(raw: string | null): number {
+  if (raw === null) return RUNS_DEFAULT_LIMIT;
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  if (n < 1 || n > RUNS_MAX_LIMIT) throw new BadRequest(`limit must be an integer from 1 to ${RUNS_MAX_LIMIT}`);
+  return n;
+}
+
+function parseRunsCursor(raw: string | null): RunsCursor | undefined {
+  if (!raw) return undefined;
+  let decoded: string | undefined;
+  try {
+    decoded = runsCursor.decode(raw);
+  } catch (err) {
+    throw err instanceof PageError ? new BadRequest(err.message) : err;
+  }
+  if (!decoded) return undefined;
+  try {
+    const parsed = JSON.parse(decoded) as unknown;
+    if (Array.isArray(parsed) && parsed.length === 3 && parsed.every((x) => typeof x === 'string')) {
+      return { at: parsed[0] as string, scheduleId: parsed[1] as string, occurrence: parsed[2] as string };
+    }
+  } catch { /* falls through */ }
+  throw new BadRequest('invalid runs cursor');
+}
 
 function pageArgs(params: URLSearchParams): { limit: number; after: string } {
   try {
@@ -108,6 +190,28 @@ export function createSchedulesRouter(deps: {
     return { schedules: page.map(view), ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }) };
   }
 
+  function listRuns(url: URL) {
+    const p = url.searchParams;
+    const limit = parseRunsLimit(p.get('limit') ?? p.get('pageSize'));
+    const after = parseRunsCursor(p.get('pageToken') ?? p.get('cursor'));
+    const scheduleId = p.get('scheduleId')?.trim() || undefined;
+    const status = p.get('status')?.trim() || undefined;
+    const found = store.listRuns({ scheduleId, status, limit: limit + 1, after });
+    const runs = found.slice(0, limit);
+    const tail = runs.at(-1);
+    const nextPageToken = found.length > limit && tail ? runsCursor.encode(JSON.stringify([tail.at, tail.scheduleId, tail.occurrence])) : undefined;
+    return { runs, ...(nextPageToken && { nextPageToken }) };
+  }
+
+  function patch(id: string, raw: unknown): ReturnType<typeof view> | undefined {
+    const row = store.rowOf(id);
+    if (!row) return undefined;
+    if (!isPlainObject(raw)) throw new BadRequest('body must be a JSON object');
+    const updated = applySchedulePatch(JSON.parse(row.def) as Schedule, raw);
+    store.upsert(id, 'api', updated, row.created);
+    return view(store.rowOf(id)!);
+  }
+
   function register(id: string, raw: unknown): { status: number; body: unknown } {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new BadRequest('body must be a JSON object');
     const unknown = Object.keys(raw).filter((k) => !SCHEDULE_FIELDS.has(k));
@@ -167,19 +271,39 @@ export function createSchedulesRouter(deps: {
     return res.writeHead(204).end(), true;
   }
 
-  async function handleAuxRoute(method: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    if (pathname === '/catalog') {
-      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return send(res, 200, buildCatalog(manifests)), true;
-    }
-    if (await handleLinkRoute(method, pathname, req, res)) return true;
-    if (handleRoundRoute(method, pathname, res)) return true;
-    if (pathname !== '/events') return false;
+  async function handleEventRoute(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
     const b = (await readJsonBody(req)) as Partial<DomainEvent>;
     if (typeof b?.id !== 'string' || !b.id || typeof b?.type !== 'string' || !b.type) throw new BadRequest('event id and type are required');
     const result = await dispatchEvent(b.session ?? '', { seq: 0, id: b.id, at: b.at ?? +now(), type: b.type, ...(b.trust && { trust: b.trust }), data: b.data ?? {} });
     return send(res, 200, result), true;
+  }
+
+  async function handleAuxRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const { pathname } = url;
+    if (pathname === '/catalog') return method === 'GET' ? (send(res, 200, buildCatalog(manifests)), true) : (methodNotAllowed(res, 'GET'), true);
+    if (pathname === '/runs') return method === 'GET' ? (send(res, 200, listRuns(url)), true) : (methodNotAllowed(res, 'GET'), true);
+    if (await handleLinkRoute(method, pathname, req, res)) return true;
+    if (handleRoundRoute(method, pathname, res)) return true;
+    return pathname === '/events' ? handleEventRoute(method, req, res) : false;
+  }
+
+  async function handleItemRoute(method: string, id: string, req: IncomingMessage, res: ServerResponse) {
+    if (method === 'GET') {
+      const row = store.rowOf(id);
+      return row ? send(res, 200, view(row)) : sendProblem(res, 404, 'no such schedule');
+    }
+    if (method === 'PUT') {
+      const { status, body: out } = register(id, await readJsonBody(req));
+      return send(res, status, out);
+    }
+    if (method === 'PATCH') {
+      const updated = patch(id, await readJsonBody(req));
+      return updated ? send(res, 200, updated) : sendProblem(res, 404, 'no such schedule');
+    }
+    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, GET, PATCH, PUT');
+    if (!store.remove(id)) return sendProblem(res, 404, 'no such schedule');
+    res.writeHead(204).end();
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse) {
@@ -188,20 +312,15 @@ export function createSchedulesRouter(deps: {
       if (url.pathname === '/mcp') return await mcpHandler(req, res);
       const method = req.method ?? 'GET';
       if (url.pathname === '/') return method === 'GET' ? send(res, 200, list(url)) : methodNotAllowed(res, 'GET');
-      if (await handleAuxRoute(method, url.pathname, req, res)) return;
+      if (await handleAuxRoute(method, url, req, res)) return;
       const one = /^\/([^/]+)$/.exec(url.pathname);
       if (!one) return sendProblem(res, 404, 'not found');
       const id = safeDecode(one[1]!);
       if (id === undefined) throw new BadRequest('scheduleId is not valid percent-encoding');
-      if (method === 'PUT') {
-        const { status, body: out } = register(id, await readJsonBody(req));
-        return send(res, status, out);
-      }
-      if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, PUT');
-      if (!store.remove(id)) return sendProblem(res, 404, 'no such schedule');
-      res.writeHead(204).end();
+      await handleItemRoute(method, id, req, res);
     } catch (err) {
       if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
+      if (err instanceof Unprocessable) return sendProblem(res, 422, err.message);
       sendProblem(res, err instanceof BadRequest ? 400 : 500, (err as Error).message);
     }
   };

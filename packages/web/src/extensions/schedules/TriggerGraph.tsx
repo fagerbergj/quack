@@ -223,6 +223,91 @@ function resolveSelection(prev: Selection | undefined, model: TriggerGraphModel)
   return undefined;
 }
 
+function PipelineStep({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <span className="relative flex min-w-0 flex-col gap-0.5 pl-3">
+      <span aria-hidden="true" className="absolute top-1.5 left-[-5px] size-2 rounded-full border border-line-strong bg-surface" />
+      <span className="text-[10px] font-semibold tracking-wider text-muted uppercase">{label}</span>
+      <span className="min-w-0 text-[12.5px] text-ink">{children}</span>
+    </span>
+  );
+}
+
+function MobilePipelineCard({ trigger, target, selected, nowMs, onSelect }: {
+  trigger: TriggerNodeModel; target: TargetNodeModel | undefined; selected: boolean; nowMs: number; onSelect: () => void;
+}) {
+  const on = trigger.schedule.on!;
+  const age = relativeAge(trigger.schedule.lastRun, nowMs);
+  return (
+    <div role="listitem" className="min-w-0">
+      <button
+        type="button"
+        aria-pressed={selected}
+        onClick={onSelect}
+        className={`focus-ring flex w-full min-w-0 cursor-pointer flex-col gap-2.5 overflow-hidden rounded-xl border bg-surface p-3 text-left transition ${trigger.paused ? 'border-dashed opacity-70' : ''} ${selected ? 'border-link shadow-ring' : 'border-line hover:border-line-strong'}`}
+      >
+        <span className="ml-1 flex min-w-0 flex-col gap-2 border-l-2 border-line py-0.5">
+          <PipelineStep label="Event">
+            <span className="block truncate font-semibold text-ink">{humanizeEvent(on.event)}</span>
+            <span className="block truncate font-mono text-[11px] text-muted">{on.event}</span>
+          </PipelineStep>
+          <PipelineStep label="Trigger">
+            <span className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="truncate font-semibold text-ink">{trigger.title}</span>
+              {age && <span className="flex-none text-[11px] tabular-nums text-muted">{age}</span>}
+            </span>
+            <TriggerBadges schedule={trigger.schedule} paused={trigger.paused} round={trigger.round} />
+          </PipelineStep>
+          <PipelineStep label="Filter">
+            {trigger.chips.length > 0 ? (
+              <span className="flex flex-wrap gap-1">
+                {trigger.chips.map((c) => (
+                  <span key={c.key} className="max-w-full truncate rounded bg-soft px-1.5 py-0.5 text-[11px] text-ink-2">
+                    {humanizeChip(c)}
+                  </span>
+                ))}
+              </span>
+            ) : (
+              <span className="text-muted">Any payload</span>
+            )}
+          </PipelineStep>
+          <PipelineStep label={target ? `Target · ${target.subtitle}` : 'Target'}>
+            <span className="block truncate font-mono text-[12px] font-semibold text-ink">
+              {target?.label ?? trigger.schedule.sessionKey ?? trigger.schedule.action ?? ''}
+            </span>
+          </PipelineStep>
+        </span>
+      </button>
+    </div>
+  );
+}
+
+function MobilePipelineList({ model, selection, nowMs, onToggle }: {
+  model: TriggerGraphModel; selection: Selection | undefined; nowMs: number; onToggle: (id: string) => void;
+}) {
+  const targetByTrigger = useMemo(() => {
+    const map = new Map<string, TargetNodeModel>();
+    for (const t of model.targets) {
+      for (const id of t.triggerIds) map.set(id, t);
+    }
+    return map;
+  }, [model.targets]);
+  return (
+    <div role="list" aria-label="Trigger pipelines" className="flex flex-col gap-2.5 sm:hidden">
+      {model.triggers.map((t) => (
+        <MobilePipelineCard
+          key={t.id}
+          trigger={t}
+          target={targetByTrigger.get(t.schedule.id)}
+          selected={selection?.kind === 'trigger' && selection.id === t.schedule.id}
+          nowMs={nowMs}
+          onSelect={() => onToggle(t.schedule.id)}
+        />
+      ))}
+    </div>
+  );
+}
+
 /** Interactive React Flow graph mapping Event -> Trigger -> Target for any configured event triggers. */
 export function TriggerGraph({ items, nowMs, renderInspector }: {
   items: ScheduleItem[];
@@ -248,9 +333,12 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
   const selectedTarget = selection?.kind === 'target' ? model.targets.find((t) => t.id === selection.id) : undefined;
   const layoutKey = `${model.triggers.map((t) => t.id).join(',')}`;
 
+  const toggleTriggerSelection = (id: string) =>
+    setPicked((prev) => (prev?.kind === 'trigger' && prev.id === id ? undefined : { kind: 'trigger', id }));
+
   return (
     <section aria-label="Event trigger graph" className="flex flex-col gap-3">
-      <div className="overflow-hidden rounded-xl border border-line bg-surface">
+      <div role="region" aria-label="Trigger graph canvas" className="hidden overflow-hidden rounded-xl border border-line bg-surface sm:block">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/70 px-3 py-1.5 text-[11px] text-muted">
           <span className="font-semibold tracking-[0.06em] uppercase">Events → Triggers → Targets</span>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -294,6 +382,7 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
           </Ctx>
         </div>
       </div>
+      <MobilePipelineList model={model} selection={selection} nowMs={nowMs} onToggle={toggleTriggerSelection} />
       <div aria-live="polite">
         {selectedTrigger && (
           <div className="overflow-hidden rounded-2xl border border-line bg-surface">

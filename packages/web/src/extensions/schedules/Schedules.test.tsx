@@ -402,13 +402,14 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   render(<Schedules rows={undefined} />);
   // Graph view renders Event -> Trigger -> Target nodes and shows the selected trigger inspector.
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
-  expect(await within(graph).findByRole('button', { name: /github\.issue\.labeled/ })).toBeInTheDocument();
-  expect(within(graph).getByRole('button', { name: /impl:\*/ })).toBeInTheDocument();
-  expect(within(graph).getByRole('button', { name: /Linked session/ })).toBeInTheDocument();
-  expect(within(graph).getByRole('button', { name: /remarkable\.ingest/ })).toBeInTheDocument();
+  const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
+  expect(await within(canvas).findByRole('button', { name: /github\.issue\.labeled/ })).toBeInTheDocument();
+  expect(within(canvas).getByRole('button', { name: /impl:\*/ })).toBeInTheDocument();
+  expect(within(canvas).getByRole('button', { name: /Linked session/ })).toBeInTheDocument();
+  expect(within(canvas).getByRole('button', { name: /remarkable\.ingest/ })).toBeInTheDocument();
 
   // Clicking a trigger node in the graph updates the inspector with its full details and controls.
-  fireEvent.click(within(graph).getByRole('button', { name: /Review to fix/ }));
+  fireEvent.click(within(canvas).getByRole('button', { name: /Review to fix/ }));
   expect(graph).toHaveTextContent('github.pr.review_submitted');
   expect(graph).toHaveTextContent('state=changes_requested');
   expect(graph).toHaveTextContent('author!=dependabot[bot]');
@@ -418,8 +419,8 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   // Namespace filter narrows the graph dynamically without hardcoded group names.
   const groups = screen.getByRole('group', { name: 'Trigger groups' });
   await userEvent.click(within(groups).getByRole('button', { name: 'Remarkable (1)' }));
-  expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
-  expect(within(graph).queryByRole('button', { name: /github\.issue\.labeled/ })).toBeNull();
+  expect(await within(canvas).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
+  expect(within(canvas).queryByRole('button', { name: /github\.issue\.labeled/ })).toBeNull();
   await userEvent.click(within(groups).getByRole('button', { name: 'All (3)' }));
 
   // Switching to List view shows the compact grouped list with expandable details.
@@ -482,9 +483,10 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
   await userEvent.click(triggersTab);
   expect(triggersTab).toHaveAttribute('aria-selected', 'true');
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
-  expect(await within(graph).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
-  expect(graph).toHaveTextContent('not dependabot');
-  expect(within(graph).getByTitle('author!=dependabot[bot]')).toHaveTextContent('not dependabot');
+  const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
+  expect(await within(canvas).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
+  expect(canvas).toHaveTextContent('not dependabot');
+  expect(within(canvas).getByTitle('author!=dependabot[bot]')).toHaveTextContent('not dependabot');
   expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
 });
 
@@ -536,8 +538,9 @@ test('Trigger graph renders safely when a trigger carries a non-ISO lastRun stri
   ]);
   render(<Schedules rows={undefined} />);
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
-  expect(await within(graph).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
-  fireEvent.click(within(graph).getByRole('button', { name: /Auto ingest/ }));
+  const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
+  expect(await within(canvas).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
+  fireEvent.click(within(canvas).getByRole('button', { name: /Auto ingest/ }));
   expect(graph).toHaveTextContent('f16ef67d-bc98-48fa-b146-1cb110492c71:2026-12-09T00:08:16.136Z');
 });
 
@@ -577,14 +580,15 @@ test('Trigger graph shows live status and supports inline editing while preservi
 
   render(<Schedules rows={undefined} />);
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
-  const nodeBtn = await within(graph).findByRole('button', { name: /CI to fix/ });
+  const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
+  const nodeBtn = await within(canvas).findByRole('button', { name: /CI to fix/ });
   // Graph opens at full brightness with no dimmed nodes until a node is clicked.
   expect(nodeBtn.className).not.toContain('opacity-45');
   expect(nodeBtn).toHaveTextContent('15m ago');
   expect(nodeBtn).toHaveTextContent('2/3 rounds');
   fireEvent.click(nodeBtn);
   expect(graph).toHaveTextContent('ci:acme/widgets#42 (2/3)');
-  const clearBtn = within(graph).getByRole('button', { name: 'Clear selection' });
+  const clearBtn = within(canvas).getByRole('button', { name: 'Clear selection' });
   expect(clearBtn.className).toContain('min-h-7');
   expect(clearBtn.className).toContain('px-2');
 
@@ -610,4 +614,112 @@ test('Trigger graph shows live status and supports inline editing while preservi
       when: { maxRounds: 5, roundKey: 'ci:{{fullRepo}}#{{number}}' },
     },
   });
+});
+
+test('cron schedules support Pause and Resume via PATCH and visually mark paused schedules', async () => {
+  const patches: Array<{ url: string; body: Record<string, unknown> }> = [];
+  let items: Array<Record<string, unknown> & { id: string }> = [
+    s('morning', { cron: '0 8 * * *', times: undefined, enabled: true }),
+    s('nightly', { cron: '0 22 * * *', times: undefined, enabled: false, nextRun: null }),
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'PATCH') {
+      const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as { enabled?: boolean };
+      patches.push({ url, body });
+      items = items.map((x) => (`apps/schedules/${encodeURIComponent(x.id)}` === url ? { ...x, ...body, nextRun: body.enabled === false ? null : at(24, 22, 0) } : x));
+      return Response.json(items.find((x) => `apps/schedules/${encodeURIComponent(x.id)}` === url));
+    }
+    return Response.json({ schedules: items });
+  }));
+
+  render(<Schedules rows={undefined} />);
+  const pausedSection = await screen.findByRole('region', { name: 'Paused' });
+  expect(within(pausedSection).getByText('paused')).toBeInTheDocument();
+  expect(within(pausedSection).getByRole('link', { name: 'nightly' })).toBeInTheDocument();
+
+  // Pause an active cron schedule via RowMenu.
+  fireEvent.click(screen.getByRole('button', { name: 'More for morning' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for morning' })).getByRole('menuitem', { name: 'Pause' }));
+  await vi.waitFor(() => expect(patches).toHaveLength(1));
+  expect(patches[0]).toEqual({ url: 'apps/schedules/morning', body: { enabled: false } });
+
+  // Resume a paused cron schedule via RowMenu.
+  fireEvent.click(screen.getByRole('button', { name: 'More for nightly' }));
+  fireEvent.click(within(screen.getByRole('menu', { name: 'More for nightly' })).getByRole('menuitem', { name: 'Resume' }));
+  await vi.waitFor(() => expect(patches).toHaveLength(2));
+  expect(patches[1]).toEqual({ url: 'apps/schedules/nightly', body: { enabled: true } });
+});
+
+test('History tab fetches /apps/schedules/runs, links to session keys, filters by status, and loads more pages', async () => {
+  const runUrls: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('apps/schedules/runs')) {
+      runUrls.push(url);
+      const params = new URL(url, 'http://x').searchParams;
+      if (params.get('status') === 'dropped') {
+        return Response.json({
+          runs: [{ scheduleId: 'morning', occurrence: '2026-11-24T08:00:00Z', status: 'dropped', at: '2026-11-24T08:00:01Z', sessionKey: 'briefing:morning', detail: 'session busy', durationMs: 42 }],
+        });
+      }
+      if (params.get('pageToken') === 'tok2') {
+        return Response.json({
+          runs: [{ scheduleId: 'sdlc/review', occurrence: 'ev-2', status: 'missed', at: '2026-11-23T08:00:00Z', detail: 'missed deadline' }],
+        });
+      }
+      return Response.json({
+        runs: [{ scheduleId: 'morning', occurrence: '2026-11-24T09:00:00Z', status: 'fired', at: '2026-11-24T09:00:01Z', sessionKey: 'briefing:morning', durationMs: 125 }],
+        nextPageToken: 'tok2',
+      });
+    }
+    return Response.json({ schedules: [s('morning', { cron: '0 9 * * *', times: undefined, sessionKey: 'briefing:morning' })] });
+  }));
+
+  render(<Schedules rows={undefined} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'History' }));
+
+  const history = await screen.findByRole('region', { name: 'Run history' });
+  expect(await within(history).findByText('fired')).toBeInTheDocument();
+  expect(within(history).getByText('125ms')).toBeInTheDocument();
+  const sessionLink = within(history).getByRole('link', { name: 'briefing:morning' });
+  expect(sessionLink).toHaveAttribute('href', '#/s/briefing%3Amorning');
+
+  // Pagination appends older runs.
+  await userEvent.click(within(history).getByRole('button', { name: 'Load more' }));
+  expect(await within(history).findByText('missed deadline')).toBeInTheDocument();
+
+  // Status filter button reveals status chips and re-queries with status=dropped.
+  await userEvent.click(within(history).getByRole('button', { name: 'Filter runs' }));
+  await userEvent.click(within(history).getByRole('button', { name: 'Dropped' }));
+  expect(await within(history).findByText('session busy')).toBeInTheDocument();
+  expect(runUrls.some((u) => u.includes('status=dropped'))).toBe(true);
+});
+
+test('TriggerGraph renders desktop canvas (hidden sm:block) and mobile vertical pipeline cards (sm:hidden) that select into the inspector', async () => {
+  server([
+    s('sdlc/review-to-fix', {
+      agent: 'quack',
+      times: undefined,
+      nextRun: null,
+      on: { event: 'github.pr.review_submitted', match: { state: 'changes_requested' } },
+      sessionKey: '{{linkedSession}}',
+      input: 'Fix review findings',
+    }),
+  ]);
+  render(<Schedules rows={undefined} />);
+  const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
+  const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
+  expect(canvas.className).toContain('hidden');
+  expect(canvas.className).toContain('sm:block');
+
+  const mobileList = within(graph).getByRole('list', { name: 'Trigger pipelines' });
+  expect(mobileList.className).toContain('sm:hidden');
+  const cardBtn = within(mobileList).getByRole('button', { name: /Review to fix/ });
+  expect(cardBtn).toHaveTextContent('PR review submitted');
+  expect(cardBtn).toHaveTextContent('changes requested');
+  expect(cardBtn).toHaveTextContent('Linked session');
+
+  fireEvent.click(cardBtn);
+  expect(graph).toHaveTextContent('Fix review findings');
+  expect(within(graph).getByRole('button', { name: 'Pause trigger' })).toBeInTheDocument();
 });

@@ -5,6 +5,10 @@ export type ScheduleRow = { id: string; source: string; def: string; created: st
 export type SessionLink = { linkKey: string; sessionKey: string; meta?: Record<string, unknown>; updated: string };
 export type RoundRow = { triggerId: string; roundKey: string; count: number; updated: string };
 export type PendingTrigger = { id: string; triggerId: string; sessionKey: string; payload: Record<string, unknown>; at: string };
+export type RunMeta = { sessionKey?: string; detail?: string; durationMs?: number };
+export type RunRecord = { scheduleId: string; occurrence: string; status: string; at: string; sessionKey?: string; detail?: string; durationMs?: number };
+export type RunsCursor = { at: string; scheduleId: string; occurrence: string };
+export type ListRunsQuery = { scheduleId?: string; status?: string; limit: number; after?: RunsCursor };
 
 export type SchedulesStore = ReturnType<typeof openSchedulesStore>;
 
@@ -17,8 +21,14 @@ export function openSchedulesStore(dbPath: string) {
     CREATE TABLE IF NOT EXISTS pending_triggers (id TEXT PRIMARY KEY, trigger_id TEXT NOT NULL, session_key TEXT NOT NULL, payload TEXT NOT NULL, at TEXT NOT NULL);
   `);
 
+  const runCols = new Set((db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => c.name));
+  if (!runCols.has('session_key')) db.exec('ALTER TABLE runs ADD COLUMN session_key TEXT');
+  if (!runCols.has('detail')) db.exec('ALTER TABLE runs ADD COLUMN detail TEXT');
+  if (!runCols.has('duration_ms')) db.exec('ALTER TABLE runs ADD COLUMN duration_ms INTEGER');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_runs_at ON runs (at DESC, schedule DESC, occurrence DESC)');
+
   const upsertStmt = db.prepare(`INSERT INTO schedules (id, source, def, created) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def, source = excluded.source`);
-  const recordRunStmt = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?)`);
+  const recordRunStmt = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at, session_key, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`);
 
   function seedConfigJobs(jobs: Record<string, Omit<Schedule, 'id'>>, atIso: string) {
     const keep = new Set(Object.keys(jobs));
@@ -49,9 +59,42 @@ export function openSchedulesStore(dbPath: string) {
     (db.prepare(`SELECT occurrence FROM runs WHERE schedule = ? AND status = 'fired' ORDER BY at DESC, occurrence DESC LIMIT 1`).get(id) as { occurrence: string } | undefined)?.occurrence ?? null;
   const lastOccurrence = (id: string) => (db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(id) as { o: string | null }).o;
   const hasRun = (id: string, occurrence: string) => Boolean(db.prepare('SELECT 1 FROM runs WHERE schedule = ? AND occurrence = ?').get(id, occurrence));
-  const recordRun = (id: string, occurrence: string, status: string, at: string) => recordRunStmt.run(id, occurrence, status, at);
-  const updateRunStatus = (id: string, occurrence: string, status: string, at: string) =>
-    db.prepare('INSERT INTO runs (schedule, occurrence, status, at) VALUES (?, ?, ?, ?) ON CONFLICT(schedule, occurrence) DO UPDATE SET status = excluded.status, at = excluded.at').run(id, occurrence, status, at);
+  const recordRun = (id: string, occurrence: string, status: string, at: string, meta?: RunMeta) =>
+    recordRunStmt.run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
+  const updateRunStatus = (id: string, occurrence: string, status: string, at: string, meta?: RunMeta) =>
+    db.prepare(`INSERT INTO runs (schedule, occurrence, status, at, session_key, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(schedule, occurrence) DO UPDATE SET
+        status = excluded.status,
+        at = excluded.at,
+        session_key = COALESCE(excluded.session_key, runs.session_key),
+        detail = excluded.detail,
+        duration_ms = COALESCE(excluded.duration_ms, runs.duration_ms)`)
+      .run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
+
+  function listRuns(q: ListRunsQuery): RunRecord[] {
+    const where: string[] = [];
+    const params: Array<string | number> = [];
+    if (q.scheduleId) { where.push('schedule = ?'); params.push(q.scheduleId); }
+    if (q.status) { where.push('status = ?'); params.push(q.status); }
+    if (q.after) {
+      where.push('(at, schedule, occurrence) < (?, ?, ?)');
+      params.push(q.after.at, q.after.scheduleId, q.after.occurrence);
+    }
+    const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    params.push(q.limit);
+    const raw = db.prepare(`SELECT schedule, occurrence, status, at, session_key, detail, duration_ms FROM runs ${clause} ORDER BY at DESC, schedule DESC, occurrence DESC LIMIT ?`).all(...params) as Array<{
+      schedule: string; occurrence: string; status: string; at: string; session_key: string | null; detail: string | null; duration_ms: number | null;
+    }>;
+    return raw.map((r) => ({
+      scheduleId: r.schedule,
+      occurrence: r.occurrence,
+      status: r.status,
+      at: r.at,
+      ...(r.session_key && { sessionKey: r.session_key }),
+      ...(r.detail && { detail: r.detail }),
+      ...(r.duration_ms !== null && { durationMs: r.duration_ms }),
+    }));
+  }
 
   const getLink = (linkKey: string): SessionLink | undefined => {
     const r = db.prepare('SELECT link_key, session_key, meta, updated FROM session_links WHERE link_key = ?').get(linkKey) as { link_key: string; session_key: string; meta: string | null; updated: string } | undefined;
@@ -95,7 +138,7 @@ export function openSchedulesStore(dbPath: string) {
 
   return {
     seedConfigJobs, rows, rowsAfter, rowOf, upsert, remove,
-    runsOf, lastFiredAt, lastFiredOccurrence, lastOccurrence, hasRun, recordRun, updateRunStatus,
+    runsOf, lastFiredAt, lastFiredOccurrence, lastOccurrence, hasRun, recordRun, updateRunStatus, listRuns,
     getLink, listLinks, setLink, deleteLink,
     getRound, incrementRound, resetRound, listRounds,
     enqueuePending, pendingForSession, deletePending,

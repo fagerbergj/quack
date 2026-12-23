@@ -263,7 +263,7 @@ test('a wrong method is 405 with Allow, an unknown path a 404 problem', async ()
   const { api } = await start(':memory:');
   const post = await api('POST', '/', daily);
   assert.deepEqual([post.status, post.allow, post.type], [405, 'GET', 'application/problem+json']);
-  assert.deepEqual([(await api('GET', '/daily')).status, (await api('GET', '/daily')).allow], [405, 'DELETE, PUT']);
+  assert.deepEqual([(await api('POST', '/daily', daily)).status, (await api('POST', '/daily', daily)).allow], [405, 'DELETE, GET, PATCH, PUT']);
   assert.equal((await api('PUT', '/')).status, 405);
   const unknown = await api('GET', '/a/b');
   assert.deepEqual([unknown.status, unknown.type], [404, 'application/problem+json']);

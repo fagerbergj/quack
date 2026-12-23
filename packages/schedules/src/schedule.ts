@@ -48,7 +48,7 @@ export type Schedule = {
   input?: string;
   /** Optional session title (supports `{{...}}` templates for event triggers). */
   title?: string;
-  /** Behavior when target session is busy mid-run on an event trigger (default `'queue'`). */
+  /** Behavior when target session is busy mid-run (default `'queue'`). */
   whenBusy?: 'queue' | 'steer' | 'drop';
   /** Optional idempotency key template for event triggers (default: `event.id`). */
   dedupeKey?: string;
