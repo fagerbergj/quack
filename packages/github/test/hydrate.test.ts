@@ -134,9 +134,16 @@ test('hydrateNodeModules dedupes overlapping workspace patterns and bails out on
 
   mkdirSync(join(repoDir, 'top-pkg'), { recursive: true });
   writeFileSync(join(repoDir, 'top-pkg/package.json'), JSON.stringify({ name: 'top-pkg' }));
+  mkdirSync(join(repoDir, '.git'), { recursive: true });
+  writeFileSync(join(repoDir, '.git/package.json'), JSON.stringify({ name: 'fake-git-pkg' }));
+  mkdirSync(join(repoDir, 'node_modules'), { recursive: true });
+  writeFileSync(join(repoDir, 'node_modules/.quack-hydrated'), 'stale');
+  writeFileSync(join(repoDir, 'node_modules/package.json'), JSON.stringify({ name: 'fake-nm-pkg' }));
   writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'fake', workspaces: ['./*'] }));
   assert.equal(hydrateNodeModules(repoDir, appDir), true);
   assert.equal(realpathSync(join(repoDir, 'node_modules/top-pkg')), realpathSync(join(repoDir, 'top-pkg')));
+  assert.equal(existsSync(join(repoDir, 'node_modules/fake-git-pkg')), false);
+  assert.equal(existsSync(join(repoDir, 'node_modules/fake-nm-pkg')), false);
 });
 
 test('checkout_pr hydrates repo/node_modules from hydrateFrom while keeping git status clean', async () => {

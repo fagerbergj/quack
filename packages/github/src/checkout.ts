@@ -88,6 +88,7 @@ export async function syncTree(api: ToolExecutionApi, dir: string, pr: PullReque
   // Pinned read-only checkouts fetch full blobs directly without saving `origin`, so later live refs stay unreachable.
   const pinnedReadOnly = Boolean(pr.baseSha && !branch);
   if (!cloned && pr.baseSha) await git(api, ['init', '-q', dir], config, remote, ctx);
+  if (cloned && pinnedReadOnly) await git(api, ['-C', dir, 'remote', 'remove', 'origin'], config, remote, ctx).catch(() => {});
   if (!cloned && pr.baseSha && !pinnedReadOnly) await git(api, ['-C', dir, 'remote', 'add', 'origin', remote], config, remote, ctx);
   if (!cloned && !pr.baseSha) await git(api, ['clone', '--filter=blob:none', '--no-checkout', remote, dir], config, remote, ctx);
   const fetchArgs = pinnedReadOnly

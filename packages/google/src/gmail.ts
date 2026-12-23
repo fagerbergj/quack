@@ -246,12 +246,12 @@ export function createGmailClient(call: AuthFetcher) {
     },
     async read(account: string, opts: { messageId?: string; threadId?: string }): Promise<MessageDetail[]> {
       if (opts.threadId) {
-        const thread = await call<{ messages?: RawMessage[] }>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}?format=full`);
-        return (thread.messages ?? []).map((m) => detailOf(account, m));
+        const thread = await call<{ messages?: RawMessage[] } | undefined>(account, `${GMAIL_BASE}/threads/${encodeURIComponent(opts.threadId)}?format=full`);
+        return (thread?.messages ?? []).map((m) => detailOf(account, m));
       }
       if (!opts.messageId) throw new Error('messageId or threadId is required');
-      const msg = await call<RawMessage>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}?format=full`);
-      return [detailOf(account, msg)];
+      const msg = await call<RawMessage | undefined>(account, `${GMAIL_BASE}/messages/${encodeURIComponent(opts.messageId)}?format=full`);
+      return msg ? [detailOf(account, msg)] : [];
     },
     listLabels,
     async createLabel(account: string, rawName: string): Promise<{ account: string; id: string; name: string; created: boolean }> {
@@ -259,16 +259,18 @@ export function createGmailClient(call: AuthFetcher) {
       if (!name || name.length > 200) throw new Error('label name must be 1..200 characters');
       const existing = (await listLabels(account)).find((l) => l.name.toLowerCase() === name.toLowerCase());
       if (existing) return { account, id: existing.id, name: existing.name, created: false };
-      const res = await call<GmailLabel>(account, `${GMAIL_BASE}/labels`, {
+      const res = await call<GmailLabel | undefined>(account, `${GMAIL_BASE}/labels`, {
         method: 'POST',
         body: JSON.stringify({ name, labelListVisibility: 'labelShow', messageListVisibility: 'show' }),
       });
+      if (!res?.id) throw new Error('Gmail returned an empty label response');
       return { account, id: res.id, name: res.name, created: true };
     },
     async createDraft(account: string, input: { to: string; cc?: string; bcc?: string; subject: string; body: string; threadId?: string; inReplyTo?: string; references?: string }) {
       const raw = buildRawMessage(input);
       const message = { raw, ...(input.threadId && { threadId: input.threadId }) };
-      const res = await call<{ id: string; message?: { id: string; threadId: string } }>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
+      const res = await call<{ id: string; message?: { id: string; threadId: string } } | undefined>(account, `${GMAIL_BASE}/drafts`, { method: 'POST', body: JSON.stringify({ message }) });
+      if (!res?.id) throw new Error('Gmail returned an empty draft response');
       return { account, draftId: res.id, messageId: res.message?.id ?? '', threadId: res.message?.threadId ?? input.threadId ?? '' };
     },
     async listFilters(account: string): Promise<GmailFilter[]> {

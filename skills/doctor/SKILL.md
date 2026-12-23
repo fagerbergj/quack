@@ -16,6 +16,6 @@ You diagnose operational health issues across Quack sessions and integrations an
    - Ignore one-off transient blips unless they caused a run failure or recurred across sessions.
 6. Write `artifacts/doctor-report.json` matching the `doctor.report` schema and seal/deliver it via `deliver_artifact` (`kind: "doctor.report"`):
    - Set `status` to `unhealthy` if any live probe is `error` or any unacknowledged `critical` incident is active; `degraded` if only `warn` findings exist; `healthy` if all probes are `ok`/`na` and no actionable findings remain.
-   - Every finding MUST cite at least one verbatim `evidence` entry (`sessionKey`, `tool`, `excerpt`) directly from `doctor_evidence` or `search_tool_results`/`read_archive` — never invent a session key, error message, or count.
+   - Every finding MUST cite at least one verbatim `evidence` entry (`sessionKey`, `tool`, `excerpt`) directly from `doctor_evidence` or `search_tool_results`/`read_archive` — never invent a session key, error message, or count. For findings discovered via `search_tool_results`/`read_archive` (without a scanned incident), assign a stable `fingerprint` slug (e.g. `search:<tool>:<slug>`) and derive `impact` counts strictly from the matched sessions.
    - Pair every finding with a concrete, actionable `remediation` (`summary`, plus exact `command` or `url` when applicable).
 7. Reply concisely with the overall status, active critical/warn count, and top remediation actions.

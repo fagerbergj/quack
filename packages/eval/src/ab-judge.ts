@@ -22,7 +22,6 @@ import type {
 } from './types.ts';
 
 const MAX_OUTPUT_CHARS = 60_000;
-const MIN_OUTPUT_CHARS = 512;
 const MAX_TASK_PROMPT_CHARS = 8_000;
 const BYTES_PER_TOKEN = 3;
 const DEFAULT_DECISION_ACT = 0.85;
@@ -195,7 +194,7 @@ function outputCapFor(model: ReturnType<MutableModels['getModel']>): number {
   const promptOverhead = Math.min(4096, Math.floor(ctx / 4));
   const budgetTokens = Math.max(0, ctx - replyReserve - promptOverhead);
   const perCandidate = Math.floor((budgetTokens * BYTES_PER_TOKEN) / 2);
-  return Math.min(MAX_OUTPUT_CHARS, Math.max(MIN_OUTPUT_CHARS, perCandidate));
+  return Math.min(MAX_OUTPUT_CHARS, Math.max(0, perCandidate));
 }
 
 async function readSessionOutput(sessionsDir: string | undefined, sessionKey: string): Promise<string | undefined> {

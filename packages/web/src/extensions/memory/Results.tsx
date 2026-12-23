@@ -97,9 +97,15 @@ function SessionRow({
   const naming = useContext(SessionNamingContext);
   const title = displayTitle(naming, session.sessionKey, session.title, session.agent);
   const href = `#/s/${encodeURIComponent(session.sessionKey)}`;
-  const showSessionBadge = session.artifactKinds.length === 0 || session.sourceKinds.includes('session');
+  const hasSession = session.sourceKinds.includes('session');
+  const hasToolOnly = session.artifactKinds.length === 0 && !hasSession && session.sourceKinds.includes('tool_result');
+  const showSessionBadge = hasSession || (session.artifactKinds.length === 0 && !hasToolOnly);
 
-  const kinds = [...session.artifactKinds.map((k) => kindLabel(k)), ...(showSessionBadge ? ['Session'] : [])];
+  const kinds = [
+    ...session.artifactKinds.map((k) => kindLabel(k)),
+    ...(showSessionBadge ? ['Session'] : []),
+    ...(hasToolOnly ? ['Tool results'] : []),
+  ];
 
   return (
     <li className="px-4 py-3">
