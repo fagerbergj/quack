@@ -123,6 +123,22 @@ export function resolveAllowedUrl(requested: unknown, configured: string | undef
   throw new BadRequest(`${field} requires matching eval.settings.upstreamUrl or eval.settings.allowHostPaths`);
 }
 
+function validateWebSearchFixture(raw: unknown): void {
+  if (raw === undefined) return;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new BadRequest('agent case body.fixture.webSearch must be an object');
+  const ws = raw as Record<string, unknown>;
+  if (ws.corpusBlob !== undefined && (typeof ws.corpusBlob !== 'string' || !ws.corpusBlob.trim())) {
+    throw new BadRequest('agent case body.fixture.webSearch.corpusBlob must be a non-empty string');
+  }
+  if (ws.docs === undefined) return;
+  if (!Array.isArray(ws.docs)) throw new BadRequest('agent case body.fixture.webSearch.docs must be an array');
+  for (const doc of ws.docs) {
+    if (!doc || typeof doc !== 'object' || typeof (doc as Record<string, unknown>).url !== 'string' || typeof (doc as Record<string, unknown>).text !== 'string') {
+      throw new BadRequest('each webSearch doc must have string url and text');
+    }
+  }
+}
+
 export function validateCaseBody(track: EvalTrack, body: unknown) {
   if (!body || typeof body !== 'object') throw new BadRequest('body must be an object');
   const b = body as Record<string, unknown>;
@@ -136,6 +152,7 @@ export function validateCaseBody(track: EvalTrack, body: unknown) {
   if (!b.fixture || typeof b.fixture !== 'object' || typeof (b.fixture as Record<string, unknown>).docs !== 'object') {
     throw new BadRequest('agent case body.fixture.docs is required');
   }
+  validateWebSearchFixture((b.fixture as Record<string, unknown>).webSearch);
 }
 
 export function resolveRunInputs(store: EvalStore, raw: JsonBody) {

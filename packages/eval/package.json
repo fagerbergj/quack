@@ -12,6 +12,7 @@
     "@quack/sdk": "*",
     "@quack/distributor": "*",
     "@quack/judge": "*",
+    "@quack/memory": "*",
     "@quack/session": "*",
     "@quack/workflows": "*",
     "@earendil-works/pi-ai": "1.10.0"

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import { sessionDirName } from '@quack/distributor/containers';
 import type { Verdict } from '@quack/judge';
+import { resolveEmbedEndpoint, type Embedder } from '@quack/memory';
 import { loadAgentBundles, resolveTargetBundle, type DeploymentFile, type EvalAdapter, type EvalService, type WorkflowBundle } from '@quack/sdk';
 import { childPort, parseDeployment, providerEnv, shellEnv } from '@quack/session';
 import { adapterScores, blocksOf, hasWeightedCodeChecks, servicesOf } from './adapters.ts';
@@ -28,8 +29,16 @@ import type {
   EvalCase,
   ModelRate,
   TrialMetrics,
+  WebSearchDoc,
 } from './types.ts';
-import { startVcrServer, type VcrCassette, type VcrServer } from './vcr.ts';
+import {
+  extractWebSearchDocsFromCassette,
+  mergeWebSearchDocs,
+  parseWebSearchCorpus,
+  startSemanticSearchServer,
+  type SemanticSearchServer,
+} from './semantic-search.ts';
+import { startVcrServer, type VcrCassette, type VcrEntry, type VcrServer } from './vcr.ts';
 
 const DEFAULT_RUNTIME = fileURLToPath(new URL('../../runtime/src/main.ts', import.meta.url));
 const REPLAY_OUTAGE_HOURS = 5 / 60;
@@ -50,6 +59,13 @@ export type AgentRunnerDeps = {
   containerSeams?: ContainerSeams;
   /** Test seam to replace live upstream fetches in VCR record mode. */
   vcrFetch?: typeof fetch;
+  /** Optional provider/model for real local embeddings in the offline semantic web-search double. */
+  embedProvider?: string;
+  embedModel?: string;
+  /** Test seam to replace fetch calls made by the embedding client. */
+  embedFetch?: typeof fetch;
+  /** Test seam to inject a custom embedder directly into the offline semantic web-search double. */
+  webSearchEmbedder?: Embedder;
   /** Test seam to replace spawning a real child process in unit tests. */
   executeTrial?: (ctx: PreparedAgentRun) => Promise<AgentTrialOutput>;
 };
@@ -280,7 +296,43 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
   return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
 }
 
-async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps) {
+function resolveFixtureSearchDocs(body: AgentCaseBody, cassette: VcrCassette | undefined, blobs: BlobStore): { explicit: WebSearchDoc[]; merged: WebSearchDoc[] } {
+  const ws = body.fixture.webSearch;
+  const blobRaw = ws?.corpusBlob ? blobs.getText(ws.corpusBlob) : undefined;
+  const fromBlob = blobRaw ? parseWebSearchCorpus(blobRaw) : [];
+  const explicit = mergeWebSearchDocs(fromBlob, ws?.docs ?? []);
+  const fromCassette = cassette ? extractWebSearchDocsFromCassette(cassette) : [];
+  return { explicit, merged: mergeWebSearchDocs(fromCassette, explicit) };
+}
+
+function seedCassetteWithSearchDocs(cassette: VcrCassette | undefined, docs: readonly WebSearchDoc[]): VcrCassette | undefined {
+  if (!docs.length) return cassette;
+  const entries: VcrEntry[] = [...(cassette?.entries ?? [])];
+  const seenGets = new Set(entries.filter((e) => e.method.toUpperCase() === 'GET').map((e) => e.url));
+  for (const doc of docs) {
+    if (seenGets.has(doc.url)) continue;
+    seenGets.add(doc.url);
+    entries.push({ method: 'GET', url: doc.url, status: 200, contentType: 'text/plain; charset=utf-8', body: doc.text });
+  }
+  return { version: 1, entries };
+}
+
+async function maybeStartSemanticSearch(
+  body: AgentCaseBody,
+  searchDocs: { explicit: WebSearchDoc[]; merged: WebSearchDoc[] } | undefined,
+  deps: AgentRunnerDeps,
+  hostEnv: NodeJS.ProcessEnv,
+): Promise<SemanticSearchServer | undefined> {
+  if (!searchDocs || (body.fixture.webSearch === undefined && !searchDocs.merged.length)) return undefined;
+  const embedEndpoint = !deps.webSearchEmbedder && deps.embedProvider && deps.embedModel
+    ? resolveEmbedEndpoint(deps.deployment, hostEnv, deps.embedProvider, deps.embedModel)
+    : undefined;
+  return startSemanticSearchServer({
+    docs: searchDocs.merged, embedder: deps.webSearchEmbedder, embedEndpoint, embedFetch: deps.embedFetch,
+  });
+}
+
+async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps, hostEnv: NodeJS.ProcessEnv) {
   const services = servicesOf(deps.adapters);
   const doubles: EvalService[] = [];
   for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
@@ -288,12 +340,15 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
   }
   const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
   const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
+  const searchDocs = environment.networkMode === 'strict-offline' ? resolveFixtureSearchDocs(body, cassette, deps.blobs) : undefined;
+  const effectiveCassette = searchDocs ? seedCassetteWithSearchDocs(cassette, searchDocs.explicit) : cassette;
   const vcr: VcrServer | undefined = environment.networkMode !== 'live'
     ? await startVcrServer({
-        mode: environment.networkMode, cassette, fetchImpl: deps.vcrFetch,
+        mode: environment.networkMode, cassette: effectiveCassette, fetchImpl: deps.vcrFetch,
         upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app', fantasycalc: 'https://api.fantasycalc.com' },
       })
     : undefined;
+  const semanticSearch = await maybeStartSemanticSearch(body, searchDocs, deps, hostEnv);
   let factsFile: string | undefined;
   if (environment.sleeperMode === 'pinned-facts' && body.fixture.workflowFactsBlob) {
     const raw = deps.blobs.getText(body.fixture.workflowFactsBlob);
@@ -302,7 +357,7 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
       writeFileSync(factsFile, raw, 'utf8');
     }
   }
-  return { doubles, vcr, factsFile };
+  return { doubles, vcr, semanticSearch, factsFile };
 }
 
 function persistRecordedCassette(vcr: VcrServer | undefined, networkMode: EnvironmentProfile['networkMode'], blobs: BlobStore, sessionDir: string, preserve: boolean): string | undefined {
@@ -316,10 +371,11 @@ function persistRecordedCassette(vcr: VcrServer | undefined, networkMode: Enviro
 
 function buildAgentEnv(
   body: AgentCaseBody, environment: EnvironmentProfile, sessionDir: string, sessionKey: string,
-  workspace: ReturnType<typeof prepareWorkspace>, started: { doubles: EvalService[]; vcr?: VcrServer; factsFile?: string }, hostEnv: NodeJS.ProcessEnv,
+  workspace: ReturnType<typeof prepareWorkspace>, started: { doubles: EvalService[]; vcr?: VcrServer; semanticSearch?: SemanticSearchServer; factsFile?: string }, hostEnv: NodeJS.ProcessEnv,
 ): Record<string, string> {
-  const { vcr, factsFile, doubles } = started;
+  const { vcr, semanticSearch, factsFile, doubles } = started;
   const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : hostEnv.QUACK_EXA_API_KEY;
+  const exaUrl = semanticSearch?.url ?? (vcr ? `${vcr.url}/__svc/exa` : undefined);
   return {
     QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
     QUACK_SESSION_DIR: sessionDir,
@@ -327,9 +383,10 @@ function buildAgentEnv(
     ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
     ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
     ...(vcr && {
-      QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_EXA_URL: `${vcr.url}/__svc/exa`,
+      QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl,
       QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper`, QUACK_FANTASYCALC_URL: `${vcr.url}/__svc/fantasycalc`,
     }),
+    ...(exaUrl && { QUACK_EXA_URL: exaUrl }),
     // Live and record modes forward the real Exa key for upstream search; strict-offline uses the VCR stub.
     ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }),
     ...(factsFile && { QUACK_SLEEPER_FACTS_FILE: factsFile }),
@@ -357,13 +414,15 @@ export async function runAgentTrial(
   let workspace: ReturnType<typeof prepareWorkspace> | undefined;
   let doubles: EvalService[] = [];
   let vcr: VcrServer | undefined;
+  let semanticSearch: SemanticSearchServer | undefined;
   let savedCassette: string | undefined;
   const saveCassette = () => (savedCassette ??= persistRecordedCassette(vcr, environment.networkMode, deps.blobs, sessionDir, preserve));
   try {
     workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
-    const started = await startEnvDoubles(body, environment, scratchDir, deps);
+    const started = await startEnvDoubles(body, environment, scratchDir, deps, hostEnv);
     doubles = started.doubles;
     vcr = started.vcr;
+    semanticSearch = started.semanticSearch;
     const env = buildAgentEnv(body, environment, sessionDir, sessionKey, workspace, started, hostEnv);
     let out: AgentTrialOutput;
     if (deps.executeTrial) {
@@ -384,6 +443,7 @@ export async function runAgentTrial(
   } finally {
     saveCassette();
     await Promise.all(doubles.map((d) => d.close()));
+    await semanticSearch?.close();
     await vcr?.close();
     workspace?.close();
     rmSync(scratchDir, { recursive: true, force: true });

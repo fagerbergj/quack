@@ -81,8 +81,8 @@ export const blobDirFor = (dbPath: string): string | undefined => (dbPath === ':
 /** Extracts every blob hash referenced by a case body (agent fixtures or judge evidence versions). */
 export function blobRefsInBody(body: Record<string, unknown>): string[] {
   const refs: string[] = [];
-  const f = body.fixture as { workspace?: { gitBundleBlob?: unknown; seedFilesBlob?: unknown }; httpCassetteBlob?: unknown; workflowFactsBlob?: unknown } | undefined;
-  for (const h of [f?.workspace?.gitBundleBlob, f?.workspace?.seedFilesBlob, f?.httpCassetteBlob, f?.workflowFactsBlob]) {
+  const f = body.fixture as { workspace?: { gitBundleBlob?: unknown; seedFilesBlob?: unknown }; httpCassetteBlob?: unknown; workflowFactsBlob?: unknown; webSearch?: { corpusBlob?: unknown } } | undefined;
+  for (const h of [f?.workspace?.gitBundleBlob, f?.workspace?.seedFilesBlob, f?.httpCassetteBlob, f?.workflowFactsBlob, f?.webSearch?.corpusBlob]) {
     if (typeof h === 'string') refs.push(h);
   }
   const versions = body.versions as Array<{ evidenceInputsBlob?: unknown }> | undefined;

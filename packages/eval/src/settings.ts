@@ -7,6 +7,8 @@ export type EvalSettings = {
   allowHostPaths?: boolean;
   sessionsDir?: string;
   runtimePath?: string;
+  embedProvider?: string;
+  embedModel?: string;
 };
 
 const isPositiveInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1;
@@ -21,6 +23,8 @@ const CHECKS: Record<string, [ok: (v: unknown) => boolean, message: string]> = {
   allowHostPaths: [(v) => typeof v === 'boolean', 'allowHostPaths must be a boolean'],
   sessionsDir: [isStr, 'sessionsDir must be a string'],
   runtimePath: [isStr, 'runtimePath must be a string'],
+  embedProvider: [isStr, 'embedProvider must be a string'],
+  embedModel: [isStr, 'embedModel must be a string'],
 };
 
 /** Validates `extensions.eval.settings` from deployment.json. */
