@@ -35,8 +35,9 @@ async function writeAside(path: string, text: string) {
 }
 
 /** `fetch` is the seam discovery calls each provider's `GET /models` through, `now` the clock its cache reads; a provider that cannot list falls back to its hand-written models. */
-export function sessionModels(opts: { dataDir: string; deployment: DeploymentConfig; fetch?: typeof fetch; now?: () => number }) {
+export function sessionModels(opts: { dataDir: string; deployment: DeploymentConfig; getEnv?: () => NodeJS.ProcessEnv; fetch?: typeof fetch; now?: () => number }) {
   const now = opts.now ?? Date.now;
+  let currentDeployment = opts.deployment;
   const settingsPath = join(opts.dataDir, SETTINGS_FILE);
   const settingsLocks = new Map<string, Promise<unknown>>();
   const sessionDir = (key: string) => join(opts.dataDir, sessionDirName(key));
@@ -50,14 +51,14 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
   let cached: { at: number; failed?: boolean; value: Promise<DeploymentConfig> } | undefined;
   const discovered = () => {
     if (cached && now() - cached.at < (cached.failed ? FAILED_TTL_MS : DISCOVERY_TTL_MS)) return cached.value;
-    const round: NonNullable<typeof cached> = { at: now(), value: Promise.resolve(opts.deployment) };
+    const round: NonNullable<typeof cached> = { at: now(), value: Promise.resolve(currentDeployment) };
     const fetchFn = opts.fetch ?? fetch;
     const watched = (async (...args: Parameters<typeof fetch>) => {
       const res = await fetchFn(...args).catch((err: unknown) => { round.failed = true; throw err; });
       round.failed ||= !res.ok;
       return res;
     }) as typeof fetch;
-    round.value = discoverModels(opts.deployment, watched);
+    round.value = discoverModels(currentDeployment, watched, undefined, opts.getEnv?.() ?? process.env);
     return (cached = round).value;
   };
   // A refusal names what is available, so the caller can correct it.
@@ -67,6 +68,11 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
   }
   return {
     settings,
+    /** Updates the live provider deployment snapshot and invalidates cached model discovery. */
+    updateDeployment(next: DeploymentConfig) {
+      currentDeployment = next;
+      cached = undefined;
+    },
     /** Every available model, and the default a session runs when neither it nor its agent names one. */
     async list(): Promise<{ models: ModelInfo[]; defaultModel?: string }> {
       const resolved = await discovered();
@@ -87,12 +93,12 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
     },
     async defaultPermissions(): Promise<PermissionsMode> {
       const mode = (await settings()).defaultPermissions;
-      return isPermissionsMode(mode) ? mode : 'ask';
+      return isPermissionsMode(mode) ? mode : 'auto';
     },
-    /** Sets the Settings default permissions mode (null resets to 'ask') and optionally syncs running session dirs. */
+    /** Sets the Settings default permissions mode (null resets to 'auto') and optionally syncs running session dirs. */
     async setDefaultPermissions(mode: PermissionsMode | null, runningKeys: readonly string[] = []): Promise<void> {
       await updateSettings({ defaultPermissions: mode ?? undefined });
-      const eff: PermissionsMode = mode ?? 'ask';
+      const eff: PermissionsMode = mode ?? 'auto';
       await Promise.all(runningKeys.map((k) =>
         writeAside(join(sessionDir(k), DEFAULT_PERMISSIONS_FILE), eff).catch((err: unknown) => {
           if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') console.error(`sync default-permissions for ${k}:`, err instanceof Error ? err.message : err);

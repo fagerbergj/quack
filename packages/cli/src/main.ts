@@ -7,17 +7,18 @@ import { parseArgs } from 'node:util';
 import { escapeTerm } from '@quack/sdk/query';
 import { formatGraphMermaid } from '@quack/sdk';
 import { ApiError, client, whole, type ArtifactSummary, type AskSummary, type Client, type LedgerEntry, type Page, type SessionSummary, type VerdictCheck } from './api.ts';
+import { CONFIG_USAGE, ONBOARD_USAGE, configCmd, httpUrl, onboardCmd, table, type CliOut, type CliResult, type ConfigOpts } from './config-cmd.ts';
 import { configPath, DEFAULT_URL, readConfig, target, writeConfig, type Config, type Target } from './servers.ts';
 
-type Out = { stdout: (s: string) => void; stderr: (s: string) => void };
+type Out = CliOut;
 type Env = Record<string, string | undefined>;
 type Ctx = { env: Env; target: Target };
-type Opts = {
-  state?: string; agent?: string; key?: string; version?: string; json?: boolean; url?: string; help?: boolean; print?: boolean; follow?: boolean; keys?: boolean; verdict?: boolean; cascade?: boolean; 'no-load'?: boolean;
+type Opts = ConfigOpts & {
+  state?: string; agent?: string; key?: string; version?: string; json?: boolean; help?: boolean; print?: boolean; follow?: boolean; keys?: boolean; verdict?: boolean; cascade?: boolean; 'no-load'?: boolean;
   session?: string; server?: string; token?: string; text?: string; reason?: string; messages?: string; 'order-by'?: string; 'page-size'?: string; 'page-token'?: string;
 };
 // A command returns the API's JSON and how to print it for a person; `next` says how to read the next page, on stderr.
-type Result = { data: unknown; text: string; streamed?: boolean; next?: string };
+type Result = CliResult;
 type Command = { usage: string; run: (c: Client, pos: string[], o: Opts, out: Out, ctx: Ctx) => Promise<Result> };
 
 // The UI's groups as q: a session waiting on a person needs you whatever else it is doing.
@@ -33,12 +34,6 @@ const and = (...terms: Array<string | false | undefined>) => terms.filter(Boolea
 const listed = (data: { nextPageToken?: string }, text: string): Result => ({ data, text, next: data.nextPageToken && `--page-token ${data.nextPageToken}` });
 
 const page = (o: Opts, q?: string): Page => ({ q, orderBy: o['order-by'], pageSize: o['page-size'], pageToken: o['page-token'] });
-
-function table(rows: Array<Array<string | number | undefined>>, head: string[]): string {
-  const all = [head, ...rows.map((r) => r.map((v) => String(v ?? '')))];
-  const widths = head.map((_, i) => Math.max(...all.map((r) => r[i]!.length)));
-  return all.map((r) => r.map((v, i) => v.padEnd(widths[i]!)).join('  ').trimEnd()).join('\n');
-}
 
 
 // A read of a key the distributor does not know answers 404, so check first for a clear message.
@@ -266,18 +261,13 @@ const savedName = (config: Config, name: string | undefined, usage: string): str
   return name;
 };
 
-function serverUrl(url: string): string {
-  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw usageError(`${url} is not an http or https URL`);
-  return url.replace(/\/+$/, '');
-}
-
 type ServerCommand = (pos: string[], o: Opts, ctx: Ctx, c: Client) => Promise<Result>;
 // The token is never printed, --json included; list says only whether one is saved.
 const SERVER: Record<string, ServerCommand> = {
   add: async ([name, url], o, { env }) => {
     if (!name || !url) throw usageError('usage: quack server add <name> <url> [--token T]');
     if (!/^[A-Za-z0-9][\w.-]*$/.test(name)) throw usageError('a server name is letters, digits, dots, dashes and underscores');
-    const root = serverUrl(url);
+    const root = httpUrl(url);
     const version = await probe(client(root, o.token), root);
     await edit(env, (config) => { config.servers[name] = { url: root, ...(o.token && { token: o.token }) }; });
     return { data: { name, url: root, version }, text: `saved ${name}: ${root}, version ${version}` };
@@ -323,9 +313,9 @@ async function server(c: Client, [sub = '', ...pos]: string[], o: Opts, ctx: Ctx
   return command(pos, o, ctx, c);
 }
 
-const EXTENSIONS_USAGE = 'extensions [list|graph|load <name>|unload <name> [--cascade]|install <spec> [--no-load]|remove <name> [--cascade]]';
+const EXTENSIONS_USAGE = 'extensions [list|graph|search <query>|load <name>|unload <name> [--cascade]|install <spec> [--no-load]|remove <name> [--cascade]]';
 
-async function extensionsCmd(c: Client, [sub = 'list', arg]: string[], o: Opts): Promise<Result> {
+async function extensionsCmd(c: Client, [sub = 'list', ...rest]: string[], o: Opts): Promise<Result> {
   if (sub === 'list') {
     const data = await c.extensions();
     const rows = data.nodes.map((n) => [n.name, n.state, n.source, [...n.requires, ...n.peers].join(',') || '-', n.dependents.join(',') || '-']);
@@ -336,6 +326,14 @@ async function extensionsCmd(c: Client, [sub = 'list', arg]: string[], o: Opts):
     const states = new Map(data.nodes.map((n) => [n.name, n.state]));
     return { data, text: formatGraphMermaid(data.nodes, data.edges, states) };
   }
+  if (sub === 'search') {
+    const q = rest.join(' ').trim();
+    if (!q) throw usageError('usage: quack extensions search <query>');
+    const data = await c.searchExtensions(q);
+    const rows = data.results.map((r) => [r.name, r.version, r.description]);
+    return { data, text: rows.length ? table(rows, ['NAME', 'VERSION', 'DESCRIPTION']) : `no extensions found for "${q}"` };
+  }
+  const [arg] = rest;
   if (!arg) throw usageError(`usage: quack ${EXTENSIONS_USAGE}`);
   if (sub === 'load') return ok(await c.loadExtension(arg));
   if (sub === 'unload') return ok(await c.unloadExtension(arg, Boolean(o.cascade)));
@@ -371,6 +369,8 @@ const COMMANDS: Record<string, Command> = {
   eval: { usage: 'eval <args>', run: async () => { throw usageError('eval takes its own arguments: quack eval <command> ...'); } },
   agents: { usage: 'agents', run: async (c) => { const list = await c.agents(); return { data: { agents: list }, text: table(list.map((a) => [a.name, a.version]), ['NAME', 'VERSION']) }; } },
   extensions: { usage: EXTENSIONS_USAGE, run: (c, pos, o) => extensionsCmd(c, pos, o) },
+  config: { usage: CONFIG_USAGE, run: (c, pos, o, out) => configCmd(c, pos, o, out) },
+  onboard: { usage: ONBOARD_USAGE, run: (c, _pos, o, out) => onboardCmd(c, o, out) },
 };
 
 // Static: the subcommand list and, after a key-taking command, the live keys from `quack sessions --keys`; server names from `quack server list --keys`.
@@ -419,8 +419,27 @@ const string = { type: 'string' } as const;
 const flag = { type: 'boolean' } as const;
 const OPTIONS = {
   state: string, agent: string, key: string, version: string, session: string, server: string, token: string, text: string, reason: string, messages: string, 'order-by': string, 'page-size': string, 'page-token': string,
-  json: flag, url: string, help: { ...flag, short: 'h' }, print: { ...flag, short: 'p' }, follow: { ...flag, short: 'f' }, keys: flag, verdict: flag, cascade: flag, 'no-load': flag,
+  name: string, env: string, file: string, 'api-key-env': string, 'api-key-file': string, id: string, model: string, permissions: string,
+  json: flag, url: string, help: { ...flag, short: 'h' }, print: { ...flag, short: 'p' }, follow: { ...flag, short: 'f' }, keys: flag, verdict: flag, cascade: flag, 'no-load': flag, stdin: flag, 'api-key-stdin': flag,
 } as const;
+
+type ArgToken = { kind: string; name?: string; value?: string; index: number };
+
+// Commands that take a provider `--url` treat `--url` before the command name as the distributor URL and after it as the provider URL.
+function splitUrlFlag(tokens: readonly ArgToken[], name: string | undefined, pos: string[], fallbackUrl: string | undefined) {
+  const takesProviderUrl = name === 'onboard' || (name === 'config' && pos[0] === 'provider' && pos[1] === 'add');
+  if (!takesProviderUrl) return { targetUrl: fallbackUrl, cmdUrl: fallbackUrl };
+  const cmdIndex = tokens.find((tok) => tok.kind === 'positional')?.index ?? 0;
+  let targetUrl: string | undefined;
+  let cmdUrl: string | undefined;
+  for (const tok of tokens) {
+    if (tok.kind === 'option' && tok.name === 'url') {
+      if (tok.index < cmdIndex) targetUrl = tok.value;
+      else cmdUrl = tok.value;
+    }
+  }
+  return { targetUrl, cmdUrl };
+}
 
 function print(result: Result, json: boolean | undefined, out: Out) {
   if (!result.streamed) out.stdout(json ? JSON.stringify(result.data, null, 2) : result.text);
@@ -431,10 +450,11 @@ function print(result: Result, json: boolean | undefined, out: Out) {
 export async function run(argv: string[], env: Record<string, string | undefined>, out: Out, spawnChild: Spawn = spawn): Promise<number> {
   if (argv[0] === 'eval') return evalPassthrough(argv.slice(1), env, spawnChild);
   try {
-    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
+    const { values, positionals, tokens } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS, tokens: true });
     const [name, ...pos] = positionals;
     const command = name ? COMMANDS[name] : undefined;
-    const t = await target(values, env);
+    const { targetUrl, cmdUrl } = splitUrlFlag(tokens as ArgToken[], name, pos, values.url);
+    const t = await target({ url: targetUrl, server: values.server }, env);
     // A server subcommand reads the config itself and says what is wrong with it.
     if (t.warning && !(name === 'server' && pos.length)) out.stderr(`quack: ${t.warning}`);
     if (values.help || !name) {
@@ -442,7 +462,7 @@ export async function run(argv: string[], env: Record<string, string | undefined
       return 0;
     }
     if (!command) throw usageError(`unknown command ${name}; try --help`);
-    const result = await command.run(client(t.url, t.token), pos, values, out, { env, target: t });
+    const result = await command.run(client(t.url, t.token), pos, { ...values, url: cmdUrl }, out, { env, target: t });
     print(result, values.json, out);
     return 0;
   } catch (e) {

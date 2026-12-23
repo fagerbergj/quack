@@ -10,7 +10,7 @@ export function PermissionsPicker({ sessionKey }: { sessionKey: string }) {
   const { now, saving, error, save } = useSessionPick(sessionKey);
   const effective = now.resolvedPermissions ?? now.permissions;
   if (!effective) return null;
-  const fallback: PermissionsMode = settings.defaultPermissions ?? 'ask';
+  const fallback: PermissionsMode = settings.defaultPermissions ?? 'auto';
   const source = now.permissions ? 'this session\'s setting' : 'from Settings';
   const detail = effective === 'auto'
     ? `Auto permissions (${source}): the decision model auto-approves actions explicitly requested in your messages; uncertain actions and design reviews still ask.`

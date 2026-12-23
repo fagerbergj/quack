@@ -185,12 +185,22 @@ function listed(body: unknown): Record<string, ModelLimits> {
 /** A listed id is a hand-written model when it is that name or ends in `/<name>`, as a proxy lists a peer's model (`peer/qwen`). */
 const sameModel = (id: string, name: string) => id === name || id.endsWith(`/${name}`);
 
-async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch): Promise<Record<string, ModelLimits>> {
+const RESERVED_MODEL_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function modelsEndpoint(baseUrl: string): string {
+  const u = new URL(baseUrl);
+  u.search = '';
+  u.hash = '';
+  u.pathname = `${u.pathname.replace(/\/+$/, '')}/models`;
+  return u.toString();
+}
+
+async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, ModelLimits>> {
   // Decision-model endpoints such as Clef list no models; their limits are always hand-written.
   if (p.api === 'systemone') return {};
-  const key = process.env[providerEnv({ providers: { [id]: p } })[0]];
+  const key = env[providerEnv({ providers: { [id]: p } })[0]];
   try {
-    const res = await fetchFn(`${p.baseUrl.replace(/\/$/, '')}/models`, { signal: AbortSignal.timeout(10_000), headers: key ? { authorization: `Bearer ${key}` } : {} });
+    const res = await fetchFn(modelsEndpoint(p.baseUrl), { signal: AbortSignal.timeout(10_000), redirect: 'error', headers: key ? { authorization: `Bearer ${key}` } : {} });
     if (res.ok) return listed(await res.json());
     console.error(`providers.${id}: listing models failed with ${res.status}, using the hand-written ones`);
     return {};
@@ -202,21 +212,23 @@ async function discover(id: string, p: ProviderConfig, fetchFn: typeof fetch): P
 
 // Hand-written models first, each over what its listed id states, then the listed ids left: none in `hide`, and none another provider writes (Clef on the same proxy).
 function merged(p: ProviderConfig, found: Record<string, ModelLimits>, elsewhere: string[]): Record<string, ModelLimits> {
-  const models: Record<string, ModelLimits> = {};
-  const listedAs = (m: string) => (m in found ? m : Object.keys(found).find((id) => sameModel(id, m)));
-  for (const [m, l] of Object.entries(p.models ?? {})) models[m] = { ...found[listedAs(m) ?? m], ...l };
+  const models: Record<string, ModelLimits> = Object.create(null) as Record<string, ModelLimits>;
+  const listedAs = (m: string) => (Object.hasOwn(found, m) ? m : Object.keys(found).find((id) => sameModel(id, m)));
+  for (const [m, l] of Object.entries(p.models ?? {})) {
+    if (!RESERVED_MODEL_KEYS.has(m)) models[m] = { ...found[listedAs(m) ?? m], ...l };
+  }
   const taken = [...Object.keys(models), ...(p.hide ?? []), ...elsewhere];
-  for (const [id, l] of Object.entries(found)) if (!taken.some((name) => sameModel(id, name))) models[id] = l;
-  return models;
+  for (const [id, l] of Object.entries(found)) if (!RESERVED_MODEL_KEYS.has(id) && !taken.some((name) => sameModel(id, name))) models[id] = l;
+  return { ...models };
 }
 
 /** Fills each provider's models with the merge rule above; a provider that cannot list keeps its hand-written ones.
  * `only` limits discovery to those provider ids (see referencedProviders): the rest keep their hand-written models. */
-export async function discoverModels(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[]): Promise<DeploymentConfig> {
+export async function discoverModels(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<DeploymentConfig> {
   const wanted = (id: string) => !only || only.includes(id);
   const written = (other: string) => Object.entries(deployment.providers).flatMap(([id, p]) => (id === other ? [] : Object.keys(p.models ?? {})));
   const providers = Object.fromEntries(await Promise.all(Object.entries(deployment.providers).map(async ([id, p]) => {
-    const found = wanted(id) ? await discover(id, p, fetchFn) : {};
+    const found = wanted(id) ? await discover(id, p, fetchFn, env) : {};
     return [id, { ...p, models: merged(p, found, written(id)) }] as const;
   })));
   return { ...deployment, providers };
@@ -255,7 +267,7 @@ export function readPermissionsMode(dir: string): PermissionsMode {
       if (isPermissionsMode(raw)) return raw;
     } catch { /* absent */ }
   }
-  return 'ask';
+  return 'auto';
 }
 
 /** Extracts the configured `judge.decisionModel` reference, if any. */

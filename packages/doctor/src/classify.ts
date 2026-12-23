@@ -37,8 +37,15 @@ export type ExtractOptions = {
 
 const MAX_EXCERPT = 280;
 const REPEATED_TOOL_THRESHOLD = 3;
-const CLASSIFIER_VERSION = 'v3';
-const HUMAN_REJECTION_RE = /^\s*Rejected by\s+[^:\n]+(?::|$)/;
+const CLASSIFIER_VERSION = 'v4';
+const ROUTINE_NOISE_PATTERNS: readonly RegExp[] = [
+  /^\s*Rejected by\s+[^:\n]+(?::|$)/,
+  /Tool\s+\S+\s+was interrupted/i,
+  /could not find the exact text in\b/i,
+  /not delivered;\s*[a-z0-9._-]+\s+v\d+:/i,
+  /(?:^|\b)[a-z][a-z0-9._-]+\.[a-z0-9._-]+\s+v\d+:\s*\d+%[^\n]*\bfailed:/i,
+  /does not match\s+[a-z][a-z0-9._-]+\.[a-z0-9._-]+\s*:/i,
+];
 
 type CanonicalPattern = {
   re: RegExp;
@@ -64,7 +71,7 @@ const CANONICAL_PATTERNS: CanonicalPattern[] = [
     title: (m) => `Missing command in sandbox: ${m[1]!}`,
   },
   {
-    re: /(?:cannot find (?:package|module)\s*['"`]|err_module_not_found[^\n]*?['"`])([^'"`\s):\]]+)/i,
+    re: /error\s+\[err_module_not_found\]:\s*cannot find (?:package|module)\s+['"`]((?![./])(?:@[a-z0-9._-]+\/)?[a-z0-9][a-z0-9._/-]*)['"`]/i,
     category: 'sandbox_env',
     severity: 'warn',
     key: (m) => `missing-module:${m[1]!.toLowerCase()}`,
@@ -105,9 +112,11 @@ const RULES: Array<{ re: RegExp; category: DiagnosticCategory; severity: Diagnos
   { re: /\b401\b|invalid_grant|token (?:has been )?expired|unauthorized|authentication failed|\b403\b.*(?:forbidden|permission|token|auth)/i, category: 'auth', severity: 'critical', label: 'Authentication or authorization failure' },
   { re: /compaction failed|model_error|context_length|token limit|summarization hit the token limit/i, category: 'model_fault', severity: 'critical', label: 'Model or compaction fault' },
   { re: /econnrefused|etimedout|enotfound|econnreset|socket hang up|fetch failed|\b50[234]\b|\b429\b|rate limit|bad gateway|service unavailable/i, category: 'connection', severity: 'warn', label: 'Upstream connection or rate-limit failure' },
-  { re: /err_module_not_found|cannot find (?:package|module)|node_modules|command not found|no such file or directory|enoent|eacces|permission denied/i, category: 'sandbox_env', severity: 'warn', label: 'Sandbox environment or missing dependency' },
+  { re: /\bcommand not found\b|author identity unknown|\beacces\b|permission denied/i, category: 'sandbox_env', severity: 'warn', label: 'Sandbox environment or missing dependency' },
   { re: /loop guard|unknown tool|repeated identical/i, category: 'loop_guard', severity: 'warn', label: 'Loop guard or unknown tool call' },
 ];
+
+const isRoutineNoise = (text: string) => ROUTINE_NOISE_PATTERNS.some((re) => re.test(text));
 
 const clip = (s: string, max = MAX_EXCERPT) => {
   const flat = s.replace(/\s+/g, ' ').trim();
@@ -137,6 +146,19 @@ function matchCanonical(tool: string, text: string): { category: DiagnosticCateg
   return undefined;
 }
 
+function matchRule(tool: string, text: string): { category: DiagnosticCategory; severity: DiagnosticSeverity; title: string } | undefined {
+  for (const rule of RULES) {
+    if (rule.re.test(text)) return { category: rule.category, severity: rule.severity, title: `${tool}: ${rule.label}` };
+  }
+  return undefined;
+}
+
+function matchKnownError(tool: string, text: string): { category: DiagnosticCategory; severity: DiagnosticSeverity; title: string } | undefined {
+  const canonical = matchCanonical(tool, text);
+  if (canonical) return { category: canonical.category, severity: canonical.severity, title: canonical.title };
+  return matchRule(tool, text);
+}
+
 /** Computes a deterministic 16-char fingerprint for an error class, tool and message. */
 export function fingerprintError(category: DiagnosticCategory, tool: string, text: string): string {
   const canonical = matchCanonical(tool, text);
@@ -146,12 +168,7 @@ export function fingerprintError(category: DiagnosticCategory, tool: string, tex
 
 /** Classifies an error snippet into a diagnostic category, severity and concise title. */
 export function classifyError(tool: string, text: string): { category: DiagnosticCategory; severity: DiagnosticSeverity; title: string } {
-  const canonical = matchCanonical(tool, text);
-  if (canonical) return { category: canonical.category, severity: canonical.severity, title: canonical.title };
-  for (const rule of RULES) {
-    if (rule.re.test(text)) return { category: rule.category, severity: rule.severity, title: `${tool}: ${rule.label}` };
-  }
-  return { category: 'tool_error', severity: 'warn', title: `${tool}: Tool error` };
+  return matchKnownError(tool, text) ?? { category: 'tool_error', severity: 'warn', title: `${tool}: Tool error` };
 }
 
 function entryTime(entry: ExportedTranscriptEntry, fallback: number): number {
@@ -189,6 +206,19 @@ function makeEvent(tool: string, text: string, seenAt: number, override?: { cate
   };
 }
 
+function transcriptToolEvent(
+  msg: NonNullable<ExportedTranscriptEntry['model']>[number],
+  seenAt: number,
+): { tool: string; text: string; event: DiagnosticEvent } | undefined {
+  if (!msg.isError) return undefined;
+  const tool = msg.toolName || 'tool';
+  const text = extractText(msg.content);
+  if (!text.trim() || isRoutineNoise(text)) return undefined;
+  const known = matchKnownError(tool, text);
+  if (tool === 'bash' && !known) return undefined;
+  return { tool, text, event: makeEvent(tool, text, seenAt, known) };
+}
+
 function extractTranscriptEvents(transcript: ExportedTranscriptEntry[], fallbackTs: number): DiagnosticEvent[] {
   const events: DiagnosticEvent[] = [];
   const toolFailCounts = new Map<string, { count: number; lastText: string; seenAt: number }>();
@@ -197,13 +227,11 @@ function extractTranscriptEvents(transcript: ExportedTranscriptEntry[], fallback
     if (entry.kind !== 'pi.tool-result') continue;
     const seenAt = entryTime(entry, fallbackTs);
     for (const msg of entry.model ?? []) {
-      if (!msg.isError) continue;
-      const tool = msg.toolName || 'tool';
-      const text = extractText(msg.content);
-      if (!text.trim() || HUMAN_REJECTION_RE.test(text)) continue;
-      events.push(makeEvent(tool, text, seenAt));
-      const prev = toolFailCounts.get(tool);
-      toolFailCounts.set(tool, { count: (prev?.count ?? 0) + 1, lastText: text, seenAt });
+      const hit = transcriptToolEvent(msg, seenAt);
+      if (!hit) continue;
+      events.push(hit.event);
+      const prev = toolFailCounts.get(hit.tool);
+      toolFailCounts.set(hit.tool, { count: (prev?.count ?? 0) + 1, lastText: hit.text, seenAt });
     }
   }
 

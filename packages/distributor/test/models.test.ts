@@ -214,32 +214,32 @@ test('a pick for a session with no directory on this host is a 400, not a server
   assert.match((await res.json()).detail, /has no directory on this host/);
 });
 
-test('permissions mode defaults to ask, updates globally and per session, and syncs live to session dirs', async () => {
+test('permissions mode defaults to auto, updates globally and per session, and syncs live to session dirs', async () => {
   const { dataDir, call } = await distributor((real) => ({ ...real, running: () => ['idle'] }));
   const dir = join(dataDir, sessionDirName('idle'));
 
   let row = await (await call('GET', '/sessions/idle')).json();
-  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'ask']);
-  assert.equal(readPermissionsMode(dir), 'ask');
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
+  assert.equal(readPermissionsMode(dir), 'auto');
 
   // Invalid values are rejected cleanly.
   assert.equal((await call('PATCH', '/settings', { defaultPermissions: 'yolo' })).status, 400);
   assert.equal((await call('PATCH', '/sessions/idle', { permissions: 'yolo' })).status, 400);
 
   // Global default syncs to running session dirs immediately.
-  assert.equal((await call('PATCH', '/settings', { defaultPermissions: 'auto' })).status, 200);
+  assert.equal((await call('PATCH', '/settings', { defaultPermissions: 'ask' })).status, 200);
   row = await (await call('GET', '/sessions/idle')).json();
-  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
-  assert.equal(readPermissionsMode(dir), 'auto');
-
-  // Per-session override beats global default and clears back on null.
-  row = await (await call('PATCH', '/sessions/idle', { permissions: 'ask' })).json();
-  assert.deepEqual([row.permissions, row.resolvedPermissions], ['ask', 'ask']);
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'ask']);
   assert.equal(readPermissionsMode(dir), 'ask');
 
-  row = await (await call('PATCH', '/sessions/idle', { permissions: null })).json();
-  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'auto']);
+  // Per-session override beats global default and clears back on null.
+  row = await (await call('PATCH', '/sessions/idle', { permissions: 'auto' })).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], ['auto', 'auto']);
   assert.equal(readPermissionsMode(dir), 'auto');
+
+  row = await (await call('PATCH', '/sessions/idle', { permissions: null })).json();
+  assert.deepEqual([row.permissions, row.resolvedPermissions], [undefined, 'ask']);
+  assert.equal(readPermissionsMode(dir), 'ask');
 });
 
 test('concurrent PATCH /settings calls serialize without losing either defaultModel or defaultPermissions', async () => {

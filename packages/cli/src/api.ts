@@ -1,5 +1,6 @@
 // The distributor's HTTP API as the CLI uses it: the same routes as packages/web/src/api.ts.
 import { randomUUID } from 'node:crypto';
+import type { ConfigSnapshot, ExtensionConfigView, MasterKeyStatus, ProviderConfigView, ProviderTestResult, SecretRef, SecretWrite } from '@quack/sdk';
 
 export class ApiError extends Error {
   status: number;
@@ -19,6 +20,11 @@ export type LedgerEntry = { kind: string; version: number; verdict?: Verdict | n
 export type AgentSummary = { name: string; version?: string | number };
 export type ViewItem = { entry?: { model?: Array<{ role: string; content: unknown }> } };
 export type Paged<K extends string, T> = Record<K, T[]> & { nextPageToken?: string };
+type GeneralConfigPatch = { defaultModel?: string; fallbackModel?: string; defaultPermissions?: 'auto' | 'ask' };
+type ProviderWrite = { name?: string; baseUrl: string; api?: string; capacity?: number; hide?: string[]; apiKey?: SecretWrite };
+type ProviderTestRequest = { id?: string; baseUrl?: string; api?: string; apiKey?: SecretWrite };
+type ExtensionConfigPatch = { values?: Record<string, unknown>; secrets?: Record<string, SecretWrite> };
+type ExtensionSearchHit = { name: string; version: string; description: string; author?: string; date?: string };
 type Frame = { type: string; error?: string; items?: unknown[]; live?: { run?: unknown }; artifacts?: LedgerEntry[]; submissionId?: string; status?: string };
 /** The paging every list of the Sessions API shares; `q` is Lucene, so values from people go through escapeTerm. */
 export type Page = { q?: string; orderBy?: string; pageSize?: string; pageToken?: string };
@@ -47,9 +53,10 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
   const path = (key: string) => `sessions/${encodeURIComponent(key)}`;
   const under = (key?: string) => (key ? `${path(key)}/` : '');
 
-  async function call<T = unknown>(route: string, method = 'GET', body?: object, token = adminToken): Promise<T> {
-    const headers = { ...(body && { 'content-type': 'application/json' }), ...(token && { authorization: `Bearer ${token}` }) };
-    const res = await fetch(`${root}/${route}`, { method, headers, body: body && JSON.stringify(body) }).catch((e: Error) => {
+  async function call<T = unknown>(route: string, method = 'GET', body?: object | null, token = adminToken): Promise<T> {
+    const hasBody = body !== undefined;
+    const headers = { ...(hasBody && { 'content-type': 'application/json' }), ...(token && { authorization: `Bearer ${token}` }) };
+    const res = await fetch(`${root}/${route}`, { method, headers, body: hasBody ? JSON.stringify(body) : undefined }).catch((e: Error) => {
       throw new ApiError(`cannot reach ${root}: ${e.cause instanceof Error ? e.cause.message : e.message}`, 0);
     });
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -94,6 +101,18 @@ export function client(root: string, adminToken?: string, socketMs = SOCKET_MS) 
     unloadExtension: (name: string, cascade = false): Promise<unknown> => call(`extensions/${encodeURIComponent(name)}/unload`, 'POST', { cascade }),
     installExtension: (spec: string, load = true): Promise<unknown> => call('extensions/install', 'POST', { spec, load }),
     removeExtension: (name: string, cascade = false): Promise<unknown> => call(`extensions/${encodeURIComponent(name)}${cascade ? '?cascade=true' : ''}`, 'DELETE'),
+    searchExtensions: (q: string): Promise<{ query: string; results: ExtensionSearchHit[] }> => call(`extensions/search?q=${encodeURIComponent(q)}`),
+    config: (): Promise<ConfigSnapshot> => call('config'),
+    updateGeneralConfig: (patch: GeneralConfigPatch): Promise<{ general: ConfigSnapshot['general'] }> => call('config/general', 'PATCH', patch),
+    saveProvider: (id: string, body: ProviderWrite): Promise<{ provider: ProviderConfigView }> => call(`config/providers/${encodeURIComponent(id)}`, 'PUT', body),
+    deleteProvider: (id: string): Promise<{ ok: true }> => call(`config/providers/${encodeURIComponent(id)}`, 'DELETE'),
+    testProvider: (body: ProviderTestRequest): Promise<ProviderTestResult> => call('config/providers/test', 'POST', body),
+    updateExtensionConfig: (name: string, patch: ExtensionConfigPatch): Promise<{ extension: ExtensionConfigView }> => call(`config/extensions/${encodeURIComponent(name)}`, 'PATCH', patch),
+    setSecret: (scope: string, key: string, body: SecretWrite): Promise<{ ok: true; ref: SecretRef }> => call(`config/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`, 'PUT', body),
+    deleteSecret: (scope: string, key: string): Promise<{ ok: true }> => call(`config/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`, 'DELETE'),
+    rotateMasterKey: (): Promise<{ masterKey: MasterKeyStatus }> => call('config/rotate-key', 'POST'),
+    completeOnboarding: (): Promise<{ onboardingNeeded: false }> => call('config/onboarding/complete', 'POST'),
+    exportConfig: (): Promise<Record<string, unknown>> => call('config/export'),
     version: (): Promise<unknown> => call('version'),
     /** Pending and past asks of one session, or of every session without a key. */
     asks: (p: Page, key?: string): Promise<Paged<'asks', AskSummary>> => call(`${under(key)}asks${query(p)}`),

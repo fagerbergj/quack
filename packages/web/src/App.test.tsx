@@ -752,12 +752,12 @@ test('the Settings page picks the theme: Dark persists, System clears it', async
   localStorage.clear();
   location.hash = '#/settings';
   render(<App />);
-  expect(await screen.findByRole('group', { name: 'Appearance' })).toBeInTheDocument();
-  expect(screen.getByRole('radio', { name: 'System' })).toBeChecked();
-  await userEvent.click(screen.getByRole('radio', { name: 'Dark' }));
+  const group = await screen.findByRole('group', { name: 'Appearance' });
+  expect(within(group).getByRole('button', { name: 'System' })).toHaveAttribute('aria-pressed', 'true');
+  await userEvent.click(within(group).getByRole('button', { name: 'Dark' }));
   expect(document.documentElement.dataset.theme).toBe('dark');
   expect(localStorage.getItem('quack:theme')).toBe('dark');
-  await userEvent.click(screen.getByRole('radio', { name: 'System' }));
+  await userEvent.click(within(group).getByRole('button', { name: 'System' }));
   expect(document.documentElement.dataset.theme).toBeUndefined();
   expect(localStorage.getItem('quack:theme')).toBeNull();
 });
@@ -766,7 +766,7 @@ const BUILD = { commit: 'abc1234def5678', builtAt: '2026-11-03T12:00:00Z' };
 
 test('About shows the short commit linked to GitHub and the build time', async () => {
   routes['GET /version'] = BUILD;
-  location.hash = '#/settings';
+  location.hash = '#/settings/system';
   render(<App />);
   const about = within(await screen.findByRole('region', { name: 'About' }));
   expect(about.getByRole('link', { name: 'abc1234' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/commit/abc1234def5678');
@@ -775,7 +775,7 @@ test('About shows the short commit linked to GitHub and the build time', async (
 
 test('About reads development build when the image carries no commit', async () => {
   routes['GET /version'] = { commit: null, builtAt: null };
-  location.hash = '#/settings';
+  location.hash = '#/settings/system';
   render(<App />);
   expect(await screen.findByText('quack v1 · development build')).toBeInTheDocument();
   expect(screen.queryByText(/^Built /)).toBeNull();
@@ -798,9 +798,9 @@ test('More lists the short commit on a phone', async () => {
 });
 
 test('a failed version fetch shows nothing', async () => {
-  location.hash = '#/settings';
+  location.hash = '#/settings/system';
   render(<App />);
-  expect(await screen.findByRole('group', { name: 'Appearance' })).toBeInTheDocument();
+  expect(await screen.findByRole('region', { name: 'Setup' })).toBeInTheDocument();
   await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => u === 'version')).toBe(true));
   expect(screen.queryByText(/quack v1/)).toBeNull();
   expect(screen.queryByRole('link', { name: /^[0-9a-f]{7}$/ })).toBeNull();
@@ -1844,7 +1844,7 @@ describe('bottom bar', () => {
   test('Settings changes it live: unticking drops a page, order moves, and a page left out is under More', async () => {
     phoneAt('#/settings');
     render(<App />);
-    await userEvent.click(screen.getByRole('button', { name: 'Move Sleeper up' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Move Sleeper up' }));
     expect(tabs()).toEqual(['Home', 'Sessions', 'Sleeper', 'Artifacts', 'More']);
     await userEvent.click(screen.getByRole('checkbox', { name: 'Sessions' }));
     expect(tabs()).toEqual(['Home', 'Sleeper', 'Artifacts', 'More']);
@@ -1861,7 +1861,7 @@ describe('bottom bar', () => {
     const top = () => [...rail.querySelectorAll(':scope > a')].map((l) => l.textContent);
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents']);
     expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Schedules', 'Contracts', 'Mockups', 'Evals', 'Memory', 'Google', 'Doctor', 'Extensions', 'Settings']);
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Sessions' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Sessions' }));
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents', 'Sessions']);
   });
 
@@ -1877,7 +1877,7 @@ describe('bottom bar', () => {
   test('allows three pages and no more', async () => {
     phoneAt('#/settings');
     render(<App />);
-    expect(screen.getByRole('checkbox', { name: 'reMarkable' })).toBeDisabled();
+    expect(await screen.findByRole('checkbox', { name: 'reMarkable' })).toBeDisabled();
     await userEvent.click(screen.getByRole('checkbox', { name: 'Artifacts' }));
     expect(screen.getByRole('checkbox', { name: 'reMarkable' })).toBeEnabled();
     await userEvent.click(screen.getByRole('checkbox', { name: 'reMarkable' }));
@@ -1897,7 +1897,7 @@ describe('bottom bar', () => {
     phoneAt('#/settings');
     render(<App />);
     expect(tabs()).toEqual(['Home', 'Sessions', 'Artifacts', 'Sleeper', 'More']);
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Sleeper' }));
+    await userEvent.click(await screen.findByRole('checkbox', { name: 'Sleeper' }));
     expect(tabs()).toEqual(['Home', 'Sessions', 'Artifacts', 'More']);
   });
 });

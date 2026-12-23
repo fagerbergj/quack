@@ -1,6 +1,18 @@
-import type { ExtensionManifest, PageRoute } from '@quack/sdk';
+import type { ConfigFieldDef, ExtensionManifest, PageRoute } from '@quack/sdk';
 import { createEvalApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
+
+const EVAL_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
+  {
+    key: 'maxConcurrency',
+    label: 'Max concurrent replays',
+    description: 'Maximum evaluation sessions replayed in parallel.',
+    kind: 'number',
+    section: 'essential',
+    default: 2,
+    aliases: ['concurrency', 'parallel', 'slots'],
+  },
+];
 
 // Operator routes behind Authentik/tailnet, matching schedules and contracts.
 const EVAL_PAGES: PageRoute[] = [
@@ -43,6 +55,7 @@ export const manifest: ExtensionManifest = {
   name: 'eval',
   description: 'Replays recorded sessions to benchmark models and prompts',
   settings: settingsProblems,
+  configSchema: EVAL_CONFIG_SCHEMA,
   pages: EVAL_PAGES,
   emits: [
     { type: 'eval.run.completed', description: 'Evaluation run completed or failed', fields: ['runId', 'suiteId', 'name', 'track', 'status', 'total', 'completed', 'failed', 'passed', 'passRate'] },

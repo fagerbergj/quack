@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { decideApproval, answerQuestion } from './api.ts';
 import { navigation, signInStuck } from './auth.ts';
 import { askTag, syncNotifications } from './notifications.ts';
-import { Settings } from './Settings.tsx';
+import { NotificationsSetting } from './NotificationsSetting.tsx';
 
 const source = readFileSync(resolve(__dirname, '../public/sw.js'), 'utf8');
 
@@ -131,7 +131,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 test('Settings tells a Safari tab on iPhone to install instead of offering a toggle', async () => {
   vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
-  render(<Settings />);
+  render(<NotificationsSetting />);
   expect(await screen.findByText(/add quack to your Home Screen/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Turn on' })).toBeNull();
 });
@@ -154,7 +154,7 @@ function settings(server: Fetch, browser: Browser = {}) {
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration, register: browser.register, ready: Promise.resolve(reg) } });
   const calls: Array<[string, RequestInit | undefined]> = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => (url.startsWith('push/') ? (calls.push([url, init]), server(url, init)) : new Response(JSON.stringify({ models: [] }))));
-  render(<Settings />);
+  render(<NotificationsSetting />);
   return { calls, subscription };
 }
 

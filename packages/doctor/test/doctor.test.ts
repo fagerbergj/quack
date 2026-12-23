@@ -17,8 +17,10 @@ test('classifyError and fingerprintError group volatile error messages into stab
 
   assert.equal(classifyError('gmail_search', '401 Unauthorized: invalid_grant token has been expired').category, 'auth');
   assert.equal(classifyError('gmail_search', '401 Unauthorized: invalid_grant token has been expired').severity, 'critical');
+  assert.equal(classifyError('github', 'HTTP 403 Forbidden: token lacks permission').category, 'auth');
   assert.equal(classifyError('web_fetch', 'fetch failed: connect ECONNREFUSED 10.213.0.3:3128').category, 'connection');
   assert.equal(classifyError('bash', "Error [ERR_MODULE_NOT_FOUND]: Cannot find package '@quack/sdk' in repo/node_modules").category, 'sandbox_env');
+  assert.equal(classifyError('bash', "EACCES: permission denied, open '/etc/hosts'").category, 'sandbox_env');
   assert.equal(classifyError('model', 'Compaction failed: Summarization hit the token limit').category, 'model_fault');
 });
 
@@ -27,7 +29,7 @@ test('extractDiagnostics catches silent successes, failed steps, judge outages, 
     session: { key: 'research:silent-1', agent: 'quack', title: 'Silent test', lastActivity: '2026-12-22T12:00:00Z' },
     transcript: [
       { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required: insufficient credits' }] }] },
-      { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'bash', isError: true, content: [{ type: 'text', text: 'ls: cannot access repo/node_modules: No such file or directory' }] }] },
+      { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'bash', isError: true, content: [{ type: 'text', text: "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'react' imported from /session/repo/index.ts" }] }] },
       { kind: 'pi.tool-result', ts: 1700000002500, model: [{ role: 'toolResult', toolName: 'read', isError: false, content: [{ type: 'text', text: 'if (res.status === 401 || res.status === 402) return "error";' }] }] },
       { kind: 'pi.tool-result', ts: 1700000003000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
       { kind: 'pi.tool-result', ts: 1700000004000, model: [{ role: 'toolResult', toolName: 'web_fetch', isError: true, content: [{ type: 'text', text: 'HTTP 502 Bad Gateway' }] }] },
@@ -45,6 +47,7 @@ test('extractDiagnostics catches silent successes, failed steps, judge outages, 
   assert.ok(res.events.some((e) => e.category === 'connection' && e.tool === 'web_fetch'));
   assert.ok(res.events.some((e) => e.category === 'loop_guard' && e.tool === 'web_fetch'));
   assert.ok(res.events.some((e) => e.category === 'judge_outage'));
+  assert.ok(res.events.some((e) => e.category === 'tool_error' && e.title === 'judge:research.report: Revision limit reached'));
   assert.ok(res.events.some((e) => e.category === 'model_fault'));
 });
 
@@ -305,33 +308,45 @@ test('openDoctorDb reconciles stale occurrences on rescan and classifyError grou
   assert.equal(fmt.title, 'github.review format check failed');
 });
 
-test('extractDiagnostics ignores intentional human approval rejections even when notes mention billing or 402', () => {
-  const res = extractDiagnostics({
-    session: { key: 'mockups:doctor-1', agent: 'quack', title: 'Mockup revision', lastActivity: '2026-12-22T12:00:00Z' },
+test('extractDiagnostics ignores routine coding noise while surfacing real sandbox, outage, and limit-reached faults', () => {
+  const errEntry = (ts: number, toolName: string, text: string) => ({
+    kind: 'pi.tool-result',
+    ts,
+    model: [{ role: 'toolResult', toolName, isError: true, content: [{ type: 'text', text }] }],
+  });
+  const noisy = extractDiagnostics({
+    session: { key: 'coding:noise-1', agent: 'quack', title: 'Routine iteration', lastActivity: '2026-12-22T12:00:00Z' },
     transcript: [
-      {
-        kind: 'pi.tool-result',
-        ts: 1700000001000,
-        model: [{
-          role: 'toolResult',
-          toolName: 'submit_mockup',
-          isError: true,
-          content: [{ type: 'text', text: 'Rejected by tailnet: Revise v2 — billing and 402 copy looks jargony. ```mockup-review []```' }],
-        }],
-      },
-      {
-        kind: 'pi.tool-result',
-        ts: 1700000002000,
-        model: [{
-          role: 'toolResult',
-          toolName: 'deliver_artifact',
-          isError: true,
-          content: [{ type: 'text', text: 'Rejected by operator: quota card is too wide' }],
-        }],
-      },
+      errEntry(1700000001000, 'submit_mockup', 'Rejected by tailnet: Revise v2 — billing and 402 copy looks jargony. ```mockup-review []```'),
+      errEntry(1700000002000, 'deliver_artifact', 'Rejected by operator: quota card is too wide'),
+      errEntry(1700000003000, 'bash', 'Tool bash was interrupted by user'),
+      errEntry(1700000004000, 'edit', '<harness> [error] Could not find the exact text in src/app.ts'),
+      errEntry(1700000005000, 'deliver', 'Not delivered; github.pr v1: 73% failed'),
+      errEntry(1700000006000, 'submit_review', 'github.review v2: 69% (github.reviewer@23), failed: - missed check'),
+      errEntry(1700000007000, 'submit_review', 'artifacts/review.md does not match github.review: - missing Findings'),
+      errEntry(1700000008000, 'bash', "packages/foo/src/bar.ts:12: const p = 'node_modules/pkg';"),
+      errEntry(1700000009000, 'bash', 'ls: cannot access repo/node_modules: No such file or directory'),
+      errEntry(1700000010000, 'bash', "fatal: unable to resolve revision 'origin/main'"),
+      errEntry(1700000011000, 'bash', "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/session/workspace/repo/dist/app.js' imported from /session/workspace/repo/index.ts"),
+      errEntry(1700000012000, 'bash', "Error [ERR_MODULE_NOT_FOUND]: Cannot find module './helper.ts' imported from /session/workspace/repo/index.ts"),
     ],
     artifacts: [],
   }, { outcome: 'succeeded' });
-  assert.equal(res.events.length, 0);
-  assert.equal(res.silentSuccess, false);
+  assert.equal(noisy.events.length, 0);
+  assert.equal(noisy.silentSuccess, false);
+
+  const real = extractDiagnostics({
+    session: { key: 'coding:real-1', agent: 'quack', title: 'Real sandbox faults', lastActivity: '2026-12-22T12:00:00Z' },
+    transcript: [
+      errEntry(1700000020000, 'bash', 'Author identity unknown\n*** Please tell me who you are. Run git config user.email'),
+      errEntry(1700000021000, 'bash', '/bin/bash: line 2: curl: command not found'),
+      errEntry(1700000022000, 'bash', "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'react' imported from /session/repo/index.ts"),
+    ],
+    artifacts: [],
+  }, { outcome: 'succeeded' });
+  assert.equal(real.silentSuccess, true);
+  assert.deepEqual(
+    real.events.filter((e) => e.category === 'sandbox_env').map((e) => e.title),
+    ['Git author identity not configured', 'Missing command in sandbox: curl', 'Missing module in sandbox: react'],
+  );
 });

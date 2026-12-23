@@ -1,7 +1,30 @@
-import { deferredFromConfig, type ExtensionManifest } from '@quack/sdk';
+import { deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
 import { createDoctorApp, doctorSettingsProblems } from './app.ts';
 import { DOCTOR_REPORT_KIND, doctorReportKind } from './report.ts';
 import { doctorSessionExtensions } from './tools.ts';
+
+const DOCTOR_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
+  {
+    key: 'windowHours',
+    label: 'Summary window (hours)',
+    description: 'Default lookback window in hours for doctor summaries and incident lists (1-720).',
+    kind: 'number',
+    section: 'essential',
+    default: 168,
+    placeholder: '168',
+    aliases: ['diagnostics', 'healthcheck', 'lookback'],
+  },
+  {
+    key: 'maxConcurrency',
+    label: 'Scanner concurrency',
+    description: 'Maximum concurrent background session scan workers (1-4).',
+    kind: 'number',
+    section: 'advanced',
+    default: 2,
+    placeholder: '2',
+    aliases: ['workers', 'scan speed'],
+  },
+];
 
 /** Session diagnostics and integration healthcheck extension: passive error collector, live probes, and `doctor.report` artifacts. */
 export const manifest: ExtensionManifest = {
@@ -10,6 +33,7 @@ export const manifest: ExtensionManifest = {
   requires: ['memory'],
   listen: ['run.ended'],
   settings: doctorSettingsProblems,
+  configSchema: DOCTOR_CONFIG_SCHEMA,
   emits: [
     {
       type: 'doctor.incident',

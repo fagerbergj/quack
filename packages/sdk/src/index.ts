@@ -25,3 +25,22 @@ export { createLoadSkillTool, loadSkillsDir, parseSkillMarkdown, skillsExtension
 export { evalNow, evalNowMs } from './clock.ts';
 export { formatGraphMermaid, resolvePluginGraph, transitiveDependents, transitiveRequirements, type EdgeKind, type ExtensionGraphView, type ExtensionNodeView, type PluginGraphEdge, type PluginGraphNode, type PluginGraphResult } from './graph.ts';
 export { isPublicAddress, publicLookup } from './net.ts';
+export {
+  isDeniedEnvVar,
+  validateConfigValue,
+  validateSecretWrite,
+  type ConfigCategory,
+  type ConfigFieldDef,
+  type ConfigFieldKind,
+  type ConfigSnapshot,
+  type ExtensionConfigHookContext,
+  type ExtensionConfigView,
+  type MasterKeyStatus,
+  type ProviderConfigView,
+  type ProviderModelDef,
+  type ProviderTestResult,
+  type SecretRef,
+  type SecretRegistryEntry,
+  type SecretSource,
+  type SecretWrite,
+} from './config-schema.ts';
