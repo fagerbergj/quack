@@ -24,9 +24,9 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test('each notebook shows its ingest state, and only changed ones start selected', async () => {
+test('each notebook shows its ingest state, complete header counts, and only changed ones start selected', async () => {
   render(<Remarkable rows={undefined} />);
-  expect(await screen.findByText('2 changed since last ingest')).toBeInTheDocument();
+  expect(await screen.findByText('1 failed · 2 changed · 2 new')).toBeInTheDocument();
   for (const [name, label] of [['Campaign Notes', 'Changed'], ['Fresh pad', 'New'], ['Broken pad', 'Ingest failed']]) {
     expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByText(label)).toBeInTheDocument();
   }
@@ -36,12 +36,75 @@ test('each notebook shows its ingest state, and only changed ones start selected
   expect(screen.getByText('2 selected')).toBeInTheDocument();
 });
 
-test('a failed notebook keeps its error behind a disclosure', async () => {
+test('a failed notebook shows its error inline with a direct Retry button', async () => {
+  const user = userEvent.setup();
   render(<Remarkable rows={undefined} />);
   await screen.findByText('Broken pad');
-  const details = screen.getByText('Details').closest('details')!;
-  expect(details).not.toHaveAttribute('open');
-  expect(within(details).getByText('distributor answered 500')).toBeInTheDocument();
+  const row = screen.getByLabelText('Select Broken pad').closest('li')!;
+  expect(row.querySelector('details')).toBeNull();
+  expect(within(row).getByText('distributor answered 500')).toBeInTheDocument();
+
+  const retryBtn = within(row).getByRole('button', { name: 'Retry Broken pad' });
+  await user.click(retryBtn);
+  const post = calls.find(([, i]) => i?.method === 'POST')!;
+  expect(post[0]).toBe('apps/remarkable/ingest');
+  expect(JSON.parse(post[1]!.body as string)).toEqual({ ids: ['c'] });
+  // Unrelated pre-selected changed notebooks remain selected after retrying a single failed notebook.
+  expect(screen.getByText('2 selected')).toBeInTheDocument();
+});
+
+test('FolderRow rolls up recursive failed, changed, and ingesting counts and header shows all active states', async () => {
+  const nestedTree = [
+    {
+      id: 'work',
+      name: 'Work',
+      folder: true,
+      modified: '',
+      children: [
+        nb('w1', 'Standup', 'changed'),
+        {
+          id: 'projects',
+          name: 'Projects',
+          folder: true,
+          modified: '',
+          children: [
+            nb('p1', 'Spec', 'failed', { error: 'timeout' }),
+            nb('p2', 'Roadmap', 'ingesting'),
+          ],
+        },
+      ],
+    },
+    {
+      id: 'archive',
+      name: 'Archive',
+      folder: true,
+      modified: '',
+      children: [nb('a1', 'Old', 'current'), nb('a2', 'Unread', 'new')],
+    },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ tree: nestedTree }), { status: 200 })));
+  render(<Remarkable rows={undefined} />);
+  expect(await screen.findByText('1 failed · 1 changed · 1 ingesting · 1 new')).toBeInTheDocument();
+
+  const workBtn = screen.getByRole('button', { name: /Work/ });
+  expect(within(workBtn).getByText('1 failed')).toBeInTheDocument();
+  expect(within(workBtn).getByText('1 changed')).toBeInTheDocument();
+  expect(within(workBtn).getByText('1 ingesting')).toBeInTheDocument();
+
+  const archiveBtn = screen.getByRole('button', { name: /Archive/ });
+  expect(within(archiveBtn).queryByText(/failed|changed|ingesting/)).toBeNull();
+});
+
+test('breadcrumbs, transcript links, and retry controls meet minimum target sizing', async () => {
+  const user = userEvent.setup();
+  render(<Remarkable rows={undefined} />);
+  await screen.findByText('Campaign Notes');
+  for (const link of screen.getAllByRole('link', { name: /View (?:transcript|session)/ })) {
+    expect(link.className).toContain('min-h-8');
+  }
+  await user.click(screen.getByRole('button', { name: /Personal/ }));
+  const rootCrumb = within(screen.getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'My files' });
+  expect(rootCrumb.className).toContain('min-h-8');
 });
 
 test('folders navigate by breadcrumb chips and selection survives the move', async () => {
@@ -90,6 +153,9 @@ test('status reports failed or new notebooks instead of saying everything is up 
   render(<Remarkable rows={undefined} />);
   expect(await screen.findByText('1 failed · 1 new')).toBeInTheDocument();
   expect(screen.queryByText('Everything is up to date')).toBeNull();
+  const row = screen.getByLabelText('Select Broken pad').closest('li')!;
+  expect(within(row).getByText('Ingest failed.')).toBeInTheDocument();
+  expect(within(row).getByRole('button', { name: 'Retry Broken pad' })).toBeInTheDocument();
 });
 
 test('remarkable.transcript artifact renders readable document pages instead of raw JSON', () => {

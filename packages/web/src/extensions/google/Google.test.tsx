@@ -155,4 +155,116 @@ describe('Google extension page', () => {
     render(<Google />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Google is not enabled on this server.');
   });
+
+  test('surfaces errored account count in PageHeader, renders an above-the-fold alert before the dashboard, and offers direct Reconnect buttons', async () => {
+    const user = userEvent.setup();
+    const assignSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
+
+    render(<Google />);
+    await screen.findByText('me@gmail.com');
+
+    expect(screen.getByText(/2 connected accounts/)).toHaveTextContent('2 connected accounts · 1 needs reconnect');
+
+    const banner = screen.getByRole('region', { name: 'Account connection issues' });
+    const dashboard = screen.getByRole('region', { name: 'Daily dashboard' });
+    expect(banner.compareDocumentPosition(dashboard) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(banner).toHaveTextContent(/work@corp\.com needs reconnection/);
+    expect(banner).toHaveTextContent(/briefings may be incomplete or stale/i);
+
+    await user.click(within(banner).getByRole('button', { name: 'Reconnect' }));
+    expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
+
+    assignSpy.mockClear();
+    const erroredRow = screen.getByText('work@corp.com').closest('li')!;
+    await user.click(within(erroredRow).getByRole('button', { name: 'Reconnect work@corp.com' }));
+    expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
+
+    const healthyRow = screen.getByText('me@gmail.com').closest('li')!;
+    expect(within(healthyRow).queryByRole('button', { name: /Reconnect/ })).toBeNull();
+  });
+
+  test('renders nickname-first display, human-readable Google OAuth scopes, and connectedAt date with graceful fallbacks', async () => {
+    const connectedMs = Date.UTC(2026, 3, 15, 12);
+    routes['GET /apps/google/status'] = {
+      configured: true,
+      missingEnv: [],
+      redirectUri: 'https://quack.test/apps/google/auth/callback',
+      accounts: [
+        {
+          email: 'me@gmail.com',
+          label: 'Personal',
+          scopes: [
+            'https://www.googleapis.com/auth/userinfo.email',
+            'https://www.googleapis.com/auth/gmail.modify',
+            'https://www.googleapis.com/auth/gmail.settings.basic',
+            'https://www.googleapis.com/auth/calendar.events',
+            'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+            'https://www.googleapis.com/auth/calendar.freebusy',
+          ],
+          connectedAt: connectedMs,
+          lastError: null,
+          isDefault: true,
+        },
+        {
+          email: 'reader@corp.com',
+          label: '',
+          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
+          connectedAt: connectedMs,
+          lastError: null,
+          isDefault: false,
+        },
+        {
+          email: 'minimal@corp.com',
+          label: 'Minimal',
+          scopes: [],
+          connectedAt: 0,
+          lastError: null,
+          isDefault: false,
+        },
+      ],
+    };
+
+    render(<Google />);
+    expect(await screen.findByText('3 connected accounts')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Account connection issues' })).toBeNull();
+
+    const personalRow = screen.getByText('me@gmail.com').closest('li')!;
+    expect(within(personalRow).getByText('Personal').className).toContain('font-semibold');
+    expect(within(personalRow).getByText('me@gmail.com').className).toContain('text-xs');
+    expect(within(personalRow).getByText('Gmail & Calendar · Connected Apr 15, 2026 · writes require approval')).toBeInTheDocument();
+
+    const readerRow = screen.getByText('reader@corp.com').closest('li')!;
+    expect(within(readerRow).getByText('reader@corp.com').className).toContain('font-semibold');
+    expect(within(readerRow).getByText('Gmail (read-only) · Connected Apr 15, 2026 · writes require approval')).toBeInTheDocument();
+
+    const minimalRow = screen.getByText('minimal@corp.com').closest('li')!;
+    expect(within(minimalRow).getByText('writes require approval')).toBeInTheDocument();
+    expect(within(minimalRow).queryByText(/1970/)).toBeNull();
+  });
+
+  test('lists multiple errored accounts in header and above-the-fold banner with individual Reconnect buttons', async () => {
+    const user = userEvent.setup();
+    const assignSpy = vi.fn();
+    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
+    routes['GET /apps/google/status'] = {
+      configured: true,
+      missingEnv: [],
+      redirectUri: 'https://quack.test/apps/google/auth/callback',
+      accounts: [
+        { ...ACCOUNTS[0]!, lastError: 'Token revoked' },
+        { ...ACCOUNTS[1]!, lastError: 'Google session expired' },
+      ],
+    };
+
+    render(<Google />);
+    await screen.findByText('me@gmail.com');
+    expect(screen.getByText(/2 connected accounts/)).toHaveTextContent('2 connected accounts · 2 need reconnect');
+
+    const banner = screen.getByRole('region', { name: 'Account connection issues' });
+    expect(banner).toHaveTextContent(/2 accounts need reconnection/);
+    expect(banner).toHaveTextContent(/personal \(me@gmail\.com\), work@corp\.com/);
+    await user.click(within(banner).getByRole('button', { name: 'Reconnect personal' }));
+    expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=me%40gmail.com');
+  });
 });
