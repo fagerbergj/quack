@@ -74,10 +74,20 @@ function RowMenu({ title, href, remove }: { title: string; href?: string; remove
   );
 }
 
-// A shape with no words has only its expression, and a tooltip needs a hover, so on touch its one word opens the expression in place.
+// A shape with no words has only its expression; toggling reveals it in place for keyboard, touch, and screen readers.
 function Reveal({ short, full }: { short: string; full: string }) {
   const [open, setOpen] = useState(false);
-  return <button type="button" aria-hidden="true" tabIndex={-1} onClick={() => setOpen(!open)} className="relative z-10 cursor-pointer border-0 bg-transparent p-0 text-inherit [font:inherit]">{open ? full : short}</button>;
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-label={open ? `Hide cron expression ${full}` : `Show cron expression: ${full}`}
+      onClick={() => setOpen(!open)}
+      className="focus-ring relative z-10 inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-1 text-inherit [font:inherit] hover:underline"
+    >
+      {open ? full : short}
+    </button>
+  );
 }
 
 function Detail({ s }: { s: ScheduleItem }) {
@@ -90,7 +100,7 @@ function Detail({ s }: { s: ScheduleItem }) {
     <span className="truncate text-[12.5px] text-muted">
       <span title={rawTarget}>{who}</span> · <span title={full} className="text-accent-ink">
         <svg width="12" height="12" className="mr-1 inline align-[-1px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={REPEAT} /></svg>
-        {named ? <span aria-hidden="true">{short}</span> : <Reveal short={short} full={full} />}<span className="sr-only">{full}</span>
+        {named ? <><span aria-hidden="true">{short}</span><span className="sr-only">{full}</span></> : <Reveal short={short} full={full} />}
       </span>
       {s.lastRun && <span> · last ran {WHEN.format(new Date(s.lastRun))}</span>}
     </span>

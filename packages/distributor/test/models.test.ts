@@ -252,3 +252,51 @@ test('concurrent PATCH /settings calls serialize without losing either defaultMo
   const final = await (await call('GET', '/settings')).json();
   assert.deepEqual(final, { defaultModel: 'local/big', defaultPermissions: 'auto' });
 });
+
+test('POST /invocations?model= persists the model pick before launching a brand-new session and refuses unavailable models', async () => {
+  const [dataDir, agentsDir] = [await temp(), await temp()];
+  await mkdir(join(agentsDir, 'quack'));
+  await writeFile(join(agentsDir, 'quack', 'agent.json'), JSON.stringify({ name: 'quack', version: 1, extensions: {} }));
+  const seen: Array<{ key: string; choice: ReturnType<typeof readModelChoice>; url: string }> = [];
+  const upstream = createServer((req, res) => {
+    seen.at(-1)!.url = req.url ?? '';
+    res.writeHead(202, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ status: 'accepted' }));
+  });
+  await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
+  cleanups.push(() => void upstream.close());
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
+  const launch: Launch = async ({ key, dir }) => {
+    seen.push({ key, choice: readModelChoice(dir), url: '' });
+    return { url: upstreamUrl, token: 't', stop: async () => {}, onExit: () => {} };
+  };
+  const models = sessionModels({ dataDir, deployment, fetch: listing });
+  const driver = sessionHost({ dataDir, agentsDir, defaultModel: async () => (await models.list()).defaultModel }, launch);
+  const server = createDistributor(driver, { proxySecret: PROXY_SECRET, models, setTimer: () => () => {}, now: () => 0 });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  cleanups.push(() => void server.close());
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const post = (path: string, body: unknown) =>
+    fetch(`${base}${path}`, { method: 'POST', headers: { ...PERSON, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+  // Unavailable or malformed model is refused before creating a directory or launching a process.
+  const bad = await post('/sessions/home%3Amain/invocations?agent=quack&model=local%2Fnope', { input: 'hi' });
+  assert.equal(bad.status, 400);
+  assert.equal(seen.length, 0);
+  await assert.rejects(stat(join(dataDir, sessionDirName('home:main'))));
+
+  const malformed = await post('/sessions/home%3Amain/invocations?agent=quack&model=no-slash', { input: 'hi' });
+  assert.equal(malformed.status, 400);
+
+  // Unknown agent cleans up the pre-created model directory instead of leaving an orphan.
+  const missingAgent = await post('/sessions/home%3Aorphan/invocations?agent=ghost&model=local%2Fbig', { input: 'hi' });
+  assert.equal(missingAgent.status, 404);
+  await assert.rejects(stat(join(dataDir, sessionDirName('home:orphan'))));
+
+  // Valid model is written before launch so the first run executes on local/big, and `model` is stripped before forwarding.
+  const ok = await post('/sessions/home%3Amain/invocations?agent=quack&model=local%2Fbig', { input: 'hello' });
+  assert.equal(ok.status, 202);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0], { key: 'home:main', choice: { session: 'local/big', default: 'local/hand' }, url: '/invocations' });
+});

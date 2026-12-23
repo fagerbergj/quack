@@ -235,7 +235,18 @@ test('a cron schedule says its cadence in a word or two; the time and zone are i
   await cadence('weekly', 'Every Monday', 'Every Monday at 9:00 America/New_York');
   await cadence('weekdays', 'Weekdays', 'Weekdays at 7:30 America/New_York');
   await cadence('daily', 'Every day', 'Every day at 8:00 UTC');
-  await cadence('odd', 'Repeats', '*/15 * * * * (UTC)');
+
+  const oddRow = await row('odd');
+  const reveal = within(oddRow).getByRole('button', { name: 'Show cron expression: */15 * * * * (UTC)' });
+  expect(reveal).not.toHaveAttribute('aria-hidden');
+  expect(reveal).not.toHaveAttribute('tabindex', '-1');
+  expect(reveal).toHaveAttribute('aria-expanded', 'false');
+  expect(reveal.className).toContain('min-h-7');
+  expect(reveal).toHaveTextContent('Repeats');
+  await userEvent.click(reveal);
+  expect(reveal).toHaveAttribute('aria-expanded', 'true');
+  expect(reveal).toHaveAccessibleName('Hide cron expression */15 * * * * (UTC)');
+  expect(reveal).toHaveTextContent('*/15 * * * * (UTC)');
 });
 
 test('a DELETE that fails during the tab-close flush is named on the next visit', async () => {
@@ -573,6 +584,9 @@ test('Trigger graph shows live status and supports inline editing while preservi
   expect(nodeBtn).toHaveTextContent('2/3 rounds');
   fireEvent.click(nodeBtn);
   expect(graph).toHaveTextContent('ci:acme/widgets#42 (2/3)');
+  const clearBtn = within(graph).getByRole('button', { name: 'Clear selection' });
+  expect(clearBtn.className).toContain('min-h-7');
+  expect(clearBtn.className).toContain('px-2');
 
   await userEvent.click(within(graph).getByRole('button', { name: 'Edit trigger' }));
   const maxInput = within(graph).getByLabelText('Max rounds');

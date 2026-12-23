@@ -685,12 +685,23 @@ test('lists artifacts with their check status and failing criteria', async () =>
   // The pane starts collapsed; Open on an older line expands it to that version, and Follow newest jumps to the latest.
   expect(screen.queryByRole('region', { name: 'Review' })).toBeNull();
   expect(section).not.toHaveTextContent('final review');
+  expect(within(items[0]).queryByText('Viewing')).toBeNull();
+  expect(within(items[1]).queryByText('Viewing')).toBeNull();
   await userEvent.click(within(items[0]).getByRole('button', { name: /^Open Review v1/ }));
   const pane = screen.getByRole('region', { name: 'Review' });
   expect(within(pane).getByText('draft one')).toBeInTheDocument();
   expect(within(pane).getByRole('button', { name: /^Version: v1, failed checks/ })).toBeInTheDocument();
+  expect(within(items[0]).getByText('Viewing')).toHaveAttribute('aria-current', 'true');
+  expect(within(items[1]).queryByText('Viewing')).toBeNull();
+  expect(within(items[1]).getByRole('button', { name: /^Open Review v2/ })).toBeInTheDocument();
   await userEvent.click(within(pane).getByRole('button', { name: 'Follow the newest version' }));
   expect(within(pane).getByText('final review')).toBeInTheDocument();
+  expect(within(items[0]).queryByText('Viewing')).toBeNull();
+  expect(within(items[0]).getByRole('button', { name: /^Open Review v1/ })).toBeInTheDocument();
+  expect(within(items[1]).getByText('Viewing')).toHaveAttribute('aria-current', 'true');
+  await userEvent.click(within(pane).getByRole('button', { name: 'Close Review' }));
+  expect(within(items[1]).queryByText('Viewing')).toBeNull();
+  expect(within(items[1]).getByRole('button', { name: /^Open Review v2/ })).toBeInTheDocument();
 });
 test('the artifact pane copies the raw content, and its status is an icon with a name, not a word', async () => {
   const writeText = vi.fn(async () => undefined);

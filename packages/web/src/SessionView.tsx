@@ -4,7 +4,7 @@ import { DeleteDialog, RenameDialog } from './Housekeeping.tsx';
 import { ApprovalCards, useApprovals } from './Approvals.tsx';
 import { SessionQuestions } from './Questions.tsx';
 import { SessionFailures } from './Failures.tsx';
-import { artifactName } from './Artifacts.tsx';
+import { artifactName, ledgerId } from './Artifacts.tsx';
 import { CheckProgress, liveChecks, progressLabel } from './CheckResult.tsx';
 import { SessionKeyContext, type StudioProps } from './extension.ts';
 import { ArtifactView, paneVersions } from './ArtifactPane.tsx';
@@ -107,7 +107,8 @@ function usePane(sessionKey: string, items: SealedArtifact[], approvals: Approva
   const headerToggle: ArtifactToggle | undefined = !studio && shown && !tabbed
     ? { label: `${paneOpen ? 'Hide' : 'Show'} ${label}`, open: paneOpen, toggle }
     : undefined;
-  return { studio, label, paneOpen, tabbed, headerToggle, toggleRef, tab, setTab, open, close, focus, setFocus, shown, asks, id, panel, send: steer, busy: running && !asks.owned.length };
+  const viewingId = paneOpen && !tabbed && shown ? ledgerId(shown.a) : undefined;
+  return { studio, label, paneOpen, tabbed, viewingId, headerToggle, toggleRef, tab, setTab, open, close, focus, setFocus, shown, asks, id, panel, send: steer, busy: running && !asks.owned.length };
 }
 type Live = ReturnType<typeof usePane>;
 
@@ -155,6 +156,8 @@ function JumpToLatest({ away, onClick }: { away: boolean; onClick: () => void })
   return <button type="button" aria-label="Jump to latest" title="Jump to latest" onClick={onClick} className={`${iconBtn} pointer-events-auto self-end bg-soft shadow-lift ring-1 ring-line-strong`}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></button>;
 }
 
+const backLink = (key: string) => (key.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: '#/sessions', label: 'Sessions' });
+
 // Below lg the chat fills the width on its tab and hides on the other; from lg it is a resizable column when the pane is open.
 const chatClass = (live: Live) => [live.paneOpen && 'lg:w-(--chat-w) lg:max-w-[calc(100%-360px)] lg:min-w-[320px] lg:flex-none', live.label && live.tab !== 'chat' && 'max-lg:hidden'].filter(Boolean).join(' ');
 
@@ -182,7 +185,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
   const chat = chatClass(live);
   return (
     <div style={paneStyle} className="group/pane flex h-(--ws-h) min-h-0 flex-col lg:h-auto lg:flex-1">
-      <Header sessionKey={sessionKey} name={name} back={sessionKey.startsWith('home:') ? { href: '#/', label: 'Home' } : { href: '#/sessions', label: 'Sessions' }} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show}>
+      <Header sessionKey={sessionKey} name={name} back={backLink(sessionKey)} status={status} tone={tone} spend={spend ?? view.spend} archived={manage?.archived} artifact={live.headerToggle} artifactRef={live.toggleRef} onDetails={details.show}>
         <More link={externalLink(sessionKey)} running={state === 'open' && view.running} onAbort={abort} manage={manage && { archived: manage.archived, exportHref: exportUrl(sessionKey), rename: () => setDialog('rename'), remove: () => setDialog('delete'), archive: () => { void archiveSession(sessionKey, !manage.archived).then(manage.changed, (e: Error) => setError(e.message)); } }} />
       </Header>
       {manage && dialog === 'rename' && <RenameDialog current={name.full} save={(t) => renameSession(sessionKey, t).then(manage.changed)} onClose={() => setDialog(null)} />}
@@ -194,7 +197,7 @@ export function SessionView({ sessionKey, agent, name, spend, manage, about }: {
             <div ref={bottom.content} className="flex min-w-0 flex-col gap-5 [overflow-wrap:anywhere] [&_pre]:max-w-full [&_pre]:overflow-x-auto">
               {error && <p role="alert" className="m-0 rounded-xl border border-danger-line bg-danger-bg/60 px-3.5 py-2.5 text-[13px] text-danger">{error}</p>}
               <SessionKeyContext value={sessionKey}>
-                <Transcript view={view} meta={meta} load={load} artifacts={items} autoApproved={standing.autoApproved} running={tone === 'run'} onOpen={live.open} markOf={markOf} />
+                <Transcript view={view} meta={meta} load={load} artifacts={items} autoApproved={standing.autoApproved} running={tone === 'run'} viewingId={live.viewingId} onOpen={live.open} markOf={markOf} />
               </SessionKeyContext>
               <ApprovalCards sessionKey={sessionKey} title={name.text} items={live.asks.cards} decide={pending.decide} />
               {/* A studio pane answers its session's questions above the contract, so the chat does not repeat them. */}

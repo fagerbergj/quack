@@ -1,9 +1,10 @@
 import { Waiting } from './Waiting.tsx';
 import { escapeTerm } from '@quack/sdk/query';
 import { useRef, useState, type SubmitEvent } from 'react';
-import { listSessions, startSession } from './api.ts';
+import { listSessions, setSessionModel, startSession } from './api.ts';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
 import { look, titleOf } from './kinds.ts';
+import { DraftModelPicker, ModelPicker } from './ModelPicker.tsx';
 import { Pond } from './Pond.tsx';
 import { Needs } from './Needs.tsx';
 import { age, group, pendingInput, type Row } from './sessions.ts';
@@ -16,8 +17,9 @@ const HOME_AGENT = 'quack';
 export const HOME_KEY = 'home:main';
 
 // The text waits for the session's socket to open.
-function Ask({ failed }: { failed: boolean }) {
+function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
   const [input, setInput] = useState('');
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
   const attach = useAttachments();
   const paste = usePaste();
   const [error, setError] = useState('');
@@ -36,12 +38,15 @@ function Ask({ failed }: { failed: boolean }) {
   };
   const start = async () => {
     let text = draft;
+    const draftModel = !hasHome && pickedModel ? pickedModel : undefined;
     try {
       if (!(await listSessions(`key:${escapeTerm(HOME_KEY)}`)).length) {
         // The distributor refuses a socket for an unknown key, so the first message creates the session; its images follow over the socket.
         if (!draft) return setError('Write a message to start the conversation.');
-        await startSession(HOME_KEY, HOME_AGENT, draft);
+        await startSession(HOME_KEY, HOME_AGENT, draft, draftModel);
         text = '';
+      } else if (draftModel) {
+        await setSessionModel(HOME_KEY, draftModel);
       }
     } catch (err) {
       return setError(err instanceof Error ? err.message : String(err));
@@ -68,11 +73,14 @@ function Ask({ failed }: { failed: boolean }) {
         />
         <Pending attach={attach} />
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-        <div className="flex items-center justify-between">
-        <AttachButton attach={attach} />
-        <button type="submit" disabled={!draft && !attach.images.length} aria-label="Send" className="grid size-11 cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
-        </button>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1">
+            <AttachButton attach={attach} />
+            {hasHome ? <ModelPicker sessionKey={HOME_KEY} /> : <DraftModelPicker value={pickedModel} onChange={setPickedModel} />}
+          </div>
+          <button type="submit" disabled={!draft && !attach.images.length} aria-label="Send" className="grid size-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" /></svg>
+          </button>
         </div>
       </div>
     </form>
@@ -108,10 +116,11 @@ function Running({ rows, now }: { rows: Row[]; now: number }) {
 
 export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; error: string; now: number; reload: () => void }) {
   const g = group(rows ?? []);
+  const hasHome = Boolean(rows?.some((r) => r.key === HOME_KEY));
   return (
     <div className="mx-auto flex w-full max-w-[640px] flex-col gap-6 px-4 py-6 lg:py-12">
-      <Ask failed={g.needs.some((r) => r.failures.length > 0)} />
-      {rows?.some((r) => r.key === HOME_KEY) && <a href={`#/s/${encodeURIComponent(HOME_KEY)}`} className="grid min-h-11 place-items-center self-start text-[13.5px] text-link no-underline">Open conversation</a>}
+      <Ask failed={g.needs.some((r) => r.failures.length > 0)} hasHome={hasHome} />
+      {hasHome && <a href={`#/s/${encodeURIComponent(HOME_KEY)}`} className="grid min-h-11 place-items-center self-start text-[13.5px] text-link no-underline">Open conversation</a>}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       <Needs rows={rows ?? []} now={now} reload={reload} />
       <Running rows={g.running} now={now} />

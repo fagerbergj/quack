@@ -1,6 +1,6 @@
 // Session models: what the deployment's providers offer, the Settings default, and each session's own pick, all kept in the data dir.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { isModelRef } from '@quack/catalog';
@@ -107,12 +107,26 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
     },
     sessionModel: (key: string): Promise<string | undefined> => readFile(join(sessionDir(key), MODEL_FILE), 'utf8').then((t) => t.trim() || undefined, () => undefined),
     /** Records the session's pick for its next run (null clears it); a string is why the model is refused. */
-    async setSessionModel(key: string, model: string | null): Promise<string | undefined> {
-      if (!(await stat(sessionDir(key)).catch(() => null))) return `session ${key} has no directory on this host, so it has nowhere to keep a model`;
-      if (model === null) { await rm(join(sessionDir(key), MODEL_FILE), { force: true }); return undefined; }
+    async setSessionModel(key: string, model: string | null, options?: { createDir?: boolean }): Promise<string | undefined> {
+      const dir = sessionDir(key);
+      if (model === null) {
+        if (!(await stat(dir).catch(() => null))) return `session ${key} has no directory on this host, so it has nowhere to keep a model`;
+        await rm(join(dir, MODEL_FILE), { force: true });
+        return undefined;
+      }
       const why = await refusal(model);
       if (why) return why;
-      await writeAside(join(sessionDir(key), MODEL_FILE), model);
+      if (!(await stat(dir).catch(() => null))) {
+        if (!options?.createDir) return `session ${key} has no directory on this host, so it has nowhere to keep a model`;
+        await mkdir(dir, { recursive: true });
+      }
+      await writeAside(join(dir, MODEL_FILE), model);
+    },
+    /** Removes a pre-created model pick if session creation fails before binding an agent. */
+    async discardUnboundModel(key: string): Promise<void> {
+      const dir = sessionDir(key);
+      await rm(join(dir, MODEL_FILE), { force: true }).catch(() => {});
+      await rmdir(dir).catch(() => {});
     },
     sessionPermissions: (key: string): Promise<PermissionsMode | undefined> =>
       readFile(join(sessionDir(key), PERMISSIONS_FILE), 'utf8').then((t) => (isPermissionsMode(t.trim()) ? (t.trim() as PermissionsMode) : undefined), () => undefined),

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Badge, Button, Card, Select, type BadgeTone } from '../../ui/index.ts';
+import { Badge, Button, Card, Segmented, Select, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { fetchComparisonMarkdown, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
@@ -14,6 +14,97 @@ const VERDICT_TONE: Record<ComparisonReport['verdict'], BadgeTone> = {
 };
 
 type DiffTarget = { caseId: string; title: string; base: EvalSessionRecord; cand: EvalSessionRecord };
+type CaseFilter = 'all' | 'regressed' | 'improved' | 'unchanged' | 'other';
+
+const isStandardStatus = (s: string) => s === 'regressed' || s === 'improved' || s === 'unchanged';
+const ROW_BTN = 'focus-ring inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-1.5 text-xs underline hover:bg-soft';
+
+function deltaStyle(raw: number | null, higherIsBetter: boolean): { arrow: string; tone: string } {
+  if (raw == null || raw === 0 || !Number.isFinite(raw)) return { arrow: '', tone: 'text-ink-2' };
+  const up = raw > 0;
+  const good = higherIsBetter ? up : !up;
+  return { arrow: up ? '▲ ' : '▼ ', tone: good ? 'font-medium text-success' : 'font-medium text-danger' };
+}
+
+function CaseStatus({ status }: { status: string }) {
+  if (status === 'regressed') return <span className="font-medium text-danger"><span aria-hidden="true">▼ </span>regressed</span>;
+  if (status === 'improved') return <span className="font-medium text-success"><span aria-hidden="true">▲ </span>improved</span>;
+  if (status === 'flaky') return <span className="font-medium text-warning">flaky</span>;
+  return <span>{status}</span>;
+}
+
+function CaseComparisonSection({ cases, onInspect, onOpenDiff }: {
+  cases: ComparisonReport['cases'];
+  onInspect: (key: string) => void;
+  onOpenDiff: (caseId: string, title: string, baseKey: string, candKey: string) => void;
+}) {
+  const [filter, setFilter] = useState<CaseFilter>('all');
+  const counts = {
+    all: cases.length,
+    regressed: cases.filter((c) => c.status === 'regressed').length,
+    improved: cases.filter((c) => c.status === 'improved').length,
+    unchanged: cases.filter((c) => c.status === 'unchanged').length,
+    other: cases.filter((c) => !isStandardStatus(c.status)).length,
+  };
+  const visible = filter === 'all'
+    ? cases
+    : filter === 'other'
+      ? cases.filter((c) => !isStandardStatus(c.status))
+      : cases.filter((c) => c.status === filter);
+  const options: Array<readonly [CaseFilter, string]> = [
+    ['all', `All (${counts.all})`],
+    ['regressed', `Regressions (${counts.regressed})`],
+    ['improved', `Improvements (${counts.improved})`],
+    ['unchanged', `Unchanged (${counts.unchanged})`],
+    ...(counts.other > 0 ? [['other', `Flaky / other (${counts.other})`] as const] : []),
+  ];
+  return (
+    <div className="flex flex-col gap-2.5">
+      <Segmented label="Filter cases" value={filter} options={options} onChange={setFilter} />
+      {visible.length === 0 ? (
+        <p className="m-0 py-3 text-xs text-muted">No matching cases.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-line text-muted">
+                <th className="py-2 pr-3 font-medium">Case</th>
+                <th className="py-2 pr-3 font-medium">Status</th>
+                <th className="py-2 pr-3 font-medium">Base</th>
+                <th className="py-2 pr-3 font-medium">Cand</th>
+                <th className="py-2 pr-3 font-medium">Time</th>
+                <th className="py-2 font-medium">Sessions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {visible.map((c) => (
+                <tr key={c.caseId}>
+                  <td className="py-2.5 pr-3 font-medium text-ink">{c.title}</td>
+                  <td className="py-2.5 pr-3 text-muted">
+                    <CaseStatus status={c.status} />
+                    {c.candidateFailure && <Badge tone="danger" className="ml-1.5">{FAILURE_LABEL[c.candidateFailure] ?? c.candidateFailure}</Badge>}
+                  </td>
+                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.baselinePassRate, 1)}</td>
+                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.candidatePassRate, 1)}</td>
+                  <td className="py-2.5 pr-3 tabular-nums text-muted whitespace-nowrap">{fmtDuration(c.baselineActiveMs)} → {fmtDuration(c.candidateActiveMs)}</td>
+                  <td className="py-2.5">
+                    <div className="flex items-center gap-1">
+                      {c.baselineSessionKey && <button type="button" onClick={() => onInspect(c.baselineSessionKey!)} className={`${ROW_BTN} text-accent-ink`}>base</button>}
+                      {c.candidateSessionKey && <button type="button" onClick={() => onInspect(c.candidateSessionKey!)} className={`${ROW_BTN} text-accent-ink`}>cand</button>}
+                      {c.baselineSessionKey && c.candidateSessionKey && (
+                        <button type="button" onClick={() => onOpenDiff(c.caseId, c.title, c.baselineSessionKey!, c.candidateSessionKey!)} className={`${ROW_BTN} font-semibold text-ink`}>A/B diff</button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const FAILURE_LABEL: Record<string, string> = {
   timeout: 'timeout',
@@ -194,14 +285,14 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
       )}
 
       <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate, 1)} cand={fmtPct(report.candidate.summary.passRate, 1)} delta={fmtDelta(report.deltas.passRate, (n) => fmtPct(n, 1))} />
-        <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(2) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(2) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(2))} />
-        <MetricCard label="Active p50" base={fmtDuration(report.baseline.summary.medianActiveMs)} cand={fmtDuration(report.candidate.summary.medianActiveMs)} delta={fmtDelta(report.deltas.medianActiveMs, fmtDuration)} />
-        <MetricCard label="Total cost" base={fmtCost(report.baseline.summary.totalCostUsd)} cand={fmtCost(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtCost)} />
+        <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate, 1)} cand={fmtPct(report.candidate.summary.passRate, 1)} delta={fmtDelta(report.deltas.passRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.passRate} />
+        <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(2) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(2) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(2))} rawDelta={report.deltas.meanScore} />
+        <MetricCard label="Active p50" base={fmtDuration(report.baseline.summary.medianActiveMs)} cand={fmtDuration(report.candidate.summary.medianActiveMs)} delta={fmtDelta(report.deltas.medianActiveMs, fmtDuration)} rawDelta={report.deltas.medianActiveMs} higherIsBetter={false} />
+        <MetricCard label="Total cost" base={fmtCost(report.baseline.summary.totalCostUsd)} cand={fmtCost(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtCost)} rawDelta={report.deltas.costUsd} higherIsBetter={false} />
         {report.track === 'judge' && (
           <>
-            <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1, 1)} cand={fmtPct(report.candidate.summary.f1, 1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, (n) => fmtPct(n, 1))} />
-            <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate, 1)} cand={fmtPct(report.candidate.summary.escalationRate, 1)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, (n) => fmtPct(n, 1))} />
+            <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1, 1)} cand={fmtPct(report.candidate.summary.f1, 1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, (n) => fmtPct(n, 1))} rawDelta={report.deltas.f1} />
+            <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate, 1)} cand={fmtPct(report.candidate.summary.escalationRate, 1)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.escalationRate} higherIsBetter={false} />
           </>
         )}
       </div>
@@ -209,45 +300,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
       <StatsAndFailuresBar report={report} />
       <BlindAbBar report={report} models={models} onRefresh={onRefresh} onError={onError} />
 
-      {report.cases.length > 0 && (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-line text-muted">
-                <th className="py-2 pr-3 font-medium">Case</th>
-                <th className="py-2 pr-3 font-medium">Status</th>
-                <th className="py-2 pr-3 font-medium">Base</th>
-                <th className="py-2 pr-3 font-medium">Cand</th>
-                <th className="py-2 pr-3 font-medium">Time</th>
-                <th className="py-2 font-medium">Sessions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-line">
-              {report.cases.map((c) => (
-                <tr key={c.caseId}>
-                  <td className="py-2.5 pr-3 font-medium text-ink">{c.title}</td>
-                  <td className="py-2.5 pr-3 text-muted">
-                    <span>{c.status}</span>
-                    {c.candidateFailure && <Badge tone="danger" className="ml-1.5">{FAILURE_LABEL[c.candidateFailure] ?? c.candidateFailure}</Badge>}
-                  </td>
-                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.baselinePassRate, 1)}</td>
-                  <td className="py-2.5 pr-3 tabular-nums">{fmtPct(c.candidatePassRate, 1)}</td>
-                  <td className="py-2.5 pr-3 tabular-nums text-muted whitespace-nowrap">{fmtDuration(c.baselineActiveMs)} → {fmtDuration(c.candidateActiveMs)}</td>
-                  <td className="py-2.5">
-                    <div className="flex items-center gap-2.5">
-                      {c.baselineSessionKey && <button type="button" onClick={() => inspect(c.baselineSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">base</button>}
-                      {c.candidateSessionKey && <button type="button" onClick={() => inspect(c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs text-accent-ink underline">cand</button>}
-                      {c.baselineSessionKey && c.candidateSessionKey && (
-                        <button type="button" onClick={() => openDiff(c.caseId, c.title, c.baselineSessionKey!, c.candidateSessionKey!)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-ink underline">A/B diff</button>
-                      )}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {report.cases.length > 0 && <CaseComparisonSection cases={report.cases} onInspect={inspect} onOpenDiff={openDiff} />}
 
       {diff && (
         <AbDiffPanel
@@ -314,12 +367,17 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
   );
 }
 
-function MetricCard({ label, base, cand, delta }: { label: string; base: string; cand: string; delta: string }) {
+function MetricCard({ label, base, cand, delta, rawDelta, higherIsBetter = true }: {
+  label: string; base: string; cand: string; delta: string; rawDelta: number | null; higherIsBetter?: boolean;
+}) {
+  const { arrow, tone } = deltaStyle(rawDelta, higherIsBetter);
   return (
     <div className="rounded-xl border border-line bg-soft px-3 py-2.5">
       <div className="text-[11px] font-medium text-ink-2 uppercase">{label}</div>
       <div className="mt-0.5 text-[15px] font-semibold tabular-nums text-ink">{cand}</div>
-      <div className="text-[11px] tabular-nums text-ink-2">was {base} ({delta})</div>
+      <div className="text-[11px] tabular-nums text-ink-2">
+        was {base} (<span className={tone}>{arrow && <span aria-hidden="true">{arrow}</span>}{delta}</span>)
+      </div>
     </div>
   );
 }

@@ -1,7 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { Fail, fetchMock, routes, streamsOf, useHarness } from '../../test-harness.ts';
+import { Fail, fetchMock, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } from './format.ts';
 import { MatrixLauncher } from './SuitesTab.tsx';
@@ -248,12 +248,19 @@ describe('Evals', () => {
     }));
     expect(await screen.findByRole('status')).toHaveTextContent('Ran local/qwen: 1W/1T/0L (1 splits)');
 
-    fireEvent.click(screen.getByRole('button', { name: 'cand' }));
+    const candBtn = screen.getByRole('button', { name: 'cand' });
+    const baseBtn = screen.getByRole('button', { name: 'base' });
+    const diffBtn = screen.getByRole('button', { name: 'A/B diff' });
+    for (const btn of [baseBtn, candBtn, diffBtn]) {
+      expect(btn.className).toContain('min-h-7');
+      expect(btn.className).toContain('px-1.5');
+    }
+    fireEvent.click(candBtn);
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
     expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
     const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1);
-    fireEvent.click(screen.getByRole('button', { name: 'A/B diff' }));
+    fireEvent.click(diffBtn);
     expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
     expect(screen.getByText('Output A')).toBeInTheDocument();
     expect(screen.queryByText(/out$/)).not.toBeInTheDocument();
@@ -526,5 +533,137 @@ describe('Evals', () => {
     expect(agentInput).toHaveAttribute('list', 'eval-target-list');
     const options = Array.from(document.querySelectorAll('#eval-target-list option')).map((o) => o.getAttribute('value'));
     expect(options).toEqual(['quack', 'sleeper.lineup']);
+  });
+
+  test('ComparisonView filters cases by status bucket including Flaky / other and pairs delta colors with directional arrows', async () => {
+    routes['POST /apps/eval/comparisons'] = {
+      ...REPORT,
+      verdict: 'mixed',
+      deltas: { passRate: -0.25, meanScore: 0.15, costUsd: -0.002, medianActiveMs: 20, p90ActiveMs: 30, f1: 0.1, escalationRate: -0.05 },
+      cases: [
+        { caseId: 'c1', title: 'Case Regressed', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineActiveMs: 120, candidateActiveMs: 140 },
+        { caseId: 'c2', title: 'Case Improved', status: 'improved', baselinePassRate: 0, candidatePassRate: 1, baselineActiveMs: 200, candidateActiveMs: 150 },
+        { caseId: 'c3', title: 'Case Same', status: 'unchanged', baselinePassRate: 1, candidatePassRate: 1, baselineActiveMs: 100, candidateActiveMs: 100 },
+        { caseId: 'c4', title: 'Case Flaky', status: 'flaky', baselinePassRate: 0.5, candidatePassRate: 0.5, baselineActiveMs: 110, candidateActiveMs: 115 },
+        { caseId: 'c5', title: 'Case New', status: 'only-candidate', baselinePassRate: null, candidatePassRate: 1, baselineActiveMs: 0, candidateActiveMs: 90 },
+      ],
+    };
+    render(<Evals rows={undefined} />);
+    await screen.findByText('judge-suite');
+    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
+    const region = await screen.findByRole('region', { name: 'Comparison report' });
+
+    // Directional arrows pair with semantic colors for higher-is-better and lower-is-better metrics.
+    const passDelta = screen.getByText('-25.0%');
+    expect(passDelta.className).toContain('text-danger');
+    expect(passDelta.textContent).toContain('▼');
+    const scoreDelta = screen.getByText('+0.15');
+    expect(scoreDelta.className).toContain('text-success');
+    expect(scoreDelta.textContent).toContain('▲');
+    const costDelta = screen.getByText('-$0.002');
+    expect(costDelta.className).toContain('text-success');
+    expect(costDelta.textContent).toContain('▼');
+    const timeDelta = screen.getByText('+20ms');
+    expect(timeDelta.className).toContain('text-danger');
+    expect(timeDelta.textContent).toContain('▲');
+
+    expect(region).toHaveTextContent('▼ regressed');
+    expect(region).toHaveTextContent('▲ improved');
+
+    const group = screen.getByRole('group', { name: 'Filter cases' });
+    expect(group).toHaveTextContent('All (5)');
+    expect(group).toHaveTextContent('Regressions (1)');
+    expect(group).toHaveTextContent('Improvements (1)');
+    expect(group).toHaveTextContent('Unchanged (1)');
+    expect(group).toHaveTextContent('Flaky / other (2)');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Regressions (1)' }));
+    expect(screen.getByText('Case Regressed')).toBeInTheDocument();
+    expect(screen.queryByText('Case Improved')).toBeNull();
+    expect(screen.queryByText('Case Flaky')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Improvements (1)' }));
+    expect(screen.getByText('Case Improved')).toBeInTheDocument();
+    expect(screen.queryByText('Case Regressed')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Unchanged (1)' }));
+    expect(screen.getByText('Case Same')).toBeInTheDocument();
+    expect(screen.queryByText('Case Improved')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Flaky / other (2)' }));
+    expect(screen.getByText('Case Flaky')).toBeInTheDocument();
+    expect(screen.getByText('Case New')).toBeInTheDocument();
+    expect(screen.queryByText('Case Regressed')).toBeNull();
+  });
+
+  test('RatesTab shows live sample cost preview on desktop table and reflows to stacked cards on mobile', async () => {
+    // Desktop viewport: compact table + live cost preview (100k in * $1 + 100k cache * $0.1 + 20k out * $2 = $0.15).
+    render(<Evals rows={undefined} />);
+    await screen.findByText('judge-suite');
+    openMenuItem('Eval actions', 'Model rates');
+    expect(await screen.findByText('local/qwen')).toBeInTheDocument();
+    const table = screen.getByRole('table');
+    expect(table.className).toContain('hidden');
+    expect(table.className).toContain('sm:table');
+    expect(screen.getByText('$0.15')).toBeInTheDocument();
+
+    // Editing In $/1M updates the live estimate immediately so decimal typos are obvious before saving.
+    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '100' } });
+    expect(screen.getByText('$10.05')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Cache $/1M'), { target: { value: '10' } });
+    expect(screen.getByText('$11.04')).toBeInTheDocument();
+  });
+
+  test('RatesTab renders stacked labeled mobile cards with zero horizontal table on narrow viewports', async () => {
+    stubViewport(false);
+    render(<Evals rows={undefined} />);
+    await screen.findByText('judge-suite');
+    openMenuItem('Eval actions', 'Model rates');
+    expect(await screen.findByText('local/qwen')).toBeInTheDocument();
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByText('$0.15')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '20' } });
+    expect(screen.getByText('$0.51')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ outputPerMillion: 20 }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved');
+  });
+
+  test('RatesTab preserves unsaved edits when resizing across the 640px breakpoint', async () => {
+    let isWide = true;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('matchMedia', (q: string) => ({
+      get matches() { return q.includes('coarse') ? !isWide : isWide; },
+      addEventListener: (_: string, fn: () => void) => { listeners.add(fn); },
+      removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn); },
+    }));
+    const resizeTo = (wide: boolean) => act(() => {
+      isWide = wide;
+      listeners.forEach((fn) => fn());
+    });
+
+    render(<Evals rows={undefined} />);
+    await screen.findByText('judge-suite');
+    openMenuItem('Eval actions', 'Model rates');
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '4.5' } });
+    fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '12' } });
+    expect(screen.getByText('$0.70')).toBeInTheDocument();
+
+    // Cross below 640px into mobile cards: unsaved edits and live preview survive.
+    resizeTo(false);
+    expect(screen.queryByRole('table')).toBeNull();
+    expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
+    expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
+    expect(screen.getByText('$0.70')).toBeInTheDocument();
+
+    // Cross back above 640px into desktop table and save the preserved edits.
+    resizeTo(true);
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
+    expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ inputPerMillion: 4.5, outputPerMillion: 12 }));
   });
 });

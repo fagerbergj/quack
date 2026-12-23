@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { SessionNamingContext } from '../../extension.ts';
@@ -378,13 +378,18 @@ describe('Memory page', () => {
     await user.click(screen.getByRole('button', { name: 'Search' }));
 
     expect(await screen.findByText('Token refresh flow')).toBeInTheDocument();
-    expect(screen.getByText('Refresh tokens rotate on every silent renewal with a 30s grace window.')).toBeInTheDocument();
+    const snippetEl = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'Refresh tokens rotate on every silent renewal with a 30s grace window.');
+    expect(snippetEl).toBeInTheDocument();
+    const marks = Array.from(snippetEl.querySelectorAll('mark')).map((m) => m.textContent);
+    expect(marks).toEqual(['token']);
 
     const firstUrl = screen.getByRole('link', { name: 'docs.example.com/auth/tokens' });
     expect(firstUrl).toHaveAttribute('href', 'https://docs.example.com/auth/tokens');
     expect(firstUrl).toHaveAttribute('target', '_blank');
     expect(firstUrl).toHaveAttribute('rel', 'noreferrer');
-    expect(screen.getByRole('button', { name: '+1 more' })).toBeInTheDocument();
+    const moreUrlsBtn = screen.getByRole('button', { name: '+1 more' });
+    expect(moreUrlsBtn).toBeInTheDocument();
+    expect(moreUrlsBtn.className).toContain('min-h-7');
 
     await user.click(screen.getByRole('button', { name: '+1 more' }));
     expect(screen.getByRole('link', { name: 'blog.example.net/grace-window' })).toBeInTheDocument();
@@ -536,6 +541,50 @@ describe('Memory page', () => {
     );
     expect(await screen.findByRole('link', { name: 'Week 16 waivers' })).toBeInTheDocument();
     expect(screen.getByText(/Sleeper waivers/)).toBeInTheDocument();
+  });
+
+  test('highlights regex/HTML tokens safely with <mark>, enforces target size on Show full chunk, and copies chunks with feedback', async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    const longBody = `Line 1 of chunk.\n${'Verbatim detail sentence. '.repeat(25)}`;
+    const longChunks = makeChunkSeries(1, { 0: { heading: 'Long section', text: longBody } });
+    const xssHit = makeHit('hit-xss', {
+      snippet: 'Avoid <script>alert(1)</script> when matching C++ patterns.',
+    });
+    createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [makeSession('research:auth-1', { title: 'Auth architecture' })],
+      search: () => [xssHit],
+      chunks: (key, params) => serveClampedChunks(key, longChunks, params),
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Auth architecture' });
+
+    const input = screen.getByPlaceholderText('Search past sessions, reports, and notes...');
+    await user.type(input, '<script> C++');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+
+    const snippetEl = await screen.findByText((_, el) => el?.tagName === 'P' && el.textContent === xssHit.snippet);
+    expect(snippetEl.querySelector('script')).toBeNull();
+    expect(Array.from(snippetEl.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['<script>', 'C++']);
+
+    await user.click(screen.getByRole('button', { name: 'Read context' }));
+    const expandBtn = await screen.findByRole('button', { name: 'Show full chunk' });
+    expect(expandBtn.className).toContain('min-h-7');
+    expect(expandBtn.className).toContain('py-1');
+    await user.click(expandBtn);
+    expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
+
+    const copyBtn = screen.getByRole('button', { name: 'Copy chunk #0' });
+    expect(copyBtn.className).toContain('min-h-7');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    fireEvent.click(copyBtn);
+    expect(writeText).toHaveBeenCalledWith(longBody);
+    await vi.waitFor(() => expect(copyBtn).toHaveTextContent('Copied'));
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(copyBtn).toHaveTextContent('Copy');
   });
 });
 
