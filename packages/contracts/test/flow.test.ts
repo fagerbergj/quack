@@ -261,7 +261,7 @@ test('a draft seals on its code checks with no model call; the model checks run 
   assert.equal((await run).status, 'done');
   assert.ok(judge.asked > 0, 'the approve asked the judge model');
   const held = await checksOf(s, p.id);
-  assert.deepEqual([held.passed, held.detail.passed, held.detail.checks.find((c) => c.id === 'meets_intent')?.met], [true, true, true]);
+  assert.deepEqual([held.passed, held.detail.passed, held.detail.checks.find((c) => c.id === 'meets_intent')?.met], [true, true, 1]);
   assert.equal((await kindOf(s, 'contract.approved')).length, 1);
   await s.close();
 });

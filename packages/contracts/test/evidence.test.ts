@@ -70,7 +70,7 @@ test('the lifecycle spec asks the judge model each guarantee and the decision mo
   const { check, asked, metrics } = await judged(t, lifecycle, ['meets_intent'], () => 'no', { choice: 'yes', reason: 'the evidence shows it' });
   const ev = await evidenceOf(lifecycle);
   const k = check('meets_intent');
-  assert.deepEqual([k.id, k.met, metrics.clefSettled, metrics.escalated], ['meets_intent', true, 0, ev.guarantee.length]);
+  assert.deepEqual([k.id, k.met, metrics.clefSettled, metrics.escalated], ['meets_intent', 1, 0, ev.guarantee.length]);
   assert.deepEqual(Object.keys(ev), ['facts', 'guarantee'], 'no definition, purpose or non-goal scope is split');
   assert.equal(asked.length, 0);
 });

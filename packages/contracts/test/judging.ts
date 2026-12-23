@@ -17,10 +17,10 @@ export const evidenceOf = async (spec: ContractSpec) => (await builtOf(spec)).ev
 
 /** Judges `checks` with Clef answering by `pick`; the judge model answers every question it gets with `judge`, or, without one, gives
  * no reply, so a question that reached it would stay undecided. */
-export async function judged(t: TestContext, spec: ContractSpec, checks: string[], pick: (q: string) => string, judge?: { choice: string; reason: string }) {
+export async function judged(t: TestContext, spec: ContractSpec, checks: string[], pick: (q: string) => string, judge?: { choice: string; reason: string } | ((i: number) => { choice: string; reason: string })) {
   const models = createModels();
   const faux = fauxProvider({ provider: 'judge', models: [{ id: 'j' }] });
-  if (judge) faux.setResponses(Array.from({ length: 50 }, () => () => fauxAssistantMessage(JSON.stringify({ ...judge, confidence: 0.9 }))));
+  if (judge) faux.setResponses(Array.from({ length: 50 }, (_, i) => () => fauxAssistantMessage(JSON.stringify({ ...(typeof judge === 'function' ? judge(i) : judge), confidence: 0.9 }))));
   models.setProvider(faux.provider);
   const clef = await fakeClef(t, pick);
   models.setProvider(clef.provider);
@@ -33,5 +33,5 @@ export async function judged(t: TestContext, spec: ContractSpec, checks: string[
     { adapters: manifest.evalAdapters!, models, blobs, rateOf: () => undefined },
     'spec',
   );
-  return { check: (id: string) => verdict!.checks.find((k) => k.id === id)!, asked: clef.requests.flatMap((r) => Object.values(r.questions)), requests: clef.requests, metrics };
+  return { verdict: verdict!, check: (id: string) => verdict!.checks.find((k) => k.id === id)!, asked: clef.requests.flatMap((r) => Object.values(r.questions)), requests: clef.requests, metrics };
 }
