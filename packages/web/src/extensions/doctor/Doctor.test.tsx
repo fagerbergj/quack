@@ -159,6 +159,14 @@ describe('DoctorPage', () => {
     expect(exaProbeBtn).toHaveAttribute('aria-expanded', 'true');
     expect(screen.getByText(/env:exa · Error/)).toBeInTheDocument();
 
+    // Healthy probes collapse into a single expandable summary strip while failing probes remain visible.
+    expect(screen.queryByRole('button', { name: /Local models/i })).not.toBeInTheDocument();
+    const healthyStrip = screen.getByRole('button', { name: /1 healthy · local/i });
+    expect(healthyStrip).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(healthyStrip);
+    expect(healthyStrip).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /Local models/i })).toBeInTheDocument();
+
     // Filter panel holds status, severity, and search behind the funnel icon button.
     expect(screen.queryByPlaceholderText('Search issues…')).not.toBeInTheDocument();
     expect(screen.queryByRole('group', { name: 'Incident status' })).not.toBeInTheDocument();
@@ -266,6 +274,45 @@ describe('DoctorPage', () => {
     const links = screen.getAllByRole('link', { name: 'Update API key' });
     expect(links).toHaveLength(2);
     for (const link of links) expect(link).toHaveAttribute('href', '#/settings/secrets');
+  });
+
+  it('collapses all healthy probes into a single expandable summary strip even when every probe passes', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('apps/doctor/probe') && init?.method === 'POST') {
+        return new Response(JSON.stringify({
+          probes: [
+            { name: 'provider:local', status: 'ok', latencyMs: 11, detail: 'HTTP 200' },
+            { name: 'env:exa', status: 'ok', detail: 'set (env presence only)' },
+            { name: 'env:github', status: 'ok', detail: 'set (env presence only)' },
+            { name: 'env:google', status: 'ok', detail: 'set (env presence only)' },
+            { name: 'env:remarkable', status: 'ok', detail: 'set (env presence only)' },
+          ],
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/summary')) {
+        return new Response(JSON.stringify({
+          scannedSessions: 10, silentSuccessSessions: 0, openTotal: 0, openCritical: 0, openWarn: 0, openOperator: 0, openInternal: 0,
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/incidents')) {
+        return new Response(JSON.stringify({ incidents: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DoctorPage />);
+    const strip = await screen.findByRole('button', { name: /5 healthy · local, exa, github, google, remarkable/i });
+    expect(strip).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('button', { name: /Exa web search/i })).not.toBeInTheDocument();
+
+    fireEvent.click(strip);
+    expect(strip).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /^Local models/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Exa web search/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^GitHub/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Google/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^reMarkable/i })).toBeInTheDocument();
   });
 });
 

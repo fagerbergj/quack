@@ -595,6 +595,89 @@ describe('Memory page', () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(copyBtn).toHaveTextContent('Copy');
   });
+
+  test('supports multi-select source scopes and date presets/custom From-To filters with removable FilterChips', async () => {
+    const user = userEvent.setup();
+    vi.useFakeTimers({ now: new Date('2026-11-20T12:00:00Z'), toFake: ['Date'] });
+    const allSessions = [
+      makeSession('s:art', { title: 'Recent report', date: '2026-11-18', sourceKinds: ['artifact'] }),
+      makeSession('s:chat', { title: 'Mid month chat', date: '2026-11-10', sourceKinds: ['session'], artifactKinds: [] }),
+      makeSession('s:tool', { title: 'Old tool log', date: '2026-09-01', sourceKinds: ['tool_result'], artifactKinds: [] }),
+    ];
+    const allHits = [
+      makeHit('h1', { title: 'Artifact hit', sourceKind: 'artifact', date: '2026-11-18' }),
+      makeHit('h2', { title: 'Session hit', sourceKind: 'session', artifactKind: null, date: '2026-11-10' }),
+      makeHit('h3', { title: 'Tool hit', sourceKind: 'tool_result', artifactKind: 'bash', date: '2026-11-15' }),
+    ];
+    const api = createMockServer({
+      stats: () => makeStats(),
+      sessions: (params) => {
+        const kind = params.get('sourceKind');
+        return kind ? allSessions.filter((s) => s.sourceKinds.includes(kind as 'artifact' | 'session' | 'tool_result')) : allSessions;
+      },
+      search: (body) => {
+        return allHits.filter((h) => {
+          if (body.sourceKind && h.sourceKind !== body.sourceKind) return false;
+          if (typeof body.after === 'string' && h.date < body.after) return false;
+          if (typeof body.before === 'string' && h.date > body.before) return false;
+          return true;
+        });
+      },
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Recent report' });
+    expect(screen.getByRole('link', { name: 'Old tool log' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
+    const scopeGroup = screen.getByRole('group', { name: 'Archive scope' });
+    await user.click(within(scopeGroup).getByRole('button', { name: 'Artifacts' }));
+    await user.click(within(scopeGroup).getByRole('button', { name: 'Sessions' }));
+
+    // Multi-select (Artifacts + Sessions) keeps both and excludes tool-only sessions.
+    expect(screen.getByRole('link', { name: 'Recent report' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Mid month chat' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Old tool log' })).toBeNull();
+
+    // Date preset "Last 7 days" (since 2026-11-13) narrows archived sessions further.
+    const dateGroup = screen.getByRole('group', { name: 'Date range' });
+    await user.click(within(dateGroup).getByRole('button', { name: 'Last 7 days' }));
+    expect(screen.getByRole('link', { name: 'Recent report' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Mid month chat' })).toBeNull();
+
+    // Run search: multi-select omits single sourceKind and filters client-side, while passing `after`.
+    await user.type(screen.getByRole('searchbox', { name: 'Search archive' }), 'token');
+    await user.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByRole('link', { name: 'Artifact hit' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Tool hit' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Session hit' })).toBeNull();
+
+    // Custom From/To date range wires both `after` and `before` to POST /search.
+    fireEvent.change(screen.getByLabelText('From date'), { target: { value: '2026-11-01' } });
+    fireEvent.change(screen.getByLabelText('To date'), { target: { value: '2026-11-16' } });
+    expect(await screen.findByRole('link', { name: 'Session hit' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Artifact hit' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Tool hit' })).toBeNull();
+
+    const searchBodies = api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').map((c) => c.body);
+    expect(searchBodies[0]).toEqual({ query: 'token', mode: 'rrf', after: '2026-11-13' });
+    expect(searchBodies.at(-1)).toEqual({ query: 'token', mode: 'rrf', after: '2026-11-01', before: '2026-11-16' });
+
+    // Collapse panel and verify removable chips for both scopes and custom date range.
+    await user.click(screen.getByRole('button', { name: 'Filter memory (3 active)' }));
+    expect(screen.getByRole('button', { name: 'Remove filter: Scope: Artifacts' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Remove filter: Scope: Sessions' })).toBeInTheDocument();
+    const dateChip = screen.getByRole('button', { name: 'Remove filter: Date: 2026-11-01 – 2026-11-16' });
+    expect(dateChip).toBeInTheDocument();
+
+    // Removing the date chip clears the date filter and re-runs search without after/before.
+    await user.click(dateChip);
+    expect(screen.queryByRole('button', { name: /Remove filter: Date:/ })).toBeNull();
+    expect(api.calls.filter((c) => c.method === 'POST' && c.url === 'apps/memory/search').at(-1)?.body).toEqual({
+      query: 'token',
+      mode: 'rrf',
+    });
+  });
 });
 
 describe('memory extension transcript step labels', () => {

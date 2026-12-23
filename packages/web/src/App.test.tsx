@@ -1320,7 +1320,7 @@ test('a Home approval card reads its tool call from the ask, details behind a di
   render(<App />);
   expect(await screen.findByRole('button', { name: 'Approve gh:1' })).toBeInTheDocument();
   expect(screen.getByText('gh:1 wants to continue')).toBeInTheDocument();
-  expect(screen.getByText('Details').closest('details')).toHaveTextContent('branchmain');
+  expect(screen.getByText('Raw parameters').closest('details')).toHaveTextContent('branchmain');
   expect(screen.getByText('push')).not.toBeVisible();
 });
 

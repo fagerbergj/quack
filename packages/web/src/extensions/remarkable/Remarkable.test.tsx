@@ -178,3 +178,81 @@ test('remarkable.transcript artifact renders readable document pages instead of 
   expect(screen.getByRole('heading', { name: 'Switches' })).toBeInTheDocument();
   expect(screen.getByText('Label every patch port.')).toBeInTheDocument();
 });
+
+test('FolderRow renders recursive tri-state checkboxes that select/deselect nested notebooks without navigating in', async () => {
+  const user = userEvent.setup();
+  render(<Remarkable rows={undefined} />);
+  await screen.findByText('Campaign Notes');
+
+  // Personal contains 1 pre-selected changed notebook (Dice log) and 1 unselected nested notebook (DND/Maps) -> indeterminate.
+  const folderBox = screen.getByRole('checkbox', { name: 'Select folder Personal' }) as HTMLInputElement;
+  expect(folderBox.indeterminate).toBe(true);
+  expect(folderBox).toHaveAttribute('aria-checked', 'mixed');
+  expect(screen.getByText('2 selected')).toBeInTheDocument();
+
+  // Clicking the indeterminate checkbox selects every nested notebook in Personal (Dice log + Maps).
+  await user.click(folderBox);
+  expect(folderBox.indeterminate).toBe(false);
+  expect(folderBox).toBeChecked();
+  expect(screen.getByText('3 selected')).toBeInTheDocument();
+  // Still at root folder (did not navigate into Personal).
+  expect(screen.getByText('Campaign Notes')).toBeInTheDocument();
+
+  // Clicking again deselects every nested notebook in Personal, leaving only root Campaign Notes selected.
+  await user.click(folderBox);
+  expect(folderBox.indeterminate).toBe(false);
+  expect(folderBox).not.toBeChecked();
+  expect(screen.getByText('1 selected')).toBeInTheDocument();
+});
+
+test('Needs attention tab surfaces failed, changed, and ingesting notebooks across all nested folders in one flat list', async () => {
+  const user = userEvent.setup();
+  const nested = [
+    nb('a', 'Root changed', 'changed'),
+    nb('b', 'Root current', 'current'),
+    {
+      id: 'f1',
+      name: 'Work',
+      folder: true,
+      modified: '',
+      children: [
+        nb('c', 'Nested failed', 'failed', { error: 'OCR crashed' }),
+        nb('d', 'Nested fresh', 'new'),
+        {
+          id: 'f2',
+          name: 'Q4',
+          folder: true,
+          modified: '',
+          children: [nb('e', 'Deep ingesting', 'ingesting'), nb('f', 'Deep changed', 'changed')],
+        },
+      ],
+    },
+  ];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    calls.push([url, init]);
+    return new Response(JSON.stringify(init?.method === 'POST' ? { batch: 'x' } : { tree: nested }), { status: 200 });
+  }));
+
+  render(<Remarkable rows={undefined} />);
+  const attentionTab = await screen.findByRole('tab', { name: /Needs attention/ });
+  expect(within(attentionTab).getByText('4')).toBeInTheDocument();
+
+  await user.click(attentionTab);
+  // Surfaces failed, changed, and ingesting across nested folders while hiding current and new.
+  expect(screen.getByText('Nested failed')).toBeInTheDocument();
+  expect(screen.getByText('Root changed')).toBeInTheDocument();
+  expect(screen.getByText('Deep changed')).toBeInTheDocument();
+  expect(screen.getByText('Deep ingesting')).toBeInTheDocument();
+  expect(screen.queryByText('Root current')).toBeNull();
+  expect(screen.queryByText('Nested fresh')).toBeNull();
+
+  // Nested preselected changed notebook is directly visible and checked, with its folder path and session link.
+  const deepChanged = screen.getByLabelText('Select Deep changed');
+  expect(deepChanged).toBeChecked();
+  expect(within(deepChanged.closest('li')!).getByText(/Work \/ Q4/)).toBeInTheDocument();
+  const failedRow = screen.getByLabelText('Select Nested failed').closest('li')!;
+  expect(within(failedRow).getByText('OCR crashed')).toBeInTheDocument();
+  expect(within(failedRow).getByRole('link', { name: 'View session' })).toHaveAttribute('href', '#/s/remarkable%3Ac');
+  await user.click(within(failedRow).getByRole('button', { name: 'Retry Nested failed' }));
+  expect(calls.some(([u, i]) => u === 'apps/remarkable/ingest' && JSON.parse(i?.body as string).ids[0] === 'c')).toBe(true);
+});

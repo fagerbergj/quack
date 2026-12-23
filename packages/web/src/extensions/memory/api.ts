@@ -115,6 +115,8 @@ export const searchArchive = (body: {
   mode?: SearchMode;
   sourceKind?: SourceKind;
   artifactKind?: string;
+  after?: string;
+  before?: string;
   limit?: number;
 }) => postJson<SearchResponse>('/search', body);
 

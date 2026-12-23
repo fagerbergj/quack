@@ -28,12 +28,17 @@ import {
 import { backfillSummary, isNotMountedError, statsLeadParts } from './format.ts';
 import { SearchResults, SessionList } from './Results.tsx';
 
-type Scope = 'all' | SourceKind;
+type DatePreset = 'any' | '7d' | '30d' | '90d' | 'custom';
+type DateRangeState = { preset: DatePreset; after: string; before: string };
+type DateBounds = { after?: string; before?: string; invalid: boolean };
 
 const SESSION_LIMIT = 50;
 const POLL_MS = 2_500;
-const SCOPE_OPTIONS: ReadonlyArray<readonly [Scope, string]> = [
-  ['all', 'All'],
+const DAY_MS = 86_400_000;
+const EMPTY_SCOPES: ReadonlySet<SourceKind> = new Set();
+const EMPTY_DATE: DateRangeState = { preset: 'any', after: '', before: '' };
+
+const SOURCE_OPTIONS: ReadonlyArray<readonly [SourceKind, string]> = [
   ['artifact', 'Artifacts'],
   ['session', 'Sessions'],
   ['tool_result', 'Tool results'],
@@ -43,9 +48,19 @@ const MODE_OPTIONS: ReadonlyArray<readonly [SearchMode, string]> = [
   ['fts', 'Keyword'],
   ['vector', 'Semantic'],
 ];
-
-const SCOPE_LABELS: Record<Scope, string> = {
-  all: 'All',
+const DATE_PRESETS: ReadonlyArray<readonly [Exclude<DatePreset, 'custom'>, string]> = [
+  ['any', 'Any time'],
+  ['7d', 'Last 7 days'],
+  ['30d', 'Last 30 days'],
+  ['90d', 'Last 90 days'],
+];
+const PRESET_DAYS: Record<'7d' | '30d' | '90d', number> = { '7d': 7, '30d': 30, '90d': 90 };
+const DATE_PRESET_LABELS: Record<'7d' | '30d' | '90d', string> = {
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+  '90d': 'Last 90 days',
+};
+const SCOPE_LABELS: Record<SourceKind, string> = {
   artifact: 'Artifacts',
   session: 'Sessions',
   tool_result: 'Tool results',
@@ -56,15 +71,58 @@ const MODE_LABELS: Record<SearchMode, string> = {
   vector: 'Semantic',
 };
 
-const sourceKindOf = (scope: Scope): SourceKind | undefined => (scope === 'all' ? undefined : scope);
+const singleSourceKind = (scopes: ReadonlySet<SourceKind>): SourceKind | undefined =>
+  (scopes.size === 1 ? [...scopes][0] : undefined);
+
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+function toggleSourceScope(prev: ReadonlySet<SourceKind>, kind: SourceKind): ReadonlySet<SourceKind> {
+  const next = new Set(prev);
+  if (!next.delete(kind)) next.add(kind);
+  return next.size === SOURCE_OPTIONS.length ? EMPTY_SCOPES : next;
+}
+
+function resolveDateBounds(date: DateRangeState, nowMs = Date.now()): DateBounds {
+  if (date.preset === 'any') return { invalid: false };
+  if (date.preset === 'custom') {
+    const after = date.after || undefined;
+    const before = date.before || undefined;
+    return { after, before, invalid: Boolean(after && before && after > before) };
+  }
+  const after = new Date(nowMs - PRESET_DAYS[date.preset] * DAY_MS).toISOString().slice(0, 10);
+  return { after, invalid: false };
+}
+
+function dateChipLabel(date: DateRangeState): string | undefined {
+  if (date.preset === 'any') return undefined;
+  if (date.preset !== 'custom') return `Date: ${DATE_PRESET_LABELS[date.preset]}`;
+  if (date.after && date.before) return `Date: ${date.after} – ${date.before}`;
+  if (date.after) return `Date: From ${date.after}`;
+  if (date.before) return `Date: Until ${date.before}`;
+  return undefined;
+}
+
+function filterSessions(
+  sessions: ArchivedSession[] | undefined,
+  scopes: ReadonlySet<SourceKind>,
+  bounds: DateBounds,
+): ArchivedSession[] | undefined {
+  if (!sessions) return undefined;
+  if (scopes.size === 0 && !bounds.after && !bounds.before) return sessions;
+  return sessions.filter((s) => {
+    if (scopes.size > 0 && !s.sourceKinds.some((k) => scopes.has(k))) return false;
+    if (bounds.after && s.date < bounds.after) return false;
+    if (bounds.before && s.date > bounds.before) return false;
+    return true;
+  });
+}
 
 function formatLoadError(err: string): string {
   if (!err) return '';
   return isNotMountedError(err) ? 'Memory archive is not connected.' : `Memory archive is unavailable: ${err}`;
 }
 
-function useMemoryArchive(scope: Scope, showExcluded: boolean) {
+function useMemoryArchive(sourceKind: SourceKind | undefined, showExcluded: boolean) {
   const [stats, setStats] = useState<MemoryStats>();
   const [sessions, setSessions] = useState<ArchivedSession[]>();
   const [loadError, setLoadError] = useState('');
@@ -74,7 +132,6 @@ function useMemoryArchive(scope: Scope, showExcluded: boolean) {
 
   useEffect(() => {
     let alive = true;
-    const sourceKind = sourceKindOf(scope);
     Promise.all([
       getMemoryStats(),
       listArchivedSessions({ sourceKind, limit: SESSION_LIMIT, includeExcluded: showExcluded }),
@@ -93,7 +150,7 @@ function useMemoryArchive(scope: Scope, showExcluded: boolean) {
     return () => {
       alive = false;
     };
-  }, [scope, showExcluded, tick]);
+  }, [sourceKind, showExcluded, tick]);
 
   const running = stats?.backfill.running ?? false;
   useEffect(() => {
@@ -126,17 +183,26 @@ function useArchiveSearch(setActionError: (msg: string) => void) {
   const searchSeq = useRef(0);
 
   const runSearch = useCallback(
-    async (text: string, scope: Scope, mode: SearchMode) => {
+    async (text: string, scopes: ReadonlySet<SourceKind>, mode: SearchMode, date: DateRangeState) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      const bounds = resolveDateBounds(date);
+      if (bounds.invalid) return;
       const seq = ++searchSeq.current;
       setSearching(true);
       setActionError('');
       setActiveQuery(trimmed);
       try {
-        const sourceKind = sourceKindOf(scope);
-        const res = await searchArchive({ query: trimmed, mode, ...(sourceKind && { sourceKind }) });
-        if (seq === searchSeq.current) setHits(res.hits);
+        const sourceKind = singleSourceKind(scopes);
+        const res = await searchArchive({
+          query: trimmed,
+          mode,
+          ...(sourceKind && { sourceKind }),
+          ...(bounds.after && { after: bounds.after }),
+          ...(bounds.before && { before: bounds.before }),
+        });
+        const filtered = scopes.size > 1 ? res.hits.filter((h) => scopes.has(h.sourceKind)) : res.hits;
+        if (seq === searchSeq.current) setHits(filtered);
       } catch (err) {
         if (seq === searchSeq.current) setActionError(messageOf(err));
       } finally {
@@ -199,24 +265,122 @@ function OptionFilterRow<T extends string>({
   );
 }
 
+function ScopeFilterRow({
+  scopes,
+  onToggleScope,
+  onClearScopes,
+}: {
+  scopes: ReadonlySet<SourceKind>;
+  onToggleScope: (kind: SourceKind) => void;
+  onClearScopes: () => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+      <span className="w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Scope</span>
+      <div role="group" aria-label="Archive scope" className="flex flex-wrap items-center gap-1.5">
+        <ToggleChip active={scopes.size === 0} onToggle={onClearScopes}>
+          All
+        </ToggleChip>
+        {SOURCE_OPTIONS.map(([kind, text]) => (
+          <ToggleChip key={kind} active={scopes.has(kind)} onToggle={() => onToggleScope(kind)}>
+            {text}
+          </ToggleChip>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+const DATE_INPUT_CLS = 'focus-ring min-h-9 rounded-[10px] border border-line bg-canvas px-2.5 text-xs text-ink sm:min-h-[32px]';
+
+function DateFilterRow({
+  date,
+  dateInvalid,
+  onPresetChange,
+  onCustomChange,
+}: {
+  date: DateRangeState;
+  dateInvalid: boolean;
+  onPresetChange: (preset: Exclude<DatePreset, 'custom'>) => void;
+  onCustomChange: (field: 'after' | 'before', value: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-2">
+      <span className="w-14 flex-none pt-1 text-[11px] font-medium tracking-wider text-muted uppercase">Date</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-2">
+        <div role="group" aria-label="Date range" className="flex flex-wrap items-center gap-1.5">
+          {DATE_PRESETS.map(([preset, text]) => (
+            <ToggleChip key={preset} active={date.preset === preset} onToggle={() => onPresetChange(preset)}>
+              {text}
+            </ToggleChip>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+          <label className="inline-flex items-center gap-1.5">
+            <span>From</span>
+            <input
+              type="date"
+              aria-label="From date"
+              value={date.after}
+              onChange={(e) => onCustomChange('after', e.target.value)}
+              className={DATE_INPUT_CLS}
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5">
+            <span>To</span>
+            <input
+              type="date"
+              aria-label="To date"
+              value={date.before}
+              onChange={(e) => onCustomChange('before', e.target.value)}
+              className={DATE_INPUT_CLS}
+            />
+          </label>
+        </div>
+        {dateInvalid && (
+          <p role="alert" className="m-0 text-xs text-danger">
+            From date must be on or before To date.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function MemoryFilterPanel({
-  scope,
+  scopes,
   mode,
+  date,
+  dateInvalid,
   showExcluded,
-  onScopeChange,
+  onToggleScope,
+  onClearScopes,
   onModeChange,
+  onDatePresetChange,
+  onDateCustomChange,
   onToggleExcluded,
 }: {
-  scope: Scope;
+  scopes: ReadonlySet<SourceKind>;
   mode: SearchMode;
+  date: DateRangeState;
+  dateInvalid: boolean;
   showExcluded: boolean;
-  onScopeChange: (v: Scope) => void;
+  onToggleScope: (kind: SourceKind) => void;
+  onClearScopes: () => void;
   onModeChange: (v: SearchMode) => void;
+  onDatePresetChange: (preset: Exclude<DatePreset, 'custom'>) => void;
+  onDateCustomChange: (field: 'after' | 'before', value: string) => void;
   onToggleExcluded: () => void;
 }) {
   return (
     <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3 shadow-card">
-      <OptionFilterRow heading="Scope" groupLabel="Archive scope" value={scope} options={SCOPE_OPTIONS} onChange={onScopeChange} />
+      <ScopeFilterRow scopes={scopes} onToggleScope={onToggleScope} onClearScopes={onClearScopes} />
+      <DateFilterRow
+        date={date}
+        dateInvalid={dateInvalid}
+        onPresetChange={onDatePresetChange}
+        onCustomChange={onDateCustomChange}
+      />
       <OptionFilterRow heading="Mode" groupLabel="Search mode" value={mode} options={MODE_OPTIONS} onChange={onModeChange} />
       <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
         <span className="w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Archive</span>
@@ -230,38 +394,82 @@ function MemoryFilterPanel({
   );
 }
 
+function ActiveFilterChips({
+  scopes,
+  dateChip,
+  mode,
+  showExcluded,
+  onToggleScope,
+  onClearDate,
+  onResetMode,
+  onToggleExcluded,
+}: {
+  scopes: ReadonlySet<SourceKind>;
+  dateChip?: string;
+  mode: SearchMode;
+  showExcluded: boolean;
+  onToggleScope: (kind: SourceKind) => void;
+  onClearDate: () => void;
+  onResetMode: () => void;
+  onToggleExcluded: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {SOURCE_OPTIONS.filter(([k]) => scopes.has(k)).map(([k]) => (
+        <FilterChip key={k} label={`Scope: ${SCOPE_LABELS[k]}`} onRemove={() => onToggleScope(k)} />
+      ))}
+      {dateChip && <FilterChip label={dateChip} onRemove={onClearDate} />}
+      {mode !== 'rrf' && <FilterChip label={`Mode: ${MODE_LABELS[mode]}`} onRemove={onResetMode} />}
+      {showExcluded && <FilterChip label="Showing excluded" onRemove={onToggleExcluded} />}
+    </div>
+  );
+}
+
 function SearchToolbar({
   query,
-  scope,
+  scopes,
   mode,
+  date,
+  dateInvalid,
   searching,
   showClear,
   showExcluded,
   filtersOpen,
   onQueryChange,
-  onScopeChange,
+  onToggleScope,
+  onClearScopes,
   onModeChange,
+  onDatePresetChange,
+  onDateCustomChange,
+  onClearDate,
   onToggleExcluded,
   onToggleFilters,
   onSubmit,
   onClear,
 }: {
   query: string;
-  scope: Scope;
+  scopes: ReadonlySet<SourceKind>;
   mode: SearchMode;
+  date: DateRangeState;
+  dateInvalid: boolean;
   searching: boolean;
   showClear: boolean;
   showExcluded: boolean;
   filtersOpen: boolean;
   onQueryChange: (v: string) => void;
-  onScopeChange: (v: Scope) => void;
+  onToggleScope: (kind: SourceKind) => void;
+  onClearScopes: () => void;
   onModeChange: (v: SearchMode) => void;
+  onDatePresetChange: (preset: Exclude<DatePreset, 'custom'>) => void;
+  onDateCustomChange: (field: 'after' | 'before', value: string) => void;
+  onClearDate: () => void;
   onToggleExcluded: () => void;
   onToggleFilters: () => void;
   onSubmit: (e: SubmitEvent) => void;
   onClear: () => void;
 }) {
-  const activeCount = (scope !== 'all' ? 1 : 0) + (mode !== 'rrf' ? 1 : 0) + (showExcluded ? 1 : 0);
+  const dateChip = dateChipLabel(date);
+  const activeCount = scopes.size + (dateChip ? 1 : 0) + (mode !== 'rrf' ? 1 : 0) + (showExcluded ? 1 : 0);
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
@@ -292,7 +500,7 @@ function SearchToolbar({
           {query.trim() && (
             <button
               type="submit"
-              disabled={searching}
+              disabled={searching || dateInvalid}
               className="focus-ring inline-flex h-7 flex-none cursor-pointer items-center rounded-lg border-0 bg-ink px-2.5 text-xs font-medium text-on-ink transition hover:bg-ink-2 disabled:opacity-50"
             >
               {searching ? 'Searching…' : 'Search'}
@@ -309,20 +517,30 @@ function SearchToolbar({
       </div>
       {filtersOpen && (
         <MemoryFilterPanel
-          scope={scope}
+          scopes={scopes}
           mode={mode}
+          date={date}
+          dateInvalid={dateInvalid}
           showExcluded={showExcluded}
-          onScopeChange={onScopeChange}
+          onToggleScope={onToggleScope}
+          onClearScopes={onClearScopes}
           onModeChange={onModeChange}
+          onDatePresetChange={onDatePresetChange}
+          onDateCustomChange={onDateCustomChange}
           onToggleExcluded={onToggleExcluded}
         />
       )}
       {!filtersOpen && activeCount > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {scope !== 'all' && <FilterChip label={`Scope: ${SCOPE_LABELS[scope]}`} onRemove={() => onScopeChange('all')} />}
-          {mode !== 'rrf' && <FilterChip label={`Mode: ${MODE_LABELS[mode]}`} onRemove={() => onModeChange('rrf')} />}
-          {showExcluded && <FilterChip label="Showing excluded" onRemove={onToggleExcluded} />}
-        </div>
+        <ActiveFilterChips
+          scopes={scopes}
+          dateChip={dateChip}
+          mode={mode}
+          showExcluded={showExcluded}
+          onToggleScope={onToggleScope}
+          onClearDate={onClearDate}
+          onResetMode={() => onModeChange('rrf')}
+          onToggleExcluded={onToggleExcluded}
+        />
       )}
     </form>
   );
@@ -380,7 +598,7 @@ function BrowseBody({
     return (
       <EmptyState
         title="No archived sessions match this filter."
-        detail="Switch the scope filter or show excluded sessions to broaden this list."
+        detail="Adjust the scope or date filter, or show excluded sessions to broaden this list."
       />
     );
   }
@@ -430,37 +648,76 @@ function ResultsOrBrowse({
   );
 }
 
-function cappedTotalOf(scope: Scope, showExcluded: boolean, sessions: ArchivedSession[] | undefined, stats: MemoryStats): number | undefined {
-  if (scope !== 'all' || !sessions || sessions.length < SESSION_LIMIT) return undefined;
+function cappedTotalOf(
+  scopes: ReadonlySet<SourceKind>,
+  hasDate: boolean,
+  showExcluded: boolean,
+  sessions: ArchivedSession[] | undefined,
+  stats: MemoryStats,
+): number | undefined {
+  if (scopes.size > 0 || hasDate || !sessions || sessions.length < SESSION_LIMIT) return undefined;
   const total = showExcluded ? stats.totalSessions + stats.excludedSessions : stats.totalSessions;
   return total > sessions.length ? total : undefined;
 }
 
 export function Memory(_props: { rows: Row[] | undefined }) {
-  const [scope, setScope] = useState<Scope>('all');
+  const [scopes, setScopes] = useState<ReadonlySet<SourceKind>>(EMPTY_SCOPES);
   const [mode, setMode] = useState<SearchMode>('rrf');
+  const [date, setDate] = useState<DateRangeState>(EMPTY_DATE);
   const [showExcluded, setShowExcluded] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [backfilling, setBackfilling] = useState(false);
   const [actionError, setActionError] = useState('');
   const [undoTarget, setUndoTarget] = useState<{ sessionKey: string; title: string }>();
 
-  const { stats, setStats, sessions, loadError, reload } = useMemoryArchive(scope, showExcluded);
+  const sourceKind = singleSourceKind(scopes);
+  const bounds = resolveDateBounds(date);
+  const { stats, setStats, sessions, loadError, reload } = useMemoryArchive(sourceKind, showExcluded);
   const search = useArchiveSearch(setActionError);
+  const visibleSessions = filterSessions(sessions, scopes, bounds);
+
+  const rerunIfSearching = (nextScopes: ReadonlySet<SourceKind>, nextMode: SearchMode, nextDate: DateRangeState) => {
+    if (search.activeQuery) void search.runSearch(search.activeQuery, nextScopes, nextMode, nextDate);
+  };
 
   const handleSubmit = (e: SubmitEvent) => {
     e.preventDefault();
-    void search.runSearch(search.query, scope, mode);
+    void search.runSearch(search.query, scopes, mode, date);
   };
 
-  const handleScopeChange = (next: Scope) => {
-    setScope(next);
-    if (search.activeQuery) void search.runSearch(search.activeQuery, next, mode);
+  const handleToggleScope = (kind: SourceKind) => {
+    const next = toggleSourceScope(scopes, kind);
+    setScopes(next);
+    rerunIfSearching(next, mode, date);
+  };
+
+  const handleClearScopes = () => {
+    setScopes(EMPTY_SCOPES);
+    rerunIfSearching(EMPTY_SCOPES, mode, date);
   };
 
   const handleModeChange = (next: SearchMode) => {
     setMode(next);
-    if (search.activeQuery) void search.runSearch(search.activeQuery, scope, next);
+    rerunIfSearching(scopes, next, date);
+  };
+
+  const handleDatePresetChange = (preset: Exclude<DatePreset, 'custom'>) => {
+    const next: DateRangeState = { preset, after: '', before: '' };
+    setDate(next);
+    rerunIfSearching(scopes, mode, next);
+  };
+
+  const handleDateCustomChange = (field: 'after' | 'before', value: string) => {
+    const after = field === 'after' ? value : date.after;
+    const before = field === 'before' ? value : date.before;
+    const next: DateRangeState = after || before ? { preset: 'custom', after, before } : EMPTY_DATE;
+    setDate(next);
+    rerunIfSearching(scopes, mode, next);
+  };
+
+  const handleClearDate = () => {
+    setDate(EMPTY_DATE);
+    rerunIfSearching(scopes, mode, EMPTY_DATE);
   };
 
   const handleBackfill = async () => {
@@ -527,15 +784,21 @@ export function Memory(_props: { rows: Row[] | undefined }) {
         <>
           <SearchToolbar
             query={search.query}
-            scope={scope}
+            scopes={scopes}
             mode={mode}
+            date={date}
+            dateInvalid={bounds.invalid}
             searching={search.searching}
             showClear={Boolean(search.query || search.activeQuery)}
             showExcluded={showExcluded}
             filtersOpen={filtersOpen}
             onQueryChange={search.setQuery}
-            onScopeChange={handleScopeChange}
+            onToggleScope={handleToggleScope}
+            onClearScopes={handleClearScopes}
             onModeChange={handleModeChange}
+            onDatePresetChange={handleDatePresetChange}
+            onDateCustomChange={handleDateCustomChange}
+            onClearDate={handleClearDate}
             onToggleExcluded={() => setShowExcluded((v) => !v)}
             onToggleFilters={() => setFiltersOpen((v) => !v)}
             onSubmit={handleSubmit}
@@ -543,8 +806,8 @@ export function Memory(_props: { rows: Row[] | undefined }) {
           />
           <ResultsOrBrowse
             stats={stats}
-            sessions={sessions}
-            cappedTotal={cappedTotalOf(scope, showExcluded, sessions, stats)}
+            sessions={visibleSessions}
+            cappedTotal={cappedTotalOf(scopes, date.preset !== 'any', showExcluded, visibleSessions, stats)}
             activeQuery={search.activeQuery}
             hits={search.hits}
             searching={search.searching}
