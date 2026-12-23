@@ -53,15 +53,38 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
 
   if (config.jobs) store.seedConfigJobs(config.jobs, now().toISOString());
 
-  async function submitTime(s: Schedule, occurrence: Date): Promise<boolean> {
-    if (s.action) {
-      if (!config.invokeAction) return false;
-      const res = await config.invokeAction(s.action, { ...s.params }, { trust: s.trust ?? 'private' }).catch(() => ({ ok: false, status: 500 }));
-      return res.ok;
-    }
-    const requestId = `schedule:${s.id}:${occurrence.toISOString()}`;
+  type TimeOutcome = { outcome: 'fired' | 'queued' | 'dropped' | 'retry'; detail?: string; durationMs: number };
+
+  async function submitTimeAction(s: Schedule): Promise<TimeOutcome> {
+    if (!config.invokeAction) return { outcome: 'retry', durationMs: 0 };
+    const startMs = +now();
+    const res = await config.invokeAction(s.action!, { ...s.params }, { trust: s.trust ?? 'private' }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
+    const durationMs = Math.max(0, +now() - startMs);
+    return { outcome: res.ok ? 'fired' : 'retry', detail: res.detail ?? (res.ok ? s.action : undefined), durationMs };
+  }
+
+  async function submitTime(s: Schedule, occurrence: Date, atIso: string): Promise<TimeOutcome> {
+    if (s.action) return submitTimeAction(s);
+    const occIso = occurrence.toISOString();
     const target = s.workflow ? { workflow: s.workflow } : { agent: s.agent! };
-    return (await submitToSession(config.distributorUrl, { key: s.sessionKey!, ...target, ...(s.trust && { trust: s.trust }), input: s.input!, requestId, ...(s.title && { title: s.title }) }, doFetch)).ok;
+    const submission: SessionSubmission = {
+      key: s.sessionKey!, ...target, ...(s.trust && { trust: s.trust }),
+      input: s.input!, requestId: `schedule:${s.id}:${occIso}`, ...(s.title && { title: s.title }),
+      ...(s.whenBusy === 'steer' && { whenBusy: 'steer' }),
+    };
+    const startMs = +now();
+    const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
+    const durationMs = Math.max(0, +now() - startMs);
+    if (res?.ok) return { outcome: 'fired', durationMs };
+    if (res && (await isRetryableConflict(res))) {
+      const mode = s.whenBusy ?? 'queue';
+      if (mode === 'drop') return { outcome: 'dropped', detail: 'session busy', durationMs };
+      if (mode === 'queue') {
+        store.enqueuePending(`${s.id}:${occIso}`, s.id, submission.key, { submission, dedupeKey: occIso }, atIso);
+        return { outcome: 'queued', detail: 'queued while session busy', durationMs };
+      }
+    }
+    return { outcome: 'retry', durationMs };
   }
 
   async function runDue(row: ScheduleRow, at: Date) {
@@ -71,10 +94,17 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const after = last ? new Date(last) : s.times ? new Date(0) : new Date(row.created);
     const [newest, ...older] = between(s, after, at);
     if (newest) {
+      const atIso = at.toISOString();
       const useful = +at < expiry(s, newest);
-      if (useful && !(await submitTime(s, newest))) return;
-      store.recordRun(row.id, newest.toISOString(), useful ? 'fired' : 'missed', at.toISOString());
-      for (const o of older) store.recordRun(row.id, o.toISOString(), 'missed', at.toISOString());
+      const sessionKey = s.action ? undefined : s.sessionKey;
+      if (useful) {
+        const res = await submitTime(s, newest, atIso);
+        if (res.outcome === 'retry') return;
+        store.recordRun(row.id, newest.toISOString(), res.outcome, atIso, { sessionKey, detail: res.detail, durationMs: res.durationMs });
+      } else {
+        store.recordRun(row.id, newest.toISOString(), 'missed', atIso, { sessionKey, detail: 'missed deadline' });
+      }
+      for (const o of older) store.recordRun(row.id, o.toISOString(), 'missed', atIso, { sessionKey, detail: 'missed deadline' });
     }
     dropIfFinished(row, s);
   }
@@ -96,7 +126,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   // Only a busy/mid-run 409 is retryable; agent-mismatch and trust-violation 409s are permanent and never queued.
   async function isRetryableConflict(res: Response): Promise<boolean> {
     if (res.status !== 409) return false;
-    const text = await res.text().catch(() => '');
+    const text = typeof res.text === 'function' ? await res.text().catch(() => '') : '';
     return !text || /\b(busy|mid-run)\b/i.test(text);
   }
 
@@ -105,19 +135,24 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const queuedAt = Date.parse(item.at);
     if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString());
+      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString(), { sessionKey: submission.key, detail: 'queued trigger expired' });
       return false;
     }
+    const startMs = +now();
     const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
+    const durationMs = Math.max(0, +now() - startMs);
     if (!res) return false;
     if (res.ok) {
       const atIso = now().toISOString();
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso);
+      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
       return true;
     }
-    if (res.status < 500 && !(await isRetryableConflict(res))) store.deletePending(item.id);
+    if (res.status < 500 && !(await isRetryableConflict(res))) {
+      store.deletePending(item.id);
+      store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, detail: `HTTP ${res.status}`, durationMs });
+    }
     return false;
   }
 
@@ -129,10 +164,12 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
   }
 
   async function submitOrQueueTrigger(s: Schedule, submission: SessionSubmission, dedupeKey: string, roundKey: string | undefined, out: EventDispatchResult) {
-    const atIso = now().toISOString();
+    const startMs = +now();
     const res = await submitToSession(config.distributorUrl, submission, doFetch).catch(() => null);
+    const atIso = now().toISOString();
+    const durationMs = Math.max(0, +now() - startMs);
     if (res?.ok) {
-      store.recordRun(s.id, dedupeKey, 'fired', atIso);
+      store.recordRun(s.id, dedupeKey, 'fired', atIso, { sessionKey: submission.key, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
       return;
@@ -140,10 +177,10 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
       store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
-      store.recordRun(s.id, dedupeKey, 'queued', atIso);
+      store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, detail: 'queued while session busy', durationMs });
       out.queued++;
     } else if (busy && s.whenBusy === 'drop') {
-      store.recordRun(s.id, dedupeKey, 'dropped', atIso);
+      store.recordRun(s.id, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, detail: 'session busy', durationMs });
       out.dropped++;
     }
   }
@@ -171,21 +208,21 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const state = await fetchSessionState(targetKey);
     if (s.on?.when?.sessionExists && !state.exists) return false;
     if (s.whenBusy === 'drop' && state.running) {
-      store.recordRun(s.id, dedupeKey, 'dropped', now().toISOString());
+      store.recordRun(s.id, dedupeKey, 'dropped', now().toISOString(), { sessionKey: targetKey, detail: 'session busy' });
       out.dropped++;
       return false;
     }
     return true;
   }
 
-  function recordActionResult(s: Schedule, dedupeKey: string, roundKey: string | undefined, res: { ok: boolean; status?: number }, out: EventDispatchResult) {
+  function recordActionResult(s: Schedule, dedupeKey: string, roundKey: string | undefined, res: { ok: boolean; status?: number; detail?: string }, durationMs: number, out: EventDispatchResult) {
     const atIso = now().toISOString();
     if (res.ok) {
-      store.recordRun(s.id, dedupeKey, 'fired', atIso);
+      store.recordRun(s.id, dedupeKey, 'fired', atIso, { detail: res.detail ?? s.action, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
     } else if ((res.status ?? 500) < 500) {
-      store.recordRun(s.id, dedupeKey, 'dropped', atIso);
+      store.recordRun(s.id, dedupeKey, 'dropped', atIso, { detail: res.detail ?? `HTTP ${res.status}`, durationMs });
       out.dropped++;
     }
   }
@@ -199,12 +236,13 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const roundKey = maxRounds ? renderStrictTemplate(s.on?.when?.roundKey ?? s.action!, vars) : undefined;
     if (maxRounds && !roundKey) return;
     if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
-      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
+      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString(), { detail: `maxRounds (${maxRounds}) reached` });
       out.capped++;
       return;
     }
+    const startMs = +now();
     const res = await config.invokeAction(s.action!, resolved, { trust: minTrust(event.trust, s.trust), event }).catch(() => ({ ok: false, status: 500, detail: 'action threw' }));
-    recordActionResult(s, dedupeKey, roundKey, res, out);
+    recordActionResult(s, dedupeKey, roundKey, res, Math.max(0, +now() - startMs), out);
   }
 
   async function fireEventTrigger(s: Schedule, session: string, event: LoopEvent, out: EventDispatchResult) {
@@ -221,7 +259,7 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
     const roundKey = maxRounds ? renderStrictTemplate(s.on?.when?.roundKey ?? '{{sessionKey}}', scopedVars) : undefined;
     if (maxRounds && !roundKey) return;
     if (maxRounds && roundKey && store.getRound(s.id, roundKey) >= maxRounds) {
-      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString());
+      store.recordRun(s.id, dedupeKey, 'capped', now().toISOString(), { sessionKey: targetKey, detail: `maxRounds (${maxRounds}) reached` });
       out.capped++;
       return;
     }
@@ -283,6 +321,8 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
       await sweepIdleRetention({ distributorUrl: config.distributorUrl, distributorToken: config.distributorToken, doFetch, now })
         .then(() => (lastSweep = at), (err) => console.error(`schedules: retention: ${err}`));
     }
+    // Drain previously queued triggers first so a time job queued in this tick waits for run.ended or the next tick.
+    await drainPending();
     const at = now();
     for (const row of store.rows()) {
       try {
@@ -291,7 +331,6 @@ export function createSchedulesService(config: ServiceConfig): App & { tick(): P
         console.error(`schedules: ${row.id}: ${(err as Error).message}`);
       }
     }
-    await drainPending();
   }
 
   const handle = createSchedulesRouter({ store, manifests: config.manifests, now, dispatchEvent });
