@@ -66,7 +66,7 @@ jobs:
     # The index tests run against a real Postgres, never a mock (A6).
     services:
       postgres:
-        image: public.ecr.aws/docker/library/postgres:17-alpine
+        image: mirror.gcr.io/library/postgres:17-alpine
         env:
           POSTGRES_PASSWORD: pw
         ports: ["5432:5432"]
