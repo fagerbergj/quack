@@ -201,6 +201,54 @@ test('artifacts: the per-session list carries content and deliveries, the cross-
   assert.equal((await call('GET', '/asks?orderBy=sealedAt')).status, 400, 'asks order only by createdAt');
 });
 
+test('artifacts summary mode omits content and reports UTF-8 bytes; single-artifact routes return latest or specific version', async () => {
+  const key = 'sleeper:platinum:1';
+  const body2 = 'héllo world';
+  await catalog.publish(key, [
+    ev(6, 'artifact.sealed', { kind: 'sleeper.cards', version: 2, hash: 'h2', content: body2, summary: 'Updated lineup' }),
+  ]);
+
+  const bySummary = await call('GET', `/sessions/${k(key)}/artifacts?summary=true`);
+  const byInclude = await call('GET', `/sessions/${k(key)}/artifacts?includeContent=false`);
+  assert.equal(bySummary.status, 200);
+  assert.deepEqual(bySummary.body, byInclude.body);
+  const rows = bySummary.body.artifacts as Array<Record<string, unknown>>;
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((a) => !('content' in a)));
+  const v2 = rows.find((a) => a.version === 2)!;
+  assert.deepEqual(v2, {
+    session: key, kind: 'sleeper.cards', version: 2, hash: 'h2', bytes: Buffer.byteLength(body2, 'utf8'),
+    sealedAt: '2026-11-01T00:00:06.000Z', summary: 'Updated lineup',
+  });
+
+  // Explicit opt-in returns content again, and invalid or contradictory booleans answer 400.
+  const full = await call('GET', `/sessions/${k(key)}/artifacts?includeContent=true`);
+  assert.ok((full.body.artifacts as Array<Record<string, unknown>>).every((a) => typeof a.content === 'string'));
+  for (const q of ['summary=maybe', 'includeContent=nope', 'summary=true&includeContent=true']) {
+    const bad = await call('GET', `/sessions/${k(key)}/artifacts?${q}`);
+    assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], q);
+  }
+
+  // Latest and version-pinned single-artifact GET routes return full content.
+  const latest = await call('GET', `/sessions/${k(key)}/artifacts/sleeper.cards`);
+  assert.deepEqual([latest.status, latest.body.version, latest.body.content], [200, 2, body2]);
+  const v1 = await call('GET', `/sessions/${k(key)}/artifacts/sleeper.cards/1`);
+  assert.deepEqual([v1.status, v1.body.version, v1.body.content], [200, 1, 'body 0']);
+
+  // Missing artifacts, sessions, bad versions, and cross-session reads answer 404 or 400 problem+json.
+  for (const missing of [`/sessions/${k(key)}/artifacts/no.such`, `/sessions/${k(key)}/artifacts/sleeper.cards/99`, `/sessions/${k('nope:1')}/artifacts/sleeper.cards`]) {
+    const r = await call('GET', missing);
+    assert.deepEqual([r.status, r.type], [404, 'application/problem+json'], missing);
+  }
+  for (const invalid of [`/sessions/${k(key)}/artifacts/sleeper.cards/0`, `/sessions/${k(key)}/artifacts/sleeper.cards/abc`, `/sessions/${k(key)}/artifacts/%E0%A4%A`]) {
+    const r = await call('GET', invalid);
+    assert.deepEqual([r.status, r.type], [400, 'application/problem+json'], invalid);
+  }
+  const own: Caller = { kind: 'session', key, crossSession: false };
+  assert.equal((await call('GET', `/sessions/${k(key)}/artifacts/sleeper.cards/2`, { caller: own })).status, 200);
+  assert.equal((await call('GET', `/sessions/${k('sleeper:platinum:2')}/artifacts/sleeper.cards`, { caller: own })).status, 404);
+});
+
 test('DELETE removes the session once its directory is gone, and is refused while it works', async () => {
   const path = `/sessions/${k('sleeper:platinum:2')}`;
   deps.refuse = 'is running';

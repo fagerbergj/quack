@@ -251,5 +251,6 @@ export interface SessionCatalogStore {
     link: string;
     at: number;
   }): Promise<void>;
+  getArtifact(key: string, kind: string, version?: number): Promise<ArtifactRow | undefined>;
   listArtifacts(options: ListOptions<ArtifactField, ArtifactOrder>): Promise<ListPage<ArtifactRow>>;
 }
