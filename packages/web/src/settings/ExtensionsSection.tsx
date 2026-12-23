@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
-import { validateConfigValue } from '@quack/sdk';
+import { validateConfigValue } from '@quack/sdk/config-schema';
 import { Dialog } from '../Dialog.tsx';
 import { ExtensionGraph } from '../extensions-ui/ExtensionGraph.tsx';
 import { Badge, Button, Card, EmptyState, Field, ListCard, Section, Segmented, Select, Textarea } from '../ui/index.ts';

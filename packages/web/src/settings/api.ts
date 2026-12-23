@@ -9,7 +9,7 @@ import type {
   SecretRef,
   SecretRegistryEntry,
   SecretWrite,
-} from '@quack/sdk';
+} from '@quack/sdk/config-schema';
 import { apiFetch, json } from '../api.ts';
 import {
   getExtensionsGraph,

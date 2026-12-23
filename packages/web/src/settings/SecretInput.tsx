@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { validateSecretWrite, type SecretRef, type SecretSource, type SecretWrite } from '@quack/sdk';
+import { validateSecretWrite, type SecretRef, type SecretSource, type SecretWrite } from '@quack/sdk/config-schema';
 import { Button } from '../ui/index.ts';
 import { errMsg } from './api.ts';
 

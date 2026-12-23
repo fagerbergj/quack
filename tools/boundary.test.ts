@@ -41,6 +41,16 @@ test('manifest requires, optional, and peers form an acyclic graph over installe
   assert.deepEqual(graph.problems, []);
 });
 
+// Root @quack/sdk loads Node-only modules (node:async_hooks, node:sqlite) at module top level, crashing the browser bundle.
+test('packages/web never runtime-imports root @quack/sdk (use import type or browser-safe subpaths)', () => {
+  const webSrc = join(packages, 'web', 'src');
+  const offenders = readdirSync(webSrc, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && /\.tsx?$/.test(e.name) && !/\.test\.tsx?$/.test(e.name))
+    .filter((e) => /\bimport\s+(?!type\b)[^;]*from\s+['"]@quack\/sdk['"]/.test(readFileSync(join(e.parentPath, e.name), 'utf8')))
+    .map((e) => join(e.parentPath, e.name));
+  assert.deepEqual(offenders, []);
+});
+
 test('arrows point down only; runtime assembles everything and only core and leaves import it', () => {
   const bad = [['github', 'sleeper'], ['judge', 'github'], ['workflows', 'sleeper'], ['sdk', 'judge'], ['catalog', 'workflows'], ['github', 'runtime'], ['judge', 'runtime'], ['github', 'eval'], ['github', 'nope'],
     ['github', 'distributor'], ['sleeper', 'session'], ['judge', 'catalog'], ['workflows', 'session'], ['research', 'web']];
