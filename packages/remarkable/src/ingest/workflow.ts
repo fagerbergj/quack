@@ -68,7 +68,7 @@ async function transcribePage(c: StepContext, deps: IngestDeps, n: number, count
   if (!model) throw new Error('the vision model is not available');
   const data = Buffer.from(await must(c.api.env!.readBinaryFile(pageFile(n), c.ctx), pageFile(n))).toString('base64');
   const content = [{ type: 'text' as const, text: `Page ${n} of ${count}.` }, { type: 'image' as const, data, mimeType: 'image/jpeg' }];
-  const reply = await observeGeneration({ provider: model.provider, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages: [{ role: 'user', content, timestamp: c.api.now() }] }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
+  const reply = await observeGeneration({ provider: model.provider, modelId: model.id, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages: [{ role: 'user', content, timestamp: c.api.now() }] }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
   if (reply.stopReason === 'error') throw new Error(reply.errorMessage || 'the model returned an error');
   await c.report({ cost: reply.usage?.cost?.total ?? 0, turns: 1, usage: reply.usage });
   const page = contentText(reply.content).trim();
@@ -142,7 +142,7 @@ function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 async function proposeOnce(c: StepContext, model: NonNullable<ReturnType<StepContext['api']['models']['getModel']>>, messages: Message[], existing: string[]): Promise<{ topic: string } | { retry: string; backoff: boolean }> {
-  const reply = await observeGeneration({ provider: model.provider, signal: c.signal, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
+  const reply = await observeGeneration({ provider: model.provider, modelId: model.id, signal: c.signal, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
   if (reply.stopReason === 'error') {
     if (c.signal.aborted) throw new Error(reply.errorMessage || 'aborted');
     const detail = reply.errorMessage || 'the model returned an error';

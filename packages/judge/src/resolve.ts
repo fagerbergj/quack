@@ -2,7 +2,7 @@ import type { Context } from '@earendil-works/chord/context';
 import { contentText, type ClassifierModel, type ClassifierQuestion } from '@earendil-works/pi-ai';
 import type { JsonObject, ToolExecutionApi } from '@earendil-works/pi-durable';
 import { createHash } from 'node:crypto';
-import { agentModel, decide, modelResolver, observeGeneration, parseDecision, retryModelCall, transientModelError, type RetrySeams } from '@quack/sdk';
+import { agentModel, decide, modelResolver, observeGeneration, parseDecision, retryModelCall, transientModelError, withGenerationGate, type RetrySeams } from '@quack/sdk';
 import { CONFIDENT_ONLY, PASS_ONLY, type Question } from './declaration.ts';
 import { limiter } from './limit.ts';
 import type { Cause, Unit } from './rubric.ts';
@@ -97,7 +97,7 @@ async function classify(api: ToolExecutionApi, ref: DecisionModelRef, items: Ite
   const model = api.models.getAllModels(ref.provider).find((m) => m.id === ref.modelId && m.type === 'classifier') as ClassifierModel<never> | undefined;
   if (!model) return null;
   // maxRetries 0: pi-ai's own provider retry would multiply under ours.
-  const ask = (fetch: typeof globalThis.fetch) => api.models.classify(model, request(items), { signal: ctx.abortSignal, fetch, maxRetries: 0 });
+  const ask = (fetch: typeof globalThis.fetch) => withGenerationGate(ref.provider, ref.modelId, ctx.abortSignal, () => api.models.classify(model, request(items), { signal: ctx.abortSignal, fetch, maxRetries: 0 }));
   const result = await s.clef(() => retryModelCall(`${ref.provider}/${ref.modelId}`, ask, ctx.abortSignal, s.retry).catch(() => undefined));
   ctx.abortSignal?.throwIfAborted();
   if (result?.stopReason === 'stop') return probabilitiesFrom(items, result.answers);
@@ -180,7 +180,7 @@ async function askBatch(api: ToolExecutionApi, s: Settings, model: JudgeModel, p
   let replies = await api.memo<Reply[]>(key, ctx);
   if (!replies) {
     const messages = [{ role: 'user' as const, content: packedPrompt(pending), timestamp: api.now() }];
-    const send = (fetch: typeof globalThis.fetch) => observeGeneration({ provider: model.provider, signal: ctx.abortSignal, messages }, (r) => api.models.completeSimple(model, r, { signal: ctx.abortSignal, fetch }));
+    const send = (fetch: typeof globalThis.fetch) => observeGeneration({ provider: model.provider, modelId: model.id, signal: ctx.abortSignal, messages }, (r) => api.models.completeSimple(model, r, { signal: ctx.abortSignal, fetch }));
     const reply = await retryModelCall(`${model.provider}/${model.id}`, send, ctx.abortSignal, s.retry).catch(() => undefined);
     ctx.abortSignal?.throwIfAborted();
     if (!reply || reply.stopReason === 'error') return new Map();

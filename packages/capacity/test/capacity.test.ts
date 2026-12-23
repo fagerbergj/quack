@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
-import { gateGenerations, inProcessFetch, inSessionSlot, observeGeneration, onRunEnded, primeSessionEndpoint, runEnded, whileWaiting, type ModelWait } from '@quack/sdk';
+import { gateGenerations, inProcessFetch, inSessionSlot, observeGeneration, onRunEnded, primeSessionEndpoint, runEnded, whileWaiting, withGenerationGate, type ModelWait } from '@quack/sdk';
 import { agentSpec, openSession, startLifecycleSender } from '@quack/session';
 import { capacityLimits, createCapacityService, capacityFromEnv, capacitySessionExtensions, CapacityGate, HOLD_MS, httpClient, LeaseLedger, type GatedCall, type Lease, type LeaseClient } from '../src/index.ts';
 import { FakeClock } from './fake-clock.ts';
@@ -25,6 +25,7 @@ const direct = (t: LeaseLedger): LeaseClient => ({
   // A queued row is a lost lease to the gate, as the HTTP client reads the service's 409.
   heartbeat: async (e, h) => { const l = t.heartbeat(e, h); return l?.state === 'granted' ? l : undefined; },
   release: async (e, h) => { t.release(e, h); },
+  capacity: async () => t.capacity(),
 });
 
 const notes: Record<string, ModelWait | null> = {};
@@ -1022,8 +1023,100 @@ test('an agent that selects no capacity entry is gated when the session has a di
   assert.deepEqual(await names(undefined), []);
 });
 
-test('capacity comes from the providers that name it', () => {
-  assert.deepEqual(capacityLimits({ providers: { local: { capacity: 6 }, clef: {} } }), { local: 6 });
+test('capacity comes from providers and optional per-model overrides (0 = ungated)', () => {
+  assert.deepEqual(
+    capacityLimits({
+      providers: {
+        local: {
+          capacity: 4,
+          models: {
+            'muse-glimmer': {},
+            'qwen3-omni': { capacity: 1 },
+            clef: { capacity: 0 },
+          },
+        },
+        clef: {},
+      },
+    }),
+    { local: 4, 'local/qwen3-omni': 1, 'local/clef': 0 },
+  );
+});
+
+test('per-model capacity overrides isolate dedicated buckets, 0 opts out, and unconfigured models share the provider bucket', async () => {
+  const limits = { local: 1, 'local/omni': 1, 'local/clef': 0 };
+  const svc = createCapacityService({ dbPath: ':memory:', capacity: limits, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  try {
+    const client = httpClient('http://cap', 'tok', inProcessFetch(svc.handle));
+    // Two different models without overrides share the provider bucket (`local`, capacity 1).
+    assert.equal((await client.acquire('local/muse', 's1')).state, 'granted');
+    assert.equal((await client.acquire('local/qwen', 's2')).state, 'queued');
+
+    // A model with its own capacity gets its own independent bucket (`local/omni`, capacity 1).
+    assert.equal((await client.acquire('local/omni', 's3')).state, 'granted');
+    assert.equal((await client.acquire('local/omni', 's4')).state, 'queued');
+
+    // A model with capacity: 0 explicitly opts out of the provider limit even while `local` is full.
+    assert.equal((await client.acquire('local/clef', 's5')).state, 'granted');
+
+    // Releasing s1 unblocks s2 on the shared provider bucket.
+    await client.release('local/muse', 's1');
+    assert.equal((await client.acquire('local/qwen', 's2')).state, 'granted');
+
+    // Operate view lists only gated (> 0) buckets, omitting 0-capacity opt-out entries.
+    const res = await inProcessFetch(svc.handle)('http://cap/endpoints');
+    const body = (await res.json()) as { endpoints: Array<{ endpoint: string; capacity: number }> };
+    assert.deepEqual(
+      body.endpoints.map((e) => [e.endpoint, e.capacity] as const).sort((a, b) => a[0].localeCompare(b[0])),
+      [['local', 1], ['local/omni', 1]],
+    );
+  } finally {
+    svc.stop();
+  }
+});
+
+test('CapacityGate resolves provider/modelId to canonical buckets so shared rides across peer models reuse the session lease without deadlocking', async () => {
+  const limits = { local: 1, 'local/omni': 1, 'local/clef': 0 };
+  const svc = createCapacityService({ dbPath: ':memory:', capacity: limits, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  try {
+    const client = httpClient('http://cap', 'tok', inProcessFetch(svc.handle));
+    const g = new CapacityGate({ client, holder: 's', clock });
+
+    // Session holds a kept lease on `local/chat` (canonical bucket `local`).
+    const first = await g.begin('local/chat');
+    g.end(first);
+
+    // Shared judge call on a different model (`local/judge`) sharing the same `local` bucket reuses `s` immediately (no deadlock as `s#1`).
+    const ride = await g.begin('local/judge', undefined, true);
+    assert.equal(ride.ride, true);
+    assert.equal(ride.lease?.endpoint, 'local');
+
+    // A model with its own override (`local/omni`) takes its own bucket independently while `local` is busy.
+    const omni = await g.begin('local/omni');
+    assert.equal(omni.lease?.endpoint, 'local/omni');
+
+    // A model with `0` opt-out runs ungated (no lease acquired).
+    const freeCall = await g.begin('local/clef', undefined, true);
+    assert.equal(freeCall.lease, undefined);
+
+    // withGenerationGate forwards modelId through capacitySessionExtensions to the canonical bucket.
+    const seen: string[] = [];
+    const off = gateGenerations({
+      before: async (provider, _sig, _shared, modelId) => { seen.push(modelId ? `${provider}/${modelId}` : provider); return undefined; },
+      after: () => {},
+    });
+    try {
+      await withGenerationGate('local', 'omni', undefined, async () => 'ok');
+    } finally {
+      off();
+    }
+    assert.deepEqual(seen, ['local/omni']);
+
+    g.end(omni);
+    g.end(ride);
+    await g.release();
+  } finally {
+    svc.stop();
+  }
 });
 
 test('the wait history keeps the newest 100 grants per endpoint, so it does not grow with every grant', async () => {

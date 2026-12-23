@@ -82,7 +82,7 @@ async function converse<B = undefined>(step: Ask, c: StepContext, messages: Mess
   let turns = 0;
   let usage = zeroUsage();
   for (let repairs = 0; ; repairs++) {
-    const reply = await observeGeneration({ provider: model.provider, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
+    const reply = await observeGeneration({ provider: model.provider, modelId: model.id, signal: c.signal, systemPrompt: agent.instructions ?? undefined, messages }, (r) => c.api.models.completeSimple(model, r, { signal: c.signal }));
     // A refused or failed call comes back as an empty reply with the host's error; without this it reads as "no JSON object".
     if (reply.stopReason === 'error') {
       if (turns > 0) await c.report({ cost, turns, usage });

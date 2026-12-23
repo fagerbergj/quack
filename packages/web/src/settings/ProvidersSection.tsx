@@ -161,12 +161,14 @@ function ProviderModelsEditor({
   models,
   hide,
   onToggleHide,
+  onSetCapacity,
   onRemoveModel,
   onAddModel,
 }: {
   models: Record<string, ProviderModelDef>;
   hide: readonly string[];
   onToggleHide: (id: string) => void;
+  onSetCapacity: (id: string, capacity: number | undefined) => void;
   onRemoveModel: (id: string) => void;
   onAddModel: (id: string) => void;
 }) {
@@ -195,6 +197,22 @@ function ProviderModelsEditor({
                   {def?.contextWindow && <Badge tone="neutral">{Math.round(def.contextWindow / 1000)}k ctx</Badge>}
                 </div>
                 <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    aria-label={`Capacity override for ${mId}`}
+                    title="Optional per-model capacity override (0 = ungated, empty = inherit provider)"
+                    value={def?.capacity ?? ''}
+                    placeholder="Cap"
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) return onSetCapacity(mId, undefined);
+                      const n = Number(raw);
+                      if (Number.isInteger(n) && n >= 0) onSetCapacity(mId, n);
+                    }}
+                    className="focus-ring h-7 w-16 rounded-lg border border-line bg-surface px-2 text-xs text-ink tabular-nums"
+                  />
                   <Button size="sm" variant="ghost" onClick={() => onToggleHide(mId)}>
                     {hidden ? 'Show' : 'Hide'}
                   </Button>
@@ -384,6 +402,14 @@ function ProviderEditor({
         models={draft.models}
         hide={draft.hide}
         onAddModel={(id) => setDraft((d) => ({ ...d, models: { ...d.models, [id]: d.models[id] ?? {} } }))}
+        onSetCapacity={(id, cap) =>
+          setDraft((d) => {
+            const cur = { ...d.models[id] };
+            if (cap === undefined) delete cur.capacity;
+            else cur.capacity = cap;
+            return { ...d, models: { ...d.models, [id]: cur } };
+          })
+        }
         onToggleHide={(id) => setDraft((d) => ({ ...d, hide: d.hide.includes(id) ? d.hide.filter((x) => x !== id) : [...d.hide, id] }))}
         onRemoveModel={(id) =>
           setDraft((d) => {

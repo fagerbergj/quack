@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqlite } from '@quack/sdk';
+import { resolveCapacityBucket } from './limits.ts';
 
 /** A holder's place on an endpoint; `expireTime` is absent on an endpoint with no configured capacity, which keeps no row. */
 export type Lease = ({ state: 'granted' } | { state: 'queued'; ahead: number }) & { expireTime?: string };
@@ -46,7 +47,11 @@ export class LeaseLedger {
     this.#db.close();
   }
 
-  gated = (endpoint: string) => Object.hasOwn(this.#config.capacity, endpoint);
+  #bucket = (endpoint: string) => resolveCapacityBucket(endpoint, this.#config.capacity);
+
+  capacity = (): Record<string, number> => ({ ...this.#config.capacity });
+
+  gated = (endpoint: string) => this.#bucket(endpoint) !== undefined;
 
   #sweep(endpoint: string) {
     // A held acquire's open request is its heartbeat, so its place never lapses while it waits.
@@ -81,23 +86,25 @@ export class LeaseLedger {
 
   /** The holder's lease, or undefined when a gated endpoint has no row for it; an ungated endpoint is always granted. */
   lease(endpoint: string, holder: string): Lease | undefined {
-    if (!this.gated(endpoint)) return { state: 'granted' };
-    this.#sweep(endpoint);
-    const e = this.#get(endpoint, holder);
-    return e && this.#view(endpoint, e);
+    const key = this.#bucket(endpoint);
+    if (!key) return { state: 'granted' };
+    this.#sweep(key);
+    const e = this.#get(key, holder);
+    return e && this.#view(key, e);
   }
 
   /** Idempotent: a holder that already has a place keeps it, so a restarted session never holds two. */
   acquire(endpoint: string, holder: string): Lease {
-    if (!this.gated(endpoint)) return { state: 'granted' };
-    this.#sweep(endpoint);
-    if (this.#get(endpoint, holder)) this.#touch(endpoint, holder);
+    const key = this.#bucket(endpoint);
+    if (!key) return { state: 'granted' };
+    this.#sweep(key);
+    if (this.#get(key, holder)) this.#touch(key, holder);
     else {
       const now = this.#config.now();
-      this.#db.prepare("INSERT INTO entries (endpoint, holder, state, since, expires) VALUES (?, ?, 'waiting', ?, ?)").run(endpoint, holder, now, now + this.#config.ttlMs);
+      this.#db.prepare("INSERT INTO entries (endpoint, holder, state, since, expires) VALUES (?, ?, 'waiting', ?, ?)").run(key, holder, now, now + this.#config.ttlMs);
     }
-    const lease = this.lease(endpoint, holder)!;
-    this.#settle(endpoint);
+    const lease = this.lease(key, holder)!;
+    this.#settle(key);
     return lease;
   }
 
@@ -105,38 +112,44 @@ export class LeaseLedger {
    * An abort (the client went away) drops the place, so it is never granted to a gone client. */
   wait(endpoint: string, holder: string, ahead: number, signal?: AbortSignal): Promise<Lease> {
     signal?.throwIfAborted();
-    const now = this.acquire(endpoint, holder);
+    const key = this.#bucket(endpoint);
+    if (!key) return Promise.resolve({ state: 'granted' });
+    const now = this.acquire(key, holder);
     if (now.state === 'granted' || now.ahead !== ahead) return Promise.resolve(now);
     return new Promise((resolve, reject) => {
-      const w: Waiter = { endpoint, holder, ahead, done: (lease) => (end(), resolve(lease)) };
-      const timeout = this.#config.setTimer(() => w.done(this.acquire(endpoint, holder)), HOLD_MS);
+      const w: Waiter = { endpoint: key, holder, ahead, done: (lease) => (end(), resolve(lease)) };
+      const timeout = this.#config.setTimer(() => w.done(this.acquire(key, holder)), HOLD_MS);
       const gone = () => {
         end();
         // Another request of the same holder (a restarted process) keeps the place.
-        if (![...this.#waiters].some((o) => o.endpoint === endpoint && o.holder === holder)) this.release(endpoint, holder);
+        if (![...this.#waiters].some((o) => o.endpoint === key && o.holder === holder)) this.release(key, holder);
         reject(signal!.reason);
       };
       const end = () => (this.#waiters.delete(w), timeout(), signal?.removeEventListener('abort', gone));
       this.#waiters.add(w);
       signal?.addEventListener('abort', gone, { once: true });
-      this.#armExpiry(endpoint);
+      this.#armExpiry(key);
     });
   }
 
   /** Extends a held lease; a queued one is answered unchanged, and undefined means the lease is gone (lapsed, possibly regranted). */
   heartbeat(endpoint: string, holder: string): Lease | undefined {
-    const lease = this.lease(endpoint, holder);
+    const key = this.#bucket(endpoint);
+    if (!key) return { state: 'granted' };
+    const lease = this.lease(key, holder);
     // Its sweep may have expired a holder and promoted a waiter.
-    if (this.gated(endpoint)) this.#settle(endpoint);
+    this.#settle(key);
     if (lease?.state !== 'granted' || !lease.expireTime) return lease;
-    this.#touch(endpoint, holder);
-    return this.lease(endpoint, holder);
+    this.#touch(key, holder);
+    return this.lease(key, holder);
   }
 
   release(endpoint: string, holder: string) {
-    this.#db.prepare('DELETE FROM entries WHERE endpoint = ? AND holder = ?').run(endpoint, holder);
-    this.#sweep(endpoint);
-    this.#settle(endpoint);
+    const key = this.#bucket(endpoint);
+    if (!key) return;
+    this.#db.prepare('DELETE FROM entries WHERE endpoint = ? AND holder = ?').run(key, holder);
+    this.#sweep(key);
+    this.#settle(key);
   }
 
   // Answers each held acquire on the endpoint whose place changed; a waiter whose row is gone waits for its abort or timeout.
@@ -160,14 +173,17 @@ export class LeaseLedger {
 
   /** Each gated endpoint's holders, waiters and recent wait durations, for the operate view. */
   endpoints() {
-    return Object.keys(this.#config.capacity).map((endpoint) => this.endpoint(endpoint)!);
+    return Object.entries(this.#config.capacity)
+      .filter(([, limit]) => limit > 0)
+      .map(([endpoint]) => this.endpoint(endpoint)!);
   }
 
   endpoint(endpoint: string) {
-    if (!this.gated(endpoint)) return undefined;
-    this.#sweep(endpoint);
-    const rows = this.#db.prepare('SELECT holder, state FROM entries WHERE endpoint = ? ORDER BY seq').all(endpoint) as Array<{ holder: string; state: string }>;
-    const waits = this.#db.prepare('SELECT holder, granted - queued AS ms FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?').all(endpoint, WAIT_HISTORY) as Array<{ holder: string; ms: number }>;
-    return { endpoint, capacity: this.#config.capacity[endpoint]!, held: rows.filter((r) => r.state === 'held').map((r) => r.holder), waiting: rows.filter((r) => r.state === 'waiting').map((r) => r.holder), waits };
+    const key = this.#bucket(endpoint);
+    if (!key) return undefined;
+    this.#sweep(key);
+    const rows = this.#db.prepare('SELECT holder, state FROM entries WHERE endpoint = ? ORDER BY seq').all(key) as Array<{ holder: string; state: string }>;
+    const waits = this.#db.prepare('SELECT holder, granted - queued AS ms FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?').all(key, WAIT_HISTORY) as Array<{ holder: string; ms: number }>;
+    return { endpoint: key, capacity: this.#config.capacity[key]!, held: rows.filter((r) => r.state === 'held').map((r) => r.holder), waiting: rows.filter((r) => r.state === 'waiting').map((r) => r.holder), waits };
   }
 }

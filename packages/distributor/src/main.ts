@@ -99,9 +99,12 @@ const configRoutes = createConfigRoutes({
     await models.setDefaultPermissions(g.defaultPermissions, driver.running());
     await models.setDefault(g.defaultModel ?? null);
   },
-  onProviderChange: (id) => {
+  onProviderChange: async (id) => {
     broker.unregisterPrefix(`PROVIDER_${id.replace(/\W/g, '_')}`);
     models.updateDeployment(toSessionDeployment(liveDeployment()));
+    if (extensions.loadedNames().has('capacity')) {
+      await extensions.reload('capacity').catch((err) => console.error('capacity reload:', err instanceof Error ? err.message : err));
+    }
   },
   onExtensionChange: async (name) => {
     const manifest = extensions.manifests.find((m) => m.name === name);

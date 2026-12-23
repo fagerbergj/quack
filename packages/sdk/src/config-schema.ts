@@ -74,6 +74,8 @@ export function defaultProviderApi(apis: readonly ProviderApi[] | undefined, fal
 
 export type ProviderModelDef = {
   api?: ProviderApi;
+  /** Per-model concurrency limit overriding provider capacity (0 = explicitly ungated, omitted = inherit provider). */
+  capacity?: number;
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;

@@ -1,6 +1,6 @@
 import type { ClassifierModel } from '@earendil-works/pi-ai';
 import type { DecisionModelRef } from '@quack/judge';
-import type { Resolver } from '@quack/sdk';
+import { withGenerationGate, type Resolver } from '@quack/sdk';
 
 const BYTES_PER_TOKEN = 4;
 
@@ -15,7 +15,7 @@ export function decisionModelChoice(ref: DecisionModelRef, describe: (option: st
       const model = api.models.getAllModels(ref.provider).find((m) => m.id === ref.modelId && m.type === 'classifier') as ClassifierModel<never> | undefined;
       if (!model) return undefined;
       try {
-        const result = await api.models.classify(model, { state, questions }, { signal: ctx.abortSignal });
+        const result = await withGenerationGate(ref.provider, ref.modelId, ctx.abortSignal, () => api.models.classify(model, { state, questions }, { signal: ctx.abortSignal }));
         const a = result.stopReason === 'stop' ? result.answers.pick : undefined;
         return a?.type === 'choice' && point.options.includes(a.choice) ? { choice: a.choice, confidence: a.confidence, reason: `${ref.modelId} confidence ${a.confidence.toFixed(2)}` } : undefined;
       } catch {

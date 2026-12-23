@@ -60,6 +60,7 @@ export function createCapacityService(config: ServiceConfig): Omit<App, 'stop'> 
     const one = LEASE.exec(path);
     if (one) return one[3] ? heartbeat(method, decode(one[1]!), decode(one[2]!), res) : lease(method, decode(one[1]!), decode(one[2]!), url, res);
     if (path === '/endpoints') return method === 'GET' ? send(res, 200, { endpoints: ledger.endpoints() }) : methodNotAllowed(res, 'GET');
+    if (path === '/limits') return method === 'GET' ? send(res, 200, { capacity: ledger.capacity() }) : methodNotAllowed(res, 'GET');
     const endpoint = ENDPOINT.exec(path);
     if (!endpoint) return sendProblem(res, 404, 'not found');
     if (method !== 'GET') return methodNotAllowed(res, 'GET');

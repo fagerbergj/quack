@@ -74,8 +74,8 @@ export const runEnded = () => runEndListeners.forEach((l) => {
   }
 });
 
-/** `provider` names the model endpoint a gate may need to hold capacity on; `signal` lets that wait be cancelled. */
-export type GenerationRequest = { systemPrompt?: string; messages: Message[]; provider?: string; signal?: AbortSignal };
+/** `provider` (and optional `modelId`) names the model endpoint a gate may need to hold capacity on; `signal` lets that wait be cancelled. */
+export type GenerationRequest = { systemPrompt?: string; messages: Message[]; provider?: string; modelId?: string; signal?: AbortSignal };
 export type Generation = GenerationRequest & { start: number; message: AssistantMessage };
 const generationListeners = new Set<(g: Generation) => void>();
 /** Hears every completion made through `observeGeneration`, for callers that bypass the session's own generation task. */
@@ -85,7 +85,7 @@ export function onGeneration(listener: (g: Generation) => void): () => void {
 }
 /** Capacity held around each direct completion (a resource gate such as capacity implements it); `after` gets back what `before` returned and runs even when the completion throws.
  * `shared` is true for a completion made inside `inSessionSlot`. */
-export type GenerationGate = { before(provider: string, signal?: AbortSignal, shared?: boolean): Promise<unknown>; after(held?: unknown): void };
+export type GenerationGate = { before(provider: string, signal?: AbortSignal, shared?: boolean, modelId?: string): Promise<unknown>; after(held?: unknown): void };
 const sessionSlot = new AsyncLocalStorage<true>();
 /** Runs `fn` with its completions under the session's own model capacity: none takes an extra slot or queues behind other sessions, except to take the session's first. */
 export const inSessionSlot = <T>(fn: () => Promise<T>): Promise<T> => sessionSlot.run(true, fn);
@@ -95,22 +95,25 @@ export function gateGenerations(gate: GenerationGate): () => void {
   return () => void generationGates.delete(gate);
 }
 
+/** Runs `fn` while holding any registered generation capacity gate on `provider` (and optional `modelId`). */
+export async function withGenerationGate<T>(provider: string | undefined, modelId: string | undefined, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+  if (!provider || generationGates.size === 0) return fn();
+  const held: Array<[GenerationGate, unknown]> = [];
+  try {
+    for (const g of generationGates) {
+      held.push([g, await g.before(provider, signal, sessionSlot.getStore() ?? false, modelId)]);
+    }
+    return await fn();
+  } finally {
+    held.forEach(([g, token]) => g.after(token));
+  }
+}
+
 /** Runs one completion and tells `onGeneration` listeners its request, start time (ms) and reply; a listener error never reaches the caller. */
 export async function observeGeneration(request: GenerationRequest, complete: (request: GenerationRequest) => Promise<AssistantMessage>): Promise<AssistantMessage> {
   const start = Date.now();
   const sent = [...request.messages];
-  const held: Array<[GenerationGate, unknown]> = [];
-  let message: AssistantMessage;
-  try {
-    if (request.provider) {
-      for (const g of generationGates) {
-        held.push([g, await g.before(request.provider, request.signal, sessionSlot.getStore() ?? false)]);
-      }
-    }
-    message = await complete(request);
-  } finally {
-    held.forEach(([g, token]) => g.after(token));
-  }
+  const message = await withGenerationGate(request.provider, request.modelId, request.signal, () => complete(request));
   for (const l of generationListeners) {
     try {
       l({ systemPrompt: request.systemPrompt, messages: sent, start, message });
