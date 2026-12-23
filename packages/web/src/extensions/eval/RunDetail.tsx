@@ -45,7 +45,7 @@ export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void 
                     {fmtDuration(t.metrics.activeMs || t.metrics.wallMs)} · {fmtCost(t.metrics.estimatedCostUsd)}
                   </span>
                 </div>
-                {t.error && <p className="m-0 rounded-lg bg-danger-bg/60 px-2.5 py-1.5 font-mono text-[11.5px] break-words text-danger">{t.error}</p>}
+                {t.error && <p className="m-0 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-danger-bg/60 px-2.5 py-1.5 font-mono text-[11.5px] break-words text-danger">{t.error}</p>}
               </li>
             );
           })}

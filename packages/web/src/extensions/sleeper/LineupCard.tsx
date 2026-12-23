@@ -1,6 +1,6 @@
 import type { SealedArtifact } from '../../api.ts';
 import { sentence } from '../../extension.ts';
-import { NewsList, TitleTick, Verdict, snapTone, when, type News } from './parts.tsx';
+import { NewsList, TitleTick, Verdict, when, type News } from './parts.tsx';
 
 // The slice of @quack/sleeper's lineup card the page reads; the card file is the contract.
 type Player = { id: string; name: string; pos: string; team: string | null; inj: string | null };
@@ -15,12 +15,17 @@ const unchanged = (card: Card) => card.starters.every((s) => s.action === 'keep'
 const isAlert = (s: Starter) => s.action === 'start' || !!s.player.inj || !!s.weather || (s.news?.length ?? 0) > 0;
 
 function SignalPills({ s }: { s: RowSignals }) {
-  if (!s.market_rank && !s.snap_trend && !s.weather) return null;
+  const meta = [s.market_rank && `ROS ${s.market_rank}`, s.snap_trend && `Snaps ${s.snap_trend}`].filter((x): x is string => Boolean(x));
+  if (!meta.length && !s.weather) return null;
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {s.market_rank && <span className="rounded-md bg-soft px-1.5 py-0.5 font-mono text-[11px] font-medium text-ink-2">{`ROS ${s.market_rank}`}</span>}
-      {s.snap_trend && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ${snapTone(s.snap_trend)}`}>{`Snaps ${s.snap_trend}`}</span>}
-      {s.weather && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 text-[11px] font-medium text-warning">{sentence(s.weather)}</span>}
+    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] tabular-nums text-muted">
+      {meta.map((item, i) => (
+        <span key={item} className="inline-flex items-center gap-1.5 font-mono">
+          {i > 0 && <span aria-hidden="true">·</span>}
+          <span>{item}</span>
+        </span>
+      ))}
+      {s.weather && <span className="rounded bg-warning-bg px-1.5 py-0.5 font-medium text-warning">{sentence(s.weather)}</span>}
     </div>
   );
 }
@@ -74,12 +79,12 @@ export function LineupCard({ card, artifact, sessionKey }: { card: Card; artifac
   const steady = card.starters.filter((s) => !isAlert(s));
   const split = calls.length > 0 && steady.length > 0;
   return (
-    <article aria-label={`Week ${card.week} lineup`} className="overflow-hidden rounded-[22px] border border-line bg-surface shadow-card">
+    <article aria-label={`Week ${card.week} lineup`} className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
       <div className="flex flex-col gap-2 border-b border-line px-4 py-3">
         <div className="flex items-center gap-2">
           <p className="m-0 text-sm font-semibold">Start / sit</p>
           <TitleTick artifact={artifact} />
-          <a href={`#/s/${encodeURIComponent(sessionKey)}`} className="ml-auto inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-link no-underline hover:bg-soft lg:min-h-0 lg:py-1">Ask about this</a>
+          {sessionKey && <a href={`#/s/${encodeURIComponent(sessionKey)}`} className="ml-auto inline-flex min-h-11 items-center rounded-lg px-2 text-xs font-medium text-link no-underline hover:bg-soft lg:min-h-0 lg:py-1">Ask about this</a>}
         </div>
         <Verdict artifact={artifact} />
       </div>

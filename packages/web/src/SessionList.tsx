@@ -19,7 +19,7 @@ function Tile({ l, kind, queued }: { l: Look; kind: Kind; queued: boolean }) {
     <span aria-hidden="true" className={`relative grid h-[34px] w-[34px] flex-none place-items-center rounded-[10px] lg:h-7 lg:w-7 lg:rounded-lg ${tint}`}>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={l.icon} /></svg>
       {kind === 'running' && queued && <span className="absolute -right-0.5 -bottom-0.5 grid size-3 place-items-center rounded-full border-2 border-canvas bg-soft text-muted box-content"><svg width="8" height="8" viewBox="7 5 10 14" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round"><path d="M9 6v12M15 6v12" /></svg></span>}
-      {kind === 'running' && !queued && <span className="pulse-dot absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-accent-ink" />}
+      {kind === 'running' && !queued && <span className="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-canvas bg-accent-ink" />}
     </span>
   );
 }
@@ -44,7 +44,7 @@ function RowLink({ r, kind, current, now }: { r: Row; kind: Kind; current: boole
             {l.num && <><span className="sr-only">{l.num}</span>{' '}</>}
             {l.title}
           </span>
-          <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap text-xs tabular-nums text-muted lg:hidden">{age(r.lastActivity, now)}</time>
+          <time dateTime={r.lastActivity} title="Last activity" className="whitespace-nowrap text-xs tabular-nums text-muted">{age(r.lastActivity, now)}</time>
         </span>
         <span className={`min-w-0 truncate text-[13px] lg:text-xs ${TONE[l.tone]}`}>{l.wait ? <Waiting w={l.wait} /> : l.why ? <span title={l.why}><span aria-hidden="true">{l.line}</span><span className="sr-only">{l.why}</span></span> : l.line}</span>
       </a>

@@ -27,9 +27,10 @@ afterEach(() => vi.unstubAllGlobals());
 test('each notebook shows its ingest state, and only changed ones start selected', async () => {
   render(<Remarkable rows={undefined} />);
   expect(await screen.findByText('2 changed since last ingest')).toBeInTheDocument();
-  for (const [name, label] of [['Campaign Notes', 'Changed'], ['Fresh pad', 'New'], ['Broken pad', 'Ingest failed'], ['Old pad', 'Up to date']]) {
-    expect(within(screen.getByLabelText(`Select ${name}`).closest('label')!).getByText(label)).toBeInTheDocument();
+  for (const [name, label] of [['Campaign Notes', 'Changed'], ['Fresh pad', 'New'], ['Broken pad', 'Ingest failed']]) {
+    expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByText(label)).toBeInTheDocument();
   }
+  expect(within(screen.getByLabelText('Select Old pad').closest('li')!).queryByText('Up to date')).toBeNull();
   expect(screen.getByLabelText('Select Campaign Notes')).toBeChecked();
   expect(screen.getByLabelText('Select Fresh pad')).not.toBeChecked();
   expect(screen.getByText('2 selected')).toBeInTheDocument();
@@ -62,8 +63,8 @@ test('Ingest sends the selected ids, then clears the selection', async () => {
   const post = calls.find(([, i]) => i?.method === 'POST')!;
   expect(post[0]).toBe('apps/remarkable/ingest');
   expect(JSON.parse(post[1]!.body as string).ids.sort()).toEqual(['a', 'c', 'e']);
-  expect(await screen.findByText('0 selected')).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Ingest' })).toBeDisabled();
+  await vi.waitFor(() => expect(screen.queryByText(/selected/)).toBeNull());
+  expect(screen.queryByRole('button', { name: /^Ingest/ })).toBeNull();
 });
 
 test('More lists every app as a tile and the reMarkable tile says how many changed', async () => {

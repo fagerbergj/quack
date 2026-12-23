@@ -1,6 +1,8 @@
 import { useState } from 'react';
-import { Button, EmptyState, Field, ListCard, PageHeader } from '../../ui/index.ts';
+import { Button, Card, EmptyState, PageHeader } from '../../ui/index.ts';
 import { saveModelRate, type DeploymentModelRow } from './api.ts';
+
+const NUM_INPUT = 'focus-ring min-h-9 w-24 rounded-lg border border-line bg-soft px-2.5 py-1 text-right font-mono text-xs tabular-nums text-ink focus:border-accent focus:bg-surface';
 
 function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: () => void; setError: (m: string) => void }) {
   const [inRate, setInRate] = useState(String(row.rate?.inputPerMillion ?? 0));
@@ -27,24 +29,29 @@ function RateRow({ row, reload, setError }: { row: DeploymentModelRow; reload: (
   };
 
   return (
-    <li className="flex flex-col gap-3 px-4 py-3.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-mono text-[13.5px] font-semibold text-ink">{row.provider}/{row.modelId}</span>
-        <div className="flex items-center gap-3">
-          <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-            <input type="checkbox" checked={localEq} onChange={(e) => (setLocalEq(e.target.checked), setSaved(false))} />
-            Local equiv.
-          </label>
-          <Button onClick={save}>Save</Button>
+    <tr>
+      <td className="py-2.5 pr-3 font-mono text-[13px] font-medium text-ink whitespace-nowrap">
+        {row.provider}/{row.modelId}
+      </td>
+      <td className="py-2.5 pr-2">
+        <input aria-label="In $/1M" type="number" step="0.01" value={inRate} onChange={(e) => (setInRate(e.target.value), setSaved(false))} className={NUM_INPUT} />
+      </td>
+      <td className="py-2.5 pr-2">
+        <input aria-label="Cache $/1M" type="number" step="0.01" value={cacheRate} onChange={(e) => (setCacheRate(e.target.value), setSaved(false))} className={NUM_INPUT} />
+      </td>
+      <td className="py-2.5 pr-2">
+        <input aria-label="Out $/1M" type="number" step="0.01" value={outRate} onChange={(e) => (setOutRate(e.target.value), setSaved(false))} className={NUM_INPUT} />
+      </td>
+      <td className="py-2.5 pr-3 text-center">
+        <input type="checkbox" aria-label="Local equivalent" checked={localEq} onChange={(e) => (setLocalEq(e.target.checked), setSaved(false))} className="size-4 cursor-pointer accent-accent" />
+      </td>
+      <td className="py-2.5 text-right whitespace-nowrap">
+        <div className="inline-flex items-center gap-2">
           {saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
+          <Button size="sm" onClick={save}>Save</Button>
         </div>
-      </div>
-      <div className="grid grid-cols-3 gap-2.5">
-        <Field label="In $/1M" type="number" step="0.01" value={inRate} onChange={(e) => (setInRate(e.target.value), setSaved(false))} className="tabular-nums" />
-        <Field label="Cache $/1M" type="number" step="0.01" value={cacheRate} onChange={(e) => (setCacheRate(e.target.value), setSaved(false))} className="tabular-nums" />
-        <Field label="Out $/1M" type="number" step="0.01" value={outRate} onChange={(e) => (setOutRate(e.target.value), setSaved(false))} className="tabular-nums" />
-      </div>
-    </li>
+      </td>
+    </tr>
   );
 }
 
@@ -55,9 +62,23 @@ export function RatesTab({ models, reload, setError, onBack }: { models: Deploym
       {!models.length ? (
         <EmptyState title="No deployment models configured." />
       ) : (
-        <ListCard>
-          {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
-        </ListCard>
+        <Card className="overflow-x-auto p-0">
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-line text-muted">
+                <th className="py-2.5 pr-3 pl-4 font-medium">Model</th>
+                <th className="py-2.5 pr-2 text-right font-medium whitespace-nowrap">In $/1M</th>
+                <th className="py-2.5 pr-2 text-right font-medium whitespace-nowrap">Cache $/1M</th>
+                <th className="py-2.5 pr-2 text-right font-medium whitespace-nowrap">Out $/1M</th>
+                <th className="py-2.5 pr-3 text-center font-medium whitespace-nowrap">Local equiv.</th>
+                <th className="py-2.5 pr-4 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line [&>tr>td:first-child]:pl-4 [&>tr>td:last-child]:pr-4">
+              {models.map((m) => <RateRow key={`${m.provider}/${m.modelId}`} row={m} reload={reload} setError={setError} />)}
+            </tbody>
+          </table>
+        </Card>
       )}
     </div>
   );

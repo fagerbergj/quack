@@ -212,7 +212,7 @@ export function RunStatus({ run }: { run?: EvalRun }) {
   if (run.status === 'running') {
     return (
       <span role="img" aria-label="Running" title="Running" className="mt-0.5 grid h-4 w-4 flex-none place-items-center">
-        <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-info" />
+        <span className="h-2.5 w-2.5 motion-safe:animate-pulse rounded-full bg-info" />
       </span>
     );
   }

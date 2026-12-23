@@ -364,18 +364,9 @@ function StudioToolbar({
         >
           <ToolIcon d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8zM9 12h6M12 9v6" />
         </button>
-        <button
-          type="button"
-          aria-label="HTML"
-          aria-pressed={showSource}
-          title={showSource ? 'Show preview' : 'View HTML source'}
-          onClick={onToggleSource}
-          className={toggleCls(showSource)}
-        >
-          <ToolIcon d="M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14" />
-        </button>
         {copied && <span role="status" className="text-[11px] font-medium text-accent-ink">Copied</span>}
         <ActionMenu label="Mockup actions" widthClass="min-w-40">
+          <MenuItem onSelect={onToggleSource}>{showSource ? 'Show preview' : 'View HTML'}</MenuItem>
           <MenuItem onSelect={onCopy}>{copied ? 'Copied HTML' : 'Copy HTML'}</MenuItem>
           <MenuItem onSelect={onDownload}>Download HTML</MenuItem>
         </ActionMenu>

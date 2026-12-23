@@ -271,7 +271,7 @@ export function Sleeper({ rows, now = Date.now }: { rows: Row[] | undefined; now
   const [refresh, setRefresh] = useState(0);
   const [live, setLive] = useState<Live>({ runs: [] });
   const runs = live.runs;
-  useEffect(() => void upcoming().then(setLive), []);
+  useEffect(() => void upcoming().then(setLive, () => undefined), []);
   useEffect(() => void sleeperLeague().then(setLeague, () => setUnconfigured('Sleeper is not set up on this server.')), []);
   const all = useMemo(() => sessionsOf(league, rows), [league, rows]);
   // Sleeper's live week leads when the service reports it, so a week with no runs yet is still the current one.
