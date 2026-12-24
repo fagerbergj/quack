@@ -121,9 +121,10 @@ async function readJsonBody(
 
 function decodeSignalCursor(raw: string | null): SignalCursor | null | undefined {
   if (raw === null) return undefined;
-  const decoded = raw ? signalsCursor.decode(raw) : undefined;
-  if (!decoded) return null;
+  if (!raw) return null;
   try {
+    const decoded = signalsCursor.decode(raw);
+    if (!decoded) return null;
     const tuple = JSON.parse(decoded) as [unknown, unknown];
     const valid = Array.isArray(tuple) && tuple.length === 2 && typeof tuple[0] === 'number' && Number.isFinite(tuple[0]) && typeof tuple[1] === 'string' && tuple[1].length > 0;
     return valid ? { lastSeenAt: tuple[0] as number, id: tuple[1] as string } : null;
@@ -341,48 +342,49 @@ export function createDoctorApp(
     if (signalInput) recordSignal(signalInput);
   });
 
+  async function executeFullRun(run: Run): Promise<{ ok: true; snapshot: HealthSnapshot } | { ok: false; error: string }> {
+    try {
+      const prev = db.getLatestSnapshot();
+      const rawChecks = await (overrides.runAllChecksOverride ? overrides.runAllChecksOverride(makeCheckCtx()) : runAllChecks(makeCheckCtx()));
+      const checks = prev ? mergePreservedDiagnoses(rawChecks, prev.checks) : rawChecks;
+      const snap = commitChecksSnapshot(checks, run.id);
+      run.status = 'completed';
+      run.snapshotId = snap.snapshotId;
+      return { ok: true, snapshot: snap };
+    } catch (err) {
+      // Failed run never clobbers the last good canonical snapshot.
+      run.status = 'failed';
+      run.error = (err instanceof Error ? err.message : String(err)).slice(0, 240);
+      return { ok: false, error: run.error };
+    } finally {
+      run.completedAt = new Date(now()).toISOString();
+      db.saveRun(run);
+      if (activeRun?.id === run.id) activeRun = undefined;
+    }
+  }
+
   function startFullRun(trigger: RunTrigger): { ok: true; run: Run } | { ok: false; activeRunId: string } {
     if (activeRun) return { ok: false, activeRunId: activeRun.id };
-    const run: Run = {
-      id: `run_${randomUUID().slice(0, 12)}`,
-      status: 'running',
-      trigger,
-      startedAt: new Date(now()).toISOString(),
-    };
+    const run: Run = { id: `run_${randomUUID().slice(0, 12)}`, status: 'running', trigger, startedAt: new Date(now()).toISOString() };
     activeRun = run;
     db.saveRun(run);
-    const task = (async () => {
-      try {
-        const prev = db.getLatestSnapshot();
-        const rawChecks = await (overrides.runAllChecksOverride ? overrides.runAllChecksOverride(makeCheckCtx()) : runAllChecks(makeCheckCtx()));
-        const checks = prev ? mergePreservedDiagnoses(rawChecks, prev.checks) : rawChecks;
-        const snap = commitChecksSnapshot(checks, run.id);
-        run.status = 'completed';
-        run.snapshotId = snap.snapshotId;
-      } catch (err) {
-        // Failed run never clobbers the last good canonical snapshot.
-        run.status = 'failed';
-        run.error = (err instanceof Error ? err.message : String(err)).slice(0, 240);
-      } finally {
-        run.completedAt = new Date(now()).toISOString();
-        db.saveRun(run);
-        if (activeRun?.id === run.id) activeRun = undefined;
-      }
-    })();
+    const task = executeFullRun(run).then(() => undefined);
     runTasks.add(task);
     void task.finally(() => { runTasks.delete(task); });
     return { ok: true, run: { ...run } };
   }
 
-  async function runChecksSync(checkId?: string): Promise<HealthSnapshot | RetestResult | undefined> {
+  async function runChecksSync(checkId?: string): Promise<HealthSnapshot | RetestResult | { error: string } | undefined> {
+    if (activeRun) return { error: 'A full check run is already in progress.' };
     if (checkId) {
       const ch = await runSingleCheck(checkId, makeCheckCtx());
       return ch ? replaceCheckInSnapshot(ch) : undefined;
     }
-    const prev = db.getLatestSnapshot();
-    const rawChecks = await (overrides.runAllChecksOverride ? overrides.runAllChecksOverride(makeCheckCtx()) : runAllChecks(makeCheckCtx()));
-    const checks = prev ? mergePreservedDiagnoses(rawChecks, prev.checks) : rawChecks;
-    return commitChecksSnapshot(checks);
+    const run: Run = { id: `run_${randomUUID().slice(0, 12)}`, status: 'running', trigger: 'manual', startedAt: new Date(now()).toISOString() };
+    activeRun = run;
+    db.saveRun(run);
+    const outcome = await executeFullRun(run);
+    return outcome.ok ? outcome.snapshot : { error: outcome.error };
   }
 
   const mcp = createMcpHandler({

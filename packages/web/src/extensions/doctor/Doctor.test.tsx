@@ -278,4 +278,24 @@ describe('DoctorPage', () => {
     expect(screen.getByText('Healthy')).toBeInTheDocument();
     expect(screen.getByText(/No issues · 2 checks passing/)).toBeInTheDocument();
   });
+
+  it('recovers cleanly when Run checks polling fails and re-enables button', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.includes('apps/doctor/status')) return new Response(JSON.stringify(SAMPLE_SNAPSHOT), { status: 200 });
+      if (url.includes('apps/doctor/runs') && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'run_err', status: 'running', trigger: 'manual', startedAt: new Date().toISOString() }), { status: 202 });
+      }
+      if (url.includes('apps/doctor/runs/run_err')) return new Response(JSON.stringify({ detail: 'network drop' }), { status: 500 });
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<DoctorPage />);
+    await waitFor(() => expect(screen.getByText('Unhealthy')).toBeInTheDocument());
+    const runBtn = screen.getByRole('button', { name: 'Run checks' });
+    fireEvent.click(runBtn);
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('network drop'));
+    expect(runBtn).not.toBeDisabled();
+  });
 });

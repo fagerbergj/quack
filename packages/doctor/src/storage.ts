@@ -76,20 +76,21 @@ function makeTarget(kind: CleanupTargetKind, relPath: string, bytes: number, rea
   };
 }
 
-async function scanEvalSessions(fs: StorageFs, dataDir: string, activeHashes: ReadonlySet<string>): Promise<{ bytes: number; targets: CleanupTarget[] }> {
+async function scanEvalSessions(fs: StorageFs, dataDir: string, activeHashes: ReadonlySet<string>): Promise<{ totalBytes: number; reclaimableBytes: number; targets: CleanupTarget[] }> {
   const evalRoot = join(dataDir, 'eval-sessions');
   const entries = await fs.readdir(evalRoot);
-  let bytes = 0;
+  let totalBytes = 0;
+  let reclaimableBytes = 0;
   const targets: CleanupTarget[] = [];
   for (const entry of entries) {
-    if (!entry.isDirectory || activeHashes.has(entry.name)) continue;
+    if (!entry.isDirectory) continue;
     const stats = await measureTree(fs, join(evalRoot, entry.name));
-    bytes += stats.bytes;
-    if (stats.bytes > 0) {
-      targets.push(makeTarget('eval-sessions', `eval-sessions/${entry.name}`, stats.bytes, 'Completed evaluation session artifacts', stats.newestMtimeMs));
-    }
+    totalBytes += stats.bytes;
+    if (activeHashes.has(entry.name) || stats.bytes <= 0) continue;
+    reclaimableBytes += stats.bytes;
+    targets.push(makeTarget('eval-sessions', `eval-sessions/${entry.name}`, stats.bytes, 'Completed evaluation session artifacts', stats.newestMtimeMs));
   }
-  return { bytes, targets };
+  return { totalBytes, reclaimableBytes, targets };
 }
 
 async function scanStaleSessionWorkdirs(
@@ -158,10 +159,10 @@ export async function scanStorage(opts: {
     scanOtherEntries(fs, opts.dataDir, topEntries, cutoffMs),
   ]);
   const targets = [...evalRes.targets, ...workdirRes.targets, ...otherRes.targets].sort((a, b) => b.bytes - a.bytes);
-  const reclaimableBytes = evalRes.bytes + workdirRes.staleBytes + otherRes.reclaimableBytes;
+  const reclaimableBytes = evalRes.reclaimableBytes + workdirRes.staleBytes + otherRes.reclaimableBytes;
   return {
-    totalBytes: evalRes.bytes + workdirRes.totalSessionBytes + otherRes.totalOtherBytes,
-    evalSessionsBytes: evalRes.bytes,
+    totalBytes: evalRes.totalBytes + workdirRes.totalSessionBytes + otherRes.totalOtherBytes,
+    evalSessionsBytes: evalRes.totalBytes,
     staleWorkdirBytes: workdirRes.staleBytes,
     otherReclaimableBytes: otherRes.reclaimableBytes,
     reclaimableBytes,
@@ -246,7 +247,8 @@ export function createCleanupManager(opts: {
       if (!absPath) return { ok: false, code: 'preview_stale', detail: `Invalid target path ${target.path}.` };
       const current = await measureTree(fs, absPath);
       const expected = entry.fingerprints.get(tid);
-      if (current.bytes === 0 || (expected && current.bytes !== expected.bytes)) {
+      const changed = current.bytes === 0 || Boolean(expected && (current.bytes !== expected.bytes || (expected.mtimeMs > 0 && current.newestMtimeMs !== expected.mtimeMs)));
+      if (changed) {
         return { ok: false, code: 'preview_stale', detail: `Target ${target.path} changed since preview; refresh preview and try again.` };
       }
       selected.push(target);

@@ -37,6 +37,23 @@ function defaultActionForKind(kind: string, subjectId?: string): Action[] {
   return [{ type: 'open_fix_pr', label: 'View proposed fix' }];
 }
 
+const ALLOWED_ACTION_TYPES = new Set<Action['type']>(['open_settings', 'retest', 'cleanup', 'open_fix_pr', 'dismiss']);
+const SETTINGS_PATH_RE = /^#\/settings\/[a-z0-9][a-z0-9-/]*(\?field=[A-Za-z0-9_.-]+)?$/;
+
+function sanitizeAction(raw: Record<string, unknown>): Action | undefined {
+  const type = strField(raw, 'type') as Action['type'] | undefined;
+  const label = strField(raw, 'label');
+  if (!type || !ALLOWED_ACTION_TYPES.has(type) || !label) return undefined;
+  if (type === 'open_settings') {
+    const settingsPath = strField(raw, 'settingsPath');
+    return settingsPath && SETTINGS_PATH_RE.test(settingsPath) ? { type, label: label.slice(0, 80), settingsPath } : undefined;
+  }
+  const checkId = strField(raw, 'checkId');
+  const signalId = strField(raw, 'signalId');
+  if ((type === 'retest' || type === 'cleanup') && !checkId) return undefined;
+  return { type, label: label.slice(0, 80), ...(checkId && { checkId }), ...(signalId && { signalId }) };
+}
+
 function parseExplicitSignal(data: Record<string, unknown>, fallbackKind: string): SignalRecordInput | undefined {
   const kind = strField(data, 'kind') ?? fallbackKind;
   const title = strField(data, 'title');
@@ -49,7 +66,9 @@ function parseExplicitSignal(data: Record<string, unknown>, fallbackKind: string
   const fingerprint = strField(data, 'fingerprint') ?? `${kind}:${source}:${subjectId ?? 'global'}`;
   const whyItMatters = strField(data, 'whyItMatters') ?? 'This runtime reliability signal indicates an issue that may disrupt sessions.';
   const evidence = parseEvidence(data.evidence);
-  const rawActions = Array.isArray(data.actions) ? (data.actions.filter(isPlainObject) as unknown as Action[]) : [];
+  const rawActions = Array.isArray(data.actions)
+    ? data.actions.filter(isPlainObject).map(sanitizeAction).filter((a): a is Action => Boolean(a))
+    : [];
   const actions = rawActions.length > 0 ? rawActions : defaultActionForKind(kind, subjectId);
   return {
     fingerprint,

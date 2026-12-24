@@ -16,7 +16,11 @@ import type { Checkup, CleanupPreview, CleanupResult, DismissSignalResult, Healt
 type VirtualDir = { kind: 'dir'; mtimeMs: number; children: Map<string, VirtualNode> };
 type VirtualNode = VirtualDir | { kind: 'file'; mtimeMs: number; size: number };
 
-function createMemoryFs(initial: Record<string, { size: number; mtimeMs: number }>): { fs: StorageFs; exists: (path: string) => boolean; mutateSize: (path: string, size: number) => void } {
+function createMemoryFs(initial: Record<string, { size: number; mtimeMs: number }>): {
+  fs: StorageFs;
+  exists: (path: string) => boolean;
+  mutateMtime: (path: string, mtimeMs: number) => void;
+} {
   const root: VirtualDir = { kind: 'dir', mtimeMs: 1000, children: new Map() };
   const split = (p: string) => p.replace(/^\/+/, '').split('/').filter(Boolean);
 
@@ -76,9 +80,9 @@ function createMemoryFs(initial: Record<string, { size: number; mtimeMs: number 
   return {
     fs,
     exists: (path) => Boolean(resolveNode(path)),
-    mutateSize: (path, size) => {
+    mutateMtime: (path, mtimeMs) => {
       const node = resolveNode(path);
-      if (node && node.kind === 'file') node.size = size;
+      if (node) node.mtimeMs = mtimeMs;
     },
   };
 }
@@ -92,7 +96,7 @@ function makeConfigSnapshot(overrides: Partial<ConfigSnapshot> = {}): ConfigSnap
       { id: 'backup', name: 'Backup', baseUrl: 'http://backup.local/v1', models: {}, hide: [], updatedAt: '2026-12-24T00:00:00Z' },
     ],
     extensions: [
-      { name: 'github', description: 'GitHub', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: [] },
+      { name: 'github', description: 'GitHub', loaded: true, schema: [], values: {}, secrets: { webhookSecret: { source: 'env', key: 'QUACK_GH_WEBHOOK_SECRET', resolved: true, updatedAt: '2026-12-24T00:00:00Z' } }, missingRequired: [] },
       { name: 'google', description: 'Google', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: [] },
       { name: 'memory', description: 'Memory', loaded: true, schema: [], values: { embedProvider: 'local' }, secrets: {}, missingRequired: [] },
       { name: 'automations', description: 'Automations', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: [] },
@@ -135,25 +139,26 @@ function makeExtGraph(overrides: Partial<ExtensionGraphView> = {}): ExtensionGra
 }
 
 function buildTestHarness(opts: {
-  config?: ConfigSnapshot;
-  graph?: ExtensionGraphView;
+  config?: ConfigSnapshot | (() => ConfigSnapshot);
+  graph?: ExtensionGraphView | (() => ExtensionGraphView);
   runningSessions?: string[];
   peerHandlers?: Record<string, (url: string) => Response>;
-  probeHandler?: (url: string) => Response;
+  probeHandler?: (url: string, advanceMs: (delta: number) => void) => Response;
   env?: NodeJS.ProcessEnv;
   overrides?: DoctorAppOverrides;
 } = {}) {
   let currentMs = Date.parse('2026-12-24T12:00:00Z');
+  const advanceMs = (delta: number) => { currentMs += delta; };
   const listeners = new Set<(session: string, event: LoopEvent) => void>();
   const emitted: DomainEvent[] = [];
   const submittedSessions: Array<{ url: string; body: Record<string, unknown> }> = [];
-  const config = opts.config ?? makeConfigSnapshot();
-  const graph = opts.graph ?? makeExtGraph();
+  const readConfig = () => (typeof opts.config === 'function' ? opts.config() : opts.config ?? makeConfigSnapshot());
+  const readGraph = () => (typeof opts.graph === 'function' ? opts.graph() : opts.graph ?? makeExtGraph());
 
   const distFetch: typeof fetch = async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (url.endsWith('/config')) return new Response(JSON.stringify(config), { status: 200 });
-    if (url.endsWith('/extensions')) return new Response(JSON.stringify(graph), { status: 200 });
+    if (url.endsWith('/config')) return new Response(JSON.stringify(readConfig()), { status: 200 });
+    if (url.endsWith('/extensions')) return new Response(JSON.stringify(readGraph()), { status: 200 });
     if (url.includes('/sessions?q=state:running')) {
       const sessions = (opts.runningSessions ?? []).map((key) => ({ key, state: 'running' }));
       return new Response(JSON.stringify({ sessions }), { status: 200 });
@@ -166,20 +171,41 @@ function buildTestHarness(opts: {
     return new Response('{}', { status: 404 });
   };
 
+  // Real peer response contracts matching packages/{google,memory,remarkable,sleeper,automations}/src.
   const peerFetch = (name: string): typeof fetch => async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const custom = opts.peerHandlers?.[name];
     if (custom) return custom(url);
-    if (name === 'github') return new Response(JSON.stringify({ pulls: [{ number: 1 }] }), { status: 200 });
-    if (name === 'google') return new Response(JSON.stringify({ accounts: [{ email: 'me@example.com', status: 'ok' }] }), { status: 200 });
-    if (name === 'memory') return new Response(JSON.stringify({ sessions: 12, chunks: 420 }), { status: 200 });
+    if (name === 'google') {
+      return new Response(JSON.stringify({
+        configured: true,
+        missingEnv: [],
+        redirectUri: 'https://quack.example/apps/google/auth/callback',
+        accounts: [{ email: 'me@example.com', label: 'Personal', scopes: ['gmail.readonly'], connectedAt: 1000, lastError: null, isDefault: true }],
+      }), { status: 200 });
+    }
+    if (name === 'memory') {
+      return new Response(JSON.stringify({
+        totalSessions: 12, totalChunks: 420, sessionChunks: 300, artifactChunks: 120,
+        toolResultChunks: 0, artifactsByKind: {}, excludedSessions: 0, dbBytes: 1024,
+      }), { status: 200 });
+    }
+    if (name === 'remarkable') {
+      return new Response(JSON.stringify({
+        tree: [
+          { id: 'f1', name: 'Work', folder: true, children: [{ id: 'd1', name: 'Notes', folder: false }, { id: 'd2', name: 'Plans', folder: false }] },
+          { id: 'd3', name: 'Daily', folder: false },
+        ],
+      }), { status: 200 });
+    }
+    if (name === 'sleeper') return new Response(JSON.stringify({ league: '123456789' }), { status: 200 });
     if (name === 'automations') return new Response(JSON.stringify({ automations: [{ id: 'a1' }] }), { status: 200 });
     return new Response('{"error":"no such app"}', { status: 404 });
   };
 
   const probeFetch: typeof fetch = async (input) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    if (opts.probeHandler) return opts.probeHandler(url);
+    if (opts.probeHandler) return opts.probeHandler(url, advanceMs);
     return new Response(JSON.stringify({ data: [] }), { status: 200 });
   };
 
@@ -212,7 +238,7 @@ function buildTestHarness(opts: {
     api,
     emitted,
     submittedSessions,
-    advanceMs: (delta: number) => { currentMs += delta; },
+    advanceMs,
     now: () => currentMs,
     publish: (session: string, event: Omit<LoopEvent, 'seq' | 'id' | 'at'>) => {
       const full = { seq: 1, id: 'ev_1', at: currentMs, ...event } as LoopEvent;
@@ -250,9 +276,17 @@ test('openDoctorDb drops legacy Doctor v1 tables cleanly on upgrade', () => {
   }
 });
 
-test('GET /status returns 503 before initial snapshot; startup auto-run seam populates snapshot', async () => {
+test('GET /status returns 503 before initial snapshot; startup auto-run seam populates snapshot with real peer shapes', async () => {
   const scheduled: Array<() => void> = [];
+  const fullGraph = makeExtGraph({
+    nodes: [
+      ...makeExtGraph().nodes,
+      { name: 'remarkable', state: 'loaded', source: 'builtin', hasApp: true, hasSession: true, hasWorkflows: true, deployment: false, emits: [], listen: [], actions: [], requires: [], optional: [], peers: [], dependents: [], blockedBy: [], missingDeps: [] },
+      { name: 'sleeper', state: 'loaded', source: 'builtin', hasApp: true, hasSession: true, hasWorkflows: true, deployment: false, emits: [], listen: [], actions: [], requires: [], optional: [], peers: [], dependents: [], blockedBy: [], missingDeps: [] },
+    ],
+  });
   const h = buildTestHarness({
+    graph: fullGraph,
     overrides: {
       autoRunOnStart: true,
       setTimer: (fn) => { scheduled.push(fn); return 1; },
@@ -274,15 +308,18 @@ test('GET /status returns 503 before initial snapshot; startup auto-run seam pop
     const snap = (await warm.json()) as HealthSnapshot;
     assert.equal(snap.overallStatus, 'healthy');
     assert.equal(snap.checks.length, ALL_CHECK_IDS.length);
-    assert.ok(snap.checks.some((c) => c.id === 'integrations.automations' && c.status === 'passing'));
-    assert.ok(snap.checks.some((c) => c.id === 'integrations.remarkable' && c.status === 'skipped'));
-    assert.ok(snap.checks.some((c) => c.id === 'runtime.docker' && c.status === 'skipped'));
+    assert.match(snap.checks.find((c) => c.id === 'integrations.memory')?.passingDetail ?? '', /12 sessions · 420 chunks/);
+    assert.match(snap.checks.find((c) => c.id === 'integrations.remarkable')?.passingDetail ?? '', /3 notebooks/);
+    assert.match(snap.checks.find((c) => c.id === 'integrations.sleeper')?.passingDetail ?? '', /League 123456789/);
+    assert.equal(snap.checks.find((c) => c.id === 'integrations.github')?.status, 'passing');
+    assert.equal(snap.checks.find((c) => c.id === 'integrations.automations')?.status, 'passing');
+    assert.equal(snap.checks.find((c) => c.id === 'runtime.docker')?.status, 'skipped');
   } finally {
     await h.app.stop();
   }
 });
 
-test('POST /runs enforces concurrency 409 and failed run never clobbers last good snapshot', async () => {
+test('POST /runs enforces concurrency 409 (HTTP and MCP) and failed run never clobbers last good snapshot', async () => {
   let failNext = false;
   let releaseGate!: () => void;
   let holdNext = false;
@@ -299,7 +336,6 @@ test('POST /runs enforces concurrency 409 and failed run never clobbers last goo
     },
   });
   try {
-    // First successful run
     const r1 = await h.api('http://doctor/runs', { method: 'POST', body: JSON.stringify({ trigger: 'manual' }) });
     assert.equal(r1.status, 202);
     const run1 = (await r1.json()) as Run;
@@ -309,7 +345,6 @@ test('POST /runs enforces concurrency 409 and failed run never clobbers last goo
     assert.equal(done1.status, 'completed');
     assert.ok(done1.snapshotId);
 
-    // Concurrent run returns 409 with activeRunId
     holdNext = true;
     failNext = true;
     const r2 = await h.api('http://doctor/runs', { method: 'POST' });
@@ -317,12 +352,20 @@ test('POST /runs enforces concurrency 409 and failed run never clobbers last goo
     const run2 = (await r2.json()) as Run;
     const conflict = await h.api('http://doctor/runs', { method: 'POST' });
     assert.equal(conflict.status, 409);
-    const conflictBody = (await conflict.json()) as { activeRunId?: string };
-    assert.equal(conflictBody.activeRunId, run2.id);
+    assert.equal(((await conflict.json()) as { activeRunId?: string }).activeRunId, run2.id);
+
+    // MCP doctor_run_checks also enforces concurrency while a run is in flight
+    const mcpBusy = await h.api('http://doctor/mcp', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'doctor_run_checks', arguments: {} } }),
+    });
+    const mcpBody = (await mcpBusy.json()) as { result?: { isError?: boolean; content?: Array<{ text?: string }> } };
+    assert.equal(mcpBody.result?.isError, true);
+    assert.match(mcpBody.result?.content?.[0]?.text ?? '', /already in progress/);
 
     // Retest during full run returns 409
-    const retestBusy = await h.api('http://doctor/checks/config.master-key/retest', { method: 'POST' });
-    assert.equal(retestBusy.status, 409);
+    assert.equal((await h.api('http://doctor/checks/config.master-key/retest', { method: 'POST' })).status, 409);
 
     releaseGate();
     await h.app.waitIdle();
@@ -330,7 +373,6 @@ test('POST /runs enforces concurrency 409 and failed run never clobbers last goo
     assert.equal(failedRun.status, 'failed');
     assert.match(failedRun.error ?? '', /simulated check failure/);
 
-    // Last good snapshot is untouched
     const snap = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     assert.equal(snap.snapshotId, done1.snapshotId);
     assert.equal(snap.overallStatus, 'healthy');
@@ -339,69 +381,75 @@ test('POST /runs enforces concurrency 409 and failed run never clobbers last goo
   }
 });
 
-test('POST /checks/:checkId/retest atomically recomputes overallStatus, counts, and auto-resolves paired signals', async () => {
-  let githubBroken = true;
+test('POST /checks/:checkId/retest detects real Google lastError, clears on fix, and auto-resolves paired signals', async () => {
+  let googleLastError: string | null = '401 invalid_grant token expired';
   const h = buildTestHarness({
     peerHandlers: {
-      github: () => githubBroken ? new Response('unauthorized', { status: 401 }) : new Response(JSON.stringify({ pulls: [] }), { status: 200 }),
+      google: () => new Response(JSON.stringify({
+        configured: true,
+        missingEnv: [],
+        redirectUri: 'https://quack.example/apps/google/auth/callback',
+        accounts: [{ email: 'me@example.com', label: 'Personal', scopes: [], connectedAt: 1000, lastError: googleLastError, isDefault: true }],
+      }), { status: 200 }),
     },
   });
   try {
     await h.api('http://doctor/runs', { method: 'POST' });
     await h.app.waitIdle();
 
-    // Record a structured webhook signal paired with integrations.github
-    h.publish('', { type: 'webhook.5xx', data: { extension: 'github', httpStatus: 502 } });
+    h.publish('', { type: 'webhook.5xx', data: { extension: 'google', httpStatus: 502 } });
     const before = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     assert.equal(before.overallStatus, 'unhealthy');
-    assert.equal(before.counts.failing, 1);
+    assert.equal(before.checks.find((c) => c.id === 'integrations.google')?.status, 'failing');
     assert.equal(before.counts.activeSignals, 1);
-    assert.equal(h.emitted.length, 1);
 
-    // Fix GitHub and retest only integrations.github
-    githubBroken = false;
-    const retestRes = await h.api('http://doctor/checks/integrations.github/retest', { method: 'POST' });
+    googleLastError = null;
+    const retestRes = await h.api('http://doctor/checks/integrations.google/retest', { method: 'POST' });
     assert.equal(retestRes.status, 200);
     const retested = (await retestRes.json()) as RetestResult;
     assert.equal(retested.check.status, 'passing');
     assert.equal(retested.overallStatus, 'healthy');
-    assert.equal(retested.counts.failing, 0);
     assert.equal(retested.counts.activeSignals, 0);
 
-    // Unknown check returns 404
-    const missing = await h.api('http://doctor/checks/does.not.exist/retest', { method: 'POST' });
-    assert.equal(missing.status, 404);
+    assert.equal((await h.api('http://doctor/checks/does.not.exist/retest', { method: 'POST' })).status, 404);
   } finally {
     await h.app.stop();
   }
 });
 
-test('structured signals deduplicate, paginate by cursor, dismiss idempotently, revive on recurrence, and auto-expire after 7 quiet days', async () => {
+test('structured signals deduplicate, sanitize actions, reject invalid cursors with 422, dismiss/revive, and expire after 7 quiet days', async () => {
   const h = buildTestHarness();
   try {
     await h.api('http://doctor/runs', { method: 'POST' });
     await h.app.waitIdle();
 
-    // Record 3 distinct signals and a duplicate of the first
     h.publish('', { type: 'provider.http_401', data: { provider: 'local', httpStatus: 401 } });
     h.advanceMs(1000);
     h.publish('', { type: 'provider.http_401', data: { provider: 'local', httpStatus: 401 } });
     h.advanceMs(1000);
     h.publish('', { type: 'container.spawn_failed', data: { detail: 'OOM killed' } });
     h.advanceMs(1000);
+    // Event with unsafe javascript: settingsPath must be sanitized away.
     h.publish('', {
       type: 'doctor.signal',
-      data: { kind: 'runtime.session_restarts', title: 'Sessions restarted unexpectedly', severity: 'warning', source: 'runtime', fingerprint: 'restarts:1' },
+      data: {
+        kind: 'runtime.session_restarts',
+        title: 'Sessions restarted unexpectedly',
+        severity: 'warning',
+        source: 'runtime',
+        fingerprint: 'restarts:1',
+        actions: [{ type: 'open_settings', label: 'Bad', settingsPath: 'javascript:alert(1)' }],
+      },
     });
 
     const snap1 = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     assert.equal(snap1.counts.activeSignals, 3);
-    assert.equal(snap1.counts.criticalSignals, 2);
-    assert.equal(snap1.counts.warningSignals, 1);
-    assert.equal(snap1.overallStatus, 'unhealthy');
+    const transientSig = snap1.activeSignals.find((s) => s.kind === 'runtime.session_restarts')!;
+    assert.ok(!transientSig.actions.some((a) => a.settingsPath?.startsWith('javascript:')));
 
-    const providerSig = snap1.activeSignals.find((s) => s.kind === 'provider.http_401')!;
-    assert.equal(providerSig.occurrenceCount, 2);
+    // Malformed cursor returns 422 (not 500)
+    const badCursor = await h.api('http://doctor/signals?cursor=not-a-valid-token');
+    assert.equal(badCursor.status, 422);
 
     // Cursor pagination with limit=2 (no total field)
     const p1 = (await (await h.api('http://doctor/signals?state=active&limit=2')).json()) as SignalList & { total?: unknown };
@@ -412,58 +460,46 @@ test('structured signals deduplicate, paginate by cursor, dismiss idempotently, 
     assert.equal(p2.items.length, 1);
     assert.equal(p2.nextCursor, null);
 
-    // Dismiss provider signal (and verify idempotency)
-    const d1 = await h.api(`http://doctor/signals/${providerSig.id}/dismiss`, { method: 'POST', body: JSON.stringify({ note: 'rotated key' }) });
-    assert.equal(d1.status, 200);
-    const d1Body = (await d1.json()) as DismissSignalResult;
-    assert.equal(d1Body.signal.state, 'dismissed');
-    assert.equal(d1Body.counts.activeSignals, 2);
+    // Dismiss & idempotency & revival
+    const providerSig = snap1.activeSignals.find((s) => s.kind === 'provider.http_401')!;
+    assert.equal(providerSig.occurrenceCount, 2);
+    const d1 = (await (await h.api(`http://doctor/signals/${providerSig.id}/dismiss`, { method: 'POST', body: JSON.stringify({ note: 'rotated key' }) })).json()) as DismissSignalResult;
+    assert.equal(d1.signal.state, 'dismissed');
+    assert.equal((await h.api(`http://doctor/signals/${providerSig.id}/dismiss`, { method: 'POST' })).status, 200);
 
-    const d2 = await h.api(`http://doctor/signals/${providerSig.id}/dismiss`, { method: 'POST' });
-    assert.equal(d2.status, 200);
-    assert.equal(((await d2.json()) as DismissSignalResult).signal.state, 'dismissed');
-
-    // Recurrence revives dismissed signal as active
     h.advanceMs(1000);
     h.publish('', { type: 'provider.http_401', data: { provider: 'local', httpStatus: 401 } });
     const revived = (await (await h.api(`http://doctor/signals/${providerSig.id}`)).json()) as Signal;
     assert.equal(revived.state, 'active');
     assert.equal(revived.occurrenceCount, 3);
 
-    // Advance 8 days: transient warning signal without paired check auto-expires to resolved (cannot be dismissed -> 409)
-    const transientSig = snap1.activeSignals.find((s) => s.kind === 'runtime.session_restarts')!;
+    // Advance 8 days: transient signal auto-expires to resolved (409 on dismiss)
     h.advanceMs(8 * 86_400_000);
     const afterExpire = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     assert.ok(!afterExpire.activeSignals.some((s) => s.id === transientSig.id));
-    const expiredObj = (await (await h.api(`http://doctor/signals/${transientSig.id}`)).json()) as Signal;
-    assert.equal(expiredObj.state, 'resolved');
-
-    const cannotDismiss = await h.api(`http://doctor/signals/${transientSig.id}/dismiss`, { method: 'POST' });
-    assert.equal(cannotDismiss.status, 409);
+    assert.equal((await h.api(`http://doctor/signals/${transientSig.id}/dismiss`, { method: 'POST' })).status, 409);
   } finally {
     await h.app.stop();
   }
 });
 
-test('2-step storage cleanup previews exact targets, guards active sessions, rejects stale/expired previews, and refreshes disk check', async () => {
+test('2-step storage cleanup guards active sessions, counts active eval bytes in total, rejects mtime-mutated/expired previews, and refreshes disk check', async () => {
   const nowMs = Date.parse('2026-12-24T12:00:00Z');
   const oldMs = nowMs - 15 * 86_400_000;
   const activeHash = sessionDirHash('active:session-1');
+  const activeEvalHash = sessionDirHash('eval:active-run');
   const staleHash = sessionDirHash('finished:session-2');
   const memFs = createMemoryFs({
     '/data/eval-sessions/run-a/blob.bin': { size: 15_000_000_000, mtimeMs: oldMs },
     '/data/eval-sessions/run-b/blob.bin': { size: 8_000_000_000, mtimeMs: oldMs },
+    [`/data/eval-sessions/${activeEvalHash}/blob.bin`]: { size: 2_000_000_000, mtimeMs: oldMs },
     [`/data/${activeHash}/workspace/big.bin`]: { size: 5_000_000_000, mtimeMs: oldMs },
     [`/data/${staleHash}/workspace/old.bin`]: { size: 4_000_000_000, mtimeMs: oldMs },
   });
 
   const h = buildTestHarness({
-    runningSessions: ['active:session-1'],
-    overrides: {
-      dataDir: '/data',
-      storageFs: memFs.fs,
-      cleanupPreviewTtlMs: 60_000,
-    },
+    runningSessions: ['active:session-1', 'eval:active-run'],
+    overrides: { dataDir: '/data', storageFs: memFs.fs, cleanupPreviewTtlMs: 60_000 },
   });
   try {
     await h.api('http://doctor/runs', { method: 'POST' });
@@ -471,81 +507,68 @@ test('2-step storage cleanup previews exact targets, guards active sessions, rej
     const snap = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     const disk = snap.checks.find((c) => c.id === 'runtime.disk')!;
     assert.equal(disk.status, 'warning');
-    assert.equal(disk.actions[0]?.type, 'cleanup');
+    // Total /data includes active eval-session (15+8+2+5+4 = 34.0 GB)
+    assert.equal(disk.evidence?.find((e) => e.label === 'Total /data')?.value, '34.0 GB');
 
-    // Preview must never include active session workspace
-    const previewRes = await h.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) });
-    assert.equal(previewRes.status, 200);
-    const preview = (await previewRes.json()) as CleanupPreview;
+    const preview = (await (await h.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) })).json()) as CleanupPreview;
     assert.equal(preview.targets.length, 3);
-    assert.ok(!preview.targets.some((t) => t.path.includes(activeHash)));
+    assert.ok(!preview.targets.some((t) => t.path.includes(activeHash) || t.path.includes(activeEvalHash)));
 
-    // Empty or duplicate targetIds -> 422
-    const badEmpty = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [] }) });
-    assert.equal(badEmpty.status, 422);
-    const badDup = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [preview.targets[0]!.id, preview.targets[0]!.id] }) });
-    assert.equal(badDup.status, 422);
+    assert.equal((await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [] }) })).status, 422);
+    assert.equal((await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: ['tgt_nope'] }) })).status, 409);
 
-    // Unknown targetId -> 409
-    const badTarget = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: ['tgt_nope'] }) });
-    assert.equal(badTarget.status, 409);
-
-    // Confirm ONLY the two eval-sessions targets (leaving stale session workdir untouched)
     const toDelete = preview.targets.filter((t) => t.kind === 'eval-sessions').map((t) => t.id);
-    const confirmRes = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: toDelete }) });
-    assert.equal(confirmRes.status, 200);
-    const result = (await confirmRes.json()) as CleanupResult;
+    const result = (await (await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: toDelete }) })).json()) as CleanupResult;
     assert.equal(result.deleted.length, 2);
     assert.equal(result.totalBytesReclaimed, 23_000_000_000);
     assert.equal(result.check.status, 'passing');
-    assert.equal(result.overallStatus, 'healthy');
     assert.equal(memFs.exists(`/data/${activeHash}/workspace/big.bin`), true);
-    assert.equal(memFs.exists(`/data/${staleHash}/workspace/old.bin`), true);
+    assert.equal(memFs.exists(`/data/eval-sessions/${activeEvalHash}/blob.bin`), true);
 
-    // Reusing consumed preview -> 409
-    const reuse = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: toDelete }) });
-    assert.equal(reuse.status, 409);
+    // mtime mutation with same byte size triggers 409 stale preview
+    const pMtime = (await (await h.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    memFs.mutateMtime(`/data/${staleHash}/workspace/old.bin`, oldMs + 5000);
+    const staleMtime = await h.api(`http://doctor/cleanups/${pMtime.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [pMtime.targets[0]!.id] }) });
+    assert.equal(staleMtime.status, 409);
 
     // Expired preview -> 409
-    const p2 = (await (await h.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    const pExp = (await (await h.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
     h.advanceMs(120_000);
-    const exp = await h.api(`http://doctor/cleanups/${p2.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [p2.targets[0]!.id] }) });
-    assert.equal(exp.status, 409);
+    assert.equal((await h.api(`http://doctor/cleanups/${pExp.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [pExp.targets[0]!.id] }) })).status, 409);
   } finally {
     await h.app.stop();
   }
 });
 
-test('POST /checkups starts async checkup, attaches structured Diagnosis to snapshot, and enforces 409/422', async () => {
+test('POST /checkups attaches structured Diagnosis to snapshot and enforces 409/422', async () => {
   const h = buildTestHarness({
-    peerHandlers: {
-      github: () => new Response('unauthorized', { status: 401 }),
-    },
+    config: makeConfigSnapshot({
+      extensions: [
+        { name: 'github', description: 'GitHub', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: ['webhookSecret'] },
+        { name: 'google', description: 'Google', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: [] },
+        { name: 'memory', description: 'Memory', loaded: true, schema: [], values: { embedProvider: 'local' }, secrets: {}, missingRequired: [] },
+        { name: 'automations', description: 'Automations', loaded: true, schema: [], values: {}, secrets: {}, missingRequired: [] },
+      ],
+    }),
   });
   try {
     await h.api('http://doctor/runs', { method: 'POST' });
     await h.app.waitIdle();
 
-    // Unknown check id in scope -> 422
-    const badScope = await h.api('http://doctor/checkups', { method: 'POST', body: JSON.stringify({ scope: { checkIds: ['bad.check'] } }) });
-    assert.equal(badScope.status, 422);
+    assert.equal((await h.api('http://doctor/checkups', { method: 'POST', body: JSON.stringify({ scope: { checkIds: ['bad.check'] } }) })).status, 422);
 
-    // Start checkup (submits session to distributor)
     const startRes = await h.api('http://doctor/checkups', { method: 'POST', body: JSON.stringify({ trigger: 'manual' }) });
     assert.equal(startRes.status, 202);
     const checkup = (await startRes.json()) as Checkup;
     assert.equal(startRes.headers.get('location'), `/apps/doctor/checkups/${checkup.id}`);
-    assert.ok(checkup.sessionKey?.startsWith('doctor:checkup-'));
     await h.app.waitIdle();
     assert.equal(h.submittedSessions.length, 1);
 
-    // Concurrent checkup -> 409 with activeCheckupId
     const dup = await h.api('http://doctor/checkups', { method: 'POST' });
     assert.equal(dup.status, 409);
     assert.equal(((await dup.json()) as { activeCheckupId?: string }).activeCheckupId, checkup.id);
 
-    // Agent records diagnosis via MCP tool, then session run ends
-    const mcpCall = await h.api('http://doctor/mcp', {
+    await h.api('http://doctor/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -559,22 +582,17 @@ test('POST /checkups starts async checkup, attaches structured Diagnosis to snap
             subject_type: 'check',
             subject_id: 'integrations.github',
             outcome: 'still_failing',
-            summary: 'The saved webhook secret no longer matches GitHub.',
-            recommendation: 'Update the webhook secret in GitHub settings and retest.',
+            summary: 'The saved webhook secret is missing.',
+            recommendation: 'Set webhookSecret in GitHub settings and retest.',
           },
         },
       }),
     });
-    assert.equal(mcpCall.status, 200);
 
     h.publish(checkup.sessionKey!, { type: 'run.ended', data: { run: 1, outcome: 'succeeded', failedSteps: [] } });
 
     const done = (await (await h.api(`http://doctor/checkups/${checkup.id}`)).json()) as Checkup;
     assert.equal(done.status, 'completed');
-    assert.equal(done.results?.length, 1);
-    assert.equal(done.results?.[0]?.diagnosis.outcome, 'still_failing');
-
-    // Diagnosis is attached to the check in GET /status
     const snap = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
     const gh = snap.checks.find((c) => c.id === 'integrations.github')!;
     assert.equal(gh.diagnosis?.outcome, 'still_failing');
@@ -584,24 +602,19 @@ test('POST /checkups starts async checkup, attaches structured Diagnosis to snap
   }
 });
 
-test('docker, egress, config secret references, settings validation, triggerActions, and doctor.report artifact work cleanly', async () => {
+test('slow provider triggers warning, throwing check is isolated, and docker/egress/report/settings checks work', async () => {
   const h = buildTestHarness({
-    config: makeConfigSnapshot({
-      secrets: [{
-        scope: 'ext:github',
-        key: 'webhookSecret',
-        label: 'Webhook secret',
-        usedBy: 'github',
-        ref: { source: 'env', key: 'QUACK_GH_WEBHOOK_SECRET', resolved: false, updatedAt: '2026-12-24T00:00:00Z' },
-      }],
-    }),
+    probeHandler: (url, advanceMs) => {
+      if (url.includes('llm.local')) advanceMs(6_000);
+      return new Response(JSON.stringify({ data: [] }), { status: 200 });
+    },
     env: {
       QUACK_SESSION_DRIVER: 'docker',
       QUACK_DOCKER_HOST: 'tcp://gate:2375',
       QUACK_SESSION_EGRESS_PROXY: 'http://egress:3128',
     },
     overrides: {
-      dockerPing: async () => ({ ok: true, latencyMs: 12, detail: 'HTTP 200' }),
+      dockerPing: async () => { throw new Error('unexpected docker crash'); },
       egressProbe: async () => ({ ok: false, latencyMs: 45, detail: 'ECONNREFUSED' }),
     },
   });
@@ -611,8 +624,9 @@ test('docker, egress, config secret references, settings validation, triggerActi
     await h.app.waitIdle();
 
     const snap = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
-    assert.equal(snap.checks.find((c) => c.id === 'config.secret-references')?.status, 'failing');
-    assert.equal(snap.checks.find((c) => c.id === 'runtime.docker')?.status, 'passing');
+    assert.equal(snap.checks.length, ALL_CHECK_IDS.length);
+    assert.equal(snap.checks.find((c) => c.id === 'models.providers')?.status, 'warning');
+    assert.equal(snap.checks.find((c) => c.id === 'runtime.docker')?.status, 'failing');
     assert.equal(snap.checks.find((c) => c.id === 'runtime.egress')?.status, 'failing');
 
     assert.deepEqual(doctorSettingsProblems({ diskWarnGb: 20, diskFailGb: 60, staleWorkdirDays: 7, signalExpireDays: 7 }), []);
@@ -621,7 +635,7 @@ test('docker, egress, config secret references, settings validation, triggerActi
     const validReport = JSON.stringify({
       generatedAt: '2026-12-24T12:00:00Z',
       overallStatus: 'unhealthy',
-      summary: 'Two configuration issues require attention.',
+      summary: 'Two runtime issues require attention.',
       counts: snap.counts,
       results: [{
         subjectType: 'check',

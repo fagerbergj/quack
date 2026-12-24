@@ -1342,7 +1342,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     if (extName === 'doctor') {
       appendProviderKeys(out);
       for (const m of allManifests) if (m.name !== 'doctor') appendExtensionFields(out, m, baseEnv);
-      copyEnvKeys(out, baseEnv, ['QUACK_DOCKER_HOST', 'QUACK_SESSION_EGRESS_PROXY', 'QUACK_SESSION_RUNTIME', 'QUACK_SESSION_NETWORK']);
+      copyEnvKeys(out, baseEnv, ['QUACK_DOCKER_HOST', 'QUACK_SESSION_EGRESS_PROXY']);
       return;
     }
     if (extName === 'eval') {

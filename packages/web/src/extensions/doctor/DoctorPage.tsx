@@ -313,13 +313,51 @@ function ToastStack({ toasts, onDismiss }: { toasts: readonly ToastItem[]; onDis
   );
 }
 
+function useAsyncPoll<T extends { status: string; error?: string }>(opts: {
+  id: string | null;
+  intervalMs: number;
+  fetchItem: (id: string) => Promise<T>;
+  fallbackError: string;
+  onComplete: (item: T) => Promise<void>;
+  onClear: () => void;
+  onError: (msg: string) => void;
+}) {
+  const { id, intervalMs, fetchItem, fallbackError, onComplete, onClear, onError } = opts;
+  useEffect(() => {
+    if (!id) return;
+    let active = true;
+    let timer: number | undefined;
+    const step = async () => {
+      try {
+        const item = await fetchItem(id);
+        if (!active) return;
+        if (item.status === 'completed') {
+          onClear();
+          await onComplete(item);
+        } else if (item.status === 'failed') {
+          onClear();
+          onError(item.error ?? fallbackError);
+        } else {
+          timer = window.setTimeout(() => void step(), intervalMs);
+        }
+      } catch (err) {
+        if (!active) return;
+        onClear();
+        onError(errMsg(err));
+      }
+    };
+    timer = window.setTimeout(() => void step(), intervalMs);
+    return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
+  }, [id, intervalMs, fetchItem, fallbackError, onComplete, onClear, onError]);
+}
+
 /** Doctor v2 health console: single canonical status bar, attention cards, quiet passing accordion, cleanup modal, and checkup drawer. */
 export function DoctorPage() {
   const [snapshot, setSnapshot] = useState<HealthSnapshot | null>(null);
   const [initializing, setInitializing] = useState(true);
   const [error, setError] = useState('');
-  const [runningChecks, setRunningChecks] = useState(false);
-  const [runningCheckup, setRunningCheckup] = useState(false);
+  const [activeRunId, setActiveRunId] = useState<string | null>(null);
+  const [activeCheckupId, setActiveCheckupId] = useState<string | null>(null);
   const [lastCheckup, setLastCheckup] = useState<Checkup | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
@@ -334,6 +372,9 @@ export function DoctorPage() {
   const toastSeq = useRef(0);
   const mountedRef = useRef(true);
 
+  const runningChecks = Boolean(activeRunId);
+  const runningCheckup = Boolean(activeCheckupId);
+
   const pushToast = useCallback((title: string, body?: string) => {
     const id = ++toastSeq.current;
     setToasts((prev) => [...prev.slice(-2), { id, title, body }]);
@@ -346,8 +387,8 @@ export function DoctorPage() {
     if (res.state === 'ok') {
       setSnapshot(res.snapshot);
       setInitializing(false);
-      setRunningChecks(Boolean(res.snapshot.activeRun));
-      setRunningCheckup(Boolean(res.snapshot.activeCheckup));
+      setActiveRunId(res.snapshot.activeRun?.id ?? null);
+      setActiveCheckupId(res.snapshot.activeCheckup?.id ?? null);
     } else {
       setInitializing(true);
     }
@@ -373,50 +414,41 @@ export function DoctorPage() {
     return () => { active = false; mountedRef.current = false; };
   }, [applyStatusLoad]);
 
-  const pollRun = useCallback(async (runId: string) => {
-    for (let i = 0; i < 60 && mountedRef.current; i += 1) {
-      const run = await getDoctorRun(runId);
-      if (run.status === 'completed') {
-        await refreshStatus();
-        if (mountedRef.current) { setRunningChecks(false); pushToast('Checks finished', 'Health snapshot updated.'); }
-        return;
-      }
-      if (run.status === 'failed') {
-        if (mountedRef.current) { setRunningChecks(false); setError(run.error ?? 'Check run failed.'); }
-        return;
-      }
-      await new Promise((r) => window.setTimeout(r, 400));
-    }
-    if (mountedRef.current) setRunningChecks(false);
+  // Retry status briefly while waiting for the automatic post-startup snapshot (503).
+  useEffect(() => {
+    if (!initializing || snapshot) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void getDoctorStatus().then(
+        (res) => { if (active) applyStatusLoad(res); },
+        (err) => { if (active) { setInitializing(false); setError(errMsg(err)); } },
+      );
+    }, 1500);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [initializing, snapshot, applyStatusLoad]);
+
+  const clearRun = useCallback(() => setActiveRunId(null), []);
+  const clearCheckup = useCallback(() => setActiveCheckupId(null), []);
+  const onRunComplete = useCallback(async () => {
+    await refreshStatus();
+    if (mountedRef.current) pushToast('Checks finished', 'Health snapshot updated.');
+  }, [pushToast, refreshStatus]);
+  const onCheckupComplete = useCallback(async (chk: Checkup) => {
+    setLastCheckup(chk);
+    await refreshStatus();
+    if (mountedRef.current) pushToast('Checkup finished', chk.summary ?? 'Diagnoses updated.');
   }, [pushToast, refreshStatus]);
 
-  const pollCheckup = useCallback(async (checkupId: string) => {
-    for (let i = 0; i < 120 && mountedRef.current; i += 1) {
-      const chk = await getDoctorCheckup(checkupId);
-      if (chk.status === 'completed') {
-        setLastCheckup(chk);
-        await refreshStatus();
-        if (mountedRef.current) { setRunningCheckup(false); pushToast('Checkup finished', chk.summary ?? 'Diagnoses updated.'); }
-        return;
-      }
-      if (chk.status === 'failed') {
-        if (mountedRef.current) { setRunningCheckup(false); setError(chk.error ?? 'Checkup failed.'); }
-        return;
-      }
-      await new Promise((r) => window.setTimeout(r, 600));
-    }
-    if (mountedRef.current) setRunningCheckup(false);
-  }, [pushToast, refreshStatus]);
+  useAsyncPoll({ id: activeRunId, intervalMs: 400, fetchItem: getDoctorRun, fallbackError: 'Check run failed.', onComplete: onRunComplete, onClear: clearRun, onError: setError });
+  useAsyncPoll({ id: activeCheckupId, intervalMs: 600, fetchItem: getDoctorCheckup, fallbackError: 'Checkup failed.', onComplete: onCheckupComplete, onClear: clearCheckup, onError: setError });
 
   const onRunChecks = async () => {
     if (runningChecks) return;
-    setRunningChecks(true);
     setError('');
     try {
       const run = await createDoctorRun();
-      void pollRun(run.id);
+      setActiveRunId(run.id);
     } catch (err) {
-      setRunningChecks(false);
       setError(errMsg(err));
     }
   };
@@ -428,14 +460,12 @@ export function DoctorPage() {
       pushToast('All healthy', 'Nothing to investigate — every check is passing.');
       return;
     }
-    setRunningCheckup(true);
     setError('');
     try {
       const chk = await createDoctorCheckup();
+      setActiveCheckupId(chk.id);
       setSnapshot((prev) => (prev ? { ...prev, activeCheckup: { id: chk.id, status: 'running', trigger: chk.trigger, startedAt: chk.startedAt, sessionKey: chk.sessionKey } } : prev));
-      void pollCheckup(chk.id);
     } catch (err) {
-      setRunningCheckup(false);
       setError(errMsg(err));
     }
   };

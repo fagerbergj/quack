@@ -99,7 +99,7 @@ function PrimaryActionControl({ action, onCleanup, onRetest, onFixPr }: {
   onFixPr: (action: Action) => void;
 }) {
   const cls = 'focus-ring inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-[9px] bg-accent px-3.5 py-2 text-[13.5px] font-semibold text-on-ink no-underline transition hover:brightness-105';
-  if (action.type === 'open_settings' && action.settingsPath) {
+  if (action.type === 'open_settings' && action.settingsPath?.startsWith('#/')) {
     return (
       <a href={action.settingsPath} title={action.settingsPath} className={cls}>
         <PrimaryActionIcon type={action.type} />

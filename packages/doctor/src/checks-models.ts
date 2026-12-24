@@ -1,8 +1,8 @@
 import { getConfigSnapshot, retestAction, runTimedCheck, settingsAction, type CheckContext, type ProviderProbeOutcome } from './checks-helpers.ts';
 import type { CheckItem } from './types.ts';
 
-const SLOW_PROVIDER_MS = 10_000;
-const PROBE_TIMEOUT_MS = 5_000;
+const SLOW_PROVIDER_MS = 5_000;
+const PROBE_TIMEOUT_MS = 12_000;
 
 function providerApiKeyEnvName(id: string): string {
   return `QUACK_PROVIDER_${id.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase()}_API_KEY`;

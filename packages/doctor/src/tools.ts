@@ -12,7 +12,7 @@ const SUBJECT_TYPES = ['check', 'signal'] as const;
 
 export type DoctorToolDeps = {
   getStatus: () => HealthSnapshot | undefined;
-  runChecks: (checkId?: string) => Promise<HealthSnapshot | RetestResult | undefined>;
+  runChecks: (checkId?: string) => Promise<HealthSnapshot | RetestResult | { error: string } | undefined>;
   listSignals: (opts: { state?: SignalState | 'all'; severity?: SignalSeverity; kind?: string; limit?: number }) => SignalList;
   dismissSignal: (signalId: string, note?: string) => { ok: boolean; detail: string };
   recordDiagnosis: (input: {
@@ -100,6 +100,7 @@ export function doctorMcpTools(deps: DoctorToolDeps): McpToolDef[] {
         const checkId = typeof args.check_id === 'string' && args.check_id.trim() ? args.check_id.trim() : undefined;
         const result = await deps.runChecks(checkId);
         if (!result) return { text: `Unknown check id: ${checkId}`, isError: true };
+        if ('error' in result) return { text: result.error, isError: true };
         if ('check' in result) {
           const ch = result.check;
           return { text: `Retested ${ch.id}: [${ch.status}] ${ch.title} (overall: ${result.overallStatus})` };
