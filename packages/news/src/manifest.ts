@@ -11,7 +11,7 @@ const NEWS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     description: 'Optional provider/model override for News Report curation runs.',
     kind: 'string',
     section: 'essential',
-    placeholder: 'local/qwen4-35b',
+    placeholder: 'provider/model',
     aliases: ['news', 'curator', 'digest', 'model'],
   },
   {

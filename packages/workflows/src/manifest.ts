@@ -19,6 +19,7 @@ export const manifest: ExtensionManifest = {
   name: 'workflows',
   description: 'Runs multi-step durable agent workflows with checkpoints',
   trust: 'public',
+  configSource: 'current',
   optional: ['judge'],
   validate: visionProblems,
   env: (config, contributed) => contributed[bound(config)]?.env ?? [],

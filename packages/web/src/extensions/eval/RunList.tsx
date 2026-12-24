@@ -192,7 +192,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
         ) : (
           <>
             <Field label="Artifact kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} />
-            <Field label="Judge model (provider/model)" list="eval-model-list" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)} placeholder="local/qwen3.8-flash-next" required />
+            <Field label="Judge model (provider/model)" list="eval-model-list" value={judgeModel} onChange={(e) => setJudgeModel(e.target.value)} placeholder="provider/model" required />
             <Field label="Decision model (optional provider/model)" wrapperClassName="sm:col-span-2" list="eval-model-list" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
             <JudgeOptionFields rubricName={rubricName} onRubricName={setRubricName} reuse={reuse} onReuse={setReuse} decisionOnly={decisionOnly} onDecisionOnly={setDecisionOnly} />
           </>

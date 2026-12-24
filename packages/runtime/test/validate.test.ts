@@ -10,7 +10,7 @@ import { extensionProblems, validate } from '../src/validate.ts';
 const config = {
   defaultModel: 'local/m',
   providers: {
-    local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 }, 'qwen3.8-27b': { images: true, contextWindow: 262144, maxTokens: 16384 }, 'qwen3.8-flash-next': { images: true, contextWindow: 262144, maxTokens: 32768 } } },
+    local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } },
     clef: { baseUrl: 'http://127.0.0.1:1/v1', api: 'systemone', models: { clef: { contextWindow: 8192, maxTokens: 1024 } } },
   },
 };
@@ -110,6 +110,19 @@ test('validate checks contributed workflow specs and resolves legacy workflow sn
   const bad = await validate({ ...layout({ 'deployment.json': config }), fetch: noList, workflows: badWf });
   assert.equal(bad.failures.length, 1);
   assert.match(bad.failures[0]!, /workflow:bad\.wf.*unknown extension bogus/s);
+});
+
+test('a legacy workflow snapshot carrying a retired visionModel follows its current workflow bundle', async () => {
+  const retired = {
+    name: 'remarkable-ingest', version: 4, model: 'local/gone', prompt: 'prompt.md',
+    extensions: { workflows: { workflow: 'remarkable.ingest', visionModel: { provider: 'local', modelId: 'retired-vision' } }, subagent: {} },
+  };
+  const o = layout({ 'deployment.json': config, 'data/s1/agent-def/agent.json': retired, 'data/s1/agent-def/prompt.md': 'old' });
+  const r = await validate({ ...o, fetch: noList });
+  assert.deepEqual(r.failures, []);
+  const orphan = await validate({ ...o, fetch: noList, workflows: [] });
+  assert.equal(orphan.failures.length, 1);
+  assert.match(orphan.failures[0]!, /workflows\.visionModel local\/retired-vision/);
 });
 
 test('validate resolves legacy pinned snapshots against agent aliases and checks skills and target collisions', async () => {

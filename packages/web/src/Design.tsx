@@ -161,14 +161,14 @@ export function Design() {
           <li className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-soft/70">
             <div className="min-w-0">
               <div className="truncate text-[14.5px] font-semibold text-ink">judge-core</div>
-              <div className="text-[12.5px] text-muted">clef + qwen · 120ms · $0.01</div>
+              <div className="text-[12.5px] text-muted">clef + model-a · 120ms · $0.01</div>
             </div>
             <Badge tone="success">100%</Badge>
           </li>
           <li className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-soft/70">
             <div className="min-w-0">
               <div className="truncate text-[14.5px] font-semibold text-ink">reviewer-core</div>
-              <div className="text-[12.5px] text-muted">hy4-flash · 30s · $0.12</div>
+              <div className="text-[12.5px] text-muted">model-a · 30s · $0.12</div>
             </div>
             <Badge tone="warning">80%</Badge>
           </li>

@@ -8,7 +8,7 @@ import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-work
 import { Artifacts, decide, serveApp } from '@quack/sdk';
 import { openSession } from '@quack/session';
 import { runWorkflow, startWorkflow, WorkflowDoc, workflowExtension } from '@quack/workflows';
-import { decisionModelChoice, createIngestService, createRemarkableService, ingestWorkflow, NONE, PAGE_WIDTH, parseTopic, problems, renderNotebook, renderPages, type IngestService, type Transcript } from '../src/index.ts';
+import { decisionModelChoice, createIngestService, createRemarkableService, INGEST_WORKFLOW, ingestWorkflow, manifest, NONE, PAGE_WIDTH, parseTopic, problems, renderNotebook, renderPages, type IngestService, type Transcript } from '../src/index.ts';
 
 // A real two-page PDF, written by hand so the render step runs the actual library.
 function pdf(pages: number): Uint8Array {
@@ -62,10 +62,10 @@ function fakeModel(answers: Answers) {
   return { models, ref: { provider: m.provider, modelId: m.id }, calls };
 }
 
-async function ingest(service: IngestService, answers: Answers, runs: Array<{ version: string; request?: string }> = [{ version: 'v1' }]) {
+async function ingest(service: IngestService, answers: Answers, runs: Array<{ version: string; request?: string }> = [{ version: 'v1' }], opts: { explicitVision?: boolean } = {}) {
   const { models, ref, calls } = fakeModel(answers);
   const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
-  const workflow = ingestWorkflow({ service, visionModel: ref });
+  const workflow = ingestWorkflow({ service, ...(opts.explicitVision !== false && { visionModel: ref }) });
   const s = await openSession({ dir, models, agent: { model: ref, instructions: 'You transcribe.', extensions: [workflowExtension([workflow])] } });
   try {
     const outcomes = [];
@@ -416,4 +416,13 @@ test('renderNotebook enforces AbortSignal and timeoutMs', async () => {
   ac.abort(new Error('cancelled'));
   await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { signal: ac.signal }), /cancelled/);
   await assert.rejects(renderNotebook(await fixture('notebook'), 'Notes', { timeoutMs: 1 }), /could not read Notes: render timed out/);
+});
+
+test('remarkable.ingest omits visionModel from its manifest and falls back to the session model', async () => {
+  const wfExt = manifest.workflows?.[INGEST_WORKFLOW]?.spec?.extensions?.workflows as Record<string, unknown> | undefined;
+  assert.equal(wfExt?.visionModel, undefined);
+  const r = await ingest(fakeService(), { topic: NONE, proposal: 'field notes' }, [{ version: 'v1' }], { explicitVision: false });
+  assert.equal(r.outcomes[0].status, 'completed', JSON.stringify(r.outcomes[0]));
+  assert.equal(r.transcript().topic, 'field notes');
+  assert.deepEqual(r.calls, ['transcribe Page 1 of 2.', 'transcribe Page 2 of 2.', 'topic', 'propose']);
 });

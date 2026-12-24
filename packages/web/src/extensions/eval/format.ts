@@ -4,7 +4,7 @@ export const trackLabel = (t: EvalTrack) => (t === 'agent' ? 'Agent' : 'Judge');
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const runsForSuite = (runs: EvalRun[], suite: EvalSuite) => runs.filter((r) => r.suiteId === suite.id);
 
-/** Extracts a short model label from a run's subject payload (e.g. "hy4-flash" or "clef + hy4-flash"). */
+/** Extracts a short model label from a run's subject payload (e.g. "model-a" or "clef + model-a"). */
 export function subjectModel(subject: Record<string, unknown> | undefined): string | undefined {
   if (!subject) return undefined;
   const idOf = (v: unknown) => (v && typeof v === 'object' && typeof (v as { modelId?: unknown }).modelId === 'string' ? (v as { modelId: string }).modelId : undefined);
