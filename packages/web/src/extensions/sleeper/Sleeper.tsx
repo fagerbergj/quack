@@ -240,28 +240,32 @@ function Header({ week, weeks, current, team, prev, next, past, onWeek, onMenu }
     <header className="grid grid-cols-[2.75rem_minmax(0,1fr)_2.75rem] items-center">
       <span aria-hidden="true" />
       <div className="flex min-w-0 flex-col items-center">
-        <div className="flex min-w-0 items-center justify-center gap-1">
+        <div className="flex items-center justify-center gap-1.5">
           <button type="button" aria-label="Earlier week" title="Earlier week" disabled={prev === undefined} onClick={() => onWeek(prev)} className={nav}>‹</button>
-          <h1 className="m-0 text-[22px] font-bold tracking-[-0.02em]">{week === undefined ? 'Sleeper' : `Week ${week}`}</h1>
+          <h1 className="m-0 whitespace-nowrap text-[22px] font-bold tracking-[-0.02em]">{week === undefined ? 'Sleeper' : `Week ${week}`}</h1>
           <button type="button" aria-label="Later week" title="Later week" disabled={next === undefined} onClick={() => onWeek(next)} className={nav}>›</button>
-          {weeks.length > 1 && week !== undefined && (
-            <Select
-              compact
-              aria-label="Select week"
-              value={String(week)}
-              onChange={(e) => {
-                const w = Number(e.target.value);
-                onWeek(w === current ? undefined : w);
-              }}
-              className="ml-1 w-auto cursor-pointer bg-surface text-ink-2"
-            >
-              {[...weeks].reverse().map((w) => (
-                <option key={w} value={w}>{w === current ? `Wk ${w} · now` : `Wk ${w}`}</option>
-              ))}
-            </Select>
-          )}
         </div>
-        {team && <p className="m-0 max-w-full truncate text-[13px] text-ink-2">{team}</p>}
+        {(team || (weeks.length > 1 && week !== undefined)) && (
+          <div className="mt-1 flex max-w-full flex-wrap items-center justify-center gap-x-2 gap-y-1">
+            {team && <p className="m-0 max-w-full truncate text-[13px] text-ink-2">{team}</p>}
+            {weeks.length > 1 && week !== undefined && (
+              <Select
+                compact
+                aria-label="Select week"
+                value={String(week)}
+                onChange={(e) => {
+                  const w = Number(e.target.value);
+                  onWeek(w === current ? undefined : w);
+                }}
+                className="w-auto cursor-pointer bg-surface text-ink-2"
+              >
+                {[...weeks].reverse().map((w) => (
+                  <option key={w} value={w}>{w === current ? `Wk ${w} · now` : `Wk ${w}`}</option>
+                ))}
+              </Select>
+            )}
+          </div>
+        )}
       </div>
       {past
         ? <button type="button" aria-label="This week" title="This week" onClick={() => onWeek(undefined)} className={nav}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" /><circle cx="12" cy="15" r="1.6" fill="currentColor" /></svg></button>
