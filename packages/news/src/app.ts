@@ -149,7 +149,6 @@ export function createNewsApp(
     db,
     runner,
     now,
-    proxySecret: ctx.env.QUACK_PROXY_SECRET,
     principalOf: overrides.principalOf,
     fetchAutomationLink: () => lookupLinkedAutomation(ctx.peerFetch),
   });

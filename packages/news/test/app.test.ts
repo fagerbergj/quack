@@ -18,7 +18,7 @@ afterEach(async () => {
 function setup(opts: {
   sourceFetch?: typeof fetch;
   automations?: Array<{ id: string; label?: string; action?: string; nextRun?: string | null }>;
-  proxySecret?: string;
+  principalOf?: (req: { headers: Record<string, string | string[] | undefined> }) => string | undefined;
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'quack-news-test-'));
   let clock = Date.parse('2026-12-24T07:00:00Z');
@@ -38,7 +38,7 @@ function setup(opts: {
         return new Response(JSON.stringify({ status: 'done', answer: JSON.stringify({ seal: { kind: 'news.report', version: sealVersion, hash: `h${sealVersion}` } }) }), { status: 200 });
       },
       deployment: {},
-      env: opts.proxySecret ? { QUACK_PROXY_SECRET: opts.proxySecret } : {},
+      env: {},
       emit: (ev) => events.push(ev),
       peerFetch: (name) => async () => {
         if (name === 'automations' && opts.automations) {
@@ -49,6 +49,7 @@ function setup(opts: {
     },
     {
       sourceFetch: opts.sourceFetch ?? (async () => new Response('<rss><channel></channel></rss>', { status: 200 })),
+      principalOf: opts.principalOf,
       now: () => (clock += 1000),
     },
   );
@@ -65,15 +66,18 @@ const JSON_H = { 'content-type': 'application/json' };
 test('sources CRUD, draft test, SSRF/422 validation, Idempotency-Key replay & 409 conflict, and principal isolation', async () => {
   const rssBody = `<rss version="2.0"><channel><item><guid>i1</guid><title>Hello News</title><link>https://example.com/1</link><pubDate>Thu, 24 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>`;
   const { req } = setup({
-    proxySecret: 'top-secret',
+    principalOf: (r) => {
+      const user = r.headers['x-test-principal'];
+      return typeof user === 'string' && user ? `person:${user}` : undefined;
+    },
     sourceFetch: async () => new Response(rssBody, { status: 200 }),
   });
 
-  const alice = { ...JSON_H, 'x-authentik-username': 'alice', 'x-quack-proxy-secret': 'top-secret' };
-  const bob = { ...JSON_H, 'x-authentik-username': 'bob', 'x-quack-proxy-secret': 'top-secret' };
+  const alice = { ...JSON_H, 'x-test-principal': 'alice' };
+  const bob = { ...JSON_H, 'x-test-principal': 'bob' };
 
-  // Unverified identity header is rejected with 401.
-  const unauth = await req('http://news/v1/sources', { headers: { 'x-authentik-username': 'alice' } });
+  // Missing principal override is rejected with 401.
+  const unauth = await req('http://news/v1/sources');
   assert.equal(unauth.status, 401);
 
   // Private URL is rejected with RFC 9457 422 Problem Details.
@@ -324,4 +328,27 @@ test('newsPublishWorkflow seals a valid news.report artifact directly into the s
   assert.ok(sealed);
   assert.equal(sealed.version, 1);
   assert.match(sealed.summary ?? '', /v1 \(1 kept\)/);
+});
+
+test('Authentik-forwarded requests succeed without QUACK_PROXY_SECRET in extension env and share the single-tenant tailnet/automation feed', async () => {
+  const { req } = setup();
+
+  // Seed a source via tailnet/CLI (same principal used by MCP tools and automations triggers).
+  const created = await req('http://news/v1/sources', {
+    method: 'POST',
+    headers: JSON_H,
+    body: JSON.stringify({ kind: 'rss', name: 'Radiance Feed', config: { url: 'https://example.com/feed.xml' } }),
+  });
+  assert.equal(created.status, 201);
+  const src = (await created.json()) as Source;
+
+  // Distributor already validated x-quack-proxy-secret at the edge and intentionally withholds QUACK_PROXY_SECRET from ctx.env.
+  const authentikHeaders = { 'x-authentik-username': 'jason', 'x-quack-proxy-secret': 'edge-verified-secret' };
+  const summaryRes = await req('http://news/v1/summary', { headers: authentikHeaders });
+  assert.equal(summaryRes.status, 200);
+  const listRes = await req('http://news/v1/sources', { headers: authentikHeaders });
+  assert.equal(listRes.status, 200);
+  const body = (await listRes.json()) as { items: Source[] };
+  assert.equal(body.items.length, 1);
+  assert.equal(body.items[0]!.id, src.id);
 });

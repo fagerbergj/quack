@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { methodNotAllowed, safeDecode, safeEqual, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
+import { methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
 import { decodeCursor, type NewsDb } from './db.ts';
 import type { NewsRunner } from './runner.ts';
 import type {
@@ -38,20 +38,9 @@ export type NewsRouterDeps = {
   db: NewsDb;
   runner: NewsRunner;
   now: () => number;
-  proxySecret?: string;
   principalOf?: (req: IncomingMessage) => string | undefined;
   fetchAutomationLink?: () => Promise<{ automationId: string; automationLabel: string; nextScheduledRunAt: string | null } | undefined>;
 };
-
-function defaultPrincipalOf(req: IncomingMessage, proxySecret?: string): string | undefined {
-  const user = req.headers['x-authentik-username'];
-  if (user === undefined) return 'tailnet';
-  const proof = req.headers['x-quack-proxy-secret'];
-  if (!proxySecret || typeof proof !== 'string' || !safeEqual(proof, proxySecret) || typeof user !== 'string' || !user.trim()) {
-    return undefined;
-  }
-  return `person:${user.trim()}`;
-}
 
 function sendValidation(res: ServerResponse, errors: FieldError[], detail = 'validation failed'): void {
   sendProblem(res, 422, detail, { code: errors[0]?.code ?? 'validation_error', errors });
@@ -459,7 +448,9 @@ export function createNewsRouter(deps: NewsRouterDeps) {
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const principal = deps.principalOf ? deps.principalOf(req) : defaultPrincipalOf(req, deps.proxySecret);
+    // The distributor authenticates edge requests (Authentik + proxy secret) and strips those headers on session listeners;
+    // share the single-tenant 'tailnet' workspace across Authentik, tailnet, MCP, and automations unless principalOf overrides it.
+    const principal = deps.principalOf ? deps.principalOf(req) : 'tailnet';
     if (!principal) {
       res.setHeader('www-authenticate', 'Bearer');
       return sendProblem(res, 401, 'unauthorized');
