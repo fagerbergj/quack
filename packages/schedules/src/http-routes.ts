@@ -15,6 +15,8 @@ const http = serviceHttp();
 const { send } = http;
 const cursor = pageCursor('schedules');
 const runsCursor = pageCursor('schedule-runs');
+const linksCursor = pageCursor('schedule-links');
+const roundsCursor = pageCursor('schedule-rounds');
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -31,8 +33,8 @@ function mergeEventTrigger(base: EventTrigger, patch: Record<string, unknown>): 
   const next: Record<string, unknown> = { ...base };
   for (const [k, v] of Object.entries(patch)) {
     if (v === null) delete next[k];
-    else if (k === 'when' && isPlainObject(v) && isPlainObject(base.when)) {
-      const when = mergeShallow(base.when as Record<string, unknown>, v);
+    else if (k === 'when' && isPlainObject(v)) {
+      const when = mergeShallow(isPlainObject(base.when) ? (base.when as Record<string, unknown>) : {}, v);
       if (Object.keys(when).length) next.when = when;
       else delete next.when;
     } else next[k] = v;
@@ -77,22 +79,29 @@ function parseRunsLimit(raw: string | null): number {
 }
 
 function parseRunsCursor(raw: string | null): RunsCursor | undefined {
-  if (!raw) return undefined;
+  const parsed = decodeStringTuple(runsCursor, raw, 3, 'invalid runs cursor');
+  return parsed ? { at: parsed[0]!, scheduleId: parsed[1]!, occurrence: parsed[2]! } : undefined;
+}
+
+function decodeStringTuple(codec: ReturnType<typeof pageCursor>, raw: string | null, len: number, label = 'invalid cursor'): string[] | undefined {
+  if (raw === null) return undefined;
+  if (!raw) throw new BadRequest(label);
   let decoded: string | undefined;
   try {
-    decoded = runsCursor.decode(raw);
+    decoded = codec.decode(raw);
   } catch (err) {
     throw err instanceof PageError ? new BadRequest(err.message) : err;
   }
-  if (!decoded) return undefined;
+  if (!decoded) throw new BadRequest(label);
   try {
     const parsed = JSON.parse(decoded) as unknown;
-    if (Array.isArray(parsed) && parsed.length === 3 && parsed.every((x) => typeof x === 'string')) {
-      return { at: parsed[0] as string, scheduleId: parsed[1] as string, occurrence: parsed[2] as string };
-    }
+    if (Array.isArray(parsed) && parsed.length === len && parsed.every((x) => typeof x === 'string')) return parsed as string[];
   } catch { /* falls through */ }
-  throw new BadRequest('invalid runs cursor');
+  throw new BadRequest(label);
 }
+
+const cmpAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const cmpDesc = (a: string, b: string) => cmpAsc(b, a);
 
 function pageArgs(params: URLSearchParams): { limit: number; after: string } {
   try {
@@ -237,12 +246,40 @@ export function createSchedulesRouter(deps: {
     }),
   });
 
-  async function handleLinkRoute(method: string, pathname: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    if (pathname === '/links') {
+  function listLinksPage(url: URL) {
+    const p = url.searchParams;
+    if (!p.has('limit') && !p.has('cursor')) return { links: store.listLinks() };
+    const limit = parseRunsLimit(p.get('limit'));
+    const after = decodeStringTuple(linksCursor, p.get('cursor'), 2);
+    const sorted = store.listLinks().sort((a, b) => cmpDesc(a.updated, b.updated) || cmpAsc(a.linkKey, b.linkKey));
+    const remaining = after ? sorted.filter((l) => l.updated < after[0]! || (l.updated === after[0]! && l.linkKey > after[1]!)) : sorted;
+    const links = remaining.slice(0, limit);
+    const tail = links.at(-1);
+    const nextCursor = remaining.length > limit && tail ? linksCursor.encode(JSON.stringify([tail.updated, tail.linkKey])) : undefined;
+    return { links, ...(nextCursor && { nextCursor }) };
+  }
+
+  function listRoundsPage(url: URL) {
+    const p = url.searchParams;
+    if (!p.has('limit') && !p.has('cursor')) return { rounds: store.listRounds() };
+    const limit = parseRunsLimit(p.get('limit'));
+    const after = decodeStringTuple(roundsCursor, p.get('cursor'), 3);
+    const sorted = store.listRounds().sort((a, b) => cmpDesc(a.updated, b.updated) || cmpAsc(a.triggerId, b.triggerId) || cmpAsc(a.roundKey, b.roundKey));
+    const remaining = after
+      ? sorted.filter((r) => r.updated < after[0]! || (r.updated === after[0]! && (r.triggerId > after[1]! || (r.triggerId === after[1]! && r.roundKey > after[2]!))))
+      : sorted;
+    const rounds = remaining.slice(0, limit);
+    const tail = rounds.at(-1);
+    const nextCursor = remaining.length > limit && tail ? roundsCursor.encode(JSON.stringify([tail.updated, tail.triggerId, tail.roundKey])) : undefined;
+    return { rounds, ...(nextCursor && { nextCursor }) };
+  }
+
+  async function handleLinkRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (url.pathname === '/links') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return send(res, 200, { links: store.listLinks() }), true;
+      return send(res, 200, listLinksPage(url)), true;
     }
-    const match = /^\/links\/([^/]+)$/.exec(pathname);
+    const match = /^\/links\/([^/]+)$/.exec(url.pathname);
     if (!match) return false;
     const linkKey = safeDecode(match[1]!);
     if (!linkKey) throw new BadRequest('invalid linkKey');
@@ -257,12 +294,12 @@ export function createSchedulesRouter(deps: {
     return res.writeHead(204).end(), true;
   }
 
-  function handleRoundRoute(method: string, pathname: string, res: ServerResponse): boolean {
-    if (pathname === '/rounds') {
+  function handleRoundRoute(method: string, url: URL, res: ServerResponse): boolean {
+    if (url.pathname === '/rounds') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return send(res, 200, { rounds: store.listRounds() }), true;
+      return send(res, 200, listRoundsPage(url)), true;
     }
-    const roundMatch = /^\/rounds\/([^/]+)\/([^/]+)$/.exec(pathname);
+    const roundMatch = /^\/rounds\/([^/]+)\/([^/]+)$/.exec(url.pathname);
     if (!roundMatch) return false;
     if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
     const [tid, rkey] = [safeDecode(roundMatch[1]!), safeDecode(roundMatch[2]!)];
@@ -283,8 +320,8 @@ export function createSchedulesRouter(deps: {
     const { pathname } = url;
     if (pathname === '/catalog') return method === 'GET' ? (send(res, 200, buildCatalog(manifests)), true) : (methodNotAllowed(res, 'GET'), true);
     if (pathname === '/runs') return method === 'GET' ? (send(res, 200, listRuns(url)), true) : (methodNotAllowed(res, 'GET'), true);
-    if (await handleLinkRoute(method, pathname, req, res)) return true;
-    if (handleRoundRoute(method, pathname, res)) return true;
+    if (await handleLinkRoute(method, url, req, res)) return true;
+    if (handleRoundRoute(method, url, res)) return true;
     return pathname === '/events' ? handleEventRoute(method, req, res) : false;
   }
 
