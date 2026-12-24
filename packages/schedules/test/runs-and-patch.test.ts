@@ -280,3 +280,110 @@ test('manifest pages allowlist exposes GET /runs, GET /:id, and PATCH /:id while
   assert.equal(allows('PATCH', '/mcp'), false);
   assert.equal(allows('POST', '/events'), false);
 });
+
+test('PATCH /:id merges direct on.when partial updates, preserves sibling when fields, and clears maxRounds via on.when', async () => {
+  const { api } = await start();
+  await api('PUT', '/ev-when', {
+    agent: 'quack',
+    on: {
+      event: 'github.pr.review_submitted',
+      match: { state: 'changes_requested' },
+      when: { maxRounds: 2, sessionExists: true, roundKey: 'pr:{{pr}}' },
+    },
+    sessionKey: '{{linkedSession}}',
+    input: 'fix',
+  });
+
+  // Partial update on on.when preserves sibling sessionExists, roundKey, event, and match.
+  const updated = await api<ScheduleView>('PATCH', '/ev-when', { on: { when: { maxRounds: 6 } } });
+  assert.equal(updated.status, 200);
+  assert.deepEqual(updated.json.on, {
+    event: 'github.pr.review_submitted',
+    match: { state: 'changes_requested' },
+    when: { maxRounds: 6, sessionExists: true, roundKey: 'pr:{{pr}}' },
+  });
+
+  // Clearing maxRounds: null via on.when drops only maxRounds and keeps sibling when fields intact.
+  const clearedMax = await api<ScheduleView>('PATCH', '/ev-when', { on: { when: { maxRounds: null } } });
+  assert.equal(clearedMax.status, 200);
+  assert.deepEqual(clearedMax.json.on?.when, { sessionExists: true, roundKey: 'pr:{{pr}}' });
+
+  // Clearing remaining when fields removes on.when cleanly.
+  const clearedAll = await api<ScheduleView>('PATCH', '/ev-when', { on: { when: { sessionExists: null, roundKey: null } } });
+  assert.equal(clearedAll.status, 200);
+  assert.equal(clearedAll.json.on?.when, undefined);
+
+  // Clearing maxRounds: null via on.when on a trigger without an existing when object is a safe no-op.
+  const noopClear = await api<ScheduleView>('PATCH', '/ev-when', { on: { when: { maxRounds: null } } });
+  assert.equal(noopClear.status, 200);
+  assert.equal(noopClear.json.on?.when, undefined);
+});
+
+test('GET /links and GET /rounds support optional cursor pagination and preserve full lists when omitted', async () => {
+  let clock = new Date('2026-01-01T08:00:00Z');
+  const { svc, api } = await start({ now: () => clock });
+
+  // Seed 4 links (two sharing the same updated timestamp to verify deterministic tie-breaking).
+  await api('PUT', `/links/${encodeURIComponent('pr:a/b#1')}`, { sessionKey: 's:1' });
+  clock = new Date('2026-01-01T08:01:00Z');
+  await api('PUT', `/links/${encodeURIComponent('pr:a/b#2')}`, { sessionKey: 's:2' });
+  await api('PUT', `/links/${encodeURIComponent('pr:a/b#3')}`, { sessionKey: 's:3' });
+  clock = new Date('2026-01-01T08:02:00Z');
+  await api('PUT', `/links/${encodeURIComponent('pr:a/b#4')}`, { sessionKey: 's:4' });
+
+  const fullLinks = await api<{ links: Array<{ linkKey: string }>; nextCursor?: string }>('GET', '/links');
+  assert.equal(fullLinks.status, 200);
+  assert.equal(fullLinks.json.links.length, 4);
+  assert.equal(fullLinks.json.nextCursor, undefined);
+
+  const pagedLinks: string[] = [];
+  let linkCur: string | undefined;
+  let linkPages = 0;
+  do {
+    const q = linkCur ? `?limit=2&cursor=${encodeURIComponent(linkCur)}` : '?limit=2';
+    const res = await api<{ links: Array<{ linkKey: string }>; nextCursor?: string }>('GET', `/links${q}`);
+    assert.equal(res.status, 200);
+    pagedLinks.push(...res.json.links.map((l) => l.linkKey));
+    linkCur = res.json.nextCursor;
+    linkPages++;
+  } while (linkCur);
+  assert.equal(linkPages, 2);
+  assert.deepEqual(pagedLinks, ['pr:a/b#4', 'pr:a/b#2', 'pr:a/b#3', 'pr:a/b#1']);
+
+  for (const q of ['limit=0', 'limit=201', 'cursor=bad', 'cursor=']) {
+    const bad = await api('GET', `/links?${q}`);
+    assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], `links ${q}`);
+  }
+
+  // Seed 4 round counters across triggers via event dispatch (including tied updated timestamps).
+  await api('PUT', '/t1', { agent: 'quack', on: { event: 'demo.ev', when: { maxRounds: 5, roundKey: '{{data.rk}}' } }, sessionKey: 's:{{data.rk}}', input: 'go' });
+  await api('PUT', '/t2', { agent: 'quack', on: { event: 'demo.ev', when: { maxRounds: 5, roundKey: '{{data.rk}}' } }, sessionKey: 's:{{data.rk}}', input: 'go' });
+  clock = new Date('2026-01-01T09:00:00Z');
+  await svc.dispatchEvent('src', { seq: 1, id: 'e1', at: +clock, type: 'demo.ev', data: { rk: 'r1' } });
+  clock = new Date('2026-01-01T09:01:00Z');
+  await svc.dispatchEvent('src', { seq: 2, id: 'e2', at: +clock, type: 'demo.ev', data: { rk: 'r2' } });
+
+  const fullRounds = await api<{ rounds: Array<{ triggerId: string; roundKey: string }>; nextCursor?: string }>('GET', '/rounds');
+  assert.equal(fullRounds.status, 200);
+  assert.equal(fullRounds.json.rounds.length, 4);
+  assert.equal(fullRounds.json.nextCursor, undefined);
+
+  const pagedRounds: string[] = [];
+  let roundCur: string | undefined;
+  let roundPages = 0;
+  do {
+    const q = roundCur ? `?limit=2&cursor=${encodeURIComponent(roundCur)}` : '?limit=2';
+    const res = await api<{ rounds: Array<{ triggerId: string; roundKey: string }>; nextCursor?: string }>('GET', `/rounds${q}`);
+    assert.equal(res.status, 200);
+    pagedRounds.push(...res.json.rounds.map((r) => `${r.triggerId}:${r.roundKey}`));
+    roundCur = res.json.nextCursor;
+    roundPages++;
+  } while (roundCur);
+  assert.equal(roundPages, 2);
+  assert.deepEqual(pagedRounds, ['t1:r2', 't2:r2', 't1:r1', 't2:r1']);
+
+  for (const q of ['limit=0', 'limit=201', 'cursor=bad', 'cursor=']) {
+    const bad = await api('GET', `/rounds?${q}`);
+    assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], `rounds ${q}`);
+  }
+});

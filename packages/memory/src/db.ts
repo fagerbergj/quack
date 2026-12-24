@@ -41,6 +41,16 @@ export type EmbeddingEntry = {
   vec: Float32Array;
 };
 
+export type SessionListCursor = { updatedAt: number; sessionKey: string };
+
+export type SessionListOpts = {
+  filter?: string;
+  sourceKind?: SourceKind;
+  limit?: number;
+  includeExcluded?: boolean;
+  after?: SessionListCursor;
+};
+
 export type SessionListItem = {
   sessionKey: string;
   agent: string;
@@ -359,7 +369,9 @@ export function openMemoryDb(dbPath = ':memory:') {
     if (excluded && embeddingCache) embeddingCache.delete(sessionKey);
   };
 
-  const listSessions = (opts: { filter?: string; sourceKind?: SourceKind; limit?: number; includeExcluded?: boolean } = {}): SessionListItem[] => {
+  const listSessionsPage = (opts: SessionListOpts = {}): { sessions: SessionListItem[]; nextCursor?: SessionListCursor } => {
+    const where = opts.after ? 'WHERE (s.updated_at < ? OR (s.updated_at = ? AND s.session_key > ?))' : '';
+    const params: Array<number | string> = opts.after ? [opts.after.updatedAt, opts.after.updatedAt, opts.after.sessionKey] : [];
     const rows = db.prepare(`
       SELECT
         s.session_key, s.agent, s.title, s.updated_at, s.excluded,
@@ -369,9 +381,10 @@ export function openMemoryDb(dbPath = ':memory:') {
         GROUP_CONCAT(DISTINCT CASE WHEN c.source_kind = 'artifact' THEN c.artifact_kind END) AS artifact_kinds
       FROM indexed_sessions s
       LEFT JOIN chunks c ON c.session_key = s.session_key
+      ${where}
       GROUP BY s.session_key
       ORDER BY s.updated_at DESC, s.session_key ASC
-    `).all() as RawListRow[];
+    `).all(...params) as RawListRow[];
 
     const needle = opts.filter?.trim().toLowerCase() ?? '';
     const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
@@ -379,10 +392,17 @@ export function openMemoryDb(dbPath = ':memory:') {
     for (const r of rows) {
       const item = toSessionListItem(r, { needle, sourceKind: opts.sourceKind, includeExcluded: opts.includeExcluded });
       if (item) items.push(item);
-      if (items.length >= limit) break;
+      if (items.length > limit) break;
     }
-    return items;
+    const sessions = items.slice(0, limit);
+    const tail = sessions.at(-1);
+    return {
+      sessions,
+      ...(items.length > limit && tail && { nextCursor: { updatedAt: tail.updatedAt, sessionKey: tail.sessionKey } }),
+    };
   };
+
+  const listSessions = (opts: SessionListOpts = {}): SessionListItem[] => listSessionsPage(opts).sessions;
 
   const readChunks = (sessionKey: string, startIdx: number, endIdx: number): { total: number; chunks: StoredChunk[] } => {
     const countRow = db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE session_key = ?').get(sessionKey) as { n: number };
@@ -449,6 +469,7 @@ export function openMemoryDb(dbPath = ':memory:') {
     replaceSessionChunks,
     excludeSession,
     listSessions,
+    listSessionsPage,
     readChunks,
     searchFts,
     listEmbeddings,

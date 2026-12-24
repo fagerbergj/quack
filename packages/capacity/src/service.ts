@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { methodNotAllowed, safeDecode, sendProblem, serviceHttp, type App } from '@quack/sdk';
+import { methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, type App } from '@quack/sdk';
 import { realClock } from './gate.ts';
 import { LeaseLedger, LeaseTokenMismatchError, type LedgerConfig } from './ledger.ts';
 import { resolveCapacity } from './limits.ts';
@@ -15,6 +15,26 @@ export type ServiceConfig = {
 };
 
 const { send } = serviceHttp();
+const endpointsCursor = pageCursor('capacity-endpoints');
+const ENDPOINTS_DEFAULT_LIMIT = 50;
+const ENDPOINTS_MAX_LIMIT = 200;
+
+function parseEndpointsLimit(raw: string | null): number {
+  if (raw === null) return ENDPOINTS_DEFAULT_LIMIT;
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  if (n < 1 || n > ENDPOINTS_MAX_LIMIT) throw new BadRequest(`limit must be an integer from 1 to ${ENDPOINTS_MAX_LIMIT}`);
+  return n;
+}
+
+function parseEndpointsCursor(raw: string | null): string | undefined {
+  if (raw === null) return undefined;
+  if (!raw) throw new BadRequest('invalid cursor');
+  try {
+    return endpointsCursor.decode(raw);
+  } catch (err) {
+    throw err instanceof PageError ? new BadRequest(err.message) : err;
+  }
+}
 
 const LEASE = /^\/endpoints\/([^/]+)\/leases\/([^/:]+)(:heartbeat)?$/;
 const ENDPOINT = /^\/endpoints\/([^/]+)$/;
@@ -67,13 +87,25 @@ export function createCapacityService(config: ServiceConfig): Omit<App, 'stop'> 
     return send(res, 200, resolveCapacity(provider, model, ledger.capacity()));
   }
 
+  function listEndpoints(url: URL) {
+    const p = url.searchParams;
+    if (!p.has('limit') && !p.has('cursor')) return { endpoints: ledger.endpoints() };
+    const limit = parseEndpointsLimit(p.get('limit'));
+    const after = parseEndpointsCursor(p.get('cursor'));
+    const sorted = ledger.endpoints().sort((a, b) => (a.endpoint < b.endpoint ? -1 : a.endpoint > b.endpoint ? 1 : 0));
+    const remaining = after !== undefined ? sorted.filter((e) => e.endpoint > after) : sorted;
+    const endpoints = remaining.slice(0, limit);
+    const nextCursor = remaining.length > limit && endpoints.length ? endpointsCursor.encode(endpoints.at(-1)!.endpoint) : undefined;
+    return { endpoints, ...(nextCursor && { nextCursor }) };
+  }
+
   function route(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? '', 'http://x');
     const path = url.pathname;
     const method = req.method ?? 'GET';
     const one = LEASE.exec(path);
     if (one) return one[3] ? heartbeat(method, decode(one[1]!), decode(one[2]!), req, res) : lease(method, decode(one[1]!), decode(one[2]!), url, req, res);
-    if (path === '/endpoints') return method === 'GET' ? send(res, 200, { endpoints: ledger.endpoints() }) : methodNotAllowed(res, 'GET');
+    if (path === '/endpoints') return method === 'GET' ? send(res, 200, listEndpoints(url)) : methodNotAllowed(res, 'GET');
     if (path === '/limits') return method === 'GET' ? send(res, 200, { capacity: ledger.capacity() }) : methodNotAllowed(res, 'GET');
     if (path === '/resolve') return resolve(method, url, res);
     const endpoint = ENDPOINT.exec(path);

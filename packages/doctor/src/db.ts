@@ -5,6 +5,8 @@ import { classifyAudience, OPERATOR_CATEGORIES } from './classify.ts';
 import type { DiagnosticCategory, DiagnosticSeverity, DoctorIncident, DoctorOccurrence, IncidentAudience, IncidentStatus, SessionScanInput } from './types.ts';
 
 const OP_CAT_SQL = OPERATOR_CATEGORIES.map((c) => `'${c}'`).join(', ');
+const SEVERITY_RANK_SQL = "CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END";
+const severityRank = (s: DiagnosticSeverity): number => (s === 'critical' ? 0 : s === 'warn' ? 1 : 2);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS scanned_sessions (
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
   UNIQUE(fingerprint, session_key, excerpt_hash)
 );
 CREATE INDEX IF NOT EXISTS idx_incidents_status_seen ON incidents(status, last_seen DESC);
+CREATE INDEX IF NOT EXISTS idx_incidents_seen_fp ON incidents(last_seen DESC, fingerprint ASC);
 CREATE INDEX IF NOT EXISTS idx_occurrences_fp_seen ON occurrences(fingerprint, seen_at DESC);
 `;
 
@@ -83,6 +86,8 @@ const toOccurrence = (r: DbRow): DoctorOccurrence => ({
   seenAt: num(r.seen_at),
 });
 
+export type IncidentCursor = { severityRank: number; lastSeen: number; fingerprint: string };
+
 export type IncidentFilter = {
   status?: IncidentStatus;
   severity?: DiagnosticSeverity;
@@ -90,6 +95,7 @@ export type IncidentFilter = {
   audience?: IncidentAudience;
   since?: number;
   limit?: number;
+  after?: IncidentCursor;
 };
 
 export type DoctorDb = ReturnType<typeof openDoctorDb>;
@@ -185,7 +191,7 @@ export function openDoctorDb(dbPath: string) {
     return { skipped: false, newCritical: [...new Set(newCritical)] };
   }
 
-  function listIncidents(filter: IncidentFilter = {}): DoctorIncident[] {
+  function queryIncidents(filter: IncidentFilter, fetchLimit: number): DoctorIncident[] {
     const clauses: string[] = [];
     const params: Array<string | number> = [];
     if (filter.status) { clauses.push('status = ?'); params.push(filter.status); }
@@ -194,10 +200,28 @@ export function openDoctorDb(dbPath: string) {
     if (filter.audience === 'operator') clauses.push(`category IN (${OP_CAT_SQL})`);
     else if (filter.audience === 'internal') clauses.push(`category NOT IN (${OP_CAT_SQL})`);
     if (filter.since !== undefined) { clauses.push('last_seen >= ?'); params.push(filter.since); }
+    if (filter.after) {
+      clauses.push(`(${SEVERITY_RANK_SQL} > ? OR (${SEVERITY_RANK_SQL} = ? AND (last_seen < ? OR (last_seen = ? AND fingerprint > ?))))`);
+      params.push(filter.after.severityRank, filter.after.severityRank, filter.after.lastSeen, filter.after.lastSeen, filter.after.fingerprint);
+    }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const limit = Math.min(200, Math.max(1, filter.limit ?? 50));
-    const rows = db.prepare(`SELECT * FROM incidents ${where} ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, last_seen DESC LIMIT ?`).all(...params, limit) as DbRow[];
+    const rows = db.prepare(`SELECT * FROM incidents ${where} ORDER BY ${SEVERITY_RANK_SQL} ASC, last_seen DESC, fingerprint ASC LIMIT ?`).all(...params, fetchLimit) as DbRow[];
     return rows.map(toIncident);
+  }
+
+  function listIncidents(filter: IncidentFilter = {}): DoctorIncident[] {
+    return queryIncidents(filter, Math.min(200, Math.max(1, filter.limit ?? 50)));
+  }
+
+  function listIncidentsPage(filter: IncidentFilter = {}): { incidents: DoctorIncident[]; nextCursor?: IncidentCursor } {
+    const limit = Math.min(200, Math.max(1, filter.limit ?? 50));
+    const rows = queryIncidents(filter, limit + 1);
+    const incidents = rows.slice(0, limit);
+    const tail = incidents.at(-1);
+    return {
+      incidents,
+      ...(rows.length > limit && tail && { nextCursor: { severityRank: severityRank(tail.severity), lastSeen: tail.lastSeen, fingerprint: tail.fingerprint } }),
+    };
   }
 
   function getIncident(fingerprint: string): DoctorIncident | undefined {
@@ -265,6 +289,7 @@ export function openDoctorDb(dbPath: string) {
     getScanned,
     recordSessionScan,
     listIncidents,
+    listIncidentsPage,
     getIncident,
     listOccurrences,
     listSessionOccurrences,

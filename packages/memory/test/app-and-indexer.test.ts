@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { inProcessFetch, type LoopEvent } from '@quack/sdk';
 import { createMemoryApp } from '../src/app.ts';
-import type { ArchiveStats } from '../src/db.ts';
+import type { ArchiveStats, SessionListItem } from '../src/db.ts';
 import type { ExportedSession } from '../src/extract.ts';
 import type { BackfillStatus } from '../src/indexer.ts';
+import { manifest } from '../src/manifest.ts';
 import type { ChunkWindow, SearchHit } from '../src/search.ts';
 import { resolveSettings, settingsProblems } from '../src/settings.ts';
 
@@ -258,6 +259,156 @@ describe('memory app, run.ended subscriber, backfill, and HTTP API', () => {
       });
       assert.equal(cap3.status, 200);
       assert.equal(((await cap3.json()) as { hits: SearchHit[] }).hits.length, 3);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test('supports cursor pagination on GET /sessions and POST /search, and GET /backfill + Idempotency-Key on POST /backfill', async () => {
+    const exportsByKey: Record<string, ExportedSession> = {
+      'home:a': {
+        session: { key: 'home:a', agent: 'quack', title: 'Alpha', lastActivity: '2026-11-20T10:00:00Z' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch uplink note alpha.' }] }],
+      },
+      'home:b': {
+        session: { key: 'home:b', agent: 'quack', title: 'Bravo', lastActivity: '2026-11-21T10:00:00Z' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch uplink note bravo.' }] }],
+      },
+      'home:c': {
+        session: { key: 'home:c', agent: 'quack', title: 'Charlie', lastActivity: '2026-11-21T10:00:00Z' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch uplink note charlie.' }] }],
+      },
+      'home:d': {
+        session: { key: 'home:d', agent: 'quack', title: 'Delta', lastActivity: '2026-11-22T10:00:00Z' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch uplink note delta.' }] }],
+      },
+      'home:e': {
+        session: { key: 'home:e', agent: 'quack', title: 'Echo', lastActivity: '2026-11-23T10:00:00Z' },
+        transcript: [{ kind: 'pi.user', model: [{ role: 'user', content: 'Rack switch uplink note echo.' }] }],
+      },
+    };
+    let listCalls = 0;
+    const distFetch: typeof fetch = async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === '/sessions') {
+        listCalls++;
+        return new Response(JSON.stringify({
+          sessions: Object.keys(exportsByKey).map((key) => ({ key, agent: 'quack', state: 'stopped' })),
+        }), { status: 200 });
+      }
+      const m = /^\/sessions\/([^/]+)\/export$/.exec(url.pathname);
+      if (m) {
+        const found = exportsByKey[decodeURIComponent(m[1]!)];
+        return found ? new Response(JSON.stringify(found), { status: 200 }) : new Response('{}', { status: 404 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const app = createMemoryApp(
+      {
+        settings: {},
+        dbPath: ':memory:',
+        distributorUrl: 'http://distributor.local',
+        fetch: distFetch,
+        deployment: {},
+        env: {},
+        subscribe: () => () => {},
+      },
+      { embedder: async (texts) => texts.map(() => Float32Array.from([1, 0, 0])) },
+    );
+    const api = inProcessFetch((req, res) => app.handle(req, res));
+
+    try {
+      assert.ok(manifest.pages?.some((p) => p.method === 'GET' && p.path === '/backfill'));
+
+      // GET /backfill exposes current BackfillStatus; unsupported methods answer 405 with GET, POST.
+      const beforeBf = await api('http://memory.local/backfill');
+      assert.equal(beforeBf.status, 200);
+      assert.equal(((await beforeBf.json()) as BackfillStatus).running, false);
+      const badMethod = await api('http://memory.local/backfill', { method: 'DELETE' });
+      assert.equal(badMethod.status, 405);
+      assert.equal(badMethod.headers.get('allow'), 'GET, POST');
+
+      // POST /backfill with Idempotency-Key returns 202 + Location: /backfill and replays without re-triggering.
+      const bf1 = await api('http://memory.local/backfill', {
+        method: 'POST',
+        headers: { 'idempotency-key': 'bf-key-1' },
+      });
+      assert.equal(bf1.status, 202);
+      assert.equal(bf1.headers.get('location'), '/backfill');
+      assert.equal(bf1.headers.get('idempotency-replayed'), null);
+      const bf1Body = (await bf1.json()) as BackfillStatus;
+      await app.indexer.drain();
+      assert.equal(listCalls, 1);
+
+      const bfReplay = await api('http://memory.local/backfill', {
+        method: 'POST',
+        headers: { 'idempotency-key': 'bf-key-1' },
+      });
+      assert.equal(bfReplay.status, 202);
+      assert.equal(bfReplay.headers.get('location'), '/backfill');
+      assert.equal(bfReplay.headers.get('idempotency-replayed'), 'true');
+      assert.deepEqual(await bfReplay.json(), bf1Body);
+      assert.equal(listCalls, 1);
+
+      const bfConflict = await api('http://memory.local/backfill', {
+        method: 'POST',
+        headers: { 'idempotency-key': 'bf-key-1', 'content-type': 'application/json' },
+        body: JSON.stringify({ different: true }),
+      });
+      assert.equal(bfConflict.status, 409);
+      assert.equal((await api('http://memory.local/backfill', { method: 'POST', headers: { 'idempotency-key': '  ' } })).status, 400);
+
+      const afterBf = (await (await api('http://memory.local/backfill')).json()) as BackfillStatus;
+      assert.equal(afterBf.running, false);
+      assert.equal(afterBf.indexed, 5);
+
+      // Cursor pagination on GET /sessions walks all 5 sessions in (updated_at DESC, session_key ASC) order.
+      const seenSessions: SessionListItem[] = [];
+      let sessCursor: string | undefined;
+      let sessPages = 0;
+      do {
+        const q = sessCursor ? `?limit=2&cursor=${encodeURIComponent(sessCursor)}` : '?limit=2';
+        const res = await api(`http://memory.local/sessions${q}`);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { sessions: SessionListItem[]; nextCursor?: string };
+        seenSessions.push(...body.sessions);
+        sessCursor = body.nextCursor;
+        sessPages++;
+      } while (sessCursor);
+      assert.equal(sessPages, 3);
+      assert.deepEqual(seenSessions.map((s) => s.sessionKey), ['home:e', 'home:d', 'home:b', 'home:c', 'home:a']);
+      assert.equal((await api('http://memory.local/sessions?cursor=bad')).status, 400);
+      assert.equal((await api('http://memory.local/sessions?cursor=')).status, 400);
+
+      // Cursor pagination on POST /search walks all 5 hits without duplicates or skips.
+      const seenHits: SearchHit[] = [];
+      let searchCur: string | undefined;
+      let searchPages = 0;
+      do {
+        const res = await api('http://memory.local/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: 'rack switch uplink', mode: 'fts', limit: 2, ...(searchCur && { cursor: searchCur }) }),
+        });
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { hits: SearchHit[]; nextCursor?: string };
+        seenHits.push(...body.hits);
+        searchCur = body.nextCursor;
+        searchPages++;
+      } while (searchCur);
+      assert.equal(searchPages, 3);
+      assert.equal(seenHits.length, 5);
+      assert.equal(new Set(seenHits.map((h) => h.id)).size, 5);
+
+      for (const badCursor of ['bogus', '', 123]) {
+        const bad = await api('http://memory.local/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: 'rack', cursor: badCursor }),
+        });
+        assert.equal(bad.status, 400, `cursor=${String(badCursor)} must be 400`);
+      }
     } finally {
       await app.stop();
     }

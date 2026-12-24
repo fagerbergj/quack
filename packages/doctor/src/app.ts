@@ -1,13 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, methodNotAllowed, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext } from '@quack/sdk';
-import { openDoctorDb } from './db.ts';
+import { checkedSettings, createMcpHandler, methodNotAllowed, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, wantsAsync, type App, type AppContext } from '@quack/sdk';
+import { openDoctorDb, type IncidentCursor } from './db.ts';
 import { runProbes } from './probes.ts';
 import { createScanner, type ScanHints } from './scanner.ts';
 import { doctorMcpTools } from './tools.ts';
 import type { DiagnosticCategory, DiagnosticSeverity, DoctorSettings, IncidentAudience, IncidentStatus } from './types.ts';
 
 const http = serviceHttp();
+const incidentsCursor = pageCursor('doctor-incidents');
+const MAX_JOBS = 100;
+const MAX_IDEMPOTENCY = 200;
 const STATUS_SET = new Set<IncidentStatus>(['open', 'acknowledged', 'resolved']);
 const SEVERITY_SET = new Set<DiagnosticSeverity>(['critical', 'warn', 'info']);
 const CATEGORY_SET = new Set<DiagnosticCategory>(['auth', 'quota', 'connection', 'sandbox_env', 'tool_error', 'model_fault', 'judge_outage', 'loop_guard']);
@@ -27,8 +30,62 @@ export function doctorSettingsProblems(raw: unknown): string[] {
   return probs;
 }
 
+export type DoctorJob = {
+  id: string;
+  kind: 'scan' | 'probe';
+  status: 'running' | 'succeeded' | 'failed';
+  startedAt: number;
+  finishedAt?: number;
+  result?: unknown;
+  error?: string;
+};
+
 export type DoctorApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
-export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number };
+export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number; maxJobs?: number };
+
+function readIdempotencyKey(req: IncomingMessage): { ok: true; key?: string } | { ok: false } {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) return { ok: true };
+  const value = (Array.isArray(raw) ? raw[0] : raw) ?? '';
+  const trimmed = value.trim();
+  return trimmed ? { ok: true, key: trimmed } : { ok: false };
+}
+
+function canonicalJson(v: unknown): string {
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(v as Record<string, unknown>)
+    .filter(([, val]) => val !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, val]) => `${JSON.stringify(k)}:${canonicalJson(val)}`).join(',')}}`;
+}
+
+const payloadHash = (v: unknown) => createHash('sha256').update(canonicalJson(v)).digest('hex');
+
+function decodeIncidentCursor(raw: string | null): IncidentCursor | null | undefined {
+  if (raw === null) return undefined;
+  if (!raw) return null;
+  try {
+    const decoded = incidentsCursor.decode(raw);
+    if (!decoded) return null;
+    const parsed = JSON.parse(decoded) as unknown;
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 3 &&
+      typeof parsed[0] === 'number' &&
+      Number.isInteger(parsed[0]) &&
+      parsed[0] >= 0 &&
+      parsed[0] <= 2 &&
+      typeof parsed[1] === 'number' &&
+      Number.isFinite(parsed[1]) &&
+      typeof parsed[2] === 'string' &&
+      parsed[2]
+    ) {
+      return { severityRank: parsed[0], lastSeen: parsed[1], fingerprint: parsed[2] };
+    }
+  } catch { /* falls through */ }
+  return null;
+}
 
 const parsePosInt = (raw: string | null, fallback: number) => {
   if (!raw) return fallback;
@@ -54,8 +111,10 @@ function parseIncidentQuery(url: URL, defaultWindowHours: number, nowMs: number)
   if (!windowHours) return 'windowHours must be a positive integer';
   const limit = parsePosInt(url.searchParams.get('limit'), 50);
   if (!limit) return 'limit must be a positive integer';
+  const after = decodeIncidentCursor(url.searchParams.get('cursor'));
+  if (after === null) return 'invalid cursor';
   const since = url.searchParams.has('windowHours') ? nowMs - windowHours * 3_600_000 : undefined;
-  return { status, severity, category, audience, since, limit };
+  return { status, severity, category, audience, since, limit, after };
 }
 
 async function readJsonBody(req: IncomingMessage, res: ServerResponse, optional = false): Promise<{ ok: true; value: Record<string, unknown> } | { ok: false }> {
@@ -100,6 +159,48 @@ export function createDoctorApp(
 
   const summaryFor = (windowHours = defaultWindowHours) => db.summary(now() - windowHours * 3_600_000);
   const probeAll = () => runProbes({ deployment: ctx.deployment as never, env: ctx.env, fetch: overrides.probeFetch ?? fetch, now });
+  const maxJobs = Math.max(1, overrides.maxJobs ?? MAX_JOBS);
+  const jobs = new Map<string, DoctorJob>();
+  const jobTasks = new Set<Promise<void>>();
+  type InvestigateResult = { session: string; title: string };
+  type InvestigateCache = { hash: string; result?: InvestigateResult; pending?: Promise<InvestigateResult | null> };
+  const investigateKeys = new Map<string, InvestigateCache>();
+
+  function makeRoomForJob(): boolean {
+    if (jobs.size < maxJobs) return true;
+    for (const [id, j] of jobs) {
+      if (j.status !== 'running') {
+        jobs.delete(id);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function startAsyncJob(kind: 'scan' | 'probe', run: () => Promise<unknown>, res: ServerResponse) {
+    if (!makeRoomForJob()) {
+      res.setHeader('retry-after', '2');
+      return sendProblem(res, 503, 'too many running doctor jobs; try again later');
+    }
+    const job: DoctorJob = { id: randomUUID(), kind, status: 'running', startedAt: now() };
+    jobs.set(job.id, job);
+    const task = (async () => {
+      try {
+        job.result = await run();
+        job.status = 'succeeded';
+      } catch (err) {
+        job.error = err instanceof Error ? err.message : String(err);
+        job.status = 'failed';
+      } finally {
+        job.finishedAt = now();
+      }
+    })();
+    jobTasks.add(task);
+    void task.finally(() => { jobTasks.delete(task); });
+    res.setHeader('location', `/jobs/${encodeURIComponent(job.id)}`);
+    res.setHeader('retry-after', '2');
+    http.send(res, 202, { ...job });
+  }
 
   const mcp = createMcpHandler({
     name: 'quack-doctor',
@@ -129,7 +230,11 @@ export function createDoctorApp(
   function handleListIncidents(url: URL, res: ServerResponse) {
     const parsed = parseIncidentQuery(url, defaultWindowHours, now());
     if (typeof parsed === 'string') return sendProblem(res, 400, parsed);
-    http.send(res, 200, { incidents: db.listIncidents(parsed) });
+    const { incidents, nextCursor } = db.listIncidentsPage(parsed);
+    const encoded = nextCursor
+      ? incidentsCursor.encode(JSON.stringify([nextCursor.severityRank, nextCursor.lastSeen, nextCursor.fingerprint]))
+      : undefined;
+    http.send(res, 200, { incidents, ...(encoded && { nextCursor: encoded }) });
   }
 
   function sendAcceptedSession(res: ServerResponse, session: string, title: string) {
@@ -148,7 +253,9 @@ export function createDoctorApp(
       const data = (await reply.json()) as { state?: unknown; lastRun?: { outcome?: unknown } };
       if (typeof data.state !== 'string') return 'unknown';
       if (data.state === 'running' || data.state === 'queued') return 'active';
-      return data.lastRun?.outcome === 'succeeded' ? 'succeeded' : 'terminal';
+      const outcome = data.lastRun && typeof data.lastRun === 'object' ? data.lastRun.outcome : undefined;
+      if (typeof outcome !== 'string' || !outcome) return 'unknown';
+      return outcome === 'succeeded' ? 'succeeded' : 'terminal';
     } catch {
       return 'unknown';
     }
@@ -236,13 +343,65 @@ export function createDoctorApp(
     return true;
   }
 
-  async function handleInvestigate(req: IncomingMessage, res: ServerResponse) {
-    const parsed = await readJsonBody(req, res, true);
-    if (!parsed.ok) return;
-    const rawFp = parsed.value.fingerprint;
-    const fp = typeof rawFp === 'string' && rawFp.trim() ? rawFp.trim() : undefined;
-    const inc = fp ? db.getIncident(fp) : undefined;
-    if (fp && !inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+  function rememberInvestigateKey(key: string, entry: InvestigateCache) {
+    if (!investigateKeys.has(key) && investigateKeys.size >= MAX_IDEMPOTENCY) {
+      const oldest = investigateKeys.keys().next().value;
+      if (oldest) investigateKeys.delete(oldest);
+    }
+    investigateKeys.set(key, entry);
+  }
+
+  type InvestigateClaim =
+    | { kind: 'conflict' }
+    | { kind: 'replay'; result: InvestigateResult }
+    | { kind: 'waiter'; pending: Promise<InvestigateResult | null> }
+    | { kind: 'owner'; finish: (result: InvestigateResult | null) => void };
+
+  function claimInvestigateKey(key: string, hash: string): InvestigateClaim {
+    const existing = investigateKeys.get(key);
+    if (existing) {
+      if (existing.hash !== hash) return { kind: 'conflict' };
+      if (existing.result) return { kind: 'replay', result: existing.result };
+      if (existing.pending) return { kind: 'waiter', pending: existing.pending };
+    }
+    let resolvePending!: (v: InvestigateResult | null) => void;
+    const pending = new Promise<InvestigateResult | null>((r) => { resolvePending = r; });
+    rememberInvestigateKey(key, { hash, pending });
+    const finish = (result: InvestigateResult | null) => {
+      if (result) rememberInvestigateKey(key, { hash, result });
+      else investigateKeys.delete(key);
+      resolvePending(result);
+    };
+    return { kind: 'owner', finish };
+  }
+
+  async function acquireInvestigateSlot(
+    key: string,
+    hash: string,
+    res: ServerResponse,
+  ): Promise<((result: InvestigateResult | null) => void) | null> {
+    while (true) {
+      const claim = claimInvestigateKey(key, hash);
+      if (claim.kind === 'conflict') {
+        sendProblem(res, 409, 'Idempotency-Key already used with a different request payload');
+        return null;
+      }
+      if (claim.kind === 'replay') {
+        res.setHeader('idempotency-replayed', 'true');
+        sendAcceptedSession(res, claim.result.session, claim.result.title);
+        return null;
+      }
+      if (claim.kind === 'owner') return claim.finish;
+      const settled = await claim.pending;
+      if (settled) {
+        res.setHeader('idempotency-replayed', 'true');
+        sendAcceptedSession(res, settled.session, settled.title);
+        return null;
+      }
+    }
+  }
+
+  async function launchInvestigateSession(inc: ReturnType<typeof db.getIncident>) {
     const id = randomUUID().slice(0, 8);
     const session = `doctor:${inc ? `issue-${id}` : `healthcheck-${id}`}`;
     const title = inc ? `Doctor: ${inc.title}` : 'Doctor Healthcheck';
@@ -250,24 +409,64 @@ export function createDoctorApp(
       ? `Load the doctor skill and investigate open incident \`${inc.fingerprint}\` ("${inc.title}", tool: ${inc.tool}, ${inc.count} occurrences across ${inc.sessionCount} sessions). Use doctor_evidence, doctor_probe, and memory search_tool_results to validate whether this is still active, identify the true root cause, combine any related open incidents, and deliver a concise doctor.report artifact.`
       : 'Load the doctor skill and run a full Quack healthcheck: run doctor_probe and doctor_summary, investigate open incidents with doctor_evidence and memory search_tool_results, group duplicates by root cause, validate whether each issue is still active or stale, and deliver a concise doctor.report artifact.';
     const reply = await submitToSession(ctx.distributorUrl, { key: session, agent: 'quack', title, requestId: `doctor:${id}`, input }, ctx.fetch);
-    if (!reply.ok) return sendProblem(res, 502, `could not start doctor session: HTTP ${reply.status}`);
-    sendAcceptedSession(res, session, title);
+    return reply.ok ? { ok: true as const, session, title } : { ok: false as const, status: reply.status };
+  }
+
+  async function handleInvestigate(req: IncomingMessage, res: ServerResponse) {
+    const idem = readIdempotencyKey(req);
+    if (!idem.ok) return sendProblem(res, 400, 'Idempotency-Key must be a non-empty string');
+    const parsed = await readJsonBody(req, res, true);
+    if (!parsed.ok) return;
+    let finish: ((result: InvestigateResult | null) => void) | undefined;
+    if (idem.key) {
+      const claimed = await acquireInvestigateSlot(idem.key, payloadHash(parsed.value), res);
+      if (!claimed) return;
+      finish = claimed;
+    }
+    try {
+      const rawFp = parsed.value.fingerprint;
+      const fp = typeof rawFp === 'string' && rawFp.trim() ? rawFp.trim() : undefined;
+      const inc = fp ? db.getIncident(fp) : undefined;
+      if (fp && !inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+      const launched = await launchInvestigateSession(inc);
+      if (!launched.ok) return sendProblem(res, 502, `could not start doctor session: HTTP ${launched.status}`);
+      const result = { session: launched.session, title: launched.title };
+      finish?.(result);
+      finish = undefined;
+      sendAcceptedSession(res, result.session, result.title);
+    } finally {
+      finish?.(null);
+    }
+  }
+
+  function handleJobRoute(pathname: string, method: string, res: ServerResponse): boolean {
+    const match = /^\/jobs\/([^/]+)$/.exec(pathname);
+    if (!match) return false;
+    if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+    const id = safeDecode(match[1]!);
+    const job = id ? jobs.get(id) : undefined;
+    if (!job) return sendProblem(res, 404, 'job not found'), true;
+    return http.send(res, 200, { ...job }), true;
   }
 
   async function handleActionRoute(url: URL, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (url.pathname === '/probe') {
       if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      if (wantsAsync(req, url)) return startAsyncJob('probe', async () => ({ probes: await probeAll() }), res), true;
       return http.send(res, 200, { probes: await probeAll() }), true;
     }
     if (url.pathname === '/scan') {
       if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-      return http.send(res, 200, await scanner.scanRecent(parsePosInt(url.searchParams.get('limit'), 50) ?? 50)), true;
+      const limit = parsePosInt(url.searchParams.get('limit'), 50);
+      if (!limit) return sendProblem(res, 400, 'limit must be a positive integer'), true;
+      if (wantsAsync(req, url)) return startAsyncJob('scan', () => scanner.scanRecent(limit), res), true;
+      return http.send(res, 200, await scanner.scanRecent(limit)), true;
     }
     if (url.pathname === '/investigate') {
       if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
       return await handleInvestigate(req, res), true;
     }
-    return false;
+    return handleJobRoute(url.pathname, method, res);
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -285,9 +484,13 @@ export function createDoctorApp(
     sendProblem(res, 404, 'not found');
   }
 
+  async function drainJobs() {
+    while (jobTasks.size > 0) await Promise.allSettled(jobTasks);
+  }
+
   return {
     handle,
-    waitIdle: () => scanner.waitIdle(),
-    stop: async () => { unsubscribe(); await scanner.stop(); db.close(); },
+    waitIdle: async () => { await scanner.waitIdle(); await drainJobs(); },
+    stop: async () => { unsubscribe(); await scanner.stop(); await drainJobs(); db.close(); },
   };
 }

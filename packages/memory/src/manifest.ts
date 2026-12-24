@@ -57,6 +57,7 @@ export const manifest: ExtensionManifest = {
     { method: 'DELETE', path: /^\/sessions\/[^/]+$/ },
     { method: 'POST', path: /^\/sessions\/[^/]+\/restore$/ },
     { method: 'POST', path: '/search' },
+    { method: 'GET', path: '/backfill' },
     { method: 'POST', path: '/backfill' },
   ],
   app: (ctx) => createMemoryApp(ctx),

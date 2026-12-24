@@ -721,3 +721,332 @@ test('createDoctorApp fix-pr lifecycle rejects active sessions with 409, retries
     await app.stop();
   }
 });
+
+test('createDoctorApp inspectFixSession handles real Sessions API idle shapes and 500 lookups without double-invoking', async () => {
+  const submitted: string[] = [];
+  let listener: ((session: string, event: { type: string; data: Record<string, unknown> }) => void) | undefined;
+  let sessionLookup: () => Response = () => new Response('{}', { status: 404 });
+
+  const distFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'coding:idle-1', agent: 'quack', title: 'Idle shape test', lastActivity: '2026-12-23T12:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'model', isError: true, content: [{ type: 'text', text: 'Compaction failed: token limit exceeded' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200 });
+    }
+    if (u.includes('/invocations')) {
+      submitted.push(u);
+      return new Response(JSON.stringify({ submissionId: `sub-${submitted.length}`, status: 'placed' }), { status: 202 });
+    }
+    if (/\/sessions\/[^/?]+$/.test(u)) return sessionLookup();
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+
+  const app = createDoctorApp(
+    {
+      settings: {},
+      dbPath: ':memory:',
+      distributorUrl: 'http://dist.local',
+      fetch: distFetch,
+      deployment: { providers: {}, extensions: {} } as never,
+      env: {},
+      subscribe: (fn) => { listener = fn as never; return () => {}; },
+      emit: () => {},
+    },
+    { probeFetch: async () => new Response('{}', { status: 200 }), now: () => 1700000010000 },
+  );
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    listener!('coding:idle-1', { type: 'run.ended', data: { outcome: 'failed', failedSteps: [] } });
+    await app.waitIdle();
+    const { incidents } = (await (await baseFetch('http://doctor/incidents?audience=internal')).json()) as { incidents: Array<{ fingerprint: string }> };
+    const fp = incidents[0]!.fingerprint;
+    const expectedKey = `impl:doctor-${fp}`;
+
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 1);
+
+    // Real Sessions API shape: idle without lastRun (first run not reported yet) is unknown -> idempotent 202, no double-invoke.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'idle' }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 1);
+
+    // idle with lastRun missing outcome is also unknown -> idempotent 202.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'idle', lastRun: {} }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 1);
+
+    // Lookup HTTP 500 is unknown -> idempotent 202.
+    sessionLookup = () => new Response(JSON.stringify({ detail: 'db error' }), { status: 500 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 1);
+
+    // idle + lastRun.outcome === 'succeeded' -> idempotent 202.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'idle', lastRun: { outcome: 'succeeded' } }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 1);
+
+    // idle + lastRun.outcome === 'failed' -> terminal -> clears stale key and re-launches.
+    sessionLookup = () => new Response(JSON.stringify({ key: expectedKey, state: 'idle', lastRun: { outcome: 'failed' } }), { status: 200 });
+    assert.equal((await baseFetch(`http://doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' })).status, 202);
+    assert.equal(submitted.length, 2);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('createDoctorApp supports async 202 scan/probe jobs, Idempotency-Key on /investigate, and cursor pagination on /incidents', async () => {
+  let clock = 1700000000000;
+  let failScanList = false;
+  let invCount = 0;
+  let resolveProbeGate: (() => void) | undefined;
+  const probeGate = new Promise<void>((r) => { resolveProbeGate = r; });
+
+  const distFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/invocations')) {
+      invCount++;
+      return new Response(JSON.stringify({ submissionId: `sub-${invCount}`, status: 'placed' }), { status: 202 });
+    }
+    if (u.includes('/export')) {
+      return new Response(JSON.stringify({
+        session: { key: 'research:multi', agent: 'quack', title: 'Multi', lastActivity: '2026-12-23T12:00:00Z' },
+        transcript: [
+          { kind: 'pi.tool-result', ts: 1700000001000, model: [{ role: 'toolResult', toolName: 'web_search', isError: true, content: [{ type: 'text', text: 'Exa 402 Payment Required' }] }] },
+          { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'gmail_search', isError: true, content: [{ type: 'text', text: '401 Unauthorized: invalid_grant' }] }] },
+          { kind: 'pi.tool-result', ts: 1700000002000, model: [{ role: 'toolResult', toolName: 'model', isError: true, content: [{ type: 'text', text: 'Compaction failed: token limit exceeded' }] }] },
+          { kind: 'pi.tool-result', ts: 1700000003000, model: [{ role: 'toolResult', toolName: 'bash', isError: true, content: [{ type: 'text', text: '/bin/bash: line 1: curl: command not found' }] }] },
+        ],
+        artifacts: [],
+      }), { status: 200 });
+    }
+    if (failScanList) return new Response('boom', { status: 500 });
+    return new Response(JSON.stringify({ sessions: [{ key: 'research:multi', state: 'idle' }] }), { status: 200 });
+  };
+
+  const app = createDoctorApp(
+    {
+      settings: {},
+      dbPath: ':memory:',
+      distributorUrl: 'http://dist.local',
+      fetch: distFetch,
+      deployment: { providers: { local: { baseUrl: 'http://llm-swap:11436/v1', models: {} } }, extensions: {} } as never,
+      env: {},
+      subscribe: () => () => {},
+      emit: () => {},
+    },
+    {
+      probeFetch: async () => { await probeGate; return new Response('{}', { status: 200 }); },
+      now: () => (clock += 10),
+    },
+  );
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    assert.ok(manifest.pages?.some((p) => p.method === 'GET' && p.path instanceof RegExp && p.path.test('/jobs/job-123')));
+
+    // Async POST /probe via Prefer: respond-async returns 202 + Location + Retry-After, then succeeds on GET /jobs/:id.
+    const probeAsync = await baseFetch('http://doctor/probe', { method: 'POST', headers: { prefer: 'respond-async' } });
+    assert.equal(probeAsync.status, 202);
+    assert.equal(probeAsync.headers.get('retry-after'), '2');
+    const probeJob = (await probeAsync.json()) as { id: string; kind: string; status: string; startedAt: number };
+    assert.equal(probeAsync.headers.get('location'), `/jobs/${encodeURIComponent(probeJob.id)}`);
+    assert.equal(probeJob.kind, 'probe');
+    assert.equal(probeJob.status, 'running');
+
+    const runningView = (await (await baseFetch(`http://doctor/jobs/${encodeURIComponent(probeJob.id)}`)).json()) as { status: string };
+    assert.equal(runningView.status, 'running');
+
+    resolveProbeGate!();
+    await app.waitIdle();
+    const probeDone = (await (await baseFetch(`http://doctor/jobs/${encodeURIComponent(probeJob.id)}`)).json()) as {
+      status: string; finishedAt?: number; result?: { probes: Array<{ name: string; status: string }> };
+    };
+    assert.equal(probeDone.status, 'succeeded');
+    assert.equal(typeof probeDone.finishedAt, 'number');
+    assert.equal(probeDone.result?.probes[0]?.name, 'provider:local');
+
+    // Sync POST /probe still returns 200.
+    assert.equal((await baseFetch('http://doctor/probe', { method: 'POST' })).status, 200);
+
+    // Async POST /scan?async=true runs scan in background and populates incidents.
+    const scanAsync = await baseFetch('http://doctor/scan?async=true&limit=10', { method: 'POST' });
+    assert.equal(scanAsync.status, 202);
+    assert.equal(scanAsync.headers.get('retry-after'), '2');
+    const scanJob = (await scanAsync.json()) as { id: string; kind: string };
+    assert.equal(scanJob.kind, 'scan');
+    await app.waitIdle();
+    const scanDone = (await (await baseFetch(`http://doctor/jobs/${encodeURIComponent(scanJob.id)}`)).json()) as {
+      status: string; result?: { scanned: number; errors: number };
+    };
+    assert.equal(scanDone.status, 'succeeded');
+    assert.deepEqual(scanDone.result, { scanned: 1, errors: 0 });
+
+    // Failed async job records status='failed' and error message.
+    failScanList = true;
+    const failedScan = await baseFetch('http://doctor/scan?async=true', { method: 'POST' });
+    assert.equal(failedScan.status, 202);
+    const failedJob = (await failedScan.json()) as { id: string };
+    await app.waitIdle();
+    const failedDone = (await (await baseFetch(`http://doctor/jobs/${encodeURIComponent(failedJob.id)}`)).json()) as { status: string; error?: string };
+    assert.equal(failedDone.status, 'failed');
+    assert.match(failedDone.error ?? '', /HTTP 500/);
+    failScanList = false;
+
+    assert.equal((await baseFetch('http://doctor/jobs/missing')).status, 404);
+    assert.equal((await baseFetch('http://doctor/jobs/missing', { method: 'POST' })).status, 405);
+
+    // Cursor pagination on GET /incidents follows severity-first (severity_rank ASC, last_seen DESC, fingerprint ASC).
+    const sevRank = (s: string) => (s === 'critical' ? 0 : s === 'warn' ? 1 : 2);
+    const allIncidents = (await (await baseFetch('http://doctor/incidents')).json()) as {
+      incidents: Array<{ fingerprint: string; severity: string; lastSeen: number }>;
+      nextCursor?: string;
+    };
+    assert.equal(allIncidents.incidents.length, 4);
+    assert.equal(allIncidents.nextCursor, undefined);
+    // Verify critical incidents precede newer warn incidents (bash missing curl at ts=3000 is warn, criticals at ts=1000/2000).
+    assert.equal(allIncidents.incidents[0]!.severity, 'critical');
+    assert.equal(allIncidents.incidents.at(-1)!.severity, 'warn');
+
+    const paged: Array<{ fingerprint: string; severity: string; lastSeen: number }> = [];
+    let cur: string | undefined;
+    let pages = 0;
+    do {
+      const qs = cur ? `?limit=2&cursor=${encodeURIComponent(cur)}` : '?limit=2';
+      const pageRes = await baseFetch(`http://doctor/incidents${qs}`);
+      assert.equal(pageRes.status, 200);
+      const pageBody = (await pageRes.json()) as { incidents: Array<{ fingerprint: string; severity: string; lastSeen: number }>; nextCursor?: string };
+      paged.push(...pageBody.incidents);
+      cur = pageBody.nextCursor;
+      pages++;
+    } while (cur);
+    assert.equal(pages, 2);
+    assert.deepEqual(paged.map((i) => i.fingerprint), allIncidents.incidents.map((i) => i.fingerprint));
+    for (let i = 1; i < paged.length; i++) {
+      const prev = paged[i - 1]!;
+      const curr = paged[i]!;
+      const [pr, cr] = [sevRank(prev.severity), sevRank(curr.severity)];
+      assert.ok(pr < cr || (pr === cr && (prev.lastSeen > curr.lastSeen || (prev.lastSeen === curr.lastSeen && prev.fingerprint < curr.fingerprint))));
+    }
+    assert.equal((await baseFetch('http://doctor/incidents?cursor=bogus')).status, 400);
+    assert.equal((await baseFetch('http://doctor/incidents?cursor=')).status, 400);
+
+    // Idempotency-Key on POST /investigate replays 202 + Idempotency-Replayed: true on match, 409 on payload mismatch.
+    const fp = allIncidents.incidents[0]!.fingerprint;
+    const inv1 = await baseFetch('http://doctor/investigate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'inv-key-1' },
+      body: JSON.stringify({ fingerprint: fp }),
+    });
+    assert.equal(inv1.status, 202);
+    assert.equal(inv1.headers.get('idempotency-replayed'), null);
+    const inv1Body = (await inv1.json()) as { session: string; title: string };
+    assert.equal(invCount, 1);
+
+    const invReplay = await baseFetch('http://doctor/investigate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'inv-key-1' },
+      body: JSON.stringify({ fingerprint: fp }),
+    });
+    assert.equal(invReplay.status, 202);
+    assert.equal(invReplay.headers.get('idempotency-replayed'), 'true');
+    assert.equal(invReplay.headers.get('location'), `/sessions/${encodeURIComponent(inv1Body.session)}`);
+    assert.deepEqual(await invReplay.json(), inv1Body);
+    assert.equal(invCount, 1);
+
+    const invConflict = await baseFetch('http://doctor/investigate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'inv-key-1' },
+      body: JSON.stringify({ fingerprint: allIncidents.incidents[1]!.fingerprint }),
+    });
+    assert.equal(invConflict.status, 409);
+    assert.equal(invCount, 1);
+
+    const badIdem = await baseFetch('http://doctor/investigate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': '   ' },
+      body: JSON.stringify({}),
+    });
+    assert.equal(badIdem.status, 400);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('createDoctorApp deduplicates concurrent POST /investigate duplicates and returns 503 when all async job slots are running', async () => {
+  let invCalls = 0;
+  let releaseInv!: () => void;
+  const invGate = new Promise<void>((r) => { releaseInv = r; });
+  let releaseProbes!: () => void;
+  const probeGate = new Promise<void>((r) => { releaseProbes = r; });
+
+  const distFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/invocations')) {
+      invCalls++;
+      await invGate;
+      return new Response(JSON.stringify({ submissionId: `sub-${invCalls}`, status: 'placed' }), { status: 202 });
+    }
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+
+  const app = createDoctorApp(
+    {
+      settings: {},
+      dbPath: ':memory:',
+      distributorUrl: 'http://dist.local',
+      fetch: distFetch,
+      deployment: { providers: { local: { baseUrl: 'http://llm-swap:11436/v1', models: {} } }, extensions: {} } as never,
+      env: {},
+      subscribe: () => () => {},
+      emit: () => {},
+    },
+    { probeFetch: async () => { await probeGate; return new Response('{}', { status: 200 }); }, now: () => 1700000010000, maxJobs: 2 },
+  );
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    // Two concurrent duplicate POST /investigate requests with the same Idempotency-Key launch only 1 session.
+    const reqInit: RequestInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'concurrent-key-1' },
+      body: JSON.stringify({}),
+    };
+    const pending = Promise.all([baseFetch('http://doctor/investigate', reqInit), baseFetch('http://doctor/investigate', reqInit)]);
+    await Promise.resolve();
+    releaseInv();
+    const [r1, r2] = await pending;
+    assert.equal(invCalls, 1);
+    assert.equal(r1.status, 202);
+    assert.equal(r2.status, 202);
+    assert.deepEqual(await r1.json(), await r2.json());
+    const replayed = [r1.headers.get('idempotency-replayed'), r2.headers.get('idempotency-replayed')];
+    assert.equal(replayed.filter((h) => h === 'true').length, 1);
+    assert.equal(replayed.filter((h) => h === null).length, 1);
+
+    // Filling all maxJobs slots with active running jobs answers 503 + Retry-After: 2 without evicting live jobs.
+    const j1Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    const j2Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(j1Res.status, 202);
+    assert.equal(j2Res.status, 202);
+    const j1 = (await j1Res.json()) as { id: string };
+    const j2 = (await j2Res.json()) as { id: string };
+
+    const overloaded = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(overloaded.status, 503);
+    assert.equal(overloaded.headers.get('retry-after'), '2');
+    assert.equal((await baseFetch(`http://doctor/jobs/${encodeURIComponent(j1.id)}`)).status, 200);
+    assert.equal((await baseFetch(`http://doctor/jobs/${encodeURIComponent(j2.id)}`)).status, 200);
+
+    // Once running jobs finish, completed slots are evicted cleanly for new jobs.
+    releaseProbes();
+    await app.waitIdle();
+    const j3Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(j3Res.status, 202);
+    await app.waitIdle();
+  } finally {
+    await app.stop();
+  }
+});

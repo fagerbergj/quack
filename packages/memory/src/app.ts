@@ -1,13 +1,17 @@
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, inProcessFetch, isSessionKey, methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
-import { openMemoryDb, type SourceKind } from './db.ts';
+import { checkedSettings, createMcpHandler, inProcessFetch, isSessionKey, methodNotAllowed, pageCursor, safeDecode, sendProblem, serviceHttp, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { openMemoryDb, type SessionListCursor, type SourceKind } from './db.ts';
 import { createEmbedder, resolveEmbedEndpoint, type Embedder } from './embed.ts';
-import { createIndexer, type MemoryIndexer } from './indexer.ts';
-import { readChunkWindow, searchArchive, type SearchMode } from './search.ts';
+import { createIndexer, type BackfillStatus, type MemoryIndexer } from './indexer.ts';
+import { readChunkWindow, searchArchivePage, type SearchMode } from './search.ts';
 import { resolveSettings, settingsProblems, type MemorySettings } from './settings.ts';
 import { memoryClient, memoryMcpTools } from './tools.ts';
 
 const http = serviceHttp();
+const sessionsCursor = pageCursor('memory-sessions');
+const searchCursor = pageCursor('memory-search');
+const MAX_IDEMPOTENCY = 200;
 const MODES = new Set<SearchMode>(['rrf', 'fts', 'vector']);
 const SOURCE_KINDS = new Set<SourceKind>(['session', 'artifact', 'tool_result']);
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -36,8 +40,35 @@ type ParsedSearchBody = {
   after?: string;
   before?: string;
   limit?: number;
+  offset?: number;
   maxPerSession?: number;
 };
+
+function decodeSessionCursor(raw: string | null): SessionListCursor | null | undefined {
+  if (raw === null) return undefined;
+  if (!raw) return null;
+  try {
+    const decoded = sessionsCursor.decode(raw);
+    const parsed = decoded ? (JSON.parse(decoded) as unknown) : null;
+    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'number' && Number.isFinite(parsed[0]) && typeof parsed[1] === 'string' && parsed[1]) {
+      return { updatedAt: parsed[0], sessionKey: parsed[1] };
+    }
+  } catch { /* falls through */ }
+  return null;
+}
+
+function decodeSearchOffset(raw: unknown): number | null | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !raw) return null;
+  try {
+    const decoded = searchCursor.decode(raw);
+    if (decoded && /^\d+$/.test(decoded)) {
+      const n = Number(decoded);
+      if (Number.isSafeInteger(n)) return n;
+    }
+  } catch { /* falls through */ }
+  return null;
+}
 
 function parseIntParam(raw: string | null, fallback: number): number | undefined {
   if (raw === null || raw === '') return fallback;
@@ -85,6 +116,8 @@ function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | 
   if (!MODES.has(mode)) return { ok: false, status: 400, detail: 'mode must be one of rrf, fts, vector' };
   const syntaxErr = searchFilterSyntaxProblem(b) ?? searchBoundsSyntaxProblem(b);
   if (syntaxErr) return { ok: false, status: 400, detail: syntaxErr };
+  const offset = decodeSearchOffset(b.cursor);
+  if (offset === null) return { ok: false, status: 400, detail: 'invalid cursor' };
   const value: ParsedSearchBody = {
     query: b.query.trim(),
     mode,
@@ -94,6 +127,7 @@ function parseSearchBody(raw: unknown): { ok: true; value: ParsedSearchBody } | 
     after: b.after as string | undefined,
     before: b.before as string | undefined,
     limit: b.limit as number | undefined,
+    offset,
     maxPerSession: b.maxPerSession as number | undefined,
   };
   const semanticErr = searchSemanticProblem(value);
@@ -128,14 +162,20 @@ export function createMemoryApp(
     if (event.type === 'run.ended') indexer.enqueue(session);
   });
 
+  const backfillKeys = new Map<string, { hash: string; status: BackfillStatus }>();
+
   function handleListSessions(url: URL, res: ServerResponse) {
     const sourceKind = parseSourceKind(url.searchParams.get('sourceKind'));
     if (sourceKind === null) return sendProblem(res, 400, 'sourceKind must be session, artifact, or tool_result');
     const limit = parseIntParam(url.searchParams.get('limit'), 50);
     if (limit === undefined || limit < 1) return sendProblem(res, 400, 'limit must be a positive integer');
+    const after = decodeSessionCursor(url.searchParams.get('cursor'));
+    if (after === null) return sendProblem(res, 400, 'invalid cursor');
     const includeExcluded = ['true', '1'].includes(url.searchParams.get('includeExcluded') ?? '');
     const filter = url.searchParams.get('filter') ?? undefined;
-    http.send(res, 200, { sessions: db.listSessions({ filter, sourceKind, limit, includeExcluded }) });
+    const { sessions, nextCursor } = db.listSessionsPage({ filter, sourceKind, limit, includeExcluded, after });
+    const encoded = nextCursor ? sessionsCursor.encode(JSON.stringify([nextCursor.updatedAt, nextCursor.sessionKey])) : undefined;
+    http.send(res, 200, { sessions, ...(encoded && { nextCursor: encoded }) });
   }
 
   function handleReadChunks(key: string, url: URL, res: ServerResponse) {
@@ -155,8 +195,41 @@ export function createMemoryApp(
     if (!parsedBody.ok) return;
     const valid = parseSearchBody(parsedBody.value);
     if (!valid.ok) return sendProblem(res, valid.status, valid.detail);
-    const hits = await searchArchive(db, embedder, valid.value);
-    http.send(res, 200, { query: valid.value.query, mode: valid.value.mode, hits });
+    const { hits, nextOffset } = await searchArchivePage(db, embedder, valid.value);
+    const nextCursor = nextOffset !== undefined ? searchCursor.encode(String(nextOffset)) : undefined;
+    http.send(res, 200, { query: valid.value.query, mode: valid.value.mode, hits, ...(nextCursor && { nextCursor }) });
+  }
+
+  async function handleBackfillPost(req: IncomingMessage, res: ServerResponse) {
+    const rawHeader = req.headers['idempotency-key'];
+    const idemKey = rawHeader === undefined ? undefined : (Array.isArray(rawHeader) ? rawHeader[0] : rawHeader)?.trim();
+    if (rawHeader !== undefined && !idemKey) return sendProblem(res, 400, 'Idempotency-Key must be a non-empty string');
+    let body: Buffer;
+    try {
+      body = await http.readBody(req);
+    } catch (err) {
+      return sendProblem(res, tooLarge(err) ? 413 : 400, tooLarge(err) ? 'request body too large' : 'invalid request body');
+    }
+    if (idemKey) {
+      const hash = createHash('sha256').update(body).digest('hex');
+      const existing = backfillKeys.get(idemKey);
+      if (existing) {
+        if (existing.hash !== hash) return sendProblem(res, 409, 'Idempotency-Key already used with a different request payload');
+        res.setHeader('location', '/backfill');
+        res.setHeader('idempotency-replayed', 'true');
+        return http.send(res, 202, existing.status);
+      }
+      const status = indexer.triggerBackfill();
+      if (backfillKeys.size >= MAX_IDEMPOTENCY) {
+        const oldest = backfillKeys.keys().next().value;
+        if (oldest) backfillKeys.delete(oldest);
+      }
+      backfillKeys.set(idemKey, { hash, status });
+      res.setHeader('location', '/backfill');
+      return http.send(res, 202, status);
+    }
+    res.setHeader('location', '/backfill');
+    http.send(res, 202, indexer.triggerBackfill());
   }
 
   function handleSessionSubroute(method: string, pathname: string, url: URL, res: ServerResponse): boolean {
@@ -208,8 +281,9 @@ export function createMemoryApp(
       return await handleSearch(req, res);
     }
     if (pathname === '/backfill') {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST');
-      return http.send(res, 202, indexer.triggerBackfill());
+      if (method === 'GET') return http.send(res, 200, indexer.backfillStatus());
+      if (method === 'POST') return await handleBackfillPost(req, res);
+      return methodNotAllowed(res, 'GET, POST');
     }
     if (handleSessionSubroute(method, pathname, url, res)) return;
     sendProblem(res, 404, 'not found');

@@ -1283,3 +1283,44 @@ test('LeaseLedger migrates legacy SQLite tables without a token column and persi
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('GET /endpoints supports optional cursor pagination when limit or cursor is provided and preserves full list when omitted', async () => {
+  const { call, stop } = served({ delta: 1, alpha: 2, charlie: 3, bravo: 4, free: 0 });
+  try {
+    // Without limit or cursor, full list is returned without nextCursor in config order.
+    const full = await call('GET', '/endpoints');
+    assert.equal(full.status, 200);
+    assert.equal(full.json.nextCursor, undefined);
+    assert.deepEqual(full.json.endpoints.map((e: { endpoint: string }) => e.endpoint), ['delta', 'alpha', 'charlie', 'bravo']);
+
+    // With limit/cursor, walks deterministic sorted pages and omits nextCursor on the final page.
+    const seen: string[] = [];
+    let cur: string | undefined;
+    let pages = 0;
+    do {
+      const q = cur ? `?limit=2&cursor=${encodeURIComponent(cur)}` : '?limit=2';
+      const page = await call('GET', `/endpoints${q}`);
+      assert.equal(page.status, 200);
+      seen.push(...page.json.endpoints.map((e: { endpoint: string }) => e.endpoint));
+      cur = page.json.nextCursor;
+      pages++;
+    } while (cur);
+    assert.equal(pages, 2);
+    assert.deepEqual(seen, ['alpha', 'bravo', 'charlie', 'delta']);
+
+    // cursor alone uses default limit.
+    const p1 = await call('GET', '/endpoints?limit=1');
+    const rest = await call('GET', `/endpoints?cursor=${encodeURIComponent(p1.json.nextCursor)}`);
+    assert.equal(rest.status, 200);
+    assert.equal(rest.json.nextCursor, undefined);
+    assert.deepEqual(rest.json.endpoints.map((e: { endpoint: string }) => e.endpoint), ['bravo', 'charlie', 'delta']);
+
+    // Invalid limit or cursor returns 400 problem+json.
+    for (const q of ['limit=0', 'limit=-1', 'limit=201', 'limit=abc', 'cursor=bad', 'cursor=']) {
+      const bad = await call('GET', `/endpoints?${q}`);
+      assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], q);
+    }
+  } finally {
+    stop();
+  }
+});

@@ -12,6 +12,7 @@ export type SearchParams = {
   after?: string;
   before?: string;
   limit?: number;
+  offset?: number;
   maxPerSession?: number;
 };
 
@@ -159,12 +160,29 @@ function fuseRrf(
     .sort((a, b) => b.score - a.score);
 }
 
-/** Searches archived chunks via Hybrid RRF (default), FTS5, or vector cosine similarity with per-session diversity capping. */
-export async function searchArchive(db: MemoryDb, embedder: Embedder, params: SearchParams): Promise<SearchHit[]> {
+function sliceDiverse(
+  ranked: ReadonlyArray<{ chunk: StoredChunk; score: number }>,
+  offset: number,
+  limit: number,
+  maxPerSession: number,
+): { hits: SearchHit[]; nextOffset?: number } {
+  const collected = pickDiverse(ranked, offset + limit + 1, maxPerSession);
+  const hits = collected.slice(offset, offset + limit);
+  return { hits, ...(collected.length > offset + limit && { nextOffset: offset + hits.length }) };
+}
+
+/** Searches archived chunks with offset pagination, returning `nextOffset` when additional hits exist. */
+export async function searchArchivePage(
+  db: MemoryDb,
+  embedder: Embedder,
+  params: SearchParams,
+): Promise<{ hits: SearchHit[]; nextOffset?: number }> {
   const mode: SearchMode = params.mode ?? 'rrf';
   const limit = Math.min(MAX_LIMIT, Math.max(1, Math.floor(params.limit ?? DEFAULT_LIMIT)));
-  const defaultCap = params.sessionKey ? limit : DEFAULT_MAX_PER_SESSION;
+  const offset = Math.max(0, Math.floor(params.offset ?? 0));
+  const defaultCap = params.sessionKey ? offset + limit + 1 : DEFAULT_MAX_PER_SESSION;
   const maxPerSession = Math.max(1, Math.floor(params.maxPerSession ?? defaultCap));
+  const pool = Math.min(500, Math.max(POOL_SIZE, (offset + limit + 1) * 2));
   const filter: ChunkFilter = {
     sessionKey: params.sessionKey,
     sourceKind: params.sourceKind,
@@ -175,19 +193,24 @@ export async function searchArchive(db: MemoryDb, embedder: Embedder, params: Se
 
   if (mode === 'fts') {
     const fq = buildFtsQuery(params.query);
-    if (!fq) return [];
-    const fts = db.searchFts(fq, filter, POOL_SIZE).map((r) => ({ chunk: r.chunk, score: r.bm25 }));
-    return pickDiverse(fts, limit, maxPerSession);
+    if (!fq) return { hits: [] };
+    const fts = db.searchFts(fq, filter, pool).map((r) => ({ chunk: r.chunk, score: r.bm25 }));
+    return sliceDiverse(fts, offset, limit, maxPerSession);
   }
 
   const [qVec] = await embedder([params.query]);
-  if (!qVec) return [];
-  const vec = rankVector(db, qVec, filter, POOL_SIZE);
-  if (mode === 'vector') return pickDiverse(vec, limit, maxPerSession);
+  if (!qVec) return { hits: [] };
+  const vec = rankVector(db, qVec, filter, pool);
+  if (mode === 'vector') return sliceDiverse(vec, offset, limit, maxPerSession);
 
   const fq = buildFtsQuery(params.query);
-  const fts = fq ? db.searchFts(fq, filter, POOL_SIZE) : [];
-  return pickDiverse(fuseRrf(fts, vec), limit, maxPerSession);
+  const fts = fq ? db.searchFts(fq, filter, pool) : [];
+  return sliceDiverse(fuseRrf(fts, vec), offset, limit, maxPerSession);
+}
+
+/** Searches archived chunks via Hybrid RRF (default), FTS5, or vector cosine similarity with per-session diversity capping. */
+export async function searchArchive(db: MemoryDb, embedder: Embedder, params: SearchParams): Promise<SearchHit[]> {
+  return (await searchArchivePage(db, embedder, params)).hits;
 }
 
 /** Reads a verbatim L2 window of chunks (capped at 5 chunks per call) with hydrated URLs. */
