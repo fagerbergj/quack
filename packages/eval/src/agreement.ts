@@ -1,4 +1,18 @@
-import type { AbPreference, AbWinner, AgreementMetrics, AgreementReport, ConfusionMatrix } from './types.ts';
+import { deriveArenaWinner, scoreFromPreference } from './bradley-terry.ts';
+import type {
+  AbPreference,
+  AbWinner,
+  AgreementJudgeBreakdown,
+  AgreementMetrics,
+  AgreementModalityBreakdown,
+  AgreementReport,
+  ArenaConfusionMatrix,
+  ConfusionMatrix,
+  GradedAlignment,
+  JudgeKind,
+  Modality,
+  TasteAgreementComparison,
+} from './types.ts';
 
 const WINNERS: readonly AbWinner[] = ['left', 'right', 'tie'];
 
@@ -8,9 +22,7 @@ function round4(n: number): number {
 }
 
 function flipWinner(w: AbWinner): AbWinner {
-  if (w === 'left') return 'right';
-  if (w === 'right') return 'left';
-  return 'tie';
+  return w === 'left' ? 'right' : w === 'right' ? 'left' : 'tie';
 }
 
 function emptyMatrix(): ConfusionMatrix {
@@ -21,46 +33,62 @@ function emptyMatrix(): ConfusionMatrix {
   };
 }
 
-type PreferenceInput = AbPreference & { judge?: string };
+function toArenaMatrix(m: ConfusionMatrix): ArenaConfusionMatrix {
+  return {
+    a: { a: m.left.left, b: m.left.right, tie: m.left.tie },
+    b: { a: m.right.left, b: m.right.right, tie: m.right.tie },
+    tie: { a: m.tie.left, b: m.tie.right, tie: m.tie.tie },
+  };
+}
 
-function classifyPreference(p: PreferenceInput): { kind: 'human' } | { kind: 'llm'; judgeModel: string } {
+type PreferenceInput = AbPreference & { judge?: string };
+type NormEntry = { winner: AbWinner; score: number; createdAt: string; modality: Modality; judgeKind: JudgeKind; tasteProfileVersion: number | null };
+type PairedSample = { humanWinner: AbWinner; llmWinner: AbWinner; humanScore: number; llmScore: number; modality: Modality; tasteVersion: number | null };
+
+function classifyPreference(p: PreferenceInput): { kind: 'human' } | { kind: 'llm'; judgeModel: string; judgeKind: JudgeKind } {
   if (p.source === 'human' || p.judge === 'human') return { kind: 'human' };
-  if (p.source === 'llm') return { kind: 'llm', judgeModel: p.judgeModel ?? p.judge ?? 'unknown' };
-  if (p.judgeModel && p.judgeModel !== 'human') return { kind: 'llm', judgeModel: p.judgeModel };
-  if (p.judge && p.judge !== 'human') return { kind: 'llm', judgeModel: p.judge };
+  const judgeKind: JudgeKind = p.judgeKind === 'classifier' ? 'classifier' : 'llm';
+  if (p.source === 'llm') return { kind: 'llm', judgeModel: p.judgeModel ?? p.judge ?? 'unknown', judgeKind };
+  if (p.judgeModel && p.judgeModel !== 'human') return { kind: 'llm', judgeModel: p.judgeModel, judgeKind };
+  if (p.judge && p.judge !== 'human') return { kind: 'llm', judgeModel: p.judge, judgeKind };
   return { kind: 'human' };
 }
 
 function normalizePair(
   p: AbPreference,
   fixed?: { leftRunId: string; rightRunId: string },
-): { key: string; winner: AbWinner } | undefined {
+): { key: string; winner: AbWinner; score: number } | undefined {
+  const baseScore = scoreFromPreference(p);
   if (fixed) {
     if (p.leftRunId === fixed.leftRunId && p.rightRunId === fixed.rightRunId) {
-      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: p.winner };
+      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: p.winner, score: baseScore };
     }
     if (p.leftRunId === fixed.rightRunId && p.rightRunId === fixed.leftRunId) {
-      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: flipWinner(p.winner) };
+      return { key: `${p.datasetId}\0${p.caseId}\0${fixed.leftRunId}\0${fixed.rightRunId}`, winner: flipWinner(p.winner), score: -baseScore };
     }
     return undefined;
   }
   const reversed = p.leftRunId > p.rightRunId;
-  const a = reversed ? p.rightRunId : p.leftRunId;
-  const b = reversed ? p.leftRunId : p.rightRunId;
-  return { key: `${p.datasetId}\0${p.caseId}\0${a}\0${b}`, winner: reversed ? flipWinner(p.winner) : p.winner };
+  const [a, b] = reversed ? [p.rightRunId, p.leftRunId] : [p.leftRunId, p.rightRunId];
+  return {
+    key: `${p.datasetId}\0${p.caseId}\0${a}\0${b}`,
+    winner: reversed ? flipWinner(p.winner) : p.winner,
+    score: reversed ? -baseScore : baseScore,
+  };
 }
 
-function keepNewest(map: Map<string, { winner: AbWinner; createdAt: string }>, key: string, winner: AbWinner, createdAt: string): void {
+function keepNewest(map: Map<string, NormEntry>, key: string, entry: NormEntry): void {
   const prev = map.get(key);
-  if (!prev || createdAt > prev.createdAt) map.set(key, { winner, createdAt });
+  if (!prev || entry.createdAt > prev.createdAt) map.set(key, entry);
 }
 
 function metricsFromPairs(pairs: Array<[AbWinner, AbWinner]>, humanCount: number, llmCount: number): AgreementMetrics {
   const confusionMatrix = emptyMatrix();
   for (const [h, l] of pairs) confusionMatrix[h][l]++;
   const pairedCount = pairs.length;
+  const matrix = toArenaMatrix(confusionMatrix);
   if (pairedCount === 0) {
-    return { pairedCount: 0, humanCount, llmCount, observedAgreement: null, expectedAgreement: null, kappa: null, confusionMatrix };
+    return { pairedCount: 0, n: 0, humanCount, llmCount, observedAgreement: null, expectedAgreement: null, kappa: null, confusionMatrix, matrix };
   }
   let diag = 0;
   let peNum = 0;
@@ -74,48 +102,156 @@ function metricsFromPairs(pairs: Array<[AbWinner, AbWinner]>, humanCount: number
   const pe = peNum / (pairedCount * pairedCount);
   const denom = 1 - pe;
   const kappa = Math.abs(denom) < 1e-12 ? null : round4((po - pe) / denom);
-  return { pairedCount, humanCount, llmCount, observedAgreement: round4(po), expectedAgreement: round4(pe), kappa, confusionMatrix };
+  return { pairedCount, n: pairedCount, humanCount, llmCount, observedAgreement: round4(po), expectedAgreement: round4(pe), kappa, confusionMatrix, matrix };
 }
 
-/** Computes human-vs-LLM inter-rater agreement (observed, expected, Cohen's kappa, 3x3 confusion matrix, and per-judge breakdown). */
-export function computeAgreement(
-  preferences: PreferenceInput[],
-  opts?: { leftRunId?: string; rightRunId?: string },
-): AgreementReport {
-  const fixed = opts?.leftRunId && opts?.rightRunId ? { leftRunId: opts.leftRunId, rightRunId: opts.rightRunId } : undefined;
-  const humanByKey = new Map<string, { winner: AbWinner; createdAt: string }>();
-  const llmByJudge = new Map<string, Map<string, { winner: AbWinner; createdAt: string }>>();
+function pearsonCorrelation(xs: number[], ys: number[]): number | null {
+  const n = xs.length;
+  if (n < 2) return null;
+  const mx = xs.reduce((s, v) => s + v, 0) / n;
+  const my = ys.reduce((s, v) => s + v, 0) / n;
+  let [num, dx2, dy2] = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    const dx = xs[i]! - mx;
+    const dy = ys[i]! - my;
+    num += dx * dy;
+    dx2 += dx * dx;
+    dy2 += dy * dy;
+  }
+  const denom = Math.sqrt(dx2 * dy2);
+  return denom < 1e-12 ? null : round4(num / denom);
+}
 
+function computeGradedAlignment(samples: PairedSample[]): GradedAlignment {
+  const n = samples.length;
+  if (n === 0) {
+    return { n: 0, meanAbsoluteDifference: null, meanSignedDifference: null, correlation: null, withinDeadZoneRate: null };
+  }
+  let absDiff = 0;
+  let signedDiff = 0;
+  let deadZoneMatches = 0;
+  const hs: number[] = [];
+  const ls: number[] = [];
+  for (const s of samples) {
+    absDiff += Math.abs(s.llmScore - s.humanScore);
+    signedDiff += s.llmScore - s.humanScore;
+    if (deriveArenaWinner(s.humanScore) === deriveArenaWinner(s.llmScore)) deadZoneMatches++;
+    hs.push(s.humanScore);
+    ls.push(s.llmScore);
+  }
+  return {
+    n,
+    meanAbsoluteDifference: round4(absDiff / n),
+    meanSignedDifference: round4(signedDiff / n),
+    correlation: pearsonCorrelation(hs, ls),
+    withinDeadZoneRate: round4(deadZoneMatches / n),
+  };
+}
+
+function buildTasteComparison(samples: PairedSample[], humanCount: number): TasteAgreementComparison {
+  const withSamples = samples.filter((s) => s.tasteVersion !== null);
+  const withoutSamples = samples.filter((s) => s.tasteVersion === null);
+  const withTaste = withSamples.length > 0
+    ? metricsFromPairs(withSamples.map((s) => [s.humanWinner, s.llmWinner]), humanCount, withSamples.length)
+    : null;
+  const withoutTaste = withoutSamples.length > 0
+    ? metricsFromPairs(withoutSamples.map((s) => [s.humanWinner, s.llmWinner]), humanCount, withoutSamples.length)
+    : null;
+  const deltaKappa = withTaste?.kappa != null && withoutTaste?.kappa != null ? round4(withTaste.kappa - withoutTaste.kappa) : null;
+  const deltaObservedAgreement = withTaste?.observedAgreement != null && withoutTaste?.observedAgreement != null
+    ? round4(withTaste.observedAgreement - withoutTaste.observedAgreement)
+    : null;
+  const versions = [...new Set(withSamples.map((s) => s.tasteVersion!).filter((v) => v > 0))].sort((a, b) => a - b);
+  return {
+    withTaste,
+    withoutTaste,
+    deltaKappa,
+    deltaObservedAgreement,
+    withTasteGradedAlignment: computeGradedAlignment(withSamples),
+    withoutTasteGradedAlignment: computeGradedAlignment(withoutSamples),
+    tasteProfileVersions: versions,
+  };
+}
+
+function bucketPreferences(
+  preferences: PreferenceInput[],
+  fixed?: { leftRunId: string; rightRunId: string },
+) {
+  const humanByKey = new Map<string, NormEntry>();
+  const llmByJudge = new Map<string, { judgeKind: JudgeKind; entries: Map<string, NormEntry> }>();
   for (const p of preferences) {
     const norm = normalizePair(p, fixed);
     if (!norm) continue;
     const role = classifyPreference(p);
+    const entry: NormEntry = {
+      winner: norm.winner, score: norm.score, createdAt: p.createdAt,
+      modality: p.modality ?? 'prose',
+      judgeKind: role.kind === 'llm' ? role.judgeKind : 'llm',
+      tasteProfileVersion: p.tasteProfileVersion ?? null,
+    };
     if (role.kind === 'human') {
-      keepNewest(humanByKey, norm.key, norm.winner, p.createdAt);
-    } else {
-      let byKey = llmByJudge.get(role.judgeModel);
-      if (!byKey) {
-        byKey = new Map();
-        llmByJudge.set(role.judgeModel, byKey);
-      }
-      keepNewest(byKey, norm.key, norm.winner, p.createdAt);
+      keepNewest(humanByKey, norm.key, entry);
+      continue;
     }
+    const bucket = llmByJudge.get(role.judgeModel) ?? { judgeKind: role.judgeKind, entries: new Map() };
+    llmByJudge.set(role.judgeModel, bucket);
+    // Keep with-taste and without-taste verdicts for the same judge separate so both appear in tasteComparison.
+    keepNewest(bucket.entries, `${norm.key}\0${entry.tasteProfileVersion !== null ? 't' : 'b'}`, entry);
   }
+  return { humanByKey, llmByJudge };
+}
+
+function buildModalityBreakdown(allSamples: PairedSample[], humanCount: number): AgreementModalityBreakdown[] {
+  const byModMap = new Map<Modality, PairedSample[]>();
+  for (const s of allSamples) {
+    const list = byModMap.get(s.modality) ?? [];
+    list.push(s);
+    byModMap.set(s.modality, list);
+  }
+  return [...byModMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([modality, list]) => ({
+      modality,
+      metrics: metricsFromPairs(list.map((s) => [s.humanWinner, s.llmWinner]), humanCount, list.length),
+      gradedAlignment: computeGradedAlignment(list),
+    }));
+}
+
+/** Computes human-vs-judge agreement (Cohen's kappa, confusion matrix, graded alignment, by-modality, and with/without taste comparison). */
+export function computeAgreement(
+  preferences: PreferenceInput[],
+  opts?: { leftRunId?: string; rightRunId?: string; now?: () => Date },
+): AgreementReport {
+  const fixed = opts?.leftRunId && opts?.rightRunId ? { leftRunId: opts.leftRunId, rightRunId: opts.rightRunId } : undefined;
+  const { humanByKey, llmByJudge } = bucketPreferences(preferences, fixed);
 
   const byJudge: Record<string, AgreementMetrics> = {};
-  const allPairs: Array<[AbWinner, AbWinner]> = [];
+  const judges: AgreementJudgeBreakdown[] = [];
+  const allSamples: PairedSample[] = [];
   let totalLlmCount = 0;
+
   for (const judgeModel of [...llmByJudge.keys()].sort((a, b) => a.localeCompare(b))) {
-    const map = llmByJudge.get(judgeModel)!;
-    const pairs: Array<[AbWinner, AbWinner]> = [];
-    for (const [key, entry] of map) {
-      const h = humanByKey.get(key);
-      if (h) pairs.push([h.winner, entry.winner]);
+    const { judgeKind, entries } = llmByJudge.get(judgeModel)!;
+    const samples: PairedSample[] = [];
+    for (const [subKey, entry] of entries) {
+      const h = humanByKey.get(subKey.slice(0, subKey.lastIndexOf('\0')));
+      if (!h) continue;
+      samples.push({
+        humanWinner: h.winner, llmWinner: entry.winner, humanScore: h.score, llmScore: entry.score,
+        modality: h.modality ?? entry.modality, tasteVersion: entry.tasteProfileVersion,
+      });
     }
-    byJudge[judgeModel] = metricsFromPairs(pairs, humanByKey.size, map.size);
-    allPairs.push(...pairs);
-    totalLlmCount += map.size;
+    const metrics = metricsFromPairs(samples.map((s) => [s.humanWinner, s.llmWinner]), humanByKey.size, entries.size);
+    byJudge[judgeModel] = metrics;
+    judges.push({ judgeModel, judgeKind, metrics, gradedAlignment: computeGradedAlignment(samples) });
+    allSamples.push(...samples);
+    totalLlmCount += entries.size;
   }
 
-  return { ...metricsFromPairs(allPairs, humanByKey.size, totalLlmCount), byJudge };
+  const overall = metricsFromPairs(allSamples.map((s) => [s.humanWinner, s.llmWinner]), humanByKey.size, totalLlmCount);
+  const byModality = buildModalityBreakdown(allSamples, humanByKey.size);
+  const tasteComparison = buildTasteComparison(allSamples, humanByKey.size);
+  const computedAt = (opts?.now?.() ?? new Date()).toISOString();
+
+  return { ...overall, overall, byJudge, judges, byModality, tasteComparison, computedAt };
 }

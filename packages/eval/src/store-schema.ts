@@ -180,6 +180,26 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   created_at TEXT NOT NULL,
   PRIMARY KEY (scope, key)
 );
+CREATE TABLE IF NOT EXISTS arena_skips (
+  session_key TEXT NOT NULL,
+  pair_key TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (session_key, pair_key)
+);
+CREATE TABLE IF NOT EXISTS taste_profiles (
+  id TEXT PRIMARY KEY,
+  scope_type TEXT NOT NULL,
+  suite_id TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL,
+  based_on_vote_count INTEGER NOT NULL DEFAULT 0,
+  last_synthesized_at TEXT,
+  guidance TEXT NOT NULL DEFAULT '',
+  traits_json TEXT NOT NULL DEFAULT '[]',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(scope_type, suite_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_taste_profiles_scope ON taste_profiles(scope_type, suite_id, version DESC);
 `;
 
 export type DbRow = Record<string, unknown>;
@@ -254,14 +274,44 @@ export type NewRunInput = {
   seed: number;
 };
 
+const AB_PREF_MIGRATIONS: ReadonlyArray<[string, string]> = [
+  ['source', "TEXT NOT NULL DEFAULT 'human'"],
+  ['judge_model', 'TEXT'],
+  ['position_outcome', 'TEXT'],
+  ['score', 'REAL'],
+  ['why', 'TEXT'],
+  ['tags_json', 'TEXT'],
+  ['modality', 'TEXT'],
+  ['artifact_kind', 'TEXT'],
+  ['taste_profile_version', 'INTEGER'],
+  ['taste_profile_scope', 'TEXT'],
+  ['resolver', 'TEXT'],
+  ['judge_kind', 'TEXT'],
+  ['session_key', 'TEXT'],
+];
+
+const BLIND_PAIR_MIGRATIONS: ReadonlyArray<[string, string]> = [
+  ['expires_at', 'TEXT'],
+  ['session_key', 'TEXT'],
+  ['modality', 'TEXT'],
+  ['artifact_kind', 'TEXT'],
+  ['position_a_trial_id', 'TEXT'],
+  ['position_b_trial_id', 'TEXT'],
+  ['suite_id', 'TEXT'],
+];
+
+function applyColumnMigrations(db: DatabaseSync, table: string, cols: ReadonlyArray<[string, string]>): void {
+  const existing = new Set((db.prepare(`PRAGMA table_info(${table})`).all() as DbRow[]).map((c) => str(c.name)));
+  for (const [name, def] of cols) {
+    if (!existing.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  }
+}
+
 export function initEvalDb(db: DatabaseSync): void {
   db.exec(SCHEMA);
-  const abCols = new Set((db.prepare('PRAGMA table_info(ab_preferences)').all() as DbRow[]).map((c) => str(c.name)));
-  if (!abCols.has('source')) db.exec("ALTER TABLE ab_preferences ADD COLUMN source TEXT NOT NULL DEFAULT 'human'");
-  if (!abCols.has('judge_model')) db.exec('ALTER TABLE ab_preferences ADD COLUMN judge_model TEXT');
-  if (!abCols.has('position_outcome')) db.exec('ALTER TABLE ab_preferences ADD COLUMN position_outcome TEXT');
-  const runCols = new Set((db.prepare('PRAGMA table_info(runs)').all() as DbRow[]).map((c) => str(c.name)));
-  if (!runCols.has('matrix_id')) db.exec('ALTER TABLE runs ADD COLUMN matrix_id TEXT');
+  applyColumnMigrations(db, 'ab_preferences', AB_PREF_MIGRATIONS);
+  applyColumnMigrations(db, 'ab_blind_pairs', BLIND_PAIR_MIGRATIONS);
+  applyColumnMigrations(db, 'runs', [['matrix_id', 'TEXT']]);
   db.exec(`INSERT OR IGNORE INTO model_rate_history (id, model_key, provider, model_id, rates_json, effective_from, created_at)
     SELECT 'mig_' || model_key || '_' || updated_at, model_key, provider, model_id, rates_json, updated_at, updated_at
     FROM model_rates WHERE model_key NOT IN (SELECT DISTINCT model_key FROM model_rate_history)`);

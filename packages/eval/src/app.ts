@@ -10,9 +10,10 @@ import { runBlindAbJudge, summarizeAbBySource } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
 import { computeAgreement } from './agreement.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
-import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentModels, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, UnprocessableEntity, validateCaseBody, validateEnvironment, validateRateInput, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
-import { buildBlindQueue, createBlindPairForCase, submitBlindVote } from './blind-ab.ts';
+import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentModels, Gone, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, UnprocessableEntity, validateCaseBody, validateEnvironment, validateRateInput, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
+import { createBaselineRefreshManager } from './baseline.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
+import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner, scoreFromPreference } from './bradley-terry.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard, trialScore } from './dashboard.ts';
@@ -20,14 +21,17 @@ import { createIdempotencyGuard } from './idempotency.ts';
 import { buildLeaderboard } from './leaderboard.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
-import { sendPage } from './pagination.ts';
+import { parsePageQuery, sendPage, slicePage } from './pagination.ts';
 import { readSession } from './record.ts';
 import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
 import { classifyTrialFailure } from './stats.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, RunStatus } from './types.ts';
+import { createTasteProfileManager, type TasteSynthesizer } from './taste-profile.ts';
+import type { AbPreference, AbSource, AbWinner, AgentCriteria, AgentSubject, ArenaWinner, ArtifactKind, EvalCriteria, EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, LeaderboardSortBy, Modality, RunStatus, TasteScopeType } from './types.ts';
+import { buildV2Routes } from './v2-routes.ts';
+import type { VisualRenderer } from './visual-render.ts';
 
 const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
 
@@ -45,6 +49,9 @@ export type EvalAppDeps = {
   upstreamFetch?: typeof fetch;
   readAbOutput?: (sessionKey: string) => Promise<string | undefined>;
   blindCoinFlip?: () => boolean;
+  synthesizeTasteProfile?: TasteSynthesizer;
+  tasteAutoRefreshThreshold?: number;
+  renderVisual?: VisualRenderer;
 };
 
 export type EvalApp = App & {
@@ -199,11 +206,24 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     if (rawTrack !== 'agent' && rawTrack !== 'judge') throw new BadRequest('track must be "agent" or "judge"');
     const rawMode = url.searchParams.get('mode') ?? 'latest';
     if (rawMode !== 'latest' && rawMode !== 'best') throw new BadRequest('mode must be "latest" or "best"');
+    const rawSort = url.searchParams.get('sortBy') ?? 'correctness';
+    if (!['correctness', 'systems', 'preference', 'none'].includes(rawSort)) {
+      throw new UnprocessableEntity('sortBy must be correctness, systems, preference, or none', 'validation');
+    }
+    const suiteId = url.searchParams.get('suiteId') ?? undefined;
+    const matrixId = url.searchParams.get('matrixId') ?? undefined;
+    const datasetId = url.searchParams.get('datasetId') ?? undefined;
+    const includeUnrated = url.searchParams.get('includeUnrated') !== 'false';
+    const freshOnly = url.searchParams.get('freshOnly') === 'true';
     const suites = store.listSuites();
-    const runs = store.listRuns({ track: rawTrack }).filter((r) => r.status === 'completed' || r.status === 'failed');
+    const runs = store.listRuns({ track: rawTrack, limit: 500 }).filter((r) => r.status === 'completed' || r.status === 'failed');
     const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
     const prefs = store.listPreferences();
-    return buildLeaderboard(suites, runs, trialsByRun, prefs, { track: rawTrack, mode: rawMode });
+    const latestVersionByDataset = new Map(store.listDatasets().map((d) => [d.id, Math.max(1, d.latestVersion)]));
+    return buildLeaderboard(suites, runs, trialsByRun, prefs, {
+      track: rawTrack, mode: rawMode, suiteId, matrixId, datasetId,
+      sortBy: rawSort as LeaderboardSortBy, includeUnrated, freshOnly, latestVersionByDataset, now,
+    });
   }
 
   function suiteRunBase(suite: ReturnType<EvalStore['getSuite']>, raw: JsonBody): JsonBody {
@@ -263,13 +283,40 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return matrix;
   }
 
-  const blindCtx = { store, sessionsDir, readAbOutput: deps.readAbOutput, coinFlip: deps.blindCoinFlip };
   const idempotency = createIdempotencyGuard(store);
-  const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, now });
+  const taste = createTasteProfileManager({
+    store,
+    now,
+    modelsOf,
+    synthesize: deps.synthesizeTasteProfile,
+    autoRefreshThreshold: deps.tasteAutoRefreshThreshold,
+  });
+  const arenaCtx = {
+    store,
+    sessionsDir,
+    readAbOutput: deps.readAbOutput,
+    coinFlip: deps.blindCoinFlip,
+    now,
+    onHumanVote: (_pref: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),
+  };
+  const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, renderVisual: deps.renderVisual, now });
+  const baseline = createBaselineRefreshManager({
+    store,
+    now,
+    listCandidateModelKeys: async () => {
+      const { models } = await listModels();
+      return models
+        .filter((m) => m.provider !== 'clef' && !/embed/i.test(m.modelId))
+        .map((m) => `${m.provider}/${m.modelId}`);
+    },
+    startSuiteRun: (suite, subject, name, datasetVersion) =>
+      startRun({ ...suiteRunBase(suite, { name, subject, datasetVersion }) }),
+    subscribeRun: (runId, listener) => scheduler.subscribe(runId, listener),
+  });
 
   function handleAbPost({ url, req, res }: RouteCtx) {
     return readJson(req).then((body) => {
-      const asyncMode = isAsyncAbRequest(req, url);
+      const asyncMode = isAsyncAbRequest(req, url, body);
       return idempotency.run(req, res, 'POST /ab', { async: asyncMode, body }, async () => {
         const abReq = parseAbRequest(store, body, settings.maxConcurrency);
         if (asyncMode) {
@@ -280,7 +327,15 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
         const onClose = () => ac.abort();
         req.once('close', onClose);
         try {
-          const report = await runBlindAbJudge(abReq, { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, signal: ac.signal });
+          const report = await runBlindAbJudge(abReq, {
+            store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput,
+            renderVisual: deps.renderVisual, now, signal: ac.signal,
+          });
+          if (abReq.v2Contract) {
+            const first = report.cases.find((c) => c.verdict)?.verdict;
+            if (!first) throw new NotFound('no evaluable shared case found for A/B judgement');
+            return { status: 200, body: first };
+          }
           return { status: 201, body: report };
         } finally {
           req.off('close', onClose);
@@ -295,20 +350,105 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return m;
   };
 
+  function normalizeWinnerInput(rawWinner: unknown): AbWinner | undefined {
+    if (rawWinner === undefined || rawWinner === null) return undefined;
+    if (rawWinner === 'left' || rawWinner === 'a') return 'left';
+    if (rawWinner === 'right' || rawWinner === 'b') return 'right';
+    if (rawWinner === 'tie') return 'tie';
+    throw new BadRequest('winner must be "a", "b", "left", "right", or "tie"');
+  }
+
+  function parsePreferenceWinner(rawWinner: unknown, rawScore: unknown): { winner: AbWinner; score: number | null } {
+    const normalizedWinner = normalizeWinnerInput(rawWinner);
+    const hasScore = rawScore !== undefined && rawScore !== null;
+    if (!hasScore && !normalizedWinner) throw new UnprocessableEntity('supply score and/or winner', 'validation');
+    if (!hasScore) return { winner: normalizedWinner!, score: null };
+    if (typeof rawScore !== 'number' || !Number.isFinite(rawScore) || rawScore < -1 || rawScore > 1) {
+      throw new UnprocessableEntity('score must be a finite number in [-1, 1]', 'validation');
+    }
+    const derived = arenaWinnerToAb(deriveArenaWinner(rawScore));
+    if (normalizedWinner && normalizedWinner !== derived) {
+      throw new UnprocessableEntity('winner must match the winner derived from score (|score| < 0.25 => tie)', 'validation');
+    }
+    return { winner: derived, score: rawScore };
+  }
+
+  const optTrimStr = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
   function recordPreference(b: JsonBody) {
-    const winner = b.winner;
-    if (winner !== 'left' && winner !== 'right' && winner !== 'tie') throw new BadRequest('winner must be "left", "right", or "tie"');
+    const { winner, score } = parsePreferenceWinner(b.winner, b.score);
     const [leftRun, rightRun] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
     if (leftRun.datasetId !== rightRun.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
+    const why = optTrimStr(b.why) ?? optTrimStr(b.note);
+    if (why && why.length > 500) throw new UnprocessableEntity('why must be at most 500 characters', 'validation');
+    const tags = Array.isArray(b.tags) ? b.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).slice(0, 5) : undefined;
     return store.savePreference({
-      datasetId: leftRun.datasetId,
-      caseId: requireString(b.caseId, 'caseId'),
-      leftRunId: leftRun.id,
-      rightRunId: rightRun.id,
-      winner: winner as AbWinner,
-      note: typeof b.note === 'string' && b.note.trim() ? b.note.trim() : undefined,
-      blind: Boolean(b.blind),
+      datasetId: leftRun.datasetId, caseId: requireString(b.caseId, 'caseId'), leftRunId: leftRun.id, rightRunId: rightRun.id,
+      winner, score, why: why ?? null, note: why, tags, blind: Boolean(b.blind),
+      source: (b.source === 'llm' ? 'llm' : 'human') as AbSource,
+      judgeModel: optTrimStr(b.judgeModel),
+      positionOutcome: optTrimStr(b.positionOutcome) as AbPreference['positionOutcome'],
+      modality: optTrimStr(b.modality) as Modality | undefined,
+      artifactKind: optTrimStr(b.artifactKind) as ArtifactKind | undefined,
+      tasteProfileVersion: typeof b.tasteProfileVersion === 'number' ? b.tasteProfileVersion : null,
+      tasteProfileScope: b.tasteProfileScope === 'global' || b.tasteProfileScope === 'suite' ? (b.tasteProfileScope as TasteScopeType) : null,
+      resolver: optTrimStr(b.resolver) ?? null,
+      sessionKey: optTrimStr(b.sessionKey) ?? null,
     });
+  }
+
+  function parseQueryModality(url: URL): Modality | undefined {
+    const raw = url.searchParams.get('modality');
+    if (!raw) return undefined;
+    if (!['ui', 'prose', 'code', 'analysis'].includes(raw)) {
+      throw new UnprocessableEntity('modality must be ui, prose, code, or analysis', 'validation');
+    }
+    return raw as Modality;
+  }
+
+  function resolveAgreementDataset(url: URL): string | undefined {
+    const direct = url.searchParams.get('datasetId');
+    if (direct) return direct;
+    const suiteId = url.searchParams.get('suiteId');
+    if (!suiteId) return undefined;
+    return (store.getSuite(suiteId) ?? store.getSuiteByName(suiteId))?.datasetId;
+  }
+
+  function handleAgreementGet(url: URL, res: ServerResponse) {
+    const datasetId = resolveAgreementDataset(url);
+    const leftRunId = url.searchParams.get('leftRunId') ?? undefined;
+    const rightRunId = url.searchParams.get('rightRunId') ?? undefined;
+    const judgeModel = url.searchParams.get('judgeModel') ?? undefined;
+    const allPrefs = store.listPreferences({ datasetId, leftRunId, rightRunId, modality: parseQueryModality(url) });
+    const prefs = judgeModel ? allPrefs.filter((p) => (p.source ?? 'human') === 'human' || p.judgeModel === judgeModel) : allPrefs;
+    const fixed = leftRunId && rightRunId ? { leftRunId, rightRunId } : undefined;
+    send(res, 200, {
+      comparisonId: null, leftRunId: leftRunId ?? null, rightRunId: rightRunId ?? null,
+      ...(datasetId && { datasetId }), ...computeAgreement(prefs, { ...fixed, now }),
+    });
+  }
+
+  function handlePreferencesGet(url: URL, res: ServerResponse) {
+    const rawSource = url.searchParams.get('source');
+    if (rawSource && rawSource !== 'human' && rawSource !== 'llm') throw new UnprocessableEntity('source must be "human" or "llm"', 'validation');
+    const rawModality = url.searchParams.get('modality');
+    if (rawModality && !['ui', 'prose', 'code', 'analysis'].includes(rawModality)) throw new UnprocessableEntity('invalid modality', 'validation');
+    const filter = {
+      datasetId: url.searchParams.get('datasetId') ?? undefined,
+      caseId: url.searchParams.get('caseId') ?? undefined,
+      leftRunId: url.searchParams.get('leftRunId') ?? undefined,
+      rightRunId: url.searchParams.get('rightRunId') ?? undefined,
+      source: (rawSource as AbSource | null) ?? undefined,
+      judgeModel: url.searchParams.get('judgeModel') ?? undefined,
+      modality: (rawModality as Modality | null) ?? undefined,
+    };
+    const page = parsePageQuery(url);
+    if (!page) {
+      const list = store.listPreferences(filter);
+      return send(res, 200, { preferences: list, data: list });
+    }
+    const { items, nextCursor } = slicePage(store.listPreferences({ ...filter, limit: page.limit + 1, cursor: page.cursor }), page.limit, (p) => ({ k: p.createdAt, id: p.id }));
+    send(res, 200, { preferences: items, data: items, nextCursor });
   }
 
   const needDataset = (raw: string | undefined) => {
@@ -527,22 +667,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
         comparisonId: cmp.id,
         leftRunId: cmp.baselineRunId,
         rightRunId: cmp.candidateRunId,
-        ...computeAgreement(prefs, { leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId }),
+        ...computeAgreement(prefs, { leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId, now }),
       });
     }],
-    [/^\/agreement$/, ({ method, url, res }) => {
-      if (method !== 'GET') return methodNotAllowed(res, 'GET');
-      const datasetId = url.searchParams.get('datasetId') ?? undefined;
-      const leftRunId = url.searchParams.get('leftRunId') ?? undefined;
-      const rightRunId = url.searchParams.get('rightRunId') ?? undefined;
-      const prefs = store.listPreferences({ datasetId, leftRunId, rightRunId });
-      const fixed = leftRunId && rightRunId ? { leftRunId, rightRunId } : undefined;
-      send(res, 200, { ...(datasetId && { datasetId }), ...(leftRunId && { leftRunId }), ...(rightRunId && { rightRunId }), ...computeAgreement(prefs, fixed) });
-    }],
-    [/^\/comparisons\/([^/]+)\/blind-queue$/, async ({ method, match, url, res }) => {
-      if (method !== 'GET') return methodNotAllowed(res, 'GET');
-      send(res, 200, await buildBlindQueue(blindCtx, decodeParam(match[1]), url.searchParams.get('unvotedOnly') === 'true'));
-    }],
+    [/^\/agreement$/, ({ method, url, res }) => (method === 'GET' ? handleAgreementGet(url, res) : methodNotAllowed(res, 'GET'))],
     [/^\/comparisons\/([^/]+)\/markdown$/, ({ method, match, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const cmp = store.getComparison(decodeParam(match[1]));
@@ -574,29 +702,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, { ...result.matrix, cancelledRunIds: result.cancelledRunIds });
     }],
     [/^\/matrices\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needMatrix(match[1])) : methodNotAllowed(res, 'GET'))],
-    [/^\/ab\/blind-pair$/, async ({ method, req, res }) => {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST');
-      const b = await readJson(req);
-      send(res, 201, await createBlindPairForCase(blindCtx, {
-        leftRunId: requireString(b.leftRunId, 'leftRunId'),
-        rightRunId: requireString(b.rightRunId, 'rightRunId'),
-        caseId: requireString(b.caseId, 'caseId'),
-      }));
-    }],
-    [/^\/ab\/blind-vote$/, async ({ method, req, res }) => {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST');
-      const b = await readJson(req);
-      send(res, 201, submitBlindVote(store, {
-        pairToken: requireString(b.pairToken, 'pairToken'),
-        winner: b.winner,
-        note: typeof b.note === 'string' ? b.note : undefined,
-      }));
-    }],
+    ...buildV2Routes({ arenaCtx, taste, baseline, idempotency }),
     [/^\/preferences$/, async ({ method, url, req, res }) => {
-      if (method === 'GET') {
-        const filter = { datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined };
-        return sendPage(res, url, 'preferences', (p) => store.listPreferences({ ...filter, ...p }), (pref) => ({ k: pref.createdAt, id: pref.id }));
-      }
+      if (method === 'GET') return handlePreferencesGet(url, res);
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       send(res, 201, recordPreference(await readJson(req)));
     }],
@@ -604,17 +712,37 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
       const job = abJobs.get(decodeParam(match[1]));
       if (!job) throw new NotFound('no such ab job');
-      if (job.status === 'running') res.setHeader('retry-after', '2');
+      if (job.status === 'running' || job.status === 'queued') res.setHeader('retry-after', '2');
       send(res, 200, job);
     }],
     [/^\/ab$/, async (c) => {
       if (c.method === 'GET') {
-        const leftRunId = requireString(c.url.searchParams.get('leftRunId'), 'leftRunId');
-        const rightRunId = requireString(c.url.searchParams.get('rightRunId'), 'rightRunId');
-        const [left, right] = [needRun(leftRunId), needRun(rightRunId)];
-        if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
-        const prefs = store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id });
-        return send(c.res, 200, summarizeAbBySource(left.id, right.id, prefs));
+        const leftRunId = c.url.searchParams.get('leftRunId') ?? undefined;
+        const rightRunId = c.url.searchParams.get('rightRunId') ?? undefined;
+        const judgeModel = c.url.searchParams.get('judgeModel') ?? undefined;
+        const rawVer = c.url.searchParams.get('tasteProfileVersion');
+        const tasteProfileVersion = rawVer !== null ? Number(rawVer) : undefined;
+        if (tasteProfileVersion !== undefined && (!Number.isInteger(tasteProfileVersion) || tasteProfileVersion < 1)) {
+          throw new UnprocessableEntity('tasteProfileVersion must be a positive integer', 'validation');
+        }
+        let summary: ReturnType<typeof summarizeAbBySource> | undefined;
+        if (leftRunId && rightRunId) {
+          const [left, right] = [needRun(leftRunId), needRun(rightRunId)];
+          if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
+          summary = summarizeAbBySource(left.id, right.id, store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id }));
+        }
+        const page = parsePageQuery(c.url);
+        const limit = page?.limit ?? 50;
+        const rows = store.listPreferences({ leftRunId, rightRunId, source: 'llm', judgeModel, tasteProfileVersion, limit: limit + 1, cursor: page?.cursor });
+        const { items, nextCursor } = slicePage(rows, limit, (p) => ({ k: p.createdAt, id: p.id }));
+        const data = items.map((p) => ({
+          id: p.id, leftRunId: p.leftRunId, rightRunId: p.rightRunId, datasetId: p.datasetId, caseId: p.caseId,
+          winner: abWinnerToArena(p.winner) as ArenaWinner, score: scoreFromPreference(p),
+          judge: { kind: p.judgeKind ?? 'llm', modelId: p.judgeModel ?? 'unknown' },
+          tasteProfile: p.tasteProfileVersion != null ? { version: p.tasteProfileVersion, scope: p.tasteProfileScope ?? 'global', resolver: p.resolver ?? 'latest' } : null,
+          rationale: p.why ?? p.note ?? null, createdAt: p.createdAt,
+        }));
+        return send(c.res, 200, { ...summary, data, nextCursor });
       }
       if (c.method !== 'POST') return methodNotAllowed(c.res, 'GET, POST');
       await handleAbPost(c);
@@ -647,11 +775,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       }
       sendProblem(res, 404, 'not found');
     } catch (err) {
-      if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
-      if (err instanceof BadRequest) return sendProblem(res, 400, err.message);
-      if (err instanceof NotFound) return sendProblem(res, 404, err.message);
-      if (err instanceof Conflict) return sendProblem(res, 409, err.message);
-      if (err instanceof UnprocessableEntity) return sendProblem(res, 422, err.message);
+      const extra = (err as { code?: string })?.code ? { code: (err as { code?: string }).code } : {};
+      if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large', extra);
+      if (err instanceof BadRequest) return sendProblem(res, 400, err.message, extra);
+      if (err instanceof NotFound) return sendProblem(res, 404, err.message, extra);
+      if (err instanceof Conflict) return sendProblem(res, 409, err.message, extra);
+      if (err instanceof Gone) return sendProblem(res, 410, err.message, extra);
+      if (err instanceof UnprocessableEntity) return sendProblem(res, 422, err.message, extra);
       sendProblem(res, 500, (err as Error).message);
     }
   }
@@ -661,6 +791,8 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     start: () => scheduler.start(),
     async stop() {
       for (const close of openStreams) close();
+      await baseline.stop();
+      await taste.stop();
       await abJobs.stop();
       await scheduler.stop();
       store.close();
@@ -668,7 +800,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store,
     blobs,
     waitIdle: async () => {
-      await Promise.all([scheduler.waitIdle(), abJobs.waitIdle()]);
+      await Promise.all([scheduler.waitIdle(), abJobs.waitIdle(), taste.waitIdle(), baseline.waitIdle()]);
     },
     sweepRetention,
   };

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Card, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel, AbSummaryBadges, type AbReviewQueue, type ReviewableCase } from './AbDiffPanel.tsx';
-import { fetchComparisonMarkdown, getBlindQueue, getComparisonAgreement, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type AbSourceBreakdown, type ComparisonAgreement, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
+import { arenaNext, fetchComparisonMarkdown, getComparisonAgreement, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type AbSourceBreakdown, type ComparisonAgreement, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
@@ -170,8 +170,9 @@ function kappaTone(kappa: number | null): BadgeTone {
 }
 
 function AgreementStrip({ agreement }: { agreement?: ComparisonAgreement }) {
-  if (!agreement || agreement.pairedCount <= 0) return null;
-  const kappaText = agreement.kappa == null ? '—' : agreement.kappa.toFixed(2);
+  const m = agreement?.overall ?? agreement;
+  if (!m || m.pairedCount <= 0) return null;
+  const kappaText = m.kappa == null ? '—' : m.kappa.toFixed(2);
   return (
     <div
       role="region"
@@ -180,10 +181,10 @@ function AgreementStrip({ agreement }: { agreement?: ComparisonAgreement }) {
     >
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold text-ink">Human–LLM agreement</span>
-        <span className="text-ink-2">Observed {fmtPct(agreement.observedAgreement)}</span>
-        <Badge tone={kappaTone(agreement.kappa)}>κ {kappaText}</Badge>
+        <span className="text-ink-2">Observed {fmtPct(m.observedAgreement)}</span>
+        <Badge tone={kappaTone(m.kappa)}>κ {kappaText}</Badge>
       </div>
-      <span className="text-muted">{agreement.pairedCount} paired</span>
+      <span className="text-muted">{m.pairedCount} paired</span>
     </div>
   );
 }
@@ -261,6 +262,49 @@ function useComparisonAgreement(comparisonId: string, refreshKey: unknown): Comp
   return state?.id === comparisonId ? state.data : undefined;
 }
 
+function ComparisonHeader({ report, baselines, copied, onSwitchBaseline, onCopy, onClose }: {
+  report: ComparisonReport; baselines: EvalRun[]; copied: boolean;
+  onSwitchBaseline?: (baseId: string) => void; onCopy: () => void; onClose: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name}</h2>
+        <span className="text-xs text-muted">vs</span>
+        {baselines.length > 1 && onSwitchBaseline ? (
+          <Select compact aria-label="Compare against" value={report.baselineRunId} onChange={(e) => onSwitchBaseline(e.target.value)} className="max-w-56 font-medium">
+            {baselines.map((b) => <option key={b.id} value={b.id}>{b.name}{b.isBaseline ? ' (baseline)' : ''}</option>)}
+          </Select>
+        ) : (
+          <span className="text-[14px] font-medium text-ink-2">{report.baseline.name}</span>
+        )}
+        <Badge shape="tag" tone={VERDICT_TONE[report.verdict]}>{report.verdict}</Badge>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <Button onClick={onCopy}>{copied ? 'Copied Markdown' : 'Copy Markdown'}</Button>
+        <Button variant="ghost" onClick={onClose}>Close</Button>
+      </div>
+    </div>
+  );
+}
+
+function ComparisonMetrics({ report }: { report: ComparisonReport }) {
+  return (
+    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+      <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate, 1)} cand={fmtPct(report.candidate.summary.passRate, 1)} delta={fmtDelta(report.deltas.passRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.passRate} />
+      <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(2) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(2) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(2))} rawDelta={report.deltas.meanScore} />
+      <MetricCard label="Active p50" base={fmtDuration(report.baseline.summary.medianActiveMs)} cand={fmtDuration(report.candidate.summary.medianActiveMs)} delta={fmtDelta(report.deltas.medianActiveMs, fmtDuration)} rawDelta={report.deltas.medianActiveMs} higherIsBetter={false} />
+      <MetricCard label="Total cost" base={fmtCost(report.baseline.summary.totalCostUsd)} cand={fmtCost(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtCost)} rawDelta={report.deltas.costUsd} higherIsBetter={false} />
+      {report.track === 'judge' && (
+        <>
+          <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1, 1)} cand={fmtPct(report.candidate.summary.f1, 1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, (n) => fmtPct(n, 1))} rawDelta={report.deltas.f1} />
+          <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate, 1)} cand={fmtPct(report.candidate.summary.escalationRate, 1)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.escalationRate} higherIsBetter={false} />
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ComparisonView({ report, datasetId, baselines = [], models = [], onSwitchBaseline, onRefresh, onClose, onError }: {
   report: ComparisonReport; datasetId: string; baselines?: EvalRun[]; models?: DeploymentModelRow[];
   onSwitchBaseline?: (baseId: string) => void; onRefresh?: () => void; onClose: () => void; onError: (m: string) => void;
@@ -298,11 +342,9 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
     setInspected(undefined);
     setReviewBusy(true);
     try {
-      const q = await getBlindQueue(report.id);
-      if (q.items.length > 0) {
-        setLiveAb(q.abBySource);
-        const firstUnvoted = q.items.findIndex((item) => !item.alreadyVoted);
-        setReviewQueue({ kind: 'server', items: q.items, initialIndex: firstUnvoted >= 0 ? firstUnvoted : 0, cases: reviewableCases });
+      const next = await arenaNext({ comparisonId: report.id });
+      if (!next.exhausted && next.pairToken && next.sideA && next.sideB) {
+        setReviewQueue({ kind: 'arena', comparisonId: report.id, initialPair: next, cases: reviewableCases });
         return;
       }
       if (reviewableCases.length > 0) setReviewQueue({ kind: 'client', cases: reviewableCases, initialIndex: 0 });
@@ -325,24 +367,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
 
   return (
     <Card as="section" aria-label="Comparison report" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="m-0 text-[15px] font-semibold text-ink">{report.candidate.name}</h2>
-          <span className="text-xs text-muted">vs</span>
-          {baselines.length > 1 && onSwitchBaseline ? (
-            <Select compact aria-label="Compare against" value={report.baselineRunId} onChange={(e) => onSwitchBaseline(e.target.value)} className="max-w-56 font-medium">
-              {baselines.map((b) => <option key={b.id} value={b.id}>{b.name}{b.isBaseline ? ' (baseline)' : ''}</option>)}
-            </Select>
-          ) : (
-            <span className="text-[14px] font-medium text-ink-2">{report.baseline.name}</span>
-          )}
-          <Badge shape="tag" tone={VERDICT_TONE[report.verdict]}>{report.verdict}</Badge>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button onClick={copyMd}>{copied ? 'Copied Markdown' : 'Copy Markdown'}</Button>
-          <Button variant="ghost" onClick={onClose}>Close</Button>
-        </div>
-      </div>
+      <ComparisonHeader report={report} baselines={baselines} copied={copied} onSwitchBaseline={onSwitchBaseline} onCopy={copyMd} onClose={onClose} />
 
       {report.warnings.length > 0 && (
         <div role="note" className="rounded-xl bg-warning-bg px-3.5 py-2.5 text-xs text-warning">
@@ -350,18 +375,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-        <MetricCard label="Pass rate" base={fmtPct(report.baseline.summary.passRate, 1)} cand={fmtPct(report.candidate.summary.passRate, 1)} delta={fmtDelta(report.deltas.passRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.passRate} />
-        <MetricCard label="Mean score" base={report.baseline.summary.meanScore?.toFixed(2) ?? '—'} cand={report.candidate.summary.meanScore?.toFixed(2) ?? '—'} delta={report.deltas.meanScore === null ? '—' : fmtDelta(report.deltas.meanScore, (n) => n.toFixed(2))} rawDelta={report.deltas.meanScore} />
-        <MetricCard label="Active p50" base={fmtDuration(report.baseline.summary.medianActiveMs)} cand={fmtDuration(report.candidate.summary.medianActiveMs)} delta={fmtDelta(report.deltas.medianActiveMs, fmtDuration)} rawDelta={report.deltas.medianActiveMs} higherIsBetter={false} />
-        <MetricCard label="Total cost" base={fmtCost(report.baseline.summary.totalCostUsd)} cand={fmtCost(report.candidate.summary.totalCostUsd)} delta={fmtDelta(report.deltas.costUsd, fmtCost)} rawDelta={report.deltas.costUsd} higherIsBetter={false} />
-        {report.track === 'judge' && (
-          <>
-            <MetricCard label="F1" base={fmtPct(report.baseline.summary.f1, 1)} cand={fmtPct(report.candidate.summary.f1, 1)} delta={report.deltas.f1 === null ? '—' : fmtDelta(report.deltas.f1, (n) => fmtPct(n, 1))} rawDelta={report.deltas.f1} />
-            <MetricCard label="Escalation" base={fmtPct(report.baseline.summary.escalationRate, 1)} cand={fmtPct(report.candidate.summary.escalationRate, 1)} delta={report.deltas.escalationRate === null ? '—' : fmtDelta(report.deltas.escalationRate, (n) => fmtPct(n, 1))} rawDelta={report.deltas.escalationRate} higherIsBetter={false} />
-          </>
-        )}
-      </div>
+      <ComparisonMetrics report={report} />
 
       <StatsAndFailuresBar report={report} />
       <AgreementStrip agreement={agreement} />
@@ -380,7 +394,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
 
       {reviewQueue && (
         <AbDiffPanel
-          key={`${reviewQueue.kind}-${reviewQueue.initialIndex}`}
+          key={reviewQueue.kind === 'arena' ? `arena-${reviewQueue.comparisonId}` : `client-${reviewQueue.initialIndex}`}
           datasetId={datasetId}
           baseRunId={report.baselineRunId}
           candRunId={report.candidateRunId}

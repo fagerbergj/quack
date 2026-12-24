@@ -1,0 +1,569 @@
+import { randomBytes, randomInt } from 'node:crypto';
+import { resolveEvalSessionDir } from './agent-runner.ts';
+import { Gone, NotFound, UnprocessableEntity } from './app-validation.ts';
+import { arenaWinnerToAb, deriveArenaWinner, scoreFromPreference, TIE_DEAD_ZONE } from './bradley-terry.ts';
+import { trialScore } from './dashboard.ts';
+import { inferModality, wrapSandboxHtml } from './modality.ts';
+import { primaryModelKey, totalTokensOf } from './rates.ts';
+export { wrapSandboxHtml };
+import { readSession, type SessionRecord } from './record.ts';
+import type { BlindPairRecord, EvalStore } from './store.ts';
+import type {
+  AbPreference,
+  AgentCaseBody,
+  ArenaProgress,
+  ArenaStats,
+  BlindArtifact,
+  BlindPair,
+  EvalCase,
+  EvalRun,
+  EvalTrial,
+  Modality,
+  PostVoteReveal,
+  RevealedSide,
+  SideStats,
+} from './types.ts';
+
+export const ARENA_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';";
+const TOKEN_TTL_MS = 30 * 60_000;
+const MODALITIES = new Set<Modality>(['ui', 'prose', 'code', 'analysis']);
+const VOTE_ALLOWED_KEYS = new Set(['score', 'why', 'tags', 'sessionKey']);
+
+export type ArenaContext = {
+  store: EvalStore;
+  sessionsDir?: string;
+  readAbOutput?: (sessionKey: string) => Promise<string | undefined>;
+  coinFlip?: () => boolean;
+  now: () => Date;
+  onHumanVote?: (pref: AbPreference, suiteId?: string) => void;
+};
+
+export type ArenaFilter = {
+  suiteId?: string;
+  matrixId?: string;
+  datasetId?: string;
+  track?: string;
+  modelPool?: string[];
+  comparisonId?: string;
+  runIds?: string[];
+  sessionKey?: string;
+  modality?: Modality;
+};
+
+type CandidatePair = {
+  pairKey: string;
+  datasetId: string;
+  suiteId?: string;
+  caseId: string;
+  caseMeta?: EvalCase;
+  run1: EvalRun;
+  run2: EvalRun;
+  trial1: EvalTrial;
+  trial2: EvalTrial;
+  model1: string;
+  model2: string;
+  modality: Modality;
+  datasetVersion: number;
+};
+
+const round4 = (n: number): number => {
+  const v = Math.round(n * 10_000) / 10_000;
+  return v === 0 ? 0 : v;
+};
+
+const unorderedPairKey = (datasetId: string, caseId: string, runA: string, runB: string): string => {
+  const [r1, r2] = runA < runB ? [runA, runB] : [runB, runA];
+  return `${datasetId}|${caseId}|${r1}|${r2}`;
+};
+
+const modelPairKey = (m1: string, m2: string): string => (m1 < m2 ? `${m1}|${m2}` : `${m2}|${m1}`);
+
+async function readTrialArtifact(
+  trial: EvalTrial | undefined,
+  evalCase: EvalCase | undefined,
+  ctx: Pick<ArenaContext, 'sessionsDir' | 'readAbOutput'>,
+): Promise<{ rawContent: string; artifactKey?: string; session?: SessionRecord }> {
+  const key = trial?.sessionKey;
+  if (key && ctx.sessionsDir && key.startsWith('eval:') && !key.includes('..')) {
+    const dir = resolveEvalSessionDir(ctx.sessionsDir, key);
+    if (dir) {
+      const rec = await readSession(dir);
+      const entries = Object.entries(rec.artifacts);
+      for (const [k, vs] of entries) {
+        const last = vs.at(-1);
+        if (last?.content?.trim()) return { rawContent: last.content, artifactKey: k, session: rec };
+      }
+      if (rec.outcome.status === 'done' && rec.outcome.answer.trim()) {
+        return { rawContent: rec.outcome.answer.trim(), session: rec };
+      }
+    }
+  }
+  if (key && ctx.readAbOutput) {
+    const text = await ctx.readAbOutput(key);
+    if (text !== undefined) return { rawContent: text };
+  }
+  const deliveredText = (trial?.delivered ?? []).map((d) => (typeof d === 'string' ? d : JSON.stringify(d))).join('\n\n');
+  return { rawContent: deliveredText };
+}
+
+function buildBlindArtifact(pairToken: string, side: 'a' | 'b', evalCase: EvalCase | undefined, loaded: { rawContent: string; artifactKey?: string }): BlindArtifact {
+  const info = inferModality(evalCase, loaded.artifactKey, loaded.rawContent);
+  const isUi = info.renderModality === 'html' || info.renderModality === 'a2ui';
+  const base = `/apps/eval/arena/${encodeURIComponent(pairToken)}/sides/${side}`;
+  return {
+    kind: info.kind,
+    renderModality: info.renderModality,
+    mediaType: info.mediaType,
+    previewUrl: isUi ? `${base}/preview` : null,
+    sourceUrl: `${base}/source`,
+    content: isUi ? null : loaded.rawContent,
+    modality: info.modality,
+  };
+}
+
+function formatPrompt(evalCase: EvalCase | undefined, caseId: string): string {
+  if (!evalCase) return caseId;
+  if (evalCase.track === 'agent') {
+    const inputs = (evalCase.body as AgentCaseBody).inputs?.filter((s) => s.trim());
+    if (inputs?.length) return inputs.join('\n\n');
+  }
+  return evalCase.title || caseId;
+}
+
+function firstTrialByCase(trials: EvalTrial[]): Map<string, EvalTrial> {
+  const map = new Map<string, EvalTrial>();
+  for (const t of trials) {
+    if (!map.has(t.caseId) || t.repeatIndex === 0) map.set(t.caseId, t);
+  }
+  return map;
+}
+
+function parseStringListMin2(raw: unknown, field: string): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw) || raw.length < 2 || raw.some((x) => typeof x !== 'string' || !x.trim())) {
+    throw new UnprocessableEntity(`${field} must be an array of at least 2 non-empty strings`, 'validation');
+  }
+  return raw.map((x) => (x as string).trim());
+}
+
+export function validateArenaFilter(raw: Record<string, unknown>): ArenaFilter {
+  const filter: ArenaFilter = {};
+  for (const k of ['suiteId', 'matrixId', 'datasetId', 'track', 'comparisonId', 'sessionKey'] as const) {
+    const v = raw[k];
+    if (v === undefined || v === null || v === '') continue;
+    if (typeof v !== 'string') throw new UnprocessableEntity(`${k} must be a string`, 'validation');
+    filter[k] = v.trim();
+  }
+  if (raw.modality !== undefined && raw.modality !== null && raw.modality !== '') {
+    if (typeof raw.modality !== 'string' || !MODALITIES.has(raw.modality as Modality)) {
+      throw new UnprocessableEntity('modality must be one of ui, prose, code, analysis', 'validation');
+    }
+    filter.modality = raw.modality as Modality;
+  }
+  const modelPool = parseStringListMin2(raw.modelPool, 'modelPool');
+  const runIds = parseStringListMin2(raw.runIds, 'runIds');
+  if (modelPool) filter.modelPool = modelPool;
+  if (runIds) filter.runIds = runIds;
+  return filter;
+}
+
+function selectCandidateRuns(store: EvalStore, filter: ArenaFilter): { runs: EvalRun[]; allowSameModel: boolean } {
+  if (filter.comparisonId) {
+    const cmp = store.getComparison(filter.comparisonId);
+    if (!cmp) throw new NotFound(`no such comparison: ${filter.comparisonId}`);
+    const runs = [store.getRun(cmp.baselineRunId), store.getRun(cmp.candidateRunId)].filter((r): r is EvalRun => Boolean(r));
+    return { runs, allowSameModel: true };
+  }
+  if (filter.runIds) {
+    const runs = filter.runIds.map((id) => store.getRun(id)).filter((r): r is EvalRun => Boolean(r));
+    return { runs, allowSameModel: true };
+  }
+  let runs = store.listRuns({
+    suiteId: filter.suiteId,
+    datasetId: filter.datasetId,
+    track: filter.track === 'agent' || filter.track === 'judge' ? filter.track : undefined,
+    limit: 500,
+  }).filter((r) => r.status === 'completed' || r.status === 'failed');
+  if (filter.matrixId) runs = runs.filter((r) => r.matrixId === filter.matrixId);
+  if (filter.modelPool) {
+    const pool = new Set(filter.modelPool);
+    runs = runs.filter((r) => pool.has(primaryModelKey(r.subject)));
+  }
+  if (!filter.matrixId) {
+    // Keep the newest completed run (highest datasetVersion, then createdAt) per (model, dataset).
+    const best = new Map<string, EvalRun>();
+    for (const r of runs) {
+      const key = `${primaryModelKey(r.subject)}|${r.datasetId}`;
+      const prev = best.get(key);
+      if (!prev || r.datasetVersion > prev.datasetVersion || (r.datasetVersion === prev.datasetVersion && r.createdAt > prev.createdAt)) {
+        best.set(key, r);
+      }
+    }
+    runs = [...best.values()];
+  }
+  return { runs, allowSameModel: false };
+}
+
+function collectPairCases(
+  r1: EvalRun,
+  r2: EvalRun,
+  t1Map: Map<string, EvalTrial>,
+  t2Map: Map<string, EvalTrial>,
+  cMap: Map<string, EvalCase>,
+  modalityFilter: Modality | undefined,
+): CandidatePair[] {
+  const [m1, m2] = [primaryModelKey(r1.subject), primaryModelKey(r2.subject)];
+  const out: CandidatePair[] = [];
+  for (const [caseId, t1] of t1Map) {
+    const t2 = t2Map.get(caseId);
+    if (!t2) continue;
+    const caseMeta = cMap.get(caseId);
+    const modality = inferModality(caseMeta).modality;
+    if (modalityFilter && modality !== modalityFilter) continue;
+    out.push({
+      pairKey: unorderedPairKey(r1.datasetId, caseId, r1.id, r2.id),
+      datasetId: r1.datasetId, suiteId: r1.suiteId ?? r2.suiteId, caseId, caseMeta,
+      run1: r1, run2: r2, trial1: t1, trial2: t2, model1: m1, model2: m2,
+      modality, datasetVersion: Math.max(r1.datasetVersion, r2.datasetVersion),
+    });
+  }
+  return out;
+}
+
+function buildEligiblePairs(store: EvalStore, filter: ArenaFilter): { allPairs: CandidatePair[]; votedKeys: Set<string>; humanPrefs: AbPreference[] } {
+  const { runs, allowSameModel } = selectCandidateRuns(store, filter);
+  const byDataset = new Map<string, EvalRun[]>();
+  for (const r of runs) byDataset.set(r.datasetId, [...(byDataset.get(r.datasetId) ?? []), r]);
+  const humanPrefs = store.listPreferences({ datasetId: filter.datasetId, source: 'human' });
+  const votedKeys = new Set(humanPrefs.map((p) => unorderedPairKey(p.datasetId, p.caseId, p.leftRunId, p.rightRunId)));
+  const caseCache = new Map<string, Map<string, EvalCase>>();
+  const trialsCache = new Map<string, Map<string, EvalTrial>>();
+  const trialsOf = (runId: string) => trialsCache.get(runId) ?? (trialsCache.set(runId, firstTrialByCase(store.listTrials(runId))), trialsCache.get(runId)!);
+  const casesOf = (dsId: string, ver: number) => {
+    const ck = `${dsId}@${ver}`;
+    return caseCache.get(ck) ?? (caseCache.set(ck, new Map(store.getVersionCases(dsId, ver).map((c) => [c.id, c]))), caseCache.get(ck)!);
+  };
+  const allPairs: CandidatePair[] = [];
+
+  for (const [datasetId, dsRuns] of byDataset) {
+    for (let i = 0; i < dsRuns.length; i++) {
+      for (let j = i + 1; j < dsRuns.length; j++) {
+        const [r1, r2] = [dsRuns[i]!, dsRuns[j]!];
+        if (!allowSameModel && primaryModelKey(r1.subject) === primaryModelKey(r2.subject)) continue;
+        allPairs.push(...collectPairCases(r1, r2, trialsOf(r1.id), trialsOf(r2.id), casesOf(datasetId, r1.datasetVersion), filter.modality));
+      }
+    }
+  }
+  return { allPairs, votedKeys, humanPrefs };
+}
+
+function summarizeVoteMetrics(prefs: AbPreference[]) {
+  const votesByModality: Record<string, number> = {};
+  let absSum = 0;
+  let ties = 0;
+  for (const p of prefs) {
+    const mod = p.modality ?? 'prose';
+    votesByModality[mod] = (votesByModality[mod] ?? 0) + 1;
+    const sc = scoreFromPreference(p);
+    absSum += Math.abs(sc);
+    if (Math.abs(sc) < TIE_DEAD_ZONE) ties++;
+  }
+  const n = prefs.length;
+  return {
+    votesByModality,
+    meanAbsScore: n > 0 ? round4(absSum / n) : null,
+    tieRate: n > 0 ? round4(ties / n) : null,
+  };
+}
+
+/** Computes Arena progress for the given filter scope. */
+export function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = {}): ArenaProgress {
+  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter);
+  const skips = filter.sessionKey ? ctx.store.listArenaSkips(filter.sessionKey) : new Set<string>();
+  const votedPairs = allPairs.filter((p) => votedKeys.has(p.pairKey)).length;
+  const unvoted = allPairs.filter((p) => !votedKeys.has(p.pairKey));
+  const skippedThisSession = unvoted.filter((p) => skips.has(p.pairKey)).length;
+  const remainingPairs = unvoted.length;
+  const scopedPrefs = filter.modality ? humanPrefs.filter((p) => (p.modality ?? 'prose') === filter.modality) : humanPrefs;
+  return {
+    eligiblePairs: allPairs.length,
+    votedPairs,
+    skippedThisSession,
+    remainingPairs,
+    exhausted: remainingPairs === 0,
+    sessionKey: filter.sessionKey ?? null,
+    ...summarizeVoteMetrics(scopedPrefs),
+    computedAt: ctx.now().toISOString(),
+  };
+}
+
+function pickBestPair(unvoted: CandidatePair[], skips: Set<string>, humanPrefs: AbPreference[], runModel: Map<string, string>): CandidatePair {
+  const pairVotes = new Map<string, number>();
+  for (const p of humanPrefs) {
+    const [m1, m2] = [runModel.get(p.leftRunId), runModel.get(p.rightRunId)];
+    if (!m1 || !m2 || m1 === m2) continue;
+    const k = modelPairKey(m1, m2);
+    pairVotes.set(k, (pairVotes.get(k) ?? 0) + 1);
+  }
+  const sorted = [...unvoted].sort((a, b) => {
+    const aSkip = skips.has(a.pairKey) ? 1 : 0;
+    const bSkip = skips.has(b.pairKey) ? 1 : 0;
+    if (aSkip !== bSkip) return aSkip - bSkip;
+    const aVotes = pairVotes.get(modelPairKey(a.model1, a.model2)) ?? 0;
+    const bVotes = pairVotes.get(modelPairKey(b.model1, b.model2)) ?? 0;
+    if (aVotes !== bVotes) return aVotes - bVotes;
+    if (a.datasetVersion !== b.datasetVersion) return b.datasetVersion - a.datasetVersion;
+    return a.pairKey.localeCompare(b.pairKey);
+  });
+  return sorted[0]!;
+}
+
+/** Selects the next high-information blind Arena pair and mints an opaque expiring pairToken. */
+export async function nextArenaPair(ctx: ArenaContext, filter: ArenaFilter = {}): Promise<BlindPair> {
+  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter);
+  const skips = filter.sessionKey ? ctx.store.listArenaSkips(filter.sessionKey) : new Set<string>();
+  const unvoted = allPairs.filter((p) => !votedKeys.has(p.pairKey));
+  const progress = getArenaProgress(ctx, filter);
+  if (!unvoted.length) return { exhausted: true, progress };
+
+  const runModel = new Map<string, string>();
+  for (const r of ctx.store.listRuns({ limit: 500 })) runModel.set(r.id, primaryModelKey(r.subject));
+  const picked = pickBestPair(unvoted, skips, humanPrefs, runModel);
+  const swapped = ctx.coinFlip ? ctx.coinFlip() : randomInt(2) === 1;
+  const posA = swapped ? { run: picked.run2, trial: picked.trial2 } : { run: picked.run1, trial: picked.trial1 };
+  const posB = swapped ? { run: picked.run1, trial: picked.trial1 } : { run: picked.run2, trial: picked.trial2 };
+  const [loadedA, loadedB] = await Promise.all([
+    readTrialArtifact(posA.trial, picked.caseMeta, ctx),
+    readTrialArtifact(posB.trial, picked.caseMeta, ctx),
+  ]);
+  const pairToken = `ap_${randomBytes(18).toString('hex')}`;
+  const expiresAt = new Date(+ctx.now() + TOKEN_TTL_MS).toISOString();
+  const artifactA = buildBlindArtifact(pairToken, 'a', picked.caseMeta, loadedA);
+  const artifactB = buildBlindArtifact(pairToken, 'b', picked.caseMeta, loadedB);
+  const modality = artifactA.modality ?? artifactB.modality ?? picked.modality;
+  ctx.store.createBlindPair({
+    token: pairToken,
+    datasetId: picked.datasetId,
+    caseId: picked.caseId,
+    leftRunId: posA.run.id,
+    rightRunId: posB.run.id,
+    positionARunId: posA.run.id,
+    positionBRunId: posB.run.id,
+    positionATrialId: posA.trial.id,
+    positionBTrialId: posB.trial.id,
+    suiteId: picked.suiteId,
+    sessionKey: filter.sessionKey,
+    modality,
+    artifactKind: artifactA.kind,
+    expiresAt,
+  });
+  return {
+    pairToken,
+    expiresAt,
+    datasetId: picked.datasetId,
+    caseId: picked.caseId,
+    prompt: formatPrompt(picked.caseMeta, picked.caseId),
+    sideA: { position: 'a', artifact: artifactA },
+    sideB: { position: 'b', artifact: artifactB },
+    exhausted: false,
+    progress,
+  };
+}
+
+function requireActivePair(ctx: ArenaContext, pairToken: string): BlindPairRecord {
+  const pair = ctx.store.getBlindPair(pairToken);
+  if (!pair) throw new NotFound('no such arena pair token', 'pair-token-not-found');
+  if (pair.votedAt) throw new Gone('arena pair token has already been consumed', 'pair-token-consumed');
+  if (pair.expiresAt && Date.parse(pair.expiresAt) <= +ctx.now()) {
+    throw new Gone('arena pair token has expired', 'pair-token-expired');
+  }
+  return pair;
+}
+
+/** Loads the token-scoped blind artifact payload for preview or source endpoints without leaking identity. */
+export async function loadBlindSideAsset(
+  ctx: ArenaContext,
+  pairToken: string,
+  side: string,
+): Promise<{ pair: BlindPairRecord; side: 'a' | 'b'; artifact: BlindArtifact; rawContent: string }> {
+  if (side !== 'a' && side !== 'b') throw new UnprocessableEntity('side must be "a" or "b"', 'validation');
+  const pair = requireActivePair(ctx, pairToken);
+  const runId = side === 'a' ? pair.positionARunId : pair.positionBRunId;
+  const trialId = side === 'a' ? pair.positionATrialId : pair.positionBTrialId;
+  const run = ctx.store.getRun(runId);
+  const trial = trialId ? ctx.store.getTrial(trialId) : ctx.store.listTrials(runId).find((t) => t.caseId === pair.caseId);
+  const caseMeta = run ? ctx.store.getVersionCases(run.datasetId, run.datasetVersion).find((c) => c.id === pair.caseId) : undefined;
+  const loaded = await readTrialArtifact(trial, caseMeta, ctx);
+  const artifact = buildBlindArtifact(pair.token, side, caseMeta, loaded);
+  return { pair, side, artifact, rawContent: loaded.rawContent };
+}
+
+function validateVoteTags(raw: unknown): string[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw) || raw.length > 5) throw new UnprocessableEntity('tags must be an array of at most 5 strings', 'validation');
+  const seen = new Set<string>();
+  for (const t of raw) {
+    if (typeof t !== 'string' || !t.trim() || t.length > 40 || seen.has(t)) {
+      throw new UnprocessableEntity('each tag must be a unique non-empty string up to 40 characters', 'validation');
+    }
+    seen.add(t);
+  }
+  return [...seen];
+}
+
+function validateVoteWhy(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'string' || raw.length > 500) throw new UnprocessableEntity('why must be a string up to 500 characters', 'validation');
+  return raw.trim() || undefined;
+}
+
+function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: string; tags: string[]; sessionKey?: string } {
+  for (const key of Object.keys(raw)) {
+    if (!VOTE_ALLOWED_KEYS.has(key)) throw new UnprocessableEntity(`unexpected field: ${key}`, 'validation');
+  }
+  const score = raw.score;
+  if (typeof score !== 'number' || !Number.isFinite(score) || score < -1 || score > 1) {
+    throw new UnprocessableEntity('score must be a finite number in [-1, 1]', 'validation');
+  }
+  const sessionKey = raw.sessionKey === undefined
+    ? undefined
+    : typeof raw.sessionKey === 'string' && raw.sessionKey.trim()
+      ? raw.sessionKey.trim()
+      : (() => { throw new UnprocessableEntity('sessionKey must be a non-empty string', 'validation'); })();
+  return { score, why: validateVoteWhy(raw.why), tags: validateVoteTags(raw.tags), sessionKey };
+}
+
+function trialStatsOf(trial: EvalTrial | undefined): SideStats {
+  if (!trial) {
+    return { passed: false, rubricScore: null, latencyMs: null, tokensPerActiveSec: null, cacheHitRate: null };
+  }
+  const tok = trial.metrics.tokens;
+  const promptTotal = tok.input + tok.cacheRead;
+  const genTotal = tok.output + tok.reasoning;
+  const activeMs = trial.metrics.activeMs;
+  const tokensPerActiveSec = activeMs > 0 && genTotal > 0 ? Math.round((genTotal / (activeMs / 1000)) * 10) / 10 : null;
+  const cacheHitRate = promptTotal > 0 ? round4(tok.cacheRead / promptTotal) : null;
+  return {
+    passed: Boolean(trial.passed),
+    rubricScore: trialScore(trial),
+    latencyMs: activeMs > 0 || totalTokensOf(tok) > 0 ? activeMs : null,
+    tokensPerActiveSec,
+    cacheHitRate,
+  };
+}
+
+function revealedSideOf(store: EvalStore, position: 'a' | 'b', runId: string, trialId: string | undefined, caseId: string): RevealedSide {
+  const run = store.getRun(runId);
+  const trial = trialId ? store.getTrial(trialId) : store.listTrials(runId).find((t) => t.caseId === caseId);
+  return {
+    position,
+    modelId: run ? primaryModelKey(run.subject) : runId,
+    runId,
+    trialId: trial?.id ?? null,
+    stats: trialStatsOf(trial),
+  };
+}
+
+/** Consumes a single-use Arena pairToken, records the graded vote, and reveals both sides + stats. */
+export function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): PostVoteReveal {
+  const { score, why, tags, sessionKey } = validateVoteBody(rawBody);
+  const pair = requireActivePair(ctx, pairToken);
+  if (!ctx.store.markBlindPairVoted(pair.token)) {
+    throw new Gone('arena pair token has already been consumed', 'pair-token-consumed');
+  }
+  const derivedWinner = deriveArenaWinner(score);
+  const pref = ctx.store.savePreference({
+    datasetId: pair.datasetId,
+    caseId: pair.caseId,
+    leftRunId: pair.positionARunId,
+    rightRunId: pair.positionBRunId,
+    winner: arenaWinnerToAb(derivedWinner),
+    score,
+    why: why ?? null,
+    note: why,
+    tags,
+    blind: true,
+    source: 'human',
+    modality: pair.modality,
+    artifactKind: pair.artifactKind,
+    sessionKey: sessionKey ?? pair.sessionKey ?? null,
+  });
+  ctx.onHumanVote?.(pref, pair.suiteId);
+  const progress = getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey: sessionKey ?? pair.sessionKey });
+  return {
+    preferenceId: pref.id,
+    score,
+    derivedWinner,
+    sideA: revealedSideOf(ctx.store, 'a', pair.positionARunId, pair.positionATrialId, pair.caseId),
+    sideB: revealedSideOf(ctx.store, 'b', pair.positionBRunId, pair.positionBTrialId, pair.caseId),
+    progress,
+  };
+}
+
+/** Session-scoped deprioritization of an Arena pair (never permanently excludes the pair). */
+export function skipArenaPair(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): { skipped: boolean; pairToken: string; progress: ArenaProgress } {
+  const pair = requireActivePair(ctx, pairToken);
+  if (rawBody.sessionKey !== undefined && typeof rawBody.sessionKey !== 'string') {
+    throw new UnprocessableEntity('sessionKey must be a string', 'validation');
+  }
+  const sessionKey = (typeof rawBody.sessionKey === 'string' && rawBody.sessionKey.trim()) || pair.sessionKey || 'default';
+  const pairKey = unorderedPairKey(pair.datasetId, pair.caseId, pair.positionARunId, pair.positionBRunId);
+  ctx.store.addArenaSkip(sessionKey, pairKey);
+  return {
+    skipped: true,
+    pairToken: pair.token,
+    progress: getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey }),
+  };
+}
+
+function classifyScoreBucket(score: number): 'strongA' | 'slightA' | 'tie' | 'slightB' | 'strongB' {
+  if (Math.abs(score) < TIE_DEAD_ZONE) return 'tie';
+  if (score <= -0.75) return 'strongA';
+  if (score < 0) return 'slightA';
+  if (score >= 0.75) return 'strongB';
+  return 'slightB';
+}
+
+/** Aggregates graded score distribution, tie rate, modality breakdown, and per-model W/T/L stats. */
+export function getArenaStats(ctx: ArenaContext, filter: ArenaFilter = {}): ArenaStats {
+  const runs = ctx.store.listRuns({
+    suiteId: filter.suiteId,
+    datasetId: filter.datasetId,
+    track: filter.track === 'agent' || filter.track === 'judge' ? filter.track : undefined,
+    limit: 500,
+  });
+  const allowedRuns = new Set(filter.matrixId ? runs.filter((r) => r.matrixId === filter.matrixId).map((r) => r.id) : runs.map((r) => r.id));
+  const runModel = new Map(runs.map((r) => [r.id, primaryModelKey(r.subject)]));
+  const allHuman = ctx.store.listPreferences({ datasetId: filter.datasetId, source: 'human', modality: filter.modality });
+  const scoped = (filter.suiteId || filter.matrixId || filter.track)
+    ? allHuman.filter((p) => allowedRuns.has(p.leftRunId) && allowedRuns.has(p.rightRunId))
+    : allHuman;
+
+  const distribution = { strongA: 0, slightA: 0, tie: 0, slightB: 0, strongB: 0 };
+  const perModelMap = new Map<string, { votes: number; wins: number; ties: number; losses: number; marginSum: number }>();
+  const ensure = (id: string) => {
+    let entry = perModelMap.get(id);
+    if (!entry) { entry = { votes: 0, wins: 0, ties: 0, losses: 0, marginSum: 0 }; perModelMap.set(id, entry); }
+    return entry;
+  };
+  for (const p of scoped) {
+    const score = scoreFromPreference(p);
+    distribution[classifyScoreBucket(score)]++;
+    const [mA, mB] = [runModel.get(p.leftRunId), runModel.get(p.rightRunId)];
+    if (!mA || !mB || mA === mB) continue;
+    const [eA, eB] = [ensure(mA), ensure(mB)];
+    eA.votes++; eB.votes++;
+    eA.marginSum += -score; eB.marginSum += score;
+    const w = deriveArenaWinner(score);
+    if (w === 'tie') { eA.ties++; eB.ties++; }
+    else if (w === 'a') { eA.wins++; eB.losses++; }
+    else { eB.wins++; eA.losses++; }
+  }
+  const perModel = [...perModelMap.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([modelId, m]) => ({
+      modelId, votes: m.votes, wins: m.wins, ties: m.ties, losses: m.losses,
+      meanMargin: m.votes > 0 ? round4(m.marginSum / m.votes) : null,
+    }));
+  return { totalVotes: scoped.length, distribution, ...summarizeVoteMetrics(scoped), perModel };
+}
