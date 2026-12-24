@@ -8,6 +8,7 @@ export { createNewsRouter, type NewsRouterDeps } from './routes.ts';
 export { createNewsRunner, type NewsRunner, type NewsRunnerDeps } from './runner.ts';
 export { NEWS_TOOL_INFOS, newsMcpTools, newsSessionExtensions, type NewsToolDeps } from './tools.ts';
 export { validateItemUpdate, validateMuteCreate, validateProfileUpdate, validatePublicHttpsUrl, validateRunCreate, validateSourceConfig, validateSourceCreate, validateSourceUpdate } from './validate.ts';
+export { NEWS_PUBLISH_WORKFLOW, newsPublishWorkflow } from './workflow.ts';
 export { parseFeedXml } from './xml.ts';
 export type {
   BatchFailure,

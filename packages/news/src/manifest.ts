@@ -2,6 +2,7 @@ import { deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from 
 import { createNewsApp, newsSettingsProblems } from './app.ts';
 import { NEWS_REPORT_KIND } from './report.ts';
 import { newsSessionExtensions } from './tools.ts';
+import { NEWS_PUBLISH_WORKFLOW, newsPublishWorkflow } from './workflow.ts';
 
 const NEWS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   {
@@ -39,7 +40,7 @@ const NEWS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
 export const manifest: ExtensionManifest = {
   name: 'news',
   description: 'Monitors public feeds, Hugging Face models, Git releases, and Docker tags into curated News Reports',
-  optional: ['automations', 'subagent'],
+  optional: ['automations', 'subagent', 'workflows'],
   settings: newsSettingsProblems,
   configSchema: NEWS_CONFIG_SCHEMA,
   emits: [
@@ -109,6 +110,17 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: /^\/v1\/mutes\/[^/]+$/ },
     { method: 'DELETE', path: /^\/v1\/mutes\/[^/]+$/ },
   ],
+  workflows: {
+    [NEWS_PUBLISH_WORKFLOW]: {
+      build: () => newsPublishWorkflow(),
+      env: [],
+      spec: {
+        description: 'Seals a published News Report digest as a versioned news.report artifact.',
+        retention: { idleDays: 30 },
+        extensions: { news: { deferred: true } },
+      },
+    },
+  },
   app: (ctx) => createNewsApp(ctx),
   session: (config) => newsSessionExtensions({ deferred: deferredFromConfig(config) }),
 };

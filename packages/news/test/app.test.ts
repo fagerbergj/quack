@@ -3,9 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, test } from 'node:test';
-import { inProcessFetch, type DomainEvent } from '@quack/sdk';
-import { createNewsApp, type NewsApp } from '../src/index.ts';
-import type { Item, Mute, Report, Run, Source, Summary } from '../src/types.ts';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import { LiveDoc, ROOT_CONVERSATION_ID } from '@earendil-works/pi-durable';
+import { Artifacts, inProcessFetch, latestSealed, type DomainEvent, type SealedArtifact } from '@quack/sdk';
+import { createNewsApp, newsPublishWorkflow, type NewsApp } from '../src/index.ts';
+import type { Item, Mute, NewsReportArtifact, Report, Run, Source, Summary } from '../src/types.ts';
 
 const cleanups: Array<() => Promise<void> | void> = [];
 
@@ -21,10 +23,20 @@ function setup(opts: {
   const dir = mkdtempSync(join(tmpdir(), 'quack-news-test-'));
   let clock = Date.parse('2026-12-24T07:00:00Z');
   const events: DomainEvent[] = [];
+  const sealedSubmissions: Array<{ url: string; body: string }> = [];
+  let sealVersion = 0;
   const app: NewsApp = createNewsApp(
     {
       settings: {},
       dbPath: join(dir, 'news.db'),
+      distributorUrl: 'http://distributor',
+      fetch: async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const body = typeof init?.body === 'string' ? init.body : '';
+        sealedSubmissions.push({ url, body });
+        sealVersion += 1;
+        return new Response(JSON.stringify({ status: 'done', answer: JSON.stringify({ seal: { kind: 'news.report', version: sealVersion, hash: `h${sealVersion}` } }) }), { status: 200 });
+      },
       deployment: {},
       env: opts.proxySecret ? { QUACK_PROXY_SECRET: opts.proxySecret } : {},
       emit: (ev) => events.push(ev),
@@ -45,7 +57,7 @@ function setup(opts: {
     rmSync(dir, { recursive: true, force: true });
   });
   const req = inProcessFetch((r, s) => app.handle(r, s));
-  return { app, req, events };
+  return { app, req, events, sealedSubmissions };
 }
 
 const JSON_H = { 'content-type': 'application/json' };
@@ -138,7 +150,7 @@ test('sources CRUD, draft test, SSRF/422 validation, Idempotency-Key replay & 40
 });
 
 test('async 202 run merges cross-source releases, filters excluded items, restores filtered items, supports batch-update, and quiet runs skip report', async () => {
-  const { app, req, events } = setup({
+  const { app, req, events, sealedSubmissions } = setup({
     automations: [{ id: 'news-daily', label: 'Daily at 7:00 AM', action: 'news.run', nextRun: '2026-12-25T07:00:00Z' }],
     sourceFetch: async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -197,10 +209,14 @@ test('async 202 run merges cross-source releases, filters excluded items, restor
   assert.equal(done.filteredCount, 1);
   assert.ok(done.reportId);
 
-  // Verify immutable report + emitted events.
+  // Verify immutable report, real workflow artifact sealing, and emitted events.
   const rep = (await (await req(`http://news/v1/reports/${done.reportId}`)).json()) as Report;
   assert.equal(rep.version, 1);
   assert.equal(rep.keptCount, 1);
+  assert.equal(rep.artifactId, 'news:reports/news.report/1');
+  assert.equal(rep.artifactVersion, 1);
+  assert.equal(sealedSubmissions.length, 1);
+  assert.match(sealedSubmissions[0]!.url, /\/sessions\/news%3Areports\/invocations\?workflow=news\.publish/);
   assert.ok(events.some((e) => e.type === 'news.report.published'));
   assert.ok(events.some((e) => e.type === 'news.item.curated'));
   assert.ok(events.some((e) => e.type === 'news.run.completed'));
@@ -283,4 +299,29 @@ test('concurrent runs for the same principal serialize and atomically claim cand
   const reports = (await (await req('http://news/v1/reports')).json()) as { items: Report[] };
   assert.equal(items.items.length, 1);
   assert.equal(reports.items.length, 1);
+});
+
+test('newsPublishWorkflow seals a valid news.report artifact directly into the session Artifacts doc', async () => {
+  const wf = newsPublishWorkflow();
+  const step = wf.steps[0]!;
+  assert.equal(step.kind, 'code');
+  const doc = { kinds: {} as Record<string, { versions: SealedArtifact[] }> };
+  const api = {
+    conversationId: ROOT_CONVERSATION_ID,
+    now: () => 1766560000000,
+    snapshot: async (token: unknown) => (token === LiveDoc ? { run: { inputs: ['in-1'] } } : token === Artifacts ? structuredClone(doc) : undefined),
+    commit: async (change: (tx: unknown) => unknown) => change({ doc: async () => doc }),
+  };
+  const payload: NewsReportArtifact = {
+    reportId: 'rep_1', version: 1, runId: 'run_1', title: 'News Report', summary: 'One item.',
+    highlights: ['Engine 2.4.1'], generatedAt: '2026-12-24T07:00:00Z', keptCount: 1, filteredCount: 0, sourcesChecked: 1,
+    items: [{ id: 'itm_1', title: 'Engine 2.4.1', url: 'https://example.com/1', categoryId: 'releases', whyItMatters: 'Important.', sourceName: 'Codeberg', mergedCount: 1 }],
+  };
+  const out = (await step.run({ input: JSON.stringify(payload), prior: {}, api: api as never, ctx: BACKGROUND_CONTEXT, signal: new AbortController().signal, report: async () => {} })) as { kind: string; version: number; hash: string };
+  assert.equal(out.kind, 'news.report');
+  assert.equal(out.version, 1);
+  const sealed = latestSealed(doc, 'news.report');
+  assert.ok(sealed);
+  assert.equal(sealed.version, 1);
+  assert.match(sealed.summary ?? '', /v1 \(1 kept\)/);
 });

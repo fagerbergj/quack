@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, type App, type AppContext, type TriggerActionResult } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, submitToSession, type App, type AppContext, type TriggerActionResult } from '@quack/sdk';
 import { createLlmCurator, type CuratorFn } from './curator.ts';
 import { openNewsDb } from './db.ts';
+import { NEWS_REPORT_KIND } from './report.ts';
 import { createNewsRouter } from './routes.ts';
-import { createNewsRunner } from './runner.ts';
+import { createNewsRunner, type PublishArtifactFn } from './runner.ts';
 import { newsMcpTools } from './tools.ts';
-import type { NewsSettings } from './types.ts';
+import type { NewsReportArtifact, NewsSettings } from './types.ts';
 import { validateProfileUpdate, validateSourceCreate } from './validate.ts';
+import { NEWS_PUBLISH_WORKFLOW } from './workflow.ts';
 
 export type NewsApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
 export type NewsAppOverrides = {
@@ -44,9 +46,42 @@ async function lookupLinkedAutomation(peerFetch: AppContext['peerFetch']): Promi
   };
 }
 
+function reportSessionKey(principal: string): string {
+  if (!principal || principal === 'tailnet') return 'news:reports';
+  const slug = principal.replace(/^person:/, '').replace(/[^A-Za-z0-9._-]+/g, '-');
+  return `news:reports-${slug || 'user'}`;
+}
+
+function createArtifactPublisher(distributorUrl: string, doFetch: typeof fetch): PublishArtifactFn {
+  const baseUrl = distributorUrl.replace(/\/+$/, '');
+  return async (principal: string, artifact: NewsReportArtifact) => {
+    const key = reportSessionKey(principal);
+    const res = await submitToSession(
+      baseUrl,
+      {
+        key,
+        workflow: NEWS_PUBLISH_WORKFLOW,
+        title: `${artifact.title} v${artifact.version}`,
+        requestId: `news-report:${artifact.reportId}`,
+        input: JSON.stringify(artifact),
+        wait: true,
+      },
+      doFetch,
+    );
+    if (!res.ok) return { artifactId: `${key}/${NEWS_REPORT_KIND}`, artifactVersion: null };
+    const body = (await res.json().catch(() => null)) as { answer?: string } | null;
+    const parsed = body?.answer ? (JSON.parse(body.answer) as { seal?: { version?: number } }) : null;
+    const version = typeof parsed?.seal?.version === 'number' ? parsed.seal.version : null;
+    return {
+      artifactId: version !== null ? `${key}/${NEWS_REPORT_KIND}/${version}` : `${key}/${NEWS_REPORT_KIND}`,
+      artifactVersion: version,
+    };
+  };
+}
+
 /** Creates the in-process `/apps/news/*` app with SQLite storage, source adapters, curator runner, and MCP tools. */
 export function createNewsApp(
-  ctx: Pick<AppContext, 'settings' | 'dbPath' | 'deployment' | 'env' | 'emit' | 'peerFetch'>,
+  ctx: Pick<AppContext, 'settings' | 'dbPath' | 'distributorUrl' | 'fetch' | 'deployment' | 'env' | 'emit' | 'peerFetch'>,
   overrides: NewsAppOverrides = {},
 ): NewsApp {
   const settings = checkedSettings<NewsSettings | undefined>('news', ctx.settings, newsSettingsProblems) ?? {};
@@ -67,6 +102,7 @@ export function createNewsApp(
       now,
     },
     curate,
+    publishArtifact: createArtifactPublisher(ctx.distributorUrl, ctx.fetch),
     emit: ctx.emit,
     now,
   });

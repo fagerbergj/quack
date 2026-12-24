@@ -4,6 +4,7 @@ import { AdapterError, fetchSourceCandidates, type AdapterOptions } from './adap
 import { mergeCandidateGroups, type CandidateGroup, type CuratedDecision, type CuratorFn } from './curator.ts';
 import type { NewsDb, NewItemRecord } from './db.ts';
 import type {
+  NewsReportArtifact,
   Run,
   RunSourceError,
   RunStatus,
@@ -16,10 +17,16 @@ import type {
   SourceTestResult,
 } from './types.ts';
 
+export type PublishArtifactFn = (
+  principal: string,
+  artifact: NewsReportArtifact,
+) => Promise<{ artifactId: string; artifactVersion: number | null }>;
+
 export type NewsRunnerDeps = {
   db: NewsDb;
   adapterOpts: AdapterOptions;
   curate: CuratorFn;
+  publishArtifact?: PublishArtifactFn;
   emit?: (event: DomainEvent) => void;
   now: () => number;
 };
@@ -159,7 +166,7 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
     return forceAll ? active : active.filter((s) => isSourceDue(s, nowMs));
   }
 
-  function publishCurated(
+  async function publishCurated(
     principal: string,
     runId: string,
     sourcesCount: number,
@@ -167,31 +174,56 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
     curatedRecs: NewItemRecord[],
     filteredRecs: NewItemRecord[],
     nowIso: string,
-  ): string | null {
+  ): Promise<string | null> {
     if (curatedRecs.length === 0) {
       db.insertItems(principal, filteredRecs, nowIso);
       return null;
     }
-    const report = db.createReport(principal, {
+    const created = db.createReport(principal, {
       runId,
       title: curation.title || 'News Report',
       summary: curation.summary,
       highlights: curation.highlights,
       generatedAt: nowIso,
       publishedAt: nowIso,
+      artifactId: 'news:reports/news.report',
+      artifactVersion: null,
       keptCount: curatedRecs.length,
       filteredCount: filteredRecs.length,
       sourcesChecked: sourcesCount,
       unreadCount: curatedRecs.length,
       itemIds: curatedRecs.map((r) => r.id),
     });
+    const artifactPayload: NewsReportArtifact = {
+      reportId: created.id,
+      version: created.version,
+      runId,
+      title: created.title,
+      summary: created.summary,
+      highlights: created.highlights,
+      generatedAt: nowIso,
+      keptCount: curatedRecs.length,
+      filteredCount: filteredRecs.length,
+      sourcesChecked: sourcesCount,
+      items: curatedRecs.map((r) => ({
+        id: r.id,
+        title: r.title,
+        url: r.url,
+        categoryId: r.categoryId,
+        whyItMatters: r.whyItMatters,
+        sourceName: r.sourceName,
+        mergedCount: r.mergedFrom.length,
+      })),
+    };
+    const sealed = deps.publishArtifact ? await deps.publishArtifact(principal, artifactPayload).catch(() => undefined) : undefined;
+    const report = sealed ? (db.setReportArtifact(principal, created.id, sealed.artifactId, sealed.artifactVersion) ?? created) : created;
     for (const r of [...curatedRecs, ...filteredRecs]) r.reportId = report.id;
     db.insertItems(principal, [...curatedRecs, ...filteredRecs], nowIso);
     emitEvent('news.report.published', {
       reportId: report.id,
       runId,
       artifactId: report.artifactId,
-      version: report.version,
+      version: report.artifactVersion ?? report.version,
       keptCount: curatedRecs.length,
       unreadCount: curatedRecs.length,
       publishedAt: nowIso,
@@ -265,7 +297,7 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
       ));
       const curatedRecs = recs.filter((r) => r.disposition === 'curated');
       const filteredRecs = recs.filter((r) => r.disposition === 'filtered');
-      const reportId = publishCurated(principal, runId, sources.length, curation, curatedRecs, filteredRecs, iso());
+      const reportId = await publishCurated(principal, runId, sources.length, curation, curatedRecs, filteredRecs, iso());
 
       const completedAt = iso();
       const status: RunStatus = sourceErrors.length ? 'partially_completed' : 'completed';

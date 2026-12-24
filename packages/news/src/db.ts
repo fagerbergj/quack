@@ -512,18 +512,22 @@ export function openNewsDb(dbPath: string) {
     return mapPage(rows, f.limit, mapRun, (t) => [t.createdAt, t.id]);
   }
 
-  function createReport(principal: string, input: Omit<Report, 'id' | 'version' | 'artifactId' | 'artifactVersion'>): Report {
+  function createReport(principal: string, input: Omit<Report, 'id' | 'version'>): Report {
     const id = `rep_${randomUUID().slice(0, 12)}`;
     const maxRow = db.prepare('select coalesce(max(version), 0) as v from reports where principal = ?').get(principal) as { v: number };
     const version = maxRow.v + 1;
-    const artifactId = `news.report:${id}`;
     db.prepare(`insert into reports (id, principal, version, run_id, title, summary, highlights_json, generated_at, published_at, artifact_id, artifact_version, kept_count, filtered_count, sources_checked, unread_count, item_ids_json)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       id, principal, version, input.runId, input.title, input.summary, JSON.stringify(input.highlights),
-      input.generatedAt, input.publishedAt, artifactId, version, input.keptCount, input.filteredCount,
+      input.generatedAt, input.publishedAt, input.artifactId, input.artifactVersion, input.keptCount, input.filteredCount,
       input.sourcesChecked, input.unreadCount, JSON.stringify(input.itemIds),
     );
     return getReport(principal, id)!;
+  }
+
+  function setReportArtifact(principal: string, id: string, artifactId: string, artifactVersion: number | null): Report | undefined {
+    db.prepare('update reports set artifact_id = ?, artifact_version = ? where id = ? and principal = ?').run(artifactId, artifactVersion, id, principal);
+    return getReport(principal, id);
   }
 
   function getReport(principal: string, id: string): Report | undefined {
@@ -690,7 +694,7 @@ export function openNewsDb(dbPath: string) {
     getInterestProfile, replaceInterestProfile,
     stageCandidates, claimUnconsumedCandidates, releaseClaimedCandidates,
     createRun, getRun, updateRun, listRuns,
-    createReport, getReport, listReports,
+    createReport, setReportArtifact, getReport, listReports,
     insertItems, getItem, listItems, updateItem, restoreItem, listRecentFeedback,
     createMute, getMute, listMutes, listAllMutes, deleteMute,
     getIdempotency, setIdempotency,
