@@ -41,7 +41,7 @@ export type DoctorJob = {
 };
 
 export type DoctorApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
-export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number };
+export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number; maxJobs?: number };
 
 function wantsAsync(req: IncomingMessage, url: URL): boolean {
   if (url.searchParams.get('async') === 'true') return true;
@@ -76,8 +76,19 @@ function decodeIncidentCursor(raw: string | null): IncidentCursor | null | undef
     const decoded = incidentsCursor.decode(raw);
     if (!decoded) return null;
     const parsed = JSON.parse(decoded) as unknown;
-    if (Array.isArray(parsed) && parsed.length === 2 && typeof parsed[0] === 'number' && Number.isFinite(parsed[0]) && typeof parsed[1] === 'string' && parsed[1]) {
-      return { lastSeen: parsed[0], fingerprint: parsed[1] };
+    if (
+      Array.isArray(parsed) &&
+      parsed.length === 3 &&
+      typeof parsed[0] === 'number' &&
+      Number.isInteger(parsed[0]) &&
+      parsed[0] >= 0 &&
+      parsed[0] <= 2 &&
+      typeof parsed[1] === 'number' &&
+      Number.isFinite(parsed[1]) &&
+      typeof parsed[2] === 'string' &&
+      parsed[2]
+    ) {
+      return { severityRank: parsed[0], lastSeen: parsed[1], fingerprint: parsed[2] };
     }
   } catch { /* falls through */ }
   return null;
@@ -155,23 +166,29 @@ export function createDoctorApp(
 
   const summaryFor = (windowHours = defaultWindowHours) => db.summary(now() - windowHours * 3_600_000);
   const probeAll = () => runProbes({ deployment: ctx.deployment as never, env: ctx.env, fetch: overrides.probeFetch ?? fetch, now });
+  const maxJobs = Math.max(1, overrides.maxJobs ?? MAX_JOBS);
   const jobs = new Map<string, DoctorJob>();
   const jobTasks = new Set<Promise<void>>();
-  type InvestigateCache = { hash: string; result?: { session: string; title: string }; pending?: Promise<{ session: string; title: string } | null> };
+  type InvestigateResult = { session: string; title: string };
+  type InvestigateCache = { hash: string; result?: InvestigateResult; pending?: Promise<InvestigateResult | null> };
   const investigateKeys = new Map<string, InvestigateCache>();
 
-  function evictOldestJob() {
-    if (jobs.size < MAX_JOBS) return;
-    let victim: string | undefined;
+  function makeRoomForJob(): boolean {
+    if (jobs.size < maxJobs) return true;
     for (const [id, j] of jobs) {
-      if (j.status !== 'running') { victim = id; break; }
+      if (j.status !== 'running') {
+        jobs.delete(id);
+        return true;
+      }
     }
-    const key = victim ?? jobs.keys().next().value;
-    if (key) jobs.delete(key);
+    return false;
   }
 
   function startAsyncJob(kind: 'scan' | 'probe', run: () => Promise<unknown>, res: ServerResponse) {
-    evictOldestJob();
+    if (!makeRoomForJob()) {
+      res.setHeader('retry-after', '2');
+      return sendProblem(res, 503, 'too many running doctor jobs; try again later');
+    }
     const job: DoctorJob = { id: randomUUID(), kind, status: 'running', startedAt: now() };
     jobs.set(job.id, job);
     const task = (async () => {
@@ -221,7 +238,9 @@ export function createDoctorApp(
     const parsed = parseIncidentQuery(url, defaultWindowHours, now());
     if (typeof parsed === 'string') return sendProblem(res, 400, parsed);
     const { incidents, nextCursor } = db.listIncidentsPage(parsed);
-    const encoded = nextCursor ? incidentsCursor.encode(JSON.stringify([nextCursor.lastSeen, nextCursor.fingerprint])) : undefined;
+    const encoded = nextCursor
+      ? incidentsCursor.encode(JSON.stringify([nextCursor.severityRank, nextCursor.lastSeen, nextCursor.fingerprint]))
+      : undefined;
     http.send(res, 200, { incidents, ...(encoded && { nextCursor: encoded }) });
   }
 
@@ -331,26 +350,62 @@ export function createDoctorApp(
     return true;
   }
 
-  async function replayInvestigate(idemKey: string, hash: string, res: ServerResponse): Promise<boolean> {
-    const entry = investigateKeys.get(idemKey);
-    if (!entry) return false;
-    if (entry.hash !== hash) {
-      sendProblem(res, 409, 'Idempotency-Key already used with a different request payload');
-      return true;
-    }
-    const result = entry.result ?? (entry.pending ? await entry.pending : null);
-    if (!result) return false;
-    res.setHeader('idempotency-replayed', 'true');
-    sendAcceptedSession(res, result.session, result.title);
-    return true;
-  }
-
   function rememberInvestigateKey(key: string, entry: InvestigateCache) {
     if (!investigateKeys.has(key) && investigateKeys.size >= MAX_IDEMPOTENCY) {
       const oldest = investigateKeys.keys().next().value;
       if (oldest) investigateKeys.delete(oldest);
     }
     investigateKeys.set(key, entry);
+  }
+
+  type InvestigateClaim =
+    | { kind: 'conflict' }
+    | { kind: 'replay'; result: InvestigateResult }
+    | { kind: 'waiter'; pending: Promise<InvestigateResult | null> }
+    | { kind: 'owner'; finish: (result: InvestigateResult | null) => void };
+
+  function claimInvestigateKey(key: string, hash: string): InvestigateClaim {
+    const existing = investigateKeys.get(key);
+    if (existing) {
+      if (existing.hash !== hash) return { kind: 'conflict' };
+      if (existing.result) return { kind: 'replay', result: existing.result };
+      if (existing.pending) return { kind: 'waiter', pending: existing.pending };
+    }
+    let resolvePending!: (v: InvestigateResult | null) => void;
+    const pending = new Promise<InvestigateResult | null>((r) => { resolvePending = r; });
+    rememberInvestigateKey(key, { hash, pending });
+    const finish = (result: InvestigateResult | null) => {
+      if (result) rememberInvestigateKey(key, { hash, result });
+      else investigateKeys.delete(key);
+      resolvePending(result);
+    };
+    return { kind: 'owner', finish };
+  }
+
+  async function acquireInvestigateSlot(
+    key: string,
+    hash: string,
+    res: ServerResponse,
+  ): Promise<((result: InvestigateResult | null) => void) | null> {
+    while (true) {
+      const claim = claimInvestigateKey(key, hash);
+      if (claim.kind === 'conflict') {
+        sendProblem(res, 409, 'Idempotency-Key already used with a different request payload');
+        return null;
+      }
+      if (claim.kind === 'replay') {
+        res.setHeader('idempotency-replayed', 'true');
+        sendAcceptedSession(res, claim.result.session, claim.result.title);
+        return null;
+      }
+      if (claim.kind === 'owner') return claim.finish;
+      const settled = await claim.pending;
+      if (settled) {
+        res.setHeader('idempotency-replayed', 'true');
+        sendAcceptedSession(res, settled.session, settled.title);
+        return null;
+      }
+    }
   }
 
   async function launchInvestigateSession(inc: ReturnType<typeof db.getIncident>) {
@@ -369,26 +424,26 @@ export function createDoctorApp(
     if (!idem.ok) return sendProblem(res, 400, 'Idempotency-Key must be a non-empty string');
     const parsed = await readJsonBody(req, res, true);
     if (!parsed.ok) return;
-    const hash = idem.key ? payloadHash(parsed.value) : '';
-    if (idem.key && (await replayInvestigate(idem.key, hash, res))) return;
-    const rawFp = parsed.value.fingerprint;
-    const fp = typeof rawFp === 'string' && rawFp.trim() ? rawFp.trim() : undefined;
-    const inc = fp ? db.getIncident(fp) : undefined;
-    if (fp && !inc) return sendProblem(res, 404, `incident not found: ${fp}`);
-    let resolvePending: ((v: { session: string; title: string } | null) => void) | undefined;
+    let finish: ((result: InvestigateResult | null) => void) | undefined;
     if (idem.key) {
-      rememberInvestigateKey(idem.key, { hash, pending: new Promise((r) => { resolvePending = r; }) });
+      const claimed = await acquireInvestigateSlot(idem.key, payloadHash(parsed.value), res);
+      if (!claimed) return;
+      finish = claimed;
     }
-    const launched = await launchInvestigateSession(inc);
-    if (!launched.ok) {
-      if (idem.key) investigateKeys.delete(idem.key);
-      resolvePending?.(null);
-      return sendProblem(res, 502, `could not start doctor session: HTTP ${launched.status}`);
+    try {
+      const rawFp = parsed.value.fingerprint;
+      const fp = typeof rawFp === 'string' && rawFp.trim() ? rawFp.trim() : undefined;
+      const inc = fp ? db.getIncident(fp) : undefined;
+      if (fp && !inc) return sendProblem(res, 404, `incident not found: ${fp}`);
+      const launched = await launchInvestigateSession(inc);
+      if (!launched.ok) return sendProblem(res, 502, `could not start doctor session: HTTP ${launched.status}`);
+      const result = { session: launched.session, title: launched.title };
+      finish?.(result);
+      finish = undefined;
+      sendAcceptedSession(res, result.session, result.title);
+    } finally {
+      finish?.(null);
     }
-    const result = { session: launched.session, title: launched.title };
-    if (idem.key) rememberInvestigateKey(idem.key, { hash, result });
-    resolvePending?.(result);
-    sendAcceptedSession(res, result.session, result.title);
   }
 
   function handleJobRoute(pathname: string, method: string, res: ServerResponse): boolean {

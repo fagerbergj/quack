@@ -899,19 +899,26 @@ test('createDoctorApp supports async 202 scan/probe jobs, Idempotency-Key on /in
     assert.equal((await baseFetch('http://doctor/jobs/missing')).status, 404);
     assert.equal((await baseFetch('http://doctor/jobs/missing', { method: 'POST' })).status, 405);
 
-    // Cursor pagination on GET /incidents follows (last_seen DESC, fingerprint ASC) without duplicates or skips.
-    const allIncidents = ((await (await baseFetch('http://doctor/incidents')).json()) as { incidents: Array<{ fingerprint: string; lastSeen: number }>; nextCursor?: string });
+    // Cursor pagination on GET /incidents follows severity-first (severity_rank ASC, last_seen DESC, fingerprint ASC).
+    const sevRank = (s: string) => (s === 'critical' ? 0 : s === 'warn' ? 1 : 2);
+    const allIncidents = (await (await baseFetch('http://doctor/incidents')).json()) as {
+      incidents: Array<{ fingerprint: string; severity: string; lastSeen: number }>;
+      nextCursor?: string;
+    };
     assert.equal(allIncidents.incidents.length, 4);
     assert.equal(allIncidents.nextCursor, undefined);
+    // Verify critical incidents precede newer warn incidents (bash missing curl at ts=3000 is warn, criticals at ts=1000/2000).
+    assert.equal(allIncidents.incidents[0]!.severity, 'critical');
+    assert.equal(allIncidents.incidents.at(-1)!.severity, 'warn');
 
-    const paged: Array<{ fingerprint: string; lastSeen: number }> = [];
+    const paged: Array<{ fingerprint: string; severity: string; lastSeen: number }> = [];
     let cur: string | undefined;
     let pages = 0;
     do {
       const qs = cur ? `?limit=2&cursor=${encodeURIComponent(cur)}` : '?limit=2';
       const pageRes = await baseFetch(`http://doctor/incidents${qs}`);
       assert.equal(pageRes.status, 200);
-      const pageBody = (await pageRes.json()) as { incidents: Array<{ fingerprint: string; lastSeen: number }>; nextCursor?: string };
+      const pageBody = (await pageRes.json()) as { incidents: Array<{ fingerprint: string; severity: string; lastSeen: number }>; nextCursor?: string };
       paged.push(...pageBody.incidents);
       cur = pageBody.nextCursor;
       pages++;
@@ -921,7 +928,8 @@ test('createDoctorApp supports async 202 scan/probe jobs, Idempotency-Key on /in
     for (let i = 1; i < paged.length; i++) {
       const prev = paged[i - 1]!;
       const curr = paged[i]!;
-      assert.ok(prev.lastSeen > curr.lastSeen || (prev.lastSeen === curr.lastSeen && prev.fingerprint < curr.fingerprint));
+      const [pr, cr] = [sevRank(prev.severity), sevRank(curr.severity)];
+      assert.ok(pr < cr || (pr === cr && (prev.lastSeen > curr.lastSeen || (prev.lastSeen === curr.lastSeen && prev.fingerprint < curr.fingerprint))));
     }
     assert.equal((await baseFetch('http://doctor/incidents?cursor=bogus')).status, 400);
     assert.equal((await baseFetch('http://doctor/incidents?cursor=')).status, 400);
@@ -963,6 +971,81 @@ test('createDoctorApp supports async 202 scan/probe jobs, Idempotency-Key on /in
       body: JSON.stringify({}),
     });
     assert.equal(badIdem.status, 400);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('createDoctorApp deduplicates concurrent POST /investigate duplicates and returns 503 when all async job slots are running', async () => {
+  let invCalls = 0;
+  let releaseInv!: () => void;
+  const invGate = new Promise<void>((r) => { releaseInv = r; });
+  let releaseProbes!: () => void;
+  const probeGate = new Promise<void>((r) => { releaseProbes = r; });
+
+  const distFetch: typeof fetch = async (url) => {
+    const u = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+    if (u.includes('/invocations')) {
+      invCalls++;
+      await invGate;
+      return new Response(JSON.stringify({ submissionId: `sub-${invCalls}`, status: 'placed' }), { status: 202 });
+    }
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+
+  const app = createDoctorApp(
+    {
+      settings: {},
+      dbPath: ':memory:',
+      distributorUrl: 'http://dist.local',
+      fetch: distFetch,
+      deployment: { providers: { local: { baseUrl: 'http://llm-swap:11436/v1', models: {} } }, extensions: {} } as never,
+      env: {},
+      subscribe: () => () => {},
+      emit: () => {},
+    },
+    { probeFetch: async () => { await probeGate; return new Response('{}', { status: 200 }); }, now: () => 1700000010000, maxJobs: 2 },
+  );
+  const baseFetch = inProcessFetch((r, s) => app.handle(r, s));
+  try {
+    // Two concurrent duplicate POST /investigate requests with the same Idempotency-Key launch only 1 session.
+    const reqInit: RequestInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'concurrent-key-1' },
+      body: JSON.stringify({}),
+    };
+    const pending = Promise.all([baseFetch('http://doctor/investigate', reqInit), baseFetch('http://doctor/investigate', reqInit)]);
+    await Promise.resolve();
+    releaseInv();
+    const [r1, r2] = await pending;
+    assert.equal(invCalls, 1);
+    assert.equal(r1.status, 202);
+    assert.equal(r2.status, 202);
+    assert.deepEqual(await r1.json(), await r2.json());
+    const replayed = [r1.headers.get('idempotency-replayed'), r2.headers.get('idempotency-replayed')];
+    assert.equal(replayed.filter((h) => h === 'true').length, 1);
+    assert.equal(replayed.filter((h) => h === null).length, 1);
+
+    // Filling all maxJobs slots with active running jobs answers 503 + Retry-After: 2 without evicting live jobs.
+    const j1Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    const j2Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(j1Res.status, 202);
+    assert.equal(j2Res.status, 202);
+    const j1 = (await j1Res.json()) as { id: string };
+    const j2 = (await j2Res.json()) as { id: string };
+
+    const overloaded = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(overloaded.status, 503);
+    assert.equal(overloaded.headers.get('retry-after'), '2');
+    assert.equal((await baseFetch(`http://doctor/jobs/${encodeURIComponent(j1.id)}`)).status, 200);
+    assert.equal((await baseFetch(`http://doctor/jobs/${encodeURIComponent(j2.id)}`)).status, 200);
+
+    // Once running jobs finish, completed slots are evicted cleanly for new jobs.
+    releaseProbes();
+    await app.waitIdle();
+    const j3Res = await baseFetch('http://doctor/probe?async=true', { method: 'POST' });
+    assert.equal(j3Res.status, 202);
+    await app.waitIdle();
   } finally {
     await app.stop();
   }

@@ -5,6 +5,8 @@ import { classifyAudience, OPERATOR_CATEGORIES } from './classify.ts';
 import type { DiagnosticCategory, DiagnosticSeverity, DoctorIncident, DoctorOccurrence, IncidentAudience, IncidentStatus, SessionScanInput } from './types.ts';
 
 const OP_CAT_SQL = OPERATOR_CATEGORIES.map((c) => `'${c}'`).join(', ');
+const SEVERITY_RANK_SQL = "CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END";
+const severityRank = (s: DiagnosticSeverity): number => (s === 'critical' ? 0 : s === 'warn' ? 1 : 2);
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS scanned_sessions (
@@ -84,7 +86,7 @@ const toOccurrence = (r: DbRow): DoctorOccurrence => ({
   seenAt: num(r.seen_at),
 });
 
-export type IncidentCursor = { lastSeen: number; fingerprint: string };
+export type IncidentCursor = { severityRank: number; lastSeen: number; fingerprint: string };
 
 export type IncidentFilter = {
   status?: IncidentStatus;
@@ -199,11 +201,11 @@ export function openDoctorDb(dbPath: string) {
     else if (filter.audience === 'internal') clauses.push(`category NOT IN (${OP_CAT_SQL})`);
     if (filter.since !== undefined) { clauses.push('last_seen >= ?'); params.push(filter.since); }
     if (filter.after) {
-      clauses.push('(last_seen < ? OR (last_seen = ? AND fingerprint > ?))');
-      params.push(filter.after.lastSeen, filter.after.lastSeen, filter.after.fingerprint);
+      clauses.push(`(${SEVERITY_RANK_SQL} > ? OR (${SEVERITY_RANK_SQL} = ? AND (last_seen < ? OR (last_seen = ? AND fingerprint > ?))))`);
+      params.push(filter.after.severityRank, filter.after.severityRank, filter.after.lastSeen, filter.after.lastSeen, filter.after.fingerprint);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = db.prepare(`SELECT * FROM incidents ${where} ORDER BY last_seen DESC, fingerprint ASC LIMIT ?`).all(...params, fetchLimit) as DbRow[];
+    const rows = db.prepare(`SELECT * FROM incidents ${where} ORDER BY ${SEVERITY_RANK_SQL} ASC, last_seen DESC, fingerprint ASC LIMIT ?`).all(...params, fetchLimit) as DbRow[];
     return rows.map(toIncident);
   }
 
@@ -218,7 +220,7 @@ export function openDoctorDb(dbPath: string) {
     const tail = incidents.at(-1);
     return {
       incidents,
-      ...(rows.length > limit && tail && { nextCursor: { lastSeen: tail.lastSeen, fingerprint: tail.fingerprint } }),
+      ...(rows.length > limit && tail && { nextCursor: { severityRank: severityRank(tail.severity), lastSeen: tail.lastSeen, fingerprint: tail.fingerprint } }),
     };
   }
 
