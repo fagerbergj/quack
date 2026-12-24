@@ -5,6 +5,20 @@ import { scanStorage } from './storage.ts';
 import { formatBytes, type CheckItem } from './types.ts';
 
 const PROBE_TIMEOUT_MS = 3_000;
+const DISK_CHECK_TIMEOUT_MS = 65_000;
+const DOCKER_PROBE_PATH = `/containers/json?all=0&filters=${encodeURIComponent(JSON.stringify({ label: ['quack.session'] }))}`;
+const MAX_DOCKER_PROBE_BYTES = 256 * 1024;
+
+function parseDockerProbeDetail(code: number, body: string): string {
+  if (code < 200 || code >= 300) return `HTTP ${code}`;
+  try {
+    const parsed = JSON.parse(body) as unknown;
+    if (Array.isArray(parsed)) {
+      return `Container gate responding · ${parsed.length} running container${parsed.length === 1 ? '' : 's'}`;
+    }
+  } catch { /* fall through */ }
+  return 'Container gate is responding';
+}
 
 function defaultDockerPing(rawHost: string, now: () => number): Promise<{ ok: boolean; latencyMs: number; detail: string }> {
   const t0 = now();
@@ -15,10 +29,21 @@ function defaultDockerPing(rawHost: string, now: () => number): Promise<{ ok: bo
         return { host: u.hostname, port: Number(u.port || 2375) };
       })()
       : { socketPath: rawHost.replace(/^unix:\/\//, '') };
-    const req = httpRequest({ ...opts, method: 'GET', path: '/_ping', timeout: PROBE_TIMEOUT_MS }, (res) => {
-      res.resume();
+    const req = httpRequest({ ...opts, method: 'GET', path: DOCKER_PROBE_PATH, timeout: PROBE_TIMEOUT_MS }, (res) => {
       const code = res.statusCode ?? 0;
-      resolve({ ok: code >= 200 && code < 300, latencyMs: Math.max(0, now() - t0), detail: `HTTP ${code}` });
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on('data', (chunk: Buffer) => {
+        if (total < MAX_DOCKER_PROBE_BYTES) {
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      });
+      res.on('end', () => {
+        const ok = code >= 200 && code < 300;
+        const body = total <= MAX_DOCKER_PROBE_BYTES ? Buffer.concat(chunks).toString('utf8') : '';
+        resolve({ ok, latencyMs: Math.max(0, now() - t0), detail: parseDockerProbeDetail(code, body) });
+      });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (err) => resolve({ ok: false, latencyMs: Math.max(0, now() - t0), detail: err.message.slice(0, 120) }));
@@ -86,7 +111,8 @@ export const checkDocker = (ctx: CheckContext): Promise<CheckItem> =>
         actions: [settingsAction('Open system settings', '#/settings/system'), retestAction('runtime.docker')],
       };
     }
-    return { status: 'passing', title: 'Docker gate is responding', passingDetail: 'Container gate is responding', durationMs: ping.latencyMs };
+    const passingDetail = ping.detail && !/^HTTP \d+$/.test(ping.detail) ? ping.detail : 'Container gate is responding';
+    return { status: 'passing', title: 'Docker gate is responding', passingDetail, durationMs: ping.latencyMs };
   });
 
 export const checkEgress = (ctx: CheckContext): Promise<CheckItem> =>
@@ -155,4 +181,4 @@ export const checkDisk = (ctx: CheckContext): Promise<CheckItem> =>
       evidence,
       cleanup,
     };
-  });
+  }, { timeoutMs: DISK_CHECK_TIMEOUT_MS });
