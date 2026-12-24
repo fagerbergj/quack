@@ -1,0 +1,12 @@
+{
+  "name": "@quack/automations",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@quack/sdk": "*",
+    "cron-parser": "5.10.7"
+  }
+}

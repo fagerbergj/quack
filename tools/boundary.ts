@@ -7,7 +7,7 @@ export const LAYERS: Record<string, 'core' | 'foundation' | 'feature' | 'leaf'> 
   sdk: 'core', session: 'core', catalog: 'core', distributor: 'core', runtime: 'core', web: 'core',
   judge: 'foundation', workflows: 'foundation', capacity: 'foundation', traces: 'foundation', subagent: 'foundation', memory: 'foundation',
   github: 'feature', google: 'feature', home: 'feature', mockups: 'feature', sleeper: 'feature', remarkable: 'feature', research: 'feature', contracts: 'feature', doctor: 'feature',
-  schedules: 'leaf', eval: 'leaf', cli: 'leaf',
+  automations: 'leaf', eval: 'leaf', cli: 'leaf',
 };
 
 /** The one core package an extension may import: the sdk is the extension contract. */

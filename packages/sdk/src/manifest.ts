@@ -64,7 +64,7 @@ export type DeploymentView = { providers: Record<string, { models?: Record<strin
 /** Metadata describing one domain event type an extension emits onto the shared event bus. */
 export type EventCatalogEntry = { type: string; description: string; fields?: readonly string[] };
 
-/** Metadata describing one deterministic trigger action an app exposes to `@quack/schedules`. */
+/** Metadata describing one deterministic trigger action an app exposes to `@quack/automations`. */
 export type TriggerActionDescriptor = { name: string; description: string; params?: readonly string[] };
 
 /** Context passed to an app's deterministic trigger action handler. */
@@ -162,7 +162,7 @@ export type ExtensionManifest = {
   evalAdapters?: EvalAdapter[];
   /** Push-notification labels for artifact kinds this extension owns, so the distributor names no extension. */
   artifactNotifications?: readonly ArtifactNotification[];
-  /** Domain events this extension emits onto the shared event stream (surfaced by `@quack/schedules` catalog). */
+  /** Domain events this extension emits onto the shared event stream (surfaced by `@quack/automations` catalog). */
   emits?: readonly EventCatalogEntry[];
   /** Deterministic server-side actions this extension's app exposes to event/time triggers. */
   triggerActions?: readonly TriggerActionDescriptor[];

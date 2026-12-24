@@ -109,7 +109,7 @@ const rawGet = (path: string) => new Promise<number>((resolve, reject) => reques
 
 test('a path that dot-segments out of /apps/<name> is a 404 and never reaches the app', async () => {
   seen.length = 0;
-  for (const path of ['/apps/demo/../../git-credential', '/apps/demo/%2e%2e/%2E%2E/schedules', '/apps/demo/../other/x', '/apps/demo/..']) {
+  for (const path of ['/apps/demo/../../git-credential', '/apps/demo/%2e%2e/%2E%2E/automations', '/apps/demo/../other/x', '/apps/demo/..']) {
     assert.equal(await rawGet(path), 404, path);
   }
   assert.equal(await rawGet('/apps/demo/a/../b'), 418);

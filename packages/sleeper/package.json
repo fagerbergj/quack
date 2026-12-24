@@ -13,8 +13,8 @@
     "@quack/workflows": "*"
   },
   "devDependencies": {
+    "@quack/automations": "*",
     "@quack/eval": "*",
-    "@quack/schedules": "*",
     "@quack/session": "*"
   }
 }

@@ -23,8 +23,8 @@ export type ServiceConfig = {
   owner?: string;
   /** The league the page's /apps/sleeper routes act on. */
   league?: string;
-  /** The schedules app (a base URL and the fetch that reaches it), read for this league's upcoming runs. */
-  schedules?: { url: string; fetch?: typeof fetch };
+  /** The automations app (a base URL and the fetch that reaches it), read for this league's upcoming runs. */
+  automations?: { url: string; fetch?: typeof fetch };
   fetch?: typeof fetch;
   /** Emits Sleeper domain events onto the shared event bus. */
   emit?: AppContext['emit'];
@@ -99,16 +99,16 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
     return [200, { snapshots: page, ...(rows.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.date) }) }];
   }
 
-  // Sleeper's live week and the next run of each of this league's schedules, soonest first.
+  // Sleeper's live week and the next run of each of this league's scheduled jobs, soonest first.
   async function upcomingRuns(): Promise<[number, unknown]> {
-    if (!config.schedules || !config.league) throw new HttpError(501, 'schedules are not configured');
-    const doFetch = config.schedules.fetch ?? fetch;
+    if (!config.automations || !config.league) throw new HttpError(501, 'automations are not configured');
+    const doFetch = config.automations.fetch ?? fetch;
     const all: Array<{ id: string; nextRun: string | null }> = [];
     for (let token = ''; ;) {
-      const res = await doFetch(`${config.schedules.url}?${new URLSearchParams({ pageSize: '1000', ...(token && { pageToken: token }) })}`);
-      if (!res.ok) throw new HttpError(502, `schedules answered ${res.status}`);
-      const page = (await res.json()) as { schedules: typeof all; nextPageToken?: string };
-      all.push(...page.schedules);
+      const res = await doFetch(`${config.automations.url}?${new URLSearchParams({ pageSize: '1000', ...(token && { pageToken: token }) })}`);
+      if (!res.ok) throw new HttpError(502, `automations answered ${res.status}`);
+      const page = (await res.json()) as { automations: typeof all; nextPageToken?: string };
+      all.push(...page.automations);
       if (!page.nextPageToken) break;
       token = page.nextPageToken;
     }

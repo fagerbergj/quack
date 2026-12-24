@@ -16,7 +16,7 @@ node tools/qa/run.ts --out /tmp/qa-out
 
 ### Runner flags
 
-- `--scenario home-sessions,schedules` - Runs only the named scenarios.
+- `--scenario home-sessions,automations` - Runs only the named scenarios.
 - `--web <dist-dir>` - Reuses an existing `packages/web/dist` build.
 - `--model local|none|fake` - Overrides the scenario's model mode (scenarios that script the fake model or `headers` require their own model).
 - `--out <dir>` - Writes screenshots and output artifacts to `<dir>`.
@@ -26,7 +26,7 @@ node tools/qa/run.ts --out /tmp/qa-out
 Start an interactive throwaway stack for manual browser testing:
 
 ```bash
-node tools/qa/stack.ts up --web current --seed demo --apps schedules,capacity --model fake
+node tools/qa/stack.ts up --web current --seed demo --apps automations,capacity --model fake
 node tools/qa/stack.ts down
 ```
 
@@ -36,7 +36,7 @@ node tools/qa/stack.ts down
 
 - `--web` - Path to a built `packages/web/dist`, or `current` to build this working tree first.
 - `--seed` - Copies a directory of session data dirs, or generates a built-in fixture (`demo`, `contracts`, `artifacts`, or `none`).
-- `--apps` - Mounts named extension apps under `/apps/<name>` (with canned doubles for `remarkable`, `schedules`, and `github`).
+- `--apps` - Mounts named extension apps under `/apps/<name>` (with canned doubles for `remarkable`, `automations`, and `github`).
 - `--model` - `none` (default, refuses model ports), `fake` (canned OpenAI-compatible responder), or `local` (uses `QA_MODEL_URL`, default `http://127.0.0.1:11436/v1`).
 
 ## Starter scenarios
@@ -61,7 +61,7 @@ node tools/qa/stack.ts down
 | `pr-chips` | Renders open, merged, closed, and unknown GitHub PR chips from signed webhooks in Sessions and session headers. |
 | `pr-live` | Verifies live PR badge transition from open to merged via the GitHub SSE stream without reloading. |
 | `remarkable` | Lists canned `rmfakecloud` notebooks on `#/remarkable`, verifies 404/400 error payloads on ingest, and checks 401 on credential-free `/topics`. |
-| `schedules` | Renders seeded schedules on `#/schedules`, deletes one via the gateway (`204`), and confirms credential-free `PUT` is refused. |
+| `automations` | Renders seeded schedules on `#/automations`, deletes one via the gateway (`204`), and confirms credential-free `PUT` is refused. |
 | `search-filter` | Exercises the unified Sessions/Artifacts search-and-filter popover (desktop) and sheet (phone) with removable filter chips. |
 | `sign-in` | Simulates expired forward-auth SSO 302s and verifies one reload followed by the non-overlapping "Sign in again" banner. |
 | `subagent` | Runs a QA-only agent with `subagent` and checks nested child conversation rendering at 1280 and 400 px. |

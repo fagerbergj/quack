@@ -78,10 +78,10 @@ test('a defaultModel no provider can serve fails validation before any agent loa
 
 test('extension settings are checked by the settings check each extension publishes, and a name nothing mounts is refused', async () => {
   const withExtensions = (extensions: object) => layout({ 'deployment.json': { ...config, extensions } });
-  const ok = { sleeper: { settings: { league: '1', owner: 'me' } }, schedules: { settings: { retentionSweep: true } }, capacity: {} };
+  const ok = { sleeper: { settings: { league: '1', owner: 'me' } }, automations: { settings: { retentionSweep: true } }, capacity: {} };
   assert.deepEqual((await validate({ ...withExtensions(ok), fetch: noList })).failures, []);
   await assert.rejects(validate({ ...withExtensions({ sleeper: {} }), fetch: noList }), /extensions\.sleeper\.settings: league must be a non-empty string/);
-  await assert.rejects(validate({ ...withExtensions({ schedules: { settings: { retentionSwep: true } } }), fetch: noList }), /extensions\.schedules\.settings: retentionSwep is not a schedules setting/);
+  await assert.rejects(validate({ ...withExtensions({ automations: { settings: { retentionSwep: true } } }), fetch: noList }), /extensions\.automations\.settings: retentionSwep is not an automations setting/);
   await assert.rejects(validate({ ...withExtensions({ capacity: { settings: { x: 1 } } }), fetch: noList }), /extensions\.capacity\.settings: capacity takes no settings/);
   await assert.rejects(validate({ ...withExtensions({ ghost: {} }), fetch: noList }), /extensions\.ghost: no extension named ghost mounts an app/);
 });

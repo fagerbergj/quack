@@ -14,7 +14,7 @@ const EVAL_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   },
 ];
 
-// Operator routes behind Authentik/tailnet, matching schedules and contracts.
+// Operator routes behind Authentik/tailnet, matching automations and contracts.
 const EVAL_PAGES: PageRoute[] = [
   { method: 'GET', path: '/datasets' },
   { method: 'POST', path: '/datasets' },

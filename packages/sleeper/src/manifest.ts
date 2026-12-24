@@ -91,7 +91,7 @@ export const manifest: ExtensionManifest = {
   settings: settingsProblems,
   configSchema: SLEEPER_CONFIG_SCHEMA,
   app: sleeperApp,
-  peers: ['schedules'],
+  peers: ['automations'],
   session: (config) => sleeperSessionExtensions({ deferred: deferredFromConfig(config) }),
   // Keep retired `retro` in the allowlist so POST /jobs/retro/runs answers 404 from PAGE_JOBS rather than 401.
   pages: [{ method: 'GET', path: '/' }, { method: 'GET', path: '/schedule' }, { method: 'POST', path: '/sync' }, { method: 'POST', path: /^\/jobs\/(lineup|waivers|trends|digest|retro|trade-finder|history)\/runs$/ }],

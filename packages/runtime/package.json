@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@earendil-works/pi-codemode": "1.10.0",
+    "@quack/automations": "*",
     "@quack/contracts": "*",
     "@quack/doctor": "*",
     "@quack/eval": "*",
@@ -19,7 +20,6 @@
     "@quack/mockups": "*",
     "@quack/remarkable": "*",
     "@quack/research": "*",
-    "@quack/schedules": "*",
     "@quack/sdk": "*",
     "@quack/capacity": "*",
     "@quack/subagent": "*",
@@ -51,7 +51,7 @@
       "@quack/workflows",
       "@quack/sleeper",
       "@quack/remarkable",
-      "@quack/schedules",
+      "@quack/automations",
       "@quack/capacity",
       "@quack/subagent",
       "@quack/traces"

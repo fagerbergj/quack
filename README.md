@@ -6,7 +6,7 @@ Quack is a self-hosted agent server for local and remote LLMs. A central distrib
 
 - **Personal assistant and inbox triage** - Multi-account Gmail and Google Calendar (`@quack/google`), semantic session archive (`@quack/memory`), and scheduled daily briefings (`daily-briefing`).
 - **Engineering workflows** - GitHub pull request reviews and issue implementation (`@quack/github`), REST/TypeScript contract design in Contract Studio (`@quack/contracts`), and web/repo research reports (`@quack/research`).
-- **Additional extensions** - reMarkable notebook transcription (`@quack/remarkable`), Sleeper fantasy football workflows (`@quack/sleeper`), recurring cron schedules (`@quack/schedules`), and a built-in evaluation suite (`@quack/eval`).
+- **Additional extensions** - reMarkable notebook transcription (`@quack/remarkable`), Sleeper fantasy football workflows (`@quack/sleeper`), recurring cron schedules and event triggers (`@quack/automations`), and a built-in evaluation suite (`@quack/eval`).
 - **Interfaces** - React web UI behind forward-auth SSO and the `quack` operator CLI.
 
 ## Repository layout

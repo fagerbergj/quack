@@ -40,7 +40,7 @@ Workspace packages under `packages/` follow a strict four-layer dependency hiera
 | `core` | `sdk`, `session`, `catalog`, `distributor`, `runtime`, `web` | `core` |
 | `foundation` | `judge`, `workflows`, `capacity`, `traces`, `subagent`, `memory` | `foundation`, `sdk` |
 | `feature` | `github`, `google`, `home`, `mockups`, `sleeper`, `remarkable`, `research`, `contracts`, `doctor` | `foundation`, `sdk` |
-| `leaf` | `schedules`, `eval`, `cli` | `core`, `foundation`, `sdk` |
+| `leaf` | `automations`, `eval`, `cli` | `core`, `foundation`, `sdk` |
 
 - **Single contract** - Extensions (`foundation` and `feature`) never import `session`, `distributor`, or `catalog` directly; they communicate only through `@quack/sdk`.
 - **Assembly point** - `@quack/runtime` is the single package allowed to import every extension to build the runtime catalog and load manifests.
