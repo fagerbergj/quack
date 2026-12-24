@@ -1,6 +1,6 @@
 // The Sessions API's HTTP adapter (approved v9): the catalog's reads and a person's writes, in the approved wire shapes.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { isPermissionsMode, isSessionKey, safeDecode, SESSION_KEY, sendProblem, serviceHttp, tooLarge, withdrawnText, type PermissionsMode, type Withdrawal } from '@quack/sdk';
+import { IdempotencyCache, idempotencyKeyOf, ifMatchFails, isPermissionsMode, isSessionKey, safeDecode, SESSION_KEY, sendProblem, serviceHttp, tooLarge, weakEtag, withdrawnText, type PermissionsMode, type Withdrawal } from '@quack/sdk';
 import type { Catalog, ListRequest } from './core.ts';
 import { CursorError } from './keyset.ts';
 import type { ArtifactRow, AskRow, Principal, SessionRow } from './port.ts';
@@ -30,6 +30,7 @@ export type SessionsApiDeps = {
   /** The server's build, as GET /version answers it, which the change stream's hello carries. */
   build?(): object;
   setTimer?: SetTimer;
+  now?: () => number;
 };
 
 // Re-exported from the sdk, the one definition, so existing @quack/catalog imports keep working.
@@ -44,9 +45,11 @@ const STREAMED = Symbol('streamed');
 
 class Problem extends Error {
   status: number;
-  constructor(status: number, detail: string) {
+  extra?: Record<string, unknown>;
+  constructor(status: number, detail: string, extra?: Record<string, unknown>) {
     super(detail);
     this.status = status;
+    this.extra = extra;
   }
 }
 
@@ -156,6 +159,7 @@ function resolutionOf(b: Record<string, unknown>) {
 
 /** The Sessions API's routes over the catalog; false for a request that is not one of them. */
 export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
+  const idempotency = new IdempotencyCache({ now: deps.now });
   const wire = (s: SessionRow) => {
     // The distributor stops a run sleeping until its next try, so that wait outlives the process; a slot wait does not.
     const w = deps.waiting?.(s.key);
@@ -163,11 +167,17 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return waiting ? { ...sessionWire(s), waiting } : sessionWire(s);
   };
 
-  async function patchSession(req: IncomingMessage, key: string, caller: Caller) {
+  async function patchSession(req: IncomingMessage, res: ServerResponse, key: string, caller: Caller) {
     const by = writer(caller);
     const change = patchOf(await body(req));
     const row = await catalog.getSession(key);
     if (!row) throw new Problem(404, 'no such session');
+    if (req.headers['if-match'] !== undefined) {
+      const current = await withModel(wire(row));
+      if (ifMatchFails(req.headers['if-match'], weakEtag(current))) {
+        throw new Problem(412, 'session has changed since ETag was read', { code: 'precondition_failed' });
+      }
+    }
     // Checked before any write, so a refused archive leaves the title as it was.
     if (change.state === 'archived' && row.state === 'running') throw new Problem(409, 'a running session cannot be archived');
     if (change.model !== undefined) await pick(key, change.model);
@@ -176,7 +186,9 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     if (change.state === 'archived') await catalog.archive(key);
     if (change.state === 'stopped') await catalog.unarchive(key);
     console.log(`session ${key} changed by ${by.kind === 'person' ? by.id : 'the tailnet'}`);
-    return withModel(wire((await catalog.getSession(key))!));
+    const updated = await withModel(wire((await catalog.getSession(key))!));
+    res.setHeader('etag', weakEtag(updated));
+    return updated;
   }
 
   // Refused before any other field is written, so a bad model leaves the title and state as they were.
@@ -215,9 +227,23 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return { key };
   }
 
-  async function resolveAsk(req: IncomingMessage, key: string, id: string, caller: Caller) {
+  async function resolveAsk(req: IncomingMessage, res: ServerResponse, key: string, id: string, caller: Caller) {
     const by = writer(caller);
     const resolution = resolutionOf(await body(req));
+    const idemKey = idempotencyKeyOf(req);
+    const scope = `PATCH /sessions/${key}/asks/${id}:${by.kind === 'person' ? by.id : 'tailnet'}`;
+    const hit = idemKey ? idempotency.lookup(scope, idemKey, resolution) : undefined;
+    if (hit?.status === 'conflict') throw new Problem(409, 'Idempotency-Key was already used with a different request payload', { code: 'idempotency_conflict' });
+    if (hit?.status === 'replay') {
+      res.setHeader('idempotency-replayed', 'true');
+      return hit.response.body;
+    }
+    const out = await applyAskResolution(key, id, by, resolution);
+    if (idemKey && hit?.status === 'miss') idempotency.store(scope, idemKey, hit.bodyHash, { status: 200, body: out });
+    return out;
+  }
+
+  async function applyAskResolution(key: string, id: string, by: Principal, resolution: { choice: string; text?: string; reason?: string }) {
     const ask = await catalog.getAsk(key, id);
     if (!ask) throw new Problem(404, 'no such ask');
     const taken = (ask.state === 'pending' || ask.state === 'checking') && (await deps.answer(key, ask, { by, ...resolution }));
@@ -230,13 +256,15 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return askWire((await catalog.getAsk(key, id))!);
   }
 
-  async function one(req: IncomingMessage, key: string, caller: Caller): Promise<unknown> {
-    if (req.method === 'PATCH') return patchSession(req, key, caller);
+  async function one(req: IncomingMessage, res: ServerResponse, key: string, caller: Caller): Promise<unknown> {
+    if (req.method === 'PATCH') return patchSession(req, res, key, caller);
     if (req.method === 'DELETE') return deleteSession(key, caller);
     mayRead(caller, key);
     const row = await catalog.getSession(key);
     if (!row) throw new Problem(404, 'no such session');
-    return withModel(wire(row));
+    const out = await withModel(wire(row));
+    res.setHeader('etag', weakEtag(out));
+    return out;
   }
 
   async function readArtifact(key: string, kindRaw: string, versionRaw: string | undefined, caller: Caller) {
@@ -255,11 +283,11 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     return artifactWire(row, true);
   }
 
-  async function sub(req: IncomingMessage, url: URL, key: string, rest: string[], caller: Caller): Promise<unknown> {
+  async function sub(req: IncomingMessage, res: ServerResponse, url: URL, key: string, rest: string[], caller: Caller): Promise<unknown> {
     if (rest[0] === 'asks' && rest.length === 2) {
       const id = safeDecode(rest[1]!);
       if (!id || !ASK_ID.test(id)) throw new Problem(400, 'invalid ask id');
-      if (req.method === 'PATCH') return resolveAsk(req, key, id, caller);
+      if (req.method === 'PATCH') return resolveAsk(req, res, key, id, caller);
       mayRead(caller, key);
       const ask = await catalog.getAsk(key, id);
       if (!ask) throw new Problem(404, 'no such ask');
@@ -293,12 +321,12 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
   };
 
   // Which route a request is, or undefined for one this adapter does not serve.
-  function routeOf(req: IncomingMessage, url: URL): ((caller: Caller) => Promise<unknown>) | undefined {
+  function routeOf(req: IncomingMessage, res: ServerResponse, url: URL): ((caller: Caller) => Promise<unknown>) | undefined {
     if (req.method === 'GET' && ['/sessions', '/asks', '/artifacts'].includes(url.pathname)) return (c) => top(url, c);
     const [root, key, ...rest] = url.pathname.split('/').slice(1);
     const shape = shapeOf(rest);
     if (root !== 'sessions' || key === undefined || !METHODS[shape]?.includes(req.method ?? '')) return undefined;
-    return (c) => (shape === '' ? one(req, keyOf(key), c) : sub(req, url, keyOf(key), rest, c));
+    return (c) => (shape === '' ? one(req, res, keyOf(key), c) : sub(req, res, url, keyOf(key), rest, c));
   }
 
   const watch = watchStream((fn) => catalog.subscribe(fn), { hello: () => deps.build?.() ?? {}, setTimer: deps.setTimer });
@@ -307,7 +335,7 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
 
   const handle = async (req: IncomingMessage, res: ServerResponse, caller: Caller): Promise<boolean> => {
     const url = new URL(req.url ?? '', 'http://distributor');
-    const route = req.method === 'GET' && url.pathname === WATCH ? watchRoute(res) : routeOf(req, url);
+    const route = req.method === 'GET' && url.pathname === WATCH ? watchRoute(res) : routeOf(req, res, url);
     if (!route) return false;
     try {
       const out = await route(caller);
@@ -315,7 +343,7 @@ export function sessionsApi(catalog: Catalog, deps: SessionsApiDeps) {
     } catch (err) {
       if (err instanceof Problem) {
         if (err.status === 401) res.setHeader('www-authenticate', 'Bearer');
-        sendProblem(res, err.status, err.message);
+        sendProblem(res, err.status, err.message, err.extra);
       }
       else if (err instanceof QueryError || err instanceof CursorError) sendProblem(res, 400, err.message);
       else sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);

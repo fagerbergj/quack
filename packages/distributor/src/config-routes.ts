@@ -1,12 +1,18 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
   HttpError,
+  IdempotencyCache,
+  idempotencyKeyOf,
+  ifMatchFails,
   methodNotAllowed,
+  replayIdempotent,
   safeDecode,
   sendError,
+  sendIdempotencyConflict,
   sendProblem,
   serviceHttp,
   tooLarge,
+  weakEtag,
   type ConfigSnapshot,
   type Principal,
   type SecretWrite,
@@ -39,6 +45,7 @@ export type ConfigRoutesOptions = {
   onExtensionChange?: (name: string) => Promise<void>;
   sanitizeError?: (msg: string) => string;
   fetch?: typeof fetch;
+  now?: () => number;
 };
 
 type NpmSearchPackage = {
@@ -177,13 +184,22 @@ async function handleExtensionSearch(url: URL, method: string, res: ServerRespon
   }
 }
 
+function assertConfigIfMatch(req: IncomingMessage, opts: ConfigRoutesOptions): void {
+  if (req.headers['if-match'] === undefined) return;
+  const currentEtag = weakEtag(opts.store.getSnapshot(opts.getLoaded()));
+  if (ifMatchFails(req.headers['if-match'], currentEtag)) {
+    throw new ConfigError(412, 'configuration has changed since ETag was read', { code: 'precondition_failed' });
+  }
+}
+
 async function handleProviderRoute(
-  pathname: string,
+  url: URL,
   method: string,
   req: IncomingMessage,
   res: ServerResponse,
   opts: ConfigRoutesOptions,
 ): Promise<boolean> {
+  const { pathname } = url;
   if (pathname === '/config/providers/test') {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
     const body = await readJsonObject(req);
@@ -196,12 +212,14 @@ async function handleProviderRoute(
   if (!id) throw new ConfigError(400, 'invalid provider id');
   if (method === 'PUT') {
     const body = await readJsonObject(req);
+    assertConfigIfMatch(req, opts);
     const provider = opts.store.upsertProvider(id, body as ProviderUpsertInput);
     await opts.onProviderChange?.(id);
     return http.send(res, 200, { provider }), true;
   }
   if (method === 'DELETE') {
-    if (!opts.store.deleteProvider(id)) return sendProblem(res, 404, `provider ${id} not found`), true;
+    const force = url.searchParams.get('force') === 'true';
+    if (!opts.store.deleteProvider(id, { force })) return sendProblem(res, 404, `provider ${id} not found`), true;
     await opts.onProviderChange?.(id);
     return http.send(res, 200, { ok: true }), true;
   }
@@ -220,12 +238,12 @@ function snapshotSecret(store: ConfigStore, scope: string, key: string): () => v
     return () => store.restoreExtensionConfig(extName, snap);
   }
   const entry = store.listSecrets().find((s) => s.scope === scope && s.key === key);
-  if (!entry) return () => { store.deleteSecret(scope, key); };
+  if (!entry) return () => { store.deleteSecret(scope, key, { force: true }); };
   if (entry.ref.source === 'stored') {
     const prevValue = store.resolveSecret(scope, key);
     return () => {
       if (prevValue !== undefined) store.setSecret(scope, key, { source: 'stored', value: prevValue });
-      else store.deleteSecret(scope, key);
+      else store.deleteSecret(scope, key, { force: true });
     };
   }
   const { source, key: refKey } = entry.ref;
@@ -233,13 +251,13 @@ function snapshotSecret(store: ConfigStore, scope: string, key: string): () => v
 }
 
 async function handleSecretRoute(
-  pathname: string,
+  url: URL,
   method: string,
   req: IncomingMessage,
   res: ServerResponse,
   opts: ConfigRoutesOptions,
 ): Promise<boolean> {
-  const match = /^\/config\/secrets\/([^/]+)\/([^/]+)$/.exec(pathname);
+  const match = /^\/config\/secrets\/([^/]+)\/([^/]+)$/.exec(url.pathname);
   if (!match) return false;
   const scope = safeDecode(match[1]!);
   const key = safeDecode(match[2]!);
@@ -257,8 +275,9 @@ async function handleSecretRoute(
     return http.send(res, 200, { ok: true, ref }), true;
   }
   if (method === 'DELETE') {
+    const force = url.searchParams.get('force') === 'true';
     const rollback = snapshotSecret(opts.store, scope, key);
-    if (!opts.store.deleteSecret(scope, key)) return sendProblem(res, 404, `secret ${scope}/${key} not found`), true;
+    if (!opts.store.deleteSecret(scope, key, { force })) return sendProblem(res, 404, `secret ${scope}/${key} not found`), true;
     try {
       await notifySecretScopeChange(scope, opts);
     } catch (err) {
@@ -283,6 +302,7 @@ async function handleExtensionRoute(
   const name = safeDecode(match[1]!);
   if (!name) throw new ConfigError(400, 'invalid extension name');
   const body = await readJsonObject(req);
+  assertConfigIfMatch(req, opts);
   const prev = opts.store.snapshotExtensionConfig(name);
   const updated = opts.store.setExtensionConfig(name, body as ExtensionConfigPatch, opts.getLoaded());
   try {
@@ -294,28 +314,48 @@ async function handleExtensionRoute(
   return http.send(res, 200, { extension: updated.view }), true;
 }
 
+async function handleRotateKey(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: ConfigRoutesOptions,
+  idempotency: IdempotencyCache,
+): Promise<boolean> {
+  const body = await readJsonObject(req, true);
+  if (body.newKey !== undefined && typeof body.newKey !== 'string') throw new ConfigError(400, 'newKey must be a string');
+  const key = idempotencyKeyOf(req);
+  const hit = key ? idempotency.lookup('POST /config/rotate-key', key, body) : undefined;
+  if (hit?.status === 'conflict') return sendIdempotencyConflict(res), true;
+  if (hit?.status === 'replay') return replayIdempotent(res, hit.response, http.send), true;
+  const payload = { masterKey: opts.store.rotateMasterKey(body.newKey) };
+  if (key && hit?.status === 'miss') idempotency.store('POST /config/rotate-key', key, hit.bodyHash, { status: 200, body: payload });
+  return http.send(res, 200, payload), true;
+}
+
 async function handleStaticConfigRoute(
   pathname: string,
   method: string,
   req: IncomingMessage,
   res: ServerResponse,
   opts: ConfigRoutesOptions,
+  idempotency: IdempotencyCache,
 ): Promise<boolean> {
   if (pathname === '/config') {
     if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-    return http.send(res, 200, opts.store.getSnapshot(opts.getLoaded())), true;
+    const snapshot = opts.store.getSnapshot(opts.getLoaded());
+    res.setHeader('etag', weakEtag(snapshot));
+    return http.send(res, 200, snapshot), true;
   }
   if (pathname === '/config/general') {
     if (method !== 'PATCH') return methodNotAllowed(res, 'PATCH'), true;
-    const general = opts.store.setGeneral((await readJsonObject(req)) as GeneralPatch);
+    const body = await readJsonObject(req);
+    assertConfigIfMatch(req, opts);
+    const general = opts.store.setGeneral(body as GeneralPatch);
     await opts.onGeneralChange?.(general);
     return http.send(res, 200, { general }), true;
   }
   if (pathname === '/config/rotate-key') {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-    const body = await readJsonObject(req, true);
-    if (body.newKey !== undefined && typeof body.newKey !== 'string') throw new ConfigError(400, 'newKey must be a string');
-    return http.send(res, 200, { masterKey: opts.store.rotateMasterKey(body.newKey) }), true;
+    return handleRotateKey(req, res, opts, idempotency);
   }
   if (pathname === '/config/onboarding/complete') {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
@@ -341,13 +381,14 @@ async function dispatchConfigRoute(
   res: ServerResponse,
   opts: ConfigRoutesOptions,
   fetchFn: typeof fetch,
+  idempotency: IdempotencyCache,
 ): Promise<boolean> {
   const { pathname } = url;
   if (pathname === '/extensions/search') return handleExtensionSearch(url, method, res, fetchFn);
-  if (await handleStaticConfigRoute(pathname, method, req, res, opts)) return true;
-  if (await handleProviderRoute(pathname, method, req, res, opts)) return true;
+  if (await handleStaticConfigRoute(pathname, method, req, res, opts, idempotency)) return true;
+  if (await handleProviderRoute(url, method, req, res, opts)) return true;
   if (await handleExtensionRoute(pathname, method, req, res, opts)) return true;
-  if (await handleSecretRoute(pathname, method, req, res, opts)) return true;
+  if (await handleSecretRoute(url, method, req, res, opts)) return true;
   return sendProblem(res, 404, 'not found'), true;
 }
 
@@ -362,6 +403,7 @@ function sendConfigRouteError(res: ServerResponse, err: unknown, method: string,
 /** Creates authenticated HTTP routes for /config/* and /extensions/search; only person and tailnet principals are allowed. */
 export function createConfigRoutes(opts: ConfigRoutesOptions) {
   const fetchFn = opts.fetch ?? fetch;
+  const idempotency = new IdempotencyCache({ now: opts.now });
   return async function configRoutes(req: IncomingMessage, res: ServerResponse, who?: ConfigPrincipal): Promise<boolean> {
     const rawUrl = req.url ?? '/';
     if (rawUrl.startsWith('//')) return sendProblem(res, 400, 'invalid request url'), true;
@@ -380,7 +422,7 @@ export function createConfigRoutes(opts: ConfigRoutesOptions) {
     const method = req.method ?? 'GET';
     if (rejectCsrf(req, res, method)) return true;
     try {
-      return await dispatchConfigRoute(url, method, req, res, opts, fetchFn);
+      return await dispatchConfigRoute(url, method, req, res, opts, fetchFn, idempotency);
     } catch (err) {
       sendConfigRouteError(res, err, method, pathname, opts);
       return true;

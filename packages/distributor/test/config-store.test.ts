@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { loadManifests } from '@quack/runtime/catalog';
 import type { ExtensionManifest } from '@quack/sdk';
-import { openConfigStore, providerApiKeyEnvName } from '../src/config-store.ts';
+import { ConfigError, openConfigStore, providerApiKeyEnvName } from '../src/config-store.ts';
 
 const dirs: string[] = [];
 const makeTempDir = (prefix: string) => {
@@ -401,7 +401,11 @@ test('extension config, file secrets outside dataDir, redactSecrets, and resolve
   assert.equal(overlay.QUACK_EXA_MAX, '12');
   assert.equal(overlay.QUACK_EXA_URL, 'https://api.exa.ai');
 
-  assert.equal(store.deleteProvider('openai'), true);
+  assert.throws(
+    () => store.deleteProvider('openai'),
+    (err: unknown) => err instanceof ConfigError && err.status === 409 && err.extra?.code === 'provider_in_use',
+  );
+  assert.equal(store.deleteProvider('openai', { force: true }), true);
   assert.equal(store.deleteProvider('openai'), false);
   assert.equal(store.resolveSecret('provider:openai', 'apiKey'), undefined);
 
@@ -510,5 +514,72 @@ test('multi-protocol providers persist apis, synthesize deployment apis, and det
   const testRes = await store.testProvider({ id: 'local', baseUrl: 'http://localhost:11436/v1' });
   assert.equal(testRes.ok, true);
   assert.deepEqual(testRes.models.map((m) => [m.id, Boolean(m.decision)]), [['chat-m', false], ['clef', true]]);
+  store.close();
+});
+
+test('deleteProvider and deleteSecret enforce 409 referential integrity unless forced', () => {
+  const dataDir = makeTempDir('quack-cfg-refint-');
+  const store = openConfigStore({ dataDir, manifests: SAMPLE_MANIFESTS, env: {} });
+
+  store.upsertProvider('primary', {
+    baseUrl: 'https://primary.example/v1',
+    apiKey: { source: 'stored', value: 'sk-primary-1111' },
+  });
+  store.upsertProvider('backup', {
+    baseUrl: 'https://backup.example/v1',
+    apiKey: { source: 'stored', value: 'sk-backup-2222' },
+  });
+  store.setGeneral({ defaultModel: 'primary/m1', fallbackModel: 'backup/m2' });
+  store.setExtensionConfig('exa', { secrets: { apiKey: { source: 'stored', value: 'exa-key-3333' } } });
+  store.setSecret('custom', 'free', { source: 'stored', value: 'free-val-4444' });
+
+  // Provider referenced by defaultModel or fallbackModel throws 409 provider_in_use naming the field.
+  assert.throws(
+    () => store.deleteProvider('primary'),
+    (err: unknown) => err instanceof ConfigError
+      && err.status === 409
+      && err.extra?.code === 'provider_in_use'
+      && /defaultModel/.test(err.message),
+  );
+  assert.throws(
+    () => store.deleteProvider('backup'),
+    (err: unknown) => err instanceof ConfigError
+      && err.status === 409
+      && err.extra?.code === 'provider_in_use'
+      && /fallbackModel/.test(err.message),
+  );
+
+  // Provider referencing both fields names both.
+  store.setGeneral({ fallbackModel: 'primary/m2' });
+  assert.throws(
+    () => store.deleteProvider('primary'),
+    (err: unknown) => err instanceof ConfigError
+      && err.status === 409
+      && err.extra?.code === 'provider_in_use'
+      && /defaultModel/.test(err.message)
+      && /fallbackModel/.test(err.message),
+  );
+
+  // Active provider apiKey and declared extension secret throw 409 secret_in_use unless forced.
+  assert.throws(
+    () => store.deleteSecret('provider:primary', 'apiKey'),
+    (err: unknown) => err instanceof ConfigError && err.status === 409 && err.extra?.code === 'secret_in_use',
+  );
+  assert.throws(
+    () => store.deleteSecret('ext:exa', 'apiKey'),
+    (err: unknown) => err instanceof ConfigError && err.status === 409 && err.extra?.code === 'secret_in_use',
+  );
+
+  // Unreferenced custom secret and non-existent targets behave normally.
+  assert.equal(store.deleteSecret('custom', 'free'), true);
+  assert.equal(store.deleteSecret('provider:missing', 'apiKey'), false);
+  assert.equal(store.deleteProvider('missing'), false);
+
+  // Forced deletion bypasses referential integrity checks.
+  assert.equal(store.deleteSecret('provider:primary', 'apiKey', { force: true }), true);
+  assert.equal(store.deleteSecret('ext:exa', 'apiKey', { force: true }), true);
+  assert.equal(store.deleteProvider('primary', { force: true }), true);
+  assert.equal(store.deleteProvider('backup'), true, 'unreferenced provider deletes without force');
+
   store.close();
 });
