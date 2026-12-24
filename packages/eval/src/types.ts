@@ -573,6 +573,57 @@ export type AbJudgeRunReport = {
   cases: AbJudgeCaseResult[];
 };
 
+export type ConfusionMatrix = Record<AbWinner, Record<AbWinner, number>>;
+
+export type AgreementMetrics = {
+  pairedCount: number;
+  humanCount: number;
+  llmCount: number;
+  observedAgreement: number | null;
+  expectedAgreement: number | null;
+  kappa: number | null;
+  confusionMatrix: ConfusionMatrix;
+};
+
+export type AgreementReport = AgreementMetrics & {
+  byJudge: Record<string, AgreementMetrics>;
+};
+
+export type AbJobStatus = 'running' | 'succeeded' | 'failed';
+
+export type AbJobProgress = {
+  total: number;
+  completed: number;
+  evaluated: number;
+  skipped: number;
+  errors: number;
+};
+
+export type AbJudgeJob = {
+  id: string;
+  status: AbJobStatus;
+  leftRunId: string;
+  rightRunId: string;
+  judgeModel: string;
+  progress: AbJobProgress;
+  result?: AbJudgeRunReport;
+  error?: string;
+  createdAt: string;
+  finishedAt?: string;
+};
+
+export type PageCursor = { k: string; id: string };
+
+export type IdempotencyRecord = {
+  scope: string;
+  key: string;
+  requestHash: string;
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+  createdAt: string;
+};
+
 export type DashboardArm = {
   runId: string;
   name: string;

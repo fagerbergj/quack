@@ -242,8 +242,11 @@ test('config routes handle CRUD, write-only secrets, key rotation, onboarding, e
   assert.ok(!expText.includes(apiKey));
   assert.ok(!expText.includes(secretToken));
 
-  // DELETE /config/providers/:id
-  const del1 = await api('http://x/config/providers/local', { method: 'DELETE' });
+  // DELETE /config/providers/:id — blocked with 409 while referenced by defaultModel, succeeds with ?force=true.
+  const delBlocked = await api('http://x/config/providers/local', { method: 'DELETE' });
+  assert.equal(delBlocked.status, 409);
+  assert.equal(((await delBlocked.json()) as { code: string }).code, 'provider_in_use');
+  const del1 = await api('http://x/config/providers/local?force=true', { method: 'DELETE' });
   assert.equal(del1.status, 200);
   const del2 = await api('http://x/config/providers/local', { method: 'DELETE' });
   assert.equal(del2.status, 404);
@@ -554,8 +557,12 @@ test('config routes roll back PUT and DELETE /config/secrets/:scope/:key when no
   assert.equal(badOverwrite.status, 500);
   assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_2222');
 
+  const blockedDelete = await api('http://x/config/secrets/ext:github/token', { method: 'DELETE' });
+  assert.equal(blockedDelete.status, 409);
+  assert.equal(((await blockedDelete.json()) as { code: string }).code, 'secret_in_use');
+
   extErr = new ConfigError(422, 'cannot drop active token');
-  const badDelete = await api('http://x/config/secrets/ext:github/token', { method: 'DELETE' });
+  const badDelete = await api('http://x/config/secrets/ext:github/token?force=true', { method: 'DELETE' });
   assert.equal(badDelete.status, 422);
   assert.equal(store.resolveSecret('ext:github', 'token'), 'ghp_good_2222');
 
@@ -582,6 +589,121 @@ test('config routes roll back PUT and DELETE /config/secrets/:scope/:key when no
   assert.equal(store.resolveSecret('provider:local', 'apiKey'), 'from-env');
   const envEntry = store.listSecrets().find((s) => s.scope === 'provider:local' && s.key === 'apiKey');
   assert.equal(envEntry?.ref.source, 'env');
+
+  store.close();
+});
+
+test('config routes support ETag/If-Match 412, Idempotency-Key on rotate-key, and 409/?force=true referential integrity', async () => {
+  const dataDir = makeTempDir('quack-cfg-precond-');
+  let nowMs = 10_000;
+  const store = openConfigStore({ dataDir, manifests: MANIFESTS, env: {}, now: () => new Date(nowMs) });
+  const routes = createConfigRoutes({ store, getLoaded: () => new Set(['github']), now: () => nowMs });
+  const api = makeClient(routes, PERSON);
+
+  // GET /config returns a deterministic weak ETag.
+  const g1 = await api('http://x/config');
+  assert.equal(g1.status, 200);
+  const etag1 = g1.headers.get('etag');
+  assert.ok(etag1 && etag1.startsWith('W/"'));
+
+  // Stale If-Match returns 412 RFC 9457 Problem JSON without mutating state.
+  const staleGen = await api('http://x/config/general', {
+    method: 'PATCH',
+    headers: { ...JSON_HEADERS, 'if-match': 'W/"stale-etag"' },
+    body: JSON.stringify({ defaultPermissions: 'ask' }),
+  });
+  assert.equal(staleGen.status, 412);
+  assert.equal(staleGen.headers.get('content-type'), 'application/problem+json');
+  assert.equal(((await staleGen.json()) as { code: string }).code, 'precondition_failed');
+  assert.equal(store.getSnapshot().general.defaultPermissions, 'auto');
+
+  // Matching If-Match succeeds on PATCH /config/general and changes the ETag.
+  const okGen = await api('http://x/config/general', {
+    method: 'PATCH',
+    headers: { ...JSON_HEADERS, 'if-match': etag1 },
+    body: JSON.stringify({ defaultModel: 'local/qwen', defaultPermissions: 'ask' }),
+  });
+  assert.equal(okGen.status, 200);
+  const etag2 = (await api('http://x/config')).headers.get('etag')!;
+  assert.notEqual(etag2, etag1);
+
+  // PUT /config/providers/:id rejects stale If-Match (412) and accepts current ETag.
+  const staleProv = await api('http://x/config/providers/local', {
+    method: 'PUT',
+    headers: { ...JSON_HEADERS, 'if-match': etag1 },
+    body: JSON.stringify({ baseUrl: 'https://llm.local/v1', apiKey: { source: 'stored', value: 'sk-local-1234' } }),
+  });
+  assert.equal(staleProv.status, 412);
+  assert.equal(store.getSnapshot().providers.length, 0);
+
+  const okProv = await api('http://x/config/providers/local', {
+    method: 'PUT',
+    headers: { ...JSON_HEADERS, 'if-match': etag2 },
+    body: JSON.stringify({ baseUrl: 'https://llm.local/v1', apiKey: { source: 'stored', value: 'sk-local-1234' } }),
+  });
+  assert.equal(okProv.status, 200);
+  const etag3 = (await api('http://x/config')).headers.get('etag')!;
+
+  // PATCH /config/extensions/:name rejects stale If-Match (412) and accepts wildcard *.
+  const staleExt = await api('http://x/config/extensions/github', {
+    method: 'PATCH',
+    headers: { ...JSON_HEADERS, 'if-match': etag1 },
+    body: JSON.stringify({ values: { owner: 'alice' } }),
+  });
+  assert.equal(staleExt.status, 412);
+  const okExt = await api('http://x/config/extensions/github', {
+    method: 'PATCH',
+    headers: { ...JSON_HEADERS, 'if-match': '*' },
+    body: JSON.stringify({ values: { owner: 'alice' } }),
+  });
+  assert.equal(okExt.status, 200);
+  assert.notEqual((await api('http://x/config')).headers.get('etag'), etag3);
+
+  // Referential integrity on active provider secret DELETE: 409 without force, 200 with ?force=true.
+  const sec409 = await api('http://x/config/secrets/provider:local/apiKey', { method: 'DELETE' });
+  assert.equal(sec409.status, 409);
+  assert.equal(sec409.headers.get('content-type'), 'application/problem+json');
+  assert.equal(((await sec409.json()) as { code: string }).code, 'secret_in_use');
+  assert.equal((await api('http://x/config/secrets/provider:local/apiKey?force=true', { method: 'DELETE' })).status, 200);
+
+  // POST /config/rotate-key replays identical retries with Idempotency-Replayed: true and rejects payload mismatch with 409.
+  const rot1 = await api('http://x/config/rotate-key', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'rot-1' },
+    body: '{}',
+  });
+  assert.equal(rot1.status, 200);
+  assert.equal(rot1.headers.get('idempotency-replayed'), null);
+  assert.equal(((await rot1.json()) as { masterKey: { keyVersion: number } }).masterKey.keyVersion, 2);
+
+  const rotReplay = await api('http://x/config/rotate-key', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'rot-1' },
+    body: '{}',
+  });
+  assert.equal(rotReplay.status, 200);
+  assert.equal(rotReplay.headers.get('idempotency-replayed'), 'true');
+  assert.equal(((await rotReplay.json()) as { masterKey: { keyVersion: number } }).masterKey.keyVersion, 2);
+
+  const rotConflict = await api('http://x/config/rotate-key', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'rot-1' },
+    body: JSON.stringify({ newKey: 'a'.repeat(64) }),
+  });
+  assert.equal(rotConflict.status, 409);
+  assert.equal(rotConflict.headers.get('content-type'), 'application/problem+json');
+  assert.equal(((await rotConflict.json()) as { code: string }).code, 'idempotency_conflict');
+
+  // After TTL expires, the same key performs a fresh rotation.
+  nowMs += 16 * 60_000;
+  const rotAfterTtl = await api('http://x/config/rotate-key', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'rot-1' },
+    body: '{}',
+  });
+  assert.equal(rotAfterTtl.status, 200);
+  assert.equal(rotAfterTtl.headers.get('idempotency-replayed'), null);
+  assert.equal(((await rotAfterTtl.json()) as { masterKey: { keyVersion: number } }).masterKey.keyVersion, 3);
 
   store.close();
 });

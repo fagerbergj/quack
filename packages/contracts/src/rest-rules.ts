@@ -28,10 +28,150 @@ const house: RulesetDefinition = {
 
 export type Finding = { code: string; message: string; path: string };
 
-/** Spectral findings at error severity for an OpenAPI document. */
+type Obj = Record<string, unknown>;
+type WalkCtx = { doc: Obj; is31: boolean; out: Finding[] };
+
+const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const esc = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
+const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'] as const;
+const SCHEMA_MAPS = ['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'] as const;
+const SCHEMA_SINGLE = ['items', 'additionalProperties', 'unevaluatedProperties', 'unevaluatedItems', 'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'contentSchema'] as const;
+const SCHEMA_LISTS = ['allOf', 'anyOf', 'oneOf', 'prefixItems'] as const;
+const BRANCH_LISTS = ['allOf', 'anyOf', 'oneOf'] as const;
+// Matches multi-word PascalCase component identifiers while excluding single-word and uppercase-prefix HTTP headers like ETag.
+const PASCAL_HEADER = /^[A-Z][a-z]+(?:[A-Z][a-z0-9]+)+$/;
+
+function eachEntry(map: unknown, fn: (key: string, value: unknown) => void): void {
+  if (!isObj(map)) return;
+  for (const [k, v] of Object.entries(map)) fn(k, v);
+}
+
+function resolveLocalRef(doc: Obj, ref: string): Obj | undefined {
+  if (!ref.startsWith('#/')) return undefined;
+  let cur: unknown = doc;
+  for (const part of ref.slice(2).split('/')) {
+    if (!isObj(cur)) return undefined;
+    cur = cur[part.replaceAll('~1', '/').replaceAll('~0', '~')];
+  }
+  return isObj(cur) ? cur : undefined;
+}
+
+function collectBranchProps(node: unknown, doc: Obj, out: Set<string>, seen: Set<unknown>): void {
+  if (!isObj(node) || seen.has(node)) return;
+  seen.add(node);
+  if (typeof node.$ref === 'string') collectBranchProps(resolveLocalRef(doc, node.$ref), doc, out, seen);
+  eachEntry(node.properties, (k) => out.add(k));
+  if (Array.isArray(node.required)) for (const k of node.required) if (typeof k === 'string') out.add(k);
+  for (const key of BRANCH_LISTS) {
+    if (Array.isArray(node[key])) for (const sub of node[key]) collectBranchProps(sub, doc, out, seen);
+  }
+}
+
+function compilePatterns(raw: unknown): RegExp[] {
+  const out: RegExp[] = [];
+  eachEntry(raw, (key) => {
+    try { out.push(new RegExp(key)); } catch { /* ignore invalid patternProperties regex */ }
+  });
+  return out;
+}
+
+function uncoveredAllOfProps(s: Obj, doc: Obj): string[] {
+  const fromBranches = new Set<string>();
+  const seen = new Set<unknown>([s]);
+  for (const branch of s.allOf as unknown[]) collectBranchProps(branch, doc, fromBranches, seen);
+  const sibling = isObj(s.properties) ? s.properties : undefined;
+  const patterns = compilePatterns(s.patternProperties);
+  return [...fromBranches].filter((k) => !(sibling && Object.hasOwn(sibling, k)) && !patterns.some((re) => re.test(k)));
+}
+
+function checkSchema(s: Obj, at: string, ctx: WalkCtx): void {
+  if (ctx.is31 && typeof s.nullable === 'boolean') {
+    ctx.out.push({ code: 'quack-oas31-no-nullable', message: 'OpenAPI 3.1 removes the "nullable" keyword; use type: ["<type>", "null"] or oneOf with { type: "null" }.', path: `${at}/nullable` });
+  }
+  if (Array.isArray(s.type) && s.type.includes('null') && Array.isArray(s.enum) && !s.enum.includes(null)) {
+    ctx.out.push({ code: 'quack-nullable-enum-includes-null', message: 'Schema type includes "null" but enum does not include null; add null to enum so null values validate.', path: `${at}/enum` });
+  }
+  if (Array.isArray(s.allOf) && s.allOf.length > 0 && s.additionalProperties === false) {
+    const uncovered = uncoveredAllOfProps(s, ctx.doc);
+    if (uncovered.length > 0) {
+      const sample = uncovered.length > 3 ? `${uncovered.slice(0, 3).join(', ')}, ...` : uncovered.join(', ');
+      ctx.out.push({ code: 'quack-allof-additional-properties', message: `additionalProperties: false rejects properties from allOf (${sample}); use unevaluatedProperties: false instead.`, path: `${at}/additionalProperties` });
+    }
+  }
+}
+
+function walkSchema(node: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(node)) return;
+  checkSchema(node, at, ctx);
+  for (const k of SCHEMA_MAPS) eachEntry(node[k], (n, c) => walkSchema(c, `${at}/${k}/${esc(n)}`, ctx));
+  for (const k of SCHEMA_SINGLE) walkSchema(node[k], `${at}/${k}`, ctx);
+  for (const k of SCHEMA_LISTS) if (Array.isArray(node[k])) for (const [i, c] of node[k].entries()) walkSchema(c, `${at}/${k}/${i}`, ctx);
+}
+
+function walkContent(container: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(container)) return;
+  eachEntry(container.content, (media, item) => {
+    if (isObj(item)) walkSchema(item.schema, `${at}/content/${esc(media)}/schema`, ctx);
+  });
+}
+
+function walkParamOrHeader(item: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(item)) return;
+  walkSchema(item.schema, `${at}/schema`, ctx);
+  walkContent(item, at, ctx);
+}
+
+function walkResponse(resp: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(resp)) return;
+  walkContent(resp, at, ctx);
+  eachEntry(resp.headers, (name, header) => {
+    const headerAt = `${at}/headers/${esc(name)}`;
+    if (PASCAL_HEADER.test(name)) {
+      ctx.out.push({ code: 'quack-response-header-wire-names', message: `Response header key "${name}" looks like a PascalCase component identifier; use the HTTP wire header name (e.g. Cache-Control).`, path: headerAt });
+    }
+    walkParamOrHeader(header, headerAt, ctx);
+  });
+}
+
+function walkOperation(op: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(op)) return;
+  if (Array.isArray(op.parameters)) for (const [i, p] of op.parameters.entries()) walkParamOrHeader(p, `${at}/parameters/${i}`, ctx);
+  walkContent(op.requestBody, `${at}/requestBody`, ctx);
+  eachEntry(op.responses, (status, r) => walkResponse(r, `${at}/responses/${esc(status)}`, ctx));
+  eachEntry(op.callbacks, (cb, map) => eachEntry(map, (expr, pi) => walkPathItem(pi, `${at}/callbacks/${esc(cb)}/${esc(expr)}`, ctx)));
+}
+
+function walkPathItem(item: unknown, at: string, ctx: WalkCtx): void {
+  if (!isObj(item)) return;
+  if (Array.isArray(item.parameters)) for (const [i, p] of item.parameters.entries()) walkParamOrHeader(p, `${at}/parameters/${i}`, ctx);
+  for (const m of METHODS) walkOperation(item[m], `${at}/${m}`, ctx);
+}
+
+function walkComponents(comp: Obj, ctx: WalkCtx): void {
+  eachEntry(comp.schemas, (n, s) => walkSchema(s, `/components/schemas/${esc(n)}`, ctx));
+  eachEntry(comp.parameters, (n, p) => walkParamOrHeader(p, `/components/parameters/${esc(n)}`, ctx));
+  eachEntry(comp.headers, (n, h) => walkParamOrHeader(h, `/components/headers/${esc(n)}`, ctx));
+  eachEntry(comp.requestBodies, (n, rb) => walkContent(rb, `/components/requestBodies/${esc(n)}`, ctx));
+  eachEntry(comp.responses, (n, r) => walkResponse(r, `/components/responses/${esc(n)}`, ctx));
+  eachEntry(comp.pathItems, (n, pi) => walkPathItem(pi, `/components/pathItems/${esc(n)}`, ctx));
+  eachEntry(comp.callbacks, (n, map) => eachEntry(map, (expr, pi) => walkPathItem(pi, `/components/callbacks/${esc(n)}/${esc(expr)}`, ctx)));
+}
+
+// Structural OAS 3.1 author checks that walk real schema and response-header slots without matching example data or property names.
+function lintAuthorRules(document: unknown): Finding[] {
+  if (!isObj(document)) return [];
+  const ctx: WalkCtx = { doc: document, is31: typeof document.openapi === 'string' && document.openapi.startsWith('3.1.'), out: [] };
+  eachEntry(document.paths, (p, pi) => walkPathItem(pi, `/paths/${esc(p)}`, ctx));
+  eachEntry(document.webhooks, (w, pi) => walkPathItem(pi, `/webhooks/${esc(w)}`, ctx));
+  if (isObj(document.components)) walkComponents(document.components, ctx);
+  return ctx.out;
+}
+
+/** Spectral and OpenAPI 3.1 author lint findings at error severity for an OpenAPI document. */
 export async function lintOpenApi(document: unknown): Promise<Finding[]> {
   const spectral = new Spectral();
   spectral.setRuleset(house);
   const results = await spectral.run(new Document(JSON.stringify(document), Parsers.Json));
-  return results.filter((r) => r.severity === 0).map((r) => ({ code: String(r.code), message: r.message, path: `/${r.path.join('/')}` }));
+  const spectralFindings = results.filter((r) => r.severity === 0).map((r) => ({ code: String(r.code), message: r.message, path: `/${r.path.join('/')}` }));
+  return [...spectralFindings, ...lintAuthorRules(document)];
 }

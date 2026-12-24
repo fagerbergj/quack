@@ -799,8 +799,36 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     return writeSecretUnchecked(scope, key, write);
   }
 
-  function deleteSecret(scope: string, key: string): boolean {
-    return Number(deleteSecretStmt.run(scope, key).changes) > 0;
+  function assertSecretNotInUse(scope: string, key: string): void {
+    if (scope.startsWith('provider:')) {
+      const providerId = scope.slice('provider:'.length);
+      if ((key === 'apiKey' || key === 'api_key') && getProviderStmt.get(providerId)) {
+        throw new ConfigError(409, `secret "${scope}/${key}" is in use by provider "${providerId}"`, {
+          code: 'secret_in_use',
+          referencedBy: [`provider:${providerId}`],
+        });
+      }
+      return;
+    }
+    if (scope.startsWith('ext:')) {
+      const extName = scope.slice('ext:'.length);
+      const manifest = getManifests().find((m) => m.name === extName);
+      const field = manifest?.configSchema?.find((f) => f.key === key && f.kind === 'secret');
+      if (field) {
+        throw new ConfigError(409, `secret "${scope}/${key}" is in use by extension "${extName}" (${field.key})`, {
+          code: 'secret_in_use',
+          referencedBy: [`ext:${extName}.${field.key}`],
+        });
+      }
+    }
+  }
+
+  function deleteSecret(scope: string, key: string, deleteOpts: { force?: boolean } = {}): boolean {
+    return withTransaction(db, () => {
+      if (!getSecretStmt.get(scope, key)) return false;
+      if (!deleteOpts.force) assertSecretNotInUse(scope, key);
+      return Number(deleteSecretStmt.run(scope, key).changes) > 0;
+    });
   }
 
   function getGeneral(): ConfigSnapshot['general'] {
@@ -850,8 +878,26 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     return toProviderView(getProviderStmt.get(id) as ProviderRow);
   }
 
-  function deleteProvider(id: string): boolean {
+  function providerReferences(id: string): string[] {
+    const general = getGeneral();
+    const refs: string[] = [];
+    if (general.defaultModel?.startsWith(`${id}/`)) refs.push('defaultModel');
+    if (general.fallbackModel?.startsWith(`${id}/`)) refs.push('fallbackModel');
+    return refs;
+  }
+
+  function deleteProvider(id: string, deleteOpts: { force?: boolean } = {}): boolean {
     return withTransaction(db, () => {
+      if (!getProviderStmt.get(id)) return false;
+      if (!deleteOpts.force) {
+        const refs = providerReferences(id);
+        if (refs.length > 0) {
+          throw new ConfigError(409, `provider "${id}" is in use by general.${refs.join(', general.')}`, {
+            code: 'provider_in_use',
+            referencedBy: refs,
+          });
+        }
+      }
       const removed = Number(deleteProviderStmt.run(id).changes) > 0;
       deleteSecretStmt.run(`provider:${id}`, 'apiKey');
       return removed;
