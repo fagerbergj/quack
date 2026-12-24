@@ -20,7 +20,7 @@ export type ServiceConfig = {
   issueBase?: Record<string, string>;
   /** Where PR states persist; without it they live in memory and are re-read after a restart. */
   statesFile?: string;
-  /** Emits typed, trust-tagged GitHub domain events onto the distributor event stream for `@quack/schedules` triggers. */
+  /** Emits typed, trust-tagged GitHub domain events onto the distributor event stream for `@quack/automations` triggers. */
   emit?: AppContext['emit'];
   /** Optional public Quack UI origin used to link GitHub plan comments back to Plan Studio. */
   publicBaseUrl?: string;

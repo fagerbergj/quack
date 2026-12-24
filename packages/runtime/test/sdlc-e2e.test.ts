@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { after, test } from 'node:test';
 import { appStream } from '@quack/distributor';
 import { createGithubService, type GithubApp } from '@quack/github';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { serveApp } from '@quack/sdk';
 
 const cleanups: Array<() => void> = [];
@@ -43,13 +43,13 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
     return { ok: true, status: 202, json: async () => ({}) };
   }) as unknown as typeof fetch;
 
-  const stream = appStream(async () => new Set(['github', 'schedules']));
-  const schedules = createSchedulesService({
+  const stream = appStream(async () => new Set(['github', 'automations']));
+  const schedules = createAutomationsService({
     distributorUrl: 'http://distributor',
     dbPath: ':memory:',
     now: () => new Date('2026-12-12T00:00:00Z'),
     fetch: fetchStub,
-    subscribe: stream.subscriber('schedules', ['*']),
+    subscribe: stream.subscriber('automations', ['*']),
     jobs: {
       'sdlc/issue-plan': {
         agent: 'quack',
@@ -132,7 +132,7 @@ test('end-to-end event-driven SDLC loop: issue -> plan -> approve -> PR link -> 
   assert.equal(submissions[1]!.key, 'impl:acme/widgets#10');
   assert.match(submissions[1]!.input, /Plan v1 approved/);
 
-  // 3. Implementer delivers `github.pr` #42 -> schedules auto-links `pr:acme/widgets#42 -> impl:acme/widgets#10`.
+  // 3. Implementer delivers `github.pr` #42 -> automations auto-links `pr:acme/widgets#42 -> impl:acme/widgets#10`.
   await stream.publish('impl:acme/widgets#10', [{ seq: 3, id: 'artifact:github.pr:1:delivered', at: 3, type: 'artifact.delivered', data: { kind: 'github.pr', version: 1, where: 'Opened', link: 'https://github.com/acme/widgets/pull/42' } }]);
   await flushMicrotasks();
 
@@ -203,12 +203,12 @@ test('artifact-driven PR delivery triggers review with propagated trust and CI f
     return { ok: true, status: 202, json: async () => ({}) };
   }) as unknown as typeof fetch;
 
-  const stream = appStream(async () => new Set(['github', 'schedules']), async (key) => (key.includes('acme/widgets') ? 'public' : 'private'));
-  const schedules = createSchedulesService({
+  const stream = appStream(async () => new Set(['github', 'automations']), async (key) => (key.includes('acme/widgets') ? 'public' : 'private'));
+  const schedules = createAutomationsService({
     distributorUrl: 'http://distributor',
     dbPath: ':memory:',
     fetch: fetchStub,
-    subscribe: stream.subscriber('schedules', ['*']),
+    subscribe: stream.subscriber('automations', ['*']),
     jobs: {
       'sdlc/pr-delivered-review': {
         agent: 'quack',
@@ -273,12 +273,12 @@ test('Dependabot PR CI automation routes green to review without label and red t
     },
   };
 
-  const stream = appStream(async () => new Set(['github', 'schedules']));
-  const schedules = createSchedulesService({
+  const stream = appStream(async () => new Set(['github', 'automations']));
+  const schedules = createAutomationsService({
     distributorUrl: 'http://distributor',
     dbPath: ':memory:',
     fetch: fetchStub,
-    subscribe: stream.subscriber('schedules', ['*']),
+    subscribe: stream.subscriber('automations', ['*']),
     jobs: {
       'sdlc/dependabot-review': {
         agent: 'quack',
@@ -397,7 +397,7 @@ async function startAutoMergeHarness(sha: string): Promise<AutoMergeFixture> {
     },
   };
 
-  const stream = appStream(async () => new Set(['github', 'schedules']));
+  const stream = appStream(async () => new Set(['github', 'automations']));
   const gh = createGithubService(ghApp, {
     webhookSecret: SECRET,
     distributorUrl: 'http://distributor',
@@ -406,10 +406,10 @@ async function startAutoMergeHarness(sha: string): Promise<AutoMergeFixture> {
   });
   cleanups.push(() => { gh.stop(); });
   const mergeParams = { owner: '{{owner}}', repo: '{{repo}}', number: '{{number}}', headSha: '{{headSha}}', method: 'squash' };
-  const schedules = createSchedulesService({
+  const schedules = createAutomationsService({
     distributorUrl: 'http://distributor',
     dbPath: ':memory:',
-    subscribe: stream.subscriber('schedules', ['*']),
+    subscribe: stream.subscriber('automations', ['*']),
     invokeAction: async (action, params, ctx) => gh.invokeAction!(action.slice('github.'.length), params, ctx),
     jobs: {
       'sdlc/dependabot-auto-merge': {

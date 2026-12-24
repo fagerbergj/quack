@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { Artifacts, primeSessionEndpoint, serveApp } from '@quack/sdk';
 import { readSession } from '@quack/eval';
 import { buildEvidence } from '@quack/judge';
@@ -209,11 +209,11 @@ test('with a news source the conflict, original-source and context checks are sc
 });
 
 test('the schedules service lists one daily run after the snapshot, replaced by the next week and removed outside the season', async () => {
-  const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
+  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const list = async () => (await (await fetch(url)).json()).schedules;
+  const list = async () => (await (await fetch(url)).json()).automations;
   const stateOf = (state: object) => createSleeperClient({ fetch: (async () => new Response(JSON.stringify(state))) as unknown as typeof fetch });
   try {
     const regular = (week: number) => stateOf({ week, season: '2026', season_type: 'regular' });
@@ -278,9 +278,9 @@ test('the trends workflow reads the service through the endpoint primed when it 
 
 test('the page routes answer the configured league and start its lineup job', async () => {
   const calls: string[] = [];
-  const listing = { schedules: [{ id: 'sleeper/waivers/L1', nextRun: '2026-11-03T20:00:00.000Z' }, { id: 'sleeper/digest/L1/9/recap', nextRun: '2026-11-03T06:15:00.000Z' }, { id: 'sleeper/waivers/OTHER', nextRun: '2026-11-03T01:00:00.000Z' }, { id: 'sleeper/lineup/L1/9/wed', nextRun: null }] };
-  const fake = (async (u: string) => (calls.push(u), new Response(u.startsWith('http://sched') ? JSON.stringify(listing) : '{}', { status: 202 }))) as unknown as typeof fetch;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', schedules: { url: 'http://sched', fetch: fake }, fetch: fake, now: () => new Date(AT) }));
+  const listing = { automations: [{ id: 'sleeper/waivers/L1', nextRun: '2026-11-03T20:00:00.000Z' }, { id: 'sleeper/digest/L1/9/recap', nextRun: '2026-11-03T06:15:00.000Z' }, { id: 'sleeper/waivers/OTHER', nextRun: '2026-11-03T01:00:00.000Z' }, { id: 'sleeper/lineup/L1/9/wed', nextRun: null }] };
+  const fake = (async (u: string) => (calls.push(u), new Response(u.startsWith('http://auto') ? JSON.stringify(listing) : '{}', { status: 202 }))) as unknown as typeof fetch;
+  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', automations: { url: 'http://auto', fetch: fake }, fetch: fake, now: () => new Date(AT) }));
   await new Promise<void>((r) => service.listen(0, r));
   const call = (path: string, method = 'GET') => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method, headers: { authorization: 'Bearer t' } });
   try {

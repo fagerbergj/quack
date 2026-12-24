@@ -50,7 +50,7 @@ test('the single shipped quack bundle runs in public trust environment with zero
   for (const name of ['submit_contract', 'propose_contract', 'read_guide', 'ask_design_question', 'submit_mockup']) {
     assert.ok(pubNames.includes(name), `public co-artifact tool ${name} in ${pubNames.join(', ')}`);
   }
-  for (const forbidden of ['gmail_search', 'start', 'read_session', 'schedules_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
+  for (const forbidden of ['gmail_search', 'start', 'read_session', 'automations_list', 'remarkable_list']) assert.ok(!pubNames.includes(forbidden));
 
   const dir = mkdtempSync(join(tmpdir(), 'quack-public-env-open-'));
   try {
@@ -126,12 +126,12 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.equal(new Set(extNames).size, extNames.length, `duplicate extension names: ${extNames.join(', ')}`);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'artifact_schema', 'ask_design_question', 'ask_question', 'bash',
+    'artifact_schema', 'ask_design_question', 'ask_question', 'automations_delete', 'automations_list', 'automations_upsert', 'bash',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
     'checkout_pr', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_ack', 'doctor_evidence', 'doctor_probe', 'doctor_scan', 'doctor_summary', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
     'google_accounts', 'list_sessions', 'load_skill', 'propose_contract',
     'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
-    'schedules_delete', 'schedules_list', 'schedules_upsert', 'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message',
+    'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message',
     'sleeper_info', 'sleeper_run_job', 'sleeper_snapshots', 'start', 'stop_session', 'subagent', 'submit_contract', 'submit_mockup', 'submit_plan', 'submit_report', 'submit_review', 'tool_search',
     'web_fetch', 'web_search', 'write',
   ]);
@@ -139,7 +139,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
   // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
   for (const name of [
     'checkout_pr', 'checkout_task', 'deliver', 'dependabot_alerts', 'dismiss_dependabot_alert', 'doctor_summary', 'doctor_evidence', 'doctor_probe', 'doctor_scan', 'doctor_ack', 'submit_review', 'submit_plan',
-    'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'list_sessions', 'search_sessions', 'search_tool_results', 'schedules_list', 'schedules_upsert',
+    'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'list_sessions', 'search_sessions', 'search_tool_results', 'automations_list', 'automations_upsert',
     'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest',
     'web_search', 'ask_design_question', 'ask_question', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',
   ]) {

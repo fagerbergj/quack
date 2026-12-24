@@ -201,8 +201,8 @@ test('sessionClient and trendsFromEnv load without a primed session endpoint for
 
 test('upcoming runs follow the schedules pages to the last', async () => {
   const pages: Record<string, unknown> = {
-    '': { schedules: [{ id: 'sleeper/trends/L1', nextRun: '2026-11-02T09:00:00Z' }, { id: 'sleeper/trends/L2', nextRun: '2026-11-01T09:00:00Z' }], nextPageToken: 't2' },
-    t2: { schedules: [{ id: 'sleeper/lineup/L1/9/a', nextRun: '2026-11-01T17:00:00Z' }] },
+    '': { automations: [{ id: 'sleeper/trends/L1', nextRun: '2026-11-02T09:00:00Z' }, { id: 'sleeper/trends/L2', nextRun: '2026-11-01T09:00:00Z' }], nextPageToken: 't2' },
+    t2: { automations: [{ id: 'sleeper/lineup/L1/9/a', nextRun: '2026-11-01T17:00:00Z' }] },
   };
   const requested: string[] = [];
   const schedulesFetch = (async (url: string) => {
@@ -211,7 +211,7 @@ test('upcoming runs follow the schedules pages to the last', async () => {
     return new Response(JSON.stringify(pages[q.get('pageToken') ?? '']));
   }) as unknown as typeof fetch;
   const client = createSleeperClient({ fetch: double().doFetch, now: () => 0 });
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client, league: 'L1', schedules: { url: 'http://s', fetch: schedulesFetch } }));
+  const service = serveApp(createSleeperService({ dbPath: ':memory:', client, league: 'L1', automations: { url: 'http://s', fetch: schedulesFetch } }));
   await new Promise<void>((r) => service.listen(0, r));
   try {
     const { runs } = await (await fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}/schedule`)).json();

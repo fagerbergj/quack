@@ -25,9 +25,9 @@ test('sleeper service exposes /mcp for league info, snapshots, and on-demand job
     league: 'lg-1',
     owner: 'user-1',
     distributorUrl: 'http://dist.test',
-    schedules: {
-      url: 'http://sched.test/',
-      fetch: (async () => new Response(JSON.stringify({ schedules: [{ id: 'sleeper/lineup/lg-1/sun', nextRun: '2026-12-13T17:00:00Z' }] }), { status: 200 })) as unknown as typeof fetch,
+    automations: {
+      url: 'http://auto.test/',
+      fetch: (async () => new Response(JSON.stringify({ automations: [{ id: 'sleeper/lineup/lg-1/sun', nextRun: '2026-12-13T17:00:00Z' }] }), { status: 200 })) as unknown as typeof fetch,
     },
     fetch: (async (input: RequestInfo | URL) => {
       submitted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);

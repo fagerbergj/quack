@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { Artifacts, serveApp } from '@quack/sdk';
 import { readSession } from '@quack/eval';
 import { buildEvidence } from '@quack/judge';
@@ -175,7 +175,7 @@ test('the weekly finder run starts two hours after waivers process and stays use
 });
 
 test('the schedules service lists the finder run once however often it registers, under the week session key', async () => {
-  const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
+  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
@@ -184,7 +184,7 @@ test('the schedules service lists the finder run once however often it registers
     await registerFinderSchedules({ url }, clientOf(), 'L1', 'mallard', now);
     const ids = await registerFinderSchedules({ url }, clientOf(), 'L1', 'mallard', now);
     assert.deepEqual(ids, ['sleeper/trade-finder/L1/2026-11-11']);
-    const { schedules: listed } = await (await fetch(url)).json();
+    const { automations: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: ids[0], workflow: 'sleeper.trade-finder', times: ['2026-11-11T10:00:00.000Z'], deadline: '2026-11-18T10:00:00.000Z', sessionKey: 'sleeper:L1:9:trade-finder', input: JSON.stringify(FINDER) });
     const league = fixtures['/v1/league/L1'] as { settings: Record<string, unknown> };

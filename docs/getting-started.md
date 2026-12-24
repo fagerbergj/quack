@@ -30,7 +30,7 @@ Save a deployment configuration file (for example, `local-deployment.json`) poin
   "defaultModel": "local/qwen4-35b",
   "extensions": {
     "home": {},
-    "schedules": {},
+    "automations": {},
     "capacity": {}
   }
 }

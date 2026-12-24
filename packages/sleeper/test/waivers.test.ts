@@ -9,7 +9,7 @@ import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep
 import { adapterScores, readSession } from '@quack/eval';
 import { buildEvidence } from '@quack/judge';
 import { replayed } from './replayed.ts';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { Artifacts, serveApp } from '@quack/sdk';
 import { openSession } from '@quack/session';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -455,7 +455,7 @@ test('the run starts 12 hours before processing and is due an hour ahead of it; 
 });
 
 test('the schedules service lists the waivers run with its session key and deadline, once however often it registers', async () => {
-  const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
+  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
@@ -464,7 +464,7 @@ test('the schedules service lists the waivers run with its session key and deadl
     await registerWaiversSchedules({ url }, clientOf(base), 'L1', 'mallard', now);
     const ids = await registerWaiversSchedules({ url }, clientOf(base), 'L1', 'mallard', now);
     assert.deepEqual(ids, ['sleeper/waivers/L1']);
-    const { schedules: listed } = await (await fetch(url)).json();
+    const { automations: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/waivers/L1', workflow: 'sleeper.waivers', times: ['2026-11-10T20:00:00.000Z'], deadline: '2026-11-11T07:00:00.000Z', sessionKey: 'sleeper:L1:9:waivers', input: JSON.stringify(INPUT) });
     const noDay = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0 } } };
@@ -513,11 +513,11 @@ async function withSchedules(run: (h: { url: string; list: () => Promise<ListedS
   const clock = { at: AT };
   const fired: string[] = [];
   const fake = (async (u: string) => (fired.push(decodeURIComponent(u)), new Response('{}'))) as unknown as typeof fetch;
-  const schedules = createSchedulesService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(clock.at), fetch: fake });
+  const schedules = createAutomationsService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(clock.at), fetch: fake });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const list = async () => ((await (await fetch(url)).json()) as { schedules: ListedSchedule[] }).schedules;
+  const list = async () => ((await (await fetch(url)).json()) as { automations: ListedSchedule[] }).automations;
   try {
     await run({ url, list, clock, fired, tick: () => schedules.tick() });
   } finally {

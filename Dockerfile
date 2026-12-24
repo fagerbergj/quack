@@ -1,4 +1,4 @@
-# The v1 image: one build serves the distributor (with its session processes), the GitHub, schedules, Sleeper and reMarkable services; compose picks
+# The v1 image: one build serves the distributor (with its session processes), the GitHub, automations, Sleeper and reMarkable services; compose picks
 # the entrypoint. Session processes review code, so the image carries git and Go.
 # oasdiff checks contract versions for breaking changes (packages/contracts); pinned to a release.
 FROM golang:1.27.5-trixie AS oasdiff
@@ -7,6 +7,7 @@ RUN go install github.com/oasdiff/oasdiff@v1.34.0
 FROM node:26.15.1-trixie-slim AS manifests
 WORKDIR /app
 COPY package.json package-lock.json ./
+COPY packages/automations/package.json packages/automations/
 COPY packages/capacity/package.json packages/capacity/
 COPY packages/catalog/package.json packages/catalog/
 COPY packages/cli/package.json packages/cli/
@@ -23,7 +24,6 @@ COPY packages/mockups/package.json packages/mockups/
 COPY packages/remarkable/package.json packages/remarkable/
 COPY packages/research/package.json packages/research/
 COPY packages/runtime/package.json packages/runtime/
-COPY packages/schedules/package.json packages/schedules/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/session/package.json packages/session/
 COPY packages/sleeper/package.json packages/sleeper/

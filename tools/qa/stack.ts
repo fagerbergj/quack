@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { inProcessFetch } from '@quack/sdk';
 import { FAKE_MODEL, fakeModel, type FakeScript } from './fake-model.ts';
 import { fakeRmfakecloud } from './fake-rmfakecloud.ts';
@@ -21,7 +21,7 @@ export type StackOpts = {
   web?: string;
   /** A directory of session data dirs to copy in, `demo` to create sessions through the fake model, `contracts` for two Studio contracts each with a version awaiting approval, `artifacts` for those plus a review, research reports and a Sleeper card, or `none`. */
   seed?: string;
-  /** Extensions to mount in the distributor (listed under `extensions` in the deployment file); schedules also gets two sample schedules in its database. */
+  /** Extensions to mount in the distributor (listed under `extensions` in the deployment file); automations also gets two sample schedules in its database. */
   apps?: string[];
   /** `local` points the deployment at QA_MODEL_URL (default llm-swap); `none` and `fake` use a canned local endpoint. */
   model?: 'local' | 'none' | 'fake';
@@ -112,9 +112,9 @@ function launch(parts: Parts, args: string[], env: Record<string, string>): Chil
   return child;
 }
 
-/** Writes the sample schedules into the schedules database before the distributor opens it (the page cannot register). */
-async function seedSchedules(dataDir: string): Promise<void> {
-  const svc = createSchedulesService({ distributorUrl: 'http://unused', dbPath: join(dataDir, 'schedules.db') });
+/** Writes the sample schedules into the automations database before the distributor opens it (the page cannot register). */
+async function seedAutomations(dataDir: string): Promise<void> {
+  const svc = createAutomationsService({ distributorUrl: 'http://unused', dbPath: join(dataDir, 'automations.db') });
   const post = inProcessFetch((req, res) => svc.handle(req, res));
   for (const { id, ...schedule } of SAMPLE_SCHEDULES) {
     const res = await post(`http://unused/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(schedule) });
@@ -201,7 +201,7 @@ export async function startStack(opts: StackOpts = {}, seams: Seams = {}): Promi
     if (opts.seed === 'artifacts') await seedArtifacts(dataDir);
     else if (opts.seed && !['none', 'demo', 'contracts'].includes(opts.seed)) copySeed(resolve(opts.seed), dataDir);
     const config = join(parts.tmp, 'deployment.json');
-    if (opts.apps?.includes('schedules')) await seedSchedules(dataDir);
+    if (opts.apps?.includes('automations')) await seedAutomations(dataDir);
     const extensions = Object.fromEntries((opts.apps ?? []).map((name) => [name, {}]));
     writeFileSync(config, JSON.stringify({ ...deployment(await modelUrl(parts, opts), opts.capacity), extensions }));
     const rm = await rmfakecloudEnv(parts, opts);
@@ -246,5 +246,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'up') await up(rest);
   else if (cmd === 'down') await down();
-  else console.error('usage: node tools/qa/stack.ts up [--web <dir|current>] [--seed <dir|demo|contracts|artifacts|none>] [--apps schedules,capacity] [--model local|none|fake] | down');
+  else console.error('usage: node tools/qa/stack.ts up [--web <dir|current>] [--seed <dir|demo|contracts|artifacts|none>] [--apps automations,capacity] [--model local|none|fake] | down');
 }

@@ -22,7 +22,7 @@ export type ServiceConfig = {
   sleep?: (ms: number) => Promise<void>;
   /** Documents ingesting at once; the rest wait in the store. */
   concurrency?: number;
-  /** Emits `remarkable.document.changed` events onto the distributor event stream for `@quack/schedules`. */
+  /** Emits `remarkable.document.changed` events onto the distributor event stream for `@quack/automations`. */
   emit?: AppContext['emit'];
   /** Subscribes to `artifact.sealed` so event-triggered transcripts mark documents current in the store. */
   subscribe?: AppContext['subscribe'];

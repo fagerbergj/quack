@@ -4,15 +4,15 @@ This guide explains how to configure the GitHub, reMarkable, Sleeper, Memory, an
 
 ## GitHub (`@quack/github`)
 
-`@quack/github` receives GitHub webhooks, emits trust-tagged domain events (`trust: "public"` for public repositories, `trust: "private"` for private repositories) so `@quack/schedules` triggers run the single `quack` agent inside the matching trust environment (public sessions automatically strip all private/personal extensions), mirrors pull request status into the web UI, and posts judged reviews or pull requests.
+`@quack/github` receives GitHub webhooks, emits trust-tagged domain events (`trust: "public"` for public repositories, `trust: "private"` for private repositories) so `@quack/automations` triggers run the single `quack` agent inside the matching trust environment (public sessions automatically strip all private/personal extensions), mirrors pull request status into the web UI, and posts judged reviews or pull requests.
 
-> **Trust stickiness:** A session key's initial trust environment is permanent for that session (a `trust: "public"` event cannot enter an already-bound private session and returns HTTP `409`). Setting `trust: "public"` on a schedule trigger clamps the session's environment to `public` (matching the `review_pull_request` Home action).
+> **Trust stickiness:** A session key's initial trust environment is permanent for that session (a `trust: "public"` event cannot enter an already-bound private session and returns HTTP `409`). Setting `trust: "public"` on an automation trigger clamps the session's environment to `public` (matching the `review_pull_request` Home action).
 
 ### Configuration
 
 1. Create a GitHub App with Pull Requests, Issues, and Contents permissions, generate a private key `.pem`, and set a webhook secret.
 2. Expose `POST /apps/github/webhook` (or rewrite `/github/webhook` to `/apps/github/webhook` at your reverse proxy) without SSO; the extension verifies GitHub HMAC signatures.
-3. Add `github` under `extensions` in `deployment.json` (verified webhooks emit domain events onto the distributor event stream for `@quack/schedules` triggers):
+3. Add `github` under `extensions` in `deployment.json` (verified webhooks emit domain events onto the distributor event stream for `@quack/automations` triggers):
 
 ```json
 {
@@ -49,7 +49,7 @@ curl -s -w " HTTP=%{http_code}\n" -X POST https://<your-quack-host>/github/webho
 
 ### Configuration
 
-1. Add `"remarkable": {}` under `extensions` in `deployment.json`. The extension periodically polls `rmfakecloud` (`pollIntervalMs`, default `300000` / 5 minutes; set `0` to disable polling) and emits `remarkable.document.changed` (`trust: "private"`) once per new or modified notebook version so `@quack/schedules` can trigger `remarkable.ingest` declaratively. You can also trigger a sync manually via `POST /apps/remarkable/sync`.
+1. Add `"remarkable": {}` under `extensions` in `deployment.json`. The extension periodically polls `rmfakecloud` (`pollIntervalMs`, default `300000` / 5 minutes; set `0` to disable polling) and emits `remarkable.document.changed` (`trust: "private"`) once per new or modified notebook version so `@quack/automations` can trigger `remarkable.ingest` declaratively. You can also trigger a sync manually via `POST /apps/remarkable/sync`.
 2. Set the required environment variables on the distributor:
 
 - `RMFAKECLOUD_URL` - Base URL of your `rmfakecloud` instance (for example, `http://rmfakecloud:3000`).
@@ -62,11 +62,11 @@ Run `quack app remarkable /` or open **reMarkable** (`#/remarkable`) and confirm
 
 ## Sleeper (`@quack/sleeper`)
 
-`@quack/sleeper` runs the seven `sleeper.*` fantasy football workflows (see [Agent bundles reference](../reference/agent-bundles.md#contributed-workflows)) and registers automatic weekly runs with `@quack/schedules` when an owner username is configured.
+`@quack/sleeper` runs the seven `sleeper.*` fantasy football workflows (see [Agent bundles reference](../reference/agent-bundles.md#contributed-workflows)) and registers automatic weekly runs with `@quack/automations` when an owner username is configured.
 
 ### Configuration
 
-Add `sleeper` under `extensions` in `deployment.json` (requires `schedules` to be mounted too):
+Add `sleeper` under `extensions` in `deployment.json` (requires `automations` to be mounted too):
 
 ```json
 {

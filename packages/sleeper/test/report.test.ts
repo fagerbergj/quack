@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
 import type { SetTimer } from '@earendil-works/pi-durable';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { Artifacts, serveApp } from '@quack/sdk';
 import { readSession } from '@quack/eval';
 import { buildEvidence } from '@quack/judge';
@@ -246,7 +246,7 @@ test('the report runs are a preview an hour before the first kickoff and a recap
 });
 
 test('the schedules service lists the two digest runs with their session keys and deadlines, once however often they register', async () => {
-  const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
+  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
@@ -257,7 +257,7 @@ test('the schedules service lists the two digest runs with their session keys an
     await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     const ids = await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap']);
-    const { schedules: listed } = await (await fetch(url)).json();
+    const { automations: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 2);
     assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
     const off = { ...week9, '/v1/state/nfl': { ...stateFixture, week: 9, season_type: 'post' } };

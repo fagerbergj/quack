@@ -50,7 +50,7 @@ body:
       options:
         - agents (bundles, prompts, rubrics)
         - github (GitHub App / webhook)
-        - extensions (sleeper, remarkable, research, schedules, contracts)
+        - extensions (sleeper, remarkable, research, automations, contracts)
         - web UI (packages/web)
         - session / distributor / judge
         - inference / models

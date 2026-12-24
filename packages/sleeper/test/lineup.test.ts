@@ -9,7 +9,7 @@ import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { buildEvidence } from '@quack/judge';
-import { createSchedulesService } from '@quack/schedules';
+import { createAutomationsService } from '@quack/automations';
 import { Artifacts, serveApp } from '@quack/sdk';
 import { readSession } from '@quack/eval';
 import { replayed } from './replayed.ts';
@@ -265,7 +265,7 @@ test('the lineup runs are after Wednesday and Sunday morning, each ending an hou
 });
 
 test('the schedules service lists the week with the lineup session key and deadlines, once however often it registers', async () => {
-  const schedules = createSchedulesService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
+  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
@@ -273,7 +273,7 @@ test('the schedules service lists the week with the lineup session key and deadl
     await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
     const ids = await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
     assert.deepEqual(ids, ['sleeper/lineup/L1/9/wed', 'sleeper/lineup/L1/9/sun']);
-    const { schedules: listed } = await (await fetch(url)).json();
+    const { automations: listed } = await (await fetch(url)).json();
     assert.equal(listed.length, 2);
     assert.equal(lineupKey('L1', 9), 'sleeper:L1:9:lineup');
     assert.partialDeepStrictEqual(listed[1], {
@@ -290,7 +290,7 @@ test('a lineup registered after its Wednesday run time but before the deadline s
   const fired: string[] = [];
   let at = Date.parse('2026-11-05T12:00:00Z');
   const fake = (async (u: string) => (fired.push(decodeURIComponent(u)), new Response('{}'))) as unknown as typeof fetch;
-  const schedules = createSchedulesService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(at), fetch: fake });
+  const schedules = createAutomationsService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(at), fetch: fake });
   const schedulesServer = serveApp(schedules).listen(0);
   await new Promise((r) => schedulesServer.once('listening', r));
   const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;

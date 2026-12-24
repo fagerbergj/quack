@@ -13,14 +13,14 @@ import { freePort, probe, startDistributor, startStack, teardown, type Parts } f
 test('the stack serves /version and its stub app', async () => {
   const web = mkdtempSync(join(tmpdir(), 'qa-web-'));
   writeFileSync(join(web, 'index.html'), '<!doctype html><title>qa</title>');
-  const stack = await startStack({ web, apps: ['schedules'] });
-  const res = await fetch(`${stack.url}/apps/schedules`);
+  const stack = await startStack({ web, apps: ['automations'] });
+  const res = await fetch(`${stack.url}/apps/automations`);
   assert.equal(res.status, 200);
-  assert.equal(((await res.json()) as { schedules: unknown[] }).schedules.length, 2);
+  assert.equal(((await res.json()) as { automations: unknown[] }).automations.length, 2);
   // The gateway refuses a credential-free non-page route and admits the page routes.
-  assert.equal((await fetch(`${stack.url}/apps/schedules/mcp`, { method: 'POST', body: '{}' })).status, 401);
-  assert.equal((await fetch(`${stack.url}/apps/schedules/events`, { method: 'POST', body: '{}' })).status, 401);
-  assert.equal((await fetch(`${stack.url}/apps/schedules/nope`, { method: 'DELETE' })).status, 404);
+  assert.equal((await fetch(`${stack.url}/apps/automations/mcp`, { method: 'POST', body: '{}' })).status, 401);
+  assert.equal((await fetch(`${stack.url}/apps/automations/events`, { method: 'POST', body: '{}' })).status, 401);
+  assert.equal((await fetch(`${stack.url}/apps/automations/nope`, { method: 'DELETE' })).status, 404);
   await stack.stop();
 });
 
@@ -34,10 +34,10 @@ test('a stack whose session port another process holds comes up on new ports', a
   // Past the scripted draws, free ports again: another stack can take the public port of a launch.
   const ports = [await freePort(), held, await freePort(), await freePort()];
   try {
-    const stack = await startStack({ web, apps: ['schedules'] }, { next: async () => ports.shift() ?? freePort() });
+    const stack = await startStack({ web, apps: ['automations'] }, { next: async () => ports.shift() ?? freePort() });
     try {
       assert.equal(ports.length, 0, 'the first launch was abandoned for the second');
-      assert.equal(((await (await fetch(`${stack.url}/apps/schedules`)).json()) as { schedules: unknown[] }).schedules.length, 2);
+      assert.equal(((await (await fetch(`${stack.url}/apps/automations`)).json()) as { automations: unknown[] }).automations.length, 2);
     } finally {
       await stack.stop();
     }
