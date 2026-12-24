@@ -128,7 +128,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.deepEqual(tools.map((t) => t.name).sort(), [
     'artifact_schema', 'ask_design_question', 'ask_question', 'automations_delete', 'automations_list', 'automations_upsert', 'bash',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
-    'checkout_pr', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_ack', 'doctor_evidence', 'doctor_probe', 'doctor_scan', 'doctor_summary', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
+    'checkout_pr', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'doctor_run_checks', 'doctor_signals', 'doctor_status', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
     'google_accounts', 'list_sessions', 'load_skill', 'propose_contract',
     'read', 'read_archive', 'read_guide', 'read_session', 'read_source', 'remarkable_ingest', 'remarkable_list', 'render_ui', 'reply_comment', 'run_again',
     'search_artifacts', 'search_sessions', 'search_tool_results', 'send_message',
@@ -138,7 +138,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
   for (const name of ['review_pull_request', 'research_question', 'run_job']) assert.match(tools.find((t) => t.name === 'start')!.description, new RegExp(`- ${name}:`));
   // Service MCP and domain tools are deferred on quack so they load on demand via load_skill or tool_search.
   for (const name of [
-    'checkout_pr', 'checkout_task', 'deliver', 'dependabot_alerts', 'dismiss_dependabot_alert', 'doctor_summary', 'doctor_evidence', 'doctor_probe', 'doctor_scan', 'doctor_ack', 'submit_review', 'submit_plan',
+    'checkout_pr', 'checkout_task', 'deliver', 'dependabot_alerts', 'dismiss_dependabot_alert', 'doctor_status', 'doctor_run_checks', 'doctor_signals', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'submit_review', 'submit_plan',
     'gmail_search', 'gmail_list_filters', 'gmail_create_label', 'gmail_create_filter', 'gmail_delete_filter', 'gmail_trash', 'gmail_unsubscribe', 'list_sessions', 'search_sessions', 'search_tool_results', 'automations_list', 'automations_upsert',
     'sleeper_info', 'sleeper_run_job', 'remarkable_list', 'remarkable_ingest',
     'web_search', 'ask_design_question', 'ask_question', 'read_guide', 'extract_contract', 'submit_report', 'submit_mockup', 'submit_contract',

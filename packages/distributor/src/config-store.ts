@@ -1321,6 +1321,12 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     }
   }
 
+  function copyEnvKeys(out: NodeJS.ProcessEnv, baseEnv: NodeJS.ProcessEnv, keys: readonly string[]): void {
+    for (const k of keys) {
+      if (Object.hasOwn(baseEnv, k) && baseEnv[k] !== undefined) out[k] = baseEnv[k];
+    }
+  }
+
   function appendBuiltinExtras(
     out: NodeJS.ProcessEnv,
     extName: string,
@@ -1336,6 +1342,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
     if (extName === 'doctor') {
       appendProviderKeys(out);
       for (const m of allManifests) if (m.name !== 'doctor') appendExtensionFields(out, m, baseEnv);
+      copyEnvKeys(out, baseEnv, ['QUACK_DOCKER_HOST', 'QUACK_SESSION_EGRESS_PROXY', 'QUACK_SESSION_RUNTIME', 'QUACK_SESSION_NETWORK']);
       return;
     }
     if (extName === 'eval') {
@@ -1344,9 +1351,7 @@ export function openConfigStore(opts: ConfigStoreOptions) {
         const m = allManifests.find((x) => x.name === extra);
         if (m) appendExtensionFields(out, m, baseEnv);
       }
-      for (const k of EVAL_DOCKER_HOST_ENV) {
-        if (Object.hasOwn(baseEnv, k) && baseEnv[k] !== undefined) out[k] = baseEnv[k];
-      }
+      copyEnvKeys(out, baseEnv, EVAL_DOCKER_HOST_ENV);
     }
   }
 

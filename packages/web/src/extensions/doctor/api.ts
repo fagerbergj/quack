@@ -1,131 +1,315 @@
-import type { ConfigSnapshot, SecretWrite } from '@quack/sdk/config-schema';
 import { apiFetch, json } from '../../api.ts';
 
-export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
-export type IncidentAudience = 'operator' | 'internal';
+export type CheckGroup = 'config' | 'integrations' | 'models' | 'runtime';
+export type OverallStatus = 'healthy' | 'degraded' | 'unhealthy';
+export type DiagnosisOutcome = 'still_failing' | 'cleared' | 'inconclusive';
 
-export type DoctorIncident = {
-  fingerprint: string;
-  title: string;
-  tool: string;
-  category: string;
-  audience: IncidentAudience;
-  severity: 'critical' | 'warn' | 'info';
-  status: IncidentStatus;
-  sampleExcerpt: string;
-  firstSeen: number;
-  lastSeen: number;
-  count: number;
-  sessionCount: number;
-  silentSuccessCount: number;
-  fixSessionKey?: string | null;
-};
+export interface EvidenceItem {
+  label: string;
+  value: string;
+}
 
-export type DoctorOccurrence = {
-  sessionKey: string;
-  tool: string;
-  outcome: string;
-  excerpt: string;
-  seenAt?: number;
-};
+export interface Action {
+  type: 'open_settings' | 'retest' | 'cleanup' | 'open_fix_pr' | 'dismiss';
+  label: string;
+  settingsPath?: string;
+  checkId?: string;
+  signalId?: string;
+}
 
-export type DoctorProbeResult = {
-  name: string;
-  status: 'ok' | 'warn' | 'error' | 'na';
-  detail: string;
-  latencyMs?: number;
-};
-
-export type DoctorSummary = {
-  scannedSessions: number;
-  silentSuccessSessions: number;
-  openTotal: number;
-  openCritical: number;
-  openWarn: number;
-  openOperator: number;
-  openInternal: number;
-};
-
-export type DoctorReportData = {
-  status: 'healthy' | 'degraded' | 'unhealthy';
+export interface Diagnosis {
+  outcome: DiagnosisOutcome;
+  checkupId?: string;
   summary: string;
-  windowHours: number;
-  generatedAt: string;
-  probes: DoctorProbeResult[];
-  findings: Array<{
-    fingerprint: string;
-    severity: 'critical' | 'warn' | 'info';
-    category: string;
-    title: string;
-    diagnosis: string;
-    impact: { occurrences: number; sessions: number; silentSuccesses: number; firstSeen: string; lastSeen: string };
-    evidence: Array<{ sessionKey: string; tool?: string; excerpt: string; at?: string }>;
-    remediation: { summary: string; command?: string; url?: string };
+  recommendation: string;
+  investigatedAt: string;
+}
+
+export interface Counts {
+  checksTotal: number;
+  passing: number;
+  warning: number;
+  failing: number;
+  skipped: number;
+  activeSignals: number;
+  criticalSignals: number;
+  warningSignals: number;
+}
+
+export interface CheckItem {
+  id: string;
+  name: string;
+  group: CheckGroup;
+  status: 'passing' | 'warning' | 'failing' | 'skipped';
+  title: string;
+  whyItMatters?: string;
+  passingDetail?: string;
+  checkedAt: string;
+  durationMs?: number;
+  evidence?: EvidenceItem[];
+  actions: Action[];
+  diagnosis?: Diagnosis;
+  cleanup?: { reclaimableBytes: number; targetCount: number };
+}
+
+export interface Signal {
+  id: string;
+  fingerprint: string;
+  kind: string;
+  title: string;
+  whyItMatters: string;
+  severity: 'critical' | 'warning';
+  state: 'active' | 'dismissed' | 'resolved';
+  source: string;
+  subjectId?: string;
+  subjectType?: string;
+  httpStatus?: number;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  occurrenceCount: number;
+  evidence?: EvidenceItem[];
+  actions: Action[];
+  diagnosis?: Diagnosis;
+  dismissedAt?: string;
+  resolvedAt?: string;
+}
+
+export interface ActiveCheckup {
+  id: string;
+  status: 'queued' | 'running';
+  trigger: 'manual' | 'scheduled';
+  startedAt: string;
+  sessionKey?: string;
+}
+
+export interface HealthSnapshot {
+  snapshotId: string;
+  runId?: string;
+  checkedAt: string;
+  overallStatus: OverallStatus;
+  counts: Counts;
+  checks: CheckItem[];
+  activeSignals: Signal[];
+  activeRun?: { id: string; status: 'queued' | 'running'; trigger: 'manual' | 'scheduled'; startedAt: string };
+  activeCheckup?: ActiveCheckup;
+}
+
+export interface Run {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  trigger: 'manual' | 'scheduled';
+  startedAt: string;
+  completedAt?: string;
+  snapshotId?: string;
+  error?: string;
+}
+
+export interface RetestResult {
+  check: CheckItem;
+  overallStatus: OverallStatus;
+  counts: Counts;
+  checkedAt: string;
+  snapshotId?: string;
+}
+
+export interface SignalList {
+  items: Signal[];
+  nextCursor: string | null;
+}
+
+export interface DismissSignalResult {
+  signal: Signal;
+  overallStatus: OverallStatus;
+  counts: Counts;
+  checkedAt?: string;
+  snapshotId?: string;
+}
+
+export interface CleanupTarget {
+  id: string;
+  path: string;
+  kind: 'eval-sessions' | 'session-workdir' | 'other';
+  bytes: number;
+  reason: string;
+  lastUsedAt?: string;
+}
+
+export interface CleanupPreview {
+  id: string;
+  checkId: string;
+  expiresAt: string;
+  targets: CleanupTarget[];
+  totalBytes: number;
+}
+
+export interface CleanupResult {
+  previewId: string;
+  deleted: CleanupTarget[];
+  failed?: Array<{ id: string; reason: string }>;
+  totalBytesReclaimed: number;
+  completedAt: string;
+  check: CheckItem;
+  overallStatus: OverallStatus;
+  counts: Counts;
+  checkedAt?: string;
+  snapshotId?: string;
+}
+
+export interface Checkup {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  trigger: 'manual' | 'scheduled';
+  scope: { checkIds?: string[]; signalIds?: string[] };
+  startedAt: string;
+  completedAt?: string;
+  sessionKey?: string;
+  summary?: string;
+  results?: Array<{
+    subjectType: 'check' | 'signal';
+    checkId?: string;
+    signalId?: string;
+    diagnosis: Diagnosis;
+    investigatedAt: string;
   }>;
+  error?: string;
+}
+
+export interface DoctorReportData {
+  generatedAt: string;
+  overallStatus: OverallStatus;
+  summary: string;
+  counts: Counts;
+  results: Array<{
+    subjectType: 'check' | 'signal';
+    subjectId: string;
+    name: string;
+    outcome: DiagnosisOutcome;
+    summary: string;
+    recommendation: string;
+  }>;
+}
+
+export const GROUP_ORDER: readonly CheckGroup[] = ['config', 'integrations', 'models', 'runtime'];
+
+export const GROUP_LABELS: Record<CheckGroup, string> = {
+  config: 'Config & Secrets',
+  integrations: 'Integrations & Auth',
+  models: 'Models & Inference',
+  runtime: 'Runtime & Storage',
 };
+
+export function groupLabelForSignal(sig: Signal): string {
+  if (sig.subjectId?.startsWith('models.') || sig.source === 'provider') return GROUP_LABELS.models;
+  if (sig.subjectId?.startsWith('integrations.') || sig.source === 'webhook') return GROUP_LABELS.integrations;
+  if (sig.subjectId?.startsWith('config.')) return GROUP_LABELS.config;
+  return GROUP_LABELS.runtime;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+export function relativeTime(iso?: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(0, Math.floor((Date.now() - ts) / 60_000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  return diffDays === 1 ? 'yesterday' : `${diffDays}d ago`;
+}
 
 export const parseDoctorReport = (content?: string): DoctorReportData | undefined => {
   if (!content) return undefined;
   try {
     const parsed = JSON.parse(content) as DoctorReportData;
-    return parsed && typeof parsed === 'object' && typeof parsed.status === 'string' && Array.isArray(parsed.findings) ? parsed : undefined;
+    return parsed && typeof parsed === 'object' && typeof parsed.overallStatus === 'string' && Array.isArray(parsed.results)
+      ? parsed
+      : undefined;
   } catch {
     return undefined;
   }
 };
 
-export const getDoctorSummary = async (windowHours?: number): Promise<DoctorSummary> =>
-  json(await apiFetch(`apps/doctor/summary${windowHours ? `?windowHours=${windowHours}` : ''}`));
+export class DoctorApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
 
-export const listDoctorIncidents = async (status?: IncidentStatus, audience?: IncidentAudience): Promise<{ incidents: DoctorIncident[] }> => {
-  const params = new URLSearchParams();
-  if (status) params.set('status', status);
-  if (audience) params.set('audience', audience);
-  const qs = params.toString();
-  return json(await apiFetch(`apps/doctor/incidents${qs ? `?${qs}` : ''}`));
-};
+async function readOrThrow<T>(res: Response): Promise<T> {
+  if (res.ok) return (await res.json()) as T;
+  const body = (await res.json().catch(() => null)) as { detail?: string; error?: string; code?: string } | null;
+  throw new DoctorApiError(res.status, body?.detail ?? body?.error ?? `HTTP ${res.status}`, body?.code);
+}
 
-export const getDoctorIncident = async (fp: string): Promise<{ incident: DoctorIncident; occurrences: DoctorOccurrence[] }> =>
-  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}`));
+export type StatusLoad = { state: 'ok'; snapshot: HealthSnapshot } | { state: 'empty' };
 
-export const ackDoctorIncident = async (fp: string, status: IncidentStatus, note?: string): Promise<{ incident: DoctorIncident }> =>
-  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}/ack`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ status, ...(note ? { note } : {}) }),
-  }));
+export async function getDoctorStatus(): Promise<StatusLoad> {
+  const res = await apiFetch('apps/doctor/status');
+  if (res.status === 503) return { state: 'empty' };
+  return { state: 'ok', snapshot: await readOrThrow<HealthSnapshot>(res) };
+}
 
-export const fixDoctorIncidentPr = async (fp: string): Promise<{ session: string; title: string }> =>
-  json(await apiFetch(`apps/doctor/incidents/${encodeURIComponent(fp)}/fix-pr`, { method: 'POST' }));
-
-export const runDoctorProbes = async (): Promise<{ probes: DoctorProbeResult[] }> =>
-  json(await apiFetch('apps/doctor/probe', { method: 'POST' }));
-
-export const runDoctorScan = async (limit = 50): Promise<{ scanned: number; errors: number }> =>
-  json(await apiFetch(`apps/doctor/scan?limit=${limit}`, { method: 'POST' }));
-
-export const investigateDoctor = async (fingerprint?: string): Promise<{ session: string; title: string }> =>
-  json(await apiFetch('apps/doctor/investigate', {
+export const createDoctorRun = async (): Promise<Run> =>
+  readOrThrow<Run>(await apiFetch('apps/doctor/runs', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(fingerprint ? { fingerprint } : {}),
+    body: JSON.stringify({ trigger: 'manual' }),
   }));
 
-export const getDoctorConfig = async (): Promise<ConfigSnapshot> => json(await apiFetch('config'));
+export const getDoctorRun = async (runId: string): Promise<Run> =>
+  json(await apiFetch(`apps/doctor/runs/${encodeURIComponent(runId)}`));
 
-export const patchDoctorExtensionConfig = async (
-  name: string,
-  patch: { values?: Record<string, unknown>; secrets?: Record<string, SecretWrite> },
-): Promise<unknown> =>
-  json(await apiFetch(`config/extensions/${encodeURIComponent(name)}`, {
-    method: 'PATCH',
+export const retestDoctorCheck = async (checkId: string): Promise<RetestResult> =>
+  readOrThrow<RetestResult>(await apiFetch(`apps/doctor/checks/${encodeURIComponent(checkId)}/retest`, { method: 'POST' }));
+
+export async function listDoctorSignals(opts: { state?: 'active' | 'dismissed' | 'resolved' | 'all'; cursor?: string; limit?: number } = {}): Promise<SignalList> {
+  const params = new URLSearchParams();
+  if (opts.state) params.set('state', opts.state);
+  if (opts.cursor) params.set('cursor', opts.cursor);
+  if (opts.limit) params.set('limit', String(opts.limit));
+  const qs = params.toString();
+  return json(await apiFetch(`apps/doctor/signals${qs ? `?${qs}` : ''}`));
+}
+
+export const dismissDoctorSignal = async (signalId: string, note?: string): Promise<DismissSignalResult> =>
+  readOrThrow<DismissSignalResult>(await apiFetch(`apps/doctor/signals/${encodeURIComponent(signalId)}/dismiss`, {
+    method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(patch),
+    body: JSON.stringify(note ? { note } : {}),
   }));
 
-export const patchDoctorSecret = async (scope: string, key: string, secret: SecretWrite): Promise<unknown> => {
-  const path = `config/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`;
-  const init: RequestInit = secret === null
-    ? { method: 'DELETE' }
-    : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(secret) };
-  return json(await apiFetch(path, init));
-};
+export const previewDoctorCleanup = async (checkId = 'runtime.disk'): Promise<CleanupPreview> =>
+  readOrThrow<CleanupPreview>(await apiFetch('apps/doctor/cleanups/preview', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ checkId }),
+  }));
+
+export const confirmDoctorCleanup = async (previewId: string, targetIds: string[]): Promise<CleanupResult> =>
+  readOrThrow<CleanupResult>(await apiFetch(`apps/doctor/cleanups/${encodeURIComponent(previewId)}/confirm`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ targetIds }),
+  }));
+
+export const createDoctorCheckup = async (): Promise<Checkup> =>
+  readOrThrow<Checkup>(await apiFetch('apps/doctor/checkups', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ trigger: 'manual' }),
+  }));
+
+export const getDoctorCheckup = async (checkupId: string): Promise<Checkup> =>
+  json(await apiFetch(`apps/doctor/checkups/${encodeURIComponent(checkupId)}`));
