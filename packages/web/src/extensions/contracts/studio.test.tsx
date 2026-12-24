@@ -516,9 +516,49 @@ test('before the first version the Contract tab opens on the waiting question, s
   expect(within(within(pane).getByRole('region', { name: 'Progress' })).getByRole('status')).toHaveTextContent('Waiting on you');
   expect(within(pane).getByText('Brief').closest('details')).not.toHaveAttribute('open');
   expect(within(pane).getByText('Define GET /roster for the roster page')).toBeInTheDocument();
-  expect((await within(pane).findByText('Cursor or offset paging')).closest('li')).toHaveTextContent('Decided: Cursor or offset paging →: Cursor');
+  const decided = (await within(pane).findByText('Cursor or offset paging')).closest('div')!;
+  expect(decided.querySelector('dt')).toHaveTextContent('Cursor or offset paging');
+  expect(decided.querySelector('dd')).toHaveTextContent('Cursor');
+  expect(decided.querySelector('strong')).toBeNull();
+  expect(decided).not.toHaveTextContent(/Decided:|→/);
   await userEvent.click(within(question).getByRole('button', { name: 'Token' }));
   expect(posts()).toEqual([[`sessions/${KEY}/asks/q1`, { resolution: { choice: 'Token' } }]]);
+});
+
+test('decisions so far stack question over plain answer, format inline code, and fold multi-sentence answers behind More/Less', async () => {
+  const detailedAsk = {
+    session: 'contracts:s1',
+    id: 'q2',
+    type: 'question',
+    state: 'resolved',
+    createdAt: '2026-11-01T02:00:00.000Z',
+    prompt: { question: 'Classify?', title: 'Routing in `models.classify()`', options: [], freeText: true },
+    resolution: {
+      by: { kind: 'tailnet' },
+      text: 'Call `models.classify()` synchronously on ingest. Defer batching until latency shows up in traces.',
+      reason: 'Matches `ingest()` error handling.',
+    },
+  };
+  routes[`GET /sessions/${KEY}/asks`] = { asks: [decidedAsk, detailedAsk] };
+  const { pane } = open([]);
+  expect(await within(pane).findByText('2 decisions so far')).toBeInTheDocument();
+  const shortRow = within(pane).getByText('Cursor or offset paging').closest('div')!;
+  expect(within(shortRow).queryByRole('button', { name: 'More' })).toBeNull();
+
+  const longRow = within(pane).getByText(/Routing in/).closest('div')!;
+  expect(longRow.querySelector('dt code')).toHaveTextContent('models.classify()');
+  const [answerDd, reasonDd] = [...longRow.querySelectorAll('dd')];
+  expect(answerDd!.querySelector('code')).toHaveTextContent('models.classify()');
+  expect(answerDd!.querySelector('strong')).toBeNull();
+  expect(answerDd).toHaveTextContent('Call models.classify() synchronously on ingest.');
+  expect(answerDd).not.toHaveTextContent('Defer batching');
+  expect(reasonDd!.querySelector('code')).toHaveTextContent('ingest()');
+  expect(reasonDd).toHaveTextContent('Matches ingest() error handling.');
+
+  await userEvent.click(within(longRow).getByRole('button', { name: 'More' }));
+  expect(answerDd).toHaveTextContent('Defer batching until latency shows up in traces.');
+  await userEvent.click(within(longRow).getByRole('button', { name: 'Less' }));
+  expect(answerDd).not.toHaveTextContent('Defer batching');
 });
 
 const ledgerLines = () => waitFor(() => { const l = [...document.querySelectorAll<HTMLElement>('[data-ledger]')]; expect(l).toHaveLength(3); return l; });

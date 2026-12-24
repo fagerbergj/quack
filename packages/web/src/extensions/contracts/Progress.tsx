@@ -1,7 +1,9 @@
 import { listAsks, type Ask } from '../../api.ts';
 import { Markdown } from '../../Markdown.tsx';
 import { useLoad } from '../../useLoad.ts';
+import { Inline } from './Info.tsx';
 import { card, label } from './RestView.tsx';
+import { Desc } from './Review.tsx';
 
 /** This session's answered questions, oldest first, from the Sessions API's asks; none when the read fails. */
 export const decidedQuestions = (key: string): Promise<Ask[]> =>
@@ -17,14 +19,18 @@ export function Decided({ sessionKey, asked, running, open }: { sessionKey: stri
   return (
     <details open={open} className={`${card} group px-4 py-3`}>
       <summary className={`min-h-11 cursor-pointer content-center lg:min-h-8 ${label}`}>{data.length} {data.length === 1 ? 'decision' : 'decisions'} so far</summary>
-      <ul className="m-0 mt-1 flex list-none flex-col gap-2 p-0 text-[13.5px]">
-        {data.map((a) => (
-          <li key={a.id} className="[overflow-wrap:anywhere]">
-            <span className="text-muted">Decided: </span>{titleOf(a)} <span aria-hidden="true" className="text-muted">→</span><span className="sr-only">:</span> <strong className="font-semibold">{a.resolution?.text || a.resolution?.choice}</strong>
-            {a.resolution?.reason && <span className="block text-[12.5px] text-muted">{a.resolution.reason}</span>}
-          </li>
-        ))}
-      </ul>
+      <dl className="m-0 mt-1 divide-y divide-line">
+        {data.map((a) => {
+          const answer = a.resolution?.text || a.resolution?.choice;
+          return (
+            <div key={a.id} className="flex flex-col gap-1 py-2.5 [overflow-wrap:anywhere] first:pt-2 last:pb-0.5">
+              <dt className="text-[12.5px] font-medium leading-snug text-muted"><Inline text={titleOf(a)} /></dt>
+              {answer && <dd className="m-0 text-[13.5px] leading-relaxed text-ink"><Desc text={answer} bare="Read answer" /></dd>}
+              {a.resolution?.reason && <dd className="m-0 text-[12.5px] leading-relaxed text-muted"><Inline text={a.resolution.reason} /></dd>}
+            </div>
+          );
+        })}
+      </dl>
     </details>
   );
 }
