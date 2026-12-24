@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
@@ -9,7 +10,39 @@ export type StorageFs = {
   readdir(path: string): Promise<DirEntry[]>;
   stat(path: string): Promise<{ size: number; mtimeMs: number; isDirectory: boolean } | undefined>;
   rm(path: string): Promise<void>;
+  measureDirs?(paths: readonly string[]): Promise<Map<string, number>>;
 };
+
+const DU_TIMEOUT_MS = 60_000;
+const DU_MAX_BUFFER = 16 * 1024 * 1024;
+const DU_BATCH_SIZE = 500;
+const SHALLOW_STAT_LIMIT = 128;
+const PRIORITY_CHILD_NAMES = ['metadata.json', 'events.jsonl', 'workspace', 'repo', 'tmp'] as const;
+
+function parseDuOutput(stdout: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of stdout.split('\n')) {
+    const tab = line.indexOf('\t');
+    if (tab <= 0) continue;
+    const bytes = Number(line.slice(0, tab));
+    const dirPath = line.slice(tab + 1);
+    if (Number.isFinite(bytes) && bytes >= 0 && dirPath) out.set(dirPath, bytes);
+  }
+  return out;
+}
+
+function runDuBatch(paths: readonly string[]): Promise<Map<string, number>> {
+  return new Promise((resolvePromise) => {
+    execFile('du', ['-sb', '--', ...paths], { timeout: DU_TIMEOUT_MS, maxBuffer: DU_MAX_BUFFER }, (err, stdout) => {
+      // GNU du exits 1 when a path vanishes mid-scan while still printing the rest.
+      if (err && (err.killed || !stdout)) {
+        resolvePromise(new Map());
+        return;
+      }
+      resolvePromise(parseDuOutput(stdout));
+    });
+  });
+}
 
 export const nodeStorageFs: StorageFs = {
   async readdir(path) {
@@ -31,6 +64,17 @@ export const nodeStorageFs: StorageFs = {
   async rm(path) {
     await rm(path, { recursive: true, force: true });
   },
+  async measureDirs(paths) {
+    const unique = [...new Set(paths)];
+    if (unique.length === 0) return new Map();
+    if (unique.length <= DU_BATCH_SIZE) return runDuBatch(unique);
+    const out = new Map<string, number>();
+    for (let i = 0; i < unique.length; i += DU_BATCH_SIZE) {
+      const batch = await runDuBatch(unique.slice(i, i + DU_BATCH_SIZE));
+      for (const [k, v] of batch) out.set(k, v);
+    }
+    return out;
+  },
 };
 
 export type StorageBreakdown = {
@@ -43,25 +87,63 @@ export type StorageBreakdown = {
 };
 
 const SESSION_DIR_RE = /^[0-9a-f]{32}$/;
-const RECLAIMABLE_SUBDIRS = ['workspace', 'repo', 'tmp'] as const;
+const RECLAIMABLE_SUBDIRS = new Set(['workspace', 'repo', 'tmp']);
 const OTHER_RECLAIMABLE_DIRS = new Set(['tmp', 'cache', 'logs']);
 const PREVIEW_TTL_MS = 10 * 60_000;
 
 export const sessionDirHash = (key: string) => createHash('sha256').update(key).digest('hex').slice(0, 32);
 
-async function measureTree(fs: StorageFs, path: string): Promise<{ bytes: number; newestMtimeMs: number }> {
-  const st = await fs.stat(path);
-  if (!st) return { bytes: 0, newestMtimeMs: 0 };
-  if (!st.isDirectory) return { bytes: st.size, newestMtimeMs: st.mtimeMs };
-  let bytes = 0;
-  let newest = st.mtimeMs;
-  const entries = await fs.readdir(path);
-  for (const e of entries) {
-    const child = await measureTree(fs, join(path, e.name));
-    bytes += child.bytes;
-    if (child.newestMtimeMs > newest) newest = child.newestMtimeMs;
+function selectShallowChildNames(entries: readonly DirEntry[]): string[] {
+  const names = new Set<string>();
+  const present = new Set(entries.map((e) => e.name));
+  for (const name of PRIORITY_CHILD_NAMES) {
+    if (present.has(name)) names.add(name);
   }
-  return { bytes, newestMtimeMs: newest };
+  for (const e of entries) {
+    if (names.size >= SHALLOW_STAT_LIMIT) break;
+    names.add(e.name);
+  }
+  return [...names];
+}
+
+async function shallowNewestMtimeMs(fs: StorageFs, path: string, prefetchedEntries?: readonly DirEntry[]): Promise<number> {
+  const st = await fs.stat(path);
+  if (!st) return 0;
+  if (!st.isDirectory) return st.mtimeMs;
+  const entries = prefetchedEntries ?? await fs.readdir(path);
+  const childStats = await Promise.all(selectShallowChildNames(entries).map((name) => fs.stat(join(path, name))));
+  let newest = st.mtimeMs;
+  for (const child of childStats) {
+    if (child && child.mtimeMs > newest) newest = child.mtimeMs;
+  }
+  return newest;
+}
+
+async function measureTreeBytes(fs: StorageFs, path: string): Promise<number> {
+  const st = await fs.stat(path);
+  if (!st) return 0;
+  if (!st.isDirectory) return st.size;
+  let bytes = 0;
+  const entries = await fs.readdir(path);
+  for (const e of entries) bytes += await measureTreeBytes(fs, join(path, e.name));
+  return bytes;
+}
+
+async function measureDirSizes(fs: StorageFs, paths: readonly string[]): Promise<Map<string, number>> {
+  const unique = [...new Set(paths)];
+  if (unique.length === 0) return new Map();
+  let measured = new Map<string, number>();
+  if (fs.measureDirs) {
+    try {
+      measured = await fs.measureDirs(unique);
+    } catch {
+      measured = new Map();
+    }
+  }
+  for (const p of unique) {
+    if (!measured.has(p)) measured.set(p, await measureTreeBytes(fs, p));
+  }
+  return measured;
 }
 
 function makeTarget(kind: CleanupTargetKind, relPath: string, bytes: number, reason: string, mtimeMs: number): CleanupTarget {
@@ -76,63 +158,136 @@ function makeTarget(kind: CleanupTargetKind, relPath: string, bytes: number, rea
   };
 }
 
-async function scanEvalSessions(fs: StorageFs, dataDir: string, activeHashes: ReadonlySet<string>): Promise<{ totalBytes: number; reclaimableBytes: number; targets: CleanupTarget[] }> {
+type EvalEntryPlan = { name: string; path: string; mtimeMs: number };
+type SessionPlan =
+  | { kind: 'whole'; path: string }
+  | { kind: 'stale'; name: string; fileBytes: number; dirPaths: string[]; reclaimable: Array<{ sub: string; path: string; mtimeMs: number }> };
+type OtherEntryPlan = { name: string; path: string; isDirectory: boolean; fileBytes: number; mtimeMs: number };
+
+async function planEvalSessions(fs: StorageFs, dataDir: string, dirsToMeasure: string[]): Promise<EvalEntryPlan[]> {
   const evalRoot = join(dataDir, 'eval-sessions');
   const entries = await fs.readdir(evalRoot);
-  let totalBytes = 0;
-  let reclaimableBytes = 0;
-  const targets: CleanupTarget[] = [];
+  const plans: EvalEntryPlan[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory) continue;
-    const stats = await measureTree(fs, join(evalRoot, entry.name));
-    totalBytes += stats.bytes;
-    if (activeHashes.has(entry.name) || stats.bytes <= 0) continue;
-    reclaimableBytes += stats.bytes;
-    targets.push(makeTarget('eval-sessions', `eval-sessions/${entry.name}`, stats.bytes, 'Completed evaluation session artifacts', stats.newestMtimeMs));
+    const dirPath = join(evalRoot, entry.name);
+    dirsToMeasure.push(dirPath);
+    plans.push({ name: entry.name, path: dirPath, mtimeMs: await shallowNewestMtimeMs(fs, dirPath) });
   }
-  return { totalBytes, reclaimableBytes, targets };
+  return plans;
 }
 
-async function scanStaleSessionWorkdirs(
+async function planStaleSession(fs: StorageFs, name: string, sessionPath: string, children: readonly DirEntry[], dirsToMeasure: string[]): Promise<SessionPlan> {
+  let fileBytes = 0;
+  const dirPaths: string[] = [];
+  const reclaimable: Array<{ sub: string; path: string; mtimeMs: number }> = [];
+  for (const child of children) {
+    const childPath = join(sessionPath, child.name);
+    if (child.isDirectory) {
+      dirPaths.push(childPath);
+      dirsToMeasure.push(childPath);
+      if (RECLAIMABLE_SUBDIRS.has(child.name)) {
+        reclaimable.push({ sub: child.name, path: childPath, mtimeMs: await shallowNewestMtimeMs(fs, childPath) });
+      }
+    } else {
+      const st = await fs.stat(childPath);
+      if (st) fileBytes += st.size;
+    }
+  }
+  return { kind: 'stale', name, fileBytes, dirPaths, reclaimable };
+}
+
+async function planSessionDirs(
   fs: StorageFs,
   dataDir: string,
   topEntries: readonly DirEntry[],
   activeHashes: ReadonlySet<string>,
   cutoffMs: number,
-): Promise<{ totalSessionBytes: number; staleBytes: number; targets: CleanupTarget[] }> {
-  let totalSessionBytes = 0;
-  let staleBytes = 0;
-  const targets: CleanupTarget[] = [];
+  dirsToMeasure: string[],
+): Promise<SessionPlan[]> {
+  const plans: SessionPlan[] = [];
   for (const entry of topEntries) {
     if (!entry.isDirectory || !SESSION_DIR_RE.test(entry.name)) continue;
     const sessionPath = join(dataDir, entry.name);
-    const full = await measureTree(fs, sessionPath);
-    totalSessionBytes += full.bytes;
-    if (activeHashes.has(entry.name) || full.newestMtimeMs > cutoffMs) continue;
-    for (const sub of RECLAIMABLE_SUBDIRS) {
-      const subPath = join(sessionPath, sub);
-      const subStat = await fs.stat(subPath);
-      if (!subStat?.isDirectory) continue;
-      const subTree = await measureTree(fs, subPath);
-      if (subTree.bytes <= 0) continue;
-      staleBytes += subTree.bytes;
-      targets.push(makeTarget('session-workdir', `${entry.name}/${sub}`, subTree.bytes, 'Stale workspace from finished session', subTree.newestMtimeMs));
+    if (activeHashes.has(entry.name)) {
+      dirsToMeasure.push(sessionPath);
+      plans.push({ kind: 'whole', path: sessionPath });
+      continue;
+    }
+    const children = await fs.readdir(sessionPath);
+    const newestMtimeMs = await shallowNewestMtimeMs(fs, sessionPath, children);
+    if (newestMtimeMs > cutoffMs) {
+      dirsToMeasure.push(sessionPath);
+      plans.push({ kind: 'whole', path: sessionPath });
+      continue;
+    }
+    plans.push(await planStaleSession(fs, entry.name, sessionPath, children, dirsToMeasure));
+  }
+  return plans;
+}
+
+async function planOtherEntries(fs: StorageFs, dataDir: string, topEntries: readonly DirEntry[], dirsToMeasure: string[]): Promise<OtherEntryPlan[]> {
+  const plans: OtherEntryPlan[] = [];
+  for (const entry of topEntries) {
+    if (entry.name === 'eval-sessions' || (entry.isDirectory && SESSION_DIR_RE.test(entry.name))) continue;
+    const entryPath = join(dataDir, entry.name);
+    if (entry.isDirectory) {
+      dirsToMeasure.push(entryPath);
+      const mtimeMs = OTHER_RECLAIMABLE_DIRS.has(entry.name) ? await shallowNewestMtimeMs(fs, entryPath) : 0;
+      plans.push({ name: entry.name, path: entryPath, isDirectory: true, fileBytes: 0, mtimeMs });
+    } else {
+      const st = await fs.stat(entryPath);
+      plans.push({ name: entry.name, path: entryPath, isDirectory: false, fileBytes: st?.size ?? 0, mtimeMs: st?.mtimeMs ?? 0 });
+    }
+  }
+  return plans;
+}
+
+function summarizeEvalSessions(plans: readonly EvalEntryPlan[], sizes: ReadonlyMap<string, number>, activeHashes: ReadonlySet<string>) {
+  let totalBytes = 0;
+  let reclaimableBytes = 0;
+  const targets: CleanupTarget[] = [];
+  for (const p of plans) {
+    const bytes = sizes.get(p.path) ?? 0;
+    totalBytes += bytes;
+    if (activeHashes.has(p.name) || bytes <= 0) continue;
+    reclaimableBytes += bytes;
+    targets.push(makeTarget('eval-sessions', `eval-sessions/${p.name}`, bytes, 'Completed evaluation session artifacts', p.mtimeMs));
+  }
+  return { totalBytes, reclaimableBytes, targets };
+}
+
+function summarizeSessions(plans: readonly SessionPlan[], sizes: ReadonlyMap<string, number>) {
+  let totalSessionBytes = 0;
+  let staleBytes = 0;
+  const targets: CleanupTarget[] = [];
+  for (const p of plans) {
+    if (p.kind === 'whole') {
+      totalSessionBytes += sizes.get(p.path) ?? 0;
+      continue;
+    }
+    totalSessionBytes += p.fileBytes;
+    for (const dirPath of p.dirPaths) totalSessionBytes += sizes.get(dirPath) ?? 0;
+    for (const sub of p.reclaimable) {
+      const bytes = sizes.get(sub.path) ?? 0;
+      if (bytes <= 0) continue;
+      staleBytes += bytes;
+      targets.push(makeTarget('session-workdir', `${p.name}/${sub.sub}`, bytes, 'Stale workspace from finished session', sub.mtimeMs));
     }
   }
   return { totalSessionBytes, staleBytes, targets };
 }
 
-async function scanOtherEntries(fs: StorageFs, dataDir: string, topEntries: readonly DirEntry[], cutoffMs: number): Promise<{ totalOtherBytes: number; reclaimableBytes: number; targets: CleanupTarget[] }> {
+function summarizeOtherEntries(plans: readonly OtherEntryPlan[], sizes: ReadonlyMap<string, number>, cutoffMs: number) {
   let totalOtherBytes = 0;
   let reclaimableBytes = 0;
   const targets: CleanupTarget[] = [];
-  for (const entry of topEntries) {
-    if (entry.name === 'eval-sessions' || (entry.isDirectory && SESSION_DIR_RE.test(entry.name))) continue;
-    const stats = await measureTree(fs, join(dataDir, entry.name));
-    totalOtherBytes += stats.bytes;
-    if (entry.isDirectory && OTHER_RECLAIMABLE_DIRS.has(entry.name) && stats.bytes > 0 && stats.newestMtimeMs <= cutoffMs) {
-      reclaimableBytes += stats.bytes;
-      targets.push(makeTarget('other', entry.name, stats.bytes, 'Temporary cache or log archive', stats.newestMtimeMs));
+  for (const p of plans) {
+    const bytes = p.isDirectory ? (sizes.get(p.path) ?? 0) : p.fileBytes;
+    totalOtherBytes += bytes;
+    if (p.isDirectory && OTHER_RECLAIMABLE_DIRS.has(p.name) && bytes > 0 && p.mtimeMs <= cutoffMs) {
+      reclaimableBytes += bytes;
+      targets.push(makeTarget('other', p.name, bytes, 'Temporary cache or log archive', p.mtimeMs));
     }
   }
   return { totalOtherBytes, reclaimableBytes, targets };
@@ -153,11 +308,16 @@ export async function scanStorage(opts: {
   const activeHashes = new Set(opts.activeSessionKeys.map(sessionDirHash));
   const cutoffMs = opts.nowMs - opts.staleDays * 86_400_000;
   const topEntries = await fs.readdir(opts.dataDir);
-  const [evalRes, workdirRes, otherRes] = await Promise.all([
-    scanEvalSessions(fs, opts.dataDir, activeHashes),
-    scanStaleSessionWorkdirs(fs, opts.dataDir, topEntries, activeHashes, cutoffMs),
-    scanOtherEntries(fs, opts.dataDir, topEntries, cutoffMs),
+  const dirsToMeasure: string[] = [];
+  const [evalPlans, sessionPlans, otherPlans] = await Promise.all([
+    planEvalSessions(fs, opts.dataDir, dirsToMeasure),
+    planSessionDirs(fs, opts.dataDir, topEntries, activeHashes, cutoffMs, dirsToMeasure),
+    planOtherEntries(fs, opts.dataDir, topEntries, dirsToMeasure),
   ]);
+  const sizes = await measureDirSizes(fs, dirsToMeasure);
+  const evalRes = summarizeEvalSessions(evalPlans, sizes, activeHashes);
+  const workdirRes = summarizeSessions(sessionPlans, sizes);
+  const otherRes = summarizeOtherEntries(otherPlans, sizes, cutoffMs);
   const targets = [...evalRes.targets, ...workdirRes.targets, ...otherRes.targets].sort((a, b) => b.bytes - a.bytes);
   const reclaimableBytes = evalRes.reclaimableBytes + workdirRes.staleBytes + otherRes.reclaimableBytes;
   return {
@@ -187,6 +347,26 @@ function safeResolveWithin(rootDir: string, relPath: string): string | undefined
   const rel = relative(base, full);
   if (!rel || rel.startsWith('..') || rel.includes('\0')) return undefined;
   return full;
+}
+
+function resolveTargetForCleanup(
+  target: CleanupTarget,
+  activeHashes: ReadonlySet<string>,
+  dataDir?: string,
+): { ok: true; absPath: string } | { ok: false; code: string; detail: string } {
+  const [topDir = '', secondDir = ''] = target.path.split('/');
+  if (activeHashes.has(topDir) || (topDir === 'eval-sessions' && activeHashes.has(secondDir))) {
+    return { ok: false, code: 'preview_stale', detail: `Target ${target.path} is now in use by an active session.` };
+  }
+  if (!dataDir) return { ok: false, code: 'preview_stale', detail: 'Data directory is not configured.' };
+  const absPath = safeResolveWithin(dataDir, target.path);
+  return absPath ? { ok: true, absPath } : { ok: false, code: 'preview_stale', detail: `Invalid target path ${target.path}.` };
+}
+
+function fingerprintChanged(bytes: number, mtimeMs: number, expected?: { bytes: number; mtimeMs: number }): boolean {
+  if (bytes === 0) return true;
+  if (!expected) return false;
+  return bytes !== expected.bytes || (expected.mtimeMs > 0 && mtimeMs !== expected.mtimeMs);
 }
 
 /** Manages short-lived 2-step storage cleanup previews with expiry, staleness, and active-session guards. */
@@ -233,27 +413,23 @@ export function createCleanupManager(opts: {
   ): Promise<{ ok: true; selected: CleanupTarget[] } | { ok: false; code: string; detail: string }> {
     const activeHashes = new Set(activeSessionKeys.map(sessionDirHash));
     const byId = new Map(entry.preview.targets.map((t) => [t.id, t]));
-    const selected: CleanupTarget[] = [];
+    const resolved: Array<{ target: CleanupTarget; absPath: string }> = [];
     for (const tid of targetIds) {
       const target = byId.get(tid);
       if (!target) return { ok: false, code: 'target_not_in_preview', detail: `Target ${tid} is not in this cleanup preview.` };
-      const topDir = target.path.split('/')[0] ?? '';
-      const secondDir = target.path.split('/')[1] ?? '';
-      if (activeHashes.has(topDir) || (topDir === 'eval-sessions' && activeHashes.has(secondDir))) {
-        return { ok: false, code: 'preview_stale', detail: `Target ${target.path} is now in use by an active session.` };
-      }
-      if (!opts.dataDir) return { ok: false, code: 'preview_stale', detail: 'Data directory is not configured.' };
-      const absPath = safeResolveWithin(opts.dataDir, target.path);
-      if (!absPath) return { ok: false, code: 'preview_stale', detail: `Invalid target path ${target.path}.` };
-      const current = await measureTree(fs, absPath);
-      const expected = entry.fingerprints.get(tid);
-      const changed = current.bytes === 0 || Boolean(expected && (current.bytes !== expected.bytes || (expected.mtimeMs > 0 && current.newestMtimeMs !== expected.mtimeMs)));
-      if (changed) {
+      const check = resolveTargetForCleanup(target, activeHashes, opts.dataDir);
+      if (!check.ok) return check;
+      resolved.push({ target, absPath: check.absPath });
+    }
+    const sizes = await measureDirSizes(fs, resolved.map((r) => r.absPath));
+    for (const { target, absPath } of resolved) {
+      const bytes = sizes.get(absPath) ?? 0;
+      const mtimeMs = await shallowNewestMtimeMs(fs, absPath);
+      if (fingerprintChanged(bytes, mtimeMs, entry.fingerprints.get(target.id))) {
         return { ok: false, code: 'preview_stale', detail: `Target ${target.path} changed since preview; refresh preview and try again.` };
       }
-      selected.push(target);
     }
-    return { ok: true, selected };
+    return { ok: true, selected: resolved.map((r) => r.target) };
   }
 
   async function confirm(previewId: string, targetIds: readonly string[], activeSessionKeys: readonly string[]): Promise<CleanupConfirmOutcome> {

@@ -83,6 +83,7 @@ export type DoctorAppOverrides = {
   clearTimer?: (handle: unknown) => void;
   autoRunOnStart?: boolean;
   startupDelayMs?: number;
+  checkTimeoutMs?: number;
   cleanupPreviewTtlMs?: number;
   executeCheckup?: CheckupExecutor;
   runAllChecksOverride?: (ctx: CheckContext) => Promise<CheckItem[]>;
@@ -202,6 +203,7 @@ export function createDoctorApp(
   const dataDir = overrides.dataDir ?? ctx.env.QUACK_DATA_DIR ?? (ctx.dbPath !== ':memory:' ? dirname(ctx.dbPath) : undefined);
 
   const db = openDoctorDb(ctx.dbPath);
+  db.recoverStaleRuns(now());
   const cleanupMgr = createCleanupManager({ dataDir, fs: overrides.storageFs, now, ttlMs: overrides.cleanupPreviewTtlMs });
 
   let activeRun: Run | undefined;
@@ -224,6 +226,9 @@ export function createDoctorApp(
     diskFailBytes,
     staleWorkdirDays,
     now,
+    checkTimeoutMs: overrides.checkTimeoutMs,
+    setTimer: overrides.setTimer,
+    clearTimer: overrides.clearTimer,
   });
 
   function buildSnapshot(): HealthSnapshot | undefined {

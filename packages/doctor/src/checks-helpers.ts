@@ -26,6 +26,9 @@ export type CheckContext = {
   diskFailBytes: number;
   staleWorkdirDays: number;
   now: () => number;
+  checkTimeoutMs?: number;
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
   // Per-run caches populated lazily so multiple checks share one read.
   configPromise?: Promise<ConfigSnapshot | undefined>;
   extensionsPromise?: Promise<ExtensionGraphView | undefined>;
@@ -48,15 +51,73 @@ export type CheckOutcome = {
   cleanup?: CheckCleanupSummary;
 };
 
+const DEFAULT_CHECK_TIMEOUT_MS = 30_000;
+
+function formatTimeoutLabel(timeoutMs: number): string {
+  return timeoutMs >= 1_000 ? `${Math.round(timeoutMs / 1_000)}s` : `${timeoutMs}ms`;
+}
+
+function raceWithTimeout<T>(
+  ctx: CheckContext,
+  timeoutMs: number,
+  fn: () => Promise<T>,
+): Promise<{ timedOut: false; value: T } | { timedOut: true }> {
+  const setT = ctx.setTimer ?? ((cb: () => void, ms: number) => {
+    const h = setTimeout(cb, ms);
+    h.unref?.();
+    return h;
+  });
+  const clearT = ctx.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  let settled = false;
+  return new Promise((resolve, reject) => {
+    const handle = setT(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ timedOut: true });
+    }, timeoutMs);
+    Promise.resolve().then(fn).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearT(handle);
+        resolve({ timedOut: false, value });
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearT(handle);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function runTimedCheck(
   ctx: CheckContext,
   id: string,
   name: string,
   group: CheckGroup,
   fn: () => Promise<CheckOutcome>,
+  opts?: { timeoutMs?: number },
 ): Promise<CheckItem> {
   const t0 = ctx.now();
-  const res = await fn();
+  const timeoutMs = ctx.checkTimeoutMs ?? opts?.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const raced = await raceWithTimeout(ctx, timeoutMs, fn);
+  if (raced.timedOut) {
+    return makeCheck({
+      id,
+      name,
+      group,
+      status: 'warning',
+      title: `${name} timed out after ${formatTimeoutLabel(timeoutMs)}`,
+      whyItMatters: 'This check exceeded its time budget and was cut short so health runs stay responsive.',
+      checkedAt: new Date(ctx.now()).toISOString(),
+      durationMs: Math.max(ctx.now() - t0, timeoutMs),
+      evidence: [{ label: 'Timeout', value: `${timeoutMs} ms` }],
+      actions: [retestAction(id)],
+    });
+  }
+  const res = raced.value;
   return makeCheck({
     id,
     name,

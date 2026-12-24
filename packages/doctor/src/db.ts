@@ -343,6 +343,14 @@ export function openDoctorDb(dbPath: string) {
     return row ? toRun(row) : undefined;
   }
 
+  function recoverStaleRuns(nowMs: number): number {
+    const res = db.prepare(`
+      UPDATE runs SET status = 'failed', completed_at = ?, error = COALESCE(error, 'Interrupted by process restart')
+      WHERE status IN ('queued', 'running')
+    `).run(iso(nowMs));
+    return Number(res.changes);
+  }
+
   function saveCheckup(c: Checkup): void {
     db.prepare(`
       INSERT OR REPLACE INTO checkups (id, status, trigger, scope_json, started_at, completed_at, session_key, summary, results_json, error)
@@ -372,6 +380,7 @@ export function openDoctorDb(dbPath: string) {
     attachDiagnosisToSignal,
     saveRun,
     getRun,
+    recoverStaleRuns,
     saveCheckup,
     getCheckup,
     close: () => db.close(),

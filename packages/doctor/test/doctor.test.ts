@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,7 +12,7 @@ import { ALL_CHECK_IDS } from '../src/checks.ts';
 import { openDoctorDb } from '../src/db.ts';
 import { manifest } from '../src/manifest.ts';
 import { doctorReportKind } from '../src/report.ts';
-import { sessionDirHash, type DirEntry, type StorageFs } from '../src/storage.ts';
+import { nodeStorageFs, scanStorage, sessionDirHash, type DirEntry, type StorageFs } from '../src/storage.ts';
 import type { Checkup, CleanupPreview, CleanupResult, DismissSignalResult, HealthSnapshot, RetestResult, Run, Signal, SignalList } from '../src/types.ts';
 
 type VirtualDir = { kind: 'dir'; mtimeMs: number; children: Map<string, VirtualNode> };
@@ -652,5 +654,189 @@ test('slow provider triggers warning, throwing check is isolated, and docker/egr
     assert.equal(manifest.name, 'doctor');
   } finally {
     await h.app.stop();
+  }
+});
+
+test('scanStorage batches measureDirs, avoids recursing into node_modules, and measures stale sessions once', async () => {
+  const nowMs = Date.parse('2026-12-24T12:00:00Z');
+  const oldMs = nowMs - 15 * 86_400_000;
+  const activeHash = sessionDirHash('active:session-fast');
+  const staleHash = sessionDirHash('stale:session-fast');
+  const memFs = createMemoryFs({
+    '/data/eval-sessions/run-1/metadata.json': { size: 100, mtimeMs: oldMs },
+    '/data/eval-sessions/run-1/node_modules/pkg/index.js': { size: 5_000_000, mtimeMs: oldMs },
+    [`/data/${staleHash}/metadata.json`]: { size: 500, mtimeMs: oldMs },
+    [`/data/${staleHash}/workspace/node_modules/big/a.js`]: { size: 9_000_000, mtimeMs: oldMs },
+    [`/data/${staleHash}/repo/src/main.ts`]: { size: 3_000_000, mtimeMs: oldMs },
+    [`/data/${activeHash}/workspace/node_modules/dep/x.js`]: { size: 7_000_000, mtimeMs: oldMs },
+    '/data/tmp/old.log': { size: 2_000_000, mtimeMs: oldMs },
+    '/data/doctor.db': { size: 1_000_000, mtimeMs: nowMs },
+  });
+
+  const readdirCalls: string[] = [];
+  const measureDirsCalls: string[][] = [];
+  const knownSizes = new Map<string, number>([
+    ['/data/eval-sessions/run-1', 5_000_100],
+    [`/data/${staleHash}/workspace`, 9_000_000],
+    [`/data/${staleHash}/repo`, 3_000_000],
+    [`/data/${activeHash}`, 7_000_000],
+    ['/data/tmp', 2_000_000],
+  ]);
+
+  const fastFs: StorageFs = {
+    readdir: async (p) => { readdirCalls.push(p); return memFs.fs.readdir(p); },
+    stat: (p) => memFs.fs.stat(p),
+    rm: (p) => memFs.fs.rm(p),
+    measureDirs: async (paths) => {
+      measureDirsCalls.push([...paths]);
+      const out = new Map<string, number>();
+      for (const p of paths) {
+        const size = knownSizes.get(p);
+        if (size !== undefined) out.set(p, size);
+      }
+      return out;
+    },
+  };
+
+  const res = await scanStorage({ dataDir: '/data', fs: fastFs, activeSessionKeys: ['active:session-fast'], staleDays: 7, nowMs });
+  assert.equal(measureDirsCalls.length, 1);
+  assert.ok(!readdirCalls.some((p) => p.includes('node_modules')));
+  assert.ok(!measureDirsCalls[0]!.includes(`/data/${staleHash}`));
+  assert.equal(res.evalSessionsBytes, 5_000_100);
+  assert.equal(res.staleWorkdirBytes, 12_000_000);
+  assert.equal(res.otherReclaimableBytes, 2_000_000);
+  assert.equal(res.totalBytes, 27_000_600);
+
+  // Fallback to measureTree when measureDirs throws.
+  const failingFs: StorageFs = { ...memFs.fs, measureDirs: async () => { throw new Error('du unavailable'); } };
+  const fallback = await scanStorage({ dataDir: '/data', fs: failingFs, activeSessionKeys: ['active:session-fast'], staleDays: 7, nowMs });
+  assert.equal(fallback.totalBytes, 27_000_600);
+  assert.equal(fallback.staleWorkdirBytes, 12_000_000);
+
+  // Real nodeStorageFs.measureDirs via native du -sb.
+  const tmpDir = mkdtempSync(join(tmpdir(), 'quack-doctor-du-'));
+  try {
+    const subA = join(tmpDir, 'a');
+    mkdirSync(subA, { recursive: true });
+    writeFileSync(join(subA, 'payload.bin'), Buffer.alloc(4096, 1));
+    const measured = await nodeStorageFs.measureDirs!([subA]);
+    assert.ok((measured.get(subA) ?? 0) >= 4096);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('runTimedCheck times out hung checks cleanly with a warning without wedging POST /runs', async () => {
+  const timers: Array<{ id: number; ms: number; fn: () => void; cleared: boolean }> = [];
+  let nextTimerId = 1;
+  const h = buildTestHarness({
+    env: { QUACK_SESSION_DRIVER: 'docker', QUACK_DOCKER_HOST: 'tcp://gate:2375' },
+    overrides: {
+      dockerPing: () => new Promise(() => {}),
+      setTimer: (fn, ms) => {
+        const entry = { id: nextTimerId++, ms, fn, cleared: false };
+        timers.push(entry);
+        return entry.id;
+      },
+      clearTimer: (handle) => {
+        const entry = timers.find((t) => t.id === handle);
+        if (entry) entry.cleared = true;
+      },
+    },
+  });
+  try {
+    const started = await h.api('http://doctor/runs', { method: 'POST' });
+    assert.equal(started.status, 202);
+    const run = (await started.json()) as Run;
+    await new Promise((r) => setImmediate(r));
+    assert.ok(timers.some((t) => t.ms === 65_000));
+    const pending = timers.filter((t) => !t.cleared);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.ms, 30_000);
+
+    pending[0]!.fn();
+    await h.app.waitIdle();
+
+    const finished = (await (await h.api(`http://doctor/runs/${run.id}`)).json()) as Run;
+    assert.equal(finished.status, 'completed');
+    const snap = (await (await h.api('http://doctor/status')).json()) as HealthSnapshot;
+    const docker = snap.checks.find((c) => c.id === 'runtime.docker')!;
+    assert.equal(docker.status, 'warning');
+    assert.match(docker.title, /timed out/i);
+  } finally {
+    await h.app.stop();
+  }
+});
+
+test('createDoctorApp recovers orphaned running rows in doctor.db on boot', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-doctor-recover-'));
+  const dbPath = join(dir, 'doctor.db');
+  try {
+    const seed = openDoctorDb(dbPath);
+    seed.saveRun({ id: 'run_orphan', status: 'running', trigger: 'scheduled', startedAt: '2026-12-24T11:00:00.000Z' });
+    seed.saveRun({ id: 'run_done', status: 'completed', trigger: 'manual', startedAt: '2026-12-24T10:00:00.000Z', completedAt: '2026-12-24T10:00:05.000Z', snapshotId: 'snap_1' });
+    seed.close();
+
+    const bootMs = Date.parse('2026-12-24T12:00:00Z');
+    const app = createDoctorApp(
+      {
+        settings: {},
+        dbPath,
+        distributorUrl: 'http://dist.local',
+        fetch: async () => new Response('{}', { status: 404 }),
+        peerFetch: () => async () => new Response('{}', { status: 404 }),
+        deployment: { providers: {}, extensions: { doctor: {} } },
+        env: {},
+        subscribe: () => () => {},
+      },
+      { now: () => bootMs, autoRunOnStart: false },
+    );
+    const api = inProcessFetch((req, res) => app.handle(req, res));
+    try {
+      const recovered = (await (await api('http://doctor/runs/run_orphan')).json()) as Run;
+      assert.equal(recovered.status, 'failed');
+      assert.equal(recovered.completedAt, '2026-12-24T12:00:00.000Z');
+      assert.match(recovered.error ?? '', /restart/i);
+
+      const intact = (await (await api('http://doctor/runs/run_done')).json()) as Run;
+      assert.equal(intact.status, 'completed');
+    } finally {
+      await app.stop();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runtime.docker probes allowlisted /containers/json with quack.session label filter instead of /_ping', async () => {
+  const seenUrls: string[] = [];
+  const gate = createServer((req, res) => {
+    seenUrls.push(req.url ?? '');
+    const url = new URL(req.url ?? '/', 'http://gate');
+    const filters = url.searchParams.get('filters');
+    let parsed: { label?: unknown[] } | undefined;
+    try { parsed = filters ? JSON.parse(filters) as { label?: unknown[] } : undefined; } catch { /* denied below */ }
+    if (url.pathname === '/containers/json' && url.searchParams.get('all') === '0' && parsed?.label?.includes('quack.session')) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify([{ Id: 'c1' }, { Id: 'c2' }]));
+      return;
+    }
+    res.writeHead(403, { 'content-type': 'text/plain' }).end('denied');
+  });
+  await new Promise<void>((r) => gate.listen(0, '127.0.0.1', r));
+  const { port } = gate.address() as AddressInfo;
+  const h = buildTestHarness({
+    env: { QUACK_SESSION_DRIVER: 'docker', QUACK_DOCKER_HOST: `tcp://127.0.0.1:${port}` },
+  });
+  try {
+    const res = await h.api('http://doctor/checks/runtime.docker/retest', { method: 'POST' });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as RetestResult;
+    assert.equal(body.check.status, 'passing');
+    assert.match(body.check.passingDetail ?? '', /2 running containers/);
+    assert.equal(seenUrls.length, 1);
+    assert.ok(seenUrls[0]!.startsWith('/containers/json?'));
+  } finally {
+    await h.app.stop();
+    await new Promise<void>((r) => gate.close(() => r()));
   }
 });
