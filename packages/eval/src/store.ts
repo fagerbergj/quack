@@ -18,9 +18,11 @@ import type {
   EvalRun,
   EvalTrack,
   EvalTrial,
+  IdempotencyRecord,
   JudgeCaseBody,
   JudgeLabels,
   ModelRate,
+  PageCursor,
   RunProgress,
   RunStatus,
   RunSummary,
@@ -62,6 +64,13 @@ function hydrateRateRow(r: DbRow): ModelRate {
   const updatedAt = optStr(r.updated_at) ?? optStr(r.created_at) ?? parsed.updatedAt;
   const effectiveFrom = optStr(r.effective_from) ?? parsed.effectiveFrom ?? updatedAt;
   return { ...parsed, ...(effectiveFrom && { effectiveFrom }), ...(updatedAt && { updatedAt }) };
+}
+
+function pushKeyset(col: string, dir: 'ASC' | 'DESC', cursor: PageCursor | undefined, clauses: string[], params: Array<string | number>): void {
+  if (!cursor) return;
+  const op = dir === 'ASC' ? '>' : '<';
+  clauses.push(`(${col} ${op} ? OR (${col} = ? AND id ${op} ?))`);
+  params.push(cursor.k, cursor.k, cursor.id);
 }
 
 /** Durable SQLite store for datasets, versions, suites, runs, trials, rates, and comparisons. */
@@ -123,10 +132,15 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return { id, name: str(r.name), track: r.track as EvalTrack, description: str(r.description), latestVersion: ver, draftCount: drafts, createdAt: str(r.created_at), updatedAt: str(r.updated_at) };
   }
 
-  function listDatasets(track?: EvalTrack): Dataset[] {
-    const rows = track
-      ? (db.prepare('SELECT * FROM datasets WHERE track = ? ORDER BY name').all(track) as DbRow[])
-      : (db.prepare('SELECT * FROM datasets ORDER BY name').all() as DbRow[]);
+  function listDatasets(track?: EvalTrack, page?: { limit?: number; cursor?: PageCursor }): Dataset[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    if (track) { clauses.push('track = ?'); params.push(track); }
+    pushKeyset('name', 'ASC', page?.cursor, clauses, params);
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const limitSql = page?.limit !== undefined ? ' LIMIT ?' : '';
+    if (page?.limit !== undefined) params.push(page.limit);
+    const rows = db.prepare(`SELECT * FROM datasets ${where} ORDER BY name ASC, id ASC${limitSql}`).all(...params) as DbRow[];
     return rows.map(hydrateDataset);
   }
 
@@ -313,14 +327,15 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return run;
   }
 
-  function listRuns(filter?: { track?: EvalTrack; suiteId?: string; datasetId?: string; baselineOnly?: boolean; limit?: number }): EvalRun[] {
+  function listRuns(filter?: { track?: EvalTrack; suiteId?: string; datasetId?: string; baselineOnly?: boolean; limit?: number; cursor?: PageCursor }): EvalRun[] {
     const where: string[] = [];
     const args: Array<string | number> = [];
     if (filter?.track) { where.push('track = ?'); args.push(filter.track); }
     if (filter?.suiteId) { where.push('suite_id = ?'); args.push(filter.suiteId); }
     if (filter?.datasetId) { where.push('dataset_id = ?'); args.push(filter.datasetId); }
     if (filter?.baselineOnly) where.push('is_baseline = 1');
-    const sql = `SELECT * FROM runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT ?`;
+    pushKeyset('created_at', 'DESC', filter?.cursor, where, args);
+    const sql = `SELECT * FROM runs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC, id DESC LIMIT ?`;
     args.push(filter?.limit ?? 100);
     return withActiveProgress((db.prepare(sql).all(...args) as DbRow[]).map(toRun));
   }
@@ -504,8 +519,14 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return r ? (JSON.parse(str(r.body_json)) as ComparisonReport) : undefined;
   };
 
-  const listComparisons = (limit = 50): ComparisonReport[] =>
-    (db.prepare('SELECT body_json FROM comparisons ORDER BY created_at DESC LIMIT ?').all(limit) as DbRow[]).map((r) => JSON.parse(str(r.body_json)) as ComparisonReport);
+  function listComparisons(limit = 50, cursor?: PageCursor): ComparisonReport[] {
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    pushKeyset('created_at', 'DESC', cursor, clauses, params);
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(limit);
+    return (db.prepare(`SELECT body_json FROM comparisons ${where} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...params) as DbRow[]).map((r) => JSON.parse(str(r.body_json)) as ComparisonReport);
+  }
 
   const toPreference = (r: DbRow): AbPreference => ({
     id: str(r.id), datasetId: str(r.dataset_id), caseId: str(r.case_id),
@@ -530,9 +551,9 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return pref;
   }
 
-  function listPreferences(filter: { datasetId?: string; leftRunId?: string; rightRunId?: string } = {}): AbPreference[] {
+  function listPreferences(filter: { datasetId?: string; leftRunId?: string; rightRunId?: string; limit?: number; cursor?: PageCursor } = {}): AbPreference[] {
     const clauses: string[] = [];
-    const params: string[] = [];
+    const params: Array<string | number> = [];
     if (filter.datasetId) { clauses.push('dataset_id = ?'); params.push(filter.datasetId); }
     if (filter.leftRunId && filter.rightRunId) {
       clauses.push('((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))');
@@ -542,8 +563,31 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
       clauses.push('(left_run_id = ? OR right_run_id = ?)');
       params.push(id, id);
     }
+    pushKeyset('created_at', 'DESC', filter.cursor, clauses, params);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    return (db.prepare(`SELECT * FROM ab_preferences ${where} ORDER BY created_at DESC`).all(...params) as DbRow[]).map(toPreference);
+    const limitSql = filter.limit !== undefined ? ' LIMIT ?' : '';
+    if (filter.limit !== undefined) params.push(filter.limit);
+    return (db.prepare(`SELECT * FROM ab_preferences ${where} ORDER BY created_at DESC, id DESC${limitSql}`).all(...params) as DbRow[]).map(toPreference);
+  }
+
+  function getIdempotency(scope: string, key: string): IdempotencyRecord | undefined {
+    const r = db.prepare('SELECT * FROM idempotency_keys WHERE scope = ? AND key = ?').get(scope, key) as DbRow | undefined;
+    if (!r) return undefined;
+    return {
+      scope: str(r.scope),
+      key: str(r.key),
+      requestHash: str(r.request_hash),
+      status: num(r.status),
+      headers: JSON.parse(str(r.headers_json)) as Record<string, string>,
+      body: JSON.parse(str(r.body_json)) as unknown,
+      createdAt: str(r.created_at),
+    };
+  }
+
+  function saveIdempotency(rec: Omit<IdempotencyRecord, 'createdAt'>): void {
+    db.prepare(`INSERT OR IGNORE INTO idempotency_keys (scope, key, request_hash, status, headers_json, body_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(rec.scope, rec.key, rec.requestHash, rec.status, JSON.stringify(rec.headers), JSON.stringify(rec.body), iso());
   }
 
   /** Collects every SHA-256 blob hash referenced by any stored case or recorded trial cassette (for safe garbage collection). */
@@ -618,6 +662,6 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
     createMatrix, getMatrix, listMatrices, cancelMatrix,
     createBlindPair, getBlindPair, markBlindPairVoted,
-    saveComparison, getComparison, listComparisons, savePreference, listPreferences, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
+    saveComparison, getComparison, listComparisons, savePreference, listPreferences, getIdempotency, saveIdempotency, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }

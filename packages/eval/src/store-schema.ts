@@ -170,6 +170,16 @@ CREATE TABLE IF NOT EXISTS ab_blind_pairs (
   voted_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ab_blind_pairs_runs ON ab_blind_pairs(left_run_id, right_run_id, case_id);
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+  scope TEXT NOT NULL,
+  key TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  headers_json TEXT NOT NULL,
+  body_json TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (scope, key)
+);
 `;
 
 export type DbRow = Record<string, unknown>;

@@ -900,4 +900,61 @@ describe('Evals', () => {
     expect(bars[1]).toHaveAttribute('aria-valuemax', '10');
     expect(within(runningSection).getByText('0/10 trials · 0%')).toBeInTheDocument();
   });
+
+  test('ComparisonView renders Human-LLM Agreement strip with observed %, Cohen kappa, and paired count when pairedCount > 0 and hides it at 0', async () => {
+    routes['GET /apps/eval/comparisons/cmp1/agreement'] = {
+      comparisonId: 'cmp1',
+      leftRunId: 'r1',
+      rightRunId: 'r2',
+      pairedCount: 5,
+      humanCount: 6,
+      llmCount: 5,
+      observedAgreement: 0.8,
+      expectedAgreement: 0.36,
+      kappa: 0.6875,
+      confusionMatrix: {
+        left: { left: 2, right: 0, tie: 0 },
+        right: { left: 0, right: 2, tie: 1 },
+        tie: { left: 0, right: 0, tie: 0 },
+      },
+      byJudge: {},
+    };
+    const { unmount } = render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+    await screen.findByText('judge-suite');
+    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
+    await screen.findByRole('region', { name: 'Comparison report' });
+
+    const strip = await screen.findByRole('region', { name: 'Human-LLM agreement' });
+    expect(strip).toHaveTextContent('Human–LLM agreement');
+    expect(strip).toHaveTextContent('Observed 80%');
+    expect(strip).toHaveTextContent('κ 0.69');
+    expect(strip).toHaveTextContent('5 paired');
+    unmount();
+
+    routes['GET /apps/eval/comparisons/cmp1/agreement'] = {
+      comparisonId: 'cmp1',
+      leftRunId: 'r1',
+      rightRunId: 'r2',
+      pairedCount: 0,
+      humanCount: 2,
+      llmCount: 0,
+      observedAgreement: null,
+      expectedAgreement: null,
+      kappa: null,
+      confusionMatrix: {
+        left: { left: 0, right: 0, tie: 0 },
+        right: { left: 0, right: 0, tie: 0 },
+        tie: { left: 0, right: 0, tie: 0 },
+      },
+      byJudge: {},
+    };
+    render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+    await screen.findByText('judge-suite');
+    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
+    await screen.findByRole('region', { name: 'Comparison report' });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/comparisons/cmp1/agreement')).toBe(true));
+    expect(screen.queryByRole('region', { name: 'Human-LLM agreement' })).toBeNull();
+  });
 });
