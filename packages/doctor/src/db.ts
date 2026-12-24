@@ -1,301 +1,379 @@
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { openSqlite } from '@quack/sdk';
-import { classifyAudience, OPERATOR_CATEGORIES } from './classify.ts';
-import type { DiagnosticCategory, DiagnosticSeverity, DoctorIncident, DoctorOccurrence, IncidentAudience, IncidentStatus, SessionScanInput } from './types.ts';
+import type {
+  Action,
+  CheckItem,
+  Checkup,
+  CheckupResult,
+  CheckupScope,
+  Counts,
+  Diagnosis,
+  EvidenceItem,
+  OverallStatus,
+  Run,
+  Signal,
+  SignalRecordInput,
+  SignalSeverity,
+  SignalState,
+} from './types.ts';
 
-const OP_CAT_SQL = OPERATOR_CATEGORIES.map((c) => `'${c}'`).join(', ');
-const SEVERITY_RANK_SQL = "CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END";
-const severityRank = (s: DiagnosticSeverity): number => (s === 'critical' ? 0 : s === 'warn' ? 1 : 2);
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
-CREATE TABLE IF NOT EXISTS scanned_sessions (
-  session_key TEXT PRIMARY KEY,
-  content_hash TEXT NOT NULL,
-  outcome TEXT NOT NULL,
-  silent_success INTEGER NOT NULL DEFAULT 0,
-  error_count INTEGER NOT NULL DEFAULT 0,
-  scanned_at INTEGER NOT NULL
+CREATE TABLE IF NOT EXISTS snapshots (
+  id TEXT PRIMARY KEY,
+  run_id TEXT,
+  checked_at TEXT NOT NULL,
+  overall_status TEXT NOT NULL,
+  counts_json TEXT NOT NULL,
+  checks_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS incidents (
-  fingerprint TEXT PRIMARY KEY,
-  category TEXT NOT NULL,
-  severity TEXT NOT NULL,
-  tool TEXT NOT NULL,
+CREATE INDEX IF NOT EXISTS idx_snapshots_created ON snapshots(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS signals (
+  id TEXT PRIMARY KEY,
+  fingerprint TEXT UNIQUE NOT NULL,
+  kind TEXT NOT NULL,
   title TEXT NOT NULL,
-  sample_excerpt TEXT NOT NULL,
-  first_seen INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL,
-  count INTEGER NOT NULL DEFAULT 1,
-  session_count INTEGER NOT NULL DEFAULT 1,
-  silent_success_count INTEGER NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'open',
-  ack_note TEXT,
-  acked_at INTEGER,
-  fix_session_key TEXT,
+  why_it_matters TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  state TEXT NOT NULL,
+  source TEXT NOT NULL,
+  subject_id TEXT,
+  subject_type TEXT,
+  http_status INTEGER,
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  occurrence_count INTEGER NOT NULL DEFAULT 1,
+  evidence_json TEXT NOT NULL DEFAULT '[]',
+  actions_json TEXT NOT NULL DEFAULT '[]',
+  diagnosis_json TEXT,
+  dismiss_note TEXT,
+  dismissed_at INTEGER,
+  resolved_at INTEGER,
   updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS occurrences (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  fingerprint TEXT NOT NULL,
-  session_key TEXT NOT NULL,
-  tool TEXT NOT NULL,
-  excerpt TEXT NOT NULL,
-  excerpt_hash TEXT NOT NULL,
-  outcome TEXT NOT NULL,
-  seen_at INTEGER NOT NULL,
-  UNIQUE(fingerprint, session_key, excerpt_hash)
+CREATE INDEX IF NOT EXISTS idx_signals_state_seen ON signals(state, last_seen_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_signals_seen_id ON signals(last_seen_at DESC, id ASC);
+
+CREATE TABLE IF NOT EXISTS runs (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  snapshot_id TEXT,
+  error TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_incidents_status_seen ON incidents(status, last_seen DESC);
-CREATE INDEX IF NOT EXISTS idx_incidents_seen_fp ON incidents(last_seen DESC, fingerprint ASC);
-CREATE INDEX IF NOT EXISTS idx_occurrences_fp_seen ON occurrences(fingerprint, seen_at DESC);
+
+CREATE TABLE IF NOT EXISTS checkups (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  trigger TEXT NOT NULL,
+  scope_json TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
+  session_key TEXT,
+  summary TEXT,
+  results_json TEXT,
+  error TEXT
+);
 `;
 
 type DbRow = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const optStr = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
 const num = (v: unknown) => (typeof v === 'number' ? v : Number(v ?? 0));
+const optNum = (v: unknown) => (typeof v === 'number' ? v : undefined);
+const iso = (ms: number) => new Date(ms).toISOString();
 
-const toIncident = (r: DbRow): DoctorIncident => {
-  const category = str(r.category) as DiagnosticCategory;
+function parseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function migrateLegacyTables(db: DatabaseSync): void {
+  const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined;
+  if ((row?.user_version ?? 0) >= SCHEMA_VERSION) return;
+  db.exec('DROP TABLE IF EXISTS scanned_sessions; DROP TABLE IF EXISTS incidents; DROP TABLE IF EXISTS occurrences;');
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION};`);
+}
+
+function ensureDismissAction(id: string, actions: Action[]): Action[] {
+  const withIds = actions.map((a) => (a.type === 'dismiss' || a.type === 'open_fix_pr' ? { ...a, signalId: a.signalId ?? id } : a));
+  if (withIds.some((a) => a.type === 'dismiss')) return withIds;
+  return [...withIds, { type: 'dismiss', label: 'Dismiss', signalId: id }];
+}
+
+function toSignal(r: DbRow): Signal {
+  const id = str(r.id);
+  const evidence = parseJson<EvidenceItem[]>(r.evidence_json, []);
+  const actions = ensureDismissAction(id, parseJson<Action[]>(r.actions_json, []));
+  const diagnosis = parseJson<Diagnosis | undefined>(r.diagnosis_json, undefined);
+  const dismissedAt = optNum(r.dismissed_at);
+  const resolvedAt = optNum(r.resolved_at);
   return {
+    id,
     fingerprint: str(r.fingerprint),
-    category,
-    audience: classifyAudience(category),
-    severity: str(r.severity) as DiagnosticSeverity,
-    tool: str(r.tool),
+    kind: str(r.kind),
     title: str(r.title),
-    sampleExcerpt: str(r.sample_excerpt),
-    firstSeen: num(r.first_seen),
-    lastSeen: num(r.last_seen),
-    count: num(r.count),
-    sessionCount: num(r.session_count),
-    silentSuccessCount: num(r.silent_success_count),
-    status: str(r.status) as IncidentStatus,
-    ackNote: typeof r.ack_note === 'string' ? r.ack_note : null,
-    ackedAt: typeof r.acked_at === 'number' ? r.acked_at : null,
-    fixSessionKey: typeof r.fix_session_key === 'string' ? r.fix_session_key : null,
+    whyItMatters: str(r.why_it_matters),
+    severity: str(r.severity) as SignalSeverity,
+    state: str(r.state) as SignalState,
+    source: str(r.source),
+    ...(optStr(r.subject_id) && { subjectId: optStr(r.subject_id) }),
+    ...(optStr(r.subject_type) && { subjectType: optStr(r.subject_type) }),
+    ...(optNum(r.http_status) !== undefined && { httpStatus: optNum(r.http_status) }),
+    firstSeenAt: iso(num(r.first_seen_at)),
+    lastSeenAt: iso(num(r.last_seen_at)),
+    occurrenceCount: Math.max(1, num(r.occurrence_count)),
+    ...(evidence.length > 0 && { evidence }),
+    actions,
+    ...(diagnosis && { diagnosis }),
+    ...(dismissedAt !== undefined && { dismissedAt: iso(dismissedAt) }),
+    ...(resolvedAt !== undefined && { resolvedAt: iso(resolvedAt) }),
   };
+}
+
+export type StoredSnapshot = {
+  snapshotId: string;
+  runId?: string;
+  checkedAt: string;
+  overallStatus: OverallStatus;
+  counts: Counts;
+  checks: CheckItem[];
 };
 
-const toOccurrence = (r: DbRow): DoctorOccurrence => ({
-  fingerprint: str(r.fingerprint),
-  sessionKey: str(r.session_key),
-  tool: str(r.tool),
-  excerpt: str(r.excerpt),
-  outcome: str(r.outcome),
-  seenAt: num(r.seen_at),
-});
+export type SignalCursor = { lastSeenAt: number; id: string };
 
-export type IncidentCursor = { severityRank: number; lastSeen: number; fingerprint: string };
-
-export type IncidentFilter = {
-  status?: IncidentStatus;
-  severity?: DiagnosticSeverity;
-  category?: DiagnosticCategory;
-  audience?: IncidentAudience;
-  since?: number;
+export type SignalFilter = {
+  state?: SignalState | 'all';
+  severity?: SignalSeverity;
+  kind?: string;
   limit?: number;
-  after?: IncidentCursor;
+  after?: SignalCursor;
 };
 
 export type DoctorDb = ReturnType<typeof openDoctorDb>;
 
-function refreshIncidentCounts(db: DatabaseSync, fp: string, nowMs: number) {
-  const stats = db.prepare(`
-    SELECT count(*) AS cnt, count(DISTINCT session_key) AS scnt,
-           min(seen_at) AS first_s, max(seen_at) AS last_s
-    FROM occurrences WHERE fingerprint = ?
-  `).get(fp) as DbRow;
-  if (num(stats.cnt) === 0) {
-    db.prepare('DELETE FROM incidents WHERE fingerprint = ?').run(fp);
-    return;
-  }
-  const silentSessions = db.prepare(`
-    SELECT count(DISTINCT session_key) AS c FROM occurrences WHERE fingerprint = ? AND outcome = 'succeeded'
-  `).get(fp) as DbRow;
-  db.prepare(`
-    UPDATE incidents SET count = ?, session_count = ?, silent_success_count = ?, first_seen = ?, last_seen = ?, updated_at = ?
-    WHERE fingerprint = ?
-  `).run(num(stats.cnt), num(stats.scnt), num(silentSessions.c), num(stats.first_s), num(stats.last_s), nowMs, fp);
+function toSnapshot(r: DbRow): StoredSnapshot {
+  return {
+    snapshotId: str(r.id),
+    ...(optStr(r.run_id) && { runId: optStr(r.run_id) }),
+    checkedAt: str(r.checked_at),
+    overallStatus: str(r.overall_status) as OverallStatus,
+    counts: parseJson<Counts>(r.counts_json, {
+      checksTotal: 0, passing: 0, warning: 0, failing: 0, skipped: 0, activeSignals: 0, criticalSignals: 0, warningSignals: 0,
+    }),
+    checks: parseJson<CheckItem[]>(r.checks_json, []),
+  };
 }
 
-function pruneStaleOccurrences(db: DatabaseSync, sessionKey: string, events: SessionScanInput['events'], touched: Set<string>) {
-  const prevRows = db.prepare('SELECT id, fingerprint, excerpt_hash FROM occurrences WHERE session_key = ?').all(sessionKey) as DbRow[];
-  const nextKeys = new Set(events.map((ev) => `${ev.fingerprint}\0${createHash('sha256').update(ev.excerpt).digest('hex').slice(0, 12)}`));
-  for (const row of prevRows) {
-    const fp = str(row.fingerprint);
-    if (!nextKeys.has(`${fp}\0${str(row.excerpt_hash)}`)) {
-      db.prepare('DELETE FROM occurrences WHERE id = ?').run(num(row.id));
-      touched.add(fp);
-    }
-  }
+function toRun(r: DbRow): Run {
+  return {
+    id: str(r.id),
+    status: str(r.status) as Run['status'],
+    trigger: str(r.trigger) as Run['trigger'],
+    startedAt: str(r.started_at),
+    ...(optStr(r.completed_at) && { completedAt: optStr(r.completed_at) }),
+    ...(optStr(r.snapshot_id) && { snapshotId: optStr(r.snapshot_id) }),
+    ...(optStr(r.error) && { error: optStr(r.error) }),
+  };
 }
 
-/** Opens the SQLite incident store for the doctor extension. */
+function toCheckup(r: DbRow): Checkup {
+  const results = parseJson<CheckupResult[] | undefined>(r.results_json, undefined);
+  return {
+    id: str(r.id),
+    status: str(r.status) as Checkup['status'],
+    trigger: str(r.trigger) as Checkup['trigger'],
+    scope: parseJson<CheckupScope>(r.scope_json, {}),
+    startedAt: str(r.started_at),
+    ...(optStr(r.completed_at) && { completedAt: optStr(r.completed_at) }),
+    ...(optStr(r.session_key) && { sessionKey: optStr(r.session_key) }),
+    ...(optStr(r.summary) && { summary: optStr(r.summary) }),
+    ...(results !== undefined && { results }),
+    ...(optStr(r.error) && { error: optStr(r.error) }),
+  };
+}
+
+/** Opens the Doctor v2 SQLite database, cleanly dropping any legacy v1 incident tables. */
 export function openDoctorDb(dbPath: string) {
   const db = openSqlite(dbPath, SCHEMA);
-  const incCols = new Set((db.prepare('PRAGMA table_info(incidents)').all() as DbRow[]).map((c) => str(c.name)));
-  if (!incCols.has('fix_session_key')) db.exec('ALTER TABLE incidents ADD COLUMN fix_session_key TEXT');
+  migrateLegacyTables(db);
 
-  function getScanned(sessionKey: string): { contentHash: string; scannedAt: number } | undefined {
-    const r = db.prepare('SELECT content_hash, scanned_at FROM scanned_sessions WHERE session_key = ?').get(sessionKey) as DbRow | undefined;
-    return r ? { contentHash: str(r.content_hash), scannedAt: num(r.scanned_at) } : undefined;
+  function getLatestSnapshot(): StoredSnapshot | undefined {
+    const row = db.prepare('SELECT * FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT 1').get() as DbRow | undefined;
+    return row ? toSnapshot(row) : undefined;
   }
 
-  function recordSessionScan(scan: SessionScanInput): { skipped: boolean; newCritical: string[] } {
-    const prev = getScanned(scan.sessionKey);
-    if (prev && prev.contentHash === scan.contentHash) return { skipped: true, newCritical: [] };
+  function saveSnapshot(snap: StoredSnapshot, createdAtMs: number): void {
+    db.prepare(`
+      INSERT OR REPLACE INTO snapshots (id, run_id, checked_at, overall_status, counts_json, checks_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(snap.snapshotId, snap.runId ?? null, snap.checkedAt, snap.overallStatus, JSON.stringify(snap.counts), JSON.stringify(snap.checks), createdAtMs);
+    db.prepare('DELETE FROM snapshots WHERE id NOT IN (SELECT id FROM snapshots ORDER BY created_at DESC, rowid DESC LIMIT 10)').run();
+  }
 
-    const newCritical: string[] = [];
-    const touched = new Set<string>();
-    db.exec('BEGIN');
-    try {
+  function recordSignal(input: SignalRecordInput, nowMs: number): { signal: Signal; revivedOrNew: boolean } {
+    const existing = db.prepare('SELECT * FROM signals WHERE fingerprint = ?').get(input.fingerprint) as DbRow | undefined;
+    if (!existing) {
+      const id = `sig_${randomUUID().slice(0, 12)}`;
+      const actions = ensureDismissAction(id, input.actions);
       db.prepare(`
-        INSERT INTO scanned_sessions (session_key, content_hash, outcome, silent_success, error_count, scanned_at)
-        VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(session_key) DO UPDATE SET
-          content_hash = excluded.content_hash, outcome = excluded.outcome,
-          silent_success = excluded.silent_success, error_count = excluded.error_count, scanned_at = excluded.scanned_at
-      `).run(scan.sessionKey, scan.contentHash, scan.outcome, scan.silentSuccess ? 1 : 0, scan.events.length, scan.scannedAt);
-
-      pruneStaleOccurrences(db, scan.sessionKey, scan.events, touched);
-
-      for (const ev of scan.events) {
-        const exHash = createHash('sha256').update(ev.excerpt).digest('hex').slice(0, 12);
-        const existing = db.prepare('SELECT status, acked_at, severity FROM incidents WHERE fingerprint = ?').get(ev.fingerprint) as DbRow | undefined;
-        const inserted = db.prepare(`
-          INSERT OR IGNORE INTO occurrences (fingerprint, session_key, tool, excerpt, excerpt_hash, outcome, seen_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(ev.fingerprint, scan.sessionKey, ev.tool, ev.excerpt, exHash, scan.outcome, ev.seenAt);
-
-        if (!existing) {
-          db.prepare(`
-            INSERT INTO incidents (fingerprint, category, severity, tool, title, sample_excerpt, first_seen, last_seen, count, session_count, silent_success_count, status, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, 'open', ?)
-          `).run(ev.fingerprint, ev.category, ev.severity, ev.tool, ev.title, ev.excerpt, ev.seenAt, ev.seenAt, scan.silentSuccess ? 1 : 0, scan.scannedAt);
-          if (ev.severity === 'critical') newCritical.push(ev.fingerprint);
-        } else if (inserted.changes > 0 && str(existing.status) !== 'open' && ev.seenAt > num(existing.acked_at)) {
-          // A previously acknowledged or resolved incident recurred on newer activity: reopen it.
-          db.prepare("UPDATE incidents SET status = 'open', ack_note = NULL, acked_at = NULL, fix_session_key = NULL, updated_at = ? WHERE fingerprint = ?")
-            .run(scan.scannedAt, ev.fingerprint);
-          if (ev.severity === 'critical' || str(existing.severity) === 'critical') newCritical.push(ev.fingerprint);
-        }
-        touched.add(ev.fingerprint);
-      }
-      for (const fp of touched) refreshIncidentCounts(db, fp, scan.scannedAt);
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
+        INSERT INTO signals (
+          id, fingerprint, kind, title, why_it_matters, severity, state, source,
+          subject_id, subject_type, http_status, first_seen_at, last_seen_at,
+          occurrence_count, evidence_json, actions_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).run(
+        id, input.fingerprint, input.kind, input.title, input.whyItMatters, input.severity,
+        input.source, input.subjectId ?? null, input.subjectType ?? null, input.httpStatus ?? null,
+        nowMs, nowMs, JSON.stringify(input.evidence ?? []), JSON.stringify(actions), nowMs,
+      );
+      return { signal: getSignal(id)!, revivedOrNew: true };
     }
-    return { skipped: false, newCritical: [...new Set(newCritical)] };
+    const id = str(existing.id);
+    const wasActive = str(existing.state) === 'active';
+    const actions = ensureDismissAction(id, input.actions);
+    const nextSeverity: SignalSeverity = input.severity === 'critical' || str(existing.severity) === 'critical' ? 'critical' : 'warning';
+    db.prepare(`
+      UPDATE signals SET
+        title = ?, why_it_matters = ?, severity = ?, state = 'active',
+        subject_id = COALESCE(?, subject_id), subject_type = COALESCE(?, subject_type),
+        http_status = COALESCE(?, http_status), last_seen_at = ?,
+        occurrence_count = occurrence_count + 1, evidence_json = ?, actions_json = ?,
+        dismiss_note = NULL, dismissed_at = NULL, resolved_at = NULL, updated_at = ?
+      WHERE id = ?
+    `).run(
+      input.title, input.whyItMatters, nextSeverity, input.subjectId ?? null, input.subjectType ?? null,
+      input.httpStatus ?? null, nowMs, JSON.stringify(input.evidence ?? []), JSON.stringify(actions), nowMs, id,
+    );
+    return { signal: getSignal(id)!, revivedOrNew: !wasActive };
   }
 
-  function queryIncidents(filter: IncidentFilter, fetchLimit: number): DoctorIncident[] {
+  function expireQuietSignals(nowMs: number, expireAfterMs: number): number {
+    if (expireAfterMs <= 0) return 0;
+    const cutoff = nowMs - expireAfterMs;
+    // Expire active transient signals without a paired check after the configured quiet window.
+    const res = db.prepare(`
+      UPDATE signals SET state = 'resolved', resolved_at = ?, updated_at = ?
+      WHERE state = 'active' AND (subject_type IS NULL OR subject_type != 'check') AND last_seen_at <= ?
+    `).run(nowMs, nowMs, cutoff);
+    return Number(res.changes);
+  }
+
+  function resolveSignalsForCheck(checkId: string, nowMs: number): number {
+    const res = db.prepare(`
+      UPDATE signals SET state = 'resolved', resolved_at = ?, updated_at = ?
+      WHERE state = 'active' AND subject_type = 'check' AND subject_id = ?
+    `).run(nowMs, nowMs, checkId);
+    return Number(res.changes);
+  }
+
+  function listActiveSignals(nowMs: number, expireAfterMs: number): Signal[] {
+    expireQuietSignals(nowMs, expireAfterMs);
+    const rows = db.prepare(`
+      SELECT * FROM signals WHERE state = 'active'
+      ORDER BY CASE severity WHEN 'critical' THEN 0 ELSE 1 END ASC, last_seen_at DESC, id ASC
+    `).all() as DbRow[];
+    return rows.map(toSignal);
+  }
+
+  function getSignal(id: string): Signal | undefined {
+    const row = db.prepare('SELECT * FROM signals WHERE id = ?').get(id) as DbRow | undefined;
+    return row ? toSignal(row) : undefined;
+  }
+
+  function dismissSignal(id: string, note: string | null, nowMs: number): { outcome: 'dismissed' | 'already_dismissed'; signal: Signal } | { outcome: 'not_found' } | { outcome: 'resolved' } {
+    const existing = db.prepare('SELECT * FROM signals WHERE id = ?').get(id) as DbRow | undefined;
+    if (!existing) return { outcome: 'not_found' };
+    const state = str(existing.state) as SignalState;
+    if (state === 'resolved') return { outcome: 'resolved' };
+    if (state === 'dismissed') return { outcome: 'already_dismissed', signal: toSignal(existing) };
+    db.prepare(`
+      UPDATE signals SET state = 'dismissed', dismiss_note = ?, dismissed_at = ?, updated_at = ? WHERE id = ?
+    `).run(note, nowMs, nowMs, id);
+    return { outcome: 'dismissed', signal: getSignal(id)! };
+  }
+
+  function listSignalsPage(filter: SignalFilter, nowMs: number, expireAfterMs: number): { items: Signal[]; nextCursor?: SignalCursor } {
+    expireQuietSignals(nowMs, expireAfterMs);
+    const limit = Math.min(100, Math.max(1, filter.limit ?? 50));
     const clauses: string[] = [];
     const params: Array<string | number> = [];
-    if (filter.status) { clauses.push('status = ?'); params.push(filter.status); }
+    if (filter.state && filter.state !== 'all') { clauses.push('state = ?'); params.push(filter.state); }
     if (filter.severity) { clauses.push('severity = ?'); params.push(filter.severity); }
-    if (filter.category) { clauses.push('category = ?'); params.push(filter.category); }
-    if (filter.audience === 'operator') clauses.push(`category IN (${OP_CAT_SQL})`);
-    else if (filter.audience === 'internal') clauses.push(`category NOT IN (${OP_CAT_SQL})`);
-    if (filter.since !== undefined) { clauses.push('last_seen >= ?'); params.push(filter.since); }
+    if (filter.kind) { clauses.push('kind = ?'); params.push(filter.kind); }
     if (filter.after) {
-      clauses.push(`(${SEVERITY_RANK_SQL} > ? OR (${SEVERITY_RANK_SQL} = ? AND (last_seen < ? OR (last_seen = ? AND fingerprint > ?))))`);
-      params.push(filter.after.severityRank, filter.after.severityRank, filter.after.lastSeen, filter.after.lastSeen, filter.after.fingerprint);
+      clauses.push('(last_seen_at < ? OR (last_seen_at = ? AND id > ?))');
+      params.push(filter.after.lastSeenAt, filter.after.lastSeenAt, filter.after.id);
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const rows = db.prepare(`SELECT * FROM incidents ${where} ORDER BY ${SEVERITY_RANK_SQL} ASC, last_seen DESC, fingerprint ASC LIMIT ?`).all(...params, fetchLimit) as DbRow[];
-    return rows.map(toIncident);
-  }
-
-  function listIncidents(filter: IncidentFilter = {}): DoctorIncident[] {
-    return queryIncidents(filter, Math.min(200, Math.max(1, filter.limit ?? 50)));
-  }
-
-  function listIncidentsPage(filter: IncidentFilter = {}): { incidents: DoctorIncident[]; nextCursor?: IncidentCursor } {
-    const limit = Math.min(200, Math.max(1, filter.limit ?? 50));
-    const rows = queryIncidents(filter, limit + 1);
-    const incidents = rows.slice(0, limit);
-    const tail = incidents.at(-1);
+    const rows = db.prepare(`SELECT * FROM signals ${where} ORDER BY last_seen_at DESC, id ASC LIMIT ?`).all(...params, limit + 1) as DbRow[];
+    const slice = rows.slice(0, limit);
+    const tail = slice.at(-1);
     return {
-      incidents,
-      ...(rows.length > limit && tail && { nextCursor: { severityRank: severityRank(tail.severity), lastSeen: tail.lastSeen, fingerprint: tail.fingerprint } }),
+      items: slice.map(toSignal),
+      ...(rows.length > limit && tail && { nextCursor: { lastSeenAt: num(tail.last_seen_at), id: str(tail.id) } }),
     };
   }
 
-  function getIncident(fingerprint: string): DoctorIncident | undefined {
-    const row = db.prepare('SELECT * FROM incidents WHERE fingerprint = ?').get(fingerprint) as DbRow | undefined;
-    return row ? toIncident(row) : undefined;
-  }
-
-  function listOccurrences(fingerprint: string, limit = 20): DoctorOccurrence[] {
-    const rows = db.prepare('SELECT * FROM occurrences WHERE fingerprint = ? ORDER BY seen_at DESC LIMIT ?').all(fingerprint, Math.min(100, Math.max(1, limit))) as DbRow[];
-    return rows.map(toOccurrence);
-  }
-
-  function listSessionOccurrences(sessionKey: string, limit = 50): DoctorOccurrence[] {
-    const rows = db.prepare('SELECT * FROM occurrences WHERE session_key = ? ORDER BY seen_at DESC LIMIT ?').all(sessionKey, Math.min(100, Math.max(1, limit))) as DbRow[];
-    return rows.map(toOccurrence);
-  }
-
-  function ackIncident(fingerprint: string, status: IncidentStatus, note: string | null, atMs: number): boolean {
-    const res = db.prepare('UPDATE incidents SET status = ?, ack_note = ?, acked_at = ?, updated_at = ? WHERE fingerprint = ?')
-      .run(status, note, status === 'open' ? null : atMs, atMs, fingerprint);
+  function attachDiagnosisToSignal(signalId: string, diagnosis: Diagnosis, nowMs: number): boolean {
+    const res = db.prepare('UPDATE signals SET diagnosis_json = ?, updated_at = ? WHERE id = ?')
+      .run(JSON.stringify(diagnosis), nowMs, signalId);
     return res.changes > 0;
   }
 
-  function setFixSession(fingerprint: string, sessionKey: string | null, atMs: number): boolean {
-    const res = db.prepare('UPDATE incidents SET fix_session_key = ?, updated_at = ? WHERE fingerprint = ?')
-      .run(sessionKey, atMs, fingerprint);
-    return res.changes > 0;
+  function saveRun(run: Run): void {
+    db.prepare(`
+      INSERT OR REPLACE INTO runs (id, status, trigger, started_at, completed_at, snapshot_id, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(run.id, run.status, run.trigger, run.startedAt, run.completedAt ?? null, run.snapshotId ?? null, run.error ?? null);
   }
 
-  function summary(sinceMs?: number) {
-    const open = listIncidents({ status: 'open', since: sinceMs, limit: 100 });
-    const countRow = (sinceMs !== undefined
-      ? db.prepare(`
-          SELECT count(*) AS total,
-                 sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
-                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn,
-                 sum(CASE WHEN category IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS op,
-                 sum(CASE WHEN category NOT IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS internal
-          FROM incidents WHERE status = 'open' AND last_seen >= ?
-        `).get(sinceMs)
-      : db.prepare(`
-          SELECT count(*) AS total,
-                 sum(CASE WHEN severity = 'critical' THEN 1 ELSE 0 END) AS crit,
-                 sum(CASE WHEN severity = 'warn' THEN 1 ELSE 0 END) AS warn,
-                 sum(CASE WHEN category IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS op,
-                 sum(CASE WHEN category NOT IN (${OP_CAT_SQL}) THEN 1 ELSE 0 END) AS internal
-          FROM incidents WHERE status = 'open'
-        `).get()) as DbRow;
-    const scannedRow = (sinceMs !== undefined
-      ? db.prepare('SELECT count(*) AS total, sum(silent_success) AS silent FROM scanned_sessions WHERE scanned_at >= ?').get(sinceMs)
-      : db.prepare('SELECT count(*) AS total, sum(silent_success) AS silent FROM scanned_sessions').get()) as DbRow;
-    return {
-      scannedSessions: num(scannedRow.total),
-      silentSuccessSessions: num(scannedRow.silent),
-      openTotal: num(countRow.total),
-      openCritical: num(countRow.crit),
-      openWarn: num(countRow.warn),
-      openOperator: num(countRow.op),
-      openInternal: num(countRow.internal),
-      incidents: open,
-    };
+  function getRun(id: string): Run | undefined {
+    const row = db.prepare('SELECT * FROM runs WHERE id = ?').get(id) as DbRow | undefined;
+    return row ? toRun(row) : undefined;
+  }
+
+  function saveCheckup(c: Checkup): void {
+    db.prepare(`
+      INSERT OR REPLACE INTO checkups (id, status, trigger, scope_json, started_at, completed_at, session_key, summary, results_json, error)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      c.id, c.status, c.trigger, JSON.stringify(c.scope), c.startedAt,
+      c.completedAt ?? null, c.sessionKey ?? null, c.summary ?? null,
+      c.results ? JSON.stringify(c.results) : null, c.error ?? null,
+    );
+  }
+
+  function getCheckup(id: string): Checkup | undefined {
+    const row = db.prepare('SELECT * FROM checkups WHERE id = ?').get(id) as DbRow | undefined;
+    return row ? toCheckup(row) : undefined;
   }
 
   return {
-    getScanned,
-    recordSessionScan,
-    listIncidents,
-    listIncidentsPage,
-    getIncident,
-    listOccurrences,
-    listSessionOccurrences,
-    ackIncident,
-    setFixSession,
-    summary,
+    getLatestSnapshot,
+    saveSnapshot,
+    recordSignal,
+    expireQuietSignals,
+    resolveSignalsForCheck,
+    listActiveSignals,
+    getSignal,
+    dismissSignal,
+    listSignalsPage,
+    attachDiagnosisToSignal,
+    saveRun,
+    getRun,
+    saveCheckup,
+    getCheckup,
     close: () => db.close(),
   };
 }
