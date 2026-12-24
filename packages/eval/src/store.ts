@@ -724,6 +724,8 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     }
   }
 
+  const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+
   function listPreferences(filter: {
     datasetId?: string;
     caseId?: string;
@@ -742,10 +744,14 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     const params: Array<string | number> = [];
     const eqPairs: ReadonlyArray<[string, string | number | undefined]> = [
       ['dataset_id = ?', filter.datasetId], ['case_id = ?', filter.caseId],
-      ["COALESCE(source, 'human') = ?", filter.source], ['judge_model = ?', filter.judgeModel],
+      ["COALESCE(source, 'human') = ?", filter.source],
       ['modality = ?', filter.modality], ['taste_profile_version = ?', filter.tasteProfileVersion],
     ];
     for (const [sql, val] of eqPairs) if (val !== undefined) { clauses.push(sql); params.push(val); }
+    if (filter.judgeModel !== undefined) {
+      clauses.push("(judge_model = ? OR judge_model LIKE ? ESCAPE '\\')");
+      params.push(filter.judgeModel, `% + ${escapeLike(filter.judgeModel)}`);
+    }
     if (filter.ids) { clauses.push(`id IN (${filter.ids.map(() => '?').join(', ')})`); params.push(...filter.ids); }
     pushRunFilter(filter.leftRunId, filter.rightRunId, clauses, params);
     pushKeyset('created_at', 'DESC', filter.cursor, clauses, params);

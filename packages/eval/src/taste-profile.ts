@@ -432,6 +432,9 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
 
   function startRefresh(scope: TasteProfileScope, triggeredBy: 'manual' | 'auto' = 'manual'): TasteProfileRefreshJob {
     const sKey = scopeKey(scope);
+    const existingId = activeScopeJob.get(sKey);
+    const existing = existingId ? jobs.get(existingId) : undefined;
+    if (existing && (existing.status === 'queued' || existing.status === 'running')) return existing;
     const jobId = `tpref_${randomUUID().slice(0, 12)}`;
     const at = now().toISOString();
     const job: TasteProfileRefreshJob = {
@@ -460,10 +463,12 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
         const synth = deps.synthesize ?? (async (inp) => defaultHeuristicSynthesize(inp));
         const output = await synth({ scope, currentProfile, humanVotes, preservedTraits }, ac.signal);
         const finishedAt = now().toISOString();
-        const nextTraits = mergeSynthesizedTraits(preservedTraits, output.traits, finishedAt);
+        const latestProfile = store.getLatestTasteProfile(scope);
+        const latestPreserved = (latestProfile?.traits ?? []).filter((t) => t.pinned || t.origin === 'manual' || t.origin === 'edited');
+        const nextTraits = mergeSynthesizedTraits(latestPreserved, output.traits, finishedAt);
         const saved = store.saveTasteProfileVersion({
           scope,
-          version: (currentProfile?.version ?? 0) + 1,
+          version: (latestProfile?.version ?? currentProfile?.version ?? 0) + 1,
           basedOnVoteCount: humanVotes.length,
           lastSynthesizedAt: finishedAt,
           guidance: output.guidance,

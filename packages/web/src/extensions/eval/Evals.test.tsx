@@ -735,7 +735,9 @@ describe('Evals', () => {
     expect(within(panel).getByText('Final v2 review')).toBeInTheDocument();
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual({ score: -1, why: null }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual(
+      expect.objectContaining({ score: -1, why: null, sessionKey: expect.stringMatching(/^cmp_/) }),
+    ));
     expect(await within(panel).findByText('Response A · cand-v2')).toBeInTheDocument();
     expect(within(panel).getByText('Response B · base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('local/qwen-cand')).toBeInTheDocument();

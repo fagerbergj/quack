@@ -399,9 +399,14 @@ export const arenaSkip = (pairToken: string, sessionKey?: string) =>
 export const getArenaProgress = (filter?: { suiteId?: string; datasetId?: string; sessionKey?: string; modality?: Modality }) =>
   apiFetch(`apps/eval/arena/progress${toQuery(filter)}`).then((r) => json<ArenaProgress>(r));
 
-export const getArenaSideSource = (pairToken: string, side: 'a' | 'b') =>
+const getArenaSideSource = (pairToken: string, side: 'a' | 'b') =>
   apiFetch(`apps/eval/arena/${encodeURIComponent(pairToken)}/sides/${side}/source`, { headers: { accept: 'application/json' } })
     .then((r) => json<{ content?: string; url: string }>(r));
+
+export const fetchArenaPairSources = async (pairToken: string): Promise<{ a: string; b: string }> => {
+  const [sa, sb] = await Promise.all([getArenaSideSource(pairToken, 'a'), getArenaSideSource(pairToken, 'b')]);
+  return { a: sa.content ?? '', b: sb.content ?? '' };
+};
 
 export const getTasteProfile = (scope: 'global' | 'suite' = 'global', suiteId?: string) => {
   const qs = new URLSearchParams({ scope, ...(scope === 'suite' && suiteId ? { suiteId } : {}) }).toString();

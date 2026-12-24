@@ -3,9 +3,8 @@ import { resolveEvalSessionDir } from './agent-runner.ts';
 import { Gone, NotFound, UnprocessableEntity } from './app-validation.ts';
 import { arenaWinnerToAb, deriveArenaWinner, scoreFromPreference, TIE_DEAD_ZONE } from './bradley-terry.ts';
 import { trialScore } from './dashboard.ts';
-import { inferModality, wrapSandboxHtml } from './modality.ts';
+import { inferModality } from './modality.ts';
 import { primaryModelKey, totalTokensOf } from './rates.ts';
-export { wrapSandboxHtml };
 import { readSession, type SessionRecord } from './record.ts';
 import type { BlindPairRecord, EvalStore } from './store.ts';
 import type {
@@ -78,6 +77,34 @@ const unorderedPairKey = (datasetId: string, caseId: string, runA: string, runB:
 
 const modelPairKey = (m1: string, m2: string): string => (m1 < m2 ? `${m1}|${m2}` : `${m2}|${m1}`);
 
+function isPrimaryUiKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.includes('mockup') || lower.includes('html') || lower.includes('a2ui');
+}
+
+function selectSessionArtifact(
+  rec: SessionRecord,
+  evalCase: EvalCase | undefined,
+): { rawContent: string; artifactKey?: string } | undefined {
+  const nonEmpty: Array<[string, string]> = [];
+  for (const [k, vs] of Object.entries(rec.artifacts)) {
+    const content = vs.at(-1)?.content;
+    if (content?.trim()) nonEmpty.push([k, content]);
+  }
+  if (!nonEmpty.length) return undefined;
+  const preferredKind = evalCase && 'artifactKind' in evalCase.body ? evalCase.body.artifactKind : undefined;
+  const tagSet = new Set((evalCase?.tags ?? []).map((t) => t.toLowerCase()));
+  const matched = (preferredKind && nonEmpty.find(([k]) => k === preferredKind))
+    ?? nonEmpty.find(([k]) => isPrimaryUiKey(k))
+    ?? nonEmpty.find(([k]) => tagSet.has(k.toLowerCase()));
+  if (matched) return { artifactKey: matched[0], rawContent: matched[1] };
+  if (nonEmpty.length === 1) return { artifactKey: nonEmpty[0]![0], rawContent: nonEmpty[0]![1] };
+  return {
+    artifactKey: nonEmpty[0]![0],
+    rawContent: nonEmpty.map(([k, content]) => `### ${k}\n\n${content}`).join('\n\n'),
+  };
+}
+
 async function readTrialArtifact(
   trial: EvalTrial | undefined,
   evalCase: EvalCase | undefined,
@@ -88,11 +115,8 @@ async function readTrialArtifact(
     const dir = resolveEvalSessionDir(ctx.sessionsDir, key);
     if (dir) {
       const rec = await readSession(dir);
-      const entries = Object.entries(rec.artifacts);
-      for (const [k, vs] of entries) {
-        const last = vs.at(-1);
-        if (last?.content?.trim()) return { rawContent: last.content, artifactKey: k, session: rec };
-      }
+      const selected = selectSessionArtifact(rec, evalCase);
+      if (selected) return { ...selected, session: rec };
       if (rec.outcome.status === 'done' && rec.outcome.answer.trim()) {
         return { rawContent: rec.outcome.answer.trim(), session: rec };
       }

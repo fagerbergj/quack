@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import { Badge, Button, Field } from '../../ui/index.ts';
 import {
   arenaNext,
+  arenaSkip,
   arenaVote,
+  fetchArenaPairSources,
   getEvalSession,
   savePreference,
   type AbSourceBreakdown,
   type AbWinner,
   type ArenaWinner,
+  type BlindArtifact,
   type BlindPair,
   type BlindSlotPayload,
   type EvalSessionRecord,
@@ -22,7 +25,7 @@ export type ReviewableCase = {
 };
 
 export type AbReviewQueue =
-  | { kind: 'arena'; comparisonId: string; initialPair: BlindPair; cases?: ReviewableCase[] }
+  | { kind: 'arena'; comparisonId: string; sessionKey?: string; initialPair: BlindPair; cases?: ReviewableCase[] }
   | { kind: 'client'; cases: ReviewableCase[]; initialIndex: number; initialSession?: { caseId: string; base: EvalSessionRecord; cand: EvalSessionRecord } };
 
 type RevealIdentity = { runId: string; runName: string; modelLabel: string; role: 'baseline' | 'candidate' };
@@ -32,7 +35,7 @@ type VoteRecord = {
   revealed?: { positionA: RevealIdentity; positionB: RevealIdentity };
 };
 
-type SlotView = { slot: BlindSlotPayload; identity?: RevealIdentity; runId?: string };
+type SlotView = { slot: BlindSlotPayload; blindArtifact?: BlindArtifact; identity?: RevealIdentity; runId?: string };
 
 function slotFromArenaContent(text: string | null): BlindSlotPayload {
   return {
@@ -76,23 +79,70 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
   );
 }
 
-function ResponseCard({ label, view, showIdentity }: { label: string; view: SlotView; showIdentity: boolean }) {
-  const id = view.identity;
+function BlindUiPreview({ label, artifact, sourceText, view, onToggleView }: {
+  label: string; artifact: BlindArtifact; sourceText?: string; view: 'preview' | 'source'; onToggleView: () => void;
+}) {
+  const previewSrc = artifact.previewUrl
+    ? `${artifact.previewUrl}${artifact.previewUrl.includes('?') ? '&' : '?'}raw=1`
+    : '';
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between text-[11px] text-muted">
+        <span>{artifact.kind} preview</span>
+        <button type="button" onClick={onToggleView} className="cursor-pointer border-0 bg-transparent p-0 text-accent-ink underline">
+          {view === 'preview' ? 'View source' : 'View preview'}
+        </button>
+      </div>
+      {view === 'preview' && previewSrc ? (
+        <iframe
+          sandbox="allow-scripts"
+          src={previewSrc}
+          title={`Generated UI preview — ${label}`}
+          className="block h-[360px] w-full rounded-lg border border-line bg-white"
+        />
+      ) : (
+        <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-soft/40 p-2 font-mono text-[11px] text-ink">
+          {sourceText ?? 'Loading source…'}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+const isUiBlindArtifact = (art?: BlindArtifact): art is BlindArtifact =>
+  art?.renderModality === 'html' || art?.renderModality === 'a2ui';
+
+function ResponseCardHeader({ label, id, showIdentity, slot }: {
+  label: string; id?: RevealIdentity; showIdentity: boolean; slot: BlindSlotPayload;
+}) {
   const heading = showIdentity && id ? `${label} · ${id.runName}` : label;
   const showModel = Boolean(showIdentity && id?.modelLabel && id.modelLabel !== id.runName);
   return (
-    <div className="rounded-xl border border-line bg-surface p-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-ink">{heading}</span>
-          {showIdentity && id && <Badge tone={id.role === 'candidate' ? 'info' : 'neutral'}>{id.role}</Badge>}
-          {showModel && id && <span className="font-mono text-[11px] text-muted">{id.modelLabel}</span>}
-        </div>
-        {showIdentity && view.slot.turns > 0 && (
-          <span className="tabular-nums text-[11px] text-muted">{view.slot.turns}t · {view.slot.usage.output} out</span>
-        )}
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-semibold text-ink">{heading}</span>
+        {showIdentity && id && <Badge tone={id.role === 'candidate' ? 'info' : 'neutral'}>{id.role}</Badge>}
+        {showModel && id && <span className="font-mono text-[11px] text-muted">{id.modelLabel}</span>}
       </div>
-      <ArtifactInspector slot={view.slot} showVerdict={showIdentity} />
+      {showIdentity && slot.turns > 0 && (
+        <span className="tabular-nums text-[11px] text-muted">{slot.turns}t · {slot.usage.output} out</span>
+      )}
+    </div>
+  );
+}
+
+function ResponseCard({ label, view, showIdentity, uiView, sourceText, onToggleUiView }: {
+  label: string; view: SlotView; showIdentity: boolean;
+  uiView?: 'preview' | 'source'; sourceText?: string; onToggleUiView?: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-line bg-surface p-3">
+      <ResponseCardHeader label={label} id={view.identity} showIdentity={showIdentity} slot={view.slot} />
+      {isUiBlindArtifact(view.blindArtifact) && onToggleUiView ? (
+        <BlindUiPreview label={label} artifact={view.blindArtifact} view={uiView ?? 'preview'} sourceText={sourceText} onToggleView={onToggleUiView} />
+      ) : (
+        <ArtifactInspector slot={view.slot} showVerdict={showIdentity} />
+      )}
     </div>
   );
 }
@@ -150,8 +200,8 @@ function resolveSlots(args: {
 }): { slotA?: SlotView; slotB?: SlotView } {
   if (args.isArena && args.arenaPair?.sideA && args.arenaPair.sideB) {
     return {
-      slotA: { slot: slotFromArenaContent(args.arenaPair.sideA.artifact.content), identity: args.voteRec?.revealed?.positionA },
-      slotB: { slot: slotFromArenaContent(args.arenaPair.sideB.artifact.content), identity: args.voteRec?.revealed?.positionB },
+      slotA: { slot: slotFromArenaContent(args.arenaPair.sideA.artifact.content), blindArtifact: args.arenaPair.sideA.artifact, identity: args.voteRec?.revealed?.positionA },
+      slotB: { slot: slotFromArenaContent(args.arenaPair.sideB.artifact.content), blindArtifact: args.arenaPair.sideB.artifact, identity: args.voteRec?.revealed?.positionB },
     };
   }
   if (!args.loadedSessions) return {};
@@ -180,6 +230,7 @@ async function persistAbVote(args: {
   cleanNote?: string;
   isArena: boolean;
   pairToken?: string;
+  sessionKey: string;
   slotA?: SlotView;
   slotB?: SlotView;
   datasetId: string;
@@ -191,7 +242,7 @@ async function persistAbVote(args: {
 }): Promise<VoteRecord | null> {
   if (args.isArena && args.pairToken) {
     const score = args.choice === 'a' ? -1 : args.choice === 'b' ? 1 : 0;
-    const res = await arenaVote(args.pairToken, { score, why: args.cleanNote ?? null });
+    const res = await arenaVote(args.pairToken, { score, why: args.cleanNote ?? null, sessionKey: args.sessionKey });
     const positionA = toRevealIdentity(res.sideA, args.baseRunId, args.baseName, args.candName);
     const positionB = toRevealIdentity(res.sideB, args.baseRunId, args.baseName, args.candName);
     return { source: 'arena', message: voteMessage(args.choice, positionA, positionB), revealed: { positionA, positionB } };
@@ -280,6 +331,7 @@ export function AbDiffPanel({
   onClose: () => void;
   onError: (m: string) => void;
 }) {
+  const [sessionKey] = useState(() => (queue.kind === 'arena' && queue.sessionKey ? queue.sessionKey : `cmp_${Math.random().toString(36).slice(2, 10)}`));
   const [arenaPair, setArenaPair] = useState<BlindPair | undefined>(queue.kind === 'arena' ? queue.initialPair : undefined);
   const [index, setIndex] = useState(() => (queue.kind === 'client' ? Math.max(0, queue.initialIndex) : 0));
   const [blind, setBlind] = useState(true);
@@ -287,6 +339,8 @@ export function AbDiffPanel({
   const [saving, setSaving] = useState(false);
   const [votes, setVotes] = useState<Record<string, VoteRecord>>({});
   const [coins, setCoins] = useState<Record<string, boolean>>(() => initialCoinsFor(queue));
+  const [uiView, setUiView] = useState<'preview' | 'source'>('preview');
+  const [uiSources, setUiSources] = useState<{ a?: string; b?: string }>({});
 
   const ctx = derivePanelContext(queue, arenaPair, index, blind);
   const voteRec = votes[ctx.caseId];
@@ -301,12 +355,26 @@ export function AbDiffPanel({
     swapped: blind && Boolean(coins[ctx.caseId]),
   });
 
+  const toggleUiView = async () => {
+    const nextView = uiView === 'preview' ? 'source' : 'preview';
+    setUiView(nextView);
+    if (nextView !== 'source' || !arenaPair?.pairToken || (uiSources.a && uiSources.b)) return;
+    try {
+      setUiSources(await fetchArenaPairSources(arenaPair.pairToken));
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
   const advance = async (delta: number) => {
     if (queue.kind === 'arena') {
       try {
-        setArenaPair(await arenaNext({ comparisonId: queue.comparisonId }));
+        if (!voteRec && arenaPair?.pairToken) await arenaSkip(arenaPair.pairToken, sessionKey);
+        setArenaPair(await arenaNext({ comparisonId: queue.comparisonId, sessionKey }));
         setIndex((i) => i + 1);
         setNote('');
+        setUiView('preview');
+        setUiSources({});
       } catch (err) {
         onError((err as Error).message);
       }
@@ -324,7 +392,7 @@ export function AbDiffPanel({
     try {
       const rec = await persistAbVote({
         choice, cleanNote: note.trim() || undefined, isArena: ctx.isArena, pairToken: arenaPair?.pairToken,
-        slotA, slotB, datasetId, caseId: ctx.caseId, baseRunId, baseName, candName, blind,
+        sessionKey, slotA, slotB, datasetId, caseId: ctx.caseId, baseRunId, baseName, candName, blind,
       });
       if (rec) setVotes((prev) => ({ ...prev, [ctx.caseId]: rec }));
     } catch (err) {
@@ -357,8 +425,8 @@ export function AbDiffPanel({
         <p className="m-0 py-4 text-center text-muted">Loading case responses…</p>
       ) : (
         <div className="grid gap-2.5 md:grid-cols-2">
-          <ResponseCard label="Response A" view={slotA!} showIdentity={showIdentity} />
-          <ResponseCard label="Response B" view={slotB!} showIdentity={showIdentity} />
+          <ResponseCard label="Response A" view={slotA!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.a} onToggleUiView={() => void toggleUiView()} />
+          <ResponseCard label="Response B" view={slotB!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.b} onToggleUiView={() => void toggleUiView()} />
         </div>
       )}
 

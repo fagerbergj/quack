@@ -341,10 +341,11 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
   const startBlindReview = async () => {
     setInspected(undefined);
     setReviewBusy(true);
+    const sessionKey = `cmp_${Math.random().toString(36).slice(2, 10)}`;
     try {
-      const next = await arenaNext({ comparisonId: report.id });
+      const next = await arenaNext({ comparisonId: report.id, sessionKey });
       if (!next.exhausted && next.pairToken && next.sideA && next.sideB) {
-        setReviewQueue({ kind: 'arena', comparisonId: report.id, initialPair: next, cases: reviewableCases });
+        setReviewQueue({ kind: 'arena', comparisonId: report.id, sessionKey, initialPair: next, cases: reviewableCases });
         return;
       }
       if (reviewableCases.length > 0) setReviewQueue({ kind: 'client', cases: reviewableCases, initialIndex: 0 });

@@ -455,3 +455,63 @@ test('3-pillar Leaderboard exposes freshness & freshOnly, and Baseline Refresh s
     await app.stop();
   }
 });
+
+test('review fixes: concurrent taste refresh deduplicates, composite judgeModel filters match, and a2ui preview renders components', async () => {
+  let releaseSynth!: () => void;
+  const gate = new Promise<void>((r) => { releaseSynth = r; });
+  let synthCalls = 0;
+  const a2uiPayload = JSON.stringify({
+    surfaceUpdate: {
+      surfaceId: 's1',
+      components: [{ id: 't1', Text: { text: 'Calm Notification Settings' } }, { id: 'b1', Button: { label: 'Save' } }],
+    },
+  });
+  const app = createEvalApp(makeCtx(), {
+    executeTrial: async (run, trial) => ({
+      sessionKey: `eval:${run.id}:${trial.caseId}:0`,
+      passed: true,
+      assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false },
+      metrics: BASE_METRICS,
+    }),
+    readAbOutput: async () => a2uiPayload,
+    synthesizeTasteProfile: async () => {
+      synthCalls++;
+      await gate;
+      return { guidance: 'Keep calm UI.', traits: [{ text: 'Calm UI', modalities: ['ui'], domains: ['ui'], importance: 'high', evidenceVoteIds: [] }] };
+    },
+  });
+  try {
+    // 1. Concurrent taste profile refreshes share the in-flight job and avoid UNIQUE version conflicts.
+    const j1 = (await req(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global' } })).data as TasteProfileRefreshJob;
+    const j2 = (await req(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global' } })).data as TasteProfileRefreshJob;
+    assert.equal(j2.jobId, j1.jobId);
+    releaseSynth();
+    await app.waitIdle();
+    assert.equal(synthCalls, 1);
+    assert.equal(((await req(app, 'GET', `/taste-profile/refresh/jobs/${j1.jobId}`)).data as TasteProfileRefreshJob).status, 'completed');
+
+    // 2. A2UI preview renders components instead of raw JSON fallback.
+    const ds = (await req(app, 'POST', '/datasets', { name: 'a2ui-ds', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'a2ui-1', title: 'A2UI case', tags: ['a2ui'], body: { agentKind: 'designer', inputs: ['Build A2UI'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    const rA = (await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'm1', subject: { track: 'agent', agent: 'designer', model: { provider: 'local', modelId: 'qwen-a' } } })).data as { id: string };
+    const rB = (await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'm2', subject: { track: 'agent', agent: 'designer', model: { provider: 'local', modelId: 'qwen-b' } } })).data as { id: string };
+    await app.waitIdle();
+    const pair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
+    assert.equal(pair.sideA!.artifact.renderModality, 'a2ui');
+    const previewRes = await req(app, 'GET', `/arena/${pair.pairToken}/sides/a/preview?raw=1`, undefined, { accept: 'text/html' });
+    assert.equal(previewRes.status, 200);
+    assert.match(String(previewRes.data), /data-a2ui-preview="true"/);
+    assert.match(String(previewRes.data), /Calm Notification Settings/);
+
+    // 3. Composite decision+primary judgeModel matches GET /agreement?judgeModel=primary and GET /ab?judgeModel=primary.
+    await req(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'a2ui-1', leftRunId: rA.id, rightRunId: rB.id, winner: 'left', score: -1, source: 'human' });
+    await req(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'a2ui-1', leftRunId: rA.id, rightRunId: rB.id, winner: 'left', score: -1, source: 'llm', judgeModel: 'clef/clef-v1 + textp/text-judge' });
+    const ag = (await req(app, 'GET', `/agreement?datasetId=${ds.id}&judgeModel=textp/text-judge`)).data as AgreementReport;
+    assert.equal(ag.pairedCount, 1);
+    const abList = (await req(app, 'GET', `/ab?leftRunId=${rA.id}&rightRunId=${rB.id}&judgeModel=textp/text-judge`)).data as { data: unknown[] };
+    assert.equal(abList.data.length, 1);
+  } finally {
+    await app.stop();
+  }
+});

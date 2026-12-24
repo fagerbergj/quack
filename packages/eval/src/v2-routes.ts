@@ -9,10 +9,10 @@ import {
   skipArenaPair,
   submitArenaVote,
   validateArenaFilter,
-  wrapSandboxHtml,
   type ArenaContext,
   type ArenaFilter,
 } from './arena.ts';
+import { renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 import { createBaselineRefreshManager, parseBaselineRefreshRequest } from './baseline.ts';
 import type { createIdempotencyGuard } from './idempotency.ts';
 import { parsePageQuery } from './pagination.ts';
@@ -85,9 +85,12 @@ export function buildV2Routes(deps: {
       res.setHeader('x-content-type-options', 'nosniff');
       res.setHeader('cache-control', 'no-store');
       if (wantsHtml(req.headers.accept, url.searchParams.get('raw'))) {
+        const theme = url.searchParams.get('theme');
         const html = artifact.renderModality === 'html'
-          ? wrapSandboxHtml(rawContent, url.searchParams.get('theme'))
-          : wrapSandboxHtml(`<pre style="white-space:pre-wrap;font-family:ui-monospace,monospace">${rawContent.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]!))}</pre>`, url.searchParams.get('theme'));
+          ? wrapSandboxHtml(rawContent, theme)
+          : artifact.renderModality === 'a2ui'
+            ? renderA2uiPreviewHtml(rawContent, theme)
+            : wrapSandboxHtml(`<pre style="white-space:pre-wrap;font-family:ui-monospace,monospace">${rawContent.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]!))}</pre>`, theme);
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(html);
         return;
       }

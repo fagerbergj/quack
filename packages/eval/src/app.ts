@@ -414,13 +414,16 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return (store.getSuite(suiteId) ?? store.getSuiteByName(suiteId))?.datasetId;
   }
 
+  const matchesJudgeModel = (stored: string | undefined, target: string): boolean =>
+    stored === target || Boolean(stored?.endsWith(` + ${target}`));
+
   function handleAgreementGet(url: URL, res: ServerResponse) {
     const datasetId = resolveAgreementDataset(url);
     const leftRunId = url.searchParams.get('leftRunId') ?? undefined;
     const rightRunId = url.searchParams.get('rightRunId') ?? undefined;
     const judgeModel = url.searchParams.get('judgeModel') ?? undefined;
     const allPrefs = store.listPreferences({ datasetId, leftRunId, rightRunId, modality: parseQueryModality(url) });
-    const prefs = judgeModel ? allPrefs.filter((p) => (p.source ?? 'human') === 'human' || p.judgeModel === judgeModel) : allPrefs;
+    const prefs = judgeModel ? allPrefs.filter((p) => (p.source ?? 'human') === 'human' || matchesJudgeModel(p.judgeModel, judgeModel)) : allPrefs;
     const fixed = leftRunId && rightRunId ? { leftRunId, rightRunId } : undefined;
     send(res, 200, {
       comparisonId: null, leftRunId: leftRunId ?? null, rightRunId: rightRunId ?? null,

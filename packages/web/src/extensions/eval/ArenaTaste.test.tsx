@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, test } from 'vitest';
 import { fetchMock, useHarness } from '../../test-harness.ts';
+import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { Evals } from './Evals.tsx';
 
 describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI', () => {
@@ -80,6 +81,10 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       },
       'GET /apps/eval/arena/ap_ui_1/sides/a/source': { content: '<h1>Model A HTML</h1>', url: '/apps/eval/arena/ap_ui_1/sides/a/source?raw=1' },
       'GET /apps/eval/arena/ap_ui_1/sides/b/source': { content: '<h1>Model B HTML</h1>', url: '/apps/eval/arena/ap_ui_1/sides/b/source?raw=1' },
+      'POST /apps/eval/arena/ap_ui_1/skip': {
+        skipped: true, pairToken: 'ap_ui_1',
+        progress: { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 1, remainingPairs: 2, exhausted: false },
+      },
       'POST /apps/eval/arena/ap_ui_1/vote': {
         preferenceId: 'pref_ui_1', score: 0.5, derivedWinner: 'b',
         sideA: { position: 'a', modelId: 'local/gpt', runId: 'r2', trialId: 't2', stats: { passed: true, rubricScore: 3.7, latencyMs: 2120, tokensPerActiveSec: 49, cacheHitRate: 0.69 } },
@@ -176,5 +181,51 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(screen.getByText('0.18')).toBeInTheDocument();
     expect(screen.getByText('0.62')).toBeInTheDocument();
     expect(screen.getByText('+23 points vs baseline.')).toBeInTheDocument();
+  });
+
+  test('AbDiffPanel renders UI iframes with source toggle and skips unvoted Arena pairs with sessionKey on Next', async () => {
+    render(
+      <AbDiffPanel
+        datasetId="ds-ui"
+        baseRunId="r1"
+        candRunId="r2"
+        baseName="ui-v1"
+        candName="ui-v1-b"
+        queue={{
+          kind: 'arena',
+          comparisonId: 'cmp_1',
+          sessionKey: 'cmp_sess_1',
+          initialPair: {
+            pairToken: 'ap_ui_1',
+            datasetId: 'ds-ui',
+            caseId: 'UI-007',
+            prompt: 'Design a calm notification settings screen.',
+            exhausted: false,
+            sideA: { position: 'a', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/a/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/a/source', content: null, modality: 'ui' } },
+            sideB: { position: 'b', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/b/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/b/source', content: null, modality: 'ui' } },
+            progress: { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 0, remainingPairs: 3, exhausted: false },
+          },
+        }}
+        onClose={() => {}}
+        onError={() => {}}
+      />,
+    );
+
+    const iframes = document.querySelectorAll('iframe');
+    expect(iframes.length).toBe(2);
+    expect(iframes[0]!.getAttribute('src')).toContain('/apps/eval/arena/ap_ui_1/sides/a/preview?raw=1');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'View source' })[0]!);
+    expect(await screen.findByText('<h1>Model A HTML</h1>')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      const skipCall = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/ap_ui_1/skip'));
+      expect(skipCall).toBeTruthy();
+      expect((skipCall![1] as { body?: string }).body).toContain('cmp_sess_1');
+      const nextCall = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/next'));
+      expect(nextCall).toBeTruthy();
+      expect((nextCall![1] as { body?: string }).body).toContain('cmp_sess_1');
+    });
   });
 });

@@ -4,7 +4,7 @@ import {
   arenaNext,
   arenaSkip,
   arenaVote,
-  getArenaSideSource,
+  fetchArenaPairSources,
   type BlindPair,
   type BlindSide,
   type EvalSuite,
@@ -299,8 +299,7 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
     setUiView(nextView);
     if (nextView !== 'source' || !pair?.pairToken || (sources.a && sources.b)) return;
     try {
-      const [sa, sb] = await Promise.all([getArenaSideSource(pair.pairToken, 'a'), getArenaSideSource(pair.pairToken, 'b')]);
-      setSources({ a: sa.content ?? '', b: sb.content ?? '' });
+      setSources(await fetchArenaPairSources(pair.pairToken));
     } catch (err) {
       onError((err as Error).message);
     }
