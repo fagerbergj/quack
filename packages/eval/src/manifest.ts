@@ -5,8 +5,8 @@ import { settingsProblems } from './settings.ts';
 const EVAL_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   {
     key: 'maxConcurrency',
-    label: 'Max concurrent replays',
-    description: 'Maximum evaluation sessions replayed in parallel.',
+    label: 'Fallback concurrent replays',
+    description: 'Parallel replay limit for models without a configured provider or model capacity.',
     kind: 'number',
     section: 'essential',
     default: 2,
@@ -80,6 +80,7 @@ const EVAL_PAGES: PageRoute[] = [
 export const manifest: ExtensionManifest = {
   name: 'eval',
   description: 'Replays recorded sessions to benchmark models and prompts',
+  optional: ['capacity'],
   settings: settingsProblems,
   configSchema: EVAL_CONFIG_SCHEMA,
   pages: EVAL_PAGES,

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { classifyTrialFailure, compareRuns, createScheduler, emptyTokens, mcnemarPValue, openEvalStore, renderComparisonMarkdown, summarizeFailures, summarizeRun, wilsonInterval } from '../src/index.ts';
+import { createCapacityService } from '@quack/capacity';
+import { inProcessFetch } from '@quack/sdk';
+import { classifyTrialFailure, compareRuns, createEvalApp, createScheduler, emptyTokens, mcnemarPValue, openEvalStore, renderComparisonMarkdown, summarizeFailures, summarizeRun, wilsonInterval } from '../src/index.ts';
 import type { EvalRun, EvalTrial } from '../src/types.ts';
 
 function mkTrial(overrides: Partial<EvalTrial> = {}): EvalTrial {
@@ -284,5 +286,119 @@ test('scheduler drains queued runs older than the newest-100 runs window without
     assert.deepEqual(ran, [oldRun.id]);
   } finally {
     store.close();
+  }
+});
+
+test('createEvalApp shares live capacity leases and limits with sessions, falls back to maxConcurrency for ungated models, and cancels queued waits cleanly', async () => {
+  const cap = createCapacityService({
+    dbPath: ':memory:',
+    capacity: { local: 8, 'local/deepseek-v4.1-flash': 1, 'local/ungated-model': 0, small: 3 },
+  });
+  const capFetch = inProcessFetch((req, res) => cap.handle(req, res));
+
+  // Simulate a live Quack session already holding the sole slot on local/deepseek-v4.1-flash.
+  const liveAcquire = await capFetch('http://capacity/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Alive', { method: 'PUT' });
+  const liveLease = (await liveAcquire.json()) as { state: string; leaseToken?: string };
+  assert.equal(liveLease.state, 'granted');
+
+  let inFlight = 0;
+  let mixedModels = false;
+  let ds41StartedWhileHeld = false;
+  let executedCancelled = false;
+  let liveHeld = true;
+  const activeModels = new Set<string>();
+  const peakByModel = new Map<string, number>();
+
+  const app = createEvalApp(
+    {
+      settings: { maxConcurrency: 2 },
+      dbPath: ':memory:',
+      distributorUrl: 'http://distributor',
+      fetch: async () => new Response('{}', { status: 200 }),
+      deployment: { providers: {} },
+      env: {},
+      peerFetch: (name) => (name === 'capacity' ? capFetch : async () => new Response('{}', { status: 404 })),
+      subscribe: () => () => {},
+    },
+    {
+      executeTrial: async (run) => {
+        if (run.name === 'ds41-cancel') executedCancelled = true;
+        const model = run.subject.track === 'agent' ? `${run.subject.model!.provider}/${run.subject.model!.modelId}` : '';
+        if (model === 'local/deepseek-v4.1-flash' && liveHeld) ds41StartedWhileHeld = true;
+        inFlight++;
+        activeModels.add(model);
+        if (activeModels.size > 1) mixedModels = true;
+        peakByModel.set(model, Math.max(peakByModel.get(model) ?? 0, inFlight));
+        await new Promise((r) => setTimeout(r, 25));
+        inFlight--;
+        if (inFlight === 0) activeModels.clear();
+        return {
+          passed: true,
+          metrics: { wallMs: 25, queueWaitMs: 0, activeMs: 25, judgeMs: 0, turns: 1, revisions: 0, tokens: emptyTokens(), estimatedCostUsd: 0, requestsByModel: {} },
+        };
+      },
+    },
+  );
+
+  try {
+    const ds = app.store.createDataset({ name: 'cap-ds', track: 'agent', description: '' });
+    const cases = [1, 2, 3].map((i) =>
+      app.store.addDraftCase({
+        id: `c${i}`, datasetId: ds.id, track: 'agent', title: `C${i}`,
+        body: { agentKind: 'reviewer', inputs: [`p${i}`], fixture: { docs: {} } },
+        provenance: { capturedAt: '2026-12-01T00:00:00Z' },
+      }),
+    );
+    app.store.pinVersion(ds.id, 'v1');
+
+    const queue = (name: string, provider: string, modelId: string) => app.store.createRun({
+      track: 'agent', name, gitSha: 'a',
+      subject: { track: 'agent', agent: 'reviewer', model: { provider, modelId } },
+      datasetId: ds.id, datasetVersion: 1, criteria: { track: 'agent' }, repeat: 1, seed: 1,
+    }, cases);
+
+    const ds41Run = queue('ds41', 'local', 'deepseek-v4.1-flash');
+    queue('small', 'small', 'mini');
+    queue('ungated', 'local', 'ungated-model');
+
+    void app.start();
+    // Hold the live session lease for 40ms so ds41 must wait in capacity's FIFO queue before starting.
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(ds41StartedWhileHeld, false, 'eval trial must wait while a live session holds the sole capacity lease');
+    liveHeld = false;
+    await capFetch('http://capacity/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Alive', {
+      method: 'DELETE',
+      headers: liveLease.leaseToken ? { 'x-lease-token': liveLease.leaseToken } : {},
+    });
+
+    await app.waitIdle();
+
+    assert.equal(mixedModels, false, 'must not interleave different models on GPUs while one is active');
+    assert.equal(peakByModel.get('local/deepseek-v4.1-flash'), 1, 'per-model capacity: 1 caps concurrent trials to 1');
+    assert.equal(peakByModel.get('small/mini'), 3, 'provider capacity: 3 governs eval concurrency directly over fallback maxConcurrency: 2');
+    assert.equal(peakByModel.get('local/ungated-model'), 2, 'per-model capacity: 0 opts out and falls back to maxConcurrency: 2');
+    const firstDs41Trial = app.store.listTrials(ds41Run.id)[0]!;
+    assert.ok((firstDs41Trial.metrics?.queueWaitMs ?? 0) >= 20, 'queueWaitMs records time spent waiting for capacity lease');
+
+    // Cancelling a run while waiting on a held capacity lease drops the queued lease without executing the trial.
+    const holdRes = await capFetch('http://capacity/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Ablock', { method: 'PUT' });
+    const holdLease = (await holdRes.json()) as { state: string; leaseToken?: string };
+    assert.equal(holdLease.state, 'granted');
+    const evalFetch = inProcessFetch((req, res) => app.handle(req, res));
+    const cancelledRun = queue('ds41-cancel', 'local', 'deepseek-v4.1-flash');
+    await new Promise((r) => setTimeout(r, 25));
+    const cancelRes = await evalFetch(`http://eval/runs/${cancelledRun.id}/cancel`, { method: 'POST' });
+    assert.equal(cancelRes.status, 200);
+    await capFetch('http://capacity/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Ablock', {
+      method: 'DELETE',
+      headers: holdLease.leaseToken ? { 'x-lease-token': holdLease.leaseToken } : {},
+    });
+    await app.waitIdle();
+    assert.equal(executedCancelled, false);
+    assert.equal(app.store.getRun(cancelledRun.id)?.status, 'cancelled');
+    assert.ok(app.store.listTrials(cancelledRun.id).every((t) => t.status === 'cancelled'));
+  } finally {
+    await app.stop();
+    cap.stop();
   }
 });
