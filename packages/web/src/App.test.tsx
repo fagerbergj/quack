@@ -1622,13 +1622,15 @@ test('a note does not end its first sentence at e.g.', async () => {
   expect(card).not.toHaveTextContent('It stops there');
 });
 
-test('below lg the session pane subtracts the 48px nav plus the bottom safe inset', async () => {
+test('below lg the session pane fills the visual viewport and hides the mobile bottom nav', async () => {
   stubViewport(false);
   vi.stubGlobal('innerHeight', 844);
   vi.stubGlobal('visualViewport', { height: 844, addEventListener() {}, removeEventListener() {} });
   await openSession();
   const pane = document.querySelector<HTMLElement>('[style*="--ws-h"]');
-  expect(pane?.style.getPropertyValue('--ws-h')).toBe('calc(844px - 48px - var(--safe-b))');
+  expect(pane?.style.getPropertyValue('--ws-h')).toBe('844px');
+  const mobileNav = screen.getAllByRole('navigation', { name: 'Main' }).find((el) => el.className.includes('lg:hidden'))!;
+  expect(mobileNav.className).toContain('hidden');
 });
 
 async function openReview(key: string, active: boolean, sealedItems: object[] = []) {

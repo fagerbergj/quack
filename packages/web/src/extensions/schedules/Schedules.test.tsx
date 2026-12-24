@@ -5,6 +5,7 @@ import type { Row } from '../../sessions.ts';
 import { SessionNamingContext } from '../../extension.ts';
 import { sessionTitle, titleOf } from '../../kinds.ts';
 import { Schedules, takeLost } from './Schedules.tsx';
+import { formatDuration } from './RunHistory.tsx';
 
 // Local wall times, so the day labels hold in any test-runner zone.
 const at = (day: number, h: number, m: number) => new Date(2026, 10, day, h, m).toISOString();
@@ -353,7 +354,7 @@ test('New schedule modal surfaces target-load errors and does not submit without
   expect(puts).toEqual([]);
 });
 
-test('Event triggers default to a React Flow graph with inspector, namespace filter, list fallback, and modal creation', async () => {
+test('Event triggers appear in unified Automations list, visualize in Pipeline tab with namespace filter and inspector, and support modal creation', async () => {
   const puts: Array<{ url: string; body: Record<string, unknown> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
@@ -400,7 +401,17 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   }));
 
   render(<Schedules rows={undefined} />);
-  // Graph view renders Event -> Trigger -> Target nodes and shows the selected trigger inspector.
+  // Default Automations view shows the grouped event trigger list cleanly.
+  const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
+  const sdlcButtons = within(sdlc).getAllByRole('button');
+  expect(sdlcButtons[0]).toHaveTextContent('Issue plan');
+  expect(sdlcButtons[1]).toHaveTextContent('Review to fix');
+  const rm = screen.getByRole('region', { name: 'Remarkable triggers' });
+  expect(rm).toHaveTextContent('Auto ingest');
+
+  // Switching to Pipeline tab renders Event -> Trigger -> Target graph with namespace filter and inspector.
+  const switcher = screen.getByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(switcher).getByRole('tab', { name: 'Pipeline (3)' }));
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
   expect(await within(canvas).findByRole('button', { name: /github\.issue\.labeled/ })).toBeInTheDocument();
@@ -423,16 +434,6 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   expect(within(canvas).queryByRole('button', { name: /github\.issue\.labeled/ })).toBeNull();
   await userEvent.click(within(groups).getByRole('button', { name: 'All (3)' }));
 
-  // Switching to List view shows the compact grouped list with expandable details.
-  const layout = screen.getByRole('tablist', { name: 'Trigger layout' });
-  await userEvent.click(within(layout).getByRole('tab', { name: 'List' }));
-  const sdlc = await screen.findByRole('region', { name: 'SDLC triggers' });
-  const sdlcButtons = within(sdlc).getAllByRole('button');
-  expect(sdlcButtons[0]).toHaveTextContent('Issue plan');
-  expect(sdlcButtons[1]).toHaveTextContent('Review to fix');
-  const rm = screen.getByRole('region', { name: 'Remarkable triggers' });
-  expect(rm).toHaveTextContent('Auto ingest');
-
   // New schedule modal supports both key=value (match) and key!=value (notMatch).
   await userEvent.click(screen.getByRole('button', { name: 'New schedule' }));
   const dialog = screen.getByRole('dialog', { name: 'New schedule' });
@@ -454,13 +455,15 @@ test('Event triggers default to a React Flow graph with inspector, namespace fil
   });
 });
 
-test('Schedules view switcher separates Upcoming runs and Event triggers when both are present', async () => {
+test('Unified Automations view combines cron and event triggers with search, FilterButton, removable FilterChips, and Pipeline tab', async () => {
   server([
-    s('daily', { cron: '0 7 * * *', times: undefined }),
+    s('daily', { cron: '0 7 * * *', times: undefined, enabled: true }),
+    s('nightly', { cron: '0 22 * * *', times: undefined, enabled: false, nextRun: null }),
     s('sdlc/dependabot-review', {
       agent: 'quack',
       times: undefined,
       nextRun: null,
+      enabled: true,
       on: { event: 'github.pr.checks_completed', match: { author: 'dependabot[bot]', conclusion: 'success' } },
       sessionKey: 'github:{{fullRepo}}#{{number}}',
     }),
@@ -468,20 +471,53 @@ test('Schedules view switcher separates Upcoming runs and Event triggers when bo
       agent: 'quack',
       times: undefined,
       nextRun: null,
+      enabled: false,
       on: { event: 'github.pr.checks_completed', match: { conclusion: 'failure' }, notMatch: { author: 'dependabot[bot]' }, when: { maxRounds: 3 } },
       sessionKey: '{{linkedSession}}',
+    }),
+    s('remarkable/auto-ingest', {
+      workflow: 'remarkable.ingest',
+      times: undefined,
+      nextRun: null,
+      enabled: true,
+      on: { event: 'remarkable.document.changed' },
+      sessionKey: 'remarkable:{{id}}',
     }),
   ]);
   render(<Schedules rows={undefined} />);
   const switcher = await screen.findByRole('tablist', { name: 'Schedules view' });
-  const upcomingTab = within(switcher).getByRole('tab', { name: 'Upcoming (1)' });
-  const triggersTab = within(switcher).getByRole('tab', { name: 'Triggers (2)' });
-  expect(upcomingTab).toHaveAttribute('aria-selected', 'true');
+  const automationsTab = within(switcher).getByRole('tab', { name: 'Automations (5)' });
+  const pipelineTab = within(switcher).getByRole('tab', { name: 'Pipeline (3)' });
+  expect(automationsTab).toHaveAttribute('aria-selected', 'true');
   expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
-  expect(screen.queryByRole('region', { name: 'Event trigger graph' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'SDLC triggers' })).toBeInTheDocument();
+  expect(screen.getByRole('region', { name: 'Remarkable triggers' })).toBeInTheDocument();
 
-  await userEvent.click(triggersTab);
-  expect(triggersTab).toHaveAttribute('aria-selected', 'true');
+  // FilterButton opens Type, Status, and namespace Group filters; collapsing shows removable FilterChips.
+  await userEvent.click(screen.getByRole('button', { name: 'Filter automations' }));
+  await userEvent.click(within(screen.getByRole('group', { name: 'Automation type' })).getByRole('button', { name: 'Event triggers' }));
+  await userEvent.click(within(screen.getByRole('group', { name: 'Automation status' })).getByRole('button', { name: 'Paused' }));
+  expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
+  expect(screen.queryByRole('region', { name: 'Remarkable triggers' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'SDLC triggers' })).toHaveTextContent('CI to fix');
+
+  await userEvent.click(screen.getByRole('button', { name: 'Filter automations (2 active)' }));
+  const typeChip = screen.getByRole('button', { name: 'Remove filter: Type: Event triggers' });
+  const statusChip = screen.getByRole('button', { name: 'Remove filter: Status: Paused' });
+  expect(typeChip).toBeInTheDocument();
+  expect(statusChip).toBeInTheDocument();
+  await userEvent.click(typeChip);
+  await userEvent.click(statusChip);
+  expect(screen.getByRole('link', { name: 'daily' })).toBeInTheDocument();
+
+  // Search box filters across both cron schedules and event triggers.
+  await userEvent.type(screen.getByRole('searchbox', { name: 'Search automations' }), 'remarkable');
+  expect(screen.queryByRole('link', { name: 'daily' })).toBeNull();
+  expect(screen.getByRole('region', { name: 'Remarkable triggers' })).toBeInTheDocument();
+
+  // Pipeline tab opens TriggerGraph with humanized match filters.
+  await userEvent.click(pipelineTab);
+  expect(pipelineTab).toHaveAttribute('aria-selected', 'true');
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
   expect(await within(canvas).findByRole('button', { name: /github\.pr\.checks_completed/ })).toBeInTheDocument();
@@ -537,6 +573,8 @@ test('Trigger graph renders safely when a trigger carries a non-ISO lastRun stri
     }),
   ]);
   render(<Schedules rows={undefined} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'Pipeline (1)' }));
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
   expect(await within(canvas).findByRole('button', { name: /remarkable\.document\.changed/ })).toBeInTheDocument();
@@ -579,6 +617,8 @@ test('Trigger graph shows live status and supports inline editing while preservi
   }));
 
   render(<Schedules rows={undefined} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'Pipeline (1)' }));
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
   const nodeBtn = await within(canvas).findByRole('button', { name: /CI to fix/ });
@@ -707,6 +747,8 @@ test('TriggerGraph renders desktop canvas (hidden sm:block) and mobile vertical 
     }),
   ]);
   render(<Schedules rows={undefined} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'Pipeline (1)' }));
   const graph = await screen.findByRole('region', { name: 'Event trigger graph' });
   const canvas = within(graph).getByRole('region', { name: 'Trigger graph canvas' });
   expect(canvas.className).toContain('hidden');
@@ -722,4 +764,59 @@ test('TriggerGraph renders desktop canvas (hidden sm:block) and mobile vertical 
   fireEvent.click(cardBtn);
   expect(graph).toHaveTextContent('Fix review findings');
   expect(within(graph).getByRole('button', { name: 'Pause trigger' })).toBeInTheDocument();
+});
+
+test('formatDuration rounds total seconds first so 119500ms renders 2m 0s instead of 1m 60s', () => {
+  expect(formatDuration(undefined)).toBeUndefined();
+  expect(formatDuration(Number.NaN)).toBeUndefined();
+  expect(formatDuration(42)).toBe('42ms');
+  expect(formatDuration(1250)).toBe('1.3s');
+  expect(formatDuration(59_400)).toBe('59.4s');
+  expect(formatDuration(59_500)).toBe('1m 0s');
+  expect(formatDuration(119_500)).toBe('2m 0s');
+  expect(formatDuration(125_400)).toBe('2m 5s');
+});
+
+test('RunHistory drops an in-flight Load more response if the status filter changes before it settles', async () => {
+  let resolveLoadMore!: (res: Response) => void;
+  vi.stubGlobal('fetch', vi.fn((url: string) => {
+    if (url.startsWith('apps/schedules/runs')) {
+      const params = new URL(url, 'http://x').searchParams;
+      if (params.get('status') === 'dropped') {
+        return Promise.resolve(Response.json({
+          runs: [{ scheduleId: 'morning', occurrence: 'drop-1', status: 'dropped', at: '2026-11-24T08:00:01Z', detail: 'fresh dropped row' }],
+        }));
+      }
+      if (params.get('pageToken') === 'tok2') {
+        return new Promise<Response>((resolve) => { resolveLoadMore = resolve; });
+      }
+      return Promise.resolve(Response.json({
+        runs: [{ scheduleId: 'morning', occurrence: 'fire-1', status: 'fired', at: '2026-11-24T09:00:01Z', detail: 'initial fired row' }],
+        nextPageToken: 'tok2',
+      }));
+    }
+    return Promise.resolve(Response.json({ schedules: [s('morning', { cron: '0 9 * * *', times: undefined })] }));
+  }));
+
+  render(<Schedules rows={undefined} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Schedules view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'History' }));
+
+  const history = await screen.findByRole('region', { name: 'Run history' });
+  expect(await within(history).findByText('initial fired row')).toBeInTheDocument();
+
+  // Start Load more (stays pending), then immediately switch status filter to Dropped.
+  await userEvent.click(within(history).getByRole('button', { name: 'Load more' }));
+  await userEvent.click(within(history).getByRole('button', { name: 'Filter runs' }));
+  await userEvent.click(within(history).getByRole('button', { name: 'Dropped' }));
+  expect(await within(history).findByText('fresh dropped row')).toBeInTheDocument();
+
+  // Now settle the stale Load more request; its rows must NOT be appended.
+  await act(async () => {
+    resolveLoadMore(Response.json({
+      runs: [{ scheduleId: 'morning', occurrence: 'stale-2', status: 'fired', at: '2026-11-23T08:00:00Z', detail: 'stale page two row' }],
+    }));
+  });
+  expect(within(history).queryByText('stale page two row')).toBeNull();
+  expect(within(history).getByText('fresh dropped row')).toBeInTheDocument();
 });

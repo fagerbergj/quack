@@ -277,17 +277,22 @@ function ScopeFilterRow({
   onClearScopes: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
-      <span className="w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Scope</span>
-      <div role="group" aria-label="Archive scope" className="flex flex-wrap items-center gap-1.5">
-        <ToggleChip active={scopes.size === 0} onToggle={onClearScopes}>
-          All
-        </ToggleChip>
-        {SOURCE_OPTIONS.map(([kind, text]) => (
-          <ToggleChip key={kind} active={scopes.has(kind)} onToggle={() => onToggleScope(kind)}>
-            {text}
+    <div className="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-2">
+      <span className="w-14 flex-none pt-1 text-[11px] font-medium tracking-wider text-muted uppercase">Scope</span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <div role="group" aria-label="Archive scope" className="flex flex-wrap items-center gap-1.5">
+          <ToggleChip active={scopes.size === 0} onToggle={onClearScopes}>
+            All
           </ToggleChip>
-        ))}
+          {SOURCE_OPTIONS.map(([kind, text]) => (
+            <ToggleChip key={kind} active={scopes.has(kind)} onToggle={() => onToggleScope(kind)}>
+              {text}
+            </ToggleChip>
+          ))}
+        </div>
+        <span className="text-[11.5px] text-muted">
+          {scopes.size === 0 ? 'All sources included. Pick one or more to narrow.' : 'Selecting all 3 resets to All.'}
+        </span>
       </div>
     </div>
   );

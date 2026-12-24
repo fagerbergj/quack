@@ -145,9 +145,8 @@ describe('DoctorPage', () => {
     expect(issueTitles[1]).toContain('Google Calendar disconnected');
 
     // Contextual verb+object CTAs appear directly on operator rows with severity-weighted styling.
-    const apiKeyLink = screen.getByRole('link', { name: 'Update API key' });
-    expect(apiKeyLink).toHaveAttribute('href', '#/settings/extensions/research?field=exaApiKey');
-    expect(apiKeyLink.className).toContain('bg-ink');
+    const apiKeyBtn = screen.getByRole('button', { name: 'Update API key' });
+    expect(apiKeyBtn.className).toContain('bg-ink');
     const googleLink = screen.getByRole('link', { name: 'Reconnect Google' });
     expect(googleLink).toHaveAttribute('href', '#/settings/extensions/google');
     expect(googleLink.className).toContain('bg-surface');
@@ -271,9 +270,155 @@ describe('DoctorPage', () => {
 
     render(<DoctorPage />);
     await waitFor(() => expect(screen.getByText('Anthropic API key expired')).toBeInTheDocument());
-    const links = screen.getAllByRole('link', { name: 'Update API key' });
-    expect(links).toHaveLength(2);
-    for (const link of links) expect(link).toHaveAttribute('href', '#/settings/secrets');
+    const buttons = screen.getAllByRole('button', { name: 'Update API key' });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Update API key' });
+    expect(await within(dialog).findByRole('link', { name: 'Open full Settings →' })).toHaveAttribute('href', '#/settings/secrets');
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('opens inline Quick-Fix modal for extension secrets, saves via PATCH, and re-runs live probes', async () => {
+    let probeCount = 0;
+    const patches: Array<{ url: string; body: unknown }> = [];
+    const configSnapshot = {
+      onboardingNeeded: false,
+      general: { defaultPermissions: 'auto' },
+      providers: [],
+      extensions: [
+        {
+          name: 'research',
+          description: 'Web research',
+          loaded: true,
+          schema: [
+            { key: 'exaApiKey', label: 'Exa API key', description: 'API key for Exa web search', kind: 'secret', required: true },
+          ],
+          values: {},
+          secrets: { exaApiKey: { source: 'stored', hint: 'exa-••••1234', updatedAt: '2026-12-01T00:00:00Z' } },
+          missingRequired: [],
+        },
+      ],
+      secrets: [],
+      masterKey: { source: 'auto', keyVersion: 1 },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('apps/doctor/probe') && init?.method === 'POST') {
+        probeCount += 1;
+        return new Response(JSON.stringify({
+          probes: [
+            { name: 'env:exa', status: probeCount > 1 ? 'ok' : 'error', detail: probeCount > 1 ? 'Configured' : '402 insufficient credits' },
+          ],
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/summary')) {
+        return new Response(JSON.stringify({
+          scannedSessions: 5, silentSuccessSessions: 0, openTotal: 1, openCritical: 1, openWarn: 0, openOperator: 1, openInternal: 0, incidents: [],
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/incidents')) {
+        return new Response(JSON.stringify({ incidents: [OPERATOR_INCIDENTS[1]] }), { status: 200 });
+      }
+      if (url.endsWith('config/extensions/research') && init?.method === 'PATCH') {
+        patches.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('config')) {
+        return new Response(JSON.stringify(configSnapshot), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DoctorPage />);
+    const fixBtn = await screen.findByRole('button', { name: 'Update API key' });
+    fireEvent.click(fixBtn);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Update API key' });
+    const secretInput = await within(dialog).findByLabelText(/Exa API key/, { selector: 'input' });
+    expect(within(dialog).getByRole('link', { name: 'Open full Settings →' })).toHaveAttribute('href', '#/settings/extensions/research?field=exaApiKey');
+
+    fireEvent.change(secretInput, { target: { value: 'exa-new-secret-9999' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save & re-check' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(patches).toEqual([
+      { url: 'config/extensions/research', body: { secrets: { exaApiKey: { source: 'stored', value: 'exa-new-secret-9999' } } } },
+    ]);
+    expect(probeCount).toBe(2);
+    expect(await screen.findByRole('button', { name: /1 healthy · exa/i })).toBeInTheDocument();
+  });
+
+  it('opens Quick-Fix modal for general secrets incidents and saves via PUT /config/secrets/:scope/:key', async () => {
+    const secretPuts: Array<{ url: string; body: unknown }> = [];
+    let probeCount = 0;
+    const configSnapshot = {
+      onboardingNeeded: false,
+      general: { defaultPermissions: 'auto' },
+      providers: [],
+      extensions: [],
+      secrets: [
+        { scope: 'provider:openai', key: 'apiKey', label: 'OpenAI API key', usedBy: 'OpenAI', ref: { source: 'stored', hint: 'sk-••••1111', updatedAt: '2026-12-01T00:00:00Z' } },
+        { scope: 'provider:anthropic', key: 'apiKey', label: 'Anthropic API key', usedBy: 'Anthropic', ref: { source: 'stored', hint: 'sk-••••2222', updatedAt: '2026-12-01T00:00:00Z' } },
+      ],
+      masterKey: { source: 'auto', keyVersion: 1 },
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes('apps/doctor/probe') && init?.method === 'POST') {
+        probeCount += 1;
+        return new Response(JSON.stringify({ probes: [] }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/summary')) {
+        return new Response(JSON.stringify({
+          scannedSessions: 1, silentSuccessSessions: 0, openTotal: 1, openCritical: 1, openWarn: 0, openOperator: 1, openInternal: 0, incidents: [],
+        }), { status: 200 });
+      }
+      if (url.includes('apps/doctor/incidents')) {
+        return new Response(JSON.stringify({
+          incidents: [{
+            fingerprint: 'fp_anth',
+            category: 'auth',
+            audience: 'operator',
+            severity: 'critical',
+            tool: 'api_call',
+            title: 'Anthropic API key expired',
+            sampleExcerpt: '401 Unauthorized calling Anthropic',
+            firstSeen: 1000,
+            lastSeen: 2000,
+            count: 1,
+            sessionCount: 1,
+            silentSuccessCount: 0,
+            status: 'open',
+            fixSessionKey: null,
+          }],
+        }), { status: 200 });
+      }
+      if (url.includes('config/secrets/') && init?.method === 'PUT') {
+        secretPuts.push({ url, body: JSON.parse(typeof init.body === 'string' ? init.body : '{}') });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('config')) {
+        return new Response(JSON.stringify(configSnapshot), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(<DoctorPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Update API key' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Update API key' });
+    // Auto-selects the Anthropic secret based on incident title/excerpt.
+    const input = await within(dialog).findByLabelText('Anthropic API key', { selector: 'input' });
+    fireEvent.change(input, { target: { value: 'sk-ant-fresh-key' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save & re-check' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(secretPuts).toEqual([
+      { url: 'config/secrets/provider%3Aanthropic/apiKey', body: { source: 'stored', value: 'sk-ant-fresh-key' } },
+    ]);
+    expect(probeCount).toBe(2);
   });
 
   it('collapses all healthy probes into a single expandable summary strip even when every probe passes', async () => {

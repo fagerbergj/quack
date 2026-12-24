@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
 import { Badge, Button, EmptyState, FilterButton, FilterChip, ListCard, ToggleChip, type BadgeTone } from '../../ui/index.ts';
@@ -32,11 +32,13 @@ function formatTimestamp(raw: string): string {
   return Number.isNaN(ms) ? raw : WHEN.format(new Date(ms));
 }
 
-function formatDuration(ms: number | undefined): string | undefined {
+/** Formats a run duration in milliseconds (e.g. `42ms`, `12.5s`, `2m 0s`). */
+export function formatDuration(ms: number | undefined): string | undefined {
   if (ms === undefined || Number.isNaN(ms)) return undefined;
   if (ms < 1000) return `${ms}ms`;
-  const sec = ms / 1000;
-  return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${(ms / 1000).toFixed(1)}s`;
+  return `${Math.floor(totalSec / 60)}m ${totalSec % 60}s`;
 }
 
 function runTitle(run: RunRecord, byId: ReadonlyMap<string, ScheduleItem>, rows: Row[] | undefined, naming: SessionNaming): string {
@@ -130,50 +132,50 @@ export function RunHistory({ items, rows, nowMs }: { items: ScheduleItem[]; rows
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const byId = useMemo(() => new Map(items.map((s) => [s.id, s])), [items]);
+  const reqIdRef = useRef(0);
 
-  const loadPage = useCallback(async (opts: { status: string; pageToken?: string; append: boolean }) => {
-    try {
-      const page = await listScheduleRuns({ status: opts.status || undefined, limit: PAGE_LIMIT, pageToken: opts.pageToken });
-      setError('');
-      setRuns((prev) => (opts.append && prev ? [...prev, ...page.runs] : page.runs));
-      setNextPageToken(page.nextPageToken);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      if (!opts.append) setRuns([]);
-    }
+  const applyPage = useCallback((reqId: number, append: boolean, page: { runs: RunRecord[]; nextPageToken?: string }) => {
+    if (reqId !== reqIdRef.current) return;
+    setError('');
+    setRuns((prev) => (append && prev ? [...prev, ...page.runs] : page.runs));
+    setNextPageToken(page.nextPageToken);
+  }, []);
+
+  const applyError = useCallback((reqId: number, append: boolean, err: unknown) => {
+    if (reqId !== reqIdRef.current) return;
+    setError(err instanceof Error ? err.message : String(err));
+    if (!append) setRuns([]);
   }, []);
 
   useEffect(() => {
-    let live = true;
+    const reqId = ++reqIdRef.current;
     void listScheduleRuns({ status: status || undefined, limit: PAGE_LIMIT }).then(
-      (page) => {
-        if (!live) return;
-        setError('');
-        setRuns(page.runs);
-        setNextPageToken(page.nextPageToken);
-      },
-      (err: Error) => {
-        if (!live) return;
-        setError(err.message);
-        setRuns([]);
-      },
+      (page) => applyPage(reqId, false, page),
+      (err: unknown) => applyError(reqId, false, err),
     );
-    return () => { live = false; };
-  }, [status]);
+    return () => { reqIdRef.current += 1; };
+  }, [status, applyPage, applyError]);
 
-  const onLoadMore = async () => {
+  const onSelectStatus = (next: string) => {
+    setLoadingMore(false);
+    setStatus(next);
+  };
+
+  const onLoadMore = () => {
     if (!nextPageToken || loadingMore) return;
+    const reqId = ++reqIdRef.current;
     setLoadingMore(true);
-    try {
-      await loadPage({ status, pageToken: nextPageToken, append: true });
-    } finally {
-      setLoadingMore(false);
-    }
+    void listScheduleRuns({ status: status || undefined, limit: PAGE_LIMIT, pageToken: nextPageToken }).then(
+      (page) => applyPage(reqId, true, page),
+      (err: unknown) => applyError(reqId, true, err),
+    ).finally(() => {
+      if (reqId === reqIdRef.current) setLoadingMore(false);
+    });
   };
 
   return (
     <section aria-label="Run history" className="flex flex-col gap-3">
-      <StatusFilterBar status={status} filterOpen={filterOpen} onToggleFilter={() => setFilterOpen((o) => !o)} onSelect={setStatus} />
+      <StatusFilterBar status={status} filterOpen={filterOpen} onToggleFilter={() => setFilterOpen((o) => !o)} onSelect={onSelectStatus} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       {runs === undefined ? (
         <p className="m-0 text-sm text-muted">Loading run history…</p>
@@ -188,7 +190,7 @@ export function RunHistory({ items, rows, nowMs }: { items: ScheduleItem[]; rows
           </ListCard>
           {nextPageToken && (
             <div className="flex justify-center">
-              <Button variant="secondary" size="sm" onClick={() => void onLoadMore()} disabled={loadingMore}>
+              <Button variant="secondary" size="sm" onClick={onLoadMore} disabled={loadingMore}>
                 {loadingMore ? 'Loading…' : 'Load more'}
               </Button>
             </div>

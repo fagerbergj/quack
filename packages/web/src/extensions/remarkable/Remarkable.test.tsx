@@ -86,12 +86,13 @@ test('FolderRow rolls up recursive failed, changed, and ingesting counts and hea
   render(<Remarkable rows={undefined} />);
   expect(await screen.findByText('1 failed · 1 changed · 1 ingesting · 1 new')).toBeInTheDocument();
 
-  const workBtn = screen.getByRole('button', { name: /Work/ });
+  const contents = screen.getByRole('region', { name: 'Folder contents' });
+  const workBtn = within(contents).getByRole('button', { name: /Work/ });
   expect(within(workBtn).getByText('1 failed')).toBeInTheDocument();
   expect(within(workBtn).getByText('1 changed')).toBeInTheDocument();
   expect(within(workBtn).getByText('1 ingesting')).toBeInTheDocument();
 
-  const archiveBtn = screen.getByRole('button', { name: /Archive/ });
+  const archiveBtn = within(contents).getByRole('button', { name: /Archive/ });
   expect(within(archiveBtn).queryByText(/failed|changed|ingesting/)).toBeNull();
 });
 
@@ -102,18 +103,20 @@ test('breadcrumbs, transcript links, and retry controls meet minimum target sizi
   for (const link of screen.getAllByRole('link', { name: /View (?:transcript|session)/ })) {
     expect(link.className).toContain('min-h-8');
   }
-  await user.click(screen.getByRole('button', { name: /Personal/ }));
+  await user.click(within(screen.getByRole('region', { name: 'Folder contents' })).getByRole('button', { name: /Personal/ }));
   const rootCrumb = within(screen.getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'My files' });
   expect(rootCrumb.className).toContain('min-h-8');
 });
 
 test('folders navigate by breadcrumb chips and selection survives the move', async () => {
   render(<Remarkable rows={undefined} />);
-  await userEvent.click(await screen.findByRole('button', { name: /Personal/ }));
+  await screen.findByText('Campaign Notes');
+  const contents = screen.getByRole('region', { name: 'Folder contents' });
+  await userEvent.click(within(contents).getByRole('button', { name: /Personal/ }));
   const crumbs = screen.getByRole('navigation', { name: 'Folder' });
   expect(within(crumbs).getByText('Personal')).toHaveAttribute('aria-current', 'page');
   expect(screen.getByLabelText('Select Dice log')).toBeChecked();
-  await userEvent.click(screen.getByRole('button', { name: /DND/ }));
+  await userEvent.click(within(contents).getByRole('button', { name: /DND/ }));
   await userEvent.click(screen.getByLabelText('Select Maps'));
   await userEvent.click(within(screen.getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'My files' }));
   expect(screen.getByText('3 selected')).toBeInTheDocument();
@@ -255,4 +258,41 @@ test('Needs attention tab surfaces failed, changed, and ingesting notebooks acro
   expect(within(failedRow).getByRole('link', { name: 'View session' })).toHaveAttribute('href', '#/s/remarkable%3Ac');
   await user.click(within(failedRow).getByRole('button', { name: 'Retry Nested failed' }));
   expect(calls.some(([u, i]) => u === 'apps/remarkable/ingest' && JSON.parse(i?.body as string).ids[0] === 'c')).toBe(true);
+});
+
+test('desktop 2-pane folder tree sidebar lists All notebooks and nested folders with severity dots and selects into main pane', async () => {
+  const user = userEvent.setup();
+  render(<Remarkable rows={undefined} />);
+  await screen.findByText('Campaign Notes');
+
+  const nav = screen.getByRole('navigation', { name: 'Notebook folders' });
+  const aside = nav.closest('aside')!;
+  expect(aside.className).toContain('hidden');
+  expect(aside.className).toContain('lg:block');
+  expect(aside.parentElement!.className).toContain('lg:grid-cols-[240px_minmax(0,1fr)]');
+
+  const allBtn = within(nav).getByRole('button', { name: /All notebooks/ });
+  expect(allBtn).toHaveAttribute('aria-current', 'page');
+  expect(allBtn.className).toContain('bg-soft');
+  expect(allBtn.className).toContain('font-semibold');
+  expect(allBtn).toHaveTextContent('6');
+
+  const personalBtn = within(nav).getByRole('button', { name: /Personal/ });
+  expect(personalBtn).toHaveTextContent('2');
+  expect(within(personalBtn).getByLabelText('1 changed').className).toContain('bg-warning');
+
+  // Clicking a deeply nested folder directly jumps the main pane to that folder and highlights it.
+  const dndBtn = within(nav).getByRole('button', { name: /DND/ });
+  await user.click(dndBtn);
+  expect(dndBtn).toHaveAttribute('aria-current', 'page');
+  expect(dndBtn.className).toContain('bg-soft');
+  expect(dndBtn.className).toContain('font-semibold');
+  expect(allBtn).not.toHaveAttribute('aria-current');
+  expect(screen.getByLabelText('Select Maps')).toBeInTheDocument();
+  expect(screen.queryByText('Campaign Notes')).toBeNull();
+
+  // Clicking All notebooks returns to root.
+  await user.click(allBtn);
+  expect(allBtn).toHaveAttribute('aria-current', 'page');
+  expect(screen.getByText('Campaign Notes')).toBeInTheDocument();
 });

@@ -1,15 +1,16 @@
-import { Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.ts';
 import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Badge, EmptyState, ListCard, MenuItem, PageHeader, Section, TabBar, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Badge, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteSchedule, getTriggerCatalog, listSchedules, patchSchedule, upsertSchedule, type ScheduleInput, type ScheduleItem, type TriggerCatalog } from './api.ts';
+import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
 import { RunHistory } from './RunHistory.tsx';
-import { parseActionParams, parseMatchFilters } from './trigger-graph.ts';
+import { parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
 
-const EventTriggersView = lazyPick(() => import('./EventTriggers.tsx'), 'EventTriggersView');
+const TriggerPipelineView = lazyPick(() => import('./TriggerPipeline.tsx'), 'TriggerPipelineView');
 
 const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-US', o);
 const WHEN = fmt({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -424,18 +425,33 @@ function TriggerFields(p: {
   );
 }
 
-type SchedulesView = 'upcoming' | 'triggers' | 'history';
+type SchedulesView = 'automations' | 'pipeline' | 'history';
+type TypeFilter = 'all' | 'cron' | 'event';
+type StatusFilter = 'all' | 'active' | 'paused';
 
-function buildViewTabs(timeCount: number, eventCount: number): ReadonlyArray<readonly [SchedulesView, string]> {
-  const tabs: Array<readonly [SchedulesView, string]> = [];
-  if (timeCount > 0 || eventCount === 0) tabs.push(['upcoming', timeCount > 0 ? `Upcoming (${timeCount})` : 'Upcoming']);
-  if (eventCount > 0) tabs.push(['triggers', `Triggers (${eventCount})`]);
-  tabs.push(['history', 'History']);
-  return tabs;
+const TYPE_OPTIONS: ReadonlyArray<readonly [TypeFilter, string]> = [
+  ['all', 'All'],
+  ['cron', 'Cron'],
+  ['event', 'Event triggers'],
+];
+const STATUS_OPTIONS: ReadonlyArray<readonly [StatusFilter, string]> = [
+  ['all', 'All'],
+  ['active', 'Active'],
+  ['paused', 'Paused'],
+];
+const TYPE_LABELS: Record<Exclude<TypeFilter, 'all'>, string> = { cron: 'Cron', event: 'Event triggers' };
+const STATUS_LABELS: Record<Exclude<StatusFilter, 'all'>, string> = { active: 'Active', paused: 'Paused' };
+
+function buildViewTabs(totalCount: number, eventCount: number): ReadonlyArray<readonly [SchedulesView, string]> {
+  return [
+    ['automations', totalCount > 0 ? `Automations (${totalCount})` : 'Automations'],
+    ['pipeline', eventCount > 0 ? `Pipeline (${eventCount})` : 'Pipeline'],
+    ['history', 'History'],
+  ];
 }
 
-function SchedulesToolbar({ showTabs, activeView, timeCount, eventCount, onView, addButton }: {
-  showTabs: boolean; activeView: SchedulesView; timeCount: number; eventCount: number;
+function SchedulesToolbar({ showTabs, activeView, totalCount, eventCount, onView, addButton }: {
+  showTabs: boolean; activeView: SchedulesView; totalCount: number; eventCount: number;
   onView: (v: SchedulesView) => void; addButton: ReactNode;
 }) {
   return (
@@ -445,7 +461,7 @@ function SchedulesToolbar({ showTabs, activeView, timeCount, eventCount, onView,
         <TabBar
           label="Schedules view"
           value={activeView}
-          options={buildViewTabs(timeCount, eventCount)}
+          options={buildViewTabs(totalCount, eventCount)}
           onChange={onView}
         />
       )}
@@ -474,22 +490,233 @@ function UpcomingAgenda({ items, rows, now, onToggle, onRemove }: {
   );
 }
 
+function matchesStatus(s: ScheduleItem, status: StatusFilter): boolean {
+  if (status === 'all') return true;
+  return status === 'paused' ? s.enabled === false : s.enabled !== false;
+}
+
+function matchesAutomationQuery(s: ScheduleItem, query: string, rows: Row[] | undefined, naming: SessionNaming): boolean {
+  if (!query) return true;
+  const hay = [s.id, s.title, titleFor(s, rows, naming), s.cron, s.on?.event, s.sessionKey, s.agent, s.workflow, s.action, s.input]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+  return hay.includes(query);
+}
+
+function AutomationsFilterPanel({
+  typeFilter,
+  statusFilter,
+  groupFilter,
+  groups,
+  onType,
+  onStatus,
+  onGroup,
+}: {
+  typeFilter: TypeFilter;
+  statusFilter: StatusFilter;
+  groupFilter: string;
+  groups: ReadonlyArray<{ key: string; label: string; items: ScheduleItem[] }>;
+  onType: (v: TypeFilter) => void;
+  onStatus: (v: StatusFilter) => void;
+  onGroup: (v: string) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface p-3 shadow-card">
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+        <span className="w-16 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Type</span>
+        <div role="group" aria-label="Automation type" className="flex flex-wrap items-center gap-1.5">
+          {TYPE_OPTIONS.map(([val, label]) => (
+            <ToggleChip key={val} active={typeFilter === val} onToggle={() => onType(val)}>
+              {label}
+            </ToggleChip>
+          ))}
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+        <span className="w-16 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Status</span>
+        <div role="group" aria-label="Automation status" className="flex flex-wrap items-center gap-1.5">
+          {STATUS_OPTIONS.map(([val, label]) => (
+            <ToggleChip key={val} active={statusFilter === val} onToggle={() => onStatus(val)}>
+              {label}
+            </ToggleChip>
+          ))}
+        </div>
+      </div>
+      {typeFilter !== 'cron' && groups.length > 1 && (
+        <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
+          <span className="w-16 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Group</span>
+          <div role="group" aria-label="Trigger groups" className="flex flex-wrap items-center gap-1.5">
+            <ToggleChip active={groupFilter === 'all'} onToggle={() => onGroup('all')}>All</ToggleChip>
+            {groups.map((g) => (
+              <ToggleChip key={g.key} active={groupFilter === g.key} onToggle={() => onGroup(g.key)}>
+                {`${g.label} (${g.items.length})`}
+              </ToggleChip>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AutomationsToolbar({
+  search,
+  filtersOpen,
+  typeFilter,
+  statusFilter,
+  activeGroup,
+  activeGroupLabel,
+  groups,
+  onSearch,
+  onToggleFilters,
+  onType,
+  onStatus,
+  onGroup,
+}: {
+  search: string;
+  filtersOpen: boolean;
+  typeFilter: TypeFilter;
+  statusFilter: StatusFilter;
+  activeGroup: string;
+  activeGroupLabel?: string;
+  groups: ReadonlyArray<{ key: string; label: string; items: ScheduleItem[] }>;
+  onSearch: (v: string) => void;
+  onToggleFilters: () => void;
+  onType: (v: TypeFilter) => void;
+  onStatus: (v: StatusFilter) => void;
+  onGroup: (v: string) => void;
+}) {
+  const activeFilterCount = Number(typeFilter !== 'all') + Number(statusFilter !== 'all') + Number(activeGroup !== 'all');
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <div className="focus-ring flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-3 shadow-card sm:min-h-[36px]">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
+            <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            type="search"
+            aria-label="Search automations"
+            placeholder="Search schedules and triggers…"
+            value={search}
+            onChange={(e) => onSearch(e.target.value)}
+            className="min-w-0 flex-1 border-0 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-muted [&::-webkit-search-cancel-button]:hidden"
+          />
+        </div>
+        <FilterButton
+          open={filtersOpen}
+          activeCount={activeFilterCount}
+          onToggle={onToggleFilters}
+          label="Filter automations"
+          className="h-10 w-10 sm:h-[36px] sm:w-[36px]"
+        />
+      </div>
+      {filtersOpen && (
+        <AutomationsFilterPanel
+          typeFilter={typeFilter}
+          statusFilter={statusFilter}
+          groupFilter={activeGroup}
+          groups={groups}
+          onType={onType}
+          onStatus={onStatus}
+          onGroup={onGroup}
+        />
+      )}
+      {!filtersOpen && activeFilterCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {typeFilter !== 'all' && <FilterChip label={`Type: ${TYPE_LABELS[typeFilter]}`} onRemove={() => onType('all')} />}
+          {statusFilter !== 'all' && <FilterChip label={`Status: ${STATUS_LABELS[statusFilter]}`} onRemove={() => onStatus('all')} />}
+          {activeGroup !== 'all' && activeGroupLabel && <FilterChip label={`Group: ${activeGroupLabel}`} onRemove={() => onGroup('all')} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function filterAutomations(
+  timeItems: ScheduleItem[],
+  eventItems: ScheduleItem[],
+  opts: { type: TypeFilter; status: StatusFilter; group: string; q: string },
+  rows: Row[] | undefined,
+  naming: SessionNaming,
+) {
+  const keep = (s: ScheduleItem) => matchesStatus(s, opts.status) && matchesAutomationQuery(s, opts.q, rows, naming);
+  const time = opts.type === 'event' ? [] : timeItems.filter(keep);
+  const events = opts.type === 'cron'
+    ? []
+    : eventItems.filter((s) => (opts.group === 'all' || splitNamespace(s.id).groupKey === opts.group) && keep(s));
+  return { time, events };
+}
+
+function AutomationsView({ timeItems, eventItems, rows, now, onToggle, onSave, onRemove }: {
+  timeItems: ScheduleItem[];
+  eventItems: ScheduleItem[];
+  rows: Row[] | undefined;
+  now: Date;
+  onToggle: (s: ScheduleItem) => void;
+  onSave: (id: string, input: ScheduleInput) => Promise<void>;
+  onRemove: (e: Entry) => void;
+}) {
+  const naming = useContext(SessionNamingContext);
+  const [search, setSearch] = useState('');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [groupFilter, setGroupFilter] = useState('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const groups = useMemo(() => groupTriggers(eventItems), [eventItems]);
+  const activeGroup = groupFilter !== 'all' && typeFilter !== 'cron' && groups.some((g) => g.key === groupFilter) ? groupFilter : 'all';
+  const activeGroupLabel = groups.find((g) => g.key === activeGroup)?.label;
+  const q = search.trim().toLowerCase();
+  const { time: filteredTime, events: filteredEvents } = useMemo(
+    () => filterAutomations(timeItems, eventItems, { type: typeFilter, status: statusFilter, group: activeGroup, q }, rows, naming),
+    [timeItems, eventItems, typeFilter, statusFilter, activeGroup, q, rows, naming],
+  );
+
+  return (
+    <div className="flex flex-col gap-4">
+      <AutomationsToolbar
+        search={search}
+        filtersOpen={filtersOpen}
+        typeFilter={typeFilter}
+        statusFilter={statusFilter}
+        activeGroup={activeGroup}
+        activeGroupLabel={activeGroupLabel}
+        groups={groups}
+        onSearch={setSearch}
+        onToggleFilters={() => setFiltersOpen((o) => !o)}
+        onType={setTypeFilter}
+        onStatus={setStatusFilter}
+        onGroup={setGroupFilter}
+      />
+      {filteredTime.length === 0 && filteredEvents.length === 0 ? (
+        <EmptyState title="No matching automations" detail="Clear or adjust filters to see all schedules and triggers." />
+      ) : (
+        <>
+          {filteredTime.length > 0 && <UpcomingAgenda items={filteredTime} rows={rows} now={now} onToggle={onToggle} onRemove={onRemove} />}
+          {filteredEvents.length > 0 && (
+            <EventTriggerList
+              items={filteredEvents}
+              onToggle={onToggle}
+              onSave={onSave}
+              onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })}
+            />
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 const loadErrorText = (err: string | undefined) =>
   err && (err === 'no such app' ? 'Schedules is not connected.' : `Schedules is unavailable: ${err}`);
 
-function partitionSchedules(items: ScheduleItem[] | undefined, hidden: ReadonlySet<string>, view: SchedulesView | undefined) {
+function partitionSchedules(items: ScheduleItem[] | undefined, hidden: ReadonlySet<string>) {
   const shown = items?.filter((s) => !hidden.has(s.id));
   const timeItems = shown?.filter((s) => !s.on) ?? [];
   const eventItems = shown?.filter((s) => Boolean(s.on)) ?? [];
-  const fallback: SchedulesView = eventItems.length > 0 && timeItems.length === 0 ? 'triggers' : 'upcoming';
-  const activeView: SchedulesView = view === 'history'
-    ? 'history'
-    : view === 'triggers' && eventItems.length > 0
-      ? 'triggers'
-      : view === 'upcoming' && (timeItems.length > 0 || eventItems.length === 0)
-        ? 'upcoming'
-        : fallback;
-  return { shown, timeItems, eventItems, activeView };
+  return { shown, timeItems, eventItems };
 }
 
 function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, now, onToggle, onSave, onRemove }: {
@@ -499,26 +726,26 @@ function SchedulesBody({ shown, error, activeView, timeItems, eventItems, rows, 
 }) {
   if (!shown) return error ? null : <p className="m-0 text-sm text-muted">Loading schedules…</p>;
   if (activeView === 'history') return <RunHistory items={shown} rows={rows} nowMs={+now} />;
-  if (shown.length === 0) return <EmptyState title="No schedules yet." />;
-  if (activeView === 'triggers') {
+  if (activeView === 'pipeline') {
     return (
       <Suspense fallback={null}>
-        <EventTriggersView items={eventItems} nowMs={+now} onToggle={onToggle} onSave={onSave} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />
+        <TriggerPipelineView items={eventItems} nowMs={+now} onToggle={onToggle} onSave={onSave} onDelete={(s) => onRemove({ s, title: s.id, time: '', repeat: false })} />
       </Suspense>
     );
   }
-  return <UpcomingAgenda items={timeItems} rows={rows} now={now} onToggle={onToggle} onRemove={onRemove} />;
+  if (shown.length === 0) return <EmptyState title="No schedules yet." />;
+  return <AutomationsView timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={onToggle} onSave={onSave} onRemove={onRemove} />;
 }
 
 export function Schedules({ rows }: { rows: Row[] | undefined }) {
   const { data: items, error: loadError, reload } = useLoad<ScheduleItem[] | undefined>(listSchedules, [], undefined);
   const [removeError, setRemoveError] = useState('');
   const [creating, setCreating] = useState(false);
-  const [view, setView] = useState<SchedulesView | undefined>(undefined);
+  const [activeView, setActiveView] = useState<SchedulesView>('automations');
   const [now] = useState(() => new Date());
   const { pending, hidden, remove, undo } = useUndoDelete(items, reload, setRemoveError);
   const error = removeError || loadErrorText(loadError);
-  const { shown, timeItems, eventItems, activeView } = partitionSchedules(items, hidden, view);
+  const { shown, timeItems, eventItems } = partitionSchedules(items, hidden);
   const toggleSchedule = (s: ScheduleItem) => {
     void patchSchedule(s.id, { enabled: s.enabled === false }).then(() => (setRemoveError(''), reload()), (err: Error) => setRemoveError(err.message));
   };
@@ -533,8 +760,8 @@ export function Schedules({ rows }: { rows: Row[] | undefined }) {
     </button>
   );
   return (
-    <div className={`mx-auto flex flex-col gap-4 px-4 py-4 lg:py-8 ${activeView === 'triggers' ? 'max-w-6xl' : 'max-w-3xl'}`}>
-      <SchedulesToolbar showTabs={!loadError && shown !== undefined} activeView={activeView} timeCount={timeItems.length} eventCount={eventItems.length} onView={setView} addButton={addButton} />
+    <div className={`mx-auto flex flex-col gap-4 px-4 py-4 lg:py-8 ${activeView === 'pipeline' ? 'max-w-6xl' : 'max-w-3xl'}`}>
+      <SchedulesToolbar showTabs={!loadError && shown !== undefined} activeView={activeView} totalCount={shown?.length ?? 0} eventCount={eventItems.length} onView={setActiveView} addButton={addButton} />
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       <SchedulesBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleSchedule} onSave={saveTrigger} onRemove={remove} />
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}

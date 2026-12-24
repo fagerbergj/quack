@@ -35,3 +35,22 @@ test('deep-linking to extensions maps to Settings without duplicating Extensions
   expect(screen.queryByRole('link', { name: 'Extensions' })).toBeNull();
   expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
 });
+
+test('bare hides the mobile bottom nav and reclaims bottom height while keeping desktop sidebar intact', () => {
+  const { rerender } = render(<Shell route="sessions"><div /></Shell>);
+  const mobileNav = () => screen.getAllByRole('navigation', { name: 'Main' }).find((el) => el.className.includes('lg:hidden'))!;
+  const container = () => screen.getByRole('main').parentElement!;
+  const desktopAside = () => document.querySelector('aside')!;
+
+  expect(mobileNav().className).toContain('grid');
+  expect(mobileNav().className).not.toContain(' hidden ');
+  expect(container().className).toContain('bottom-[calc(48px+var(--safe-b))]');
+  expect(desktopAside().className).toContain('lg:flex');
+
+  rerender(<Shell route="sessions" bare><div /></Shell>);
+  expect(mobileNav().className).toContain('hidden');
+  expect(mobileNav().className).not.toContain('grid');
+  expect(container().className).toContain('bottom-0');
+  expect(container().className).not.toContain('bottom-[calc(48px+var(--safe-b))]');
+  expect(desktopAside().className).toContain('lg:flex');
+});

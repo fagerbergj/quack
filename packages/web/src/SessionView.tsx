@@ -28,12 +28,11 @@ import { useSessionSocket, type Send } from './useSessionSocket.ts';
 
 type Manage = { archived: boolean; changed: () => void };
 
-// Below lg the pane is the visible viewport above the 48px tab bar (Shell) and draws the only top bar, so the composer stays above the keyboard.
+// Below lg the pane fills the visible viewport (Shell hides the mobile tab bar when bare), so the composer stays above the keyboard.
 function usePaneStyle(): CSSProperties | undefined {
   const vv = useVisualViewportHeight();
   if (vv === undefined) return undefined;
-  const chrome = vv < window.innerHeight - 150 ? '0px' : '48px - var(--safe-b)';
-  return { '--ws-h': `calc(${vv}px - ${chrome})` } as CSSProperties;
+  return { '--ws-h': `${vv}px` } as CSSProperties;
 }
 
 // While the judge runs, its criteria and each result as it lands replace the bare step label.

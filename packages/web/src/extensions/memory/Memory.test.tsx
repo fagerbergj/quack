@@ -679,6 +679,46 @@ describe('Memory page', () => {
       limit: 25,
     });
   });
+
+  test('selecting all three source scopes normalizes back to All with a clear helper caption', async () => {
+    const user = userEvent.setup();
+    createMockServer({
+      stats: () => makeStats(),
+      sessions: () => [
+        makeSession('s:art', { title: 'Report', sourceKinds: ['artifact'] }),
+        makeSession('s:chat', { title: 'Chat', sourceKinds: ['session'], artifactKinds: [] }),
+        makeSession('s:tool', { title: 'Tool log', sourceKinds: ['tool_result'], artifactKinds: [] }),
+      ],
+    });
+
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Report' });
+
+    await user.click(screen.getByRole('button', { name: 'Filter memory' }));
+    expect(screen.getByText('All sources included. Pick one or more to narrow.')).toBeInTheDocument();
+
+    const scopeGroup = screen.getByRole('group', { name: 'Archive scope' });
+    const allBtn = within(scopeGroup).getByRole('button', { name: 'All' });
+    const artifactsBtn = within(scopeGroup).getByRole('button', { name: 'Artifacts' });
+    const sessionsBtn = within(scopeGroup).getByRole('button', { name: 'Sessions' });
+    const toolsBtn = within(scopeGroup).getByRole('button', { name: 'Tool results' });
+
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    await user.click(artifactsBtn);
+    await user.click(sessionsBtn);
+    expect(allBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(artifactsBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(sessionsBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText('Selecting all 3 resets to All.')).toBeInTheDocument();
+
+    // Picking the 3rd scope cleanly normalizes back to All (no redundant 3-chip active filter state).
+    await user.click(toolsBtn);
+    expect(allBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(artifactsBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(sessionsBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(toolsBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.getByRole('link', { name: 'Tool log' })).toBeInTheDocument();
+  });
 });
 
 describe('memory extension transcript step labels', () => {
