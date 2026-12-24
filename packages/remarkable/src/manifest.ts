@@ -61,7 +61,6 @@ function required(env: NodeJS.ProcessEnv, name: string): string {
 }
 
 const CLEF = { provider: 'local', modelId: 'clef', maxInputTokens: 16384 };
-const VISION = { provider: 'local', modelId: 'qwen3.8-flash-next' };
 const INGEST_PROMPT = readFileSync(new URL('./ingest/prompt.md', import.meta.url), 'utf8');
 
 export const manifest: ExtensionManifest = {
@@ -80,7 +79,7 @@ export const manifest: ExtensionManifest = {
       spec: {
         prompt: INGEST_PROMPT,
         aliases: ['remarkable-ingest'],
-        extensions: { workflows: { visionModel: VISION, decisionModel: CLEF }, subagent: {} },
+        extensions: { workflows: { decisionModel: CLEF }, subagent: {} },
       },
     },
   },
