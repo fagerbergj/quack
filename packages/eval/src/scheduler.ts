@@ -1,4 +1,5 @@
 import { summarizeRun } from './compare.ts';
+import type { TrialCapacity, TrialLease } from './capacity-lease.ts';
 import { primaryModelKey } from './rates.ts';
 import type { EvalStore } from './store.ts';
 import type { EvalCase, EvalRun, EvalTrial, RunEvent } from './types.ts';
@@ -16,7 +17,10 @@ export type TrialExecutor = (run: EvalRun, trial: EvalTrial, evalCase: EvalCase,
 export type SchedulerOptions = {
   store: EvalStore;
   execute: TrialExecutor;
+  /** Fallback concurrency limit for models not governed by the capacity extension. */
   maxConcurrency: number;
+  /** Optional bridge to the live capacity extension so evals share model/provider leases and limits with live sessions. */
+  capacity?: TrialCapacity;
   now?: () => Date;
   onRunComplete?: (run: EvalRun, trials: EvalTrial[]) => Promise<void> | void;
 };
@@ -27,10 +31,12 @@ export type RunScheduler = ReturnType<typeof createScheduler>;
 export function createScheduler(opts: SchedulerOptions) {
   const now = opts.now ?? (() => new Date());
   const listeners = new Map<string, Set<(e: RunEvent) => void>>();
-  const active = new Map<string, { model: string; runId: string; ac: AbortController }>();
+  const active = new Map<string, { model: string; runId: string; ac: AbortController; waitAc: AbortController }>();
   let lastModel: string | undefined;
   let stopped = false;
   let drainPromise: Promise<void> | undefined;
+  let pumpPromise: Promise<void> | undefined;
+  let pumpAgain = false;
 
   function emit(e: RunEvent) {
     for (const fn of listeners.get(e.runId) ?? []) fn(e);
@@ -66,37 +72,58 @@ export function createScheduler(opts: SchedulerOptions) {
     emit({ type: status === 'completed' ? 'trial.completed' : 'trial.failed', runId, trialId, completed: completed + failed, failed, passed, total: all.length, status, at });
   }
 
-  async function runOne(trial: EvalTrial, signal: AbortSignal) {
-    const run = opts.store.getRun(trial.runId);
-    if (!run || run.status === 'cancelled') return;
-    const at = now().toISOString();
-    if (run.status === 'queued') {
-      opts.store.updateRun(run.id, { status: 'running', startedAt: at });
-      emit({ type: 'run.started', runId: run.id, status: 'running', at });
-    }
-    opts.store.updateTrial(trial.id, { status: 'running', startedAt: at });
-    emit({ type: 'trial.started', runId: run.id, trialId: trial.id, status: 'running', at });
-    const evalCase = opts.store.getCaseByHash(trial.caseHash);
+  async function acquireTrialLease(trialId: string, bucket: string | undefined, signal: AbortSignal): Promise<{ lease?: TrialLease; queueWaitMs: number } | undefined> {
+    if (!bucket || !opts.capacity) return { queueWaitMs: 0 };
+    const waitStart = +now();
     try {
-      if (!evalCase) throw new Error(`missing case ${trial.caseHash}`);
-      const out = await opts.execute(run, trial, evalCase, signal);
-      const current = opts.store.getRun(run.id);
-      if (current?.status === 'cancelled') return;
-      const doneAt = now().toISOString();
-      const status = out.error ? 'failed' : 'completed';
-      opts.store.updateTrial(trial.id, {
-        status, sessionKey: out.sessionKey, delivered: out.delivered ?? [],
-        verdict: out.verdict ?? null, assertions: out.assertions, passed: out.passed,
-        metrics: out.metrics, error: out.error ?? null, finishedAt: doneAt,
-      });
-      emitTrialProgress(run.id, trial.id, status, doneAt);
+      const lease = await opts.capacity.acquire(bucket, `eval:${trialId}`, signal);
+      return { lease, queueWaitMs: Math.max(0, +now() - waitStart) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function executeStartedTrial(run: EvalRun, trial: EvalTrial, queueWaitMs: number, signal: AbortSignal) {
+    const evalCase = opts.store.getCaseByHash(trial.caseHash);
+    if (!evalCase) throw new Error(`missing case ${trial.caseHash}`);
+    const out = await opts.execute(run, trial, evalCase, signal);
+    if (opts.store.getRun(run.id)?.status === 'cancelled') return;
+    const doneAt = now().toISOString();
+    const status = out.error ? 'failed' : 'completed';
+    const metrics = queueWaitMs > 0 ? { ...out.metrics, queueWaitMs: (out.metrics.queueWaitMs ?? 0) + queueWaitMs } : out.metrics;
+    opts.store.updateTrial(trial.id, {
+      status, sessionKey: out.sessionKey, delivered: out.delivered ?? [],
+      verdict: out.verdict ?? null, assertions: out.assertions, passed: out.passed,
+      metrics, error: out.error ?? null, finishedAt: doneAt,
+    });
+    emitTrialProgress(run.id, trial.id, status, doneAt);
+  }
+
+  async function runOne(trial: EvalTrial, bucket: string | undefined, ac: AbortController, waitAc: AbortController) {
+    const acquired = await acquireTrialLease(trial.id, bucket, AbortSignal.any([ac.signal, waitAc.signal]));
+    if (!acquired) return;
+    const { lease, queueWaitMs } = acquired;
+    let startedRunId: string | undefined;
+    try {
+      const run = opts.store.getRun(trial.runId);
+      if (stopped || ac.signal.aborted || !run || run.status === 'cancelled') return;
+      startedRunId = run.id;
+      const at = now().toISOString();
+      if (run.status === 'queued') {
+        opts.store.updateRun(run.id, { status: 'running', startedAt: at });
+        emit({ type: 'run.started', runId: run.id, status: 'running', at });
+      }
+      opts.store.updateTrial(trial.id, { status: 'running', startedAt: at });
+      emit({ type: 'trial.started', runId: run.id, trialId: trial.id, status: 'running', at });
+      await executeStartedTrial(run, trial, queueWaitMs, ac.signal);
     } catch (err) {
-      if (opts.store.getRun(run.id)?.status === 'cancelled') return;
+      if (opts.store.getRun(trial.runId)?.status === 'cancelled') return;
       const doneAt = now().toISOString();
       opts.store.updateTrial(trial.id, { status: 'failed', passed: false, error: (err as Error).message, finishedAt: doneAt });
-      emitTrialProgress(run.id, trial.id, 'failed', doneAt);
+      emitTrialProgress(trial.runId, trial.id, 'failed', doneAt);
     } finally {
-      await finalizeIfDone(run.id);
+      await lease?.release();
+      if (startedRunId) await finalizeIfDone(startedRunId);
     }
   }
 
@@ -110,44 +137,66 @@ export function createScheduler(opts: SchedulerOptions) {
     return byModel;
   }
 
-  function pickForModel(model: string, runIds: string[], free: number): Array<{ trial: EvalTrial; model: string }> {
-    return opts.store.nextQueuedTrials(free, runIds).map((trial) => ({ trial, model }));
+  function nextUnclaimedTrials(runIds: string[], count: number): EvalTrial[] {
+    if (!count || !runIds.length) return [];
+    return opts.store.nextQueuedTrials(count + active.size, runIds).filter((t) => !active.has(t.id)).slice(0, count);
   }
 
-  function pickAffinityBatch(free: number): Array<{ trial: EvalTrial; model: string }> {
-    const byModel = queuedRunsByModel();
-    if (!byModel.size) return [];
+  function selectAffinityModel(byModel: Map<string, string[]>): { model: string; runIds: string[] } | undefined {
     // Stay on the active model while in-flight, or keep draining the last hot model before swapping GPUs.
     if (active.size > 0) {
       const target = active.values().next().value!.model;
-      return pickForModel(target, byModel.get(target) ?? [], free);
+      return { model: target, runIds: byModel.get(target) ?? [] };
     }
-    if (lastModel && byModel.has(lastModel)) {
-      const hot = pickForModel(lastModel, byModel.get(lastModel)!, free);
-      if (hot.length) return hot;
+    if (lastModel && byModel.has(lastModel) && nextUnclaimedTrials(byModel.get(lastModel)!, 1).length) {
+      return { model: lastModel, runIds: byModel.get(lastModel)! };
     }
-    const first = opts.store.nextQueuedTrials(1)[0];
-    if (!first) return [];
+    const first = opts.store.nextQueuedTrials(1 + active.size).find((t) => !active.has(t.id));
+    if (!first) return undefined;
     const run = opts.store.getRun(first.runId);
     const model = run ? primaryModelKey(run.subject) : 'unknown';
-    return pickForModel(model, byModel.get(model)!, free);
+    return { model, runIds: byModel.get(model) ?? [] };
   }
 
-  function pump(): Promise<void> {
-    if (stopped) return Promise.resolve();
-    const free = Math.max(0, opts.maxConcurrency - active.size);
-    if (!free) return drainPromise ?? Promise.resolve();
-    for (const { trial, model } of pickAffinityBatch(free)) {
-      lastModel = model;
+  async function pumpOnce(): Promise<void> {
+    if (stopped) return;
+    const byModel = queuedRunsByModel();
+    if (!byModel.size) return;
+    const target = selectAffinityModel(byModel);
+    if (!target || !target.runIds.length) return;
+    const resolved = opts.capacity ? await opts.capacity.resolve(target.model) : {};
+    if (stopped) return;
+    const limit = resolved.limit && resolved.limit > 0 ? resolved.limit : opts.maxConcurrency;
+    const free = Math.max(0, limit - active.size);
+    if (!free) return;
+    for (const trial of nextUnclaimedTrials(target.runIds, free)) {
+      lastModel = target.model;
       const ac = new AbortController();
-      active.set(trial.id, { model, runId: trial.runId, ac });
-      const p = runOne(trial, ac.signal).finally(() => {
+      const waitAc = new AbortController();
+      active.set(trial.id, { model: target.model, runId: trial.runId, ac, waitAc });
+      const p = runOne(trial, resolved.bucket, ac, waitAc).finally(() => {
         active.delete(trial.id);
         if (!stopped) void pump();
       });
       drainPromise = Promise.all([drainPromise, p]).then(() => undefined);
     }
-    return drainPromise ?? Promise.resolve();
+  }
+
+  function pump(): Promise<void> {
+    if (stopped) return drainPromise ?? Promise.resolve();
+    if (pumpPromise) {
+      pumpAgain = true;
+      return pumpPromise;
+    }
+    pumpPromise = (async () => {
+      do {
+        pumpAgain = false;
+        await pumpOnce();
+      } while (pumpAgain && !stopped);
+    })().finally(() => {
+      pumpPromise = undefined;
+    });
+    return pumpPromise;
   }
 
   return {
@@ -158,11 +207,13 @@ export function createScheduler(opts: SchedulerOptions) {
     },
     async stop() {
       stopped = true;
+      for (const entry of active.values()) entry.waitAc.abort();
+      await pumpPromise;
       await drainPromise;
     },
     kick: () => pump(),
     async waitIdle() {
-      while (active.size > 0 || opts.store.nextQueuedTrials(1).length > 0) {
+      while (active.size > 0 || pumpPromise || opts.store.nextQueuedTrials(1).length > 0) {
         await pump();
         if (drainPromise) await drainPromise;
       }

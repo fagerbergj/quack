@@ -14,6 +14,7 @@ import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentMo
 import { createBaselineRefreshManager } from './baseline.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner, scoreFromPreference } from './bradley-terry.ts';
+import { createTrialCapacity } from './capacity-lease.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard, trialScore } from './dashboard.ts';
@@ -106,8 +107,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }, { runId: run.id, repeatIndex: trial.repeatIndex }, signal);
   });
 
+  const capacity = createTrialCapacity(ctx, { now: () => +now() });
+
   const scheduler = createScheduler({
-    store, execute, maxConcurrency: settings.maxConcurrency ?? 2, now,
+    store, execute, maxConcurrency: settings.maxConcurrency ?? 2, capacity, now,
     onRunComplete: async (run, trials) => {
       const s = run.summary;
       const total = s?.totalTrials ?? trials.length;
