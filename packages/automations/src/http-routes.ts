@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createMcpHandler, methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, tooLarge, type DomainEvent, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
 import { nextAfter, AUTOMATION_FIELDS, validate, type Automation, type EventTrigger } from './automation.ts';
-import type { AutomationRow, AutomationsStore, RunsCursor } from './store.ts';
+import type { AutomationRow, AutomationsStore, PauseState, RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
 const DAY_MS = 86_400_000;
@@ -120,6 +120,19 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+async function readOptionalJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
+  const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
+  if (!raw.toString('utf8').trim()) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw new BadRequest('body is not JSON');
+  }
+  if (!isPlainObject(parsed)) throw new BadRequest('body must be a JSON object');
+  return parsed;
+}
+
 const CORE_EVENTS: ReadonlyArray<{ type: string; source: string; description: string; fields: readonly string[] }> = [
   { type: 'session.created', source: 'core', description: 'New session created', fields: ['session', 'agent', 'version'] },
   { type: 'run.started', source: 'core', description: 'Session run started', fields: ['session', 'run'] },
@@ -178,8 +191,10 @@ export function createAutomationsRouter(deps: {
   manifests?: readonly ExtensionManifest[];
   now: () => Date;
   dispatchEvent: (session: string, event: LoopEvent) => Promise<unknown>;
+  pause: (reason?: string) => PauseState;
+  resume: () => PauseState;
 }) {
-  const { store, manifests, now, dispatchEvent } = deps;
+  const { store, manifests, now, dispatchEvent, pause, resume } = deps;
 
   function view(r: AutomationRow) {
     const s = JSON.parse(r.def) as Automation;
@@ -196,7 +211,7 @@ export function createAutomationsRouter(deps: {
     const { limit, after } = pageArgs(url.searchParams);
     const found = store.rowsAfter(after, limit + 1);
     const page = found.slice(0, limit);
-    return { automations: page.map(view), ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }) };
+    return { automations: page.map(view), ...store.getPauseState(), ...(found.length > limit && { nextPageToken: cursor.encode(page.at(-1)!.id) }) };
   }
 
   function listRuns(url: URL) {
@@ -243,6 +258,9 @@ export function createAutomationsRouter(deps: {
       list: () => store.rows().map(view),
       register: (id, raw) => register(id, raw),
       remove: (id) => store.remove(id),
+      getPauseState: () => store.getPauseState(),
+      pause,
+      resume,
     }),
   });
 
@@ -316,8 +334,25 @@ export function createAutomationsRouter(deps: {
     return send(res, 200, result), true;
   }
 
+  async function handlePauseRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (url.pathname === '/state') {
+      return method === 'GET' ? (send(res, 200, store.getPauseState()), true) : (methodNotAllowed(res, 'GET'), true);
+    }
+    if (url.pathname === '/pause') {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+      const body = await readOptionalJsonObject(req);
+      if (body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') throw new BadRequest('reason must be a string');
+      return send(res, 200, pause(typeof body.reason === 'string' ? body.reason : undefined)), true;
+    }
+    if (url.pathname === '/resume') {
+      return method === 'POST' ? (send(res, 200, resume()), true) : (methodNotAllowed(res, 'POST'), true);
+    }
+    return false;
+  }
+
   async function handleAuxRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const { pathname } = url;
+    if (await handlePauseRoute(method, url, req, res)) return true;
     if (pathname === '/catalog') return method === 'GET' ? (send(res, 200, buildCatalog(manifests)), true) : (methodNotAllowed(res, 'GET'), true);
     if (pathname === '/runs') return method === 'GET' ? (send(res, 200, listRuns(url)), true) : (methodNotAllowed(res, 'GET'), true);
     if (await handleLinkRoute(method, url, req, res)) return true;

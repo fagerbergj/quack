@@ -1,10 +1,14 @@
 import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
 import { AUTOMATION_FIELDS, type EventTrigger } from './automation.ts';
+import type { PauseState } from './store.ts';
 
 export type AutomationsMcpDeps = {
   list: () => Array<{ id: string; enabled?: boolean; agent?: string; workflow?: string; action?: string; trust?: string; sessionKey?: string; cron?: string; tz?: string; times?: string[]; on?: EventTrigger; nextRun: string | null; lastRun: string | null }>;
   register: (id: string, body: Record<string, unknown>) => { status: number; body: unknown };
   remove: (id: string) => boolean;
+  getPauseState: () => PauseState;
+  pause: (reason?: string) => PauseState;
+  resume: () => PauseState;
 };
 
 export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
@@ -53,17 +57,35 @@ export const AUTOMATIONS_MCP_INFO: readonly McpToolInfo[] = [
     },
     annotations: { destructiveHint: true },
   },
+  {
+    name: 'automations_set_paused',
+    description: 'Globally pause or resume all scheduled runs and event triggers without modifying individual automations.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paused: { type: 'boolean', description: 'True to pause all automations globally; false to resume.' },
+        reason: { type: 'string', description: 'Optional reason recorded while paused.' },
+      },
+      required: ['paused'],
+      additionalProperties: true,
+    },
+    annotations: { destructiveHint: true },
+  },
 ];
 
 /** Builds the MCP tool definitions served by `/apps/automations/mcp`. */
 export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
-  const [listInfo, upsertInfo, deleteInfo] = AUTOMATIONS_MCP_INFO;
+  const [listInfo, upsertInfo, deleteInfo, setPausedInfo] = AUTOMATIONS_MCP_INFO;
   return [
     {
       ...listInfo!,
       async execute() {
+        const state = deps.getPauseState();
+        const header = state.paused
+          ? `Automations globally PAUSED${state.pausedAt ? ` since ${state.pausedAt}` : ''}${state.reason ? ` (${state.reason})` : ''}.`
+          : undefined;
         const items = deps.list();
-        if (!items.length) return { text: 'No automations configured.' };
+        if (!items.length) return { text: header ? `${header}\nNo automations configured.` : 'No automations configured.' };
         const lines = items.map((s) => {
           const when = s.on ? `on="${s.on.event}"` : s.cron ? `cron="${s.cron}"${s.tz ? ` tz=${s.tz}` : ''}` : `times=${(s.times ?? []).join(',')}`;
           const target = s.action ? `action=${s.action}` : s.workflow ? `workflow=${s.workflow}` : `agent=${s.agent}`;
@@ -71,7 +93,7 @@ export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
           const flags = [...(s.enabled === false ? ['paused'] : []), ...(s.trust ? [`trust=${s.trust}`] : [])];
           return `- ${s.id} | ${target}${sessionPart} | ${when}${flags.length ? ` | ${flags.join(' ')}` : ''} | next=${s.nextRun ?? 'none'} | last=${s.lastRun ?? 'never'}`;
         });
-        return { text: lines.join('\n') };
+        return { text: header ? [header, ...lines].join('\n') : lines.join('\n') };
       },
     },
     {
@@ -97,6 +119,19 @@ export function automationsMcpTools(deps: AutomationsMcpDeps): McpToolDef[] {
         const id = typeof args.id === 'string' ? args.id.trim() : '';
         if (!id) return { text: 'id must be a non-empty string.', isError: true };
         return deps.remove(id) ? { text: `Deleted automation "${id}".` } : { text: `No automation found with id "${id}".`, isError: true };
+      },
+    },
+    {
+      ...setPausedInfo!,
+      async execute(args) {
+        if (typeof args.paused !== 'boolean') return { text: 'paused must be a boolean.', isError: true };
+        if (args.reason !== undefined && typeof args.reason !== 'string') return { text: 'reason must be a string.', isError: true };
+        if (args.paused) {
+          const next = deps.pause(args.reason);
+          return { text: `Automations paused${next.reason ? ` (${next.reason})` : ''}.` };
+        }
+        deps.resume();
+        return { text: 'Automations resumed.' };
       },
     },
   ];

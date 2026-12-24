@@ -126,7 +126,7 @@ test('the shipped quack definition loads with the home tools, offering every ext
   assert.equal(new Set(extNames).size, extNames.length, `duplicate extension names: ${extNames.join(', ')}`);
   const tools = agent.extensions!.flatMap((e) => (e.tools ?? []));
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'artifact_schema', 'ask_design_question', 'ask_question', 'automations_delete', 'automations_list', 'automations_upsert', 'bash',
+    'artifact_schema', 'ask_design_question', 'ask_question', 'automations_delete', 'automations_list', 'automations_set_paused', 'automations_upsert', 'bash',
     'calendar_create_event', 'calendar_delete_event', 'calendar_events', 'calendar_freebusy', 'calendar_list', 'calendar_update_event',
     'checkout_pr', 'checkout_task', 'codemode', 'deliver', 'deliver_artifact', 'dependabot_alerts', 'discard_draft', 'dismiss_dependabot_alert', 'doctor_dismiss_signal', 'doctor_record_diagnosis', 'doctor_run_checks', 'doctor_signals', 'doctor_status', 'edit', 'extract_contract', 'find_sessions', 'gmail_create_draft', 'gmail_create_filter', 'gmail_create_label', 'gmail_delete_filter', 'gmail_list_filters', 'gmail_list_labels', 'gmail_modify_labels', 'gmail_read', 'gmail_search', 'gmail_trash', 'gmail_unsubscribe',
     'google_accounts', 'list_sessions', 'load_skill', 'news_add_source', 'news_latest_report', 'news_list_sources', 'news_run', 'news_update_interests', 'propose_contract',

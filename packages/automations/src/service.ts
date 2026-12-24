@@ -2,7 +2,7 @@ import { minTrust, submitToSession, type App, type AppContext, type ExtensionMan
 import { defaultLinkKey, eventVars, matchesEvent, renderStrictTemplate, renderTemplate } from './events.ts';
 import { createAutomationsRouter, sweepIdleRetention } from './http-routes.ts';
 import { between, expiry, type ActionParams, type Automation } from './automation.ts';
-import { openAutomationsStore, type AutomationRow, type PendingTrigger } from './store.ts';
+import { openAutomationsStore, type AutomationRow, type PauseState, type PendingTrigger } from './store.ts';
 
 export type ServiceConfig = {
   distributorUrl: string;
@@ -87,11 +87,18 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     return { outcome: 'retry', durationMs };
   }
 
+  function cursorFloor(row: AutomationRow, baseIso: string | null): string | null {
+    const resumedAt = store.getResumedAt();
+    if (!resumedAt || row.created > resumedAt) return baseIso;
+    return !baseIso || resumedAt > baseIso ? resumedAt : baseIso;
+  }
+
   async function runDue(row: AutomationRow, at: Date) {
     const s = JSON.parse(row.def) as Automation;
     if (s.on || s.enabled === false) return;
-    const last = store.lastOccurrence(row.id);
-    const after = last ? new Date(last) : s.times ? new Date(0) : new Date(row.created);
+    const baseIso = store.lastOccurrence(row.id) ?? (s.times ? null : row.created);
+    const floor = cursorFloor(row, baseIso);
+    const after = floor ? new Date(floor) : new Date(0);
     const [newest, ...older] = between(s, after, at);
     if (newest) {
       const atIso = at.toISOString();
@@ -112,8 +119,8 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
   function dropIfFinished(row: AutomationRow, s: Automation) {
     if (!s.times?.length) return;
     const final = new Date(Math.max(...s.times.map((t) => Date.parse(t)))).toISOString();
-    const last = store.lastOccurrence(row.id);
-    if (last !== null && last >= final) store.remove(row.id);
+    const effective = cursorFloor(row, store.lastOccurrence(row.id));
+    if (effective !== null && effective >= final) store.remove(row.id);
   }
 
   async function fetchSessionState(key: string): Promise<{ exists: boolean; running: boolean }> {
@@ -295,6 +302,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
 
   async function dispatchEventInner(session: string, event: LoopEvent): Promise<EventDispatchResult> {
     autoLinkDeliveredPr(session, event);
+    if (store.getPauseState().paused) return { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
     if (event.type === 'run.ended' && session) await drainPending(session);
     const out: EventDispatchResult = { matched: 0, fired: 0, queued: 0, capped: 0, dropped: 0 };
     for (const row of store.rows()) {
@@ -314,8 +322,29 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     void dispatchEvent(session, event).catch((err) => console.error(`automations: event ${event.type}: ${err}`));
   });
 
+  function pause(reason?: string): PauseState {
+    const cur = store.getPauseState();
+    const trimmed = typeof reason === 'string' && reason.trim() ? reason.trim() : null;
+    const next: PauseState = cur.paused
+      ? { paused: true, pausedAt: cur.pausedAt ?? now().toISOString(), reason: reason !== undefined ? trimmed : cur.reason }
+      : { paused: true, pausedAt: now().toISOString(), reason: trimmed };
+    store.setPauseState(next);
+    return next;
+  }
+
+  function resume(): PauseState {
+    const cur = store.getPauseState();
+    const next: PauseState = { paused: false, pausedAt: null, reason: null };
+    if (cur.paused) {
+      store.setResumedAt(now().toISOString());
+      store.setPauseState(next);
+    }
+    return next;
+  }
+
   let lastSweep = 0;
   async function tick() {
+    if (store.getPauseState().paused) return;
     if (config.retentionSweep && +now() - lastSweep >= DAY_MS) {
       const at = +now();
       await sweepIdleRetention({ distributorUrl: config.distributorUrl, distributorToken: config.distributorToken, doFetch, now })
@@ -333,7 +362,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     }
   }
 
-  const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent });
+  const handle = createAutomationsRouter({ store, manifests: config.manifests, now, dispatchEvent, pause, resume });
 
   let timer: NodeJS.Timeout | undefined;
   const loop = (): Promise<void> =>

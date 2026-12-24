@@ -1,4 +1,4 @@
-import { apiFetch, json, listAll } from '../../api.ts';
+import { apiFetch, json } from '../../api.ts';
 
 export type EventTriggerDef = {
   event: string;
@@ -67,8 +67,51 @@ export type AutomationInput = {
   whenBusy?: 'queue' | 'steer' | 'drop';
 };
 
+export type AutomationsPauseState = {
+  paused: boolean;
+  pausedAt: string | null;
+  reason: string | null;
+};
+
+export type AutomationsSnapshot = AutomationsPauseState & {
+  items: AutomationItem[];
+};
+
+type AutomationsPage = {
+  automations?: AutomationItem[];
+  paused?: boolean;
+  pausedAt?: string | null;
+  reason?: string | null;
+  nextPageToken?: string;
+};
+
 // The page never holds the automations service token: the distributor adds it (apps/automations/*).
-export const listAutomations = () => listAll<AutomationItem>('apps/automations', 'automations');
+export async function loadAutomations(): Promise<AutomationsSnapshot> {
+  const items: AutomationItem[] = [];
+  let state: AutomationsPauseState = { paused: false, pausedAt: null, reason: null };
+  for (let token = ''; ;) {
+    const query = new URLSearchParams({ pageSize: '1000', ...(token && { pageToken: token }) });
+    const page = await json<AutomationsPage>(await apiFetch(`apps/automations?${query}`));
+    if (!token) {
+      state = { paused: Boolean(page.paused), pausedAt: page.pausedAt ?? null, reason: page.reason ?? null };
+    }
+    items.push(...(page.automations ?? []));
+    if (!page.nextPageToken) return { ...state, items };
+    token = page.nextPageToken;
+  }
+}
+
+export const pauseAutomations = async (reason?: string): Promise<AutomationsPauseState> =>
+  json<AutomationsPauseState>(
+    await apiFetch('apps/automations/pause', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(reason ? { reason } : {}),
+    }),
+  );
+
+export const resumeAutomations = async (): Promise<AutomationsPauseState> =>
+  json<AutomationsPauseState>(await apiFetch('apps/automations/resume', { method: 'POST' }));
 
 export const getTriggerCatalog = async (): Promise<TriggerCatalog> => {
   try {

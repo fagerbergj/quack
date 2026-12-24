@@ -14,10 +14,11 @@ test('automations service exposes /mcp and automationsSessionExtensions marks mu
     const appFetch = inProcessFetch((req, res) => svc.handle(req, res));
     const client = createMcpClient({ url: 'http://auto.test/mcp', fetch: appFetch });
     const listed = await client.listTools();
-    assert.deepEqual(listed.map((t) => t.name), ['automations_list', 'automations_upsert', 'automations_delete']);
+    assert.deepEqual(listed.map((t) => t.name), ['automations_list', 'automations_upsert', 'automations_delete', 'automations_set_paused']);
     assert.equal(listed[0]!.annotations?.readOnlyHint, true);
     assert.equal(listed[1]!.annotations?.destructiveHint, true);
     assert.equal(listed[2]!.annotations?.destructiveHint, true);
+    assert.equal(listed[3]!.annotations?.destructiveHint, true);
 
     assert.match((await client.callTool('automations_list', {})).text, /No automations configured/);
 
@@ -44,12 +45,22 @@ test('automations service exposes /mcp and automationsSessionExtensions marks mu
     assert.ok(tools.every((t) => t.deferred === true));
     assert.match(tools.find((t) => t.name === 'automations_upsert')!.description, /Requires person approval/);
     assert.match(tools.find((t) => t.name === 'automations_delete')!.description, /Requires person approval/);
+    assert.match(tools.find((t) => t.name === 'automations_set_paused')!.description, /Requires person approval/);
     assert.doesNotMatch(tools.find((t) => t.name === 'automations_list')!.description, /Requires person approval/);
+
+    const pausedRes = await client.callTool('automations_set_paused', { paused: true, reason: 'deploy' });
+    assert.equal(pausedRes.isError, false);
+    assert.match(pausedRes.text, /Automations paused/);
 
     const listRes = await tools.find((t) => t.name === 'automations_list')!.execute({} as never, {} as never, {} as never);
     const listText = (listRes.output?.[0] as { text?: string } | undefined)?.text ?? '';
+    assert.match(listText, /PAUSED.*deploy/);
     assert.match(listText, /morning.*cron="0 7 \* \* \*"/);
     assert.ok(authHeaders.includes('Bearer tok-auto'));
+
+    const resumedRes = await client.callTool('automations_set_paused', { paused: false });
+    assert.equal(resumedRes.isError, false);
+    assert.match(resumedRes.text, /Automations resumed/);
 
     const deleted = await client.callTool('automations_delete', { id: 'morning' });
     assert.equal(deleted.isError, false);
