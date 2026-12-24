@@ -820,3 +820,72 @@ test('RunHistory drops an in-flight Load more response if the status filter chan
   expect(within(history).queryByText('stale page two row')).toBeNull();
   expect(within(history).getByText('fresh dropped row')).toBeInTheDocument();
 });
+
+test('global Pause/Resume button and paused banner call /pause and /resume and reflect pause state', async () => {
+  const posts: string[] = [];
+  let paused = false;
+  let pausedAt: string | null = null;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && url === 'apps/automations/pause') {
+      posts.push(url);
+      paused = true;
+      pausedAt = '2026-11-24T10:00:00Z';
+      return Response.json({ paused, pausedAt, reason: null });
+    }
+    if (init?.method === 'POST' && url === 'apps/automations/resume') {
+      posts.push(url);
+      paused = false;
+      pausedAt = null;
+      return Response.json({ paused, pausedAt, reason: null });
+    }
+    return Response.json({
+      automations: [s('morning', { cron: '0 8 * * *', times: undefined })],
+      paused,
+      pausedAt,
+      reason: null,
+    });
+  }));
+
+  render(<Automations rows={undefined} />);
+  await screen.findByRole('link', { name: 'morning' });
+
+  // Initially active: Pause button visible, no paused banner.
+  expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull();
+  await userEvent.click(screen.getByRole('button', { name: 'Pause automations' }));
+
+  const banner = await screen.findByRole('status', { name: 'Automations paused' });
+  expect(banner).toHaveTextContent("Automations paused — scheduled runs and event triggers won't fire until resumed");
+  expect(screen.getByRole('button', { name: 'Resume automations' })).toBeInTheDocument();
+  expect(posts).toEqual(['apps/automations/pause']);
+
+  // Direct Resume button in banner calls /resume and hides banner.
+  await userEvent.click(within(banner).getByRole('button', { name: 'Resume' }));
+  await vi.waitFor(() => expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull());
+  expect(screen.getByRole('button', { name: 'Pause automations' })).toBeInTheDocument();
+  expect(posts).toEqual(['apps/automations/pause', 'apps/automations/resume']);
+});
+
+test('initially paused state shows reason in banner and header Resume automations button clears it', async () => {
+  const posts: string[] = [];
+  let paused = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && url === 'apps/automations/resume') {
+      posts.push(url);
+      paused = false;
+      return Response.json({ paused: false, pausedAt: null, reason: null });
+    }
+    return Response.json({
+      automations: [],
+      paused,
+      pausedAt: paused ? '2026-11-24T10:00:00Z' : null,
+      reason: paused ? 'maintenance window' : null,
+    });
+  }));
+
+  render(<Automations rows={undefined} />);
+  const banner = await screen.findByRole('status', { name: 'Automations paused' });
+  expect(banner).toHaveTextContent('maintenance window');
+  await userEvent.click(screen.getByRole('button', { name: 'Resume automations' }));
+  await vi.waitFor(() => expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull());
+  expect(posts).toEqual(['apps/automations/resume']);
+});

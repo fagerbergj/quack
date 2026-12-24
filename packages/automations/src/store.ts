@@ -9,6 +9,7 @@ export type RunMeta = { sessionKey?: string; detail?: string; durationMs?: numbe
 export type RunRecord = { automationId: string; occurrence: string; status: string; at: string; sessionKey?: string; detail?: string; durationMs?: number };
 export type RunsCursor = { at: string; automationId: string; occurrence: string };
 export type ListRunsQuery = { automationId?: string; status?: string; limit: number; after?: RunsCursor };
+export type PauseState = { paused: boolean; pausedAt: string | null; reason: string | null };
 
 export type AutomationsStore = ReturnType<typeof openAutomationsStore>;
 
@@ -20,6 +21,7 @@ export function openAutomationsStore(dbPath: string) {
     CREATE TABLE IF NOT EXISTS session_links (link_key TEXT PRIMARY KEY, session_key TEXT NOT NULL, meta TEXT, updated TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS trigger_rounds (trigger_id TEXT NOT NULL, round_key TEXT NOT NULL, count INTEGER NOT NULL, updated TEXT NOT NULL, PRIMARY KEY (trigger_id, round_key));
     CREATE TABLE IF NOT EXISTS pending_triggers (id TEXT PRIMARY KEY, trigger_id TEXT NOT NULL, session_key TEXT NOT NULL, payload TEXT NOT NULL, at TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   `);
 
   const runCols = new Set((db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => c.name));
@@ -137,12 +139,27 @@ export function openAutomationsStore(dbPath: string) {
   };
   const deletePending = (id: string) => void db.prepare('DELETE FROM pending_triggers WHERE id = ?').run(id);
 
+  const getMeta = (key: string): string | null =>
+    (db.prepare('SELECT value FROM meta WHERE key = ?').get(key) as { value: string } | undefined)?.value ?? null;
+  const setMeta = (key: string, value: string) =>
+    void db.prepare('INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  const getPauseState = (): PauseState => {
+    const raw = getMeta('pause');
+    if (!raw) return { paused: false, pausedAt: null, reason: null };
+    const parsed = JSON.parse(raw) as Partial<PauseState>;
+    return { paused: Boolean(parsed.paused), pausedAt: parsed.pausedAt ?? null, reason: parsed.reason ?? null };
+  };
+  const setPauseState = (state: PauseState) => setMeta('pause', JSON.stringify(state));
+  const getResumedAt = (): string | null => getMeta('resumedAt');
+  const setResumedAt = (atIso: string) => setMeta('resumedAt', atIso);
+
   return {
     seedConfigJobs, rows, rowsAfter, rowOf, upsert, remove,
     runsOf, lastFiredAt, lastFiredOccurrence, lastOccurrence, hasRun, recordRun, updateRunStatus, listRuns,
     getLink, listLinks, setLink, deleteLink,
     getRound, incrementRound, resetRound, listRounds,
     enqueuePending, pendingForSession, deletePending,
+    getPauseState, setPauseState, getResumedAt, setResumedAt,
     close: () => db.close(),
   };
 }

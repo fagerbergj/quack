@@ -3,9 +3,9 @@ import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.
 import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Badge, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { deleteAutomation, getTriggerCatalog, listAutomations, patchAutomation, upsertAutomation, type AutomationInput, type AutomationItem, type TriggerCatalog } from './api.ts';
+import { deleteAutomation, getTriggerCatalog, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type TriggerCatalog } from './api.ts';
 import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
 import { RunHistory } from './RunHistory.tsx';
 import { parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
@@ -737,10 +737,62 @@ function AutomationsBody({ shown, error, activeView, timeItems, eventItems, rows
   return <AutomationsView timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={onToggle} onSave={onSave} onRemove={onRemove} />;
 }
 
+function PauseToggleButton({ paused, busy, onClick }: { paused: boolean; busy: boolean; onClick: () => void }) {
+  return (
+    <Button variant="secondary" size="md" onClick={onClick} disabled={busy} className="whitespace-nowrap">
+      {paused ? (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path d="M7 5.5v13l11-6.5z" />
+        </svg>
+      ) : (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+          <path d="M9 5v14M15 5v14" />
+        </svg>
+      )}
+      <span>{paused ? 'Resume automations' : 'Pause automations'}</span>
+    </Button>
+  );
+}
+
+function PausedBanner({ pausedAt, reason, busy, onResume }: {
+  pausedAt: string | null; reason: string | null; busy: boolean; onResume: () => void;
+}) {
+  const since = pausedAt && !Number.isNaN(Date.parse(pausedAt)) ? WHEN.format(new Date(pausedAt)) : undefined;
+  return (
+    <div
+      role="status"
+      aria-label="Automations paused"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-[13px] text-ink"
+    >
+      <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="mt-0.5 flex-none text-warning">
+          <circle cx="12" cy="12" r="10" /><path d="M10 15V9M14 15V9" />
+        </svg>
+        <div className="min-w-0 flex-1">
+          <p className="m-0 font-medium text-ink">
+            Automations paused — scheduled runs and event triggers won&apos;t fire until resumed
+          </p>
+          {(since || reason) && (
+            <p className="m-0 mt-0.5 text-[12px] text-muted">
+              {since && `Paused ${since}`}{since && reason ? ' · ' : ''}{reason}
+            </p>
+          )}
+        </div>
+      </div>
+      <Button variant="secondary" size="sm" onClick={onResume} disabled={busy} className="flex-none">
+        {busy ? 'Resuming…' : 'Resume'}
+      </Button>
+    </div>
+  );
+}
+
 export function Automations({ rows }: { rows: Row[] | undefined }) {
-  const { data: items, error: loadError, reload } = useLoad<AutomationItem[] | undefined>(listAutomations, [], undefined);
+  const { data: snapshot, error: loadError, reload } = useLoad<AutomationsSnapshot | undefined>(loadAutomations, [], undefined);
+  const items = snapshot?.items;
+  const paused = snapshot?.paused ?? false;
   const [removeError, setRemoveError] = useState('');
   const [creating, setCreating] = useState(false);
+  const [togglingPause, setTogglingPause] = useState(false);
   const [activeView, setActiveView] = useState<AutomationsViewMode>('automations');
   const [now] = useState(() => new Date());
   const { pending, hidden, remove, undo } = useUndoDelete(items, reload, setRemoveError);
@@ -749,19 +801,30 @@ export function Automations({ rows }: { rows: Row[] | undefined }) {
   const toggleAutomation = (s: AutomationItem) => {
     void patchAutomation(s.id, { enabled: s.enabled === false }).then(() => (setRemoveError(''), reload()), (err: Error) => setRemoveError(err.message));
   };
+  const toggleGlobalPause = () => {
+    if (togglingPause) return;
+    setTogglingPause(true);
+    void (paused ? resumeAutomations() : pauseAutomations())
+      .then(() => { setRemoveError(''); reload(); }, (err: Error) => setRemoveError(err.message))
+      .finally(() => setTogglingPause(false));
+  };
   const saveTrigger = async (id: string, input: AutomationInput) => {
     await upsertAutomation(id, input);
     setRemoveError('');
     reload();
   };
-  const addButton = !loadError && (
-    <button type="button" aria-label="New automation" title="New automation" onClick={() => setCreating(true)} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-    </button>
+  const headerActions = !loadError && (
+    <>
+      {snapshot !== undefined && <PauseToggleButton paused={paused} busy={togglingPause} onClick={toggleGlobalPause} />}
+      <button type="button" aria-label="New automation" title="New automation" onClick={() => setCreating(true)} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      </button>
+    </>
   );
   return (
     <div className={`mx-auto flex flex-col gap-4 px-4 py-4 lg:py-8 ${activeView === 'pipeline' ? 'max-w-6xl' : 'max-w-3xl'}`}>
-      <AutomationsHeader showTabs={!loadError && shown !== undefined} activeView={activeView} totalCount={shown?.length ?? 0} eventCount={eventItems.length} onView={setActiveView} addButton={addButton} />
+      <AutomationsHeader showTabs={!loadError && shown !== undefined} activeView={activeView} totalCount={shown?.length ?? 0} eventCount={eventItems.length} onView={setActiveView} addButton={headerActions} />
+      {paused && <PausedBanner pausedAt={snapshot?.pausedAt ?? null} reason={snapshot?.reason ?? null} busy={togglingPause} onResume={toggleGlobalPause} />}
       {error && <p role="alert" className="m-0 text-sm text-danger">{error}</p>}
       <AutomationsBody shown={shown} error={error} activeView={activeView} timeItems={timeItems} eventItems={eventItems} rows={rows} now={now} onToggle={toggleAutomation} onSave={saveTrigger} onRemove={remove} />
       {pending && <UndoBanner key={pending.s.id} message={`Deleted ${pending.title}`} onUndo={undo} />}

@@ -1,7 +1,7 @@
 ---
 name: automations
 description: Inspect, create, update, or delete recurring cron schedules, one-shot timers, and event-driven triggers.
-tools: [automations_list, automations_upsert, automations_delete]
+tools: [automations_list, automations_upsert, automations_delete, automations_set_paused]
 ---
 # Automations
 
@@ -20,3 +20,4 @@ Manage recurring cron schedules, one-shot timers, and event-driven triggers in Q
      - `on`: `{ event, match?, notMatch?, when?: { sessionExists?, maxRounds?, roundKey? } }`
    - **Optional modifiers:** `trust` (`"public"` | `"private"` clamp), `enabled` (`false` to pause), `title` (session title template), `whenBusy` (`"queue"` | `"steer"` | `"drop"` for event triggers).
 3. Use `automations_delete` (mutating — requires person approval) to remove an obsolete schedule or trigger.
+4. Use `automations_set_paused` (mutating — requires person approval) to globally pause or resume all scheduled runs and event triggers.

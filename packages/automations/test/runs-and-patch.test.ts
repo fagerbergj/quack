@@ -269,10 +269,13 @@ test('GET /runs supports filtering by automationId and status, limit bounds, cur
   assert.deepEqual([wrongMethod.status, wrongMethod.allow], [405, 'GET']);
 });
 
-test('manifest pages allowlist exposes GET /runs, GET /:id, and PATCH /:id while keeping /mcp and /events non-page', () => {
+test('manifest pages allowlist exposes GET /runs, GET /state, POST /pause, POST /resume, GET /:id, and PATCH /:id while keeping /mcp and /events non-page', () => {
   const allows = (method: string, path: string) =>
     Boolean(manifest.pages?.some((r) => r.method === method && (typeof r.path === 'string' ? r.path === path : r.path.test(path))));
   assert.equal(allows('GET', '/runs'), true);
+  assert.equal(allows('GET', '/state'), true);
+  assert.equal(allows('POST', '/pause'), true);
+  assert.equal(allows('POST', '/resume'), true);
   assert.equal(allows('GET', '/daily'), true);
   assert.equal(allows('PATCH', '/daily'), true);
   assert.equal(allows('GET', '/mcp'), false);
