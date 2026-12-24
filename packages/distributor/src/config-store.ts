@@ -108,6 +108,20 @@ const SAFE_EXTENSION_HOST_ENV = [
   'QUACK_SESSION_PORT',
 ] as const;
 
+const EVAL_DOCKER_HOST_ENV = [
+  'QUACK_DATA_VOLUME',
+  'QUACK_HOST_DATA_DIR',
+  'QUACK_SESSION_IMAGE',
+  'QUACK_SESSION_RUNTIME',
+  'QUACK_SESSION_NETWORK',
+  'QUACK_SESSION_DISTRIBUTOR_URL',
+  'QUACK_SESSION_EGRESS_PROXY',
+  'QUACK_DOCKER_HOST',
+  'QUACK_SESSION_PASSTHROUGH',
+  'QUACK_ALLOW_RUNC',
+  'QUACK_GIT_SHA',
+] as const;
+
 export class ConfigError extends HttpError {}
 
 export type ConfigStoreOptions = {
@@ -1325,11 +1339,14 @@ export function openConfigStore(opts: ConfigStoreOptions) {
       return;
     }
     if (extName === 'eval') {
+      appendProviderKeys(out);
       for (const extra of ['research', 'traces']) {
         const m = allManifests.find((x) => x.name === extra);
         if (m) appendExtensionFields(out, m, baseEnv);
       }
-      if (Object.hasOwn(baseEnv, 'QUACK_GIT_SHA') && baseEnv.QUACK_GIT_SHA) out.QUACK_GIT_SHA = baseEnv.QUACK_GIT_SHA;
+      for (const k of EVAL_DOCKER_HOST_ENV) {
+        if (Object.hasOwn(baseEnv, k) && baseEnv[k] !== undefined) out[k] = baseEnv[k];
+      }
     }
   }
 

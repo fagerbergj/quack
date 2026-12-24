@@ -8,6 +8,7 @@ import { after, test } from 'node:test';
 import { loadManifests } from '@quack/runtime/catalog';
 import type { ExtensionManifest } from '@quack/sdk';
 import { ConfigError, openConfigStore, providerApiKeyEnvName } from '../src/config-store.ts';
+import { parseHostConfig } from '../src/host-config.ts';
 
 const dirs: string[] = [];
 const makeTempDir = (prefix: string) => {
@@ -580,6 +581,54 @@ test('deleteProvider and deleteSecret enforce 409 referential integrity unless f
   assert.equal(store.deleteSecret('ext:exa', 'apiKey', { force: true }), true);
   assert.equal(store.deleteProvider('primary', { force: true }), true);
   assert.equal(store.deleteProvider('backup'), true, 'unreferenced provider deletes without force');
+
+  store.close();
+});
+
+test('resolvedExtensionEnv forwards Docker session-container config and provider keys to eval without leaking to other extensions', () => {
+  const dataDir = makeTempDir('quack-cfg-eval-docker-');
+  const manifests: ExtensionManifest[] = [
+    ...SAMPLE_MANIFESTS,
+    { name: 'eval', description: 'Eval harness' },
+  ];
+  const baseEnv: NodeJS.ProcessEnv = {
+    QUACK_SESSION_DRIVER: 'docker',
+    QUACK_DATA_VOLUME: 'quack_quack-v1-data',
+    QUACK_SESSION_IMAGE: 'ghcr.io/fagerbergj/quack:v1-test',
+    QUACK_SESSION_RUNTIME: 'runsc',
+    QUACK_SESSION_NETWORK: 'quack-sessions',
+    QUACK_SESSION_DISTRIBUTOR_URL: 'http://10.213.0.2:8081',
+    QUACK_SESSION_EGRESS_PROXY: 'http://10.213.0.3:3128',
+    QUACK_DOCKER_HOST: 'tcp://quack-docker-gate:2375',
+    QUACK_SESSION_PASSTHROUGH: 'CUSTOM_EVAL_FLAG',
+    CUSTOM_EVAL_FLAG: 'enabled',
+    UNRELATED_HOST_SECRET: 'must-not-leak',
+  };
+  const store = openConfigStore({ dataDir, manifests, env: baseEnv });
+  store.upsertProvider('local', {
+    baseUrl: 'http://llm-swap:8080/v1',
+    api: 'openai-completions',
+    apiKey: { source: 'stored', value: 'local-provider-secret' },
+  });
+
+  const evalEnv = store.resolvedExtensionEnv('eval', baseEnv);
+  const host = parseHostConfig(evalEnv);
+  assert.equal(host.driver, 'docker');
+  assert.deepEqual(host.data, { volume: 'quack_quack-v1-data' });
+  assert.equal(host.image, 'ghcr.io/fagerbergj/quack:v1-test');
+  assert.equal(host.runtime, 'runsc');
+  assert.equal(host.network, 'quack-sessions');
+  assert.equal(host.distributorUrl, 'http://10.213.0.2:8081');
+  assert.equal(host.egressProxy, 'http://10.213.0.3:3128');
+  assert.equal(host.dockerHost, 'tcp://quack-docker-gate:2375');
+  assert.deepEqual(host.passthrough, ['CUSTOM_EVAL_FLAG']);
+  assert.equal(evalEnv[providerApiKeyEnvName('local')], 'local-provider-secret');
+  assert.equal(evalEnv.UNRELATED_HOST_SECRET, undefined);
+
+  const exaEnv = store.resolvedExtensionEnv('exa', baseEnv);
+  assert.equal(exaEnv.QUACK_DATA_VOLUME, undefined);
+  assert.equal(exaEnv.QUACK_DOCKER_HOST, undefined);
+  assert.equal(exaEnv[providerApiKeyEnvName('local')], undefined);
 
   store.close();
 });
