@@ -57,12 +57,24 @@ beforeEach(async () => {
   await catalog.publish('review:monorepo', [ev(6, 'run.started', { run: 1 }), ev(7, 'ask.opened', { id: 'a-1', type: 'approval', createdAt: T0 + 7000, toolCall: { tool: 'merge', args: { pr: 1 } } })]);
 });
 
-const call = async (method: string, path: string, opts: { body?: unknown; caller?: Caller; type?: string } = {}) => {
+const call = async (method: string, path: string, opts: { body?: unknown; caller?: Caller; type?: string; headers?: Record<string, string> } = {}) => {
   const res = await fetch(base + path, {
-    method, headers: { ...(opts.caller && { 'x-caller': JSON.stringify(opts.caller) }), ...(opts.body !== undefined && { 'content-type': opts.type ?? 'application/json' }) },
+    method,
+    headers: {
+      ...(opts.caller && { 'x-caller': JSON.stringify(opts.caller) }),
+      ...(opts.body !== undefined && { 'content-type': opts.type ?? 'application/json' }),
+      ...opts.headers,
+    },
     ...(opts.body !== undefined && { body: typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body) }),
   });
-  return { status: res.status, type: res.headers.get('content-type'), wwwAuthenticate: res.headers.get('www-authenticate'), body: (await res.json()) as Record<string, unknown> & { detail?: string } };
+  return {
+    status: res.status,
+    type: res.headers.get('content-type'),
+    wwwAuthenticate: res.headers.get('www-authenticate'),
+    etag: res.headers.get('etag'),
+    idempotencyReplayed: res.headers.get('idempotency-replayed'),
+    body: (await res.json()) as Record<string, unknown> & { detail?: string; code?: string },
+  };
 };
 const k = (key: string) => encodeURIComponent(key);
 
@@ -289,4 +301,67 @@ test('the change stream reads as the session list: a session credential needs th
   const res = await fetch(`${base}/sessions:watch`, { headers: { 'x-caller': JSON.stringify({ ...own, crossSession: true }) } });
   assert.equal(res.status, 200);
   await res.body!.cancel();
+});
+
+test('GET /sessions/:key emits ETag and PATCH /sessions/:key enforces optional If-Match with 412', async () => {
+  const path = `/sessions/${k('sleeper:platinum:1')}`;
+  const get1 = await call('GET', path);
+  assert.equal(get1.status, 200);
+  assert.ok(get1.etag && get1.etag.startsWith('W/"'));
+
+  // Stale If-Match returns 412 problem+json without modifying the session.
+  const stale = await call('PATCH', path, {
+    body: { title: 'Should Not Apply' },
+    headers: { 'if-match': 'W/"outdated"' },
+  });
+  assert.equal(stale.status, 412);
+  assert.equal(stale.type, 'application/problem+json');
+  assert.equal(stale.body.code, 'precondition_failed');
+  assert.equal((await call('GET', path)).body.title, 'Title 0');
+
+  // Matching If-Match succeeds and returns an updated ETag.
+  const ok = await call('PATCH', path, {
+    body: { title: 'Updated' },
+    headers: { 'if-match': get1.etag },
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.title, 'Updated');
+  assert.ok(ok.etag && ok.etag !== get1.etag);
+
+  // Previous ETag is now stale (412), while wildcard * succeeds.
+  assert.equal((await call('PATCH', path, { body: { title: 'Stale Again' }, headers: { 'if-match': get1.etag } })).status, 412);
+  const wild = await call('PATCH', path, { body: { title: 'Wildcard' }, headers: { 'if-match': '*' } });
+  assert.equal(wild.status, 200);
+  assert.equal(wild.body.title, 'Wildcard');
+});
+
+test('PATCH /sessions/:key/asks/:id supports Idempotency-Key replay and 409 conflict on payload mismatch', async () => {
+  const path = `/sessions/${k('review:monorepo')}/asks/a-1`;
+  const first = await call('PATCH', path, {
+    body: { resolution: { choice: 'approve', reason: 'ship it' } },
+    headers: { 'idempotency-key': 'ask-retry-1' },
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.idempotencyReplayed, null);
+  assert.equal(first.body.state, 'resolved');
+  assert.equal(deps.answered.length, 1);
+
+  // Retrying the same ask resolution replays 200 with Idempotency-Replayed: true instead of 409 already resolved.
+  const replay = await call('PATCH', path, {
+    body: { resolution: { reason: 'ship it', choice: 'approve' } },
+    headers: { 'idempotency-key': 'ask-retry-1' },
+  });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.idempotencyReplayed, 'true');
+  assert.deepEqual(replay.body, first.body);
+  assert.equal(deps.answered.length, 1, 'replayed ask must not call deps.answer again');
+
+  // Reusing the same Idempotency-Key with a different resolution returns 409 idempotency_conflict.
+  const conflict = await call('PATCH', path, {
+    body: { resolution: { choice: 'reject' } },
+    headers: { 'idempotency-key': 'ask-retry-1' },
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.type, 'application/problem+json');
+  assert.equal(conflict.body.code, 'idempotency_conflict');
 });

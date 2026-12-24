@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join, resolve, sep } from 'node:path';
@@ -6,10 +7,14 @@ import { promisify } from 'node:util';
 import { loadExternalManifest } from '@quack/runtime/catalog';
 import {
   extensionDbPath,
+  IdempotencyCache,
+  idempotencyKeyOf,
   isDeniedEnvVar,
   methodNotAllowed,
+  replayIdempotent,
   resolvePluginGraph,
   safeDecode,
+  sendIdempotencyConflict,
   sendProblem,
   serviceHttp,
   tooLarge,
@@ -62,6 +67,18 @@ export type DownloadedExtensionRecord = {
   version?: string;
   installedAt: string;
 };
+
+export type ExtensionInstallOperation = {
+  id: string;
+  status: 'running' | 'succeeded' | 'failed';
+  spec: string;
+  startedAt: string;
+  finishedAt?: string;
+  result?: { installed: string } & ExtensionGraphView;
+  error?: string;
+};
+
+const MAX_OPERATIONS = 100;
 
 type PersistedState = {
   loaded: string[];
@@ -253,6 +270,13 @@ function headerStr(v: string | string[] | undefined): string | undefined {
 const EXT_MUTATING = new Set(['POST', 'DELETE']);
 const EXT_BODY_METHODS = new Set(['POST']);
 
+function wantsAsync(req: IncomingMessage, url: URL): boolean {
+  if (url.searchParams.get('async') === 'true') return true;
+  const raw = req.headers.prefer;
+  const text = Array.isArray(raw) ? raw.join(',') : (raw ?? '');
+  return text.split(',').some((part) => part.split(';')[0]?.trim().toLowerCase() === 'respond-async');
+}
+
 function checkExtensionCsrf(req: IncomingMessage, res: ServerResponse, method: string): boolean {
   return rejectMutationCsrf(req, res, method, { mutating: EXT_MUTATING, bodyMethods: EXT_BODY_METHODS });
 }
@@ -300,6 +324,8 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
   const apps: Record<string, App> = {};
   const errors = new Map<string, string>();
   const mountOrder: string[] = [];
+  const operations = new Map<string, ExtensionInstallOperation>();
+  const idempotency = new IdempotencyCache({ now: () => now().getTime() });
 
   const saveState = () => {
     mkdirSync(extDir, { recursive: true });
@@ -571,18 +597,85 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     }
   }
 
-  async function handleActionRoute(pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  function recordOperation(op: ExtensionInstallOperation): void {
+    if (operations.size >= MAX_OPERATIONS) {
+      const evictKey = [...operations.entries()].find(([, v]) => v.status !== 'running')?.[0]
+        ?? operations.keys().next().value;
+      if (evictKey !== undefined) operations.delete(evictKey);
+    }
+    operations.set(op.id, op);
+  }
+
+  function startAsyncInstall(spec: string, shouldLoad: boolean): ExtensionInstallOperation {
+    const op: ExtensionInstallOperation = {
+      id: randomUUID(),
+      status: 'running',
+      spec,
+      startedAt: now().toISOString(),
+    };
+    recordOperation(op);
+    void install(spec, { load: shouldLoad }).then(
+      (out) => {
+        op.status = 'succeeded';
+        op.finishedAt = now().toISOString();
+        op.result = { installed: out.installed, ...out.graph };
+      },
+      (err) => {
+        op.status = 'failed';
+        op.finishedAt = now().toISOString();
+        op.error = safeErr(err);
+      },
+    );
+    return op;
+  }
+
+  async function handleInstallRoute(url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const body = await parseOptionalJson(req);
+    if (typeof body.spec !== 'string' || !body.spec.trim()) throw new ExtensionError(400, 'spec must be a non-empty string');
+    const spec = body.spec.trim();
+    if (!isSafeSpec(spec)) throw new ExtensionError(400, 'invalid package specifier');
+    const shouldLoad = body.load === true;
+    const key = idempotencyKeyOf(req);
+    const hit = key ? idempotency.lookup('POST /extensions/install', key, { spec, load: shouldLoad }) : undefined;
+    if (hit?.status === 'conflict') return sendIdempotencyConflict(res), true;
+    if (hit?.status === 'replay') return replayIdempotent(res, hit.response, http.send), true;
+    if (wantsAsync(req, url)) {
+      const op = startAsyncInstall(spec, shouldLoad);
+      const headers = { location: `/extensions/operations/${op.id}`, 'retry-after': '2' };
+      const snapshotOp = { ...op };
+      if (key && hit?.status === 'miss') idempotency.store('POST /extensions/install', key, hit.bodyHash, { status: 202, headers, body: snapshotOp });
+      res.setHeader('location', headers.location);
+      res.setHeader('retry-after', headers['retry-after']);
+      return http.send(res, 202, snapshotOp), true;
+    }
+    const out = await install(spec, { load: shouldLoad });
+    const payload = { installed: out.installed, ...out.graph };
+    if (key && hit?.status === 'miss') idempotency.store('POST /extensions/install', key, hit.bodyHash, { status: 201, body: payload });
+    return http.send(res, 201, payload), true;
+  }
+
+  function handleOperationRoute(pathname: string, method: string, res: ServerResponse): boolean {
+    const opMatch = /^\/extensions\/operations\/([^/]+)$/.exec(pathname);
+    if (!opMatch) return false;
+    if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+    const id = safeDecode(opMatch[1]!);
+    if (!id) throw new ExtensionError(400, 'invalid operation id');
+    const op = operations.get(id);
+    if (!op) return sendProblem(res, 404, `operation ${id} not found`), true;
+    return http.send(res, 200, op), true;
+  }
+
+  async function handleActionRoute(url: URL, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const { pathname } = url;
     if (pathname === '/extensions') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
       return http.send(res, 200, snapshot()), true;
     }
     if (pathname === '/extensions/install') {
       if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-      const body = await parseOptionalJson(req);
-      if (typeof body.spec !== 'string' || !body.spec.trim()) throw new ExtensionError(400, 'spec must be a non-empty string');
-      const out = await install(body.spec, { load: body.load === true });
-      return http.send(res, 201, { installed: out.installed, ...out.graph }), true;
+      return handleInstallRoute(url, req, res);
     }
+    if (handleOperationRoute(pathname, method, res)) return true;
     const toggleMatch = /^\/extensions\/([^/]+)\/(load|unload)$/.exec(pathname);
     if (toggleMatch) {
       if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
@@ -599,7 +692,7 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
       const name = safeDecode(delMatch[1]!);
       if (!name) throw new ExtensionError(400, 'invalid extension name');
-      const cascade = new URL(req.url ?? '/', 'http://x').searchParams.get('cascade') === 'true';
+      const cascade = url.searchParams.get('cascade') === 'true';
       return http.send(res, 200, await remove(name, { cascade })), true;
     }
     return false;
@@ -613,7 +706,7 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     const method = req.method ?? 'GET';
     if (checkExtensionCsrf(req, res, method)) return true;
     try {
-      if (await handleActionRoute(url.pathname, method, req, res)) return true;
+      if (await handleActionRoute(url, method, req, res)) return true;
       return sendProblem(res, 404, 'not found'), true;
     } catch (err) {
       if (err instanceof ExtensionError) {

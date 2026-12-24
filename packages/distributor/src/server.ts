@@ -382,7 +382,7 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
   const setPermissions = (key: string, mode: 'ask' | 'auto' | null) => opts.models!.setSessionPermissions(key, mode);
   const picks = opts.models && { model: modelOf, setModel, permissions: permissionsOf, setPermissions };
   const modelsApi = opts.models && modelRoutes(opts.models, () => driver.running());
-  const api = opts.catalog && sessionsApi(opts.catalog, { deleteSession: removeSession, answer, waiting: (key) => waits.get(key), build, setTimer, ...picks });
+  const api = opts.catalog && sessionsApi(opts.catalog, { deleteSession: removeSession, answer, waiting: (key) => waits.get(key), build, setTimer, now, ...picks });
 
   // A submission naming another agent changes the session's role if no run is active; an open run, a pending approval or a sleep is still a run.
   // shortcut: a busy session is refused (409) rather than queued as the next run; queue it if callers need follow-ups across roles.

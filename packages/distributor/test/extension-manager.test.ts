@@ -515,3 +515,170 @@ test('cascade remove saves state after each purged extension so partial failure 
 
   await mgr.stopAll();
 });
+
+test('POST /extensions/install supports Idempotency-Key and async 202 operations via Prefer: respond-async or ?async=true', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'quack-ext-async-'));
+  dirs.push(dir);
+  let nowMs = Date.parse('2026-12-24T00:00:00Z');
+  let installCalls = 0;
+  let releasePending: (() => void) | undefined;
+  let failNext = false;
+
+  const mkApp = (name: string): ExtensionManifest => ({
+    name,
+    app: () => ({ handle: async (_req, res) => { res.writeHead(200).end(name); } }),
+  });
+  const byEntry = new Map<string, ExtensionManifest>();
+  const installer: PackageInstaller = {
+    install: async (_dir, spec) => {
+      installCalls++;
+      if (releasePending) {
+        const wait = new Promise<void>((r) => {
+          const prev = releasePending;
+          releasePending = () => { prev?.(); r(); };
+        });
+        await wait;
+      }
+      if (failNext) {
+        failNext = false;
+        throw new Error('registry failure with secret-tok-9999');
+      }
+      const pkgName = spec.split('@')[0]!;
+      const extName = pkgName.replace(/^quack-/, '');
+      byEntry.set(`/fake/${pkgName}`, mkApp(extName));
+      return { packageName: pkgName, version: '1.0.0', entryPath: `/fake/${pkgName}` };
+    },
+    uninstall: async () => {},
+    loadManifest: async (entryPath) => byEntry.get(entryPath)!,
+  };
+
+  const mgr = await createExtensionManager({
+    dataDir: dir,
+    deployment: { extensions: {} },
+    builtinManifests: [],
+    distributorUrl: 'http://dist.local',
+    distributor: (_req, res) => { res.writeHead(200).end('{}'); },
+    stream: appStream(async () => new Set()),
+    installer,
+    sanitizeError: (msg) => msg.replaceAll('secret-tok-9999', '[REDACTED]'),
+    now: () => new Date((nowMs += 1_000)),
+  });
+  const fetchApi = inProcessFetch(async (req, res) => {
+    const handled = await mgr.routes(req, res);
+    if (!handled) res.writeHead(404).end('not found');
+  });
+
+  // Synchronous install with Idempotency-Key replays 201 and flags 409 on payload mismatch.
+  const sync1 = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'sync-k1' },
+    body: JSON.stringify({ spec: 'quack-sync@1.0.0', load: true }),
+  });
+  assert.equal(sync1.status, 201);
+  assert.equal(sync1.headers.get('idempotency-replayed'), null);
+  assert.equal(installCalls, 1);
+
+  const syncReplay = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'sync-k1' },
+    body: JSON.stringify({ load: true, spec: 'quack-sync@1.0.0' }),
+  });
+  assert.equal(syncReplay.status, 201);
+  assert.equal(syncReplay.headers.get('idempotency-replayed'), 'true');
+  assert.equal(installCalls, 1, 'replayed install must not re-run installer');
+
+  const syncConflict = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, 'idempotency-key': 'sync-k1' },
+    body: JSON.stringify({ spec: 'quack-sync@1.0.0', load: false }),
+  });
+  assert.equal(syncConflict.status, 409);
+  assert.equal(syncConflict.headers.get('content-type'), 'application/problem+json');
+  assert.equal(((await syncConflict.json()) as { code: string }).code, 'idempotency_conflict');
+
+  // Async install via Prefer: respond-async returns 202 with Location and Retry-After while running.
+  releasePending = () => {};
+  const asyncRes = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, prefer: 'respond-async', 'idempotency-key': 'async-k1' },
+    body: JSON.stringify({ spec: 'quack-async@1.0.0', load: true }),
+  });
+  assert.equal(asyncRes.status, 202);
+  const location = asyncRes.headers.get('location')!;
+  assert.match(location, /^\/extensions\/operations\/[0-9a-f-]+$/);
+  assert.equal(asyncRes.headers.get('retry-after'), '2');
+  const opInit = (await asyncRes.json()) as { id: string; status: string; spec: string; startedAt: string };
+  assert.equal(opInit.status, 'running');
+  assert.equal(opInit.spec, 'quack-async@1.0.0');
+  assert.equal(location, `/extensions/operations/${opInit.id}`);
+
+  // Retrying async install with same Idempotency-Key replays the same 202 operation without duplicate install.
+  const asyncReplay = await fetchApi('http://x/extensions/install', {
+    method: 'POST',
+    headers: { ...JSON_HEADERS, prefer: 'respond-async', 'idempotency-key': 'async-k1' },
+    body: JSON.stringify({ spec: 'quack-async@1.0.0', load: true }),
+  });
+  assert.equal(asyncReplay.status, 202);
+  assert.equal(asyncReplay.headers.get('idempotency-replayed'), 'true');
+  assert.equal(asyncReplay.headers.get('location'), location);
+  assert.equal(asyncReplay.headers.get('retry-after'), '2');
+  assert.equal(installCalls, 2);
+
+  // Polling while running returns 200 status=running.
+  const pollRunning = await fetchApi(`http://x${location}`);
+  assert.equal(pollRunning.status, 200);
+  assert.equal(((await pollRunning.json()) as { status: string }).status, 'running');
+
+  // Unblock background install and verify operation transitions to succeeded with result.
+  const unblock = releasePending;
+  releasePending = undefined;
+  unblock();
+  for (let i = 0; i < 20; i++) {
+    const check = await fetchApi(`http://x${location}`);
+    const body = (await check.json()) as { status: string; finishedAt?: string; result?: { installed: string } };
+    if (body.status === 'succeeded') {
+      assert.ok(body.finishedAt);
+      assert.equal(body.result?.installed, 'async');
+      break;
+    }
+    await new Promise((r) => setImmediate(r));
+  }
+  const pollDone = (await (await fetchApi(`http://x${location}`)).json()) as { status: string; result?: { installed: string } };
+  assert.equal(pollDone.status, 'succeeded');
+  assert.equal(pollDone.result?.installed, 'async');
+  assert.ok(mgr.apps.async);
+
+  // Async install via ?async=true that fails records status=failed with sanitized error.
+  failNext = true;
+  const asyncFail = await fetchApi('http://x/extensions/install?async=true', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ spec: 'quack-broken@1.0.0' }),
+  });
+  assert.equal(asyncFail.status, 202);
+  const failLoc = asyncFail.headers.get('location')!;
+  for (let i = 0; i < 20; i++) {
+    const check = (await (await fetchApi(`http://x${failLoc}`)).json()) as { status: string; error?: string; finishedAt?: string };
+    if (check.status === 'failed') break;
+    await new Promise((r) => setImmediate(r));
+  }
+  const failOp = (await (await fetchApi(`http://x${failLoc}`)).json()) as { status: string; error?: string; finishedAt?: string };
+  assert.equal(failOp.status, 'failed');
+  assert.ok(failOp.finishedAt);
+  assert.ok(failOp.error?.includes('[REDACTED]'));
+  assert.ok(!failOp.error?.includes('secret-tok-9999'));
+
+  // Unknown operation returns 404 problem+json; invalid spec in async mode fails fast with 400.
+  const missingOp = await fetchApi('http://x/extensions/operations/does-not-exist');
+  assert.equal(missingOp.status, 404);
+  assert.equal(missingOp.headers.get('content-type'), 'application/problem+json');
+
+  const badAsync = await fetchApi('http://x/extensions/install?async=true', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ spec: 'file:///etc/passwd' }),
+  });
+  assert.equal(badAsync.status, 400);
+
+  await mgr.stopAll();
+});
