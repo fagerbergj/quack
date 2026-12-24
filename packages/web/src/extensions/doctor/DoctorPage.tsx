@@ -30,6 +30,7 @@ import {
   type IncidentAudience,
   type IncidentStatus,
 } from './api.ts';
+import { parseQuickFixTarget, QuickFixModal, type QuickFixTarget } from './QuickFixModal.tsx';
 
 type SeverityFilter = 'all' | 'critical' | 'warn';
 type ContextualAction = { label: string; href: string };
@@ -217,11 +218,18 @@ function AudienceTabs({
   );
 }
 
-function ProbeRow({ p, open, onToggle }: { p: DoctorProbeResult; open: boolean; onToggle: (name: string) => void }) {
+function ProbeRow({ p, open, onToggle, onQuickFix }: {
+  p: DoctorProbeResult;
+  open: boolean;
+  onToggle: (name: string) => void;
+  onQuickFix: (target: QuickFixTarget) => void;
+}) {
   const detailTone = p.status === 'error' ? 'text-danger font-medium' : p.status === 'warn' ? 'text-warning font-medium' : 'text-muted';
   const summary = formatProbeDetail(p);
   const latency = p.latencyMs !== undefined ? `${p.latencyMs} ms` : '—';
   const act = probeAction(p.name);
+  const quickFix = parseQuickFixTarget(act, formatProbeName(p.name), `${p.name} ${p.detail}`);
+  const actionCls = 'focus-ring inline-flex min-h-11 cursor-pointer items-center rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-link no-underline hover:bg-soft sm:min-h-[30px] sm:px-2.5';
   return (
     <li>
       <button
@@ -246,12 +254,15 @@ function ProbeRow({ p, open, onToggle }: { p: DoctorProbeResult; open: boolean; 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
             <span className="font-mono">{p.name} · {PROBE_LABEL[p.status]}{p.latencyMs !== undefined ? ` · ${latency}` : ''}</span>
             {p.status !== 'ok' && (
-              <a
-                href={act.href}
-                className="focus-ring inline-flex min-h-11 items-center rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-link no-underline hover:bg-soft sm:min-h-[30px] sm:px-2.5"
-              >
-                {act.label}
-              </a>
+              quickFix ? (
+                <button type="button" onClick={() => onQuickFix(quickFix)} className={actionCls}>
+                  {act.label}
+                </button>
+              ) : (
+                <a href={act.href} className={actionCls}>
+                  {act.label}
+                </a>
+              )
             )}
           </div>
         </div>
@@ -294,7 +305,12 @@ function HealthyProbesStrip({ probes, expanded, onToggle }: {
   );
 }
 
-function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResult[]; probing: boolean; onProbe: () => void }) {
+function ProbesSection({ probes, probing, onProbe, onQuickFix }: {
+  probes?: DoctorProbeResult[];
+  probing: boolean;
+  onProbe: () => void;
+  onQuickFix: (target: QuickFixTarget) => void;
+}) {
   const [openProbes, setOpenProbes] = useState<ReadonlySet<string>>(() => new Set());
   const [healthyExpanded, setHealthyExpanded] = useState(false);
   const toggleProbe = (name: string) => {
@@ -340,7 +356,7 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
             </li>
           )}
           {attentionProbes.map((p) => (
-            <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} />
+            <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} onQuickFix={onQuickFix} />
           ))}
           {healthyProbes.length > 0 && (
             <HealthyProbesStrip
@@ -350,7 +366,7 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
             />
           )}
           {healthyExpanded && healthyProbes.map((p) => (
-            <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} />
+            <ProbeRow key={p.name} p={p} open={openProbes.has(p.name)} onToggle={toggleProbe} onQuickFix={onQuickFix} />
           ))}
         </ListCard>
       )}
@@ -358,19 +374,21 @@ function ProbesSection({ probes, probing, onProbe }: { probes?: DoctorProbeResul
   );
 }
 
-function OperatorCta({ inc }: { inc: DoctorIncident }) {
+function OperatorCta({ inc, onQuickFix }: { inc: DoctorIncident; onQuickFix: (target: QuickFixTarget) => void }) {
   const act = operatorAction(inc);
+  const quickFix = parseQuickFixTarget(act, inc.title, `${inc.tool} ${inc.title} ${inc.sampleExcerpt}`);
   const tone = inc.severity === 'critical'
     ? 'border-0 bg-ink font-semibold text-on-ink hover:bg-ink-2'
     : 'border border-line bg-surface font-medium text-ink-2 hover:bg-soft hover:text-ink';
-  return (
-    <a
-      href={act.href}
-      className={`focus-ring inline-flex min-h-11 flex-none items-center justify-center rounded-[10px] px-3 text-xs no-underline transition sm:min-h-[30px] sm:px-2.5 ${tone}`}
-    >
-      {act.label}
-    </a>
-  );
+  const cls = `focus-ring inline-flex min-h-11 flex-none cursor-pointer items-center justify-center rounded-[10px] px-3 text-xs no-underline transition sm:min-h-[30px] sm:px-2.5 ${tone}`;
+  if (quickFix) {
+    return (
+      <button type="button" onClick={() => onQuickFix(quickFix)} className={cls}>
+        {act.label}
+      </button>
+    );
+  }
+  return <a href={act.href} className={cls}>{act.label}</a>;
 }
 
 function FixPrControl({ inc, busy, fixing, onFixPr }: { inc: DoctorIncident; busy: boolean; fixing: boolean; onFixPr: (fp: string) => void }) {
@@ -405,6 +423,7 @@ function IssueEvidence({
   busy,
   fixing,
   onFixPr,
+  onQuickFix,
   onInvestigate,
   onAck,
 }: {
@@ -414,6 +433,7 @@ function IssueEvidence({
   busy: boolean;
   fixing: boolean;
   onFixPr: (fp: string) => void;
+  onQuickFix: (target: QuickFixTarget) => void;
   onInvestigate: (fp: string) => void;
   onAck: (fp: string, next: IncidentStatus) => void;
 }) {
@@ -442,7 +462,7 @@ function IssueEvidence({
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {inc.audience === 'internal'
           ? <FixPrControl inc={inc} busy={busy} fixing={fixing} onFixPr={onFixPr} />
-          : <OperatorCta inc={inc} />}
+          : <OperatorCta inc={inc} onQuickFix={onQuickFix} />}
         <Button size="sm" variant="secondary" className="min-h-11 sm:min-h-[30px]" disabled={busy} onClick={() => onInvestigate(inc.fingerprint)}>
           Investigate
         </Button>
@@ -474,6 +494,7 @@ function IssueRow({
   fixing,
   onToggle,
   onFixPr,
+  onQuickFix,
   onInvestigate,
   onAck,
 }: {
@@ -485,6 +506,7 @@ function IssueRow({
   fixing: boolean;
   onToggle: (fp: string) => void;
   onFixPr: (fp: string) => void;
+  onQuickFix: (target: QuickFixTarget) => void;
   onInvestigate: (fp: string) => void;
   onAck: (fp: string, next: IncidentStatus) => void;
 }) {
@@ -520,7 +542,7 @@ function IssueRow({
         <div className="flex flex-wrap items-center gap-1.5 pl-4 sm:flex-none sm:pl-0">
           {inc.audience === 'internal'
             ? <FixPrControl inc={inc} busy={busy} fixing={fixing} onFixPr={onFixPr} />
-            : <OperatorCta inc={inc} />}
+            : <OperatorCta inc={inc} onQuickFix={onQuickFix} />}
           <div className="hidden sm:block">
             <ActionMenu label={`Actions for ${inc.title}`}>
               <MenuItem onSelect={() => onInvestigate(inc.fingerprint)}>Investigate</MenuItem>
@@ -543,6 +565,7 @@ function IssueRow({
           busy={busy}
           fixing={fixing}
           onFixPr={onFixPr}
+          onQuickFix={onQuickFix}
           onInvestigate={onInvestigate}
           onAck={onAck}
         />
@@ -637,6 +660,7 @@ function IncidentsPanel({
   onSearchChange,
   onToggleRow,
   onFixPr,
+  onQuickFix,
   onInvestigate,
   onAck,
 }: {
@@ -658,6 +682,7 @@ function IncidentsPanel({
   onSearchChange: (next: string) => void;
   onToggleRow: (fp: string) => void;
   onFixPr: (fp: string) => void;
+  onQuickFix: (target: QuickFixTarget) => void;
   onInvestigate: (fp: string) => void;
   onAck: (fp: string, next: IncidentStatus) => void;
 }) {
@@ -701,6 +726,7 @@ function IncidentsPanel({
               fixing={fixingFp === inc.fingerprint}
               onToggle={onToggleRow}
               onFixPr={onFixPr}
+              onQuickFix={onQuickFix}
               onInvestigate={onInvestigate}
               onAck={onAck}
             />
@@ -727,6 +753,7 @@ export function DoctorPage() {
   const inspectSeq = useRef(0);
   const [busy, setBusy] = useState(false);
   const [fixingFp, setFixingFp] = useState<string | null>(null);
+  const [quickFixTarget, setQuickFixTarget] = useState<QuickFixTarget | null>(null);
   const [error, setError] = useState('');
 
   const refresh = useCallback(async () => {
@@ -923,13 +950,21 @@ export function DoctorPage() {
           onSearchChange={setSearch}
           onToggleRow={(fp) => void onToggle(fp)}
           onFixPr={(fp) => void onFixPr(fp)}
+          onQuickFix={setQuickFixTarget}
           onInvestigate={(fp) => void onInvestigate(fp)}
           onAck={(fp, next) => void onAck(fp, next)}
         />
         {audienceTab === 'operator' && (
-          <ProbesSection probes={probes} probing={probing} onProbe={() => void onProbe()} />
+          <ProbesSection probes={probes} probing={probing} onProbe={() => void onProbe()} onQuickFix={setQuickFixTarget} />
         )}
       </div>
+      {quickFixTarget && (
+        <QuickFixModal
+          target={quickFixTarget}
+          onRecheck={async () => { await Promise.all([onProbe(), refresh()]); }}
+          onClose={() => setQuickFixTarget(null)}
+        />
+      )}
     </div>
   );
 }

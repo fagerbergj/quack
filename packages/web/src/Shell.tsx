@@ -93,7 +93,7 @@ export function storedTheme() {
 const linkBase = 'navlink flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-ink-2 no-underline hover:bg-soft hover:text-ink';
 const tabBase = 'tablink flex min-h-11 flex-col items-center justify-center gap-0.5 py-2 text-[11px] font-medium text-muted no-underline';
 
-// Below lg main is the only scroller, so the document never scrolls and the URL bar cannot collapse mid-scroll; `bare` drops the phone title bar.
+// Below lg main is the only scroller, so the document never scrolls and the URL bar cannot collapse mid-scroll; `bare` drops the phone header and bottom tab bar.
 // `sidebar` is the session list; it fills the desktop sidebar under a fixed nav and scrolls on its own.
 export function Shell({ route, bare, sidebar, banner, children }: { route: Route; bare?: boolean; sidebar?: ReactNode; /** Above the page in the flow, so it pushes the header down rather than covering it. */ banner?: ReactNode; children: ReactNode }) {
   const bar = useBar();
@@ -140,7 +140,7 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
         <div className="flex min-h-0 flex-1 flex-col border-t border-line">{sidebar}</div>
         <VersionLink className="px-5 py-2 font-mono text-[11px] text-muted no-underline hover:text-ink" />
       </aside>
-      <div className="fixed inset-x-0 top-0 bottom-[calc(48px+var(--safe-b))] flex flex-col lg:contents">
+      <div className={`fixed inset-x-0 top-0 ${bare ? 'bottom-0' : 'bottom-[calc(48px+var(--safe-b))]'} flex flex-col lg:contents`}>
       {banner}
       <header className={`flex-none z-20 ${bare ? 'hidden' : 'flex'} items-center gap-2.5 border-b border-line bg-canvas/85 px-4 pt-[calc(0.875rem+env(safe-area-inset-top,0px))] pb-3.5 backdrop-blur-md lg:hidden`}>
         <Duck size={30} />
@@ -148,7 +148,7 @@ export function Shell({ route, bare, sidebar, banner, children }: { route: Route
       </header>
       <main id="main" tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain focus:outline-none lg:min-h-screen lg:overflow-visible lg:pl-72">{children}</main>
       </div>
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-30 grid h-[calc(48px+var(--safe-b))] border-t border-line bg-canvas/90 pb-[var(--safe-b)] backdrop-blur-md lg:hidden" style={{ gridTemplateColumns: `repeat(${tabs.length + 2}, minmax(0, 1fr))` }}>
+      <nav aria-label="Main" className={`fixed inset-x-0 bottom-0 z-30 ${bare ? 'hidden' : 'grid'} h-[calc(48px+var(--safe-b))] border-t border-line bg-canvas/90 pb-[var(--safe-b)] backdrop-blur-md lg:hidden`} style={{ gridTemplateColumns: `repeat(${tabs.length + 2}, minmax(0, 1fr))` }}>
         {[HOME, ...tabs].map((n) => link(n, tabBase))}
         <a href="#/more" aria-current={route === 'more' || (route !== HOME.route && !tabs.some((n) => n.route === route)) ? 'page' : undefined} className={tabBase}>
           <Icon route="grid" />

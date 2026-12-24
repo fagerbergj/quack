@@ -1,3 +1,4 @@
+import type { ConfigSnapshot, SecretWrite } from '@quack/sdk/config-schema';
 import { apiFetch, json } from '../../api.ts';
 
 export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
@@ -108,3 +109,23 @@ export const investigateDoctor = async (fingerprint?: string): Promise<{ session
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(fingerprint ? { fingerprint } : {}),
   }));
+
+export const getDoctorConfig = async (): Promise<ConfigSnapshot> => json(await apiFetch('config'));
+
+export const patchDoctorExtensionConfig = async (
+  name: string,
+  patch: { values?: Record<string, unknown>; secrets?: Record<string, SecretWrite> },
+): Promise<unknown> =>
+  json(await apiFetch(`config/extensions/${encodeURIComponent(name)}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(patch),
+  }));
+
+export const patchDoctorSecret = async (scope: string, key: string, secret: SecretWrite): Promise<unknown> => {
+  const path = `config/secrets/${encodeURIComponent(scope)}/${encodeURIComponent(key)}`;
+  const init: RequestInit = secret === null
+    ? { method: 'DELETE' }
+    : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(secret) };
+  return json(await apiFetch(path, init));
+};

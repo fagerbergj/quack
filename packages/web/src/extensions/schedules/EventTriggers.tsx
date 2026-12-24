@@ -1,8 +1,7 @@
-import { useMemo, useState } from 'react';
-import { ActionMenu, Badge, Button, ListCard, MenuItem, Section, TabBar, ToggleChip } from '../../ui/index.ts';
+import { useState } from 'react';
+import { ActionMenu, Badge, Button, ListCard, MenuItem, Section } from '../../ui/index.ts';
 import { schedulePayload, type EventTriggerDef, type ScheduleInput, type ScheduleItem } from './api.ts';
 import { formatActionParams, formatMatchFilters, matchChips, parseActionParams, parseMatchFilters, splitNamespace } from './trigger-graph.ts';
-import { TriggerGraph } from './TriggerGraph.tsx';
 
 const WHEN_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const FIELD = 'focus-ring min-h-10 rounded-xl border border-line bg-surface px-2.5 py-1.5 text-[13.5px] text-ink';
@@ -72,7 +71,7 @@ function summarizeTrigger(s: ScheduleItem): TriggerSummary {
   return { when, chip, destination: formatDestination(s) };
 }
 
-function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: string; items: ScheduleItem[] }> {
+export function groupTriggers(items: ScheduleItem[]): Array<{ key: string; label: string; items: ScheduleItem[] }> {
   const buckets = new Map<string, { label: string; items: ScheduleItem[] }>();
   for (const s of items) {
     const { groupKey, groupLabel } = splitNamespace(s.id);
@@ -286,7 +285,7 @@ function TriggerEditor({ s, onSave, onCancel }: {
   );
 }
 
-function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & TriggerActions) {
+export function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & TriggerActions) {
   const [editing, setEditing] = useState(false);
   if (editing) return <TriggerEditor key={s.id} s={s} onSave={onSave} onCancel={() => setEditing(false)} />;
   const on = s.on!;
@@ -407,7 +406,7 @@ function TriggerRow({ s, onToggle, onSave, onDelete }: { s: ScheduleItem } & Tri
   );
 }
 
-function EventTriggerList({ items, onToggle, onSave, onDelete }: {
+export function EventTriggerList({ items, onToggle, onSave, onDelete }: {
   items: ScheduleItem[];
   onToggle: (s: ScheduleItem) => void;
   onSave: (id: string, input: ScheduleInput) => Promise<void>;
@@ -424,55 +423,6 @@ function EventTriggerList({ items, onToggle, onSave, onDelete }: {
           </ListCard>
         </Section>
       ))}
-    </div>
-  );
-}
-
-/** Interactive graph + list view for configured event triggers, with dynamic namespace filtering. */
-export function EventTriggersView({ items, nowMs, onToggle, onSave, onDelete }: {
-  items: ScheduleItem[];
-  nowMs: number;
-  onToggle: (s: ScheduleItem) => void;
-  onSave: (id: string, input: ScheduleInput) => Promise<void>;
-  onDelete: (s: ScheduleItem) => void;
-}) {
-  const [display, setDisplay] = useState<'graph' | 'list'>('graph');
-  const groups = useMemo(() => groupTriggers(items), [items]);
-  const [groupFilter, setGroupFilter] = useState('all');
-  const activeFilter = groupFilter !== 'all' && groups.some((g) => g.key === groupFilter) ? groupFilter : 'all';
-  const filtered = useMemo(
-    () => (activeFilter === 'all' ? items : groups.find((g) => g.key === activeFilter)?.items ?? items),
-    [activeFilter, groups, items],
-  );
-  return (
-    <div className="flex flex-col gap-3">
-      <TabBar
-        label="Trigger layout"
-        value={display}
-        options={[['graph', 'Graph'], ['list', 'List']]}
-        onChange={setDisplay}
-      />
-      {groups.length > 1 && (
-        <div role="group" aria-label="Trigger groups" className="flex flex-wrap items-center gap-1.5">
-          <ToggleChip active={activeFilter === 'all'} onToggle={() => setGroupFilter('all')}>
-            All ({items.length})
-          </ToggleChip>
-          {groups.map((g) => (
-            <ToggleChip key={g.key} active={activeFilter === g.key} onToggle={() => setGroupFilter(g.key)}>
-              {g.label} ({g.items.length})
-            </ToggleChip>
-          ))}
-        </div>
-      )}
-      {display === 'graph' ? (
-        <TriggerGraph
-          items={filtered}
-          nowMs={nowMs}
-          renderInspector={(s) => <TriggerDetails key={s.id} s={s} onToggle={() => onToggle(s)} onSave={onSave} onDelete={() => onDelete(s)} />}
-        />
-      ) : (
-        <EventTriggerList items={filtered} onToggle={onToggle} onSave={onSave} onDelete={onDelete} />
-      )}
     </div>
   );
 }
