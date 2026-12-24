@@ -440,6 +440,9 @@ test('the week picker jumps straight to any available week and back to the curre
   page();
   await screen.findByRole('article', { name: 'Week 8 waivers' });
   const select = screen.getByRole('combobox', { name: 'Select week' });
+  const heading = screen.getByRole('heading', { name: 'Week 9' });
+  expect(heading.className).toContain('whitespace-nowrap');
+  expect(heading.parentElement).not.toContainElement(select);
   expect(select).toHaveValue('9');
   await userEvent.selectOptions(select, '7');
   expect(screen.getByRole('heading', { name: 'Week 7' })).toBeInTheDocument();
