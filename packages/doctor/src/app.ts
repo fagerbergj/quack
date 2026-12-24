@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { checkedSettings, createMcpHandler, methodNotAllowed, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, type App, type AppContext } from '@quack/sdk';
+import { checkedSettings, createMcpHandler, methodNotAllowed, pageCursor, safeDecode, sendProblem, serviceHttp, submitToSession, tooLarge, wantsAsync, type App, type AppContext } from '@quack/sdk';
 import { openDoctorDb, type IncidentCursor } from './db.ts';
 import { runProbes } from './probes.ts';
 import { createScanner, type ScanHints } from './scanner.ts';
@@ -42,13 +42,6 @@ export type DoctorJob = {
 
 export type DoctorApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
 export type DoctorAppOverrides = { probeFetch?: typeof fetch; now?: () => number; maxJobs?: number };
-
-function wantsAsync(req: IncomingMessage, url: URL): boolean {
-  if (url.searchParams.get('async') === 'true') return true;
-  const prefer = req.headers.prefer;
-  const raw = Array.isArray(prefer) ? prefer.join(',') : (prefer ?? '');
-  return raw.split(',').some((p) => p.trim().toLowerCase().split(';')[0]?.trim() === 'respond-async');
-}
 
 function readIdempotencyKey(req: IncomingMessage): { ok: true; key?: string } | { ok: false } {
   const raw = req.headers['idempotency-key'];

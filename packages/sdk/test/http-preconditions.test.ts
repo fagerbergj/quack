@@ -8,6 +8,7 @@ import {
   replayIdempotent,
   sendIdempotencyConflict,
   serviceHttp,
+  wantsAsync,
   weakEtag,
 } from '../src/index.ts';
 
@@ -114,4 +115,8 @@ test('idempotencyKeyOf, replayIdempotent, and sendIdempotencyConflict wire HTTP 
   assert.equal(problem.status, 409);
   assert.equal(problem.code, 'idempotency_conflict');
   assert.match(problem.detail, /Idempotency-Key/);
+
+  assert.equal(wantsAsync({ headers: {} }, new URL('http://x/op?async=true')), true);
+  assert.equal(wantsAsync({ headers: { prefer: 'handling=lenient, respond-async; wait=5' } }, new URL('http://x/op')), true);
+  assert.equal(wantsAsync({ headers: { prefer: 'return=minimal' } }, new URL('http://x/op')), false);
 });

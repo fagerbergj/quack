@@ -89,6 +89,14 @@ export function ifMatchFails(ifMatchHeader: string | string[] | undefined, curre
   return true;
 }
 
+/** Returns true when a request opts into RFC 7240 `Prefer: respond-async` or `?async=true`. */
+export function wantsAsync(req: { headers?: NodeJS.Dict<string | string[] | undefined> }, url: URL): boolean {
+  if (url.searchParams.get('async') === 'true') return true;
+  const raw = req.headers?.prefer;
+  const text = Array.isArray(raw) ? raw.join(',') : (raw ?? '');
+  return text.split(',').some((part) => part.split(';')[0]?.trim().toLowerCase() === 'respond-async');
+}
+
 /** Extracts a trimmed `Idempotency-Key` header value, or undefined when absent or blank. */
 export function idempotencyKeyOf(req: { headers?: NodeJS.Dict<string | string[] | undefined> }): string | undefined {
   const raw = req.headers?.['idempotency-key'];

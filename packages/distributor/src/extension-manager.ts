@@ -20,6 +20,7 @@ import {
   tooLarge,
   transitiveDependents,
   transitiveRequirements,
+  wantsAsync,
   type App,
   type DeploymentFile,
   type ExtensionGraphView,
@@ -269,13 +270,6 @@ function headerStr(v: string | string[] | undefined): string | undefined {
 
 const EXT_MUTATING = new Set(['POST', 'DELETE']);
 const EXT_BODY_METHODS = new Set(['POST']);
-
-function wantsAsync(req: IncomingMessage, url: URL): boolean {
-  if (url.searchParams.get('async') === 'true') return true;
-  const raw = req.headers.prefer;
-  const text = Array.isArray(raw) ? raw.join(',') : (raw ?? '');
-  return text.split(',').some((part) => part.split(';')[0]?.trim().toLowerCase() === 'respond-async');
-}
 
 function checkExtensionCsrf(req: IncomingMessage, res: ServerResponse, method: string): boolean {
   return rejectMutationCsrf(req, res, method, { mutating: EXT_MUTATING, bodyMethods: EXT_BODY_METHODS });
