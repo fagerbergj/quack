@@ -7,6 +7,7 @@ import { readSession } from './record.ts';
 import type { EvalStore } from './store.ts';
 import type {
   AbAgreement,
+  AbJobProgress,
   AbJudgeCaseResult,
   AbJudgeRunReport,
   AbJudgeTally,
@@ -230,6 +231,7 @@ export type BlindAbDeps = {
   sessionsDir?: string;
   readOutput?: (sessionKey: string) => Promise<string | undefined>;
   signal?: AbortSignal;
+  onProgress?: (progress: AbJobProgress) => void;
 };
 
 const CLASSIFY_QUESTION = {
@@ -472,14 +474,22 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
 
   const loadOutput = deps.readOutput ?? ((key: string) => readSessionOutput(deps.sessionsDir, key));
   const reasoning = req.reasoning ?? DEFAULT_REASONING;
-  const cases = await runBounded(shared, req.concurrency ?? 1, deps.signal, (caseId) => {
+  const progress: AbJobProgress = { total: shared.length, completed: 0, evaluated: 0, skipped: 0, errors: 0 };
+  deps.onProgress?.({ ...progress });
+  const cases = await runBounded(shared, req.concurrency ?? 1, deps.signal, async (caseId) => {
     const c = caseById.get(caseId);
-    return evaluateCasePair({
+    const res = await evaluateCasePair({
       caseId, title: c?.title ?? caseId, taskPrompt: formatTaskPrompt(c, caseId), datasetId: leftRun.datasetId,
       leftRunId: leftRun.id, rightRunId: rightRun.id,
       leftSessionKey: leftByCase.get(caseId)?.sessionKey, rightSessionKey: rightByCase.get(caseId)?.sessionKey,
       judgeModel: req.judgeModel, judgeKey, classifier, jmKey, reasoning, loadOutput, deps,
     });
+    progress.completed++;
+    if (res.status === 'evaluated') progress.evaluated++;
+    else if (res.status === 'skipped') progress.skipped++;
+    else progress.errors++;
+    deps.onProgress?.({ ...progress });
+    return res;
   });
 
   return buildAbReport(leftRun.datasetId, leftRun.id, rightRun.id, jmKey, dmKey, cases, deps.store);

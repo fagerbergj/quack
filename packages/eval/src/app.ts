@@ -2,59 +2,36 @@ import { randomInt } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { MutableModels, ThinkingLevel } from '@earendil-works/pi-ai';
+import type { MutableModels } from '@earendil-works/pi-ai';
 import { checkedSettings, methodNotAllowed, sendProblem, workflowBundles, type App, type AppContext, type EvalAdapter } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
-import { runBlindAbJudge, summarizeAbBySource, type DecisionModelConfig } from './ab-judge.ts';
+import { createAbJobManager, isAsyncAbRequest, parseAbRequest } from './ab-jobs.ts';
+import { runBlindAbJudge, summarizeAbBySource } from './ab-judge.ts';
 import { adaptersOf } from './adapters.ts';
+import { computeAgreement } from './agreement.ts';
 import { defaultAgentsDir, evalSessionDir, resolveEvalSessionDir, runAgentTrial, type AgentTrialOutput, type PreparedAgentRun } from './agent-runner.ts';
-import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentModels, isModelRef, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, UnprocessableEntity, validateCaseBody, validateEnvironment, validateRateInput, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
+import { BadRequest, Conflict, decodeParam, deploymentRateOf, formatDeploymentModels, langfuseFromEnv, localSessionLookup, NotFound, readJson, requireString, requireTrack, resolveAllowedUrl, resolveRunInputs, send, TooLarge, UnprocessableEntity, validateCaseBody, validateEnvironment, validateRateInput, validateSubject, type JsonBody, type ProviderMap, type Route, type RouteCtx } from './app-validation.ts';
 import { buildBlindQueue, createBlindPairForCase, submitBlindVote } from './blind-ab.ts';
 import { blobDirFor, isBlobHash, openBlobStore, type BlobStore } from './blobs.ts';
 import { captureCase, hydrateDatasetBundles } from './capture.ts';
 import { compareRuns, renderComparisonMarkdown } from './compare.ts';
 import { buildDashboard, trialScore } from './dashboard.ts';
+import { createIdempotencyGuard } from './idempotency.ts';
 import { buildLeaderboard } from './leaderboard.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { mirrorRunToLangfuse } from './langfuse-mirror.ts';
+import { sendPage } from './pagination.ts';
 import { readSession } from './record.ts';
 import { createScheduler, type TrialExecutor } from './scheduler.ts';
 import { settingsProblems, type EvalSettings } from './settings.ts';
 import { classifyTrialFailure } from './stats.ts';
 import { openEvalStore, type EvalStore } from './store.ts';
 import { syncFromUpstream } from './sync.ts';
-import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, ModelRef, RunStatus } from './types.ts';
+import type { AbWinner, AgentCriteria, AgentSubject, EvalCriteria, EvalMatrix, EvalRun, EvalSubject, EvalTrack, JudgeCriteria, JudgeSubject, RunStatus } from './types.ts';
 
 const TERMINAL_RUN_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
 
 const MODELS_CACHE_MS = 60_000;
-const AB_REASONING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
-const AB_REASONING_SET = new Set<string>(AB_REASONING_LEVELS);
-
-function parseAbDecisionModel(raw: unknown): DecisionModelConfig | null | undefined {
-  if (raw === undefined || raw === null) return raw as null | undefined;
-  if (!isModelRef(raw)) throw new BadRequest('decisionModel must have provider and modelId');
-  const dm = raw as ModelRef & Record<string, unknown>;
-  const act = dm.act === undefined ? undefined : Number(dm.act);
-  if (act !== undefined && (!Number.isFinite(act) || act <= 0.5 || act > 1)) throw new BadRequest('decisionModel.act must be in (0.5, 1]');
-  const maxInputTokens = dm.maxInputTokens === undefined ? undefined : Number(dm.maxInputTokens);
-  if (maxInputTokens !== undefined && (!Number.isInteger(maxInputTokens) || maxInputTokens < 256)) throw new BadRequest('decisionModel.maxInputTokens must be an integer >= 256');
-  return { provider: dm.provider, modelId: dm.modelId, ...(act !== undefined && { act }), ...(maxInputTokens !== undefined && { maxInputTokens }) };
-}
-
-function parseAbReasoning(raw: unknown): ThinkingLevel | 'off' | undefined {
-  if (raw === undefined) return undefined;
-  if (typeof raw !== 'string' || !AB_REASONING_SET.has(raw)) {
-    throw new BadRequest(`reasoning must be one of: ${AB_REASONING_LEVELS.join(', ')}`);
-  }
-  return raw as ThinkingLevel | 'off';
-}
-
-function parseAbConcurrency(raw: unknown, fallback?: number): number {
-  const n = raw === undefined ? Math.min(8, Math.max(1, fallback ?? 2)) : Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > 8) throw new BadRequest('concurrency must be an integer between 1 and 8');
-  return n;
-}
 
 export type EvalAppDeps = {
   adapters?: EvalAdapter[];
@@ -287,6 +264,30 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   }
 
   const blindCtx = { store, sessionsDir, readAbOutput: deps.readAbOutput, coinFlip: deps.blindCoinFlip };
+  const idempotency = createIdempotencyGuard(store);
+  const abJobs = createAbJobManager({ store, modelsOf, sessionsDir, readAbOutput: deps.readAbOutput, now });
+
+  function handleAbPost({ url, req, res }: RouteCtx) {
+    return readJson(req).then((body) => {
+      const asyncMode = isAsyncAbRequest(req, url);
+      return idempotency.run(req, res, 'POST /ab', { async: asyncMode, body }, async () => {
+        const abReq = parseAbRequest(store, body, settings.maxConcurrency);
+        if (asyncMode) {
+          const job = abJobs.startAsync(abReq);
+          return { status: 202, headers: { location: `/ab/jobs/${job.id}`, 'retry-after': '2' }, body: job };
+        }
+        const ac = new AbortController();
+        const onClose = () => ac.abort();
+        req.once('close', onClose);
+        try {
+          const report = await runBlindAbJudge(abReq, { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, signal: ac.signal });
+          return { status: 201, body: report };
+        } finally {
+          req.off('close', onClose);
+        }
+      });
+    });
+  }
 
   const needMatrix = (raw: string | undefined) => {
     const m = store.getMatrix(decodeParam(raw));
@@ -358,7 +359,10 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   const routes: Route[] = [
     [/^\/datasets$/, async ({ method, url, req, res }) => {
-      if (method === 'GET') return send(res, 200, { datasets: store.listDatasets((url.searchParams.get('track') as EvalTrack | null) ?? undefined) });
+      if (method === 'GET') {
+        const track = (url.searchParams.get('track') as EvalTrack | null) ?? undefined;
+        return sendPage(res, url, 'datasets', (p) => store.listDatasets(track, p), (d) => ({ k: d.name, id: d.id }));
+      }
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       send(res, 201, store.createDataset({ name: requireString(b.name, 'name'), track: requireTrack(b.track), description: typeof b.description === 'string' ? b.description : '' }));
@@ -476,10 +480,12 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/runs$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {
-        return send(res, 200, { runs: store.listRuns({ track: (url.searchParams.get('track') as EvalTrack | null) ?? undefined, suiteId: url.searchParams.get('suiteId') ?? undefined, datasetId: url.searchParams.get('datasetId') ?? undefined, baselineOnly: url.searchParams.get('baselineOnly') === 'true' }) });
+        const filter = { track: (url.searchParams.get('track') as EvalTrack | null) ?? undefined, suiteId: url.searchParams.get('suiteId') ?? undefined, datasetId: url.searchParams.get('datasetId') ?? undefined, baselineOnly: url.searchParams.get('baselineOnly') === 'true' };
+        return sendPage(res, url, 'runs', (p) => store.listRuns({ ...filter, ...p }), (r) => ({ k: r.createdAt, id: r.id }));
       }
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
-      send(res, 201, startRun(await readJson(req)));
+      const body = await readJson(req);
+      await idempotency.run(req, res, 'POST /runs', body, () => ({ status: 201, body: startRun(body) }));
     }],
     [/^\/runs\/([^/]+)\/watch$/, (c) => (c.method === 'GET' ? watchRun(c) : methodNotAllowed(c.res, 'GET'))],
     [/^\/runs\/([^/]+)\/trials$/, ({ method, match, res }) => (method === 'GET'
@@ -503,14 +509,35 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/runs\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needRun(match[1])) : methodNotAllowed(res, 'GET'))],
     [/^\/sessions\/(.+)$/, async ({ method, match, res }) => (method === 'GET' ? send(res, 200, await readEvalSession(decodeParam(match[1]))) : methodNotAllowed(res, 'GET'))],
-    [/^\/comparisons$/, async ({ method, req, res }) => {
-      if (method === 'GET') return send(res, 200, { comparisons: store.listComparisons() });
+    [/^\/comparisons$/, async ({ method, url, req, res }) => {
+      if (method === 'GET') return sendPage(res, url, 'comparisons', (p) => store.listComparisons(p?.limit, p?.cursor), (c) => ({ k: c.createdAt, id: c.id }));
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       const b = await readJson(req);
       const [base, cand] = [needRun(requireString(b.baselineRunId, 'baselineRunId')), needRun(requireString(b.candidateRunId, 'candidateRunId'))];
       const caseMap = new Map([...store.getVersionCases(base.datasetId, base.datasetVersion), ...store.getVersionCases(cand.datasetId, cand.datasetVersion)].map((c) => [c.hash, c]));
       const prefs = store.listPreferences({ datasetId: base.datasetId });
       send(res, 201, store.saveComparison(compareRuns(base, store.listTrials(base.id), cand, store.listTrials(cand.id), caseMap, Boolean(b.force), now, prefs)));
+    }],
+    [/^\/comparisons\/([^/]+)\/agreement$/, ({ method, match, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const cmp = store.getComparison(decodeParam(match[1]));
+      if (!cmp) throw new NotFound('no such comparison');
+      const prefs = store.listPreferences({ leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId });
+      send(res, 200, {
+        comparisonId: cmp.id,
+        leftRunId: cmp.baselineRunId,
+        rightRunId: cmp.candidateRunId,
+        ...computeAgreement(prefs, { leftRunId: cmp.baselineRunId, rightRunId: cmp.candidateRunId }),
+      });
+    }],
+    [/^\/agreement$/, ({ method, url, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const datasetId = url.searchParams.get('datasetId') ?? undefined;
+      const leftRunId = url.searchParams.get('leftRunId') ?? undefined;
+      const rightRunId = url.searchParams.get('rightRunId') ?? undefined;
+      const prefs = store.listPreferences({ datasetId, leftRunId, rightRunId });
+      const fixed = leftRunId && rightRunId ? { leftRunId, rightRunId } : undefined;
+      send(res, 200, { ...(datasetId && { datasetId }), ...(leftRunId && { leftRunId }), ...(rightRunId && { rightRunId }), ...computeAgreement(prefs, fixed) });
     }],
     [/^\/comparisons\/([^/]+)\/blind-queue$/, async ({ method, match, url, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
@@ -532,8 +559,11 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     [/^\/leaderboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildLeaderboardView(url)) : methodNotAllowed(res, 'GET'))],
     [/^\/matrix$/, async ({ method, req, res }) => {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
-      const matrix = startMatrix(await readJson(req));
-      send(res, 201, { matrixId: matrix.matrixId, runs: matrix.runs });
+      const body = await readJson(req);
+      await idempotency.run(req, res, 'POST /matrix', body, () => {
+        const matrix = startMatrix(body);
+        return { status: 201, body: { matrixId: matrix.matrixId, runs: matrix.runs } };
+      });
     }],
     [/^\/matrices$/, ({ method, res }) => (method === 'GET' ? send(res, 200, { matrices: store.listMatrices() }) : methodNotAllowed(res, 'GET'))],
     [/^\/matrices\/([^/]+)\/cancel$/, ({ method, match, res }) => {
@@ -564,43 +594,30 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     }],
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') {
-        return send(res, 200, { preferences: store.listPreferences({ datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined }) });
+        const filter = { datasetId: url.searchParams.get('datasetId') ?? undefined, leftRunId: url.searchParams.get('leftRunId') ?? undefined, rightRunId: url.searchParams.get('rightRunId') ?? undefined };
+        return sendPage(res, url, 'preferences', (p) => store.listPreferences({ ...filter, ...p }), (pref) => ({ k: pref.createdAt, id: pref.id }));
       }
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
       send(res, 201, recordPreference(await readJson(req)));
     }],
-    [/^\/ab$/, async ({ method, url, req, res }) => {
-      if (method === 'GET') {
-        const leftRunId = requireString(url.searchParams.get('leftRunId'), 'leftRunId');
-        const rightRunId = requireString(url.searchParams.get('rightRunId'), 'rightRunId');
+    [/^\/ab\/jobs\/([^/]+)$/, ({ method, match, res }) => {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET');
+      const job = abJobs.get(decodeParam(match[1]));
+      if (!job) throw new NotFound('no such ab job');
+      if (job.status === 'running') res.setHeader('retry-after', '2');
+      send(res, 200, job);
+    }],
+    [/^\/ab$/, async (c) => {
+      if (c.method === 'GET') {
+        const leftRunId = requireString(c.url.searchParams.get('leftRunId'), 'leftRunId');
+        const rightRunId = requireString(c.url.searchParams.get('rightRunId'), 'rightRunId');
         const [left, right] = [needRun(leftRunId), needRun(rightRunId)];
         if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
         const prefs = store.listPreferences({ datasetId: left.datasetId, leftRunId: left.id, rightRunId: right.id });
-        return send(res, 200, summarizeAbBySource(left.id, right.id, prefs));
+        return send(c.res, 200, summarizeAbBySource(left.id, right.id, prefs));
       }
-      if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
-      const b = await readJson(req);
-      const [left, right] = [needRun(requireString(b.leftRunId, 'leftRunId')), needRun(requireString(b.rightRunId, 'rightRunId'))];
-      if (left.id === right.id) throw new BadRequest('leftRunId and rightRunId must be different runs');
-      if (left.datasetId !== right.datasetId) throw new BadRequest('leftRunId and rightRunId must belong to the same dataset');
-      if (!isModelRef(b.judgeModel)) throw new BadRequest('judgeModel must have provider and modelId');
-      const decisionModel = parseAbDecisionModel(b.decisionModel);
-      const reasoning = parseAbReasoning(b.reasoning);
-      const maxCases = b.maxCases === undefined ? 100 : Number(b.maxCases);
-      if (!Number.isInteger(maxCases) || maxCases < 1 || maxCases > 200) throw new BadRequest('maxCases must be an integer between 1 and 200');
-      const concurrency = parseAbConcurrency(b.concurrency, settings.maxConcurrency);
-      const caseIds = Array.isArray(b.caseIds) ? b.caseIds.filter((c): c is string => typeof c === 'string') : undefined;
-      const ac = new AbortController();
-      const onClose = () => ac.abort();
-      req.once('close', onClose);
-      try {
-        send(res, 201, await runBlindAbJudge(
-          { leftRunId: left.id, rightRunId: right.id, judgeModel: b.judgeModel as ModelRef, decisionModel, reasoning, concurrency, caseIds, maxCases },
-          { store, models: await modelsOf(), sessionsDir, readOutput: deps.readAbOutput, signal: ac.signal },
-        ));
-      } finally {
-        req.off('close', onClose);
-      }
+      if (c.method !== 'POST') return methodNotAllowed(c.res, 'GET, POST');
+      await handleAbPost(c);
     }],
     [/^\/models$/, async ({ method, res }) => (method === 'GET' ? send(res, 200, await listModels()) : methodNotAllowed(res, 'GET'))],
     [/^\/rates$/, ({ method, url, res }) => {
@@ -644,12 +661,15 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     start: () => scheduler.start(),
     async stop() {
       for (const close of openStreams) close();
+      await abJobs.stop();
       await scheduler.stop();
       store.close();
     },
     store,
     blobs,
-    waitIdle: () => scheduler.waitIdle(),
+    waitIdle: async () => {
+      await Promise.all([scheduler.waitIdle(), abJobs.waitIdle()]);
+    },
     sweepRetention,
   };
 }

@@ -133,6 +133,22 @@ export type BlindVoteWinner = 'a' | 'b' | 'tie';
 export type AbPreference = { id: string; datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner: AbWinner; blind: boolean; note?: string };
 export type AbTally = { wins: number; ties: number; losses: number; total: number; winRate: number | null };
 export type AbAgreement = { overlap: number; exactMatches: number; exactRate: number | null; directionalOverlap: number; directionalMatches: number; directionalRate: number | null };
+export type ConfusionMatrix = Record<AbWinner, Record<AbWinner, number>>;
+export type AgreementMetrics = {
+  pairedCount: number;
+  humanCount: number;
+  llmCount: number;
+  observedAgreement: number | null;
+  expectedAgreement: number | null;
+  kappa: number | null;
+  confusionMatrix: ConfusionMatrix;
+};
+export type ComparisonAgreement = AgreementMetrics & {
+  comparisonId?: string;
+  leftRunId?: string;
+  rightRunId?: string;
+  byJudge: Record<string, AgreementMetrics>;
+};
 export type AbSourceBreakdown = { human: AbTally; llm: AbTally; agreement?: AbAgreement; judges: Array<AbTally & { judgeModel: string; positionSplits: number }> };
 export type BlindRevealIdentity = { runId: string; runName: string; modelLabel: string; role: 'baseline' | 'candidate' };
 export type BlindPairItem = { pairToken: string; caseId: string; title: string; positionA: BlindSlotPayload; positionB: BlindSlotPayload; alreadyVoted?: boolean };
@@ -206,6 +222,9 @@ export const savePreference = (body: { datasetId: string; caseId: string; leftRu
 
 export const getBlindQueue = (comparisonId: string, unvotedOnly = false) =>
   apiFetch(`apps/eval/comparisons/${encodeURIComponent(comparisonId)}/blind-queue${unvotedOnly ? '?unvotedOnly=true' : ''}`).then((r) => json<BlindQueueResponse>(r));
+
+export const getComparisonAgreement = (comparisonId: string) =>
+  apiFetch(`apps/eval/comparisons/${encodeURIComponent(comparisonId)}/agreement`).then((r) => json<ComparisonAgreement>(r));
 
 export const submitBlindVote = (body: { pairToken: string; winner: BlindVoteWinner; note?: string }) =>
   post<BlindVoteReveal>('/ab/blind-vote', body);

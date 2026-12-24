@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Badge, Button, Card, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
 import { AbDiffPanel, AbSummaryBadges, type AbReviewQueue, type ReviewableCase } from './AbDiffPanel.tsx';
-import { fetchComparisonMarkdown, getBlindQueue, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type AbSourceBreakdown, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
+import { fetchComparisonMarkdown, getBlindQueue, getComparisonAgreement, getEvalSession, runBlindAb, splitModel, type AbJudgeRunReport, type AbSourceBreakdown, type ComparisonAgreement, type ComparisonReport, type DeploymentModelRow, type EvalRun, type EvalSessionRecord } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 
 const fmtDelta = (v: number, render: (n: number) => string) => (v > 0 ? `+${render(v)}` : render(v));
@@ -162,6 +162,32 @@ function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
   );
 }
 
+function kappaTone(kappa: number | null): BadgeTone {
+  if (kappa == null) return 'neutral';
+  if (kappa >= 0.6) return 'success';
+  if (kappa >= 0.4) return 'warning';
+  return 'danger';
+}
+
+function AgreementStrip({ agreement }: { agreement?: ComparisonAgreement }) {
+  if (!agreement || agreement.pairedCount <= 0) return null;
+  const kappaText = agreement.kappa == null ? '—' : agreement.kappa.toFixed(2);
+  return (
+    <div
+      role="region"
+      aria-label="Human-LLM agreement"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs tabular-nums"
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold text-ink">Human–LLM agreement</span>
+        <span className="text-ink-2">Observed {fmtPct(agreement.observedAgreement)}</span>
+        <Badge tone={kappaTone(agreement.kappa)}>κ {kappaText}</Badge>
+      </div>
+      <span className="text-muted">{agreement.pairedCount} paired</span>
+    </div>
+  );
+}
+
 function BlindAbBadges({ ab, lastRun }: { ab: ComparisonReport['abBySource']; lastRun?: AbJudgeRunReport }) {
   return (
     <div className="flex flex-wrap items-center gap-2 tabular-nums">
@@ -223,6 +249,18 @@ function BlindAbBar({ report, ab, models, reviewCount, reviewBusy, onStartReview
   );
 }
 
+function useComparisonAgreement(comparisonId: string, refreshKey: unknown): ComparisonAgreement | undefined {
+  const [state, setState] = useState<{ id: string; data: ComparisonAgreement } | undefined>();
+  useEffect(() => {
+    let alive = true;
+    getComparisonAgreement(comparisonId)
+      .then((data) => { if (alive) setState({ id: comparisonId, data }); })
+      .catch(() => { if (alive) setState((prev) => (prev?.id === comparisonId ? undefined : prev)); });
+    return () => { alive = false; };
+  }, [comparisonId, refreshKey]);
+  return state?.id === comparisonId ? state.data : undefined;
+}
+
 export function ComparisonView({ report, datasetId, baselines = [], models = [], onSwitchBaseline, onRefresh, onClose, onError }: {
   report: ComparisonReport; datasetId: string; baselines?: EvalRun[]; models?: DeploymentModelRow[];
   onSwitchBaseline?: (baseId: string) => void; onRefresh?: () => void; onClose: () => void; onError: (m: string) => void;
@@ -232,6 +270,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
   const [reviewQueue, setReviewQueue] = useState<AbReviewQueue>();
   const [reviewBusy, setReviewBusy] = useState(false);
   const [liveAb, setLiveAb] = useState<AbSourceBreakdown | undefined>(report.abBySource);
+  const agreement = useComparisonAgreement(report.id, liveAb);
 
   const reviewableCases: ReviewableCase[] = report.cases
     .filter((c): c is typeof c & { baselineSessionKey: string; candidateSessionKey: string } => Boolean(c.baselineSessionKey && c.candidateSessionKey))
@@ -325,6 +364,7 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
       </div>
 
       <StatsAndFailuresBar report={report} />
+      <AgreementStrip agreement={agreement} />
       <BlindAbBar
         report={report}
         ab={liveAb}
