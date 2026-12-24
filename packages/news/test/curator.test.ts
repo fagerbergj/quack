@@ -85,9 +85,9 @@ test('heuristicCurate enforces mutes and exclusions and populates whyItMatters /
   assert.match(out.decisions[1]!.skipRationale ?? '', /Muted author/);
 });
 
-test('createLlmCurator parses OpenAI-compatible response while still enforcing hard mutes', async () => {
+test('createLlmCurator parses OpenAI-compatible response while enforcing hard mutes and profile exclusions', async () => {
   const groups = mergeCandidateGroups(CANDIDATES);
-  const mutes: Mute[] = [{ id: 'm1', scope: 'keyword', sourceId: null, value: 'sponsored', reason: null, createdAt: '2026-12-24T00:00:00Z' }];
+  const mutes: Mute[] = [];
   const llmFetch: typeof fetch = async () => new Response(JSON.stringify({
     choices: [{
       message: {
@@ -97,7 +97,7 @@ test('createLlmCurator parses OpenAI-compatible response while still enforcing h
           highlights: ['Engine 2.4.1'],
           decisions: [
             { groupIndex: 0, disposition: 'curated', categoryId: 'releases', whyItMatters: 'Direct match for engine releases with changelog.', skipRationale: null, relevanceScore: 0.94 },
-            { groupIndex: 1, disposition: 'curated', categoryId: 'reading', whyItMatters: 'Should be overridden by mute.', skipRationale: null, relevanceScore: 0.6 },
+            { groupIndex: 1, disposition: 'curated', categoryId: 'reading', whyItMatters: 'Should be overridden by exclusion.', skipRationale: null, relevanceScore: 0.6 },
           ],
         }),
       },
@@ -114,6 +114,7 @@ test('createLlmCurator parses OpenAI-compatible response while still enforcing h
   assert.equal(res.title, 'Daily Engine Digest');
   assert.equal(res.decisions[0]!.disposition, 'curated');
   assert.equal(res.decisions[0]!.relevanceScore, 0.94);
-  // Hard mute overrides LLM keep decision.
+  // Profile exclusion overrides LLM keep decision even when no mute exists.
   assert.equal(res.decisions[1]!.disposition, 'filtered');
+  assert.match(res.decisions[1]!.skipRationale ?? '', /Excluded by rule/);
 });

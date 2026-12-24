@@ -1,3 +1,5 @@
+import { request as httpsRequest, type RequestOptions } from 'node:https';
+import { publicLookup } from '@quack/sdk';
 import { parseFeedXml } from './xml.ts';
 import { validatePublicHttpsUrl } from './validate.ts';
 import type {
@@ -10,8 +12,12 @@ import type {
   SourceKind,
 } from './types.ts';
 
+const MAX_REDIRECTS = 5;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 15_000;
+
 export type AdapterOptions = {
-  fetch: typeof fetch;
+  fetch?: typeof fetch;
   githubToken?: string;
   hfToken?: string;
   now?: () => number;
@@ -31,31 +37,76 @@ export function matchGlob(pattern: string, value: string): boolean {
   return new RegExp(`^${escaped}$`, 'i').test(value);
 }
 
-async function safeFetch(url: string, init: RequestInit, doFetch: typeof fetch): Promise<Response> {
-  const err = validatePublicHttpsUrl(url, 'url');
-  if (err) throw new AdapterError(err.code ?? 'invalid_url', err.message);
-  let res: Response;
-  try {
-    res = await doFetch(url, { ...init, redirect: 'manual' });
-  } catch (cause) {
-    throw new AdapterError('network_error', cause instanceof Error ? cause.message : String(cause), cause);
-  }
-  if (res.status >= 300 && res.status < 400) {
-    const loc = res.headers.get('location');
-    if (!loc) throw new AdapterError('http_redirect', `HTTP ${res.status} without Location`);
-    const nextUrl = new URL(loc, url).href;
-    const nextErr = validatePublicHttpsUrl(nextUrl, 'url');
-    if (nextErr) throw new AdapterError('redirect_blocked', `redirect target rejected: ${nextErr.message}`);
-    res = await doFetch(nextUrl, { ...init, redirect: 'error' }).catch((cause) => {
-      throw new AdapterError('network_error', cause instanceof Error ? cause.message : String(cause), cause);
+/** Performs one HTTPS GET with connect-time `publicLookup` SSRF enforcement and bounded body size. */
+function publicHttpsFetch(input: string | URL | Request, init?: RequestInit): Promise<Response> {
+  const target = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
+  const headers: Record<string, string> = {};
+  new Headers(init?.headers).forEach((v, k) => { headers[k] = v; });
+  const reqOpts: RequestOptions = {
+    method: init?.method ?? 'GET',
+    headers,
+    lookup: publicLookup() as unknown as RequestOptions['lookup'],
+    signal: init?.signal ?? AbortSignal.timeout(FETCH_TIMEOUT_MS),
+  };
+  return new Promise<Response>((resolve, reject) => {
+    const req = httpsRequest(target, reqOpts, (res) => {
+      const len = Number(res.headers['content-length'] ?? 0);
+      if (len > MAX_BODY_BYTES) return void res.destroy(new Error('response body too large'));
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.length;
+        if (total > MAX_BODY_BYTES) return void res.destroy(new Error('response body too large'));
+        chunks.push(chunk);
+      });
+      res.on('end', () => {
+        const outHeaders = new Headers();
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (typeof v === 'string') outHeaders.set(k, v);
+          else if (Array.isArray(v)) outHeaders.set(k, v.join(', '));
+        }
+        const status = res.statusCode ?? 502;
+        const body = status === 204 || status === 304 ? null : Buffer.concat(chunks);
+        resolve(new Response(body, { status, statusText: res.statusMessage ?? '', headers: outHeaders }));
+      });
+      res.on('error', reject);
     });
-  }
-  if (!res.ok) throw new AdapterError(`http_${res.status}`, `HTTP ${res.status} ${res.statusText || ''}`.trim());
-  return res;
+    req.on('error', reject);
+    req.end();
+  });
 }
 
-async function fetchRss(cfg: RssSourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
-  const res = await safeFetch(cfg.url, { headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' } }, opts.fetch);
+function classifyNetworkError(cause: unknown): AdapterError {
+  const msg = cause instanceof Error ? cause.message : String(cause);
+  if (/non-public address/i.test(msg)) return new AdapterError('source_url_private', msg, cause);
+  return new AdapterError('network_error', msg, cause);
+}
+
+async function safeFetch(startUrl: string, init: RequestInit, doFetch: typeof fetch): Promise<Response> {
+  let current = startUrl;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const err = validatePublicHttpsUrl(current, 'url');
+    if (err) throw new AdapterError(hop > 0 ? 'redirect_blocked' : (err.code ?? 'invalid_url'), err.message);
+    let res: Response;
+    try {
+      res = await doFetch(current, { ...init, redirect: 'manual' });
+    } catch (cause) {
+      throw classifyNetworkError(cause);
+    }
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc) throw new AdapterError('http_redirect', `HTTP ${res.status} without Location`);
+      current = new URL(loc, current).href;
+      continue;
+    }
+    if (!res.ok) throw new AdapterError(`http_${res.status}`, `HTTP ${res.status} ${res.statusText || ''}`.trim());
+    return res;
+  }
+  throw new AdapterError('too_many_redirects', `exceeded ${MAX_REDIRECTS} redirects`);
+}
+
+async function fetchRss(cfg: RssSourceConfig, doFetch: typeof fetch): Promise<RawCandidate[]> {
+  const res = await safeFetch(cfg.url, { headers: { accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml' } }, doFetch);
   const text = await res.text();
   try {
     return parseFeedXml(text, cfg.feedFormat ?? 'auto', cfg.maxItemsPerPoll ?? 100);
@@ -74,6 +125,15 @@ type HfModelRow = {
   likes?: number;
   tags?: string[];
   siblings?: Array<{ rfilename?: string }>;
+};
+
+type HfCollectionRow = {
+  slug?: string;
+  title?: string;
+  description?: string;
+  lastUpdated?: string;
+  owner?: { name?: string };
+  items?: Array<{ id?: string; type?: string }>;
 };
 
 const HF_SORT_MAP: Record<string, string> = {
@@ -140,28 +200,62 @@ async function hfRowToCandidate(
   };
 }
 
-async function fetchHuggingFace(cfg: HuggingFaceSourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
-  const headers: Record<string, string> = { accept: 'application/json', ...(opts.hfToken && { authorization: `Bearer ${opts.hfToken}` }) };
-  let rows: HfModelRow[];
+function hfCollectionToCandidate(col: HfCollectionRow): RawCandidate | undefined {
+  if (!col.slug || !col.title) return undefined;
+  const updated = col.lastUpdated ?? null;
+  const url = `https://huggingface.co/collections/${col.slug}`;
+  const itemCount = Array.isArray(col.items) ? `${col.items.length} items` : '';
+  return {
+    sourceItemId: `collection:${col.slug}@${updated ?? 'latest'}`,
+    title: col.title,
+    url,
+    canonicalUrl: url,
+    summary: [col.description?.trim() ?? '', itemCount].filter(Boolean).join(' · ') || null,
+    author: col.owner?.name ?? col.slug.split('/')[0] ?? null,
+    version: updated,
+    publishedAt: updated,
+  };
+}
+
+async function fetchHfCollections(cfg: HuggingFaceSourceConfig, headers: Record<string, string>, doFetch: typeof fetch): Promise<RawCandidate[]> {
+  const qs = new URLSearchParams({
+    limit: String(cfg.limit ?? 50),
+    ...(cfg.author && { owner: cfg.author }),
+    ...(cfg.search && { q: cfg.search }),
+  });
+  const res = await safeFetch(`https://huggingface.co/api/collections?${qs}`, { headers }, doFetch);
+  const body = (await res.json()) as unknown;
+  const rows = Array.isArray(body) ? (body as HfCollectionRow[]) : [];
+  return rows.map(hfCollectionToCandidate).filter((c): c is RawCandidate => Boolean(c));
+}
+
+async function fetchHfModelRows(cfg: HuggingFaceSourceConfig, headers: Record<string, string>, doFetch: typeof fetch): Promise<HfModelRow[]> {
   if (cfg.modelId) {
-    const res = await safeFetch(`https://huggingface.co/api/models/${cfg.modelId}`, { headers }, opts.fetch);
-    rows = [(await res.json()) as HfModelRow];
-  } else {
-    const qs = new URLSearchParams({
-      sort: HF_SORT_MAP[cfg.sort ?? 'last_modified'] ?? 'lastModified',
-      direction: '-1',
-      limit: String(cfg.limit ?? 50),
-      full: 'true',
-      ...(cfg.search && { search: cfg.search }),
-      ...(cfg.author && { author: cfg.author }),
-    });
-    const res = await safeFetch(`https://huggingface.co/api/models?${qs}`, { headers }, opts.fetch);
-    const body = (await res.json()) as unknown;
-    rows = Array.isArray(body) ? (body as HfModelRow[]) : [];
+    const res = await safeFetch(`https://huggingface.co/api/models/${cfg.modelId}`, { headers }, doFetch);
+    return [(await res.json()) as HfModelRow];
   }
+  const author = cfg.queryType === 'authors' ? (cfg.author ?? cfg.search) : cfg.author;
+  const search = cfg.queryType === 'authors' && !cfg.author ? undefined : cfg.search;
+  const qs = new URLSearchParams({
+    sort: HF_SORT_MAP[cfg.sort ?? 'last_modified'] ?? 'lastModified',
+    direction: '-1',
+    limit: String(cfg.limit ?? 50),
+    full: 'true',
+    ...(search && { search }),
+    ...(author && { author }),
+  });
+  const res = await safeFetch(`https://huggingface.co/api/models?${qs}`, { headers }, doFetch);
+  const body = (await res.json()) as unknown;
+  return Array.isArray(body) ? (body as HfModelRow[]) : [];
+}
+
+async function fetchHuggingFace(cfg: HuggingFaceSourceConfig, opts: AdapterOptions, doFetch: typeof fetch): Promise<RawCandidate[]> {
+  const headers: Record<string, string> = { accept: 'application/json', ...(opts.hfToken && { authorization: `Bearer ${opts.hfToken}` }) };
+  if (cfg.queryType === 'collections') return fetchHfCollections(cfg, headers, doFetch);
+  const rows = await fetchHfModelRows(cfg, headers, doFetch);
   const out: RawCandidate[] = [];
   for (const row of rows) {
-    const c = await hfRowToCandidate(row, cfg, headers, opts.fetch);
+    const c = await hfRowToCandidate(row, cfg, headers, doFetch);
     if (c) out.push(c);
   }
   return out;
@@ -226,7 +320,7 @@ async function fetchJsonArray<T>(url: string, headers: Record<string, string>, d
   return Array.isArray(rows) ? (rows as T[]) : [];
 }
 
-async function fetchGitReleases(cfg: GitReleasesSourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
+async function fetchGitReleases(cfg: GitReleasesSourceConfig, opts: AdapterOptions, doFetch: typeof fetch): Promise<RawCandidate[]> {
   const isCodeberg = cfg.provider === 'codeberg';
   const apiBase = isCodeberg
     ? `https://codeberg.org/api/v1/repos/${cfg.owner}/${cfg.repo}`
@@ -241,14 +335,14 @@ async function fetchGitReleases(cfg: GitReleasesSourceConfig, opts: AdapterOptio
   const out: RawCandidate[] = [];
   const seenTags = new Set<string>();
   if (cfg.includeReleases !== false) {
-    const rows = await fetchJsonArray<ReleaseRow>(`${apiBase}/releases?per_page=${limit}&limit=${limit}`, headers, opts.fetch);
+    const rows = await fetchJsonArray<ReleaseRow>(`${apiBase}/releases?per_page=${limit}&limit=${limit}`, headers, doFetch);
     for (const r of rows) {
       const c = releaseToCandidate(r, cfg, htmlBase);
       if (c) { out.push(c); if (c.version) seenTags.add(c.version); }
     }
   }
   if (cfg.includeTags) {
-    const rows = await fetchJsonArray<TagRow>(`${apiBase}/tags?per_page=${limit}&limit=${limit}`, headers, opts.fetch);
+    const rows = await fetchJsonArray<TagRow>(`${apiBase}/tags?per_page=${limit}&limit=${limit}`, headers, doFetch);
     for (const t of rows) {
       const c = t.name && !seenTags.has(t.name) ? tagToCandidate(t, cfg, htmlBase) : undefined;
       if (c) out.push(c);
@@ -278,27 +372,27 @@ function dockerHubRowToCandidate(r: DockerHubTag, repo: string, cfg: DockerTagsS
   };
 }
 
-async function fetchDockerHub(cfg: DockerTagsSourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
+async function fetchDockerHub(cfg: DockerTagsSourceConfig, doFetch: typeof fetch): Promise<RawCandidate[]> {
   const repo = cfg.repository.includes('/') ? cfg.repository : `library/${cfg.repository}`;
   const limit = cfg.limit ?? 20;
   const url = `https://hub.docker.com/v2/repositories/${repo}/tags?page_size=${limit}&ordering=last_updated`;
-  const res = await safeFetch(url, { headers: { accept: 'application/json' } }, opts.fetch);
+  const res = await safeFetch(url, { headers: { accept: 'application/json' } }, doFetch);
   const body = (await res.json()) as { results?: DockerHubTag[] };
   const rows = Array.isArray(body.results) ? body.results : [];
   return rows.map((r) => dockerHubRowToCandidate(r, repo, cfg)).filter((c): c is RawCandidate => Boolean(c)).slice(0, limit);
 }
 
-async function fetchOciTags(cfg: DockerTagsSourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
+async function fetchOciTags(cfg: DockerTagsSourceConfig, doFetch: typeof fetch): Promise<RawCandidate[]> {
   const slash = cfg.repository.indexOf('/');
   const host = cfg.repository.slice(0, slash);
   const path = cfg.repository.slice(slash + 1);
   const limit = cfg.limit ?? 20;
-  const res = await safeFetch(`https://${host}/v2/${path}/tags/list?n=${limit}`, { headers: { accept: 'application/json' } }, opts.fetch);
+  const res = await safeFetch(`https://${host}/v2/${path}/tags/list?n=${limit}`, { headers: { accept: 'application/json' } }, doFetch);
   const body = (await res.json()) as { tags?: string[] };
   const tags = Array.isArray(body.tags) ? body.tags : [];
   const out: RawCandidate[] = [];
   for (const tag of tags) {
-    if (cfg.tagPattern && !matchGlob(cfg.tagPattern, tag)) continue;
+    if (!matchesTag(tag, cfg.tagPattern)) continue;
     out.push({
       sourceItemId: `${cfg.repository}:${tag}`,
       title: `${cfg.repository}:${tag}`,
@@ -313,11 +407,12 @@ async function fetchOciTags(cfg: DockerTagsSourceConfig, opts: AdapterOptions): 
   return out.slice(0, limit);
 }
 
-/** Fetches normalized candidates from a validated source configuration using the injected fetch seam. */
-export async function fetchSourceCandidates(kind: SourceKind, config: SourceConfig, opts: AdapterOptions): Promise<RawCandidate[]> {
-  if (kind === 'rss') return fetchRss(config as RssSourceConfig, opts);
-  if (kind === 'huggingface') return fetchHuggingFace(config as HuggingFaceSourceConfig, opts);
-  if (kind === 'git_releases') return fetchGitReleases(config as GitReleasesSourceConfig, opts);
+/** Fetches normalized candidates from a validated source configuration using connect-time SSRF-checked HTTPS by default. */
+export async function fetchSourceCandidates(kind: SourceKind, config: SourceConfig, opts: AdapterOptions = {}): Promise<RawCandidate[]> {
+  const doFetch = opts.fetch ?? publicHttpsFetch;
+  if (kind === 'rss') return fetchRss(config as RssSourceConfig, doFetch);
+  if (kind === 'huggingface') return fetchHuggingFace(config as HuggingFaceSourceConfig, opts, doFetch);
+  if (kind === 'git_releases') return fetchGitReleases(config as GitReleasesSourceConfig, opts, doFetch);
   const d = config as DockerTagsSourceConfig;
-  return d.registry === 'oci' ? fetchOciTags(d, opts) : fetchDockerHub(d, opts);
+  return d.registry === 'oci' ? fetchOciTags(d, doFetch) : fetchDockerHub(d, doFetch);
 }

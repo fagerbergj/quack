@@ -24,8 +24,9 @@ type DraftFields = {
   fileExtension: string;
   provider: 'github' | 'codeberg';
   repo: string;
-  watch: 'releases' | 'tags';
+  watch: 'releases' | 'tags' | 'both';
   tagPattern: string;
+  registry: 'docker_hub' | 'oci';
   dockerRepo: string;
 };
 
@@ -38,8 +39,16 @@ const EMPTY_DRAFT: DraftFields = {
   repo: '',
   watch: 'releases',
   tagPattern: '',
+  registry: 'docker_hub',
   dockerRepo: '',
 };
+
+function watchModeOf(c: Record<string, unknown>): 'releases' | 'tags' | 'both' {
+  const rel = c.includeReleases !== false;
+  const tags = c.includeTags === true;
+  if (rel && tags) return 'both';
+  return tags ? 'tags' : 'releases';
+}
 
 function fieldsFromSource(s: Source): DraftFields {
   const c = s.config;
@@ -50,43 +59,51 @@ function fieldsFromSource(s: Source): DraftFields {
     fileExtension: typeof c.fileExtension === 'string' ? c.fileExtension : '',
     provider: c.provider === 'codeberg' ? 'codeberg' : 'github',
     repo: typeof c.owner === 'string' && typeof c.repo === 'string' ? `${c.owner}/${c.repo}` : '',
-    watch: c.includeTags === true && c.includeReleases === false ? 'tags' : 'releases',
+    watch: watchModeOf(c),
     tagPattern: typeof c.tagPattern === 'string' ? c.tagPattern : '',
+    registry: c.registry === 'oci' ? 'oci' : 'docker_hub',
     dockerRepo: typeof c.repository === 'string' ? c.repository : '',
   };
 }
 
-function buildHfDraft(d: DraftFields): { config?: Record<string, unknown>; error?: string } {
-  const cfg: Record<string, unknown> = {};
-  if (d.search.trim()) cfg.search = d.search.trim();
-  if (d.author.trim()) cfg.author = d.author.trim();
-  if (d.fileExtension.trim()) cfg.fileExtension = d.fileExtension.trim();
-  return Object.keys(cfg).length ? { config: cfg } : { error: 'Enter a search query, author, or file extension.' };
+function setOrDelete(out: Record<string, unknown>, key: string, raw: string): void {
+  const clean = raw.trim();
+  if (clean) out[key] = clean;
+  else delete out[key];
 }
 
-function buildGitDraft(d: DraftFields): { config?: Record<string, unknown>; error?: string } {
+function buildHfDraft(d: DraftFields, base: Record<string, unknown>): { config?: Record<string, unknown>; error?: string } {
+  const cfg: Record<string, unknown> = { ...base };
+  setOrDelete(cfg, 'search', d.search);
+  setOrDelete(cfg, 'author', d.author);
+  setOrDelete(cfg, 'fileExtension', d.fileExtension);
+  const hasAny = ['search', 'author', 'modelId', 'fileExtension', 'filePattern'].some((k) => Boolean(cfg[k]));
+  return hasAny ? { config: cfg } : { error: 'Enter a search query, author, or file extension.' };
+}
+
+function buildGitDraft(d: DraftFields, base: Record<string, unknown>): { config?: Record<string, unknown>; error?: string } {
   const [owner, repo] = d.repo.trim().split('/');
   if (!owner || !repo) return { error: 'Enter a repository as owner/repo.' };
-  const tag = d.tagPattern.trim();
-  return {
-    config: {
-      provider: d.provider,
-      owner: owner.trim(),
-      repo: repo.trim(),
-      includeReleases: d.watch === 'releases',
-      includeTags: d.watch === 'tags',
-      ...(tag && { tagPattern: tag }),
-    },
+  const cfg: Record<string, unknown> = {
+    ...base,
+    provider: d.provider,
+    owner: owner.trim(),
+    repo: repo.trim(),
+    includeReleases: d.watch !== 'tags',
+    includeTags: d.watch !== 'releases',
   };
+  setOrDelete(cfg, 'tagPattern', d.tagPattern);
+  return { config: cfg };
 }
 
-function buildConfigFromDraft(kind: SourceKind, d: DraftFields): { config?: Record<string, unknown>; error?: string } {
-  if (kind === 'rss') return d.url.trim() ? { config: { url: d.url.trim() } } : { error: 'Enter a public HTTPS feed URL.' };
-  if (kind === 'huggingface') return buildHfDraft(d);
-  if (kind === 'git_releases') return buildGitDraft(d);
+function buildConfigFromDraft(kind: SourceKind, d: DraftFields, base: Record<string, unknown> = {}): { config?: Record<string, unknown>; error?: string } {
+  if (kind === 'rss') return d.url.trim() ? { config: { ...base, url: d.url.trim() } } : { error: 'Enter a public HTTPS feed URL.' };
+  if (kind === 'huggingface') return buildHfDraft(d, base);
+  if (kind === 'git_releases') return buildGitDraft(d, base);
   if (!d.dockerRepo.trim()) return { error: 'Enter an image repository (e.g. namespace/image).' };
-  const tag = d.tagPattern.trim();
-  return { config: { registry: 'docker_hub', repository: d.dockerRepo.trim(), ...(tag && { tagPattern: tag }) } };
+  const cfg: Record<string, unknown> = { ...base, registry: d.registry, repository: d.dockerRepo.trim() };
+  setOrDelete(cfg, 'tagPattern', d.tagPattern);
+  return { config: cfg };
 }
 
 const strVal = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
@@ -161,9 +178,10 @@ function SourceKindFields({
         </label>
         <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
           Watch
-          <Select value={draft.watch} onChange={(e) => setField('watch', e.target.value as 'releases' | 'tags')}>
+          <Select value={draft.watch} onChange={(e) => setField('watch', e.target.value as 'releases' | 'tags' | 'both')}>
             <option value="releases">Releases</option>
             <option value="tags">Tags</option>
+            <option value="both">Releases &amp; tags</option>
           </Select>
         </label>
       </>
@@ -171,6 +189,13 @@ function SourceKindFields({
   }
   return (
     <>
+      <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
+        Registry
+        <Select value={draft.registry} onChange={(e) => setField('registry', e.target.value as 'docker_hub' | 'oci')}>
+          <option value="docker_hub">Docker Hub</option>
+          <option value="oci">OCI registry</option>
+        </Select>
+      </label>
       <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
         Image repository
         <Field value={draft.dockerRepo} onChange={(e) => setField('dockerRepo', e.target.value)} placeholder="namespace/image" />
@@ -209,8 +234,10 @@ function SourceModal({
     setLocalError('');
   };
 
+  const baseConfig = editing && editing.kind === kind ? editing.config : {};
+
   async function onTest() {
-    const built = buildConfigFromDraft(kind, draft);
+    const built = buildConfigFromDraft(kind, draft, baseConfig);
     if (built.error || !built.config) return setLocalError(built.error ?? 'Invalid fields');
     setTesting(true);
     setLocalError('');
@@ -225,7 +252,7 @@ function SourceModal({
   }
 
   async function onSubmit() {
-    const built = buildConfigFromDraft(kind, draft);
+    const built = buildConfigFromDraft(kind, draft, baseConfig);
     if (built.error || !built.config) return setLocalError(built.error ?? 'Invalid fields');
     setSaving(true);
     setLocalError('');

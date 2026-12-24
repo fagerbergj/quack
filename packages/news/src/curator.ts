@@ -286,8 +286,8 @@ export function createLlmCurator(opts: {
       if (!parsed) return fallback;
       const byIdx = new Map(parsed.decisions.map((d) => [d.groupIndex, d]));
       const mergedDecisions = fallback.decisions.map((fb) => {
-        const muted = muteReason(input.groups[fb.groupIndex]!, input.mutes);
-        if (muted) return fb;
+        const group = input.groups[fb.groupIndex]!;
+        if (muteReason(group, input.mutes) || exclusionReason(group, input.profile.exclusions)) return fb;
         return byIdx.get(fb.groupIndex) ?? fb;
       });
       return { ...parsed, decisions: mergedDecisions };

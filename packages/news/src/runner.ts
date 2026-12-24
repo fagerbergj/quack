@@ -75,6 +75,7 @@ function buildItemRecord(
 export function createNewsRunner(deps: NewsRunnerDeps) {
   const { db, adapterOpts, curate, emit, now } = deps;
   const inFlight = new Set<Promise<void>>();
+  const principalChains = new Map<string, Promise<void>>();
   const iso = () => new Date(now()).toISOString();
 
   function emitEvent(type: string, data: Record<string, unknown>) {
@@ -227,7 +228,7 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
   async function executeRun(principal: string, runId: string, sources: Source[], scopedIds?: string[]): Promise<void> {
     db.updateRun(principal, runId, { status: 'running', phase: 'polling', startedAt: iso() });
     const sourceErrors = await pollSourcesForRun(principal, runId, sources);
-    const staged = db.listUnconsumedCandidates(principal, scopedIds);
+    const staged = db.claimUnconsumedCandidates(principal, runId, scopedIds);
 
     if (sources.length > 0 && sourceErrors.length === sources.length && staged.length === 0) {
       const completedAt = iso();
@@ -246,30 +247,34 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
       return;
     }
 
-    const curation = await curate({
-      groups,
-      profile: db.getInterestProfile(principal, iso()),
-      mutes: db.listAllMutes(principal),
-      recentFeedback: db.listRecentFeedback(principal, 20),
-    });
-    db.updateRun(principal, runId, { phase: 'publishing' });
+    try {
+      const curation = await curate({
+        groups,
+        profile: db.getInterestProfile(principal, iso()),
+        mutes: db.listAllMutes(principal),
+        recentFeedback: db.listRecentFeedback(principal, 20),
+      });
+      db.updateRun(principal, runId, { phase: 'publishing' });
 
-    const byIdx = new Map(curation.decisions.map((d) => [d.groupIndex, d]));
-    const recs = groups.map((g, i) => buildItemRecord(
-      g,
-      byIdx.get(i) ?? { groupIndex: i, disposition: 'curated', categoryId: null, whyItMatters: null, skipRationale: null, relevanceScore: 0.5 },
-      runId,
-      null,
-    ));
-    const curatedRecs = recs.filter((r) => r.disposition === 'curated');
-    const filteredRecs = recs.filter((r) => r.disposition === 'filtered');
-    const reportId = publishCurated(principal, runId, sources.length, curation, curatedRecs, filteredRecs, iso());
+      const byIdx = new Map(curation.decisions.map((d) => [d.groupIndex, d]));
+      const recs = groups.map((g, i) => buildItemRecord(
+        g,
+        byIdx.get(i) ?? { groupIndex: i, disposition: 'curated', categoryId: null, whyItMatters: null, skipRationale: null, relevanceScore: 0.5 },
+        runId,
+        null,
+      ));
+      const curatedRecs = recs.filter((r) => r.disposition === 'curated');
+      const filteredRecs = recs.filter((r) => r.disposition === 'filtered');
+      const reportId = publishCurated(principal, runId, sources.length, curation, curatedRecs, filteredRecs, iso());
 
-    db.markCandidatesConsumed(principal, staged.map((s) => s.id), runId);
-    const completedAt = iso();
-    const status: RunStatus = sourceErrors.length ? 'partially_completed' : 'completed';
-    db.updateRun(principal, runId, { status, phase: null, keptCount: curatedRecs.length, filteredCount: filteredRecs.length, reportId, completedAt });
-    emitEvent('news.run.completed', { runId, reportId, sourcesChecked: sources.length, keptCount: curatedRecs.length, filteredCount: filteredRecs.length, completedAt });
+      const completedAt = iso();
+      const status: RunStatus = sourceErrors.length ? 'partially_completed' : 'completed';
+      db.updateRun(principal, runId, { status, phase: null, keptCount: curatedRecs.length, filteredCount: filteredRecs.length, reportId, completedAt });
+      emitEvent('news.run.completed', { runId, reportId, sourcesChecked: sources.length, keptCount: curatedRecs.length, filteredCount: filteredRecs.length, completedAt });
+    } catch (err) {
+      db.releaseClaimedCandidates(principal, staged.map((s) => s.id), runId);
+      throw err;
+    }
   }
 
   function startRun(
@@ -283,14 +288,19 @@ export function createNewsRunner(deps: NewsRunnerDeps) {
       sourceIds: sources.map((s) => s.id),
       nowIso: iso(),
     });
-    const task = executeRun(principal, run.id, sources, opts.sourceIds).catch((err) => {
+    const prev = principalChains.get(principal) ?? Promise.resolve();
+    const task = prev.then(() => executeRun(principal, run.id, sources, opts.sourceIds)).catch((err) => {
       const completedAt = iso();
       const error = toSourceError(err);
       db.updateRun(principal, run.id, { status: 'failed', phase: null, completedAt, error });
       emitEvent('news.run.failed', { runId: run.id, errorCode: error.code, completedAt });
     });
+    principalChains.set(principal, task);
     inFlight.add(task);
-    void task.finally(() => { inFlight.delete(task); });
+    void task.finally(() => {
+      inFlight.delete(task);
+      if (principalChains.get(principal) === task) principalChains.delete(principal);
+    });
     return run;
   }
 

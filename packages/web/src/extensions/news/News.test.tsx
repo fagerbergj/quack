@@ -84,6 +84,16 @@ function mockNewsFetch() {
     if (url.includes('apps/news/v1/sources/test') && method === 'POST') {
       return new Response(JSON.stringify({ sourceId: null, valid: true, checkedAt: '2026-12-24T07:06:00Z', latencyMs: 42, itemCount: 5, latestItemAt: null, message: 'Reachable — 5 sample items found.', error: null }), { status: 200 });
     }
+    if (url.includes('apps/news/v1/sources/src_1') && method === 'PATCH') {
+      const body = parseBody<{ name?: string; config?: Record<string, unknown> }>(init);
+      return new Response(JSON.stringify({
+        id: 'src_1', kind: 'git_releases', name: body.name ?? 'Engine releases', description: null, status: 'active',
+        config: body.config ?? {}, pollIntervalMinutes: 60,
+        createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-24T07:10:00Z', lastPolledAt: '2026-12-24T07:00:00Z', lastSuccessfulPollAt: '2026-12-24T07:00:00Z',
+        sync: { status: 'ok', lastAttemptAt: '2026-12-24T07:00:00Z', lastSuccessfulAt: '2026-12-24T07:00:00Z', consecutiveFailures: 0, lastError: null },
+        itemCount: 12,
+      }), { status: 200 });
+    }
     if (url.includes('apps/news/v1/sources') && method === 'POST') {
       const body = parseBody<{ kind: string; name: string; config: Record<string, unknown> }>(init);
       return new Response(JSON.stringify({
@@ -98,7 +108,7 @@ function mockNewsFetch() {
       return new Response(JSON.stringify({
         items: [{
           id: 'src_1', kind: 'git_releases', name: 'Engine releases', description: null, status: 'active',
-          config: { provider: 'codeberg', owner: 'acme', repo: 'engine' }, pollIntervalMinutes: 60,
+          config: { provider: 'codeberg', owner: 'acme', repo: 'engine', includeReleases: true, includeTags: true, includePrereleases: true, limit: 50 }, pollIntervalMinutes: 60,
           createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-24T07:00:00Z', lastPolledAt: '2026-12-24T07:00:00Z', lastSuccessfulPollAt: '2026-12-24T07:00:00Z',
           sync: { status: 'ok', lastAttemptAt: '2026-12-24T07:00:00Z', lastSuccessfulAt: '2026-12-24T07:00:00Z', consecutiveFailures: 0, lastError: null },
           itemCount: 12,
@@ -182,7 +192,7 @@ describe('NewsCard', () => {
 
 describe('NewsPage', () => {
   it('renders feed with merged badge, restores filtered item, tests & adds a source, updates interests, and links Automations in Runs', async () => {
-    mockNewsFetch();
+    const fetchSpy = mockNewsFetch();
     render(<NewsPage />);
 
     await waitFor(() => expect(screen.getByText('Engine 2.4.1 — faster runtime')).toBeInTheDocument());
@@ -194,9 +204,18 @@ describe('NewsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore Sponsored roundup #9' }));
     await waitFor(() => expect(screen.getByText(/Restored “Sponsored roundup #9”/)).toBeInTheDocument());
 
-    // Switch to Sources tab, open Add source modal, test draft, and save.
+    // Switch to Sources tab, edit existing source and verify unexposed fields (includePrereleases, limit, both) are preserved.
     fireEvent.click(screen.getByRole('tab', { name: /Sources/i }));
     expect(screen.getByText('Engine releases')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Edit Engine releases' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Engine releases renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(screen.getByText('Engine releases renamed')).toBeInTheDocument());
+    const patchCall = fetchSpy.mock.calls.find(([u, i]) => typeof u === 'string' && u.includes('apps/news/v1/sources/src_1') && i?.method === 'PATCH');
+    const patchBody = parseBody<{ config: Record<string, unknown> }>(patchCall?.[1]);
+    expect(patchBody.config).toMatchObject({ provider: 'codeberg', owner: 'acme', repo: 'engine', includeReleases: true, includeTags: true, includePrereleases: true, limit: 50 });
+
+    // Open Add source modal, test draft, and save.
     fireEvent.click(screen.getByRole('button', { name: /Add source/i }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Tech Blog' } });
     fireEvent.change(screen.getByLabelText('Feed URL'), { target: { value: 'https://example.com/feed.xml' } });

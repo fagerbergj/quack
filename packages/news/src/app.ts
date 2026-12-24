@@ -61,7 +61,7 @@ export function createNewsApp(
   const runner = createNewsRunner({
     db,
     adapterOpts: {
-      fetch: overrides.sourceFetch ?? fetch,
+      ...(overrides.sourceFetch && { fetch: overrides.sourceFetch }),
       githubToken: ctx.env.QUACK_NEWS_GITHUB_TOKEN,
       hfToken: ctx.env.QUACK_NEWS_HF_TOKEN,
       now,
@@ -96,7 +96,14 @@ export function createNewsApp(
         return { report, items };
       },
       updateInterests: (update) => {
-        const res = runValidated(validateProfileUpdate(update as unknown as Record<string, unknown>), (v, ts) => db.replaceInterestProfile(defaultPrincipal, v, ts));
+        const ts = new Date(now()).toISOString();
+        const cur = db.getInterestProfile(defaultPrincipal, ts);
+        const merged = {
+          interests: update.interests ?? cur.interests,
+          exclusions: update.exclusions ?? cur.exclusions,
+          categories: update.categories ?? cur.categories,
+        };
+        const res = runValidated(validateProfileUpdate(merged as unknown as Record<string, unknown>), (v, at) => db.replaceInterestProfile(defaultPrincipal, v, at));
         return res.ok ? { ok: true, profile: res.value } : res;
       },
     }),

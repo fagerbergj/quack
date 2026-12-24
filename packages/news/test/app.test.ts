@@ -261,3 +261,26 @@ test('async 202 run merges cross-source releases, filters excluded items, restor
   assert.equal(actRes.ok, true);
   await app.waitIdle();
 });
+
+test('concurrent runs for the same principal serialize and atomically claim candidates without duplicating items or reports', async () => {
+  const rss = '<rss><channel><item><guid>u1</guid><title>Unique Story</title><link>https://example.com/u1</link><pubDate>Thu, 24 Dec 2026 06:00:00 GMT</pubDate></item></channel></rss>';
+  const { app, req } = setup({ sourceFetch: async () => new Response(rss, { status: 200 }) });
+
+  await req('http://news/v1/sources', {
+    method: 'POST', headers: JSON_H,
+    body: JSON.stringify({ kind: 'rss', name: 'Concurrent Feed', config: { url: 'https://example.com/feed.xml' } }),
+  });
+
+  const [r1Res, r2Res] = await Promise.all([
+    req('http://news/v1/runs', { method: 'POST', headers: JSON_H, body: JSON.stringify({ forceAllSources: true }) }),
+    req('http://news/v1/runs', { method: 'POST', headers: JSON_H, body: JSON.stringify({ forceAllSources: true }) }),
+  ]);
+  assert.equal(r1Res.status, 202);
+  assert.equal(r2Res.status, 202);
+  await app.waitIdle();
+
+  const items = (await (await req('http://news/v1/items')).json()) as { items: Item[] };
+  const reports = (await (await req('http://news/v1/reports')).json()) as { items: Report[] };
+  assert.equal(items.items.length, 1);
+  assert.equal(reports.items.length, 1);
+});

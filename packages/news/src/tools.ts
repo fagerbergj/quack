@@ -48,7 +48,7 @@ export const NEWS_TOOL_INFOS: readonly McpToolInfo[] = [
   { name: 'news_add_source', description: 'Add a new public HTTPS source (rss, huggingface, git_releases, or docker_tags).', inputSchema: ADD_SOURCE_SCHEMA },
   { name: 'news_run', description: 'Start a News Report source poll and curation run now.', inputSchema: RUN_SCHEMA },
   { name: 'news_latest_report', description: 'Return the latest published News Report digest and its curated items.', inputSchema: LATEST_REPORT_SCHEMA, annotations: READ_ONLY },
-  { name: 'news_update_interests', description: 'Replace the News Report interest profile (interests, exclusions, categories).', inputSchema: UPDATE_INTERESTS_SCHEMA },
+  { name: 'news_update_interests', description: 'Update the News Report interest profile; omitted fields preserve their existing values.', inputSchema: UPDATE_INTERESTS_SCHEMA },
 ];
 
 function formatSources(sources: Source[]): string {
@@ -90,7 +90,7 @@ export function newsMcpTools(deps: NewsToolDeps): McpToolDef[] {
       ...NEWS_TOOL_INFOS[2]!,
       execute: async (args) => {
         const sourceIds = Array.isArray(args.source_ids) ? args.source_ids.filter((x): x is string => typeof x === 'string') : undefined;
-        const run = deps.startRun({ sourceIds, forceAllSources: args.force_all_sources !== false });
+        const run = deps.startRun({ sourceIds, forceAllSources: args.force_all_sources === true });
         return { text: `Started curation run ${run.id} (status=${run.status}, sources=${run.sourceIds.length}).` };
       },
     },

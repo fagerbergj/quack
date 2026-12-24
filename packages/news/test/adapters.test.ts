@@ -126,3 +126,47 @@ test('docker_tags adapter supports Docker Hub digest-change keys and tagPattern'
   assert.equal(items[0]!.version, '2.4.1');
   assert.match(items[0]!.sourceItemId, /acme\/engine:2\.4\.1@sha256:abcdef012345/);
 });
+
+test('safeFetch follows multi-hop public HTTPS redirects, rejects private redirect hops, and classifies non-public DNS errors', async () => {
+  const rss = '<rss><channel><item><guid>r1</guid><title>Redirected</title><link>https://example.com/r1</link></item></channel></rss>';
+  const fetch = fakeFetch({
+    'https://example.com/hop1': { status: 302, body: '', headers: { location: 'https://cdn.example.com/hop2' } },
+    'https://cdn.example.com/hop2': { status: 301, body: '', headers: { location: 'https://cdn.example.com/final.xml' } },
+    'https://cdn.example.com/final.xml': { body: rss },
+    'https://example.com/evil': { status: 302, body: '', headers: { location: 'https://169.254.169.254/latest/meta-data/' } },
+  });
+  const ok = await fetchSourceCandidates('rss', { url: 'https://example.com/hop1' }, { fetch });
+  assert.equal(ok.length, 1);
+  assert.equal(ok[0]!.title, 'Redirected');
+
+  await assert.rejects(
+    () => fetchSourceCandidates('rss', { url: 'https://example.com/evil' }, { fetch }),
+    (err: { code?: string }) => err.code === 'redirect_blocked',
+  );
+
+  const dnsPrivateFetch: typeof fetch = async () => {
+    throw new Error('evil.example resolves to a non-public address (169.254.169.254)');
+  };
+  await assert.rejects(
+    () => fetchSourceCandidates('rss', { url: 'https://evil.example/feed.xml' }, { fetch: dnsPrivateFetch }),
+    (err: { code?: string }) => err.code === 'source_url_private',
+  );
+});
+
+test('huggingface adapter branches on queryType collections and authors', async () => {
+  const fetch = fakeFetch({
+    'https://huggingface.co/api/collections?limit=50&owner=acme&q=local': {
+      body: [{ slug: 'acme/local-models-123', title: 'Local Models', description: 'Curated weights', lastUpdated: '2026-12-24T06:00:00Z', owner: { name: 'acme' }, items: [{ id: 'a' }] }],
+    },
+    'https://huggingface.co/api/models?sort=lastModified&direction=-1&limit=50&full=true&author=studio-org': {
+      body: [{ id: 'studio-org/small-chat', author: 'studio-org', lastModified: '2026-12-24T06:15:00Z' }],
+    },
+  });
+  const cols = await fetchSourceCandidates('huggingface', { queryType: 'collections', author: 'acme', search: 'local' }, { fetch });
+  assert.equal(cols.length, 1);
+  assert.equal(cols[0]!.url, 'https://huggingface.co/collections/acme/local-models-123');
+
+  const byAuthor = await fetchSourceCandidates('huggingface', { queryType: 'authors', search: 'studio-org' }, { fetch });
+  assert.equal(byAuthor.length, 1);
+  assert.equal(byAuthor[0]!.title, 'studio-org/small-chat');
+});

@@ -438,25 +438,39 @@ export function openNewsDb(dbPath: string) {
     return { newCount, duplicateCount };
   }
 
-  function listUnconsumedCandidates(principal: string, sourceIds?: string[]): StagedCandidate[] {
+  function claimUnconsumedCandidates(principal: string, runId: string, sourceIds?: string[]): StagedCandidate[] {
     const where = ['principal = ?', 'consumed_run_id is null'];
     const args: string[] = [principal];
     if (sourceIds?.length) {
       where.push(`source_id in (${sourceIds.map(() => '?').join(',')})`);
       args.push(...sourceIds);
     }
-    const rows = db.prepare(`select * from staged_candidates where ${where.join(' and ')} order by coalesce(published_at, discovered_at) desc`).all(...args) as Array<Record<string, unknown>>;
-    return rows.map((r) => ({
-      id: r.id as string, sourceId: r.source_id as string, sourceKind: r.source_kind as SourceKind, sourceName: r.source_name as string,
-      sourceItemId: r.source_item_id as string, dedupeKey: r.dedupe_key as string, title: r.title as string, url: r.url as string,
-      canonicalUrl: r.canonical_url as string | null, summary: r.summary as string | null, author: r.author as string | null,
-      version: r.version as string | null, publishedAt: r.published_at as string | null, discoveredAt: r.discovered_at as string,
-    }));
+    db.exec('begin immediate');
+    try {
+      const rows = db.prepare(`select * from staged_candidates where ${where.join(' and ')} order by coalesce(published_at, discovered_at) desc`).all(...args) as Array<Record<string, unknown>>;
+      const upd = db.prepare('update staged_candidates set consumed_run_id = ? where id = ? and principal = ? and consumed_run_id is null');
+      const claimed: StagedCandidate[] = [];
+      for (const r of rows) {
+        const id = r.id as string;
+        if (upd.run(runId, id, principal).changes === 0) continue;
+        claimed.push({
+          id, sourceId: r.source_id as string, sourceKind: r.source_kind as SourceKind, sourceName: r.source_name as string,
+          sourceItemId: r.source_item_id as string, dedupeKey: r.dedupe_key as string, title: r.title as string, url: r.url as string,
+          canonicalUrl: r.canonical_url as string | null, summary: r.summary as string | null, author: r.author as string | null,
+          version: r.version as string | null, publishedAt: r.published_at as string | null, discoveredAt: r.discovered_at as string,
+        });
+      }
+      db.exec('commit');
+      return claimed;
+    } catch (err) {
+      db.exec('rollback');
+      throw err;
+    }
   }
 
-  function markCandidatesConsumed(principal: string, ids: string[], runId: string): void {
-    const stmt = db.prepare('update staged_candidates set consumed_run_id = ? where id = ? and principal = ?');
-    for (const id of ids) stmt.run(runId, id, principal);
+  function releaseClaimedCandidates(principal: string, ids: string[], runId: string): void {
+    const stmt = db.prepare('update staged_candidates set consumed_run_id = null where id = ? and principal = ? and consumed_run_id = ?');
+    for (const id of ids) stmt.run(id, principal, runId);
   }
 
   function createRun(principal: string, opts: { triggeredBy: RunTrigger; automationId?: string | null; sourceIds: string[]; nowIso: string }): Run {
@@ -674,7 +688,7 @@ export function openNewsDb(dbPath: string) {
   return {
     getSource, createSource, listSources, listAllActiveSources, updateSource, setSourceStatus, deleteSource, recordSourcePoll,
     getInterestProfile, replaceInterestProfile,
-    stageCandidates, listUnconsumedCandidates, markCandidatesConsumed,
+    stageCandidates, claimUnconsumedCandidates, releaseClaimedCandidates,
     createRun, getRun, updateRun, listRuns,
     createReport, getReport, listReports,
     insertItems, getItem, listItems, updateItem, restoreItem, listRecentFeedback,
