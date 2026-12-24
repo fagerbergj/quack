@@ -1,0 +1,231 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { describe, expect, test } from 'vitest';
+import { fetchMock, useHarness } from '../../test-harness.ts';
+import { AbDiffPanel } from './AbDiffPanel.tsx';
+import { Evals } from './Evals.tsx';
+
+describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI', () => {
+  useHarness(() => ({
+      'GET /apps/eval/runs': {
+        runs: [
+          { id: 'r1', track: 'agent', suiteId: 's-ui', name: 'ui-v1', status: 'completed', gitSha: 'a1', subject: { track: 'agent', agent: 'designer', model: { provider: 'local', modelId: 'sonnet' } }, datasetId: 'ds-ui', datasetVersion: 2, repeat: 1, isBaseline: true, createdAt: '2026-12-20T00:00:00Z' },
+          { id: 'r2', track: 'agent', suiteId: 's-ui', name: 'ui-v1-b', status: 'completed', gitSha: 'a1', subject: { track: 'agent', agent: 'designer', model: { provider: 'local', modelId: 'gpt' } }, datasetId: 'ds-ui', datasetVersion: 1, repeat: 1, isBaseline: false, createdAt: '2026-12-19T00:00:00Z' },
+        ],
+      },
+      'GET /apps/eval/suites': {
+        suites: [{ id: 's-ui', name: 'UI & Mockups', track: 'agent', datasetId: 'ds-ui', datasetVersion: 'latest', defaultRepeat: 1, createdAt: '2026-12-01T00:00:00Z' }],
+      },
+      'GET /apps/eval/datasets': {
+        datasets: [{ id: 'ds-ui', name: 'ui-ds', track: 'agent', description: '', latestVersion: 2, draftCount: 0, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z' }],
+      },
+      'GET /apps/eval/models': {
+        models: [
+          { provider: 'local', modelId: 'sonnet', contextWindow: 262144 },
+          { provider: 'local', modelId: 'gpt', contextWindow: 262144 },
+        ],
+        rates: [],
+      },
+      'GET /agents': { agents: [] },
+      'GET /workflows': { workflows: [] },
+      'GET /apps/eval/arena/progress': { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 0, remainingPairs: 3, exhausted: false },
+      'GET /apps/eval/leaderboard': {
+        track: 'agent', mode: 'latest', minVotesForRating: 5, freshOnly: false,
+        freshnessSummary: { current: 1, stale: 1, missing: 0, total: 2 },
+        suites: [{ suiteId: 's-ui', name: 'UI & Mockups', datasetId: 'ds-ui', latestDatasetVersion: 2 }],
+        models: [
+          { rank: 1, modelKey: 'local/sonnet', modelLabel: 'local/sonnet', suitesCovered: 1, totalSuites: 1, passedTrials: 10, totalTrials: 10, passRate: 1, meanScore: 0.95, medianActiveMs: 1200, costPerTaskUsd: 0.01, tokensPerActiveSec: 88, cacheHitRate: 0.84, timeoutTrials: 0, humanWins: 8, humanTies: 1, humanLosses: 1, abWinRate: 0.85, paretoCost: true, paretoSpeed: true, suites: { 's-ui': { runId: 'r1', runName: 'ui-v1', passRate: 1, meanScore: 0.95, passedTrials: 10, totalTrials: 10, medianActiveMs: 1200, freshness: 'current', evaluatedDatasetVersion: 2, latestDatasetVersion: 2 } } },
+          { rank: 2, modelKey: 'local/gpt', modelLabel: 'local/gpt', suitesCovered: 1, totalSuites: 1, passedTrials: 8, totalTrials: 10, passRate: 0.8, meanScore: 0.82, medianActiveMs: 1600, costPerTaskUsd: 0.02, tokensPerActiveSec: 65, cacheHitRate: 0.65, timeoutTrials: 0, humanWins: 1, humanTies: 1, humanLosses: 1, abWinRate: 0.5, paretoCost: false, paretoSpeed: false, suites: { 's-ui': { runId: 'r2', runName: 'ui-v1-b', passRate: 0.8, meanScore: 0.82, passedTrials: 8, totalTrials: 10, medianActiveMs: 1600, freshness: 'stale', evaluatedDatasetVersion: 1, latestDatasetVersion: 2 } } },
+        ],
+        entries: [
+          {
+            modelId: 'local/sonnet', displayName: 'local/sonnet',
+            correctness: { passRate: 1, meanScore: 0.95, suiteCoverage: { coveredSuites: 1, totalSuites: 1, coverageRate: 1 }, trials: 10 },
+            systems: { medianActiveLatencyMs: 1200, tokensPerActiveSec: 88, cacheHitRate: 0.84, timeoutTrials: 0, timeoutRate: 0, costPerTaskUsd: 0.01 },
+            preference: { rating: 1580, ratingCi: { low: 1556, high: 1604 }, voteCount: 10, provisional: false, wins: 8, ties: 1, losses: 1, winRate: 0.85, meanMargin: 0.6, ratingMethod: 'bradley-terry' },
+            tasteAlignedJudge: { source: 'automated-judge', judgeModel: 'local/sonnet', judgeWinRate: 0.8, judgeVoteCount: 10, meanJudgeScore: 0.5, tasteProfileVersion: 2, tasteProfileScope: 'global', judgeRating: 1522, judgeRatingCi: null },
+            pareto: { isParetoOptimal: true, dominatedBy: [] },
+            freshnessSummary: { current: 1, stale: 0, missing: 0, total: 1 },
+            suites: [],
+          },
+          {
+            modelId: 'local/gpt', displayName: 'local/gpt',
+            correctness: { passRate: 0.8, meanScore: 0.82, suiteCoverage: { coveredSuites: 1, totalSuites: 1, coverageRate: 1 }, trials: 10 },
+            systems: { medianActiveLatencyMs: 1600, tokensPerActiveSec: 65, cacheHitRate: 0.65, timeoutTrials: 0, timeoutRate: 0, costPerTaskUsd: 0.02 },
+            preference: { rating: null, ratingCi: null, voteCount: 3, provisional: true, wins: 1, ties: 1, losses: 1, winRate: 0.5, meanMargin: 0, ratingMethod: 'bradley-terry' },
+            tasteAlignedJudge: null,
+            pareto: { isParetoOptimal: false, dominatedBy: ['local/sonnet'] },
+            freshnessSummary: { current: 0, stale: 1, missing: 0, total: 1 },
+            suites: [],
+          },
+        ],
+      },
+      'POST /apps/eval/baseline/refresh': {
+        jobId: 'base_1', status: 'running', mode: 'stale_and_missing', modelKeys: ['local/sonnet', 'local/gpt'], suiteIds: ['s-ui'],
+        plannedCount: 1, skippedCount: 1,
+        progress: { totalRuns: 1, completedRuns: 0, failedRuns: 0, runningRuns: 1, pendingRuns: 0 },
+        spawnedRunIds: ['r-new-1'], spawnedMatrixIds: [], concurrency: 4, error: null, createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z', completedAt: null,
+      },
+      'POST /apps/eval/baseline/refresh/base_1/cancel': {
+        jobId: 'base_1', status: 'cancelled', mode: 'stale_and_missing', modelKeys: ['local/sonnet', 'local/gpt'], suiteIds: ['s-ui'],
+        plannedCount: 1, skippedCount: 1,
+        progress: { totalRuns: 1, completedRuns: 0, failedRuns: 0, runningRuns: 0, pendingRuns: 1 },
+        spawnedRunIds: ['r-new-1'], spawnedMatrixIds: [], concurrency: 4, error: null, createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z', completedAt: '2026-12-24T00:01:00Z',
+      },
+      'POST /apps/eval/arena/next': {
+        pairToken: 'ap_ui_1', expiresAt: '2026-12-24T01:00:00Z', datasetId: 'ds-ui', caseId: 'UI-007',
+        prompt: 'Design a calm notification settings screen.',
+        exhausted: false,
+        sideA: { position: 'a', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/a/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/a/source', content: null, modality: 'ui' } },
+        sideB: { position: 'b', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/b/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/b/source', content: null, modality: 'ui' } },
+        progress: { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 0, remainingPairs: 3, exhausted: false },
+      },
+      'GET /apps/eval/arena/ap_ui_1/sides/a/source': { content: '<h1>Model A HTML</h1>', url: '/apps/eval/arena/ap_ui_1/sides/a/source?raw=1' },
+      'GET /apps/eval/arena/ap_ui_1/sides/b/source': { content: '<h1>Model B HTML</h1>', url: '/apps/eval/arena/ap_ui_1/sides/b/source?raw=1' },
+      'POST /apps/eval/arena/ap_ui_1/skip': {
+        skipped: true, pairToken: 'ap_ui_1',
+        progress: { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 1, remainingPairs: 2, exhausted: false },
+      },
+      'POST /apps/eval/arena/ap_ui_1/vote': {
+        preferenceId: 'pref_ui_1', score: 0.5, derivedWinner: 'b',
+        sideA: { position: 'a', modelId: 'local/gpt', runId: 'r2', trialId: 't2', stats: { passed: true, rubricScore: 3.7, latencyMs: 2120, tokensPerActiveSec: 49, cacheHitRate: 0.69 } },
+        sideB: { position: 'b', modelId: 'local/sonnet', runId: 'r1', trialId: 't1', stats: { passed: true, rubricScore: 4.8, latencyMs: 1470, tokensPerActiveSec: 82, cacheHitRate: 0.84 } },
+        progress: { eligiblePairs: 4, votedPairs: 2, skippedThisSession: 0, remainingPairs: 2, exhausted: false },
+      },
+      'GET /apps/eval/taste-profile': {
+        id: 'tp_4', scope: { type: 'global', suiteId: null }, version: 4, status: 'stale',
+        basedOnVoteCount: 12, pendingVoteCount: 3, lastSynthesizedAt: '2026-12-23T22:00:00Z',
+        guidance: 'Prefer calm UI and direct answers.',
+        traits: [
+          { id: 'tr_1', text: 'Calm UI over clutter', modalities: ['ui'], domains: ['ui'], pinned: true, origin: 'synthesized', importance: 'high', evidenceVoteIds: ['pref_ui_1'], createdAt: '2026-12-23T00:00:00Z', updatedAt: '2026-12-23T00:00:00Z' },
+        ],
+      },
+      'GET /apps/eval/taste-profile/traits/tr_1/evidence': {
+        traitId: 'tr_1',
+        data: [{ id: 'pref_ui_1', datasetId: 'ds-ui', caseId: 'UI-007', leftRunId: 'r2', rightRunId: 'r1', winner: 'right', score: 0.5, why: 'One clear Save button', blind: true }],
+        nextCursor: null,
+      },
+      'POST /apps/eval/taste-profile/traits': {
+        id: 'tr_2', text: 'Lead with takeaway', modalities: ['prose'], domains: [], pinned: false, origin: 'manual', importance: 'medium', evidenceVoteIds: [], createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z',
+      },
+      'GET /apps/eval/agreement': {
+        pairedCount: 20, humanCount: 20, llmCount: 40, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62,
+        confusionMatrix: { left: { left: 8, right: 1, tie: 1 }, right: { left: 1, right: 8, tie: 1 }, tie: { left: 0, right: 0, tie: 0 } },
+        byJudge: {},
+        tasteComparison: {
+          withoutTaste: { pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.58, expectedAgreement: 0.5, kappa: 0.18, confusionMatrix: { left: { left: 5, right: 4, tie: 1 }, right: { left: 3, right: 6, tie: 1 }, tie: { left: 0, right: 0, tie: 0 } } },
+          withTaste: { pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62, confusionMatrix: { left: { left: 8, right: 1, tie: 1 }, right: { left: 1, right: 8, tie: 1 }, tie: { left: 0, right: 0, tie: 0 } } },
+          deltaKappa: 0.44, deltaObservedAgreement: 0.23,
+        },
+      },
+  }));
+
+  test('renders 3-pillar leaderboard with BT rating, Provisional badge, dashed Judge signal, freshness banner, and baseline modal', async () => {
+    render(<Evals rows={undefined} />);
+    const table = await screen.findByRole('table', { name: '' }).catch(() => screen.getAllByRole('table')[0]!);
+    expect(within(table).getByText('1580')).toBeInTheDocument();
+    expect(within(table).getByText('± 24')).toBeInTheDocument();
+    expect(within(table).getByText('Provisional (<5 votes)')).toBeInTheDocument();
+    expect(within(table).getByText('1522')).toBeInTheDocument();
+
+    // Freshness banner opens Re-run baseline modal, starts job, and cancels cleanly.
+    expect(screen.getByText(/have stale or missing suite runs/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Re-run baseline' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/1 run to start · 1 up to date skipped/i)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start baseline run' }));
+
+    const progress = await screen.findByRole('status', { name: 'Baseline refresh progress' });
+    expect(within(progress).getByText(/1 planned · 1 skipped/)).toBeInTheDocument();
+    fireEvent.click(within(progress).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/baseline/refresh/base_1/cancel'))).toBe(true));
+  });
+
+  test('Blind Arena renders sandboxed UI iframes with synced viewport/theme/source controls and reveals stats on vote', async () => {
+    render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Arena/ }));
+
+    expect(await screen.findByText('Design a calm notification settings screen.')).toBeInTheDocument();
+    const iframes = document.querySelectorAll('iframe');
+    expect(iframes.length).toBe(2);
+    expect(iframes[0]!.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframes[0]!.getAttribute('src')).toContain('/apps/eval/arena/ap_ui_1/sides/a/preview');
+
+    // Synced Source toggle fetches token-scoped source.
+    fireEvent.click(screen.getByRole('button', { name: 'Source' }));
+    expect(await screen.findByText('<h1>Model A HTML</h1>')).toBeInTheDocument();
+    expect(screen.getByText('<h1>Model B HTML</h1>')).toBeInTheDocument();
+
+    // Pick Lean B (+0.5) and submit vote -> reveals identities & objective stats.
+    fireEvent.click(screen.getByRole('radio', { name: /Lean B/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
+    expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
+    expect(screen.getByText(/Model B — local\/sonnet/)).toBeInTheDocument();
+    expect(screen.getByText('Your pick')).toBeInTheDocument();
+  });
+
+  test('Taste Profile tab shows version, staleness banner, trait evidence, add trait form, and Judge Alignment baseline vs taste-aligned comparison', async () => {
+    render(<Evals rows={undefined} />);
+    fireEvent.click(await screen.findByRole('tab', { name: /Taste Profile/ }));
+
+    expect(await screen.findByText('Profile v4')).toBeInTheDocument();
+    expect(screen.getByText(/3 new Arena votes since v4/)).toBeInTheDocument();
+    expect(screen.getByText('Calm UI over clutter')).toBeInTheDocument();
+
+    // Expand anchor-vote evidence.
+    fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
+    expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
+
+    // Judge alignment shows baseline vs taste-aligned kappa comparison.
+    expect(screen.getByText('Baseline — no profile')).toBeInTheDocument();
+    expect(screen.getByText('Taste-aligned — with profile')).toBeInTheDocument();
+    expect(screen.getByText('0.18')).toBeInTheDocument();
+    expect(screen.getByText('0.62')).toBeInTheDocument();
+    expect(screen.getByText('+23 points vs baseline.')).toBeInTheDocument();
+  });
+
+  test('AbDiffPanel renders UI iframes with source toggle and skips unvoted Arena pairs with sessionKey on Next', async () => {
+    render(
+      <AbDiffPanel
+        datasetId="ds-ui"
+        baseRunId="r1"
+        candRunId="r2"
+        baseName="ui-v1"
+        candName="ui-v1-b"
+        queue={{
+          kind: 'arena',
+          comparisonId: 'cmp_1',
+          sessionKey: 'cmp_sess_1',
+          initialPair: {
+            pairToken: 'ap_ui_1',
+            datasetId: 'ds-ui',
+            caseId: 'UI-007',
+            prompt: 'Design a calm notification settings screen.',
+            exhausted: false,
+            sideA: { position: 'a', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/a/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/a/source', content: null, modality: 'ui' } },
+            sideB: { position: 'b', artifact: { kind: 'mockup', renderModality: 'html', mediaType: 'text/html', previewUrl: '/apps/eval/arena/ap_ui_1/sides/b/preview', sourceUrl: '/apps/eval/arena/ap_ui_1/sides/b/source', content: null, modality: 'ui' } },
+            progress: { eligiblePairs: 4, votedPairs: 1, skippedThisSession: 0, remainingPairs: 3, exhausted: false },
+          },
+        }}
+        onClose={() => {}}
+        onError={() => {}}
+      />,
+    );
+
+    const iframes = document.querySelectorAll('iframe');
+    expect(iframes.length).toBe(2);
+    expect(iframes[0]!.getAttribute('src')).toContain('/apps/eval/arena/ap_ui_1/sides/a/preview?raw=1');
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'View source' })[0]!);
+    expect(await screen.findByText('<h1>Model A HTML</h1>')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    await waitFor(() => {
+      const skipCall = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/ap_ui_1/skip'));
+      expect(skipCall).toBeTruthy();
+      expect((skipCall![1] as { body?: string }).body).toContain('cmp_sess_1');
+      const nextCall = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/arena/next'));
+      expect(nextCall).toBeTruthy();
+      expect((nextCall![1] as { body?: string }).body).toContain('cmp_sess_1');
+    });
+  });
+});

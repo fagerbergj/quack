@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import { Badge, Button, Field } from '../../ui/index.ts';
 import {
+  arenaNext,
+  arenaSkip,
+  arenaVote,
+  fetchArenaPairSources,
   getEvalSession,
   savePreference,
-  submitBlindVote,
   type AbSourceBreakdown,
   type AbWinner,
-  type BlindPairItem,
-  type BlindRevealIdentity,
+  type ArenaWinner,
+  type BlindArtifact,
+  type BlindPair,
   type BlindSlotPayload,
-  type BlindVoteReveal,
-  type BlindVoteWinner,
   type EvalSessionRecord,
 } from './api.ts';
 import { fmtPct } from './format.ts';
@@ -23,40 +25,25 @@ export type ReviewableCase = {
 };
 
 export type AbReviewQueue =
-  | { kind: 'server'; items: BlindPairItem[]; initialIndex: number; cases?: ReviewableCase[] }
+  | { kind: 'arena'; comparisonId: string; sessionKey?: string; initialPair: BlindPair; cases?: ReviewableCase[] }
   | { kind: 'client'; cases: ReviewableCase[]; initialIndex: number; initialSession?: { caseId: string; base: EvalSessionRecord; cand: EvalSessionRecord } };
 
+type RevealIdentity = { runId: string; runName: string; modelLabel: string; role: 'baseline' | 'candidate' };
 type VoteRecord = {
-  source: 'server' | 'client';
+  source: 'arena' | 'client';
   message: string;
-  revealed?: BlindVoteReveal['revealed'];
+  revealed?: { positionA: RevealIdentity; positionB: RevealIdentity };
 };
 
-type SlotView = {
-  slot: BlindSlotPayload;
-  identity?: BlindRevealIdentity;
-  runId?: string;
-};
+type SlotView = { slot: BlindSlotPayload; blindArtifact?: BlindArtifact; identity?: RevealIdentity; runId?: string };
 
-type QueueEntry = {
-  caseId: string;
-  title: string;
-  serverItem?: BlindPairItem;
-  reviewable?: ReviewableCase;
-};
-
-function queueLength(queue: AbReviewQueue): number {
-  return queue.kind === 'server' ? queue.items.length : queue.cases.length;
-}
-
-function queueEntryAt(queue: AbReviewQueue, index: number): QueueEntry {
-  if (queue.kind === 'server') {
-    const serverItem = queue.items[index];
-    const caseId = serverItem?.caseId ?? '';
-    return { caseId, title: serverItem?.title ?? '', serverItem, reviewable: queue.cases?.find((c) => c.caseId === caseId) };
-  }
-  const reviewable = queue.cases[index];
-  return { caseId: reviewable?.caseId ?? '', title: reviewable?.title ?? '', reviewable };
+function slotFromArenaContent(text: string | null): BlindSlotPayload {
+  return {
+    turns: 0,
+    outcome: { status: 'done' },
+    usage: { input: 0, cacheRead: 0, output: 0 },
+    artifacts: text ? { output: [{ version: 1, content: text }] } : {},
+  };
 }
 
 function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; showVerdict: boolean }) {
@@ -92,23 +79,70 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
   );
 }
 
-function ResponseCard({ label, view, showIdentity }: { label: string; view: SlotView; showIdentity: boolean }) {
-  const id = view.identity;
+function BlindUiPreview({ label, artifact, sourceText, view, onToggleView }: {
+  label: string; artifact: BlindArtifact; sourceText?: string; view: 'preview' | 'source'; onToggleView: () => void;
+}) {
+  const previewSrc = artifact.previewUrl
+    ? `${artifact.previewUrl}${artifact.previewUrl.includes('?') ? '&' : '?'}raw=1`
+    : '';
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center justify-between text-[11px] text-muted">
+        <span>{artifact.kind} preview</span>
+        <button type="button" onClick={onToggleView} className="cursor-pointer border-0 bg-transparent p-0 text-accent-ink underline">
+          {view === 'preview' ? 'View source' : 'View preview'}
+        </button>
+      </div>
+      {view === 'preview' && previewSrc ? (
+        <iframe
+          sandbox="allow-scripts"
+          src={previewSrc}
+          title={`Generated UI preview — ${label}`}
+          className="block h-[360px] w-full rounded-lg border border-line bg-white"
+        />
+      ) : (
+        <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-soft/40 p-2 font-mono text-[11px] text-ink">
+          {sourceText ?? 'Loading source…'}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+const isUiBlindArtifact = (art?: BlindArtifact): art is BlindArtifact =>
+  art?.renderModality === 'html' || art?.renderModality === 'a2ui';
+
+function ResponseCardHeader({ label, id, showIdentity, slot }: {
+  label: string; id?: RevealIdentity; showIdentity: boolean; slot: BlindSlotPayload;
+}) {
   const heading = showIdentity && id ? `${label} · ${id.runName}` : label;
   const showModel = Boolean(showIdentity && id?.modelLabel && id.modelLabel !== id.runName);
   return (
-    <div className="rounded-xl border border-line bg-surface p-3">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="font-semibold text-ink">{heading}</span>
-          {showIdentity && id && <Badge tone={id.role === 'candidate' ? 'info' : 'neutral'}>{id.role}</Badge>}
-          {showModel && id && <span className="font-mono text-[11px] text-muted">{id.modelLabel}</span>}
-        </div>
-        {showIdentity && (
-          <span className="tabular-nums text-[11px] text-muted">{view.slot.turns}t · {view.slot.usage.output} out</span>
-        )}
+    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="font-semibold text-ink">{heading}</span>
+        {showIdentity && id && <Badge tone={id.role === 'candidate' ? 'info' : 'neutral'}>{id.role}</Badge>}
+        {showModel && id && <span className="font-mono text-[11px] text-muted">{id.modelLabel}</span>}
       </div>
-      <ArtifactInspector slot={view.slot} showVerdict={showIdentity} />
+      {showIdentity && slot.turns > 0 && (
+        <span className="tabular-nums text-[11px] text-muted">{slot.turns}t · {slot.usage.output} out</span>
+      )}
+    </div>
+  );
+}
+
+function ResponseCard({ label, view, showIdentity, uiView, sourceText, onToggleUiView }: {
+  label: string; view: SlotView; showIdentity: boolean;
+  uiView?: 'preview' | 'source'; sourceText?: string; onToggleUiView?: () => void;
+}) {
+  return (
+    <div className="rounded-xl border border-line bg-surface p-3">
+      <ResponseCardHeader label={label} id={view.identity} showIdentity={showIdentity} slot={view.slot} />
+      {isUiBlindArtifact(view.blindArtifact) && onToggleUiView ? (
+        <BlindUiPreview label={label} artifact={view.blindArtifact} view={uiView ?? 'preview'} sourceText={sourceText} onToggleView={onToggleUiView} />
+      ) : (
+        <ArtifactInspector slot={view.slot} showVerdict={showIdentity} />
+      )}
     </div>
   );
 }
@@ -118,12 +152,8 @@ export function AbSummaryBadges({ ab, agreementLabel = 'Agree' }: { ab?: AbSourc
   const ag = ab.agreement;
   return (
     <>
-      {ab.human.total > 0 && (
-        <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>
-      )}
-      {ab.llm.total > 0 && (
-        <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>
-      )}
+      {ab.human.total > 0 && <Badge tone="neutral">Human {fmtPct(ab.human.winRate)} ({ab.human.wins}/{ab.human.ties}/{ab.human.losses})</Badge>}
+      {ab.llm.total > 0 && <Badge tone="info">LLM {fmtPct(ab.llm.winRate)} ({ab.llm.wins}/{ab.llm.ties}/{ab.llm.losses})</Badge>}
       {ag && (
         <Badge tone={ag.exactRate != null && ag.exactRate >= 0.8 ? 'success' : 'warning'}>
           {agreementLabel} {fmtPct(ag.exactRate)} (n={ag.overlap})
@@ -131,87 +161,6 @@ export function AbSummaryBadges({ ab, agreementLabel = 'Agree' }: { ab?: AbSourc
       )}
     </>
   );
-}
-
-function RunningAgreementBar({ ab }: { ab?: AbSourceBreakdown }) {
-  if (!ab || (!ab.human.total && !ab.llm.total && !ab.agreement)) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-xs tabular-nums">
-      <span className="font-medium text-ink-2">Running summary</span>
-      <AbSummaryBadges ab={ab} agreementLabel="Human–LLM agreement" />
-    </div>
-  );
-}
-
-function QueueHeader({ index, total, title, blind, canToggleBlind, onBlindChange, onPrev, onSkip, onNext, onClose }: {
-  index: number; total: number; title: string; blind: boolean; canToggleBlind: boolean;
-  onBlindChange: (v: boolean) => void; onPrev: () => void; onSkip: () => void; onNext: () => void; onClose: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <Badge tone="neutral">Case {index + 1} of {total}</Badge>
-        <span className="font-semibold text-ink">{title}</span>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
-          <input type="checkbox" checked={blind} disabled={!canToggleBlind} onChange={(e) => onBlindChange(e.target.checked)} />
-          Blind mode
-        </label>
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <Button size="sm" variant="ghost" disabled={index <= 0} onClick={onPrev}>Previous</Button>
-        <Button size="sm" variant="ghost" disabled={index >= total - 1} onClick={onSkip}>Skip</Button>
-        <Button size="sm" disabled={index >= total - 1} onClick={onNext}>Next</Button>
-        <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
-      </div>
-    </div>
-  );
-}
-
-function VoteActionBar({ note, onNote, disabled, votedMessage, onVote }: {
-  note: string; onNote: (v: string) => void; disabled: boolean; votedMessage?: string; onVote: (c: BlindVoteWinner) => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Field value={note} onChange={(e) => onNote(e.target.value)} placeholder="Optional preference note" className="min-w-44 flex-1 bg-surface text-xs" />
-      <div role="group" aria-label="Preference vote" className="flex items-center gap-1.5">
-        <Button disabled={disabled} onClick={() => onVote('a')}>Prefer A</Button>
-        <Button disabled={disabled} onClick={() => onVote('tie')}>Tie</Button>
-        <Button disabled={disabled} onClick={() => onVote('b')}>Prefer B</Button>
-      </div>
-      {votedMessage && <span role="status" className="font-medium text-accent-ink">{votedMessage}</span>}
-    </div>
-  );
-}
-
-function resolveSlots(opts: {
-  useServerBlind: boolean;
-  serverItem?: BlindPairItem;
-  voteRec?: VoteRecord;
-  loadedSessions?: { base: EvalSessionRecord; cand: EvalSessionRecord };
-  baseRunId: string;
-  candRunId: string;
-  baseName: string;
-  candName: string;
-  swapped: boolean;
-}): { slotA?: SlotView; slotB?: SlotView } {
-  if (opts.useServerBlind && opts.serverItem) {
-    return {
-      slotA: { slot: opts.serverItem.positionA, identity: opts.voteRec?.revealed?.positionA },
-      slotB: { slot: opts.serverItem.positionB, identity: opts.voteRec?.revealed?.positionB },
-    };
-  }
-  if (!opts.loadedSessions) return {};
-  const baseId: BlindRevealIdentity = { runId: opts.baseRunId, runName: opts.baseName, modelLabel: opts.baseName, role: 'baseline' };
-  const candId: BlindRevealIdentity = { runId: opts.candRunId, runName: opts.candName, modelLabel: opts.candName, role: 'candidate' };
-  const aIsCand = opts.voteRec?.source === 'client' && opts.voteRec.revealed
-    ? opts.voteRec.revealed.positionA.role === 'candidate'
-    : opts.swapped;
-  const aId = aIsCand ? candId : baseId;
-  const bId = aIsCand ? baseId : candId;
-  return {
-    slotA: { slot: aIsCand ? opts.loadedSessions.cand : opts.loadedSessions.base, identity: aId, runId: aId.runId },
-    slotB: { slot: aIsCand ? opts.loadedSessions.base : opts.loadedSessions.cand, identity: bId, runId: bId.runId },
-  };
 }
 
 function useSessionPair(
@@ -230,83 +179,146 @@ function useSessionPair(
     if (!needSessions || !caseInfo || cache[caseInfo.caseId]) return;
     let alive = true;
     Promise.all([getEvalSession(caseInfo.baselineSessionKey), getEvalSession(caseInfo.candidateSessionKey)])
-      .then(([base, cand]) => {
-        if (alive) setCache((prev) => ({ ...prev, [caseInfo.caseId]: { base, cand } }));
-      })
-      .catch((err) => {
-        if (alive) onError?.((err as Error).message);
-      });
+      .then(([base, cand]) => { if (alive) setCache((prev) => ({ ...prev, [caseInfo.caseId]: { base, cand } })); })
+      .catch((err) => { if (alive) onError?.((err as Error).message); });
     return () => { alive = false; };
   }, [needSessions, caseInfo, cache, onError]);
 
   return { pair, loading };
 }
 
-async function persistServerVote(pairToken: string, choice: BlindVoteWinner, note?: string): Promise<{ vote: VoteRecord; abBySource: AbSourceBreakdown }> {
-  const res = await submitBlindVote({ pairToken, winner: choice, note });
-  const message = choice === 'tie' ? 'Recorded tie' : `Recorded preference: ${res.revealed.winnerName ?? choice.toUpperCase()}`;
-  return { vote: { source: 'server', message, revealed: res.revealed }, abBySource: res.abBySource };
-}
-
-async function persistClientVote(
-  datasetId: string,
-  caseId: string,
-  choice: BlindVoteWinner,
-  blind: boolean,
-  slotA: SlotView,
-  slotB: SlotView,
-  note?: string,
-): Promise<{ vote: VoteRecord }> {
-  const winner: AbWinner = choice === 'tie' ? 'tie' : choice === 'a' ? 'left' : 'right';
-  await savePreference({ datasetId, caseId, leftRunId: slotA.runId!, rightRunId: slotB.runId!, winner, note, blind });
-  const winId = choice === 'tie' ? null : choice === 'a' ? slotA.identity! : slotB.identity!;
-  const message = winId ? `Recorded preference: ${winId.runName}` : 'Recorded tie';
+function resolveSlots(args: {
+  isArena: boolean;
+  arenaPair?: BlindPair;
+  voteRec?: VoteRecord;
+  loadedSessions?: { base: EvalSessionRecord; cand: EvalSessionRecord };
+  baseRunId: string;
+  candRunId: string;
+  baseName: string;
+  candName: string;
+  swapped: boolean;
+}): { slotA?: SlotView; slotB?: SlotView } {
+  if (args.isArena && args.arenaPair?.sideA && args.arenaPair.sideB) {
+    return {
+      slotA: { slot: slotFromArenaContent(args.arenaPair.sideA.artifact.content), blindArtifact: args.arenaPair.sideA.artifact, identity: args.voteRec?.revealed?.positionA },
+      slotB: { slot: slotFromArenaContent(args.arenaPair.sideB.artifact.content), blindArtifact: args.arenaPair.sideB.artifact, identity: args.voteRec?.revealed?.positionB },
+    };
+  }
+  if (!args.loadedSessions) return {};
+  const baseId: RevealIdentity = { runId: args.baseRunId, runName: args.baseName, modelLabel: args.baseName, role: 'baseline' };
+  const candId: RevealIdentity = { runId: args.candRunId, runName: args.candName, modelLabel: args.candName, role: 'candidate' };
+  const aId = args.swapped ? candId : baseId;
+  const bId = args.swapped ? baseId : candId;
   return {
-    vote: {
-      source: 'client',
-      message,
-      revealed: {
-        positionA: slotA.identity!,
-        positionB: slotB.identity!,
-        winnerRunId: winId?.runId ?? null,
-        winnerName: winId?.runName ?? null,
-        winnerModelLabel: winId?.modelLabel ?? null,
-      },
-    },
+    slotA: { slot: args.swapped ? args.loadedSessions.cand : args.loadedSessions.base, identity: aId, runId: aId.runId },
+    slotB: { slot: args.swapped ? args.loadedSessions.base : args.loadedSessions.cand, identity: bId, runId: bId.runId },
   };
 }
 
-async function persistVote(opts: {
-  choice: BlindVoteWinner;
-  note: string;
-  useServerBlind: boolean;
-  serverItem?: BlindPairItem;
-  datasetId: string;
-  caseId: string;
-  blind: boolean;
+function toRevealIdentity(side: { runId: string; modelId: string }, baseRunId: string, baseName: string, candName: string): RevealIdentity {
+  const isBase = side.runId === baseRunId;
+  return { runId: side.runId, runName: isBase ? baseName : candName, modelLabel: side.modelId, role: isBase ? 'baseline' : 'candidate' };
+}
+
+function voteMessage(choice: ArenaWinner, posA: RevealIdentity, posB: RevealIdentity): string {
+  if (choice === 'tie') return 'Recorded tie';
+  return `Recorded preference: ${choice === 'a' ? posA.runName : posB.runName}`;
+}
+
+async function persistAbVote(args: {
+  choice: ArenaWinner;
+  cleanNote?: string;
+  isArena: boolean;
+  pairToken?: string;
+  sessionKey: string;
   slotA?: SlotView;
   slotB?: SlotView;
-}): Promise<{ vote: VoteRecord; abBySource?: AbSourceBreakdown } | undefined> {
-  const cleanNote = opts.note.trim() || undefined;
-  if (opts.useServerBlind && opts.serverItem) return persistServerVote(opts.serverItem.pairToken, opts.choice, cleanNote);
-  if (!opts.slotA?.runId || !opts.slotB?.runId || !opts.slotA.identity || !opts.slotB.identity) return undefined;
-  return persistClientVote(opts.datasetId, opts.caseId, opts.choice, opts.blind, opts.slotA, opts.slotB, cleanNote);
-}
-
-function shouldUseServerBlind(entry: QueueEntry, voteRec: VoteRecord | undefined, blind: boolean): boolean {
-  if (voteRec) return voteRec.source === 'server';
-  return Boolean(entry.serverItem && (blind || !entry.reviewable));
-}
-
-function voteBarState(saving: boolean, voteRec: VoteRecord | undefined, alreadyVoted: boolean, ready: boolean) {
+  datasetId: string;
+  caseId: string;
+  baseRunId: string;
+  baseName: string;
+  candName: string;
+  blind: boolean;
+}): Promise<VoteRecord | null> {
+  if (args.isArena && args.pairToken) {
+    const score = args.choice === 'a' ? -1 : args.choice === 'b' ? 1 : 0;
+    const res = await arenaVote(args.pairToken, { score, why: args.cleanNote ?? null, sessionKey: args.sessionKey });
+    const positionA = toRevealIdentity(res.sideA, args.baseRunId, args.baseName, args.candName);
+    const positionB = toRevealIdentity(res.sideB, args.baseRunId, args.baseName, args.candName);
+    return { source: 'arena', message: voteMessage(args.choice, positionA, positionB), revealed: { positionA, positionB } };
+  }
+  if (!args.slotA?.runId || !args.slotB?.runId || !args.slotA.identity || !args.slotB.identity) return null;
+  const winner: AbWinner = args.choice === 'tie' ? 'tie' : args.choice === 'a' ? 'left' : 'right';
+  await savePreference({ datasetId: args.datasetId, caseId: args.caseId, leftRunId: args.slotA.runId, rightRunId: args.slotB.runId, winner, note: args.cleanNote, blind: args.blind });
   return {
-    disabled: saving || Boolean(voteRec) || alreadyVoted || !ready,
-    votedMessage: voteRec?.message ?? (alreadyVoted ? 'Already judged' : undefined),
+    source: 'client',
+    message: voteMessage(args.choice, args.slotA.identity, args.slotB.identity),
+    revealed: { positionA: args.slotA.identity, positionB: args.slotB.identity },
   };
+}
+
+function AbDiffHeader({ index, total, title, blind, blindDisabled, isClient, nextDisabled, onBlind, onPrev, onNext, onClose }: {
+  index: number; total: number; title: string; blind: boolean; blindDisabled: boolean;
+  isClient: boolean; nextDisabled: boolean;
+  onBlind: (v: boolean) => void; onPrev: () => void; onNext: () => void; onClose: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-2.5">
+        <Badge tone="neutral">Case {Math.min(index + 1, Math.max(1, total))} of {Math.max(1, total)}</Badge>
+        <span className="font-semibold text-ink">{title}</span>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
+          <input type="checkbox" checked={blind} disabled={blindDisabled} onChange={(e) => onBlind(e.target.checked)} />
+          Blind mode
+        </label>
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {isClient && <Button size="sm" variant="ghost" disabled={index <= 0} onClick={onPrev}>Previous</Button>}
+        <Button size="sm" disabled={nextDisabled} onClick={onNext}>Next</Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
+      </div>
+    </div>
+  );
+}
+
+function AbVoteControls({ note, disabled, voteRec, onNote, onVote }: {
+  note: string; disabled: boolean; voteRec?: VoteRecord;
+  onNote: (v: string) => void; onVote: (c: ArenaWinner) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Field value={note} onChange={(e) => onNote(e.target.value)} placeholder="Optional preference note" className="min-w-44 flex-1 bg-surface text-xs" />
+      <div role="group" aria-label="Preference vote" className="flex items-center gap-1.5">
+        <Button disabled={disabled} onClick={() => onVote('a')}>Prefer A</Button>
+        <Button disabled={disabled} onClick={() => onVote('tie')}>Tie</Button>
+        <Button disabled={disabled} onClick={() => onVote('b')}>Prefer B</Button>
+      </div>
+      {voteRec && <span role="status" className="font-medium text-accent-ink">{voteRec.message}</span>}
+    </div>
+  );
+}
+
+function derivePanelContext(queue: AbReviewQueue, arenaPair: BlindPair | undefined, index: number, blind: boolean) {
+  const isArena = queue.kind === 'arena' && Boolean(arenaPair && !arenaPair.exhausted && blind);
+  const clientCase = queue.kind === 'client' ? queue.cases[index] : queue.cases?.find((c) => c.caseId === arenaPair?.caseId);
+  const caseId = isArena ? (arenaPair?.caseId ?? '') : (clientCase?.caseId ?? '');
+  const title = isArena ? (arenaPair?.prompt ?? caseId) : (clientCase?.title ?? '');
+  const total = queue.kind === 'arena' ? (arenaPair?.progress.eligiblePairs ?? 1) : queue.cases.length;
+  const nextDisabled = queue.kind === 'client' ? index >= total - 1 : Boolean(arenaPair?.exhausted);
+  return { isArena, clientCase, caseId, title, total, nextDisabled };
+}
+
+function initialCoinsFor(queue: AbReviewQueue): Record<string, boolean> {
+  const firstId = queue.kind === 'client' ? queue.cases[queue.initialIndex]?.caseId : undefined;
+  return firstId ? { [firstId]: Math.random() < 0.5 } : {};
+}
+
+function hasAbSummary(ab?: AbSourceBreakdown): boolean {
+  return Boolean(ab && (ab.human.total > 0 || ab.llm.total > 0 || ab.agreement));
 }
 
 export function AbDiffPanel({
-  datasetId, baseRunId, candRunId, baseName, candName, queue, initialAb, onAbUpdate, onClose, onError,
+  datasetId, baseRunId, candRunId, baseName, candName, queue, initialAb, onClose, onError,
 }: {
   datasetId: string;
   baseRunId: string;
@@ -319,52 +331,70 @@ export function AbDiffPanel({
   onClose: () => void;
   onError: (m: string) => void;
 }) {
-  const total = queueLength(queue);
-  const [index, setIndex] = useState(() => Math.min(Math.max(0, queue.initialIndex), Math.max(0, total - 1)));
+  const [sessionKey] = useState(() => (queue.kind === 'arena' && queue.sessionKey ? queue.sessionKey : `cmp_${Math.random().toString(36).slice(2, 10)}`));
+  const [arenaPair, setArenaPair] = useState<BlindPair | undefined>(queue.kind === 'arena' ? queue.initialPair : undefined);
+  const [index, setIndex] = useState(() => (queue.kind === 'client' ? Math.max(0, queue.initialIndex) : 0));
   const [blind, setBlind] = useState(true);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [votes, setVotes] = useState<Record<string, VoteRecord>>({});
-  const [ab, setAb] = useState<AbSourceBreakdown | undefined>(initialAb);
-  const [coins, setCoins] = useState<Record<string, boolean>>(() => {
-    const firstId = queueEntryAt(queue, queue.initialIndex).caseId;
-    return firstId ? { [firstId]: Math.random() < 0.5 } : {};
-  });
+  const [coins, setCoins] = useState<Record<string, boolean>>(() => initialCoinsFor(queue));
+  const [uiView, setUiView] = useState<'preview' | 'source'>('preview');
+  const [uiSources, setUiSources] = useState<{ a?: string; b?: string }>({});
 
-  const entry = queueEntryAt(queue, index);
-  const voteRec = votes[entry.caseId];
-  const alreadyVoted = Boolean(entry.serverItem?.alreadyVoted);
-  const useServerBlind = shouldUseServerBlind(entry, voteRec, blind);
+  const ctx = derivePanelContext(queue, arenaPair, index, blind);
+  const voteRec = votes[ctx.caseId];
   const { pair: loadedSessions, loading } = useSessionPair(
-    entry.reviewable,
-    !useServerBlind && Boolean(entry.reviewable),
+    ctx.clientCase,
+    !ctx.isArena && Boolean(ctx.clientCase),
     queue.kind === 'client' ? queue.initialSession : undefined,
     onError,
   );
-
   const { slotA, slotB } = resolveSlots({
-    useServerBlind, serverItem: entry.serverItem, voteRec, loadedSessions,
-    baseRunId, candRunId, baseName, candName, swapped: blind && Boolean(coins[entry.caseId]),
+    isArena: ctx.isArena, arenaPair, voteRec, loadedSessions, baseRunId, candRunId, baseName, candName,
+    swapped: blind && Boolean(coins[ctx.caseId]),
   });
 
-  const moveTo = (nextIdx: number) => {
-    const clamped = Math.min(Math.max(0, nextIdx), Math.max(0, total - 1));
-    const nextId = queueEntryAt(queue, clamped).caseId;
+  const toggleUiView = async () => {
+    const nextView = uiView === 'preview' ? 'source' : 'preview';
+    setUiView(nextView);
+    if (nextView !== 'source' || !arenaPair?.pairToken || (uiSources.a && uiSources.b)) return;
+    try {
+      setUiSources(await fetchArenaPairSources(arenaPair.pairToken));
+    } catch (err) {
+      onError((err as Error).message);
+    }
+  };
+
+  const advance = async (delta: number) => {
+    if (queue.kind === 'arena') {
+      try {
+        if (!voteRec && arenaPair?.pairToken) await arenaSkip(arenaPair.pairToken, sessionKey);
+        setArenaPair(await arenaNext({ comparisonId: queue.comparisonId, sessionKey }));
+        setIndex((i) => i + 1);
+        setNote('');
+        setUiView('preview');
+        setUiSources({});
+      } catch (err) {
+        onError((err as Error).message);
+      }
+      return;
+    }
+    const clamped = Math.min(Math.max(0, index + delta), Math.max(0, ctx.total - 1));
+    const nextId = queue.cases[clamped]?.caseId;
     if (nextId && !(nextId in coins)) setCoins((prev) => ({ ...prev, [nextId]: Math.random() < 0.5 }));
     setIndex(clamped);
     setNote('');
   };
 
-  const vote = async (choice: BlindVoteWinner) => {
+  const vote = async (choice: ArenaWinner) => {
     setSaving(true);
     try {
-      const res = await persistVote({ choice, note, useServerBlind, serverItem: entry.serverItem, datasetId, caseId: entry.caseId, blind, slotA, slotB });
-      if (!res) return;
-      setVotes((prev) => ({ ...prev, [entry.caseId]: res.vote }));
-      if (res.abBySource) {
-        setAb(res.abBySource);
-        onAbUpdate?.(res.abBySource);
-      }
+      const rec = await persistAbVote({
+        choice, cleanNote: note.trim() || undefined, isArena: ctx.isArena, pairToken: arenaPair?.pairToken,
+        sessionKey, slotA, slotB, datasetId, caseId: ctx.caseId, baseRunId, baseName, candName, blind,
+      });
+      if (rec) setVotes((prev) => ({ ...prev, [ctx.caseId]: rec }));
     } catch (err) {
       onError((err as Error).message);
     } finally {
@@ -372,22 +402,22 @@ export function AbDiffPanel({
     }
   };
 
-  const showIdentity = useServerBlind ? Boolean(voteRec?.revealed) : (!blind || Boolean(voteRec));
+  const showIdentity = ctx.isArena ? Boolean(voteRec?.revealed) : (!blind || Boolean(voteRec));
   const ready = !loading && Boolean(slotA && slotB);
-  const voteUi = voteBarState(saving, voteRec, alreadyVoted, ready);
 
   return (
     <div role="region" aria-label="Side-by-side A/B diff" className="flex flex-col gap-3 rounded-xl border border-line bg-soft p-3.5 text-xs">
-      <QueueHeader
+      <AbDiffHeader
         index={index}
-        total={total}
-        title={entry.title}
+        total={ctx.total}
+        title={ctx.title}
         blind={blind}
-        canToggleBlind={queue.kind === 'client' || Boolean(entry.reviewable)}
-        onBlindChange={setBlind}
-        onPrev={() => moveTo(index - 1)}
-        onSkip={() => moveTo(index + 1)}
-        onNext={() => moveTo(index + 1)}
+        blindDisabled={queue.kind === 'arena' && !ctx.clientCase}
+        isClient={queue.kind === 'client'}
+        nextDisabled={ctx.nextDisabled}
+        onBlind={setBlind}
+        onPrev={() => void advance(-1)}
+        onNext={() => void advance(1)}
         onClose={onClose}
       />
 
@@ -395,20 +425,19 @@ export function AbDiffPanel({
         <p className="m-0 py-4 text-center text-muted">Loading case responses…</p>
       ) : (
         <div className="grid gap-2.5 md:grid-cols-2">
-          <ResponseCard label="Response A" view={slotA!} showIdentity={showIdentity} />
-          <ResponseCard label="Response B" view={slotB!} showIdentity={showIdentity} />
+          <ResponseCard label="Response A" view={slotA!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.a} onToggleUiView={() => void toggleUiView()} />
+          <ResponseCard label="Response B" view={slotB!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.b} onToggleUiView={() => void toggleUiView()} />
         </div>
       )}
 
-      <VoteActionBar
-        note={note}
-        onNote={setNote}
-        disabled={voteUi.disabled}
-        votedMessage={voteUi.votedMessage}
-        onVote={vote}
-      />
+      <AbVoteControls note={note} disabled={saving || Boolean(voteRec) || !ready} voteRec={voteRec} onNote={setNote} onVote={(c) => void vote(c)} />
 
-      <RunningAgreementBar ab={ab} />
+      {hasAbSummary(initialAb) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-xs tabular-nums">
+          <span className="font-medium text-ink-2">Running summary</span>
+          <AbSummaryBadges ab={initialAb} agreementLabel="Human–LLM agreement" />
+        </div>
+      )}
     </div>
   );
 }

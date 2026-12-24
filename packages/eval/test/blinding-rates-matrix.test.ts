@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inProcessFetch, type AppContext } from '@quack/sdk';
 import { createEvalApp } from '../src/index.ts';
-import type { BlindQueueResponse, BlindVoteReveal, EvalMatrix, EvalRun, ModelRate } from '../src/types.ts';
+import type { BlindPair, EvalMatrix, EvalRun, ModelRate, PostVoteReveal } from '../src/types.ts';
 
 function makeCtx(over: Partial<AppContext> = {}): AppContext {
   return {
@@ -231,54 +231,52 @@ test('server-enforced wire blinding hides run and model identities until vote, r
     });
 
     const cmp = (await req(app, 'POST', '/comparisons', { baselineRunId: baseRun.id, candidateRunId: candRun.id })).data as { id: string };
-    const queueRes = await req(app, 'GET', `/comparisons/${cmp.id}/blind-queue`);
-    assert.equal(queueRes.status, 200);
-    const queue = queueRes.data as BlindQueueResponse;
-    assert.equal(queue.totalCases, 2);
-    assert.equal(queue.votedCases, 0);
-    assert.equal(queue.items.length, 2);
+    // Removed legacy blind endpoints must return 404.
+    assert.equal((await req(app, 'GET', `/comparisons/${cmp.id}/blind-queue`)).status, 404);
+    assert.equal((await req(app, 'POST', '/ab/blind-pair', { leftRunId: baseRun.id, rightRunId: candRun.id, caseId: 'c1' })).status, 404);
+    assert.equal((await req(app, 'POST', '/ab/blind-vote', { pairToken: 'bp_1', winner: 'a' })).status, 404);
 
-    // Wire payload for items must NOT leak run IDs, session keys, or model names (ignoring the test fixture output text itself).
-    const metaOnly = JSON.stringify(queue.items.map(({ pairToken, caseId, title, alreadyVoted }) => ({ pairToken, caseId, title, alreadyVoted })));
+    // Arena next returns one blind pair with zero identity or objective-stat leakage on wire.
+    const nextRes = await req(app, 'POST', '/arena/next', { comparisonId: cmp.id, sessionKey: 'sess-1' });
+    assert.equal(nextRes.status, 200);
+    const pair = nextRes.data as BlindPair;
+    assert.equal(pair.exhausted, false);
+    assert.ok(pair.pairToken?.startsWith('ap_'));
+    assert.equal(pair.progress.eligiblePairs, 2);
+    assert.equal(pair.progress.votedPairs, 0);
+
+    const metaOnly = JSON.stringify({
+      pairToken: pair.pairToken, datasetId: pair.datasetId, caseId: pair.caseId,
+      sideA: { position: pair.sideA?.position, kind: pair.sideA?.artifact.kind, previewUrl: pair.sideA?.artifact.previewUrl, sourceUrl: pair.sideA?.artifact.sourceUrl },
+      sideB: { position: pair.sideB?.position, kind: pair.sideB?.artifact.kind, previewUrl: pair.sideB?.artifact.previewUrl, sourceUrl: pair.sideB?.artifact.sourceUrl },
+    });
     for (const secret of [baseRun.id, candRun.id, 'secret-base-alpha', 'secret-cand-beta', 'local/qwen', 'local/flash', 'eval:']) {
       assert.equal(metaOnly.includes(secret), false, `wire metadata leaked ${secret}`);
     }
-    assert.equal('sessionKey' in queue.items[0]!.positionA, false);
-    assert.equal('sessionKey' in queue.items[0]!.positionB, false);
 
-    // Item 0 used flips[0] = true (swapped: A = candRun, B = baseRun). Voting 'a' records candidate ('right') win.
-    const vote1 = await req(app, 'POST', '/ab/blind-vote', { pairToken: queue.items[0]!.pairToken, winner: 'a', note: 'clearer' });
-    assert.equal(vote1.status, 201);
-    const reveal1 = vote1.data as BlindVoteReveal;
-    assert.equal(reveal1.preference.blind, true);
-    assert.equal(reveal1.preference.leftRunId, baseRun.id);
-    assert.equal(reveal1.preference.rightRunId, candRun.id);
-    assert.equal(reveal1.preference.winner, 'right');
-    assert.equal(reveal1.revealed.positionA.runId, candRun.id);
-    assert.equal(reveal1.revealed.positionA.role, 'candidate');
-    assert.equal(reveal1.revealed.positionB.runId, baseRun.id);
-    assert.equal(reveal1.revealed.positionB.role, 'baseline');
-    assert.equal(reveal1.revealed.winnerRunId, candRun.id);
-    assert.equal(reveal1.agreement?.overlap, 1);
-    assert.equal(reveal1.agreement?.exactRate, 1);
+    // flips[0] = true (swapped: A = candRun, B = baseRun). Voting score -0.5 leans A (candRun).
+    const vote1 = await req(app, 'POST', `/arena/${pair.pairToken}/vote`, { score: -0.5, why: 'clearer', tags: ['clearer'] });
+    assert.equal(vote1.status, 200);
+    const reveal1 = vote1.data as PostVoteReveal;
+    assert.equal(reveal1.score, -0.5);
+    assert.equal(reveal1.derivedWinner, 'a');
+    assert.equal(reveal1.sideA.runId, candRun.id);
+    assert.equal(reveal1.sideA.modelId, 'local/flash');
+    assert.equal(reveal1.sideB.runId, baseRun.id);
+    assert.equal(reveal1.sideB.modelId, 'local/qwen');
+    assert.equal(reveal1.sideA.stats.passed, true);
+    assert.equal(reveal1.progress.votedPairs, 1);
 
-    // Double voting the same pairToken or refetching a fresh token for the already-judged case returns 409 Conflict.
-    const dup = await req(app, 'POST', '/ab/blind-vote', { pairToken: queue.items[0]!.pairToken, winner: 'b' });
-    assert.equal(dup.status, 409);
-    const refetched = (await req(app, 'GET', `/comparisons/${cmp.id}/blind-queue`)).data as BlindQueueResponse;
-    const votedItem = refetched.items.find((i) => i.caseId === 'c1')!;
-    assert.equal(votedItem.alreadyVoted, true);
-    const dupRefetched = await req(app, 'POST', '/ab/blind-vote', { pairToken: votedItem.pairToken, winner: 'b' });
-    assert.equal(dupRefetched.status, 409);
+    // Consumed pairToken returns 410 Gone on second vote.
+    const dup = await req(app, 'POST', `/arena/${pair.pairToken}/vote`, { score: 0.5 });
+    assert.equal(dup.status, 410);
 
-    // Standalone POST /ab/blind-pair also works and rejects bad winner values with 400.
-    const single = await req(app, 'POST', '/ab/blind-pair', { leftRunId: baseRun.id, rightRunId: candRun.id, caseId: 'c2' });
-    assert.equal(single.status, 201);
-    assert.match(single.data.pairToken, /^bp_/);
-    const badVote = await req(app, 'POST', '/ab/blind-vote', { pairToken: single.data.pairToken, winner: 'left' });
-    assert.equal(badVote.status, 400);
+    // Invalid score returns 422 Problem JSON.
+    const next2 = (await req(app, 'POST', '/arena/next', { comparisonId: cmp.id })).data as BlindPair;
+    const badVote = await req(app, 'POST', `/arena/${next2.pairToken}/vote`, { score: 2 });
+    assert.equal(badVote.status, 422);
 
-    // Existing POST /preferences continues to work unchanged.
+    // Existing POST /preferences continues to work with winner and/or score.
     const legacy = await req(app, 'POST', '/preferences', {
       datasetId: dsId, caseId: 'c2', leftRunId: baseRun.id, rightRunId: candRun.id, winner: 'tie', blind: false,
     });

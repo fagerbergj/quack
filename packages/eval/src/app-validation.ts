@@ -6,11 +6,19 @@ import { safeDecode, serviceHttp, tooLarge, type AppContext } from '@quack/sdk';
 import type { EvalStore } from './store.ts';
 import type { EnvironmentProfile, EvalSubject, EvalTrack, ModelRate } from './types.ts';
 
-export class BadRequest extends Error {}
-export class NotFound extends Error {}
-export class Conflict extends Error {}
-export class UnprocessableEntity extends Error {}
-export class TooLarge extends Error {}
+export class EvalHttpError extends Error {
+  readonly code?: string;
+  constructor(message = '', code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+export class BadRequest extends EvalHttpError {}
+export class NotFound extends EvalHttpError {}
+export class Conflict extends EvalHttpError {}
+export class Gone extends EvalHttpError {}
+export class UnprocessableEntity extends EvalHttpError {}
+export class TooLarge extends EvalHttpError {}
 
 const http = serviceHttp();
 export const { send } = http;

@@ -207,6 +207,8 @@ describe('Evals', () => {
     'POST /apps/eval/matrix': { runs: [RUNS[0]] },
     'POST /apps/eval/preferences': { id: 'pref_1', datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: true, createdAt: '2026-11-28T02:00:00Z' },
     'POST /apps/eval/ab': { judgeModel: 'local/qwen', evaluated: 2, skipped: 0, errors: 0, winsLeft: 0, winsRight: 1, ties: 1, positionSplits: 1, winRateRight: 0.75 },
+    'GET /apps/eval/arena/progress': { eligiblePairs: 0, votedPairs: 0, skippedThisSession: 0, remainingPairs: 0, exhausted: true },
+    'GET /apps/eval/taste-profile': { id: 'tp1', scope: { type: 'global', suiteId: null }, version: 1, status: 'fresh', basedOnVoteCount: 0, pendingVoteCount: 0, lastSynthesizedAt: null, guidance: '', traits: [] },
     'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': {
       sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' },
       usage: { input: 400, cacheRead: 100, output: 90 },
@@ -409,7 +411,7 @@ describe('Evals', () => {
     const desktopTable = within(leaderboardSection).getByRole('table');
     expect(within(desktopTable).getByText('local/qwen4-35b')).toBeInTheDocument();
     expect(within(desktopTable).getByText('Leader')).toBeInTheDocument();
-    expect(within(desktopTable).getByText('80% (32/0/8)')).toBeInTheDocument();
+    expect(within(desktopTable).getByText('80% · 40')).toBeInTheDocument();
 
     const mobileCards = within(leaderboardSection).getByRole('list', { name: 'Model rankings' });
     expect(within(mobileCards).getByText('local/qwen4-35b')).toBeInTheDocument();
@@ -683,7 +685,7 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toMatchObject({ inputPerMillion: 4.5, outputPerMillion: 12 }));
   });
 
-  test('ComparisonView Start blind review runs sequential server-blinded queue with multi-turn artifacts, reveal, and Human-LLM agreement', async () => {
+  test('ComparisonView Start blind review uses Arena next/vote endpoints, reveals model identities, and steps through pairs', async () => {
     routes['POST /apps/eval/comparisons'] = {
       ...REPORT,
       cases: [
@@ -691,57 +693,31 @@ describe('Evals', () => {
         { caseId: 'c2', title: 'Case Two', status: 'improved', baselinePassRate: 0, candidatePassRate: 1, baselineSessionKey: 'eval:r1:c2:0', candidateSessionKey: 'eval:r2:c2:0', baselineActiveMs: 150, candidateActiveMs: 110 },
       ],
     };
-    routes['GET /apps/eval/comparisons/cmp1/blind-queue'] = {
-      comparisonId: 'cmp1',
-      datasetId: 'ds1',
-      totalCases: 2,
-      votedCases: 0,
-      abBySource: REPORT.abBySource,
-      items: [
-        {
-          pairToken: 'bp_tok_1',
-          caseId: 'c1',
-          title: 'Case One',
-          alreadyVoted: false,
-          positionA: {
-            turns: 3, outcome: { status: 'done' }, usage: { input: 300, cacheRead: 0, output: 80 },
-            artifacts: {
-              'github.review': [
-                { version: 1, content: 'Draft v1 review' },
-                { version: 2, content: 'Final v2 review' },
-              ],
-            },
-          },
-          positionB: {
-            turns: 2, outcome: { status: 'done' }, usage: { input: 250, cacheRead: 0, output: 60 },
-            artifacts: { 'github.review': [{ version: 1, content: 'Alternative review' }] },
-          },
-        },
-        {
-          pairToken: 'bp_tok_2',
-          caseId: 'c2',
-          title: 'Case Two',
-          alreadyVoted: false,
-          positionA: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 40 }, artifacts: { 'github.review': [{ version: 1, content: 'Case 2 side A' }] } },
-          positionB: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 45 }, artifacts: { 'github.review': [{ version: 1, content: 'Case 2 side B' }] } },
-        },
-      ],
+    let nextCalls = 0;
+    routes['POST /apps/eval/arena/next'] = () => {
+      nextCalls++;
+      if (nextCalls === 1) {
+        return {
+          pairToken: 'ap_tok_1', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c1', prompt: 'Case One',
+          exhausted: false,
+          sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Final v2 review' } },
+          sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Alternative review' } },
+          progress: { eligiblePairs: 2, votedPairs: 0, remainingPairs: 2, exhausted: false },
+        };
+      }
+      return {
+        pairToken: 'ap_tok_2', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c2', prompt: 'Case Two',
+        exhausted: false,
+        sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Case 2 side A' } },
+        sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Case 2 side B' } },
+        progress: { eligiblePairs: 2, votedPairs: 1, remainingPairs: 1, exhausted: false },
+      };
     };
-    routes['POST /apps/eval/ab/blind-vote'] = {
-      preference: { id: 'pref_b1', datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'right', blind: true },
-      revealed: {
-        positionA: { runId: 'r2', runName: 'cand-v2', modelLabel: 'local/qwen-cand', role: 'candidate' },
-        positionB: { runId: 'r1', runName: 'base-v1', modelLabel: 'local/qwen-base', role: 'baseline' },
-        winnerRunId: 'r2',
-        winnerName: 'cand-v2',
-        winnerModelLabel: 'local/qwen-cand',
-      },
-      abBySource: {
-        human: { wins: 2, ties: 0, losses: 0, total: 2, winRate: 1 },
-        llm: { wins: 3, ties: 1, losses: 0, total: 4, winRate: 0.875 },
-        agreement: { overlap: 2, exactMatches: 2, exactRate: 1, directionalOverlap: 2, directionalMatches: 2, directionalRate: 1 },
-        judges: [],
-      },
+    routes['POST /apps/eval/arena/ap_tok_1/vote'] = {
+      preferenceId: 'pref_b1', score: -1, derivedWinner: 'a',
+      sideA: { position: 'a', modelId: 'local/qwen-cand', runId: 'r2', trialId: 't2', stats: { passed: true, rubricScore: 0.9, latencyMs: 140, tokensPerActiveSec: 80, cacheHitRate: 0.7 } },
+      sideB: { position: 'b', modelId: 'local/qwen-base', runId: 'r1', trialId: 't1', stats: { passed: true, rubricScore: 0.8, latencyMs: 120, tokensPerActiveSec: 70, cacheHitRate: 0.6 } },
+      progress: { eligiblePairs: 2, votedPairs: 1, remainingPairs: 1, exhausted: false },
     };
 
     render(<Evals rows={undefined} />);
@@ -756,32 +732,22 @@ describe('Evals', () => {
     expect(within(panel).getByText('Response A')).toBeInTheDocument();
     expect(within(panel).getByText('Response B')).toBeInTheDocument();
     expect(within(panel).queryByText(/cand-v2/)).toBeNull();
-    // Both revisions of multi-turn artifact are inspectable.
     expect(within(panel).getByText('Final v2 review')).toBeInTheDocument();
-    expect(within(panel).getByText('Draft v1 review')).toBeInTheDocument();
 
-    // Vote Prefer A -> calls server blind-vote, reveals model identities + agreement summary.
     fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/ab/blind-vote')).toEqual({ pairToken: 'bp_tok_1', winner: 'a' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual(
+      expect.objectContaining({ score: -1, why: null, sessionKey: expect.stringMatching(/^cmp_/) }),
+    ));
     expect(await within(panel).findByText('Response A · cand-v2')).toBeInTheDocument();
     expect(within(panel).getByText('Response B · base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('local/qwen-cand')).toBeInTheDocument();
-    expect(within(panel).getByText('Human–LLM agreement 100% (n=2)')).toBeInTheDocument();
 
-    // Step through queue with Next / Previous and verify Skip advances too.
     fireEvent.click(within(panel).getByRole('button', { name: 'Next' }));
-    expect(within(panel).getByText('Case 2 of 2')).toBeInTheDocument();
-    expect(within(panel).getByText('Case 2 side A')).toBeInTheDocument();
-    expect(within(panel).getByRole('button', { name: 'Prefer A' })).toBeEnabled();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Previous' }));
-    expect(within(panel).getByText('Case 1 of 2')).toBeInTheDocument();
-    expect(within(panel).getByRole('button', { name: 'Prefer A' })).toBeDisabled();
-    fireEvent.click(within(panel).getByRole('button', { name: 'Skip' }));
-    expect(within(panel).getByText('Case 2 of 2')).toBeInTheDocument();
+    expect(await within(panel).findByText('Case 2 side A')).toBeInTheDocument();
   });
 
-  test('Start blind review falls back cleanly to client queue when blind-queue endpoint is unavailable and supports blind-mode toggle', async () => {
-    routes['GET /apps/eval/comparisons/cmp1/blind-queue'] = new Fail(404, { detail: 'not found' });
+  test('Start blind review falls back cleanly to client queue when Arena returns exhausted and supports blind-mode toggle', async () => {
+    routes['POST /apps/eval/arena/next'] = { exhausted: true, progress: { eligiblePairs: 0, votedPairs: 0, remainingPairs: 0, exhausted: true } };
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     await screen.findByText('judge-suite');
@@ -793,45 +759,24 @@ describe('Evals', () => {
     expect(await within(panel).findByText('Base review body')).toBeInTheDocument();
     expect(within(panel).getByText('Response A')).toBeInTheDocument();
 
-    // Toggling blind mode off reveals run names immediately.
     fireEvent.click(within(panel).getByLabelText('Blind mode'));
     expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('Response B · cand-v2')).toBeInTheDocument();
   });
 
-  test('unblinding a server-swapped item before voting keeps Response A label aligned with Response A content and disables alreadyVoted items', async () => {
+  test('unblinding a server-swapped Arena item before voting keeps Response A aligned with client base content', async () => {
     routes['POST /apps/eval/comparisons'] = {
       ...REPORT,
       cases: [
         { caseId: 'c1', title: 'Case One', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 },
-        { caseId: 'c2', title: 'Case Two', status: 'improved', baselinePassRate: 0, candidatePassRate: 1, baselineSessionKey: 'eval:r1:c2:0', candidateSessionKey: 'eval:r2:c2:0', baselineActiveMs: 150, candidateActiveMs: 110 },
       ],
     };
-    routes['GET /apps/eval/comparisons/cmp1/blind-queue'] = {
-      comparisonId: 'cmp1',
-      datasetId: 'ds1',
-      totalCases: 2,
-      votedCases: 1,
-      abBySource: REPORT.abBySource,
-      items: [
-        {
-          // Server swapped A=candidate, B=baseline while unblinded client shows A=baseline, B=candidate.
-          pairToken: 'bp_swapped_1',
-          caseId: 'c1',
-          title: 'Case One',
-          alreadyVoted: false,
-          positionA: { turns: 4, outcome: { status: 'done' }, usage: { input: 500, cacheRead: 200, output: 120 }, artifacts: { 'github.review': [{ version: 1, content: 'Server-swapped cand content' }] } },
-          positionB: { turns: 3, outcome: { status: 'done' }, usage: { input: 400, cacheRead: 100, output: 90 }, artifacts: { 'github.review': [{ version: 1, content: 'Server-swapped base content' }] } },
-        },
-        {
-          pairToken: 'bp_already_2',
-          caseId: 'c2',
-          title: 'Case Two',
-          alreadyVoted: true,
-          positionA: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 40 }, artifacts: { 'github.review': [{ version: 1, content: 'Already judged A' }] } },
-          positionB: { turns: 1, outcome: { status: 'done' }, usage: { input: 100, cacheRead: 0, output: 45 }, artifacts: { 'github.review': [{ version: 1, content: 'Already judged B' }] } },
-        },
-      ],
+    routes['POST /apps/eval/arena/next'] = {
+      pairToken: 'ap_swapped_1', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c1', prompt: 'Case One',
+      exhausted: false,
+      sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Server-swapped cand content' } },
+      sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Server-swapped base content' } },
+      progress: { eligiblePairs: 1, votedPairs: 0, remainingPairs: 1, exhausted: false },
     };
 
     render(<Evals rows={undefined} />);
@@ -844,25 +789,15 @@ describe('Evals', () => {
     const panel = await screen.findByRole('region', { name: 'Side-by-side A/B diff' });
     expect(within(panel).getByText('Server-swapped cand content')).toBeInTheDocument();
 
-    // Unblind before voting -> switches to client slots (A=base-v1/Base review body, B=cand-v2/LGTM review body).
     fireEvent.click(within(panel).getByLabelText('Blind mode'));
     expect(await within(panel).findByText('Base review body')).toBeInTheDocument();
     expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
 
-    // Vote on the unblinded item -> Response A MUST stay base-v1 with Base review body (not revert to server-swapped cand content).
     fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: false }));
     expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('Base review body')).toBeInTheDocument();
     expect(within(panel).queryByText('Server-swapped cand content')).toBeNull();
-
-    // Stepping to alreadyVoted item disables voting and shows "Already judged".
-    fireEvent.click(within(panel).getByRole('button', { name: 'Next' }));
-    expect(within(panel).getByText('Case 2 of 2')).toBeInTheDocument();
-    expect(within(panel).getByRole('status')).toHaveTextContent('Already judged');
-    expect(within(panel).getByRole('button', { name: 'Prefer A' })).toBeDisabled();
-    expect(within(panel).getByRole('button', { name: 'Tie' })).toBeDisabled();
-    expect(within(panel).getByRole('button', { name: 'Prefer B' })).toBeDisabled();
   });
 
   test('RunList renders Mallard Meter progress bars with trial counts and pass-so-far for running and queued arms', async () => {

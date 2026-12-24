@@ -6,6 +6,9 @@ export { addTokens, emptyTokens, estimateCost, median, modelKey, percentile, pri
 export { compareRuns, renderComparisonMarkdown, summarizeRun } from './compare.ts';
 export { combineSwappedVerdicts, computeAbAgreement, dedupeAbPreferences, runBlindAbJudge, summarizeAbBySource, type BlindAbDeps, type BlindAbRequest } from './ab-judge.ts';
 export { computeAgreement } from './agreement.ts';
+export { computeBradleyTerryRatings, deriveArenaWinner } from './bradley-terry.ts';
+export { compileTasteGuidance, type TasteSynthesizer } from './taste-profile.ts';
+export type { VisualCapture, VisualRenderer } from './visual-render.ts';
 export { classifyTrialFailure, computePassRateStats, mcnemarPValue, repeatReliability, summarizeFailures, wilsonInterval } from './stats.ts';
 export { buildDashboard, subjectLabel } from './dashboard.ts';
 export { buildLeaderboard } from './leaderboard.ts';

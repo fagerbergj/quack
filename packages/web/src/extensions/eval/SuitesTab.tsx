@@ -194,24 +194,46 @@ function suiteSubtitle(suite: EvalSuite, run: EvalRun | undefined, isBaseline: b
   return parts.join(' · ');
 }
 
-export function SuiteScorecard({ suites, runs, onOpen }: { suites: EvalSuite[]; runs: EvalRun[]; onOpen: (suiteId: string) => void }) {
+export function SuiteScorecard({ suites, runs, datasets = [], onOpen, onRerunStale }: {
+  suites: EvalSuite[];
+  runs: EvalRun[];
+  datasets?: Dataset[];
+  onOpen: (suiteId: string) => void;
+  onRerunStale?: (suiteId: string) => void;
+}) {
   if (suites.length === 0) return <EmptyState title="No suites yet." />;
   return (
     <ListCard>
       {suites.map((s) => {
         const { run, isBaseline } = standingRun(s, runs);
         const sub = suiteSubtitle(s, run, isBaseline);
+        const latestVer = Math.max(1, datasets.find((d) => d.id === s.datasetId)?.latestVersion ?? (typeof s.datasetVersion === 'number' ? s.datasetVersion : 1));
+        const suiteRuns = runsForSuite(runs, s).filter((r) => r.status === 'completed');
+        const modelsCurrent = new Set(suiteRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => subjectModel(r.subject) ?? r.id)).size;
+        const modelsAll = new Set(suiteRuns.map((r) => subjectModel(r.subject) ?? r.id)).size;
+        const staleCount = Math.max(0, modelsAll - modelsCurrent);
         return (
-          <li key={s.id}>
-            <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 w-full cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
+          <li key={s.id} className="flex items-center gap-2 pr-3">
+            <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
               <RunStatus run={run} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span title={s.name} className="truncate text-[15px] font-semibold text-ink">{s.name}</span>
+                <span className="flex items-center gap-2">
+                  <span title={s.name} className="truncate text-[15px] font-semibold text-ink">{s.name}</span>
+                  <span className="font-mono text-[11px] text-muted">v{latestVer}</span>
+                  {modelsAll > 0 && (
+                    <span className={`text-[11px] ${staleCount > 0 ? 'font-medium text-warning' : 'text-muted'}`}>
+                      {modelsCurrent}/{modelsAll} current{staleCount > 0 ? ` · ${staleCount} stale` : ''}
+                    </span>
+                  )}
+                </span>
                 <span title={sub} className="truncate text-[12.5px] text-muted tabular-nums">{sub}</span>
               </span>
               <ScoreColumn run={run} />
               <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
             </button>
+            {staleCount > 0 && onRerunStale && (
+              <Button size="sm" onClick={() => onRerunStale(s.id)}>Re-run stale</Button>
+            )}
           </li>
         );
       })}

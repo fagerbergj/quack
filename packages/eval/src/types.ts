@@ -452,9 +452,19 @@ export type RunEvent = {
 export type CheckOutcome = CheckResult;
 
 export type AbWinner = 'left' | 'right' | 'tie';
+export type ArenaWinner = 'a' | 'b' | 'tie';
 export type AbSource = 'human' | 'llm';
 export type AbPositionOutcome = 'left' | 'right' | 'tie' | 'lean_left' | 'lean_right' | 'position_split';
+export type VerdictPositionOutcome = 'consistent' | 'flipped' | 'both-tie' | 'mixed';
 export type AbSlotChoice = 'A' | 'B' | 'TIE';
+export type Modality = 'ui' | 'prose' | 'code' | 'analysis';
+export type TraitModality = 'all' | Modality;
+export type ArtifactKind = 'text' | 'markdown' | 'html' | 'mockup' | 'a2ui' | 'code' | 'analysis';
+export type RenderModality = 'text' | 'html' | 'a2ui' | 'code';
+export type TasteScopeType = 'global' | 'suite';
+export type JudgeKind = 'llm' | 'classifier';
+export type EvaluationMode = 'auto' | 'text' | 'visual';
+export type Freshness = 'current' | 'stale' | 'missing';
 
 export type AbPreference = {
   id: string;
@@ -463,11 +473,21 @@ export type AbPreference = {
   leftRunId: string;
   rightRunId: string;
   winner: AbWinner;
+  score?: number | null;
+  why?: string | null;
   note?: string;
+  tags?: string[];
   blind: boolean;
   source?: AbSource;
   judgeModel?: string;
-  positionOutcome?: AbPositionOutcome;
+  judgeKind?: JudgeKind | null;
+  positionOutcome?: AbPositionOutcome | VerdictPositionOutcome;
+  modality?: Modality;
+  artifactKind?: ArtifactKind;
+  tasteProfileVersion?: number | null;
+  tasteProfileScope?: TasteScopeType | null;
+  resolver?: string | null;
+  sessionKey?: string | null;
   createdAt: string;
 };
 
@@ -492,51 +512,192 @@ export type AbSourceBreakdown = {
   judges: AbJudgeTally[];
 };
 
-export type BlindVoteWinner = 'a' | 'b' | 'tie';
-
-export type BlindSlotPayload = {
-  turns: number;
-  outcome: { status: string; reason?: string };
-  usage: { input: number; cacheRead: number; output: number };
-  artifacts: Record<string, Array<{ version: number; content: string; verdict?: JsonObject | null }>>;
+export type BlindArtifact = {
+  kind: ArtifactKind;
+  renderModality: RenderModality;
+  mediaType?: string;
+  previewUrl: string | null;
+  sourceUrl: string | null;
+  content: string | null;
+  modality?: Modality;
 };
 
-export type BlindPairItem = {
-  pairToken: string;
-  caseId: string;
-  title: string;
-  positionA: BlindSlotPayload;
-  positionB: BlindSlotPayload;
-  alreadyVoted?: boolean;
+export type BlindSide = {
+  position: 'a' | 'b';
+  artifact: BlindArtifact;
 };
 
-export type BlindQueueResponse = {
-  comparisonId: string;
-  datasetId: string;
-  totalCases: number;
-  votedCases: number;
-  items: BlindPairItem[];
-  abBySource: AbSourceBreakdown;
+export type ArenaProgress = {
+  eligiblePairs: number;
+  votedPairs: number;
+  skippedThisSession: number;
+  remainingPairs: number;
+  exhausted: boolean;
+  sessionKey: string | null;
+  votesByModality: Record<string, number>;
+  meanAbsScore: number | null;
+  tieRate: number | null;
+  computedAt: string;
 };
 
-export type BlindRevealIdentity = {
+export type BlindPair = {
+  pairToken?: string;
+  expiresAt?: string;
+  datasetId?: string;
+  caseId?: string;
+  prompt?: string;
+  sideA?: BlindSide;
+  sideB?: BlindSide;
+  exhausted: boolean;
+  progress: ArenaProgress;
+};
+
+export type SideStats = {
+  passed: boolean;
+  rubricScore: number | null;
+  latencyMs: number | null;
+  tokensPerActiveSec: number | null;
+  cacheHitRate: number | null;
+};
+
+export type RevealedSide = {
+  position: 'a' | 'b';
+  modelId: string;
   runId: string;
-  runName: string;
-  modelLabel: string;
-  role: 'baseline' | 'candidate';
+  trialId: string | null;
+  artifact?: BlindArtifact;
+  stats: SideStats;
 };
 
-export type BlindVoteReveal = {
-  preference: AbPreference;
-  revealed: {
-    positionA: BlindRevealIdentity;
-    positionB: BlindRevealIdentity;
-    winnerRunId: string | null;
-    winnerName: string | null;
-    winnerModelLabel: string | null;
+export type PostVoteReveal = {
+  preferenceId: string;
+  score: number;
+  derivedWinner: ArenaWinner;
+  sideA: RevealedSide;
+  sideB: RevealedSide;
+  progress: ArenaProgress;
+};
+
+export type ArenaStats = {
+  totalVotes: number;
+  distribution: { strongA: number; slightA: number; tie: number; slightB: number; strongB: number };
+  meanAbsScore: number | null;
+  tieRate: number | null;
+  votesByModality: Record<string, number>;
+  perModel: Array<{ modelId: string; votes: number; wins: number; ties: number; losses: number; meanMargin: number | null }>;
+};
+
+export type TasteProfileScope = {
+  type: TasteScopeType;
+  suiteId?: string | null;
+};
+
+export type TasteTrait = {
+  id: string;
+  text: string;
+  modalities: TraitModality[];
+  domains: string[];
+  pinned: boolean;
+  origin: 'synthesized' | 'manual' | 'edited';
+  importance: 'low' | 'medium' | 'high';
+  evidenceVoteIds: string[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TasteProfile = {
+  id: string;
+  scope: TasteProfileScope;
+  version: number;
+  status: 'fresh' | 'stale';
+  basedOnVoteCount: number;
+  pendingVoteCount: number;
+  lastSynthesizedAt: string | null;
+  guidance: string;
+  traits: TasteTrait[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TasteProfileVersionSummary = {
+  version: number;
+  scope: TasteProfileScope;
+  basedOnVoteCount: number;
+  pendingVoteCount: number;
+  lastSynthesizedAt: string | null;
+  createdAt: string;
+};
+
+export type TasteProfileRefreshJob = {
+  jobId: string;
+  scope: TasteProfileScope;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  triggeredBy: 'manual' | 'auto';
+  basedOnVoteCount: number | null;
+  resultingVersion: number | null;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type JudgeRef = {
+  kind: JudgeKind;
+  modelId: string;
+};
+
+export type TasteProfileRef = {
+  scope: TasteScopeType;
+  suiteId?: string | null;
+  version?: number | null;
+  modalities?: Modality[];
+};
+
+export type VisualEvaluationRequest = {
+  viewports?: Array<'desktop' | 'mobile'>;
+  colorSchemes?: Array<'light' | 'dark'>;
+  requireVision?: boolean;
+};
+
+export type ABVerdictTasteProfile = {
+  version: number;
+  scope: TasteScopeType;
+  resolver: 'latest' | 'pinned' | 'suite-override' | 'global-fallback';
+  compiledInto: 'llm-prompt' | 'classifier-instructions' | 'classifier-state' | 'llm-fallback';
+  traitIdsUsed: string[];
+  modalitiesUsed: Modality[];
+};
+
+export type ABVerdict = {
+  id: string;
+  leftRunId: string;
+  rightRunId: string;
+  datasetId: string | null;
+  caseId: string | null;
+  winner: ArenaWinner;
+  score: number;
+  judge: JudgeRef;
+  judgeResolution: {
+    requestedJudge: JudgeRef;
+    effectiveJudge: JudgeRef;
+    reason: 'as-requested' | 'visual-escalation' | 'token-budget-fallback' | 'low-confidence-escalation';
   };
-  abBySource: AbSourceBreakdown;
-  agreement?: AbAgreement;
+  positionSwap?: {
+    firstWinner: ArenaWinner;
+    secondWinner: ArenaWinner;
+    positionOutcome: VerdictPositionOutcome;
+  };
+  evaluationMode: 'text' | 'visual';
+  visual: {
+    viewportsUsed: Array<'desktop' | 'mobile'>;
+    colorSchemesUsed: Array<'light' | 'dark'>;
+    capturesUsed: number;
+  } | null;
+  tasteProfile: ABVerdictTasteProfile | null;
+  rationale: string | null;
+  decisionModel?: JudgeRef;
+  decisionConfidence: number | null;
+  escalatedFromDecisionModel: boolean;
+  createdAt: string;
 };
 
 export type AbJudgeCaseResult = {
@@ -545,12 +706,14 @@ export type AbJudgeCaseResult = {
   status: 'evaluated' | 'skipped' | 'error';
   outcome?: AbPositionOutcome;
   winner?: AbWinner;
+  score?: number;
   resolver?: string;
   pass1?: AbSlotChoice;
   pass2?: AbSlotChoice;
   reason1?: string;
   reason2?: string;
   preferenceId?: string;
+  verdict?: ABVerdict;
   reason?: string;
 };
 
@@ -574,22 +737,61 @@ export type AbJudgeRunReport = {
 };
 
 export type ConfusionMatrix = Record<AbWinner, Record<AbWinner, number>>;
+export type ArenaConfusionMatrix = Record<ArenaWinner, Record<ArenaWinner, number>>;
 
 export type AgreementMetrics = {
   pairedCount: number;
+  n: number;
   humanCount: number;
   llmCount: number;
   observedAgreement: number | null;
   expectedAgreement: number | null;
   kappa: number | null;
   confusionMatrix: ConfusionMatrix;
+  matrix?: ArenaConfusionMatrix;
+};
+
+export type GradedAlignment = {
+  n: number;
+  meanAbsoluteDifference: number | null;
+  meanSignedDifference: number | null;
+  correlation: number | null;
+  withinDeadZoneRate: number | null;
+};
+
+export type AgreementJudgeBreakdown = {
+  judgeModel: string;
+  judgeKind: JudgeKind;
+  metrics: AgreementMetrics;
+  gradedAlignment: GradedAlignment;
+};
+
+export type AgreementModalityBreakdown = {
+  modality: Modality;
+  metrics: AgreementMetrics;
+  gradedAlignment: GradedAlignment;
+};
+
+export type TasteAgreementComparison = {
+  withTaste: AgreementMetrics | null;
+  withoutTaste: AgreementMetrics | null;
+  deltaKappa: number | null;
+  deltaObservedAgreement: number | null;
+  withTasteGradedAlignment: GradedAlignment;
+  withoutTasteGradedAlignment: GradedAlignment;
+  tasteProfileVersions: number[];
 };
 
 export type AgreementReport = AgreementMetrics & {
+  overall: AgreementMetrics;
   byJudge: Record<string, AgreementMetrics>;
+  judges: AgreementJudgeBreakdown[];
+  byModality: AgreementModalityBreakdown[];
+  tasteComparison: TasteAgreementComparison;
+  computedAt: string;
 };
 
-export type AbJobStatus = 'running' | 'succeeded' | 'failed';
+export type AbJobStatus = 'queued' | 'running' | 'completed' | 'succeeded' | 'failed';
 
 export type AbJobProgress = {
   total: number;
@@ -599,16 +801,34 @@ export type AbJobProgress = {
   errors: number;
 };
 
+export type ABBatchReport = {
+  total: number;
+  evaluated: number;
+  skipped: number;
+  errors: number;
+  winsA: number;
+  winsB: number;
+  ties: number;
+  meanScore: number | null;
+  verdictIds: string[];
+};
+
 export type AbJudgeJob = {
   id: string;
+  jobId: string;
   status: AbJobStatus;
   leftRunId: string;
   rightRunId: string;
   judgeModel: string;
   progress: AbJobProgress;
+  verdict: ABVerdict | null;
+  verdicts: ABVerdict[];
+  report: ABBatchReport | null;
+  tasteProfilePinned: { version: number; scope: TasteScopeType; resolver: string } | null;
   result?: AbJudgeRunReport;
-  error?: string;
+  error?: string | null;
   createdAt: string;
+  updatedAt: string;
   finishedAt?: string;
 };
 
@@ -699,28 +919,102 @@ export type DashboardSummary = {
 };
 
 export type LeaderboardMode = 'latest' | 'best';
+export type LeaderboardSortBy = 'correctness' | 'systems' | 'preference' | 'none';
+
+export type FreshnessSummary = {
+  current: number;
+  stale: number;
+  missing: number;
+  total: number;
+};
 
 export type LeaderboardSuiteCol = {
   suiteId: string;
   name: string;
   track: EvalTrack;
   datasetId: string;
+  latestDatasetVersion: number;
   baselineRunId?: string | null;
 };
 
 export type LeaderboardSuiteCell = {
-  runId: string;
-  runName: string;
-  passRate: number;
+  suiteId: string;
+  datasetId: string;
+  latestDatasetVersion: number;
+  evaluatedDatasetVersion: number | null;
+  freshness: Freshness;
+  runId: string | null;
+  runName?: string;
+  evaluatedAt: string | null;
+  passRate: number | null;
   meanScore: number | null;
   passedTrials: number;
   totalTrials: number;
+  trials: number;
   medianActiveMs: number;
   costPerTaskUsd: number | null;
   tokensPerActiveSec: number | null;
   cacheHitRate: number | null;
   timeoutTrials: number;
-  createdAt: string;
+  createdAt: string | null;
+};
+
+export type RatingCi = { low: number; high: number };
+
+export type CorrectnessPillar = {
+  passRate: number;
+  meanScore: number | null;
+  medianScore: number | null;
+  suiteCoverage: { coveredSuites: number; totalSuites: number; coverageRate: number };
+  trials: number;
+  cases: number;
+};
+
+export type SystemsPillar = {
+  medianActiveLatencyMs: number | null;
+  p95ActiveLatencyMs: number | null;
+  tokensPerActiveSec: number | null;
+  cacheHitRate: number | null;
+  timeoutTrials: number;
+  timeoutRate: number;
+  costPerTaskUsd: number | null;
+};
+
+export type PreferencePillar = {
+  rating: number | null;
+  ratingCi: RatingCi | null;
+  voteCount: number;
+  provisional: boolean;
+  wins: number;
+  ties: number;
+  losses: number;
+  winRate: number | null;
+  meanMargin: number | null;
+  ratingMethod: 'bradley-terry';
+};
+
+export type TasteAlignedJudgeSignal = {
+  source: 'automated-judge';
+  judgeModel: string | null;
+  judgeWinRate: number | null;
+  judgeVoteCount: number;
+  meanJudgeScore: number | null;
+  tasteProfileVersion: number | null;
+  tasteProfileScope: TasteScopeType | null;
+  judgeRating: number | null;
+  judgeRatingCi: RatingCi | null;
+};
+
+export type LeaderboardEntry = {
+  modelId: string;
+  displayName: string | null;
+  correctness: CorrectnessPillar;
+  systems: SystemsPillar;
+  preference: PreferencePillar;
+  tasteAlignedJudge: TasteAlignedJudgeSignal | null;
+  pareto: { isParetoOptimal: boolean; dominatedBy: string[] };
+  freshnessSummary: FreshnessSummary;
+  suites: LeaderboardSuiteCell[];
 };
 
 export type LeaderboardModelRow = {
@@ -751,7 +1045,53 @@ export type LeaderboardModelRow = {
 export type LeaderboardSummary = {
   track: EvalTrack;
   mode: LeaderboardMode;
+  minVotesForRating: number;
+  entries: LeaderboardEntry[];
+  computedAt: string;
+  freshnessSummary: FreshnessSummary;
+  latestDatasetVersions: Array<{ suiteId: string; datasetId: string; latestDatasetVersion: number }>;
+  freshOnly: boolean;
   suites: LeaderboardSuiteCol[];
   models: LeaderboardModelRow[];
   preferencesCount: number;
+};
+
+export type BaselineRefreshMode = 'stale_and_missing' | 'force_all';
+
+export type BaselineCellPlan = {
+  modelKey: string;
+  suiteId: string;
+  datasetId: string;
+  latestDatasetVersion: number;
+  evaluatedDatasetVersion: number | null;
+  freshness: Freshness;
+  reason: 'stale' | 'missing' | 'force-all' | 'already-current';
+};
+
+export type BaselineRefreshProgress = {
+  totalRuns: number;
+  completedRuns: number;
+  failedRuns: number;
+  runningRuns: number;
+  pendingRuns: number;
+};
+
+export type BaselineRefreshJob = {
+  jobId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+  mode: BaselineRefreshMode;
+  modelKeys: string[];
+  suiteIds: string[];
+  plannedCount: number;
+  skippedCount: number;
+  planned: BaselineCellPlan[];
+  skipped: BaselineCellPlan[];
+  progress: BaselineRefreshProgress;
+  spawnedRunIds: string[];
+  spawnedMatrixIds: string[];
+  concurrency: number;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
 };

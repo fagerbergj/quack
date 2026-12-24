@@ -10,6 +10,7 @@ import type {
   AbWinner,
   AgentCaseBody,
   AgentLabels,
+  ArtifactKind,
   ComparisonReport,
   Dataset,
   DatasetVersion,
@@ -20,15 +21,21 @@ import type {
   EvalTrial,
   IdempotencyRecord,
   JudgeCaseBody,
+  JudgeKind,
   JudgeLabels,
+  Modality,
   ModelRate,
   PageCursor,
   RunProgress,
   RunStatus,
   RunSummary,
   Suite,
+  TasteProfileScope,
+  TasteScopeType,
+  TasteTrait,
   TrialMetrics,
   TrialStatus,
+  VerdictPositionOutcome,
 } from './types.ts';
 
 export { hashCase, type NewCaseInput, type NewRunInput };
@@ -40,9 +47,29 @@ export type BlindPairRecord = {
   rightRunId: string;
   positionARunId: string;
   positionBRunId: string;
+  positionATrialId?: string;
+  positionBTrialId?: string;
+  suiteId?: string;
+  sessionKey?: string;
+  modality?: Modality;
+  artifactKind?: ArtifactKind;
+  expiresAt?: string;
   createdAt: string;
   votedAt?: string;
 };
+
+export type StoredTasteProfileRow = {
+  id: string;
+  scope: TasteProfileScope;
+  version: number;
+  basedOnVoteCount: number;
+  lastSynthesizedAt: string | null;
+  guidance: string;
+  traits: TasteTrait[];
+  createdAt: string;
+  updatedAt: string;
+};
+
 export type EvalStore = ReturnType<typeof openEvalStore>;
 
 const TERMINAL_STATUSES = new Set<RunStatus>(['completed', 'failed', 'cancelled']);
@@ -488,14 +515,26 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   function toBlindPair(r: DbRow): BlindPairRecord {
     const [token, datasetId, caseId, leftRunId, rightRunId, positionARunId, positionBRunId, createdAt] =
       [r.token, r.dataset_id, r.case_id, r.left_run_id, r.right_run_id, r.position_a_run_id, r.position_b_run_id, r.created_at].map(str);
-    return { token: token!, datasetId: datasetId!, caseId: caseId!, leftRunId: leftRunId!, rightRunId: rightRunId!, positionARunId: positionARunId!, positionBRunId: positionBRunId!, createdAt: createdAt!, votedAt: optStr(r.voted_at) };
+    return {
+      token: token!, datasetId: datasetId!, caseId: caseId!, leftRunId: leftRunId!, rightRunId: rightRunId!,
+      positionARunId: positionARunId!, positionBRunId: positionBRunId!,
+      positionATrialId: optStr(r.position_a_trial_id), positionBTrialId: optStr(r.position_b_trial_id),
+      suiteId: optStr(r.suite_id), sessionKey: optStr(r.session_key),
+      modality: optStr(r.modality) as Modality | undefined, artifactKind: optStr(r.artifact_kind) as ArtifactKind | undefined,
+      expiresAt: optStr(r.expires_at), createdAt: createdAt!, votedAt: optStr(r.voted_at),
+    };
   }
 
   function createBlindPair(input: Omit<BlindPairRecord, 'createdAt' | 'votedAt'>): BlindPairRecord {
     const at = iso();
-    db.prepare(`INSERT INTO ab_blind_pairs (token, dataset_id, case_id, left_run_id, right_run_id, position_a_run_id, position_b_run_id, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(input.token, input.datasetId, input.caseId, input.leftRunId, input.rightRunId, input.positionARunId, input.positionBRunId, at);
+    db.prepare(`INSERT INTO ab_blind_pairs (token, dataset_id, case_id, left_run_id, right_run_id, position_a_run_id, position_b_run_id, position_a_trial_id, position_b_trial_id, suite_id, session_key, modality, artifact_kind, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        input.token, input.datasetId, input.caseId, input.leftRunId, input.rightRunId,
+        input.positionARunId, input.positionBRunId, input.positionATrialId ?? null, input.positionBTrialId ?? null,
+        input.suiteId ?? null, input.sessionKey ?? null, input.modality ?? null, input.artifactKind ?? null,
+        input.expiresAt ?? null, at,
+      );
     return { ...input, createdAt: at };
   }
 
@@ -506,6 +545,76 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
 
   function markBlindPairVoted(token: string): boolean {
     return db.prepare('UPDATE ab_blind_pairs SET voted_at = ? WHERE token = ? AND voted_at IS NULL').run(iso(), token).changes > 0;
+  }
+
+  function addArenaSkip(sessionKey: string, pairKey: string): void {
+    db.prepare('INSERT OR REPLACE INTO arena_skips (session_key, pair_key, created_at) VALUES (?, ?, ?)').run(sessionKey, pairKey, iso());
+  }
+
+  function listArenaSkips(sessionKey: string): Set<string> {
+    const rows = db.prepare('SELECT pair_key FROM arena_skips WHERE session_key = ?').all(sessionKey) as DbRow[];
+    return new Set(rows.map((r) => str(r.pair_key)));
+  }
+
+  function toTasteProfileRow(r: DbRow): StoredTasteProfileRow {
+    const scopeType = str(r.scope_type) as TasteScopeType;
+    const rawSuite = str(r.suite_id);
+    return {
+      id: str(r.id),
+      scope: { type: scopeType, suiteId: scopeType === 'suite' ? rawSuite : null },
+      version: num(r.version),
+      basedOnVoteCount: num(r.based_on_vote_count),
+      lastSynthesizedAt: optStr(r.last_synthesized_at) ?? null,
+      guidance: str(r.guidance),
+      traits: JSON.parse(str(r.traits_json)) as TasteTrait[],
+      createdAt: str(r.created_at),
+      updatedAt: str(r.updated_at),
+    };
+  }
+
+  const scopeSuiteCol = (scope: TasteProfileScope): string => (scope.type === 'suite' ? (scope.suiteId ?? '') : '');
+
+  function getLatestTasteProfile(scope: TasteProfileScope): StoredTasteProfileRow | undefined {
+    const r = db.prepare('SELECT * FROM taste_profiles WHERE scope_type = ? AND suite_id = ? ORDER BY version DESC LIMIT 1')
+      .get(scope.type, scopeSuiteCol(scope)) as DbRow | undefined;
+    return r ? toTasteProfileRow(r) : undefined;
+  }
+
+  function getTasteProfileVersion(scope: TasteProfileScope, version: number): StoredTasteProfileRow | undefined {
+    const r = db.prepare('SELECT * FROM taste_profiles WHERE scope_type = ? AND suite_id = ? AND version = ?')
+      .get(scope.type, scopeSuiteCol(scope), version) as DbRow | undefined;
+    return r ? toTasteProfileRow(r) : undefined;
+  }
+
+  function listAllLatestTasteProfiles(): StoredTasteProfileRow[] {
+    const rows = db.prepare(`SELECT tp.* FROM taste_profiles tp
+      INNER JOIN (SELECT scope_type, suite_id, MAX(version) AS mv FROM taste_profiles GROUP BY scope_type, suite_id) latest
+      ON tp.scope_type = latest.scope_type AND tp.suite_id = latest.suite_id AND tp.version = latest.mv
+      ORDER BY tp.scope_type ASC, tp.suite_id ASC`).all() as DbRow[];
+    return rows.map(toTasteProfileRow);
+  }
+
+  function listTasteProfileVersions(scope: TasteProfileScope, page?: { limit?: number; cursor?: PageCursor }): StoredTasteProfileRow[] {
+    const clauses = ['scope_type = ?', 'suite_id = ?'];
+    const params: Array<string | number> = [scope.type, scopeSuiteCol(scope)];
+    if (page?.cursor) {
+      const cv = Number(page.cursor.k);
+      clauses.push('(version < ? OR (version = ? AND id < ?))');
+      params.push(cv, cv, page.cursor.id);
+    }
+    const limitSql = page?.limit !== undefined ? ' LIMIT ?' : '';
+    if (page?.limit !== undefined) params.push(page.limit);
+    const rows = db.prepare(`SELECT * FROM taste_profiles WHERE ${clauses.join(' AND ')} ORDER BY version DESC, id DESC${limitSql}`).all(...params) as DbRow[];
+    return rows.map(toTasteProfileRow);
+  }
+
+  function saveTasteProfileVersion(input: Omit<StoredTasteProfileRow, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): StoredTasteProfileRow {
+    const at = iso();
+    const id = input.id ?? `tp_${randomUUID().slice(0, 12)}`;
+    db.prepare(`INSERT INTO taste_profiles (id, scope_type, suite_id, version, based_on_vote_count, last_synthesized_at, guidance, traits_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, input.scope.type, scopeSuiteCol(input.scope), input.version, input.basedOnVoteCount, input.lastSynthesizedAt, input.guidance, JSON.stringify(input.traits), at, at);
+    return getTasteProfileVersion(input.scope, input.version)!;
   }
 
   function saveComparison(report: ComparisonReport): ComparisonReport {
@@ -528,41 +637,123 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return (db.prepare(`SELECT body_json FROM comparisons ${where} ORDER BY created_at DESC, id DESC LIMIT ?`).all(...params) as DbRow[]).map((r) => JSON.parse(str(r.body_json)) as ComparisonReport);
   }
 
-  const toPreference = (r: DbRow): AbPreference => ({
-    id: str(r.id), datasetId: str(r.dataset_id), caseId: str(r.case_id),
-    leftRunId: str(r.left_run_id), rightRunId: str(r.right_run_id),
-    winner: str(r.winner) as AbWinner, note: optStr(r.note), blind: Boolean(r.blind),
-    source: (optStr(r.source) as AbSource | undefined) ?? 'human',
-    judgeModel: optStr(r.judge_model),
-    positionOutcome: optStr(r.position_outcome) as AbPositionOutcome | undefined,
-    createdAt: str(r.created_at),
-  });
+  const toPreference = (r: DbRow): AbPreference => {
+    const note = optStr(r.note);
+    const why = optStr(r.why) ?? note ?? null;
+    const rawTags = optStr(r.tags_json);
+    const tags = rawTags ? (JSON.parse(rawTags) as string[]) : [];
+    return {
+      id: str(r.id), datasetId: str(r.dataset_id), caseId: str(r.case_id),
+      leftRunId: str(r.left_run_id), rightRunId: str(r.right_run_id),
+      winner: str(r.winner) as AbWinner,
+      score: typeof r.score === 'number' ? r.score : null,
+      why,
+      ...(note && { note }),
+      tags,
+      blind: Boolean(r.blind),
+      source: (optStr(r.source) as AbSource | undefined) ?? 'human',
+      judgeModel: optStr(r.judge_model),
+      judgeKind: (optStr(r.judge_kind) as JudgeKind | undefined) ?? null,
+      positionOutcome: optStr(r.position_outcome) as AbPositionOutcome | VerdictPositionOutcome | undefined,
+      modality: optStr(r.modality) as Modality | undefined,
+      artifactKind: optStr(r.artifact_kind) as ArtifactKind | undefined,
+      tasteProfileVersion: typeof r.taste_profile_version === 'number' ? r.taste_profile_version : null,
+      tasteProfileScope: (optStr(r.taste_profile_scope) as TasteScopeType | undefined) ?? null,
+      resolver: optStr(r.resolver) ?? null,
+      sessionKey: optStr(r.session_key) ?? null,
+      createdAt: str(r.created_at),
+    };
+  };
+
+  function normalizePreference(input: Omit<AbPreference, 'id' | 'createdAt'>): AbPreference {
+    const why = input.why ?? input.note ?? null;
+    return {
+      ...input,
+      source: input.source ?? 'human',
+      why,
+      ...(why ? { note: input.note ?? why } : {}),
+      tags: input.tags ?? [],
+      score: input.score ?? null,
+      judgeKind: input.judgeKind ?? null,
+      tasteProfileVersion: input.tasteProfileVersion ?? null,
+      tasteProfileScope: input.tasteProfileScope ?? null,
+      resolver: input.resolver ?? null,
+      sessionKey: input.sessionKey ?? null,
+      id: `pref_${randomUUID().slice(0, 12)}`,
+      createdAt: now().toISOString(),
+    };
+  }
+
+  const nullable = <T>(v: T | null | undefined): T | null => v ?? null;
+
+  function preferenceInsertParams(pref: AbPreference): Array<string | number | null> {
+    return [
+      pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner,
+      nullable(pref.score), nullable(pref.why), nullable(pref.why), JSON.stringify(pref.tags ?? []), pref.blind ? 1 : 0, pref.source ?? 'human',
+      nullable(pref.judgeModel), nullable(pref.judgeKind), nullable(pref.positionOutcome),
+      nullable(pref.modality), nullable(pref.artifactKind), nullable(pref.tasteProfileVersion),
+      nullable(pref.tasteProfileScope), nullable(pref.resolver), nullable(pref.sessionKey), pref.createdAt,
+    ];
+  }
 
   function savePreference(input: Omit<AbPreference, 'id' | 'createdAt'>): AbPreference {
-    const source: AbSource = input.source ?? 'human';
-    const pref: AbPreference = { ...input, source, id: `pref_${randomUUID().slice(0, 12)}`, createdAt: now().toISOString() };
-    // Upsert by (dataset, case, unordered run pair, source, judgeModel) so human and per-judge LLM votes coexist cleanly.
+    const pref = normalizePreference(input);
+    const tasteFlag = pref.tasteProfileVersion != null ? 1 : 0;
+    // Keep baseline (no taste profile) and taste-aligned judge votes distinct for with/without comparison.
     db.prepare(`DELETE FROM ab_preferences WHERE dataset_id = ? AND case_id = ?
       AND ((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))
-      AND COALESCE(source, 'human') = ? AND COALESCE(judge_model, '') = ?`)
-      .run(pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.rightRunId, pref.leftRunId, source, pref.judgeModel ?? '');
-    db.prepare('INSERT INTO ab_preferences (id, dataset_id, case_id, left_run_id, right_run_id, winner, note, blind, source, judge_model, position_outcome, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(pref.id, pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.winner, pref.note ?? null, pref.blind ? 1 : 0, source, pref.judgeModel ?? null, pref.positionOutcome ?? null, pref.createdAt);
+      AND COALESCE(source, 'human') = ? AND COALESCE(judge_model, '') = ?
+      AND (CASE WHEN taste_profile_version IS NULL THEN 0 ELSE 1 END) = ?`)
+      .run(pref.datasetId, pref.caseId, pref.leftRunId, pref.rightRunId, pref.rightRunId, pref.leftRunId, pref.source ?? 'human', pref.judgeModel ?? '', tasteFlag);
+    db.prepare(`INSERT INTO ab_preferences (
+      id, dataset_id, case_id, left_run_id, right_run_id, winner, score, why, note, tags_json, blind, source,
+      judge_model, judge_kind, position_outcome, modality, artifact_kind, taste_profile_version, taste_profile_scope, resolver, session_key, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(...preferenceInsertParams(pref));
     return pref;
   }
 
-  function listPreferences(filter: { datasetId?: string; leftRunId?: string; rightRunId?: string; limit?: number; cursor?: PageCursor } = {}): AbPreference[] {
-    const clauses: string[] = [];
-    const params: Array<string | number> = [];
-    if (filter.datasetId) { clauses.push('dataset_id = ?'); params.push(filter.datasetId); }
-    if (filter.leftRunId && filter.rightRunId) {
+  function pushRunFilter(leftRunId: string | undefined, rightRunId: string | undefined, clauses: string[], params: Array<string | number>): void {
+    if (leftRunId && rightRunId) {
       clauses.push('((left_run_id = ? AND right_run_id = ?) OR (left_run_id = ? AND right_run_id = ?))');
-      params.push(filter.leftRunId, filter.rightRunId, filter.rightRunId, filter.leftRunId);
-    } else if (filter.leftRunId || filter.rightRunId) {
-      const id = (filter.leftRunId ?? filter.rightRunId)!;
+      params.push(leftRunId, rightRunId, rightRunId, leftRunId);
+    } else if (leftRunId || rightRunId) {
+      const id = (leftRunId ?? rightRunId)!;
       clauses.push('(left_run_id = ? OR right_run_id = ?)');
       params.push(id, id);
     }
+  }
+
+  const escapeLike = (s: string) => s.replace(/[\\%_]/g, '\\$&');
+
+  function listPreferences(filter: {
+    datasetId?: string;
+    caseId?: string;
+    leftRunId?: string;
+    rightRunId?: string;
+    source?: AbSource;
+    judgeModel?: string;
+    modality?: Modality;
+    tasteProfileVersion?: number;
+    ids?: string[];
+    limit?: number;
+    cursor?: PageCursor;
+  } = {}): AbPreference[] {
+    if (filter.ids && !filter.ids.length) return [];
+    const clauses: string[] = [];
+    const params: Array<string | number> = [];
+    const eqPairs: ReadonlyArray<[string, string | number | undefined]> = [
+      ['dataset_id = ?', filter.datasetId], ['case_id = ?', filter.caseId],
+      ["COALESCE(source, 'human') = ?", filter.source],
+      ['modality = ?', filter.modality], ['taste_profile_version = ?', filter.tasteProfileVersion],
+    ];
+    for (const [sql, val] of eqPairs) if (val !== undefined) { clauses.push(sql); params.push(val); }
+    if (filter.judgeModel !== undefined) {
+      clauses.push("(judge_model = ? OR judge_model LIKE ? ESCAPE '\\')");
+      params.push(filter.judgeModel, `% + ${escapeLike(filter.judgeModel)}`);
+    }
+    if (filter.ids) { clauses.push(`id IN (${filter.ids.map(() => '?').join(', ')})`); params.push(...filter.ids); }
+    pushRunFilter(filter.leftRunId, filter.rightRunId, clauses, params);
     pushKeyset('created_at', 'DESC', filter.cursor, clauses, params);
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const limitSql = filter.limit !== undefined ? ' LIMIT ?' : '';
@@ -661,7 +852,8 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
     createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
     createMatrix, getMatrix, listMatrices, cancelMatrix,
-    createBlindPair, getBlindPair, markBlindPairVoted,
+    createBlindPair, getBlindPair, markBlindPairVoted, addArenaSkip, listArenaSkips,
+    getLatestTasteProfile, getTasteProfileVersion, listAllLatestTasteProfiles, listTasteProfileVersions, saveTasteProfileVersion,
     saveComparison, getComparison, listComparisons, savePreference, listPreferences, getIdempotency, saveIdempotency, referencedBlobs, prunableSessions, importRun, importDatasetVersion,
   };
 }
