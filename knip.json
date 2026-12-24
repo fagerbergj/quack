@@ -41,6 +41,7 @@
         "@quack/judge",
         "@quack/memory",
         "@quack/mockups",
+        "@quack/news",
         "@quack/remarkable",
         "@quack/research",
         "@quack/sleeper",

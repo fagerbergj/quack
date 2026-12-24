@@ -21,6 +21,7 @@ COPY packages/home/package.json packages/home/
 COPY packages/judge/package.json packages/judge/
 COPY packages/memory/package.json packages/memory/
 COPY packages/mockups/package.json packages/mockups/
+COPY packages/news/package.json packages/news/
 COPY packages/remarkable/package.json packages/remarkable/
 COPY packages/research/package.json packages/research/
 COPY packages/runtime/package.json packages/runtime/
