@@ -315,7 +315,10 @@ const isEditableTarget = (el: EventTarget | null): boolean =>
   el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 
 function preferredUiTheme(): 'light' | 'dark' {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return 'dark';
+  if (typeof document !== 'undefined') {
+    const theme = document.documentElement.dataset.theme;
+    if (theme === 'dark' || theme === 'light') return theme;
+  }
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
   return 'light';
 }

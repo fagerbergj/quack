@@ -687,6 +687,11 @@ test('Vision/defect cases tagged ui with prose output render as text analysis, n
     const combined = `${pair.sideA?.artifact.content ?? ''}\n${pair.sideB?.artifact.content ?? ''}`;
     assert.match(combined, /Cards are clipped/);
     assert.match(combined, /Header badges wrap/);
+
+    // Mockup-tagged HTML fragments without an html key still render as sandboxed HTML previews, and defects-only code stays code.
+    const { inferModality } = await import('../src/modality.ts');
+    assert.equal(inferModality({ tags: ['mockups'] } as never, 'output', '<div class="card">Hi</div>').renderModality, 'html');
+    assert.equal(inferModality({ tags: ['defects'] } as never, 'output', '```ts\nconst x = 1;\n```').modality, 'code');
   } finally {
     await app.stop();
   }

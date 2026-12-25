@@ -32,16 +32,14 @@ const MODALITY_RULES: Array<{ match: (s: ModalitySignals) => boolean; result: (s
     result: () => ({ kind: 'a2ui', renderModality: 'a2ui', modality: 'ui', mediaType: 'application/json' }),
   },
   {
-    // Vision/defect inspection cases evaluate a UI screenshot in prose/JSON — never wrap text reports in an HTML iframe.
-    match: ({ key, tags, raw }) => hasAnyTag(tags, ['vision', 'defects']) && !isUiHtml(raw, hasAny(key, ['mockup', 'html'])),
+    // Vision inspection cases evaluate a UI screenshot in prose/JSON — never wrap text reports in an HTML iframe.
+    match: ({ key, tags, raw }) => tags.includes('vision') && !isUiHtml(raw, hasAny(key, ['mockup', 'html'])),
     result: () => ({ kind: 'analysis', renderModality: 'text', modality: 'analysis', mediaType: 'text/markdown' }),
   },
   {
     match: ({ key, tags, raw }) => {
-      const htmlKey = hasAny(key, ['mockup', 'html']);
-      if (isUiHtml(raw, htmlKey)) return true;
-      const uiTagged = htmlKey || hasAnyTag(tags, ['ui', 'mockup', 'mockups', 'ui-mockup']);
-      return uiTagged && !raw.trim();
+      const uiTagged = hasAny(key, ['mockup', 'html']) || hasAnyTag(tags, ['ui', 'mockup', 'mockups', 'ui-mockup']);
+      return isUiHtml(raw, uiTagged) || (uiTagged && !raw.trim());
     },
     result: ({ key }) => ({ kind: key.includes('mockup') ? 'mockup' : 'html', renderModality: 'html', modality: 'ui', mediaType: 'text/html' }),
   },
