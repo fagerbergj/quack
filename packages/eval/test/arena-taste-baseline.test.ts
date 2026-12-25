@@ -584,3 +584,44 @@ test('Arena propagates artifactKind, keeps a2ui sandboxed via previewUrl, and pr
     await app.stop();
   }
 });
+
+test('Arena prioritizes drastically different responses over near-identical pairs', async () => {
+  const outputs = new Map<string, string>();
+  const app = createEvalApp(makeCtx({
+    deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never,
+  }), {
+    executeTrial: async (run, trial) => {
+      const key = `eval:${run.id}:${trial.caseId}:0`;
+      const isA = run.name === 'run-a';
+      if (trial.caseId === 'CASE-AAA-SAME') {
+        outputs.set(key, 'Identical contract summary with GET /sessions and DELETE /sessions/{key}.');
+      } else {
+        outputs.set(key, isA
+          ? 'Minimal two-step settings screen with a single save button and quiet monochrome borders.'
+          : 'Dense multi-tab dashboard with twelve floating widgets, charts, toolbars, banners, and popovers.');
+      }
+      return {
+        sessionKey: key,
+        passed: true,
+        assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false },
+        metrics: BASE_METRICS,
+      };
+    },
+    readAbOutput: async (key) => outputs.get(key),
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'divergence-ds', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-AAA-SAME', title: 'Same', tags: [], body: { agentKind: 'writer', inputs: ['Same prompt'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-ZZZ-DIFF', title: 'Diff', tags: [], body: { agentKind: 'writer', inputs: ['Diff prompt'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-b' } } });
+    await app.waitIdle();
+
+    // CASE-AAA-SAME sorts before CASE-ZZZ-DIFF alphabetically; only content divergence flips the pick to CASE-ZZZ-DIFF.
+    const first = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
+    assert.equal(first.caseId, 'CASE-ZZZ-DIFF');
+  } finally {
+    await app.stop();
+  }
+});

@@ -11,7 +11,7 @@ import { newsExtension } from '../news/index.ts';
 import { remarkable } from '../remarkable/index.ts';
 import { sleeper } from '../sleeper/index.ts';
 import type { BlindArtifact } from './api.ts';
-import { toSealedArtifact, type ArenaSlice, type GutCheckSummary } from './arena-slices.ts';
+import { toSealedArtifact, type FocusSide } from './arena-slices.ts';
 
 // Read-only cards safe for untrusted Arena outputs; omits google/mockups (sandboxed via iframe) and avoids an Artifacts.tsx cycle.
 const READONLY_CARD_EXTENSIONS: readonly Extension[] = [
@@ -28,23 +28,28 @@ function renderExtensionCard(artifact: SealedArtifact) {
   return card ? <ArtifactBoundary artifact={artifact}>{card}</ArtifactBoundary> : undefined;
 }
 
-function GutCheckCard({ summary }: { summary?: GutCheckSummary }) {
-  if (!summary) return <p className="m-0 text-xs text-muted">(no summary available)</p>;
+function FocusedDifferenceCard({ side }: { side?: FocusSide }) {
+  if (!side) return <p className="m-0 text-xs text-muted">(no content)</p>;
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <strong className="text-sm font-semibold text-ink">{summary.headline}</strong>
-        {summary.badges.map((b, idx) => (
-          <Badge key={`${b.label}-${idx}`} tone={b.tone ?? 'neutral'}>{b.label}</Badge>
-        ))}
-      </div>
-      {summary.lead && (
-        <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">{summary.lead}</p>
+    <div className="flex flex-col gap-2">
+      {(side.heading || (side.badges && side.badges.length > 0)) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {side.heading && <strong className="font-mono text-xs font-semibold text-accent-ink">{side.heading}</strong>}
+          {side.badges?.map((b, idx) => (
+            <Badge key={`${b.label}-${idx}`} tone={b.tone ?? 'neutral'}>{b.label}</Badge>
+          ))}
+        </div>
       )}
-      {summary.bullets.length > 0 && (
+      {side.lead && <p className="m-0 text-[13.5px] leading-relaxed text-ink">{side.lead}</p>}
+      {side.markdown && (
+        <div className="text-[13.5px] leading-relaxed text-ink">
+          <Markdown text={side.markdown} />
+        </div>
+      )}
+      {side.bullets && side.bullets.length > 0 && (
         <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-          {summary.bullets.map((b, idx) => (
-            <li key={idx} className="rounded-lg border border-line bg-soft/60 px-2.5 py-2 text-xs leading-5 text-ink">
+          {side.bullets.map((b, idx) => (
+            <li key={idx} className="rounded-lg border border-line bg-soft/60 px-2.5 py-1.5 text-xs leading-5 text-ink">
               {b.label && (
                 <span className={`mr-1.5 font-mono text-[11px] font-semibold ${b.tone === 'danger' ? 'text-danger' : b.tone === 'warning' ? 'text-warning' : 'text-accent-ink'}`}>
                   {b.label}
@@ -117,13 +122,13 @@ function SandboxedUiPane({ label, previewSrc, view, viewport, sourceText }: {
   );
 }
 
-/** Renders one side of a Blind Arena pair: native read-only Quack card, gut-check slice, sandboxed UI iframe, or raw source. */
+/** Renders one side of a Blind Arena pair: focused single-difference view, native read-only card, sandboxed UI iframe, or raw source. */
 export function ArenaArtifactView({
   side,
   label,
   artifact,
-  slice,
-  view,
+  focusSide,
+  displayMode,
   viewport,
   theme,
   sourceText,
@@ -131,8 +136,8 @@ export function ArenaArtifactView({
   side: 'a' | 'b';
   label: string;
   artifact: BlindArtifact;
-  slice?: ArenaSlice;
-  view: 'preview' | 'source';
+  focusSide?: FocusSide;
+  displayMode: 'focus' | 'full' | 'source';
   viewport: 'desktop' | 'mobile';
   theme: 'light' | 'dark';
   sourceText?: string;
@@ -143,31 +148,23 @@ export function ArenaArtifactView({
       <SandboxedUiPane
         label={label}
         previewSrc={previewUrlWithTheme(artifact.previewUrl, theme)}
-        view={view}
+        view={displayMode === 'source' ? 'source' : 'preview'}
         viewport={viewport}
         sourceText={sourceText ?? artifact.content ?? undefined}
       />
     );
   }
-  if (view === 'source') {
+  if (displayMode === 'source') {
     return (
-      <div className="p-3.5">
+      <div className="p-3">
         <RenderedArtifact content={sourceText ?? artifact.content} artifactKind={artifact.artifactKind} sideId={side} raw />
       </div>
     );
   }
-  if (slice?.mode === 'summary') {
+  if (displayMode === 'focus' && focusSide) {
     return (
-      <div className="max-h-[520px] overflow-auto p-4">
-        <GutCheckCard summary={side === 'a' ? slice.summaryA : slice.summaryB} />
-      </div>
-    );
-  }
-  if (slice?.mode === 'markdown') {
-    const md = side === 'a' ? slice.contentA : slice.contentB;
-    return (
-      <div className="max-h-[520px] overflow-auto p-4 text-[13.5px] leading-relaxed text-ink">
-        {md ? <Markdown text={md} /> : <p className="m-0 text-xs text-muted">(empty slice)</p>}
+      <div className="p-3.5">
+        <FocusedDifferenceCard side={focusSide} />
       </div>
     );
   }
