@@ -354,7 +354,96 @@ export async function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = 
   return progressFromPairs(ctx, filter, allPairs, votedKeys, humanPrefs);
 }
 
-function pickBestPair(unvoted: CandidatePair[], skips: Set<string>, humanPrefs: AbPreference[], runModel: Map<string, string>): CandidatePair {
+const NEAR_IDENTICAL_THRESHOLD = 0.08;
+const DIVERGENCE_SHORTLIST_LIMIT = 24;
+
+function metadataDivergence(p: CandidatePair): number {
+  const passDiff = p.trial1.passed !== p.trial2.passed ? 0.45 : 0;
+  const s1 = trialScore(p.trial1);
+  const s2 = trialScore(p.trial2);
+  const scoreDiff = s1 !== null && s2 !== null ? Math.min(1, Math.abs(s1 - s2)) * 0.35 : 0;
+  const out1 = p.trial1.metrics.tokens.output;
+  const out2 = p.trial2.metrics.tokens.output;
+  const maxOut = Math.max(out1, out2);
+  const lenDiff = maxOut > 0 ? (Math.abs(out1 - out2) / maxOut) * 0.2 : 0;
+  return passDiff + scoreDiff + lenDiff;
+}
+
+function tokenizeSample(text: string): Set<string> {
+  const out = new Set<string>();
+  const re = /[a-z0-9_/-]{2,}/g;
+  const lower = text.slice(0, 24_000).toLowerCase();
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(lower)) !== null) {
+    out.add(m[0]);
+    if (out.size >= 2000) break;
+  }
+  return out;
+}
+
+/** Measures normalized dissimilarity in [0, 1] between two outputs (0 = identical, 1 = disjoint). */
+export function contentDivergence(a: string, b: string): number {
+  const ta = a.trim();
+  const tb = b.trim();
+  if (ta === tb) return 0;
+  if (!ta || !tb) return 1;
+  const sa = tokenizeSample(ta);
+  const sb = tokenizeSample(tb);
+  const [small, big] = sa.size <= sb.size ? [sa, sb] : [sb, sa];
+  let inter = 0;
+  for (const tok of small) if (big.has(tok)) inter++;
+  const union = sa.size + sb.size - inter;
+  const jaccardDist = union > 0 ? 1 - inter / union : 0;
+  const lenDiff = Math.abs(ta.length - tb.length) / Math.max(ta.length, tb.length, 1);
+  return round4(0.75 * jaccardDist + 0.25 * lenDiff);
+}
+
+function compareCandidatesMeta(a: CandidatePair, b: CandidatePair): number {
+  const md = metadataDivergence(b) - metadataDivergence(a);
+  if (Math.abs(md) > 1e-6) return md;
+  if (a.datasetVersion !== b.datasetVersion) return b.datasetVersion - a.datasetVersion;
+  return a.pairKey.localeCompare(b.pairKey);
+}
+
+function shortlistCandidates(unvoted: CandidatePair[], skips: Set<string>, pairVotes: Map<string, number>): CandidatePair[] {
+  const unskipped = unvoted.filter((p) => !skips.has(p.pairKey));
+  const active = unskipped.length > 0 ? unskipped : unvoted;
+  let minVotes = Infinity;
+  for (const p of active) minVotes = Math.min(minVotes, pairVotes.get(modelPairKey(p.model1, p.model2)) ?? 0);
+  const pool = active.filter((p) => (pairVotes.get(modelPairKey(p.model1, p.model2)) ?? 0) === minVotes);
+
+  const byDataset = new Map<string, CandidatePair[]>();
+  for (const p of pool) {
+    const list = byDataset.get(p.datasetId) ?? [];
+    list.push(p);
+    byDataset.set(p.datasetId, list);
+  }
+  const queues = [...byDataset.values()].map((list) => list.sort(compareCandidatesMeta));
+  queues.sort((a, b) => compareCandidatesMeta(a[0]!, b[0]!));
+
+  const shortlist: CandidatePair[] = [];
+  for (let round = 0; shortlist.length < DIVERGENCE_SHORTLIST_LIMIT; round++) {
+    let added = false;
+    for (const q of queues) {
+      if (round < q.length && shortlist.length < DIVERGENCE_SHORTLIST_LIMIT) {
+        shortlist.push(q[round]!);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return shortlist;
+}
+
+type LoadedTrialArtifact = { rawContent: string; artifactKey?: string; session?: SessionRecord };
+
+async function pickMostDivergentPair(
+  ctx: ArenaContext,
+  unvoted: CandidatePair[],
+  skips: Set<string>,
+  humanPrefs: AbPreference[],
+  runModel: Map<string, string>,
+): Promise<{ picked: CandidatePair; loaded1: LoadedTrialArtifact; loaded2: LoadedTrialArtifact }> {
   const pairVotes = new Map<string, number>();
   for (const p of humanPrefs) {
     const [m1, m2] = [runModel.get(p.leftRunId), runModel.get(p.rightRunId)];
@@ -362,17 +451,22 @@ function pickBestPair(unvoted: CandidatePair[], skips: Set<string>, humanPrefs: 
     const k = modelPairKey(m1, m2);
     pairVotes.set(k, (pairVotes.get(k) ?? 0) + 1);
   }
-  const sorted = [...unvoted].sort((a, b) => {
-    const aSkip = skips.has(a.pairKey) ? 1 : 0;
-    const bSkip = skips.has(b.pairKey) ? 1 : 0;
-    if (aSkip !== bSkip) return aSkip - bSkip;
-    const aVotes = pairVotes.get(modelPairKey(a.model1, a.model2)) ?? 0;
-    const bVotes = pairVotes.get(modelPairKey(b.model1, b.model2)) ?? 0;
-    if (aVotes !== bVotes) return aVotes - bVotes;
-    if (a.datasetVersion !== b.datasetVersion) return b.datasetVersion - a.datasetVersion;
-    return a.pairKey.localeCompare(b.pairKey);
+  const shortlist = shortlistCandidates(unvoted, skips, pairVotes);
+  const scored = await Promise.all(shortlist.map(async (cand) => {
+    const [loaded1, loaded2] = await Promise.all([
+      readTrialArtifact(cand.trial1, cand.caseMeta, ctx),
+      readTrialArtifact(cand.trial2, cand.caseMeta, ctx),
+    ]);
+    const diff = contentDivergence(loaded1.rawContent, loaded2.rawContent);
+    const score = (diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0) + diff * 0.7 + metadataDivergence(cand) * 0.3;
+    return { cand, loaded1, loaded2, score };
+  }));
+  scored.sort((a, b) => {
+    if (Math.abs(b.score - a.score) > 1e-6) return b.score - a.score;
+    return compareCandidatesMeta(a.cand, b.cand);
   });
-  return sorted[0]!;
+  const best = scored[0]!;
+  return { picked: best.cand, loaded1: best.loaded1, loaded2: best.loaded2 };
 }
 
 /** Selects the next high-information blind Arena pair and mints an opaque expiring pairToken. */
@@ -386,18 +480,14 @@ export async function nextArenaPair(ctx: ArenaContext, filter: ArenaFilter = {})
 
   const runModel = new Map<string, string>();
   for (const r of ctx.store.listRuns({ limit: 500 })) runModel.set(r.id, primaryModelKey(r.subject));
-  const picked = pickBestPair(unvoted, skips, humanPrefs, runModel);
+  const { picked, loaded1, loaded2 } = await pickMostDivergentPair(ctx, unvoted, skips, humanPrefs, runModel);
   const swapped = ctx.coinFlip ? ctx.coinFlip() : randomInt(2) === 1;
-  const posA = swapped ? { run: picked.run2, trial: picked.trial2 } : { run: picked.run1, trial: picked.trial1 };
-  const posB = swapped ? { run: picked.run1, trial: picked.trial1 } : { run: picked.run2, trial: picked.trial2 };
-  const [loadedA, loadedB] = await Promise.all([
-    readTrialArtifact(posA.trial, picked.caseMeta, ctx),
-    readTrialArtifact(posB.trial, picked.caseMeta, ctx),
-  ]);
+  const posA = swapped ? { run: picked.run2, trial: picked.trial2, loaded: loaded2 } : { run: picked.run1, trial: picked.trial1, loaded: loaded1 };
+  const posB = swapped ? { run: picked.run1, trial: picked.trial1, loaded: loaded1 } : { run: picked.run2, trial: picked.trial2, loaded: loaded2 };
   const pairToken = `ap_${randomBytes(18).toString('hex')}`;
   const expiresAt = new Date(+ctx.now() + TOKEN_TTL_MS).toISOString();
-  const artifactA = buildBlindArtifact(pairToken, 'a', picked.caseMeta, loadedA);
-  const artifactB = buildBlindArtifact(pairToken, 'b', picked.caseMeta, loadedB);
+  const artifactA = buildBlindArtifact(pairToken, 'a', picked.caseMeta, posA.loaded);
+  const artifactB = buildBlindArtifact(pairToken, 'b', picked.caseMeta, posB.loaded);
   const modality = artifactA.modality ?? artifactB.modality ?? picked.modality;
   ctx.store.createBlindPair({
     token: pairToken,

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { fetchMock, useHarness } from '../../test-harness.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { ArenaTab } from './ArenaTab.tsx';
-import { buildArenaSlicePlan, inferArtifactKind } from './arena-slices.ts';
+import { extractArenaFocus, inferArtifactKind } from './arena-slices.ts';
 import { Evals } from './Evals.tsx';
 
 describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI', () => {
@@ -181,8 +181,9 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(await screen.findByText('<h1>Model A HTML</h1>')).toBeInTheDocument();
     expect(screen.getByText('<h1>Model B HTML</h1>')).toBeInTheDocument();
 
-    // Pick Lean B (+0.5) and submit vote -> reveals identities & objective stats.
-    fireEvent.click(screen.getByRole('radio', { name: /Lean B/ }));
+    // Slide toward Lean B and submit vote -> reveals identities & objective stats.
+    fireEvent.change(screen.getByRole('slider', { name: /Preference between Model A and Model B/i }), { target: { value: '0.5' } });
+    expect(screen.getByText('Lean B')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
     expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
     expect(screen.getByText(/Model B — local\/sonnet/)).toBeInTheDocument();
@@ -255,7 +256,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     });
   });
 
-  test('Blind Arena renders contract.spec and sleeper.cards as artifact cards with synced Gut Check slices and 1-tap quick-fire voting', async () => {
+  test('Blind Arena isolates a singular identifiable difference with compact preference slider and Full card / Raw toggle', async () => {
     const contractA = JSON.stringify({
       kind: 'rest',
       title: 'Sessions API A',
@@ -273,30 +274,26 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       choices: [{ id: 'c2', pointer: '/paths/~1sessions/get', decision: 'Use Lucene query parameter', why: [] }],
     });
 
-    // Pure slice planner checks for both contract.spec and sleeper.cards.
+    // Pure focus extraction checks across sleeper.cards, malformed contract.spec, and news.report.
     expect(inferArtifactKind(contractA)).toBe('contract.spec');
-    const sleeperPlan = buildArenaSlicePlan(
-      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Keep starters.', starters: [] }) },
-      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [] }) },
+    const sleeperFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Keep starters.', starters: [{ slot: 'FLEX', action: 'keep', player: { name: 'Allen' } }] }) },
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [{ slot: 'FLEX', action: 'start', player: { name: 'Nabers' } }] }) },
     );
-    expect(sleeperPlan.defaultSliceId).toBe('full');
-    expect(sleeperPlan.slices.map((s) => s.id)).toEqual(['full', 'gut-check']);
+    expect(sleeperFocus.hasFocus).toBe(true);
+    expect(sleeperFocus.topic).toContain('FLEX');
 
-    // Malformed contract.spec (missing intent arrays / null choice) never crashes slice planning.
     const malformedContract = JSON.stringify({ kind: 'rest', document: { paths: {} }, choices: [null], intent: {} });
-    const malformedPlan = buildArenaSlicePlan(
+    expect(() => extractArenaFocus(
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: malformedContract },
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: contractB },
-    );
-    expect(malformedPlan.defaultSliceId).toBe('gut-check');
+    )).not.toThrow();
 
-    // Unhandled explicit card kinds default straight to Full Card instead of markdown word-count Gut Check.
-    const newsPlan = buildArenaSlicePlan(
+    const newsFocus = extractArenaFocus(
       { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News', sections: [] }) },
       { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News 2', sections: [] }) },
     );
-    expect(newsPlan.defaultSliceId).toBe('full');
-    expect(newsPlan.slices).toHaveLength(1);
+    expect(newsFocus.hasFocus).toBe(false);
 
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;
@@ -325,30 +322,26 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       return prevFetch(url, init);
     });
 
-    window.localStorage.removeItem('quack:arena:quickfire');
     render(<ArenaTab suites={[]} onOpenTaste={() => {}} onError={() => {}} />);
 
-    // Opens on Gut Check summary (not raw JSON <pre>) with synced slice stepper.
-    expect(await screen.findByText('Sessions API A')).toBeInTheDocument();
-    expect(screen.getByText('Sessions API B')).toBeInTheDocument();
-    expect(screen.getByText('List and inspect sessions cleanly.')).toBeInTheDocument();
-    expect(document.querySelector('pre')).toBeNull();
-
-    // Step to Choices slice in sync across both models.
-    fireEvent.click(screen.getByRole('button', { name: 'Choices' }));
+    // Opens directly on the singular differing choice (no slice bar, no raw JSON, no "gut check" text, no score numbers).
     expect(await screen.findByText(/Use opaque cursor paging/)).toBeInTheDocument();
     expect(screen.getByText(/Use Lucene query parameter/)).toBeInTheDocument();
+    expect(document.querySelector('pre')).toBeNull();
+    expect(screen.queryByText(/gut check/i)).toBeNull();
+    expect(screen.queryByText('−0.5')).toBeNull();
+    expect(screen.queryByRole('group', { name: /Synced artifact slice/i })).toBeNull();
 
-    // Toggle Raw shows raw JSON on demand, Card switches back.
+    // Raw toggle shows raw JSON on demand, Card switches back.
     fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
     expect(document.querySelectorAll('pre').length).toBe(2);
     fireEvent.click(screen.getByRole('button', { name: 'Card' }));
 
-    // Enable 1-tap quick-fire and vote with a single click -> reveals immediately.
-    fireEvent.click(screen.getByRole('button', { name: /1-tap quick-fire/i }));
-    fireEvent.click(screen.getByRole('radio', { name: /Strong A/ }));
+    // Tap end button A on the slider and submit vote -> reveals immediately.
+    fireEvent.click(screen.getByRole('button', { name: 'A' }));
+    expect(screen.getByText('Strongly A')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
     expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
     expect(screen.getByText(/Model A — local\/sonnet/)).toBeInTheDocument();
-    window.localStorage.removeItem('quack:arena:quickfire');
   });
 });
