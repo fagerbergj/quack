@@ -472,7 +472,16 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
             description: 'Sealed artifact versions stored per session.',
             required: ['version', 'items'],
             additionalProperties: false,
-            properties: { version: { type: 'integer' }, items: { type: 'array' } },
+            enum: ['v1', 'v2'],
+            properties: {
+              version: { type: 'integer' },
+              items: { type: 'array' },
+              a: { type: 'string' },
+              b: { type: 'string' },
+              c: { type: 'string' },
+              d: { type: 'string' },
+              e: { type: 'string' },
+            },
           },
         },
       },
@@ -503,10 +512,12 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(schemaFocus.topic).toBe('Schema · quack.artifacts');
     expect(schemaFocus.compareHint).toMatch(/field names/i);
     expect(schemaFocus.sideA?.monoHeading).toBe(true);
-    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('version* (integer)'))).toBe(true);
+    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('version* (integer)') && b.text.includes('+1 more'))).toBe(true);
+    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Values' && b.text.includes('v1 · v2'))).toBe(true);
+    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Strict')).toBe(true);
     expect(schemaFocus.sideB?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('byKind* (object)'))).toBe(true);
 
-    // Contract overview fallback (cross-kind rest vs typescript) surfaces defines/guarantees instead of a naked purpose blurb.
+    // Contract overview fallback (cross-kind rest vs typescript) surfaces badges, defines, guarantees, and key choice.
     const overviewFocus = extractArenaFocus(
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalA },
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket TS', version: 1, intent: { purpose: 'Typed live frames', nonGoals: [], audience: 'web', consumers: [], guarantees: ['Ordered seq'] }, document: 'export type Frame = { seq: number };', choices: [{ id: 'c1', pointer: '', decision: 'Use discriminated union', why: [] }] }) },
@@ -514,8 +525,11 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(overviewFocus.hasFocus).toBe(true);
     expect(overviewFocus.topic).toBe('Contract overview');
     expect(overviewFocus.sideA?.monoHeading).toBeFalsy();
+    expect(overviewFocus.sideB?.badges?.some((b) => b.label === 'typescript')).toBe(true);
+    expect(overviewFocus.sideB?.badges?.some((b) => b.label === '1 type')).toBe(true);
     expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Defines' && b.text.includes('Frame'))).toBe(true);
     expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Guarantees' && b.text.includes('Ordered seq'))).toBe(true);
+    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Key choice' && b.text.includes('discriminated union'))).toBe(true);
 
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;

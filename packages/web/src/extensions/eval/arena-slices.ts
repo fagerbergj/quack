@@ -347,7 +347,9 @@ function schemaDefBullets(d: Json): FocusBullet[] {
   const props = asJson(d.properties);
   const req = new Set(Array.isArray(d.required) ? (d.required as unknown[]).filter((x): x is string => typeof x === 'string') : []);
   if (props) {
-    const list = Object.entries(props).slice(0, 6).map(([k, v]) => `${k}${req.has(k) ? '*' : ''} (${schemaTypeLabel(asJson(v) ?? {})})`);
+    const entries = Object.entries(props);
+    const list = entries.slice(0, 6).map(([k, v]) => `${k}${req.has(k) ? '*' : ''} (${schemaTypeLabel(asJson(v) ?? {})})`);
+    if (entries.length > 6) list.push(`+${entries.length - 6} more`);
     if (list.length) bullets.push({ label: 'Fields', text: clip(list.join(', '), 180) });
   }
   if (Array.isArray(d.enum) && d.enum.length) {
@@ -421,7 +423,8 @@ function contractOverviewSide(spec: ContractSpec | undefined): FocusSide {
     : [];
   const badges: Array<{ label: string; tone?: SummaryTone }> = [];
   if (spec?.kind) badges.push({ label: spec.kind, tone: 'info' });
-  if (surface.length) badges.push({ label: `${surface.length} ${spec?.kind === 'rest' ? 'endpoints' : spec?.kind === 'typescript' ? 'types' : 'schemas'}`, tone: 'neutral' });
+  const unit = spec?.kind === 'rest' ? 'endpoint' : spec?.kind === 'typescript' ? 'type' : 'schema';
+  if (surface.length) badges.push({ label: `${surface.length} ${unit}${surface.length === 1 ? '' : 's'}`, tone: 'neutral' });
   if (choices.length) badges.push({ label: `${choices.length} choice${choices.length === 1 ? '' : 's'}`, tone: 'neutral' });
   const bullets: FocusBullet[] = [];
   if (surface.length) bullets.push({ label: 'Defines', text: clip(surface.slice(0, 6).join(', '), 170) });
@@ -673,7 +676,13 @@ function matchDefectFinding(a?: Record<string, unknown>, b?: Record<string, unkn
       heading: strOf(d.title) || undefined,
       lead: clip(t, 360),
     });
-    return { topic: `Finding · ${clip(k, 32)}`, hasFocus: true, sideA: toSide(dA, tA), sideB: toSide(dB, tB) };
+    return {
+      topic: `Finding · ${clip(k, 32)}`,
+      compareHint: 'Same inspection finding — compare clarity, severity & actionability',
+      hasFocus: true,
+      sideA: toSide(dA, tA),
+      sideB: toSide(dB, tB),
+    };
   }
   return undefined;
 }
@@ -695,7 +704,13 @@ function focusDefectJson(a: Record<string, unknown> | undefined, b: Record<strin
   const sideA = defectSide(a);
   const sideB = defectSide(b);
   if (!sideA && !sideB) return undefined;
-  return { topic: 'Inspection summary', hasFocus: true, sideA, sideB };
+  return {
+    topic: 'Inspection summary',
+    compareHint: 'Same inspection — compare verdict, findings & summary clarity',
+    hasFocus: true,
+    sideA,
+    sideB,
+  };
 }
 
 type MdSection = { title: string; norm: string; body: string };

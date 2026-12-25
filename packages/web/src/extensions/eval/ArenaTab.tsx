@@ -326,6 +326,15 @@ function preferredUiTheme(): 'light' | 'dark' {
   return 'light';
 }
 
+function resolveSuiteName(suites: EvalSuite[], activeSuiteId: string, datasetId?: string): string {
+  if (activeSuiteId) {
+    const active = suites.find((s) => s.id === activeSuiteId);
+    if (active) return active.name;
+  }
+  const matches = datasetId ? suites.filter((s) => s.datasetId === datasetId) : [];
+  return matches.length === 1 ? matches[0]!.name : (datasetId ?? 'eval');
+}
+
 export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   suites: EvalSuite[];
   onVoted?: () => void;
@@ -503,7 +512,7 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
       {!loading && pair && !pair.exhausted && (
         <ArenaPairBody
           pair={pair}
-          suiteName={suites.find((s) => s.datasetId === pair.datasetId)?.name ?? pair.datasetId ?? 'eval'}
+          suiteName={resolveSuiteName(suites, suiteId, pair.datasetId)}
           reveal={reveal} score={score} why={why} tags={tags} submitting={submitting}
           mobileSide={mobileSide} uiViewport={uiViewport} uiTheme={uiTheme} displayMode={displayMode} sources={sources}
           focus={focus} onDisplayMode={(m) => void onChangeDisplayMode(m)}
