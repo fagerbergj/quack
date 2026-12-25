@@ -367,7 +367,8 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(sharedSec.hasFocus).toBe(true);
     expect(sharedSec.topic).toContain('Same section · Summary');
 
-    // Individual finding head-to-head when both reviews flag the same file.
+    // Individual finding head-to-head when both reviews flag the same file (including >140-char finding without title duplication).
+    const longOpeningA = 'Session lookup crashes when the authentication cookie is missing on concurrent reconnect requests across worker restarts and leaves the socket half-open without cleanup';
     const findingFocus = extractArenaFocus(
       {
         kind: 'text',
@@ -375,7 +376,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
         renderModality: 'text',
         previewUrl: null,
         sourceUrl: null,
-        content: '## Takeaway\nNeeds a null guard before merge.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:42 Session lookup crashes when cookie is missing. Add a null check before reading `.id`.',
+        content: `## Takeaway\nNeeds a null guard before merge.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:42 ${longOpeningA}. Add a null check before reading \`.id\`.`,
       },
       {
         kind: 'text',
@@ -388,8 +389,12 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
     expect(findingFocus.hasFocus).toBe(true);
     expect(findingFocus.topic).toContain('Finding · src/auth.ts:42');
-    expect(findingFocus.sideA?.heading).toMatch(/Session lookup/);
-    expect(findingFocus.sideB?.heading).toMatch(/Unhandled TypeError/);
+    expect(findingFocus.sideA?.heading).toBeUndefined();
+    expect(findingFocus.sideB?.heading).toBeUndefined();
+    expect(findingFocus.sideA?.markdown).toContain(longOpeningA);
+    expect(findingFocus.sideA?.markdown).toContain('Add a null check before reading');
+    expect(findingFocus.sideA?.markdown?.split('Session lookup crashes').length).toBe(2);
+    expect(findingFocus.sideB?.markdown).toMatch(/Unhandled TypeError/);
 
     // High-level review summary when both models approve cleanly without a shared finding.
     const summaryFocus = extractArenaFocus(
