@@ -187,6 +187,7 @@ export interface BlindArtifact {
   previewUrl: string | null;
   renderModality: 'text' | 'html' | 'a2ui' | 'code';
   kind: 'text' | 'markdown' | 'html' | 'mockup' | 'a2ui' | 'code' | 'analysis';
+  artifactKind?: string | null;
   modality?: Modality;
   mediaType?: string;
 }
@@ -387,7 +388,7 @@ export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?
 export const savePreference = (body: { datasetId: string; caseId: string; leftRunId: string; rightRunId: string; winner?: AbWinner; score?: number; why?: string; note?: string; tags?: string[]; blind?: boolean }) =>
   post<AbPreference>('/preferences', body);
 
-export const arenaNext = (filter: { suiteId?: string; matrixId?: string; datasetId?: string; comparisonId?: string; runIds?: string[]; modelPool?: string[]; sessionKey?: string; modality?: Modality } = {}) =>
+export const arenaNext = (filter: { suiteId?: string; matrixId?: string; datasetId?: string; comparisonId?: string; runIds?: string[]; modelPool?: string[]; sessionKey?: string; modality?: Modality; includeRetired?: boolean } = {}) =>
   post<BlindPair>('/arena/next', filter);
 
 export const arenaVote = (pairToken: string, body: { score: number; why?: string | null; tags?: string[]; sessionKey?: string }, idempotencyKey?: string) =>
@@ -396,7 +397,7 @@ export const arenaVote = (pairToken: string, body: { score: number; why?: string
 export const arenaSkip = (pairToken: string, sessionKey?: string) =>
   post<{ skipped: boolean; pairToken: string; progress: ArenaProgress }>(`/arena/${encodeURIComponent(pairToken)}/skip`, sessionKey ? { sessionKey } : {});
 
-export const getArenaProgress = (filter?: { suiteId?: string; datasetId?: string; sessionKey?: string; modality?: Modality }) =>
+export const getArenaProgress = (filter?: { suiteId?: string; datasetId?: string; sessionKey?: string; modality?: Modality; includeRetired?: boolean }) =>
   apiFetch(`apps/eval/arena/progress${toQuery(filter)}`).then((r) => json<ArenaProgress>(r));
 
 const getArenaSideSource = (pairToken: string, side: 'a' | 'b') =>

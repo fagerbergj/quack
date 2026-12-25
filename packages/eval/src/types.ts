@@ -514,6 +514,7 @@ export type AbSourceBreakdown = {
 
 export type BlindArtifact = {
   kind: ArtifactKind;
+  artifactKind?: string | null;
   renderModality: RenderModality;
   mediaType?: string;
   previewUrl: string | null;

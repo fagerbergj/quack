@@ -24,7 +24,7 @@ type BaselineManager = ReturnType<typeof createBaselineRefreshManager>;
 
 function queryArenaFilter(url: URL): ArenaFilter {
   const raw: JsonBody = {};
-  for (const k of ['suiteId', 'matrixId', 'datasetId', 'track', 'sessionKey', 'modality']) {
+  for (const k of ['suiteId', 'matrixId', 'datasetId', 'track', 'sessionKey', 'modality', 'includeRetired']) {
     const v = url.searchParams.get(k);
     if (v !== null) raw[k] = v;
   }
@@ -56,9 +56,9 @@ export function buildV2Routes(deps: {
       const filter = validateArenaFilter(await readJson(req));
       send(res, 200, await nextArenaPair(arenaCtx, filter));
     }],
-    [/^\/arena\/progress$/, ({ method, url, res }) => {
+    [/^\/arena\/progress$/, async ({ method, url, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
-      send(res, 200, getArenaProgress(arenaCtx, queryArenaFilter(url)));
+      send(res, 200, await getArenaProgress(arenaCtx, queryArenaFilter(url)));
     }],
     [/^\/arena\/stats$/, ({ method, url, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');
@@ -68,15 +68,15 @@ export function buildV2Routes(deps: {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const token = decodeParam(match[1]);
       const body = await readJson(req);
-      await idempotency.run(req, res, `POST /arena/${token}/vote`, body, () => ({
+      await idempotency.run(req, res, `POST /arena/${token}/vote`, body, async () => ({
         status: 200,
-        body: submitArenaVote(arenaCtx, token, body),
+        body: await submitArenaVote(arenaCtx, token, body),
       }));
     }],
     [/^\/arena\/([^/]+)\/skip$/, async ({ method, match, req, res }) => {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const token = decodeParam(match[1]);
-      send(res, 200, skipArenaPair(arenaCtx, token, await readJson(req)));
+      send(res, 200, await skipArenaPair(arenaCtx, token, await readJson(req)));
     }],
     [/^\/arena\/([^/]+)\/sides\/([^/]+)\/preview$/, async ({ method, match, url, req, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');

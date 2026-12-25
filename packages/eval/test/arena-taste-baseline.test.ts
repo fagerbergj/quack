@@ -515,3 +515,51 @@ test('review fixes: concurrent taste refresh deduplicates, composite judgeModel 
     await app.stop();
   }
 });
+
+test('Arena propagates artifactKind, keeps a2ui content inline, and scopes default pairs to active models unless includeRetired is set', async () => {
+  const sleeperCard = JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers over Allen.', starters: [] });
+  const app = createEvalApp(makeCtx({
+    deployment: {
+      providers: {
+        local: {
+          models: { 'active-a': {}, 'active-b': {} },
+        },
+      },
+    } as never,
+  }), {
+    executeTrial: async (run, trial) => ({
+      sessionKey: `eval:${run.id}:${trial.caseId}:0`,
+      passed: true,
+      assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false },
+      metrics: BASE_METRICS,
+    }),
+    readAbOutput: async () => sleeperCard,
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'sleeper-cards-ds', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, {
+      id: 'SL-1',
+      title: 'Week 8 lineup',
+      tags: ['sleeper'],
+      body: { agentKind: 'sleeper', artifactKind: 'sleeper.cards', inputs: ['Set week 8 lineup'], fixture: { docs: {} } },
+    });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'active-a', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'active-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'active-b', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'active-b' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'retired-c', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'retired-c' } } });
+    await app.waitIdle();
+
+    // Default excludes retired-c -> only 1 pair (active-a vs active-b), and artifactKind is preserved.
+    const defaultPair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
+    assert.equal(defaultPair.exhausted, false);
+    assert.equal(defaultPair.progress.eligiblePairs, 1);
+    assert.equal(defaultPair.sideA!.artifact.artifactKind, 'sleeper.cards');
+    assert.equal(defaultPair.sideA!.artifact.content, sleeperCard);
+
+    // includeRetired=true unlocks all 3 cross-model pairs (C(3,2) = 3).
+    const withRetired = (await req(app, 'GET', `/arena/progress?datasetId=${ds.id}&includeRetired=true`)).data as { eligiblePairs: number };
+    assert.equal(withRetired.eligiblePairs, 3);
+  } finally {
+    await app.stop();
+  }
+});
