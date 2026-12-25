@@ -428,7 +428,7 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
   const activeFilterCount = Number(mode !== 'latest') + Number(sortBy !== 'rank') + Number(freshOnly) + Number(minVotesOnly);
 
   const staleCells = (data.freshnessSummary?.stale ?? 0) + (data.freshnessSummary?.missing ?? 0);
-  const staleModelCount = combined.filter(({ entry }) => entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
+  const staleModelCount = combined.filter(({ entry }) => entry.configured !== false && entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
 
   const speedPoints = sorted.flatMap(({ row: m }) => (m.medianActiveMs > 0 ? [{ id: m.modelKey, label: m.modelLabel, x: m.medianActiveMs, y: m.passRate, pareto: m.paretoSpeed }] : []));
   const costPoints = sorted.flatMap(({ row: m }) => (m.costPerTaskUsd != null ? [{ id: m.modelKey, label: m.modelLabel, x: m.costPerTaskUsd, y: m.passRate, pareto: m.paretoCost }] : []));
@@ -454,7 +454,7 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
         />
       </div>
 
-      {staleCells > 0 && onOpenBaseline && (
+      {staleCells > 0 && staleModelCount > 0 && onOpenBaseline && (
         <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-xs">
           <div>
             <strong className="text-ink">{staleModelCount} model{staleModelCount === 1 ? '' : 's'} have stale or missing suite runs.</strong>

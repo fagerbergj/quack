@@ -312,8 +312,27 @@ export type LeaderboardOptions = {
   includeUnrated?: boolean;
   freshOnly?: boolean;
   latestVersionByDataset?: Map<string, number>;
+  /** Active configured candidate model keys (`provider/modelId`); when non-empty, freshnessSummary ignores retired models. */
+  activeModels?: ReadonlySet<string>;
   now?: () => Date;
 };
+
+function applyConfiguredFreshness(entries: LeaderboardEntry[], activeModels?: ReadonlySet<string>): FreshnessSummary {
+  const active = activeModels && activeModels.size > 0 ? activeModels : undefined;
+  if (active) {
+    for (const e of entries) e.configured = active.has(e.modelId);
+  }
+  const scoped = active ? entries.filter((e) => e.configured !== false) : entries;
+  return scoped.reduce<FreshnessSummary>(
+    (acc, e) => ({
+      current: acc.current + e.freshnessSummary.current,
+      stale: acc.stale + e.freshnessSummary.stale,
+      missing: acc.missing + e.freshnessSummary.missing,
+      total: acc.total + e.freshnessSummary.total,
+    }),
+    { current: 0, stale: 0, missing: 0, total: 0 },
+  );
+}
 
 /** Builds the 3-pillar cross-suite leaderboard with Bradley-Terry ratings, separate judge signal, and suite freshness. */
 export function buildLeaderboard(
@@ -352,6 +371,7 @@ export function buildLeaderboard(
     buildModelSummary(mk, picks, trackSuites, latestVerBySuite, humanRatings.get(mk), judgeSignalOf(mk, judgeRatings.get(mk), tasteJudgeOnly, runModel), freshOnly),
   );
   const entries = built.map((b) => b.entry).filter((e) => includeUnrated || !e.preference.provisional);
+  const aggFreshness = applyConfiguredFreshness(entries, opts.activeModels);
   sortEntries(entries, sortBy, trackSuites.length);
   for (const e of entries) {
     const dom = entries.filter((o) => o.modelId !== e.modelId && dominatesOnPillars(o, e)).map((o) => o.modelId);
@@ -367,15 +387,6 @@ export function buildLeaderboard(
     r.paretoSpeed = !isDominatedLegacy(r, rows, (x) => (x.medianActiveMs > 0 ? x.medianActiveMs : null));
   }
 
-  const aggFreshness = entries.reduce<FreshnessSummary>(
-    (acc, e) => ({
-      current: acc.current + e.freshnessSummary.current,
-      stale: acc.stale + e.freshnessSummary.stale,
-      missing: acc.missing + e.freshnessSummary.missing,
-      total: acc.total + e.freshnessSummary.total,
-    }),
-    { current: 0, stale: 0, missing: 0, total: 0 },
-  );
   return {
     track, mode, minVotesForRating: MIN_VOTES_FOR_RATING, entries,
     computedAt: (opts.now?.() ?? new Date()).toISOString(),

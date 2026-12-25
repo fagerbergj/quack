@@ -22,6 +22,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
         models: [
           { provider: 'local', modelId: 'sonnet', contextWindow: 262144 },
           { provider: 'local', modelId: 'gpt', contextWindow: 262144 },
+          { provider: 'local', modelId: 'clef', api: 'systemone', contextWindow: 16384 },
         ],
         rates: [],
       },
@@ -138,6 +139,29 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(within(progress).getByText(/1 planned · 1 skipped/)).toBeInTheDocument();
     fireEvent.click(within(progress).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/baseline/refresh/base_1/cancel'))).toBe(true));
+  });
+
+  test('hides stale-baseline banner when only retired (unconfigured) models have stale or missing runs', async () => {
+    const prev = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const res = await prev(input, init);
+      if (String(input).includes('apps/eval/leaderboard')) {
+        const body = (await res.json()) as { entries: Array<Record<string, unknown>>; freshnessSummary: Record<string, number> };
+        return new Response(JSON.stringify({
+          ...body,
+          freshnessSummary: { current: 1, stale: 0, missing: 0, total: 1 },
+          entries: body.entries.map((e, i) => ({ ...e, configured: i === 0 })),
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return res;
+    });
+    try {
+      render(<Evals rows={undefined} />);
+      await screen.findByText('1580');
+      expect(screen.queryByText(/have stale or missing suite runs/i)).toBeNull();
+    } finally {
+      fetchMock.mockImplementation(prev);
+    }
   });
 
   test('Blind Arena renders sandboxed UI iframes with synced viewport/theme/source controls and reveals stats on vote', async () => {
