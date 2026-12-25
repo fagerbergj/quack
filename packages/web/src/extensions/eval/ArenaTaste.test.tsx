@@ -289,13 +289,36 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: contractB },
     )).not.toThrow();
 
-    const newsFocus = extractArenaFocus(
+    const emptyNewsFocus = extractArenaFocus(
       { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News', sections: [] }) },
       { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News 2', sections: [] }) },
     );
-    expect(newsFocus.hasFocus).toBe(false);
+    expect(emptyNewsFocus.hasFocus).toBe(false);
 
-    // Identical long markdown never fabricates a focus slice, while shared sections compare apples-to-apples.
+    const sharedNewsFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'Daily', sections: [{ title: 'Releases', items: [{ title: 'Radiance 0.9 ships', url: 'https://example.com/rad-09', source: 'GitHub', summary: 'Adds faster KV quantization and DFly3 support.' }] }] }) },
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'Digest', sections: [{ title: 'Models', items: [{ title: 'Radiance 0.9 released', url: 'https://example.com/rad-09/', source: 'Docker Hub', summary: 'New release lowers VRAM usage by 18% on RDNA4 GPUs.' }] }] }) },
+    );
+    expect(sharedNewsFocus.hasFocus).toBe(true);
+    expect(sharedNewsFocus.topic).toContain('Story · Radiance 0.9');
+
+    // Sleeper scout/trends isolates the same player news item across models.
+    const scoutFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'trends', week: 12, summary: '3 items.', items: [{ kind: 'injury', source: 'AP News', player: { name: 'Deshaun Watson' }, text: 'AP reports surgery ends his season.' }] }) },
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'trends', week: 12, summary: '4 items.', items: [{ kind: 'injury', source: 'Team release', player: { name: 'Deshaun Watson' }, text: 'Browns confirmed Out for the year following surgery.' }] }) },
+    );
+    expect(scoutFocus.hasFocus).toBe(true);
+    expect(scoutFocus.topic).toContain('Scout note · Deshaun Watson');
+
+    // TypeScript contract isolates the same exported type declaration side-by-side.
+    const tsFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket A', version: 1, intent: { purpose: 'Live socket', nonGoals: [], audience: 'web', consumers: [], guarantees: [] }, document: 'export type SessionFrame = { kind: "snapshot"; seq: number };', choices: [] }) },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket B', version: 1, intent: { purpose: 'Live socket', nonGoals: [], audience: 'web', consumers: [], guarantees: [] }, document: 'export type SessionFrame = { type: "full"; cursor: string };', choices: [] }) },
+    );
+    expect(tsFocus.hasFocus).toBe(true);
+    expect(tsFocus.topic).toBe('Type · SessionFrame');
+
+    // Identical long markdown never fabricates a focus slice, while fuzzy shared sections compare apples-to-apples.
     const longPara = 'A'.repeat(600);
     expect(extractArenaFocus(
       { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
@@ -303,7 +326,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     ).hasFocus).toBe(false);
     const sharedSec = extractArenaFocus(
       { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Summary\n${'Concise summary '.repeat(40)}` },
-      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Summary\n${'Detailed narrative '.repeat(40)}` },
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Executive Summary\n${'Detailed narrative '.repeat(40)}` },
     );
     expect(sharedSec.hasFocus).toBe(true);
     expect(sharedSec.topic).toContain('Same section · Summary');
