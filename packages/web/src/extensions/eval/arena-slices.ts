@@ -1,6 +1,7 @@
 import type { SealedArtifact } from '../../api.ts';
 import {
   asJson,
+  factText,
   fields,
   jsonContent,
   operations,
@@ -20,6 +21,7 @@ export type FocusBullet = { label?: string; text: string; tone?: SummaryTone };
 
 export type FocusSide = {
   heading?: string;
+  monoHeading?: boolean;
   badges?: Array<{ label: string; tone?: SummaryTone }>;
   lead?: string;
   markdown?: string;
@@ -29,6 +31,7 @@ export type FocusSide = {
 /** One shared point both models are communicating, isolated for apples-to-apples taste comparison. */
 export type ArenaFocus = {
   topic?: string;
+  compareHint?: string;
   hasFocus: boolean;
   sideA?: FocusSide;
   sideB?: FocusSide;
@@ -137,25 +140,31 @@ const REST_GOAL_STOPWORDS = new Set([
   'json', 'endpoint', 'request', 'response',
 ]);
 
+function filteredTokens(raw: string, stopwords: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const tok of wordTokens(raw)) {
+    if (!stopwords.has(tok)) out.add(tok);
+  }
+  return out;
+}
+
+function tokenJaccard(wA: Set<string>, wB: Set<string>): number {
+  const shared = [...wA].filter((w) => wB.has(w)).length;
+  if (shared === 0) return 0;
+  const total = wA.size + wB.size - shared;
+  return total > 0 ? shared / total : 0;
+}
+
 function opGoalTokens(op: Operation): Set<string> {
   const pathWords = op.path.replace(/\{[^}]+\}/g, ' ').replace(/[^a-zA-Z0-9]+/g, ' ');
   const raw = [strOf(op.op.operationId), strOf(op.op.summary), strOf(op.op.description), pathWords].filter(Boolean).join(' ');
-  const out = new Set<string>();
-  for (const tok of wordTokens(raw)) {
-    if (!REST_GOAL_STOPWORDS.has(tok)) out.add(tok);
-  }
-  return out;
+  return filteredTokens(raw, REST_GOAL_STOPWORDS);
 }
 
 function endpointGoalSimilarity(a: Operation, b: Operation): number {
   if (a.method !== b.method) return 0;
   if (normRestPath(a.path) === normRestPath(b.path)) return 1;
-  const wA = opGoalTokens(a);
-  const wB = opGoalTokens(b);
-  const shared = [...wA].filter((w) => wB.has(w)).length;
-  if (shared === 0) return 0;
-  const total = wA.size + wB.size - shared;
-  return total > 0 ? shared / total : 0;
+  return tokenJaccard(opGoalTokens(a), opGoalTokens(b));
 }
 
 function methodTone(method: string): SummaryTone {
@@ -196,6 +205,7 @@ function endpointSide(spec: ContractSpec, op: Operation): FocusSide {
   ];
   return {
     heading: `${op.method} ${op.path}`,
+    monoHeading: true,
     badges,
     lead: clip(strOf(op.op.summary) || strOf(op.op.description), 260) || undefined,
     bullets: endpointBullets(spec, op),
@@ -231,6 +241,7 @@ function matchRestEndpoint(a: ContractSpec | undefined, b: ContractSpec | undefi
     : `${best.opA.method} · ${clip(strOf(best.opA.op.summary) || best.opA.path, 30)}`;
   return {
     topic: `Endpoint · ${clip(label, 38)}`,
+    compareHint: 'Same endpoint — compare path naming, status codes & payload shape',
     hasFocus: true,
     sideA: endpointSide(a, best.opA),
     sideB: endpointSide(b, best.opB),
@@ -242,6 +253,8 @@ function pickSharedTopic(
   topicPrefix: string,
   mapA: Map<string, string>,
   mapB: Map<string, string>,
+  compareHint?: string,
+  monoHeading = false,
 ): ArenaFocus | undefined {
   let best: { key: string; a: string; b: string; score: number } | undefined;
   for (const [key, a] of mapA) {
@@ -253,9 +266,10 @@ function pickSharedTopic(
   if (!best) return undefined;
   return {
     topic: `${topicPrefix} · ${clip(best.key, 36)}`,
+    compareHint,
     hasFocus: true,
-    sideA: { heading: best.key, lead: clip(best.a, 340) },
-    sideB: { heading: best.key, lead: clip(best.b, 340) },
+    sideA: { heading: best.key, monoHeading, lead: clip(best.a, 340) },
+    sideB: { heading: best.key, monoHeading, lead: clip(best.b, 340) },
   };
 }
 
@@ -288,10 +302,21 @@ function matchTsDecl(a: ContractSpec | undefined, b: ContractSpec | undefined): 
   if (!best) return undefined;
   return {
     topic: `Type · ${clip(best.name, 36)}`,
+    compareHint: 'Same TypeScript type — compare field naming, strictness & ergonomics',
     hasFocus: true,
-    sideA: { heading: best.name, markdown: `\`\`\`ts\n${clipParagraphs(best.a, 420)}\n\`\`\`` },
-    sideB: { heading: best.name, markdown: `\`\`\`ts\n${clipParagraphs(best.b, 420)}\n\`\`\`` },
+    sideA: { heading: best.name, monoHeading: true, markdown: `\`\`\`ts\n${clipParagraphs(best.a, 420)}\n\`\`\`` },
+    sideB: { heading: best.name, monoHeading: true, markdown: `\`\`\`ts\n${clipParagraphs(best.b, 420)}\n\`\`\`` },
   };
+}
+
+const SCHEMA_STOPWORDS = new Set(['doc', 'document', 'schema', 'object', 'type', 'item', 'items', 'record', 'entry', 'data', 'value', 'quack']);
+
+function schemaNameSimilarity(a: string, b: string): number {
+  const nA = a.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const nB = b.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (nA && nA === nB) return 1;
+  const split = (s: string) => s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[^a-zA-Z0-9]+/g, ' ');
+  return tokenJaccard(filteredTokens(split(a), SCHEMA_STOPWORDS), filteredTokens(split(b), SCHEMA_STOPWORDS));
 }
 
 function schemaEntries(doc: unknown): Map<string, Json> {
@@ -309,21 +334,108 @@ function schemaEntries(doc: unknown): Map<string, Json> {
   return out;
 }
 
+function schemaTypeLabel(d: Json): string {
+  if (typeof d.type === 'string') return d.type;
+  if (Array.isArray(d.type)) return d.type.filter((x): x is string => typeof x === 'string').join(' | ') || 'schema';
+  if (Array.isArray(d.oneOf)) return `oneOf (${d.oneOf.length})`;
+  if (Array.isArray(d.anyOf)) return `anyOf (${d.anyOf.length})`;
+  return 'schema';
+}
+
+function schemaDefBullets(d: Json): FocusBullet[] {
+  const bullets: FocusBullet[] = [];
+  const props = asJson(d.properties);
+  const req = new Set(Array.isArray(d.required) ? (d.required as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+  if (props) {
+    const entries = Object.entries(props);
+    const list = entries.slice(0, 6).map(([k, v]) => `${k}${req.has(k) ? '*' : ''} (${schemaTypeLabel(asJson(v) ?? {})})`);
+    if (entries.length > 6) list.push(`+${entries.length - 6} more`);
+    if (list.length) bullets.push({ label: 'Fields', text: clip(list.join(', '), 180) });
+  }
+  if (Array.isArray(d.enum) && d.enum.length) {
+    bullets.push({ label: 'Values', text: clip(d.enum.map((v) => String(v)).join(' · '), 150) });
+  }
+  if (d.additionalProperties === false) {
+    bullets.push({ label: 'Strict', text: 'Rejects unknown fields (additionalProperties: false)' });
+  }
+  return bullets.slice(0, 3);
+}
+
+function schemaDefSide(name: string, d: Json): FocusSide {
+  const props = asJson(d.properties);
+  const propCount = props ? Object.keys(props).length : 0;
+  const badges: Array<{ label: string; tone?: SummaryTone }> = [{ label: schemaTypeLabel(d), tone: 'info' }];
+  if (propCount > 0) badges.push({ label: `${propCount} field${propCount === 1 ? '' : 's'}`, tone: 'neutral' });
+  const desc = strOf(d.description);
+  const bullets = schemaDefBullets(d);
+  return {
+    heading: name,
+    monoHeading: true,
+    badges,
+    lead: desc ? clip(desc, 260) : bullets.length === 0 ? clip(JSON.stringify(d), 260) : undefined,
+    bullets,
+  };
+}
+
 function matchJsonSchemaDef(a: ContractSpec | undefined, b: ContractSpec | undefined): ArenaFocus | undefined {
   if (a?.kind !== 'json-schema' || b?.kind !== 'json-schema') return undefined;
   const mapA = schemaEntries(a.document);
   const mapB = schemaEntries(b.document);
-  const summarize = (name: string, d: Json): FocusSide => ({
-    heading: name,
-    badges: [strOf(d.type) || 'schema'].map((label) => ({ label, tone: 'info' as SummaryTone })),
-    lead: clip(strOf(d.description) || JSON.stringify(d), 320),
-  });
-  for (const [name, dA] of mapA) {
-    const dB = mapB.get(name);
-    if (!dB || JSON.stringify(dA) === JSON.stringify(dB)) continue;
-    return { topic: `Schema · ${clip(name, 36)}`, hasFocus: true, sideA: summarize(name, dA), sideB: summarize(name, dB) };
+  let best: { nameA: string; nameB: string; dA: Json; dB: Json; rank: number } | undefined;
+  for (const [nameA, dA] of mapA) {
+    for (const [nameB, dB] of mapB) {
+      const sim = schemaNameSimilarity(nameA, nameB);
+      if (sim < 0.5) continue;
+      const sA = JSON.stringify(dA);
+      const sB = JSON.stringify(dB);
+      if (sA === sB) continue;
+      const rank = sim * 0.7 + textDiffScore(sA, sB) * 0.3;
+      if (!best || rank > best.rank) best = { nameA, nameB, dA, dB, rank };
+    }
   }
-  return undefined;
+  if (!best) return undefined;
+  return {
+    topic: `Schema · ${clip(best.nameA, 36)}`,
+    compareHint: 'Same schema — compare field names, types & constraints',
+    hasFocus: true,
+    sideA: schemaDefSide(best.nameA, best.dA),
+    sideB: schemaDefSide(best.nameB, best.dB),
+  };
+}
+
+function contractSurfaceItems(spec: ContractSpec | undefined): string[] {
+  if (!spec) return [];
+  if (spec.kind === 'rest' && typeof spec.document === 'object' && spec.document !== null) {
+    return operations(spec.document as Json).map((o) => `${o.method} ${o.path}`);
+  }
+  if (spec.kind === 'typescript' && typeof spec.document === 'string') {
+    return [...extractTsDecls(spec.document).keys()];
+  }
+  if (spec.kind === 'json-schema') return [...schemaEntries(spec.document).keys()];
+  return [];
+}
+
+function contractOverviewSide(spec: ContractSpec | undefined): FocusSide {
+  const surface = contractSurfaceItems(spec);
+  const choices = safeChoices(spec);
+  const guarantees = Array.isArray(spec?.intent?.guarantees)
+    ? spec.intent.guarantees.map((g) => (typeof g === 'string' || (g && typeof g === 'object' && 'text' in g) ? factText(g) : '')).filter(Boolean)
+    : [];
+  const badges: Array<{ label: string; tone?: SummaryTone }> = [];
+  if (spec?.kind) badges.push({ label: spec.kind, tone: 'info' });
+  const unit = spec?.kind === 'rest' ? 'endpoint' : spec?.kind === 'typescript' ? 'type' : 'schema';
+  if (surface.length) badges.push({ label: `${surface.length} ${unit}${surface.length === 1 ? '' : 's'}`, tone: 'neutral' });
+  if (choices.length) badges.push({ label: `${choices.length} choice${choices.length === 1 ? '' : 's'}`, tone: 'neutral' });
+  const bullets: FocusBullet[] = [];
+  if (surface.length) bullets.push({ label: 'Defines', text: clip(surface.slice(0, 6).join(', '), 170) });
+  if (guarantees.length) bullets.push({ label: 'Guarantees', text: clip(guarantees.slice(0, 2).join(' · '), 190) });
+  if (choices[0]) bullets.push({ label: 'Key choice', text: clip(choices[0].decision, 170), tone: 'accent' });
+  return {
+    heading: strOf(spec?.title) || 'Contract',
+    badges,
+    lead: clip(strOf((spec?.intent as Record<string, unknown> | undefined)?.purpose), 280) || undefined,
+    bullets,
+  };
 }
 
 function focusContract(a: ContractSpec | undefined, b: ContractSpec | undefined): ArenaFocus {
@@ -336,17 +448,18 @@ function focusContract(a: ContractSpec | undefined, b: ContractSpec | undefined)
 
   const choicesA = new Map(safeChoices(a).map((c) => [c.key, c.decision]));
   const choicesB = new Map(safeChoices(b).map((c) => [c.key, c.decision]));
-  const sharedChoice = pickSharedTopic('Design choice', choicesA, choicesB);
+  const sharedChoice = pickSharedTopic('Design choice', choicesA, choicesB, 'Same contract decision — compare clarity & trade-offs', true);
   if (sharedChoice) return sharedChoice;
 
   const pA = strOf((a?.intent as Record<string, unknown> | undefined)?.purpose);
   const pB = strOf((b?.intent as Record<string, unknown> | undefined)?.purpose);
   if (pA && pB && pA !== pB) {
     return {
-      topic: 'Contract summary',
+      topic: 'Contract overview',
+      compareHint: 'Same contract — compare scope, structure & key design choices',
       hasFocus: true,
-      sideA: { heading: strOf(a?.title) || 'Contract', lead: clip(pA, 380) },
-      sideB: { heading: strOf(b?.title) || 'Contract', lead: clip(pB, 380) },
+      sideA: contractOverviewSide(a),
+      sideB: contractOverviewSide(b),
     };
   }
   return FULL_ONLY;
@@ -412,7 +525,15 @@ function sleeperSharedScout(a: Record<string, unknown> | undefined, b: Record<st
     const score = textDiffScore(itemA.text, itemB.text);
     if (score > 0.05 && (!best || score > best.score)) best = { label: itemA.label, sideA: itemA.side, sideB: itemB.side, score };
   }
-  return best ? { topic: `Scout note · ${clip(best.label, 34)}`, hasFocus: true, sideA: best.sideA, sideB: best.sideB } : undefined;
+  return best
+    ? {
+        topic: `Scout note · ${clip(best.label, 34)}`,
+        compareHint: 'Same player update — compare clarity & signal',
+        hasFocus: true,
+        sideA: best.sideA,
+        sideB: best.sideB,
+      }
+    : undefined;
 }
 
 function sleeperSummaryFocus(a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined): ArenaFocus {
@@ -423,6 +544,7 @@ function sleeperSummaryFocus(a: Record<string, unknown> | undefined, b: Record<s
   const week = typeof a?.week === 'number' ? a.week : typeof b?.week === 'number' ? b.week : 0;
   return {
     topic: week > 0 ? `${jobTitle(kind, week, a ?? b)} summary` : 'Summary',
+    compareHint: 'Same fantasy brief — compare reasoning & scannability',
     hasFocus: true,
     sideA: { lead: clip(sumA, 340) },
     sideB: { lead: clip(sumB, 340) },
@@ -431,8 +553,8 @@ function sleeperSummaryFocus(a: Record<string, unknown> | undefined, b: Record<s
 
 function focusSleeper(a: Record<string, unknown> | undefined, b: Record<string, unknown> | undefined): ArenaFocus {
   return (
-    pickSharedTopic('Same call', sleeperSameCallWhyMap(a), sleeperSameCallWhyMap(b)) ??
-    pickSharedTopic('Same claim', sleeperClaimMap(a), sleeperClaimMap(b)) ??
+    pickSharedTopic('Same call', sleeperSameCallWhyMap(a), sleeperSameCallWhyMap(b), 'Same lineup call — compare reasoning & usefulness') ??
+    pickSharedTopic('Same claim', sleeperClaimMap(a), sleeperClaimMap(b), 'Same waiver target — compare rationale & clarity') ??
     sleeperSharedScout(a, b) ??
     sleeperSummaryFocus(a, b)
   );
@@ -496,6 +618,7 @@ function focusReview(textA: string, textB: string): ArenaFocus {
     const loc = shared.a.line ? `${shared.a.path}:${shared.a.line}` : shared.a.path!;
     return {
       topic: `Finding · ${clip(loc, 36)}`,
+      compareHint: 'Same review finding — compare clarity, precision & actionability',
       hasFocus: true,
       sideA: findingSide(shared.a),
       sideB: findingSide(shared.b),
@@ -505,6 +628,7 @@ function focusReview(textA: string, textB: string): ArenaFocus {
   if (!sameVerdict || !rA.takeaway || !rB.takeaway || rA.takeaway === rB.takeaway) return FULL_ONLY;
   return {
     topic: `Review summary · ${rA.verdict!.toUpperCase()}`,
+    compareHint: 'Same verdict — compare takeaway clarity & conciseness',
     hasFocus: true,
     sideA: reviewSummarySide(textA),
     sideB: reviewSummarySide(textB),
@@ -552,7 +676,13 @@ function matchDefectFinding(a?: Record<string, unknown>, b?: Record<string, unkn
       heading: strOf(d.title) || undefined,
       lead: clip(t, 360),
     });
-    return { topic: `Finding · ${clip(k, 32)}`, hasFocus: true, sideA: toSide(dA, tA), sideB: toSide(dB, tB) };
+    return {
+      topic: `Finding · ${clip(k, 32)}`,
+      compareHint: 'Same inspection finding — compare clarity, severity & actionability',
+      hasFocus: true,
+      sideA: toSide(dA, tA),
+      sideB: toSide(dB, tB),
+    };
   }
   return undefined;
 }
@@ -574,7 +704,13 @@ function focusDefectJson(a: Record<string, unknown> | undefined, b: Record<strin
   const sideA = defectSide(a);
   const sideB = defectSide(b);
   if (!sideA && !sideB) return undefined;
-  return { topic: 'Inspection summary', hasFocus: true, sideA, sideB };
+  return {
+    topic: 'Inspection summary',
+    compareHint: 'Same inspection — compare verdict, findings & summary clarity',
+    hasFocus: true,
+    sideA,
+    sideB,
+  };
 }
 
 type MdSection = { title: string; norm: string; body: string };
@@ -649,7 +785,13 @@ function focusNews(a?: Record<string, unknown>, b?: Record<string, unknown>): Ar
       badges: s.source ? [{ label: s.source, tone: 'neutral' }] : undefined,
       lead: clip(s.summary, 340),
     });
-    return { topic: `Story · ${clip(itemA.title, 34)}`, hasFocus: true, sideA: toSide(itemA), sideB: toSide(itemB) };
+    return {
+      topic: `Story · ${clip(itemA.title, 34)}`,
+      compareHint: 'Same news story — compare signal, framing & conciseness',
+      hasFocus: true,
+      sideA: toSide(itemA),
+      sideB: toSide(itemB),
+    };
   }
   const hA = strOf(a?.title) || strOf(a?.headline);
   const hB = strOf(b?.title) || strOf(b?.headline);
@@ -658,6 +800,7 @@ function focusNews(a?: Record<string, unknown>, b?: Record<string, unknown>): Ar
   if ((!sumA && !sumB) || (hA === hB && sumA === sumB)) return FULL_ONLY;
   return {
     topic: 'Digest summary',
+    compareHint: 'Same digest — compare headline clarity & overview',
     hasFocus: true,
     sideA: { heading: hA || undefined, lead: clip(sumA || hA, 340) },
     sideB: { heading: hB || undefined, lead: clip(sumB || hB, 340) },
@@ -703,6 +846,7 @@ function matchDoctorResult(a?: Record<string, unknown>, b?: Record<string, unkno
     if (!textA || !textB || textA === textB) continue;
     return {
       topic: `Diagnosis · ${clip(strOf(rA.name) || id, 34)}`,
+      compareHint: 'Same health check — compare diagnosis clarity & recommended action',
       hasFocus: true,
       sideA: doctorResultSide(rA),
       sideB: doctorResultSide(rB),
@@ -721,6 +865,7 @@ function focusDoctor(a?: Record<string, unknown>, b?: Record<string, unknown>): 
   if (!statusA || statusA !== statusB || !sumA || !sumB || sumA === sumB) return FULL_ONLY;
   return {
     topic: `Checkup summary · ${statusA.toUpperCase()}`,
+    compareHint: 'Same health status — compare executive summary clarity',
     hasFocus: true,
     sideA: { badges: [{ label: statusA, tone: doctorOutcomeTone(statusA) }], lead: clip(sumA, 360) },
     sideB: { badges: [{ label: statusB, tone: doctorOutcomeTone(statusB) }], lead: clip(sumB, 360) },
@@ -755,6 +900,7 @@ function focusSharedMarkdownSection(textA: string, textB: string): ArenaFocus | 
   if (!best) return undefined;
   return {
     topic: `Same section · ${clip(best.titleA, 32)}`,
+    compareHint: 'Same section — compare clarity, structure & conciseness',
     hasFocus: true,
     sideA: { heading: best.titleA, markdown: clipParagraphs(best.a, 440) },
     sideB: { heading: best.titleB, markdown: clipParagraphs(best.b, 440) },
@@ -770,6 +916,7 @@ function focusMarkdown(textA: string, textB: string): ArenaFocus {
   if (!leadA || !leadB || leadA === leadB) return FULL_ONLY;
   return {
     topic: 'Opening takeaway',
+    compareHint: 'Same prompt opening — compare directness, structure & clarity',
     hasFocus: true,
     sideA: { markdown: clipParagraphs(leadA, 440) },
     sideB: { markdown: clipParagraphs(leadB, 440) },

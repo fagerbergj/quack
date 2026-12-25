@@ -34,7 +34,11 @@ function FocusedDifferenceCard({ side }: { side?: FocusSide }) {
     <div className="flex flex-col gap-2">
       {(side.heading || (side.badges && side.badges.length > 0)) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          {side.heading && <strong className="font-mono text-xs font-semibold text-accent-ink">{side.heading}</strong>}
+          {side.heading && (
+            <strong className={side.monoHeading ? 'font-mono text-xs font-semibold text-accent-ink' : 'text-[13.5px] font-semibold leading-snug text-ink'}>
+              {side.heading}
+            </strong>
+          )}
           {side.badges?.map((b, idx) => (
             <Badge key={`${b.label}-${idx}`} tone={b.tone ?? 'neutral'}>{b.label}</Badge>
           ))}
