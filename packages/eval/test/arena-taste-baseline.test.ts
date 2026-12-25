@@ -595,6 +595,8 @@ test('Arena prioritizes drastically different responses over near-identical pair
       const isA = run.name === 'run-a';
       if (trial.caseId === 'CASE-AAA-SAME') {
         outputs.set(key, 'Identical contract summary with GET /sessions and DELETE /sessions/{key}.');
+      } else if (trial.caseId === 'CASE-BBB-EMPTY') {
+        outputs.set(key, isA ? '' : 'Substantial response when the other side failed with empty output.');
       } else {
         outputs.set(key, isA
           ? 'Minimal two-step settings screen with a single save button and quiet monochrome borders.'
@@ -612,13 +614,15 @@ test('Arena prioritizes drastically different responses over near-identical pair
   try {
     const ds = (await req(app, 'POST', '/datasets', { name: 'divergence-ds', track: 'agent', description: '' })).data as { id: string };
     await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-AAA-SAME', title: 'Same', tags: [], body: { agentKind: 'writer', inputs: ['Same prompt'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-BBB-EMPTY', title: 'Empty', tags: [], body: { agentKind: 'writer', inputs: ['Empty prompt'], fixture: { docs: {} } } });
     await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-ZZZ-DIFF', title: 'Diff', tags: [], body: { agentKind: 'writer', inputs: ['Diff prompt'], fixture: { docs: {} } } });
     await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
     await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-a' } } });
     await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-b' } } });
     await app.waitIdle();
 
-    // CASE-AAA-SAME sorts before CASE-ZZZ-DIFF alphabetically; only content divergence flips the pick to CASE-ZZZ-DIFF.
+    // Both near-identical (CASE-AAA-SAME) and one-sided empty (CASE-BBB-EMPTY) sort before CASE-ZZZ-DIFF;
+    // only non-empty content divergence promotes CASE-ZZZ-DIFF to #1.
     const first = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
     assert.equal(first.caseId, 'CASE-ZZZ-DIFF');
   } finally {
