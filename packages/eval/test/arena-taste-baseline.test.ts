@@ -585,7 +585,7 @@ test('Arena propagates artifactKind, keeps a2ui sandboxed via previewUrl, and pr
   }
 });
 
-test('Arena prioritizes drastically different responses over near-identical pairs', async () => {
+test('Arena prioritizes apples-to-apples passing pairs with matching verdicts over correctness disagreements, empty outputs, and near-identical pairs', async () => {
   const outputs = new Map<string, string>();
   const app = createEvalApp(makeCtx({
     deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never,
@@ -593,38 +593,54 @@ test('Arena prioritizes drastically different responses over near-identical pair
     executeTrial: async (run, trial) => {
       const key = `eval:${run.id}:${trial.caseId}:0`;
       const isA = run.name === 'run-a';
+      let passed = true;
       if (trial.caseId === 'CASE-AAA-SAME') {
-        outputs.set(key, 'Identical contract summary with GET /sessions and DELETE /sessions/{key}.');
+        outputs.set(key, '## Verdict\napprove\n\n## Takeaway\nAll checks passed cleanly.');
       } else if (trial.caseId === 'CASE-BBB-EMPTY') {
         outputs.set(key, isA ? '' : 'Substantial response when the other side failed with empty output.');
-      } else {
+      } else if (trial.caseId === 'CASE-CCC-FAIL-SPLIT') {
+        passed = isA;
+        outputs.set(key, isA ? 'Passing detailed analysis of the PR.' : 'Failed broken output missing everything.');
+      } else if (trial.caseId === 'CASE-DDD-OPPOSING-VERDICT') {
         outputs.set(key, isA
-          ? 'Minimal two-step settings screen with a single save button and quiet monochrome borders.'
-          : 'Dense multi-tab dashboard with twelve floating widgets, charts, toolbars, banners, and popovers.');
+          ? '## Verdict\napprove\n\n## Takeaway\nLooks good to merge, all edge cases handled.'
+          : '## Verdict\nrequest_changes\n\n## Takeaway\nBlocking race condition in session startup.');
+      } else if (trial.caseId === 'CASE-EEE-WAIVER-SPLIT') {
+        outputs.set(key, JSON.stringify({
+          kind: 'waivers',
+          summary: isA ? 'Claim Gardner Minshew II at priority 8.' : 'Claim Brandon Aubrey first to fill the open kicker slot.',
+          candidates: [{ rank: 1, player: { name: isA ? 'Gardner Minshew II' : 'Brandon Aubrey' }, why: isA ? 'Only named starter available.' : 'Top kicker projection ahead of bye weeks.' }],
+        }));
+      } else {
+        // Both pass and agree on approve, communicating the same takeaway in noticeably different style & length.
+        outputs.set(key, isA
+          ? '## Verdict\napprove\n\n## Takeaway\nReady to merge: retries now clear flushing before scheduling the next timer, closing the dropped-retry race.'
+          : '## Verdict\napprove\n\n## Takeaway\nOverall this pull request looks solid and addresses the timing issue well. Specifically, clearing the flushing set before calling retry prevents any immediate timer callback from being skipped when the previous promise settles, and the test suite now waits deterministically for both retry timers before moving the fake clock forward.');
       }
       return {
         sessionKey: key,
-        passed: true,
-        assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false },
-        metrics: BASE_METRICS,
+        passed,
+        assertions: { delivered: true, codeScores: {}, finalScore: passed ? 0.9 : 0.2, regraded: false },
+        metrics: trial.caseId === 'CASE-BBB-EMPTY' && isA
+          ? { ...BASE_METRICS, tokens: { ...BASE_METRICS.tokens, output: 0 } }
+          : BASE_METRICS,
       };
     },
     readAbOutput: async (key) => outputs.get(key),
   });
   try {
-    const ds = (await req(app, 'POST', '/datasets', { name: 'divergence-ds', track: 'agent', description: '' })).data as { id: string };
-    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-AAA-SAME', title: 'Same', tags: [], body: { agentKind: 'writer', inputs: ['Same prompt'], fixture: { docs: {} } } });
-    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-BBB-EMPTY', title: 'Empty', tags: [], body: { agentKind: 'writer', inputs: ['Empty prompt'], fixture: { docs: {} } } });
-    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-ZZZ-DIFF', title: 'Diff', tags: [], body: { agentKind: 'writer', inputs: ['Diff prompt'], fixture: { docs: {} } } });
+    const ds = (await req(app, 'POST', '/datasets', { name: 'taste-apples-ds', track: 'agent', description: '' })).data as { id: string };
+    for (const id of ['CASE-AAA-SAME', 'CASE-BBB-EMPTY', 'CASE-CCC-FAIL-SPLIT', 'CASE-DDD-OPPOSING-VERDICT', 'CASE-EEE-WAIVER-SPLIT', 'CASE-ZZZ-APPLES']) {
+      await req(app, 'POST', `/datasets/${ds.id}/cases`, { id, title: id, tags: [], body: { agentKind: 'reviewer', artifactKind: 'github.review', inputs: [`Prompt ${id}`], fixture: { docs: {} } } });
+    }
     await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
-    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-a' } } });
-    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-b' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'm-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'm-b' } } });
     await app.waitIdle();
 
-    // Both near-identical (CASE-AAA-SAME) and one-sided empty (CASE-BBB-EMPTY) sort before CASE-ZZZ-DIFF;
-    // only non-empty content divergence promotes CASE-ZZZ-DIFF to #1.
+    // Even though CASE-ZZZ-APPLES sorts last alphabetically, it beats identical, empty, pass/fail split, and opposing-verdict pairs.
     const first = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
-    assert.equal(first.caseId, 'CASE-ZZZ-DIFF');
+    assert.equal(first.caseId, 'CASE-ZZZ-APPLES');
   } finally {
     await app.stop();
   }

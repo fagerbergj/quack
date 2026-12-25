@@ -76,7 +76,7 @@ function PromptHeader({ pair, focus, displayMode, isUiPair, onDisplayMode }: {
                 onClick={() => onDisplayMode(displayMode === 'focus' ? 'full' : 'focus')}
                 className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline"
               >
-                {displayMode === 'focus' ? 'Full card' : 'Key difference'}
+                {displayMode === 'focus' ? 'Full card' : 'Focused view'}
               </button>
             )}
             <button
