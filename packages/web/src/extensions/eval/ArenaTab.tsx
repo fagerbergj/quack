@@ -429,14 +429,20 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
     if (!pair?.pairToken || submitting) return;
     setSubmitting(true);
     try {
-      setReveal(await arenaVote(pair.pairToken, { score: chosenScore, why: why.trim() || null, tags, sessionKey }));
+      setReveal(await arenaVote(pair.pairToken, {
+        score: chosenScore,
+        why: why.trim() || null,
+        tags,
+        sessionKey,
+        ...(includeRetired && { includeRetired: true }),
+      }));
       onVoted?.();
     } catch (err) {
       onError((err as Error).message);
     } finally {
       setSubmitting(false);
     }
-  }, [pair, submitting, why, tags, sessionKey, onVoted, onError]);
+  }, [pair, submitting, why, tags, sessionKey, includeRetired, onVoted, onError]);
 
   const onSelectScore = useCallback((v: number) => {
     setScore(v);
@@ -450,12 +456,12 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   const onSkip = useCallback(async () => {
     if (!pair?.pairToken) return;
     try {
-      await arenaSkip(pair.pairToken, sessionKey);
+      await arenaSkip(pair.pairToken, sessionKey, includeRetired);
       loadNext();
     } catch (err) {
       onError((err as Error).message);
     }
-  }, [pair, sessionKey, loadNext, onError]);
+  }, [pair, sessionKey, includeRetired, loadNext, onError]);
 
   const stepSlice = useCallback((delta: -1 | 1) => {
     if (slicePlan.slices.length <= 1) return;

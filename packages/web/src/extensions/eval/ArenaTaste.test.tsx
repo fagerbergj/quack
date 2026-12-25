@@ -282,6 +282,22 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(sleeperPlan.defaultSliceId).toBe('full');
     expect(sleeperPlan.slices.map((s) => s.id)).toEqual(['full', 'gut-check']);
 
+    // Malformed contract.spec (missing intent arrays / null choice) never crashes slice planning.
+    const malformedContract = JSON.stringify({ kind: 'rest', document: { paths: {} }, choices: [null], intent: {} });
+    const malformedPlan = buildArenaSlicePlan(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: malformedContract },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: contractB },
+    );
+    expect(malformedPlan.defaultSliceId).toBe('gut-check');
+
+    // Unhandled explicit card kinds default straight to Full Card instead of markdown word-count Gut Check.
+    const newsPlan = buildArenaSlicePlan(
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News', sections: [] }) },
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News 2', sections: [] }) },
+    );
+    expect(newsPlan.defaultSliceId).toBe('full');
+    expect(newsPlan.slices).toHaveLength(1);
+
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {

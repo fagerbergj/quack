@@ -7,25 +7,24 @@ import { Badge } from '../../ui/index.ts';
 import { contracts } from '../contracts/index.ts';
 import { doctorExtension } from '../doctor/index.ts';
 import { github } from '../github.ts';
-import { googleExtension } from '../google/index.ts';
 import { newsExtension } from '../news/index.ts';
 import { remarkable } from '../remarkable/index.ts';
 import { sleeper } from '../sleeper/index.ts';
 import type { BlindArtifact } from './api.ts';
 import { toSealedArtifact, type ArenaSlice, type GutCheckSummary } from './arena-slices.ts';
 
-const CARD_EXTENSIONS: readonly Extension[] = [
+// Read-only cards safe for untrusted Arena outputs; omits google/mockups (sandboxed via iframe) and avoids an Artifacts.tsx cycle.
+const READONLY_CARD_EXTENSIONS: readonly Extension[] = [
   github,
   sleeper,
   contracts,
-  googleExtension,
   newsExtension,
   doctorExtension,
   remarkable,
 ];
 
 function renderExtensionCard(artifact: SealedArtifact) {
-  const card = CARD_EXTENSIONS.map((ext) => ext.card?.(artifact)).find(Boolean);
+  const card = READONLY_CARD_EXTENSIONS.map((ext) => ext.card?.(artifact)).find(Boolean);
   return card ? <ArtifactBoundary artifact={artifact}>{card}</ArtifactBoundary> : undefined;
 }
 
@@ -60,7 +59,7 @@ function GutCheckCard({ summary }: { summary?: GutCheckSummary }) {
   );
 }
 
-/** Renders a single Quack artifact (card -> markdown/JSON tree -> raw text) without raw JSON leaks. */
+/** Renders a single Quack artifact (read-only card -> markdown/JSON tree -> raw text) without raw JSON leaks. */
 export function RenderedArtifact({
   content,
   artifactKind,
@@ -97,7 +96,7 @@ function previewUrlWithTheme(previewUrl: string | null, theme: 'light' | 'dark')
   return `${previewUrl}${previewUrl.includes('?') ? '&' : '?'}raw=1&theme=${theme}`;
 }
 
-function HtmlPreviewPane({ label, previewSrc, view, viewport, sourceText }: {
+function SandboxedUiPane({ label, previewSrc, view, viewport, sourceText }: {
   label: string; previewSrc: string; view: 'preview' | 'source'; viewport: 'desktop' | 'mobile'; sourceText?: string;
 }) {
   return (
@@ -118,26 +117,7 @@ function HtmlPreviewPane({ label, previewSrc, view, viewport, sourceText }: {
   );
 }
 
-function A2uiPreviewPane({ side, label, artifact, previewSrc, viewport }: {
-  side: 'a' | 'b'; label: string; artifact: BlindArtifact; previewSrc: string; viewport: 'desktop' | 'mobile';
-}) {
-  const nativeCard = artifact.content
-    ? renderExtensionCard(toSealedArtifact(artifact.content, artifact.artifactKind ?? 'a2ui.surface', side))
-    : undefined;
-  if (nativeCard) return <div className="max-h-[520px] overflow-auto p-3.5">{nativeCard}</div>;
-  return (
-    <div className="bg-soft p-3">
-      <iframe
-        sandbox="allow-scripts"
-        src={previewSrc}
-        title={`Generated UI preview — Model ${label}`}
-        className={`block rounded-lg border border-line-strong bg-white ${viewport === 'mobile' ? 'mx-auto h-[520px] w-full max-w-[390px]' : 'h-[420px] w-full'}`}
-      />
-    </div>
-  );
-}
-
-/** Renders one side of a Blind Arena pair: native Quack card, gut-check slice, sandboxed UI iframe, or raw source. */
+/** Renders one side of a Blind Arena pair: native read-only Quack card, gut-check slice, sandboxed UI iframe, or raw source. */
 export function ArenaArtifactView({
   side,
   label,
@@ -157,9 +137,17 @@ export function ArenaArtifactView({
   theme: 'light' | 'dark';
   sourceText?: string;
 }) {
-  const previewSrc = previewUrlWithTheme(artifact.previewUrl, theme);
-  if (artifact.renderModality === 'html') {
-    return <HtmlPreviewPane label={label} previewSrc={previewSrc} view={view} viewport={viewport} sourceText={sourceText} />;
+  const isSandboxedUi = artifact.renderModality === 'html' || artifact.renderModality === 'a2ui';
+  if (isSandboxedUi) {
+    return (
+      <SandboxedUiPane
+        label={label}
+        previewSrc={previewUrlWithTheme(artifact.previewUrl, theme)}
+        view={view}
+        viewport={viewport}
+        sourceText={sourceText ?? artifact.content ?? undefined}
+      />
+    );
   }
   if (view === 'source') {
     return (
@@ -167,9 +155,6 @@ export function ArenaArtifactView({
         <RenderedArtifact content={sourceText ?? artifact.content} artifactKind={artifact.artifactKind} sideId={side} raw />
       </div>
     );
-  }
-  if (artifact.renderModality === 'a2ui' && previewSrc) {
-    return <A2uiPreviewPane side={side} label={label} artifact={artifact} previewSrc={previewSrc} viewport={viewport} />;
   }
   if (slice?.mode === 'summary') {
     return (

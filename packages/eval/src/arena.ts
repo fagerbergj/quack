@@ -26,7 +26,7 @@ import type {
 export const ARENA_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';";
 const TOKEN_TTL_MS = 30 * 60_000;
 const MODALITIES = new Set<Modality>(['ui', 'prose', 'code', 'analysis']);
-const VOTE_ALLOWED_KEYS = new Set(['score', 'why', 'tags', 'sessionKey']);
+const VOTE_ALLOWED_KEYS = new Set(['score', 'why', 'tags', 'sessionKey', 'includeRetired']);
 
 export type ArenaContext = {
   store: EvalStore;
@@ -134,7 +134,7 @@ async function readTrialArtifact(
 
 function buildBlindArtifact(pairToken: string, side: 'a' | 'b', evalCase: EvalCase | undefined, loaded: { rawContent: string; artifactKey?: string }): BlindArtifact {
   const info = inferModality(evalCase, loaded.artifactKey, loaded.rawContent);
-  const hasPreview = info.renderModality === 'html' || info.renderModality === 'a2ui';
+  const isUi = info.renderModality === 'html' || info.renderModality === 'a2ui';
   const caseArtifactKind = evalCase && 'artifactKind' in evalCase.body ? evalCase.body.artifactKind : undefined;
   const base = `/apps/eval/arena/${encodeURIComponent(pairToken)}/sides/${side}`;
   return {
@@ -142,9 +142,9 @@ function buildBlindArtifact(pairToken: string, side: 'a' | 'b', evalCase: EvalCa
     artifactKind: loaded.artifactKey ?? caseArtifactKind ?? null,
     renderModality: info.renderModality,
     mediaType: info.mediaType,
-    previewUrl: hasPreview ? `${base}/preview` : null,
+    previewUrl: isUi ? `${base}/preview` : null,
     sourceUrl: `${base}/source`,
-    content: info.renderModality === 'html' ? null : loaded.rawContent,
+    content: isUi ? null : loaded.rawContent,
     modality: info.modality,
   };
 }
@@ -475,7 +475,7 @@ function validateVoteWhy(raw: unknown): string | undefined {
   return raw.trim() || undefined;
 }
 
-function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: string; tags: string[]; sessionKey?: string } {
+function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: string; tags: string[]; sessionKey?: string; includeRetired?: boolean } {
   for (const key of Object.keys(raw)) {
     if (!VOTE_ALLOWED_KEYS.has(key)) throw new UnprocessableEntity(`unexpected field: ${key}`, 'validation');
   }
@@ -488,7 +488,8 @@ function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: 
     : typeof raw.sessionKey === 'string' && raw.sessionKey.trim()
       ? raw.sessionKey.trim()
       : (() => { throw new UnprocessableEntity('sessionKey must be a non-empty string', 'validation'); })();
-  return { score, why: validateVoteWhy(raw.why), tags: validateVoteTags(raw.tags), sessionKey };
+  const includeRetired = parseOptionalBool(raw.includeRetired, 'includeRetired');
+  return { score, why: validateVoteWhy(raw.why), tags: validateVoteTags(raw.tags), sessionKey, includeRetired };
 }
 
 function trialStatsOf(trial: EvalTrial | undefined): SideStats {
@@ -524,7 +525,7 @@ function revealedSideOf(store: EvalStore, position: 'a' | 'b', runId: string, tr
 
 /** Consumes a single-use Arena pairToken, records the graded vote, and reveals both sides + stats. */
 export async function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): Promise<PostVoteReveal> {
-  const { score, why, tags, sessionKey } = validateVoteBody(rawBody);
+  const { score, why, tags, sessionKey, includeRetired } = validateVoteBody(rawBody);
   const pair = requireActivePair(ctx, pairToken);
   if (!ctx.store.markBlindPairVoted(pair.token)) {
     throw new Gone('arena pair token has already been consumed', 'pair-token-consumed');
@@ -547,7 +548,11 @@ export async function submitArenaVote(ctx: ArenaContext, pairToken: string, rawB
     sessionKey: sessionKey ?? pair.sessionKey ?? null,
   });
   ctx.onHumanVote?.(pref, pair.suiteId);
-  const progress = await getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey: sessionKey ?? pair.sessionKey });
+  const progress = await getArenaProgress(ctx, {
+    datasetId: pair.datasetId,
+    sessionKey: sessionKey ?? pair.sessionKey,
+    ...(includeRetired && { includeRetired: true }),
+  });
   return {
     preferenceId: pref.id,
     score,
@@ -564,13 +569,18 @@ export async function skipArenaPair(ctx: ArenaContext, pairToken: string, rawBod
   if (rawBody.sessionKey !== undefined && typeof rawBody.sessionKey !== 'string') {
     throw new UnprocessableEntity('sessionKey must be a string', 'validation');
   }
+  const includeRetired = parseOptionalBool(rawBody.includeRetired, 'includeRetired');
   const sessionKey = (typeof rawBody.sessionKey === 'string' && rawBody.sessionKey.trim()) || pair.sessionKey || 'default';
   const pairKey = unorderedPairKey(pair.datasetId, pair.caseId, pair.positionARunId, pair.positionBRunId);
   ctx.store.addArenaSkip(sessionKey, pairKey);
   return {
     skipped: true,
     pairToken: pair.token,
-    progress: await getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey }),
+    progress: await getArenaProgress(ctx, {
+      datasetId: pair.datasetId,
+      sessionKey,
+      ...(includeRetired && { includeRetired: true }),
+    }),
   };
 }
 

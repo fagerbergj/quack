@@ -78,28 +78,58 @@ export function toSealedArtifact(
   return { kind, version: 1, hash: `arena-${sideId}`, content, sealedAt: 0 };
 }
 
-function summarizeContract(spec: ContractSpec): GutCheckSummary {
-  const badges: GutCheckSummary['badges'] = [{ label: spec.kind.toUpperCase(), tone: 'info' }];
-  const bullets: GutCheckSummary['bullets'] = [];
+function safeChoices(spec: ContractSpec): Array<{ id: string; pointer: string; decision: string }> {
+  if (!Array.isArray(spec.choices)) return [];
+  const out: Array<{ id: string; pointer: string; decision: string }> = [];
+  for (const raw of spec.choices as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const c = raw as Record<string, unknown>;
+    out.push({ id: strOf(c.id), pointer: strOf(c.pointer), decision: strOf(c.decision) });
+  }
+  return out;
+}
+
+function safeFactLines(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (typeof item === 'string' || (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string')
+      ? factText(item as string | { id: string; text: string })
+      : ''))
+    .filter(Boolean);
+}
+
+function contractSummaryBullets(
+  spec: ContractSpec,
+  choices: Array<{ id: string; pointer: string; decision: string }>,
+): { bullets: GutCheckSummary['bullets']; endpointCount?: number } {
   if (spec.kind === 'rest' && typeof spec.document === 'object' && spec.document !== null) {
     const ops = operations(spec.document as Json);
-    badges.push({ label: `${ops.length} endpoint${ops.length === 1 ? '' : 's'}`, tone: 'neutral' });
-    for (const op of ops.slice(0, 6)) {
-      const desc = strOf(op.op.summary) || strOf(op.op.description);
-      bullets.push({ label: `${op.method} ${op.path}`, text: desc ? clip(desc, 110) : 'Endpoint' });
-    }
-  } else {
-    for (const c of spec.choices.slice(0, 5)) {
-      bullets.push({ label: c.pointer || c.id, text: clip(c.decision, 120) });
-    }
+    return {
+      endpointCount: ops.length,
+      bullets: ops.slice(0, 6).map((op) => ({
+        label: `${op.method} ${op.path}`,
+        text: clip(strOf(op.op.summary) || strOf(op.op.description) || 'Endpoint', 110),
+      })),
+    };
   }
-  badges.push({ label: `${spec.choices.length} choice${spec.choices.length === 1 ? '' : 's'}`, tone: 'neutral' });
-  const breaking = spec.compatibility?.breaking?.length ?? 0;
-  if (breaking > 0) badges.push({ label: `${breaking} breaking`, tone: 'warning' });
   return {
-    headline: spec.title || 'Contract spec',
+    bullets: choices.slice(0, 5).map((c) => ({ label: c.pointer || c.id || 'Choice', text: clip(c.decision, 120) })),
+  };
+}
+
+function summarizeContract(spec: ContractSpec): GutCheckSummary {
+  const choices = safeChoices(spec);
+  const { bullets, endpointCount } = contractSummaryBullets(spec, choices);
+  const badges: GutCheckSummary['badges'] = [{ label: spec.kind.toUpperCase(), tone: 'info' }];
+  if (endpointCount !== undefined) badges.push({ label: `${endpointCount} endpoint${endpointCount === 1 ? '' : 's'}`, tone: 'neutral' });
+  badges.push({ label: `${choices.length} choice${choices.length === 1 ? '' : 's'}`, tone: 'neutral' });
+  const breaking = Array.isArray(spec.compatibility?.breaking) ? spec.compatibility.breaking.length : 0;
+  if (breaking > 0) badges.push({ label: `${breaking} breaking`, tone: 'warning' });
+  const purpose = strOf((spec.intent as Record<string, unknown> | undefined)?.purpose);
+  return {
+    headline: strOf(spec.title) || 'Contract spec',
     badges,
-    lead: spec.intent.purpose ? clip(spec.intent.purpose, 220) : undefined,
+    lead: purpose ? clip(purpose, 220) : undefined,
     bullets,
   };
 }
@@ -121,19 +151,20 @@ function contractSurfaceMarkdown(spec: ContractSpec): string {
 }
 
 function contractChoicesMarkdown(spec: ContractSpec): string {
-  if (!spec.choices.length) return '_No explicit design choices recorded._';
-  return spec.choices.map((c) => `- **${c.pointer || c.id}**: ${c.decision}`).join('\n');
+  const choices = safeChoices(spec);
+  if (!choices.length) return '_No explicit design choices recorded._';
+  return choices.map((c) => `- **${c.pointer || c.id || 'Choice'}**: ${c.decision}`).join('\n');
 }
 
 function contractIntentMarkdown(spec: ContractSpec): string {
+  const intent = spec.intent as Record<string, unknown> | undefined;
   const parts: string[] = [];
-  if (spec.intent.purpose) parts.push(`**Purpose**\n\n${spec.intent.purpose}`);
-  if (spec.intent.guarantees.length) {
-    parts.push(`**Guarantees**\n\n${spec.intent.guarantees.map((g) => `- ${factText(g)}`).join('\n')}`);
-  }
-  if (spec.intent.nonGoals.length) {
-    parts.push(`**Non-goals**\n\n${spec.intent.nonGoals.map((g) => `- ${factText(g)}`).join('\n')}`);
-  }
+  const purpose = strOf(intent?.purpose);
+  const guarantees = safeFactLines(intent?.guarantees);
+  const nonGoals = safeFactLines(intent?.nonGoals);
+  if (purpose) parts.push(`**Purpose**\n\n${purpose}`);
+  if (guarantees.length) parts.push(`**Guarantees**\n\n${guarantees.map((g) => `- ${g}`).join('\n')}`);
+  if (nonGoals.length) parts.push(`**Non-goals**\n\n${nonGoals.map((g) => `- ${g}`).join('\n')}`);
   return parts.join('\n\n') || '_No intent section._';
 }
 
@@ -350,6 +381,9 @@ function buildDefectSlices(textA: string, textB: string): SlicePlan | undefined 
   };
 }
 
+const FULL_CARD_PLAN: SlicePlan = { slices: [{ id: 'full', label: 'Full Card', mode: 'card' }], defaultSliceId: 'full' };
+const CARD_ONLY_KINDS = new Set(['a2ui.surface', 'news.report', 'doctor.checkup', 'doctor.report', 'remarkable.transcript']);
+
 function tryStructuredSlices(kind: string | null, textA: string, textB: string): SlicePlan | undefined {
   if (kind === 'contract.spec') {
     const sA = parseSpec(textA);
@@ -366,17 +400,21 @@ function tryStructuredSlices(kind: string | null, textA: string, textB: string):
       defaultSliceId: 'gut-check',
     };
   }
-  if (kind === 'a2ui.surface') return { slices: [{ id: 'full', label: 'Full Card', mode: 'card' }], defaultSliceId: 'full' };
+  if (kind && CARD_ONLY_KINDS.has(kind)) return FULL_CARD_PLAN;
   return buildDefectSlices(textA, textB);
 }
 
 /** Builds a synced slice plan (Gut Check → aligned section/item slices → Full Card) for an Arena pair. */
 export function buildArenaSlicePlan(artifactA: BlindArtifact, artifactB: BlindArtifact): SlicePlan {
-  if (artifactA.renderModality === 'html' || artifactB.renderModality === 'html') {
+  if (artifactA.renderModality === 'html' || artifactB.renderModality === 'html' || artifactA.renderModality === 'a2ui' || artifactB.renderModality === 'a2ui') {
     return { slices: [{ id: 'full', label: 'Preview', mode: 'card' }], defaultSliceId: 'full' };
   }
-  const textA = artifactA.content ?? '';
-  const textB = artifactB.content ?? '';
-  const kind = inferArtifactKind(textA, artifactA.artifactKind) ?? inferArtifactKind(textB, artifactB.artifactKind);
-  return tryStructuredSlices(kind, textA, textB) ?? buildMarkdownSlices(textA, textB);
+  try {
+    const textA = artifactA.content ?? '';
+    const textB = artifactB.content ?? '';
+    const kind = inferArtifactKind(textA, artifactA.artifactKind) ?? inferArtifactKind(textB, artifactB.artifactKind);
+    return tryStructuredSlices(kind, textA, textB) ?? buildMarkdownSlices(textA, textB);
+  } catch {
+    return FULL_CARD_PLAN;
+  }
 }
