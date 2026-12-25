@@ -358,12 +358,13 @@ const NEAR_IDENTICAL_THRESHOLD = 0.08;
 const DIVERGENCE_SHORTLIST_LIMIT = 24;
 
 function metadataDivergence(p: CandidatePair): number {
+  const out1 = p.trial1.metrics.tokens.output;
+  const out2 = p.trial2.metrics.tokens.output;
+  if ((out1 === 0) !== (out2 === 0)) return -0.5;
   const passDiff = p.trial1.passed !== p.trial2.passed ? 0.45 : 0;
   const s1 = trialScore(p.trial1);
   const s2 = trialScore(p.trial2);
   const scoreDiff = s1 !== null && s2 !== null ? Math.min(1, Math.abs(s1 - s2)) * 0.35 : 0;
-  const out1 = p.trial1.metrics.tokens.output;
-  const out2 = p.trial2.metrics.tokens.output;
   const maxOut = Math.max(out1, out2);
   const lenDiff = maxOut > 0 ? (Math.abs(out1 - out2) / maxOut) * 0.2 : 0;
   return passDiff + scoreDiff + lenDiff;
@@ -448,8 +449,10 @@ async function scoreCandidate(
       readTrialArtifact(cand.trial1, cand.caseMeta, ctx),
       readTrialArtifact(cand.trial2, cand.caseMeta, ctx),
     ]);
+    const hasEmpty = !loaded1.rawContent.trim() || !loaded2.rawContent.trim();
     const diff = contentDivergence(loaded1.rawContent, loaded2.rawContent);
-    const score = (diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0) + diff * 0.7 + meta * 0.3;
+    const penalty = hasEmpty ? -1.5 : diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0;
+    const score = penalty + diff * 0.7 + meta * 0.3;
     return { cand, loaded1, loaded2, score };
   } catch {
     return { cand, score: meta * 0.3 - 0.5 };
