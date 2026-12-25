@@ -295,6 +295,19 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
     expect(newsFocus.hasFocus).toBe(false);
 
+    // Identical long markdown never fabricates a "Key difference", while an extra trailing paragraph in B is surfaced.
+    const longPara = 'A'.repeat(600);
+    expect(extractArenaFocus(
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
+    ).hasFocus).toBe(false);
+    const extraB = extractArenaFocus(
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `${longPara}\n\nExtra B detail.` },
+    );
+    expect(extraB.hasFocus).toBe(true);
+    expect(extraB.sideB?.markdown).toContain('Extra B detail.');
+
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {

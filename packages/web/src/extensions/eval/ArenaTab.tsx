@@ -196,7 +196,6 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
           aria-label="Preference between Model A and Model B"
           aria-valuetext={label}
           onChange={(e) => onScore(Number(e.target.value))}
-          onPointerDown={() => { if (score === null) onScore(0); }}
           className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
         />
         <button
@@ -212,6 +211,13 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
       <div className="mt-1.5 flex items-center gap-2">
         <button type="button" onClick={onSkip} className="cursor-pointer rounded-lg border border-line bg-transparent px-2.5 py-1 text-xs font-medium text-muted hover:text-ink">
           Skip
+        </button>
+        <button
+          type="button"
+          onClick={() => onScore(0)}
+          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium ${score === 0 ? 'border-accent bg-soft text-ink' : 'border-line bg-transparent text-muted hover:text-ink'}`}
+        >
+          Tie
         </button>
         <button
           type="button"

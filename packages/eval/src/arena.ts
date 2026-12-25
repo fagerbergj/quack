@@ -436,6 +436,25 @@ function shortlistCandidates(unvoted: CandidatePair[], skips: Set<string>, pairV
 }
 
 type LoadedTrialArtifact = { rawContent: string; artifactKey?: string; session?: SessionRecord };
+const SHORTLIST_READ_BATCH = 6;
+
+async function scoreCandidate(
+  ctx: ArenaContext,
+  cand: CandidatePair,
+): Promise<{ cand: CandidatePair; loaded1?: LoadedTrialArtifact; loaded2?: LoadedTrialArtifact; score: number }> {
+  const meta = metadataDivergence(cand);
+  try {
+    const [loaded1, loaded2] = await Promise.all([
+      readTrialArtifact(cand.trial1, cand.caseMeta, ctx),
+      readTrialArtifact(cand.trial2, cand.caseMeta, ctx),
+    ]);
+    const diff = contentDivergence(loaded1.rawContent, loaded2.rawContent);
+    const score = (diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0) + diff * 0.7 + meta * 0.3;
+    return { cand, loaded1, loaded2, score };
+  } catch {
+    return { cand, score: meta * 0.3 - 0.5 };
+  }
+}
 
 async function pickMostDivergentPair(
   ctx: ArenaContext,
@@ -452,21 +471,18 @@ async function pickMostDivergentPair(
     pairVotes.set(k, (pairVotes.get(k) ?? 0) + 1);
   }
   const shortlist = shortlistCandidates(unvoted, skips, pairVotes);
-  const scored = await Promise.all(shortlist.map(async (cand) => {
-    const [loaded1, loaded2] = await Promise.all([
-      readTrialArtifact(cand.trial1, cand.caseMeta, ctx),
-      readTrialArtifact(cand.trial2, cand.caseMeta, ctx),
-    ]);
-    const diff = contentDivergence(loaded1.rawContent, loaded2.rawContent);
-    const score = (diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0) + diff * 0.7 + metadataDivergence(cand) * 0.3;
-    return { cand, loaded1, loaded2, score };
-  }));
+  const scored: Array<{ cand: CandidatePair; loaded1?: LoadedTrialArtifact; loaded2?: LoadedTrialArtifact; score: number }> = [];
+  for (let i = 0; i < shortlist.length; i += SHORTLIST_READ_BATCH) {
+    scored.push(...(await Promise.all(shortlist.slice(i, i + SHORTLIST_READ_BATCH).map((c) => scoreCandidate(ctx, c)))));
+  }
   scored.sort((a, b) => {
     if (Math.abs(b.score - a.score) > 1e-6) return b.score - a.score;
     return compareCandidatesMeta(a.cand, b.cand);
   });
   const best = scored[0]!;
-  return { picked: best.cand, loaded1: best.loaded1, loaded2: best.loaded2 };
+  const loaded1 = best.loaded1 ?? (await readTrialArtifact(best.cand.trial1, best.cand.caseMeta, ctx));
+  const loaded2 = best.loaded2 ?? (await readTrialArtifact(best.cand.trial2, best.cand.caseMeta, ctx));
+  return { picked: best.cand, loaded1, loaded2 };
 }
 
 /** Selects the next high-information blind Arena pair and mints an opaque expiring pairToken. */

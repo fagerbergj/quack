@@ -308,6 +308,23 @@ function clipParagraphs(md: string, maxChars = 480): string {
   return `${cut}…`;
 }
 
+function focusMarkdownParagraphs(textA: string, textB: string): ArenaFocus {
+  const parasA = textA.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const parasB = textB.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+  const maxLen = Math.max(parasA.length, parasB.length);
+  let firstDiff = -1;
+  for (let i = 0; i < maxLen; i++) {
+    if ((parasA[i] ?? '') !== (parasB[i] ?? '')) { firstDiff = i; break; }
+  }
+  if (firstDiff < 0) return FULL_ONLY;
+  return {
+    topic: 'Key difference',
+    hasFocus: true,
+    sideA: { markdown: parasA[firstDiff] ? clipParagraphs(parasA[firstDiff]!) : '_Not included._' },
+    sideB: { markdown: parasB[firstDiff] ? clipParagraphs(parasB[firstDiff]!) : '_Not included._' },
+  };
+}
+
 function focusMarkdown(textA: string, textB: string): ArenaFocus {
   if (Math.max(textA.length, textB.length) <= 520) return FULL_ONLY;
   const sA = splitMarkdownSections(textA);
@@ -333,15 +350,7 @@ function focusMarkdown(textA: string, textB: string): ArenaFocus {
     const fallback = pickKeyedDiff('Section', mapA, mapB);
     if (fallback) return fallback;
   }
-  const parasA = textA.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  const parasB = textB.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
-  const idx = Math.max(0, parasA.findIndex((p, i) => p !== (parasB[i] ?? '')));
-  return {
-    topic: 'Key difference',
-    hasFocus: true,
-    sideA: { markdown: clipParagraphs(parasA[idx] ?? textA) },
-    sideB: { markdown: clipParagraphs(parasB[idx] ?? textB) },
-  };
+  return focusMarkdownParagraphs(textA, textB);
 }
 
 function focusByKind(kind: string | null, textA: string, textB: string): ArenaFocus | undefined {

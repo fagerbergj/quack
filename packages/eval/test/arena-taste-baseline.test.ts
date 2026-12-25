@@ -593,7 +593,7 @@ test('Arena prioritizes drastically different responses over near-identical pair
     executeTrial: async (run, trial) => {
       const key = `eval:${run.id}:${trial.caseId}:0`;
       const isA = run.name === 'run-a';
-      if (trial.caseId === 'CASE-SAME') {
+      if (trial.caseId === 'CASE-AAA-SAME') {
         outputs.set(key, 'Identical contract summary with GET /sessions and DELETE /sessions/{key}.');
       } else {
         outputs.set(key, isA
@@ -611,16 +611,16 @@ test('Arena prioritizes drastically different responses over near-identical pair
   });
   try {
     const ds = (await req(app, 'POST', '/datasets', { name: 'divergence-ds', track: 'agent', description: '' })).data as { id: string };
-    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-SAME', title: 'Same', tags: [], body: { agentKind: 'writer', inputs: ['Same prompt'], fixture: { docs: {} } } });
-    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-DIFF', title: 'Diff', tags: [], body: { agentKind: 'writer', inputs: ['Diff prompt'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-AAA-SAME', title: 'Same', tags: [], body: { agentKind: 'writer', inputs: ['Same prompt'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'CASE-ZZZ-DIFF', title: 'Diff', tags: [], body: { agentKind: 'writer', inputs: ['Diff prompt'], fixture: { docs: {} } } });
     await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
     await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-a' } } });
     await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'm-b' } } });
     await app.waitIdle();
 
-    // Even though CASE-DIFF sorts after CASE-SAME alphabetically, Arena serves CASE-DIFF first because outputs diverge strongly.
+    // CASE-AAA-SAME sorts before CASE-ZZZ-DIFF alphabetically; only content divergence flips the pick to CASE-ZZZ-DIFF.
     const first = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
-    assert.equal(first.caseId, 'CASE-DIFF');
+    assert.equal(first.caseId, 'CASE-ZZZ-DIFF');
   } finally {
     await app.stop();
   }
