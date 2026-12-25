@@ -455,8 +455,67 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
     expect(epFocus.hasFocus).toBe(true);
     expect(epFocus.topic).toContain('Endpoint · POST');
+    expect(epFocus.compareHint).toMatch(/endpoint/i);
     expect(epFocus.sideA?.heading).toBe('POST /v1/sessions/{id}/cancel');
     expect(epFocus.sideB?.heading).toBe('POST /sessions/{key}:cancel');
+
+    // JSON Schema contracts fuzzy-match differently named defs for the same entity and show actual field shapes.
+    const jsSchemaA = JSON.stringify({
+      kind: 'json-schema',
+      title: 'Durable session documents A',
+      version: 1,
+      intent: { purpose: 'Stored session docs A', nonGoals: [], audience: 'runtime', consumers: [], guarantees: ['Versioned envelope'] },
+      document: {
+        $defs: {
+          'quack.artifacts': {
+            type: 'object',
+            description: 'Sealed artifact versions stored per session.',
+            required: ['version', 'items'],
+            additionalProperties: false,
+            properties: { version: { type: 'integer' }, items: { type: 'array' } },
+          },
+        },
+      },
+      choices: [],
+    });
+    const jsSchemaB = JSON.stringify({
+      kind: 'json-schema',
+      title: 'Durable session documents B',
+      version: 1,
+      intent: { purpose: 'Stored session docs B', nonGoals: [], audience: 'runtime', consumers: [], guarantees: ['Append-only history'] },
+      document: {
+        $defs: {
+          ArtifactsDoc: {
+            type: 'object',
+            description: 'Artifacts map keyed by kind.',
+            required: ['byKind'],
+            properties: { byKind: { type: 'object' }, sealedAt: { type: 'string' } },
+          },
+        },
+      },
+      choices: [],
+    });
+    const schemaFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: jsSchemaA },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: jsSchemaB },
+    );
+    expect(schemaFocus.hasFocus).toBe(true);
+    expect(schemaFocus.topic).toBe('Schema · quack.artifacts');
+    expect(schemaFocus.compareHint).toMatch(/field names/i);
+    expect(schemaFocus.sideA?.monoHeading).toBe(true);
+    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('version* (integer)'))).toBe(true);
+    expect(schemaFocus.sideB?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('byKind* (object)'))).toBe(true);
+
+    // Contract overview fallback (cross-kind rest vs typescript) surfaces defines/guarantees instead of a naked purpose blurb.
+    const overviewFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalA },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket TS', version: 1, intent: { purpose: 'Typed live frames', nonGoals: [], audience: 'web', consumers: [], guarantees: ['Ordered seq'] }, document: 'export type Frame = { seq: number };', choices: [{ id: 'c1', pointer: '', decision: 'Use discriminated union', why: [] }] }) },
+    );
+    expect(overviewFocus.hasFocus).toBe(true);
+    expect(overviewFocus.topic).toBe('Contract overview');
+    expect(overviewFocus.sideA?.monoHeading).toBeFalsy();
+    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Defines' && b.text.includes('Frame'))).toBe(true);
+    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Guarantees' && b.text.includes('Ordered seq'))).toBe(true);
 
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;
@@ -485,10 +544,18 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       return prevFetch(url, init);
     });
 
-    render(<ArenaTab suites={[]} onOpenTaste={() => {}} onError={() => {}} />);
+    render(
+      <ArenaTab
+        suites={[{ id: 's-contracts', name: 'contracts-core', datasetId: 'ds-contracts', datasetVersion: 1, track: 'agent', createdAt: '2026-12-24T00:00:00Z' } as never]}
+        onOpenTaste={() => {}}
+        onError={() => {}}
+      />,
+    );
 
-    // Opens directly on the singular differing choice (no slice bar, no raw JSON, no "gut check" text, no score numbers).
-    expect(await screen.findByText(/Use opaque cursor paging/)).toBeInTheDocument();
+    // Opens directly on the matched endpoint with human-readable suite name and compare hint (no raw ds-id, no slice bar, no raw JSON).
+    expect(await screen.findByText('contracts-core')).toBeInTheDocument();
+    expect(screen.getByText(/Same endpoint — compare/i)).toBeInTheDocument();
+    expect(screen.getByText(/Use opaque cursor paging/)).toBeInTheDocument();
     expect(screen.getByText(/Use Lucene query parameter/)).toBeInTheDocument();
     expect(document.querySelector('pre')).toBeNull();
     expect(screen.queryByText(/gut check/i)).toBeNull();

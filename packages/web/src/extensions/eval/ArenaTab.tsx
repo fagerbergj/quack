@@ -55,8 +55,8 @@ function UiControlBar({ viewport, theme, view, onViewport, onTheme, onView }: {
   );
 }
 
-function PromptHeader({ pair, focus, displayMode, isUiPair, onDisplayMode }: {
-  pair: BlindPair; focus: ArenaFocus; displayMode: 'focus' | 'full' | 'source'; isUiPair: boolean;
+function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplayMode }: {
+  pair: BlindPair; suiteName: string; focus: ArenaFocus; displayMode: 'focus' | 'full' | 'source'; isUiPair: boolean;
   onDisplayMode: (m: 'focus' | 'full' | 'source') => void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -66,7 +66,7 @@ function PromptHeader({ pair, focus, displayMode, isUiPair, onDisplayMode }: {
   return (
     <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5">
       <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Badge tone="neutral">{pair.datasetId}</Badge>
+        <Badge tone="neutral">{suiteName}</Badge>
         {focus.topic && <Badge tone="info">{focus.topic}</Badge>}
         {!isUiPair && (
           <div className="ml-auto flex items-center gap-2.5">
@@ -89,6 +89,9 @@ function PromptHeader({ pair, focus, displayMode, isUiPair, onDisplayMode }: {
           </div>
         )}
       </div>
+      {displayMode === 'focus' && focus.compareHint && (
+        <p className="m-0 mt-1 text-xs font-medium text-muted">{focus.compareHint}</p>
+      )}
       <p className="m-0 mt-1.5 text-[13.5px] leading-snug text-ink-2">{shown}</p>
       {isLong && (
         <button
@@ -261,8 +264,8 @@ function MobileSideTabs({ mobileSide, onMobileSide }: { mobileSide: 'A' | 'B'; o
   );
 }
 
-function ArenaPairBody({ pair, reveal, score, why, tags, submitting, mobileSide, uiViewport, uiTheme, displayMode, sources, focus, onDisplayMode, onMobileSide, onUiViewport, onUiTheme, onScore, onWhy, onToggleTag, onSkip, onSubmit, onNext }: {
-  pair: BlindPair; reveal: PostVoteReveal | null; score: number | null; why: string; tags: string[]; submitting: boolean;
+function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, mobileSide, uiViewport, uiTheme, displayMode, sources, focus, onDisplayMode, onMobileSide, onUiViewport, onUiTheme, onScore, onWhy, onToggleTag, onSkip, onSubmit, onNext }: {
+  pair: BlindPair; suiteName: string; reveal: PostVoteReveal | null; score: number | null; why: string; tags: string[]; submitting: boolean;
   mobileSide: 'A' | 'B'; uiViewport: 'desktop' | 'mobile'; uiTheme: 'light' | 'dark'; displayMode: 'focus' | 'full' | 'source';
   sources: { a?: string; b?: string }; focus: ArenaFocus;
   onDisplayMode: (m: 'focus' | 'full' | 'source') => void;
@@ -277,7 +280,7 @@ function ArenaPairBody({ pair, reveal, score, why, tags, submitting, mobileSide,
   const hideB = !stackBothOnMobile && mobileSide !== 'B';
   return (
     <>
-      <PromptHeader key={pair.pairToken} pair={pair} focus={focus} displayMode={displayMode} isUiPair={isUiPair} onDisplayMode={onDisplayMode} />
+      <PromptHeader key={pair.pairToken} pair={pair} suiteName={suiteName} focus={focus} displayMode={displayMode} isUiPair={isUiPair} onDisplayMode={onDisplayMode} />
       {!stackBothOnMobile && <MobileSideTabs mobileSide={mobileSide} onMobileSide={onMobileSide} />}
       {isUiPair && (
         <UiControlBar
@@ -499,7 +502,9 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
 
       {!loading && pair && !pair.exhausted && (
         <ArenaPairBody
-          pair={pair} reveal={reveal} score={score} why={why} tags={tags} submitting={submitting}
+          pair={pair}
+          suiteName={suites.find((s) => s.datasetId === pair.datasetId)?.name ?? pair.datasetId ?? 'eval'}
+          reveal={reveal} score={score} why={why} tags={tags} submitting={submitting}
           mobileSide={mobileSide} uiViewport={uiViewport} uiTheme={uiTheme} displayMode={displayMode} sources={sources}
           focus={focus} onDisplayMode={(m) => void onChangeDisplayMode(m)}
           onMobileSide={setMobileSide} onUiViewport={setUiViewport} onUiTheme={setUiTheme}
