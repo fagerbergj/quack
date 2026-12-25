@@ -68,14 +68,15 @@ export function deploymentRateOf(ctx: AppContext, provider: string, modelId: str
   };
 }
 
-export type ProviderMap = Record<string, { models?: Record<string, { contextWindow?: number }> }>;
+export type ProviderMap = Record<string, { api?: string; models?: Record<string, { api?: string; contextWindow?: number }> }>;
 
 export function formatDeploymentModels(ctx: AppContext, store: EvalStore, providers: ProviderMap) {
   const rates = new Map(store.listRates().map((r) => [`${r.provider}/${r.modelId}`, r]));
-  const models: Array<{ provider: string; modelId: string; contextWindow?: number; rate?: ModelRate }> = [];
+  const models: Array<{ provider: string; modelId: string; api?: string; contextWindow?: number; rate?: ModelRate }> = [];
   for (const [provider, cfg] of Object.entries(providers)) {
     for (const [modelId, meta] of Object.entries(cfg.models ?? {})) {
-      models.push({ provider, modelId, ...(meta?.contextWindow && { contextWindow: meta.contextWindow }), rate: rates.get(`${provider}/${modelId}`) ?? deploymentRateOf(ctx, provider, modelId) });
+      const api = meta?.api ?? cfg.api;
+      models.push({ provider, modelId, ...(api && { api }), ...(meta?.contextWindow && { contextWindow: meta.contextWindow }), rate: rates.get(`${provider}/${modelId}`) ?? deploymentRateOf(ctx, provider, modelId) });
     }
   }
   return { models, rates: store.listRates() };

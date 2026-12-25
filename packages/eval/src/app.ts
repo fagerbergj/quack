@@ -204,7 +204,14 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return buildDashboard(runs, trialsByRun, caseTitles, prefs, { datasetId, suiteId, track });
   }
 
-  function buildLeaderboardView(url: URL) {
+  async function listCandidateModelKeys(): Promise<string[]> {
+    const { models } = await listModels();
+    return models
+      .filter((m) => m.provider !== 'clef' && m.api !== 'systemone' && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId))
+      .map((m) => `${m.provider}/${m.modelId}`);
+  }
+
+  async function buildLeaderboardView(url: URL) {
     const rawTrack = url.searchParams.get('track') ?? 'agent';
     if (rawTrack !== 'agent' && rawTrack !== 'judge') throw new BadRequest('track must be "agent" or "judge"');
     const rawMode = url.searchParams.get('mode') ?? 'latest';
@@ -223,9 +230,11 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
     const prefs = store.listPreferences();
     const latestVersionByDataset = new Map(store.listDatasets().map((d) => [d.id, Math.max(1, d.latestVersion)]));
+    const candidateKeys = await listCandidateModelKeys();
+    const activeModels = candidateKeys.length > 0 ? new Set(candidateKeys) : undefined;
     return buildLeaderboard(suites, runs, trialsByRun, prefs, {
       track: rawTrack, mode: rawMode, suiteId, matrixId, datasetId,
-      sortBy: rawSort as LeaderboardSortBy, includeUnrated, freshOnly, latestVersionByDataset, now,
+      sortBy: rawSort as LeaderboardSortBy, includeUnrated, freshOnly, latestVersionByDataset, activeModels, now,
     });
   }
 
@@ -306,12 +315,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const baseline = createBaselineRefreshManager({
     store,
     now,
-    listCandidateModelKeys: async () => {
-      const { models } = await listModels();
-      return models
-        .filter((m) => m.provider !== 'clef' && !/embed/i.test(m.modelId))
-        .map((m) => `${m.provider}/${m.modelId}`);
-    },
+    listCandidateModelKeys,
     startSuiteRun: (suite, subject, name, datasetVersion) =>
       startRun({ ...suiteRunBase(suite, { name, subject, datasetVersion }) }),
     subscribeRun: (runId, listener) => scheduler.subscribe(runId, listener),
@@ -690,7 +694,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, cmp);
     }],
     [/^\/dashboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildDashboardView(url)) : methodNotAllowed(res, 'GET'))],
-    [/^\/leaderboard$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, buildLeaderboardView(url)) : methodNotAllowed(res, 'GET'))],
+    [/^\/leaderboard$/, async ({ method, url, res }) => (method === 'GET' ? send(res, 200, await buildLeaderboardView(url)) : methodNotAllowed(res, 'GET'))],
     [/^\/matrix$/, async ({ method, req, res }) => {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const body = await readJson(req);

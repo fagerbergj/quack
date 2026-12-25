@@ -1008,6 +1008,8 @@ export type TasteAlignedJudgeSignal = {
 export type LeaderboardEntry = {
   modelId: string;
   displayName: string | null;
+  /** Whether this model is currently configured as an active candidate in deployment providers. */
+  configured?: boolean;
   correctness: CorrectnessPillar;
   systems: SystemsPillar;
   preference: PreferencePillar;

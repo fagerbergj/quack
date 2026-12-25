@@ -11,7 +11,7 @@ import {
 } from './api.ts';
 
 function isCandidateModel(m: DeploymentModelRow): boolean {
-  return m.provider !== 'clef' && !/embed/i.test(m.modelId);
+  return m.provider !== 'clef' && m.api !== 'systemone' && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId);
 }
 
 function suiteLatestVersion(suite: EvalSuite, datasets: Dataset[]): number {

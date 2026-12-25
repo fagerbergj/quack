@@ -64,7 +64,7 @@ export type ModelRate = {
   outputPerMillion: number; reasoningPerMillion: number; localEquivalent?: boolean;
 };
 
-export type DeploymentModelRow = { provider: string; modelId: string; contextWindow?: number; rate?: ModelRate };
+export type DeploymentModelRow = { provider: string; modelId: string; api?: string; contextWindow?: number; rate?: ModelRate };
 
 export type EvalTrial = {
   id: string; caseId: string; repeatIndex: number; status: string; passed: boolean | null;
@@ -312,7 +312,7 @@ export type LeaderboardCell = {
 };
 
 export type LeaderboardEntry = {
-  modelId: string; displayName: string | null;
+  modelId: string; displayName: string | null; configured?: boolean;
   correctness: {
     passRate: number; meanScore: number | null; medianScore?: number | null;
     suiteCoverage: { coveredSuites: number; totalSuites: number; coverageRate: number };
