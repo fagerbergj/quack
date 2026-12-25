@@ -307,6 +307,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     store,
     sessionsDir,
     readAbOutput: deps.readAbOutput,
+    listCandidateModelKeys,
     coinFlip: deps.blindCoinFlip,
     now,
     onHumanVote: (_pref: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),

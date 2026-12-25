@@ -16,6 +16,7 @@ import {
   type EvalSessionRecord,
 } from './api.ts';
 import { fmtPct } from './format.ts';
+import { RenderedArtifact } from './ArenaArtifactView.tsx';
 
 export type ReviewableCase = {
   caseId: string;
@@ -37,16 +38,18 @@ type VoteRecord = {
 
 type SlotView = { slot: BlindSlotPayload; blindArtifact?: BlindArtifact; identity?: RevealIdentity; runId?: string };
 
-function slotFromArenaContent(text: string | null): BlindSlotPayload {
+function slotFromArenaArtifact(artifact: BlindArtifact): BlindSlotPayload {
+  const key = artifact.artifactKind || 'output';
   return {
     turns: 0,
     outcome: { status: 'done' },
     usage: { input: 0, cacheRead: 0, output: 0 },
-    artifacts: text ? { output: [{ version: 1, content: text }] } : {},
+    artifacts: artifact.content ? { [key]: [{ version: 1, content: artifact.content }] } : {},
   };
 }
 
 function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; showVerdict: boolean }) {
+  const [raw, setRaw] = useState(false);
   const kinds = Object.entries(slot.artifacts);
   if (!kinds.length) {
     return (
@@ -58,6 +61,11 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
   }
   return (
     <div className="flex flex-col gap-2">
+      <div className="flex justify-end">
+        <button type="button" onClick={() => setRaw((v) => !v)} className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-accent-ink underline">
+          {raw ? 'View card' : 'View raw'}
+        </button>
+      </div>
       {kinds.map(([kind, versions]) => {
         const ordered = [...versions].reverse();
         return (
@@ -69,7 +77,9 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
                   {ordered.length > 1 && i === 0 ? ' (latest)' : ''}
                   {showVerdict && v.verdict ? ` · ${v.verdict.passed ? 'passed' : 'failed'} (${v.verdict.score.toFixed(2)})` : ''}
                 </summary>
-                <pre className="m-0 mt-1.5 max-h-64 overflow-auto whitespace-pre-wrap text-[11px] text-ink">{v.content}</pre>
+                <div className="mt-2">
+                  <RenderedArtifact content={v.content} artifactKind={kind} sideId={`${kind}-${v.version}`} raw={raw} maxHeightClass="max-h-96" />
+                </div>
               </details>
             ))}
           </div>
@@ -200,8 +210,8 @@ function resolveSlots(args: {
 }): { slotA?: SlotView; slotB?: SlotView } {
   if (args.isArena && args.arenaPair?.sideA && args.arenaPair.sideB) {
     return {
-      slotA: { slot: slotFromArenaContent(args.arenaPair.sideA.artifact.content), blindArtifact: args.arenaPair.sideA.artifact, identity: args.voteRec?.revealed?.positionA },
-      slotB: { slot: slotFromArenaContent(args.arenaPair.sideB.artifact.content), blindArtifact: args.arenaPair.sideB.artifact, identity: args.voteRec?.revealed?.positionB },
+      slotA: { slot: slotFromArenaArtifact(args.arenaPair.sideA.artifact), blindArtifact: args.arenaPair.sideA.artifact, identity: args.voteRec?.revealed?.positionA },
+      slotB: { slot: slotFromArenaArtifact(args.arenaPair.sideB.artifact), blindArtifact: args.arenaPair.sideB.artifact, identity: args.voteRec?.revealed?.positionB },
     };
   }
   if (!args.loadedSessions) return {};

@@ -26,12 +26,13 @@ import type {
 export const ARENA_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'self';";
 const TOKEN_TTL_MS = 30 * 60_000;
 const MODALITIES = new Set<Modality>(['ui', 'prose', 'code', 'analysis']);
-const VOTE_ALLOWED_KEYS = new Set(['score', 'why', 'tags', 'sessionKey']);
+const VOTE_ALLOWED_KEYS = new Set(['score', 'why', 'tags', 'sessionKey', 'includeRetired']);
 
 export type ArenaContext = {
   store: EvalStore;
   sessionsDir?: string;
   readAbOutput?: (sessionKey: string) => Promise<string | undefined>;
+  listCandidateModelKeys?: () => Promise<string[]>;
   coinFlip?: () => boolean;
   now: () => Date;
   onHumanVote?: (pref: AbPreference, suiteId?: string) => void;
@@ -47,6 +48,7 @@ export type ArenaFilter = {
   runIds?: string[];
   sessionKey?: string;
   modality?: Modality;
+  includeRetired?: boolean;
 };
 
 type CandidatePair = {
@@ -133,9 +135,11 @@ async function readTrialArtifact(
 function buildBlindArtifact(pairToken: string, side: 'a' | 'b', evalCase: EvalCase | undefined, loaded: { rawContent: string; artifactKey?: string }): BlindArtifact {
   const info = inferModality(evalCase, loaded.artifactKey, loaded.rawContent);
   const isUi = info.renderModality === 'html' || info.renderModality === 'a2ui';
+  const caseArtifactKind = evalCase && 'artifactKind' in evalCase.body ? evalCase.body.artifactKind : undefined;
   const base = `/apps/eval/arena/${encodeURIComponent(pairToken)}/sides/${side}`;
   return {
     kind: info.kind,
+    artifactKind: loaded.artifactKey ?? caseArtifactKind ?? null,
     renderModality: info.renderModality,
     mediaType: info.mediaType,
     previewUrl: isUi ? `${base}/preview` : null,
@@ -170,6 +174,13 @@ function parseStringListMin2(raw: unknown, field: string): string[] | undefined 
   return raw.map((x) => (x as string).trim());
 }
 
+function parseOptionalBool(raw: unknown, field: string): boolean | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'boolean') return raw;
+  if (raw === 'true' || raw === 'false') return raw === 'true';
+  throw new UnprocessableEntity(`${field} must be a boolean`, 'validation');
+}
+
 export function validateArenaFilter(raw: Record<string, unknown>): ArenaFilter {
   const filter: ArenaFilter = {};
   for (const k of ['suiteId', 'matrixId', 'datasetId', 'track', 'comparisonId', 'sessionKey'] as const) {
@@ -186,12 +197,21 @@ export function validateArenaFilter(raw: Record<string, unknown>): ArenaFilter {
   }
   const modelPool = parseStringListMin2(raw.modelPool, 'modelPool');
   const runIds = parseStringListMin2(raw.runIds, 'runIds');
+  const includeRetired = parseOptionalBool(raw.includeRetired, 'includeRetired');
   if (modelPool) filter.modelPool = modelPool;
   if (runIds) filter.runIds = runIds;
+  if (includeRetired !== undefined) filter.includeRetired = includeRetired;
   return filter;
 }
 
-function selectCandidateRuns(store: EvalStore, filter: ArenaFilter): { runs: EvalRun[]; allowSameModel: boolean } {
+async function resolveActiveModels(ctx: ArenaContext, filter: ArenaFilter): Promise<Set<string> | undefined> {
+  if (filter.includeRetired || filter.modelPool || filter.comparisonId || filter.runIds || filter.matrixId) return undefined;
+  if (!ctx.listCandidateModelKeys) return undefined;
+  const keys = await ctx.listCandidateModelKeys();
+  return keys.length > 0 ? new Set(keys) : undefined;
+}
+
+function selectCandidateRuns(store: EvalStore, filter: ArenaFilter, activeModels?: Set<string>): { runs: EvalRun[]; allowSameModel: boolean } {
   if (filter.comparisonId) {
     const cmp = store.getComparison(filter.comparisonId);
     if (!cmp) throw new NotFound(`no such comparison: ${filter.comparisonId}`);
@@ -212,6 +232,8 @@ function selectCandidateRuns(store: EvalStore, filter: ArenaFilter): { runs: Eva
   if (filter.modelPool) {
     const pool = new Set(filter.modelPool);
     runs = runs.filter((r) => pool.has(primaryModelKey(r.subject)));
+  } else if (activeModels) {
+    runs = runs.filter((r) => activeModels.has(primaryModelKey(r.subject)));
   }
   if (!filter.matrixId) {
     // Keep the newest completed run (highest datasetVersion, then createdAt) per (model, dataset).
@@ -254,8 +276,8 @@ function collectPairCases(
   return out;
 }
 
-function buildEligiblePairs(store: EvalStore, filter: ArenaFilter): { allPairs: CandidatePair[]; votedKeys: Set<string>; humanPrefs: AbPreference[] } {
-  const { runs, allowSameModel } = selectCandidateRuns(store, filter);
+function buildEligiblePairs(store: EvalStore, filter: ArenaFilter, activeModels?: Set<string>): { allPairs: CandidatePair[]; votedKeys: Set<string>; humanPrefs: AbPreference[] } {
+  const { runs, allowSameModel } = selectCandidateRuns(store, filter, activeModels);
   const byDataset = new Map<string, EvalRun[]>();
   for (const r of runs) byDataset.set(r.datasetId, [...(byDataset.get(r.datasetId) ?? []), r]);
   const humanPrefs = store.listPreferences({ datasetId: filter.datasetId, source: 'human' });
@@ -300,9 +322,13 @@ function summarizeVoteMetrics(prefs: AbPreference[]) {
   };
 }
 
-/** Computes Arena progress for the given filter scope. */
-export function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = {}): ArenaProgress {
-  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter);
+function progressFromPairs(
+  ctx: ArenaContext,
+  filter: ArenaFilter,
+  allPairs: CandidatePair[],
+  votedKeys: Set<string>,
+  humanPrefs: AbPreference[],
+): ArenaProgress {
   const skips = filter.sessionKey ? ctx.store.listArenaSkips(filter.sessionKey) : new Set<string>();
   const votedPairs = allPairs.filter((p) => votedKeys.has(p.pairKey)).length;
   const unvoted = allPairs.filter((p) => !votedKeys.has(p.pairKey));
@@ -319,6 +345,13 @@ export function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = {}): A
     ...summarizeVoteMetrics(scopedPrefs),
     computedAt: ctx.now().toISOString(),
   };
+}
+
+/** Computes Arena progress for the given filter scope. */
+export async function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = {}): Promise<ArenaProgress> {
+  const activeModels = await resolveActiveModels(ctx, filter);
+  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter, activeModels);
+  return progressFromPairs(ctx, filter, allPairs, votedKeys, humanPrefs);
 }
 
 function pickBestPair(unvoted: CandidatePair[], skips: Set<string>, humanPrefs: AbPreference[], runModel: Map<string, string>): CandidatePair {
@@ -344,10 +377,11 @@ function pickBestPair(unvoted: CandidatePair[], skips: Set<string>, humanPrefs: 
 
 /** Selects the next high-information blind Arena pair and mints an opaque expiring pairToken. */
 export async function nextArenaPair(ctx: ArenaContext, filter: ArenaFilter = {}): Promise<BlindPair> {
-  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter);
+  const activeModels = await resolveActiveModels(ctx, filter);
+  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter, activeModels);
   const skips = filter.sessionKey ? ctx.store.listArenaSkips(filter.sessionKey) : new Set<string>();
   const unvoted = allPairs.filter((p) => !votedKeys.has(p.pairKey));
-  const progress = getArenaProgress(ctx, filter);
+  const progress = progressFromPairs(ctx, filter, allPairs, votedKeys, humanPrefs);
   if (!unvoted.length) return { exhausted: true, progress };
 
   const runModel = new Map<string, string>();
@@ -441,7 +475,7 @@ function validateVoteWhy(raw: unknown): string | undefined {
   return raw.trim() || undefined;
 }
 
-function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: string; tags: string[]; sessionKey?: string } {
+function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: string; tags: string[]; sessionKey?: string; includeRetired?: boolean } {
   for (const key of Object.keys(raw)) {
     if (!VOTE_ALLOWED_KEYS.has(key)) throw new UnprocessableEntity(`unexpected field: ${key}`, 'validation');
   }
@@ -454,7 +488,8 @@ function validateVoteBody(raw: Record<string, unknown>): { score: number; why?: 
     : typeof raw.sessionKey === 'string' && raw.sessionKey.trim()
       ? raw.sessionKey.trim()
       : (() => { throw new UnprocessableEntity('sessionKey must be a non-empty string', 'validation'); })();
-  return { score, why: validateVoteWhy(raw.why), tags: validateVoteTags(raw.tags), sessionKey };
+  const includeRetired = parseOptionalBool(raw.includeRetired, 'includeRetired');
+  return { score, why: validateVoteWhy(raw.why), tags: validateVoteTags(raw.tags), sessionKey, includeRetired };
 }
 
 function trialStatsOf(trial: EvalTrial | undefined): SideStats {
@@ -489,8 +524,8 @@ function revealedSideOf(store: EvalStore, position: 'a' | 'b', runId: string, tr
 }
 
 /** Consumes a single-use Arena pairToken, records the graded vote, and reveals both sides + stats. */
-export function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): PostVoteReveal {
-  const { score, why, tags, sessionKey } = validateVoteBody(rawBody);
+export async function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): Promise<PostVoteReveal> {
+  const { score, why, tags, sessionKey, includeRetired } = validateVoteBody(rawBody);
   const pair = requireActivePair(ctx, pairToken);
   if (!ctx.store.markBlindPairVoted(pair.token)) {
     throw new Gone('arena pair token has already been consumed', 'pair-token-consumed');
@@ -513,7 +548,11 @@ export function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: R
     sessionKey: sessionKey ?? pair.sessionKey ?? null,
   });
   ctx.onHumanVote?.(pref, pair.suiteId);
-  const progress = getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey: sessionKey ?? pair.sessionKey });
+  const progress = await getArenaProgress(ctx, {
+    datasetId: pair.datasetId,
+    sessionKey: sessionKey ?? pair.sessionKey,
+    ...(includeRetired && { includeRetired: true }),
+  });
   return {
     preferenceId: pref.id,
     score,
@@ -525,18 +564,23 @@ export function submitArenaVote(ctx: ArenaContext, pairToken: string, rawBody: R
 }
 
 /** Session-scoped deprioritization of an Arena pair (never permanently excludes the pair). */
-export function skipArenaPair(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): { skipped: boolean; pairToken: string; progress: ArenaProgress } {
+export async function skipArenaPair(ctx: ArenaContext, pairToken: string, rawBody: Record<string, unknown>): Promise<{ skipped: boolean; pairToken: string; progress: ArenaProgress }> {
   const pair = requireActivePair(ctx, pairToken);
   if (rawBody.sessionKey !== undefined && typeof rawBody.sessionKey !== 'string') {
     throw new UnprocessableEntity('sessionKey must be a string', 'validation');
   }
+  const includeRetired = parseOptionalBool(rawBody.includeRetired, 'includeRetired');
   const sessionKey = (typeof rawBody.sessionKey === 'string' && rawBody.sessionKey.trim()) || pair.sessionKey || 'default';
   const pairKey = unorderedPairKey(pair.datasetId, pair.caseId, pair.positionARunId, pair.positionBRunId);
   ctx.store.addArenaSkip(sessionKey, pairKey);
   return {
     skipped: true,
     pairToken: pair.token,
-    progress: getArenaProgress(ctx, { datasetId: pair.datasetId, sessionKey }),
+    progress: await getArenaProgress(ctx, {
+      datasetId: pair.datasetId,
+      sessionKey,
+      ...(includeRetired && { includeRetired: true }),
+    }),
   };
 }
 

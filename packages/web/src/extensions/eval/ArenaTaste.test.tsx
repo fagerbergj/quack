@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, test } from 'vitest';
 import { fetchMock, useHarness } from '../../test-harness.ts';
 import { AbDiffPanel } from './AbDiffPanel.tsx';
+import { ArenaTab } from './ArenaTab.tsx';
+import { buildArenaSlicePlan, inferArtifactKind } from './arena-slices.ts';
 import { Evals } from './Evals.tsx';
 
 describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI', () => {
@@ -251,5 +253,102 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       expect(nextCall).toBeTruthy();
       expect((nextCall![1] as { body?: string }).body).toContain('cmp_sess_1');
     });
+  });
+
+  test('Blind Arena renders contract.spec and sleeper.cards as artifact cards with synced Gut Check slices and 1-tap quick-fire voting', async () => {
+    const contractA = JSON.stringify({
+      kind: 'rest',
+      title: 'Sessions API A',
+      version: 1,
+      intent: { purpose: 'List and inspect sessions cleanly.', nonGoals: ['No admin writes'], audience: 'web', consumers: ['web'], guarantees: ['Stable cursor paging'] },
+      document: { openapi: '3.1.0', info: { title: 'Sessions', version: '1.0.0' }, paths: { '/sessions': { get: { summary: 'List sessions' } } } },
+      choices: [{ id: 'c1', pointer: '/paths/~1sessions/get', decision: 'Use opaque cursor paging', why: [] }],
+    });
+    const contractB = JSON.stringify({
+      kind: 'rest',
+      title: 'Sessions API B',
+      version: 1,
+      intent: { purpose: 'Read sessions with search filters.', nonGoals: [], audience: 'web', consumers: ['web'], guarantees: ['Sorted by updatedAt'] },
+      document: { openapi: '3.1.0', info: { title: 'Sessions', version: '1.0.0' }, paths: { '/sessions': { get: { summary: 'Search sessions' } } } },
+      choices: [{ id: 'c2', pointer: '/paths/~1sessions/get', decision: 'Use Lucene query parameter', why: [] }],
+    });
+
+    // Pure slice planner checks for both contract.spec and sleeper.cards.
+    expect(inferArtifactKind(contractA)).toBe('contract.spec');
+    const sleeperPlan = buildArenaSlicePlan(
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Keep starters.', starters: [] }) },
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [] }) },
+    );
+    expect(sleeperPlan.defaultSliceId).toBe('full');
+    expect(sleeperPlan.slices.map((s) => s.id)).toEqual(['full', 'gut-check']);
+
+    // Malformed contract.spec (missing intent arrays / null choice) never crashes slice planning.
+    const malformedContract = JSON.stringify({ kind: 'rest', document: { paths: {} }, choices: [null], intent: {} });
+    const malformedPlan = buildArenaSlicePlan(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: malformedContract },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: contractB },
+    );
+    expect(malformedPlan.defaultSliceId).toBe('gut-check');
+
+    // Unhandled explicit card kinds default straight to Full Card instead of markdown word-count Gut Check.
+    const newsPlan = buildArenaSlicePlan(
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News', sections: [] }) },
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'AI News 2', sections: [] }) },
+    );
+    expect(newsPlan.defaultSliceId).toBe('full');
+    expect(newsPlan.slices).toHaveLength(1);
+
+    // Serve contract.spec pair from /arena/next.
+    const prevFetch = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('apps/eval/arena/next')) {
+        return new Response(JSON.stringify({
+          pairToken: 'ap_contract_1',
+          expiresAt: '2026-12-24T01:00:00Z',
+          datasetId: 'ds-contracts',
+          caseId: 'C-1',
+          prompt: 'Design the Quack Sessions API contract.',
+          exhausted: false,
+          sideA: { position: 'a', artifact: { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: '/apps/eval/arena/ap_contract_1/sides/a/source', content: contractA, modality: 'analysis' } },
+          sideB: { position: 'b', artifact: { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: '/apps/eval/arena/ap_contract_1/sides/b/source', content: contractB, modality: 'analysis' } },
+          progress: { eligiblePairs: 2, votedPairs: 0, skippedThisSession: 0, remainingPairs: 2, exhausted: false },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (url.includes('apps/eval/arena/ap_contract_1/vote')) {
+        return new Response(JSON.stringify({
+          preferenceId: 'pref_c_1', score: -1, derivedWinner: 'a',
+          sideA: { position: 'a', modelId: 'local/sonnet', runId: 'r1', trialId: 't1', stats: { passed: true, rubricScore: 0.95, latencyMs: 1100, tokensPerActiveSec: 90, cacheHitRate: 0.8 } },
+          sideB: { position: 'b', modelId: 'local/gpt', runId: 'r2', trialId: 't2', stats: { passed: true, rubricScore: 0.85, latencyMs: 1400, tokensPerActiveSec: 70, cacheHitRate: 0.7 } },
+          progress: { eligiblePairs: 2, votedPairs: 1, skippedThisSession: 0, remainingPairs: 1, exhausted: false },
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      return prevFetch(url, init);
+    });
+
+    window.localStorage.removeItem('quack:arena:quickfire');
+    render(<ArenaTab suites={[]} onOpenTaste={() => {}} onError={() => {}} />);
+
+    // Opens on Gut Check summary (not raw JSON <pre>) with synced slice stepper.
+    expect(await screen.findByText('Sessions API A')).toBeInTheDocument();
+    expect(screen.getByText('Sessions API B')).toBeInTheDocument();
+    expect(screen.getByText('List and inspect sessions cleanly.')).toBeInTheDocument();
+    expect(document.querySelector('pre')).toBeNull();
+
+    // Step to Choices slice in sync across both models.
+    fireEvent.click(screen.getByRole('button', { name: 'Choices' }));
+    expect(await screen.findByText(/Use opaque cursor paging/)).toBeInTheDocument();
+    expect(screen.getByText(/Use Lucene query parameter/)).toBeInTheDocument();
+
+    // Toggle Raw shows raw JSON on demand, Card switches back.
+    fireEvent.click(screen.getByRole('button', { name: 'Raw' }));
+    expect(document.querySelectorAll('pre').length).toBe(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Card' }));
+
+    // Enable 1-tap quick-fire and vote with a single click -> reveals immediately.
+    fireEvent.click(screen.getByRole('button', { name: /1-tap quick-fire/i }));
+    fireEvent.click(screen.getByRole('radio', { name: /Strong A/ }));
+    expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
+    expect(screen.getByText(/Model A — local\/sonnet/)).toBeInTheDocument();
+    window.localStorage.removeItem('quack:arena:quickfire');
   });
 });

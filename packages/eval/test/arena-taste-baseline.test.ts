@@ -515,3 +515,72 @@ test('review fixes: concurrent taste refresh deduplicates, composite judgeModel 
     await app.stop();
   }
 });
+
+test('Arena propagates artifactKind, keeps a2ui sandboxed via previewUrl, and preserves includeRetired scope on vote/skip', async () => {
+  const sleeperCard = JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers over Allen.', starters: [] });
+  const a2uiPayload = JSON.stringify({
+    title: 'Settings',
+    surfaceId: 's1',
+    messages: [{ surfaceUpdate: { surfaceId: 's1', components: [{ id: 't1', Text: { text: 'Sandbox A2UI' } }] } }],
+  });
+  const app = createEvalApp(makeCtx({
+    deployment: {
+      providers: {
+        local: {
+          models: { 'active-a': {}, 'active-b': {} },
+        },
+      },
+    } as never,
+  }), {
+    executeTrial: async (run, trial) => ({
+      sessionKey: `eval:${run.id}:${trial.caseId}:0`,
+      passed: true,
+      assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false },
+      metrics: BASE_METRICS,
+    }),
+    readAbOutput: async (key) => (key.includes('A2UI-1') ? a2uiPayload : sleeperCard),
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'sleeper-cards-ds', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, {
+      id: 'SL-1',
+      title: 'Week 8 lineup',
+      tags: ['sleeper'],
+      body: { agentKind: 'sleeper', artifactKind: 'sleeper.cards', inputs: ['Set week 8 lineup'], fixture: { docs: {} } },
+    });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, {
+      id: 'A2UI-1',
+      title: 'A2UI surface',
+      tags: ['a2ui'],
+      body: { agentKind: 'designer', artifactKind: 'a2ui.surface', inputs: ['Build settings'], fixture: { docs: {} } },
+    });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'active-a', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'active-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'active-b', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'active-b' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'retired-c', subject: { track: 'agent', agent: 'sleeper', model: { provider: 'local', modelId: 'retired-c' } } });
+    await app.waitIdle();
+
+    // Default excludes retired-c -> 2 cases * 1 pair = 2 eligible pairs; artifactKind is preserved.
+    const defaultPair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id, modality: 'prose' })).data as BlindPair;
+    assert.equal(defaultPair.exhausted, false);
+    assert.equal(defaultPair.progress.eligiblePairs, 1);
+    assert.equal(defaultPair.sideA!.artifact.artifactKind, 'sleeper.cards');
+    assert.equal(defaultPair.sideA!.artifact.content, sleeperCard);
+
+    // A2UI stays sandboxed behind previewUrl (content is null so live card actions cannot run in Arena).
+    const a2uiPair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id, modality: 'ui' })).data as BlindPair;
+    assert.equal(a2uiPair.sideA!.artifact.artifactKind, 'a2ui.surface');
+    assert.equal(a2uiPair.sideA!.artifact.renderModality, 'a2ui');
+    assert.equal(a2uiPair.sideA!.artifact.content, null);
+    assert.ok(a2uiPair.sideA!.artifact.previewUrl?.includes('/preview'));
+
+    // includeRetired=true unlocks all 6 cross-model pairs (2 cases * C(3,2) = 6) and vote reveal preserves that count.
+    const retiredPair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id, includeRetired: true })).data as BlindPair;
+    assert.equal(retiredPair.progress.eligiblePairs, 6);
+    const reveal = (await req(app, 'POST', `/arena/${retiredPair.pairToken}/vote`, { score: -1, includeRetired: true })).data as PostVoteReveal;
+    assert.equal(reveal.progress.eligiblePairs, 6);
+    assert.equal(reveal.progress.remainingPairs, 5);
+  } finally {
+    await app.stop();
+  }
+});
