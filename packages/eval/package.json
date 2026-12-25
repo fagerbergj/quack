@@ -6,9 +6,9 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-durable": "1.10.0",
-    "@earendil-works/pi-schema": "1.10.0",
+    "@earendil-works/chord": "1.11.0",
+    "@earendil-works/pi-durable": "1.11.0",
+    "@earendil-works/pi-schema": "1.11.0",
     "@quack/sdk": "*",
     "@quack/capacity": "*",
     "@quack/distributor": "*",
@@ -16,6 +16,6 @@
     "@quack/memory": "*",
     "@quack/session": "*",
     "@quack/workflows": "*",
-    "@earendil-works/pi-ai": "1.10.0"
+    "@earendil-works/pi-ai": "1.11.0"
   }
 }
