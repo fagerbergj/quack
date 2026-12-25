@@ -112,7 +112,7 @@ const A2uiButton = createComponentImplementation(ButtonApi, ({ props, buildChild
 
 const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) => {
   const [active, setActive] = useState(0);
-  const tabs = props.tabs ?? [];
+  const tabs: { title?: string; child: string }[] = props.tabs ?? [];
   const current = tabs[active] ?? tabs[0];
   return (
     <div className="flex min-w-0 flex-col gap-3">
@@ -121,7 +121,7 @@ const A2uiTabs = createComponentImplementation(TabsApi, ({ props, buildChild }) 
           const selected = i === active;
           return (
             <button
-              key={`${tab.title}-${i}`}
+              key={`${tab.title ?? ''}-${i}`}
               type="button"
               role="tab"
               aria-selected={selected}
