@@ -38,8 +38,11 @@ async function stoppedSession() {
 }
 
 // Timers are collected, never run on their own: a test fires a retry when it means to, after moving `clock` if it wants time to pass.
+// Ignore the distributor's boot-time idle sweep timer so `o.timers` holds only session/outbox retry timers.
 async function serve(driver: HostDriver, o: { timers?: Array<() => void>; outbox?: Outbox; clock?: { now: number }; catalog?: Catalog } = {}) {
-  const server = createDistributor(driver, { idleMs: 60_000, proxySecret: PROXY_SECRET, outbox: o.outbox, catalog: o.catalog, now: o.clock && (() => o.clock!.now), setTimer: (fn) => (o.timers?.push(fn), () => {}) }).listen(0);
+  let booted = false;
+  const server = createDistributor(driver, { idleMs: 60_000, proxySecret: PROXY_SECRET, outbox: o.outbox, catalog: o.catalog, now: o.clock && (() => o.clock!.now), setTimer: (fn) => (booted && o.timers?.push(fn), () => {}) }).listen(0);
+  booted = true;
   await new Promise((r) => server.once('listening', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const url = `${base.replace('http', 'ws')}/sessions/${encodeURIComponent(KEY)}/ws`;
@@ -77,9 +80,17 @@ async function standIn() {
   return { launch, inputs, next, release, close };
 }
 
-// Lets the outbox's own I/O turns run; the loop is bounded, so a broken exit fails the assertion after it rather than hanging.
-async function settled(done: () => boolean) {
-  for (let i = 0; i < 1_000 && !done(); i++) await new Promise((r) => setImmediate(r));
+// Waits for the outbox's async I/O turns to satisfy `done` without silently exiting early under CI load.
+async function settled(done: () => boolean, timeoutMs = 5_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (let i = 0; !done(); i++) {
+    assert.ok(Date.now() < deadline, 'timed out waiting for outbox condition to settle');
+    await new Promise((r) => (i < 16 ? setImmediate(r) : setTimeout(r, 5)));
+  }
+}
+
+async function drain() {
+  for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
 }
 
 // Collects a page's transcript text across view frames, which carry items only when they change.
@@ -265,7 +276,7 @@ test('a delete discards the queued sends and nothing starts the session again', 
     assert.deepEqual(outbox.rows(KEY), []);
     const before = launches;
     timers.splice(0).forEach((fire) => fire());
-    await settled(() => false);
+    await drain();
     assert.equal(launches, before, 'no start for a deleted session');
   } finally {
     await close();
@@ -313,7 +324,12 @@ test('a session that can never start marks its queued sends failed at once, and 
 test('after 30 minutes of failed starts the queued sends are marked failed, and Discard drops one', async () => {
   const dataDir = await stoppedSession();
   let launches = 0;
-  const failing: Launch = async () => { launches++; throw new Error('no capacity'); };
+  // Async failure ensures both page connect and outbox flush can overlap on sessionHost.ensure without racing timer setup.
+  const failing: Launch = async () => {
+    launches++;
+    await new Promise((r) => setImmediate(r));
+    throw new Error('no capacity');
+  };
   const clock = { now: 1_000_000 };
   const timers: Array<() => void> = [];
   const { page, close } = await serve(sessionHost({ dataDir, defaultAgent: '' }, failing), { timers, clock });
@@ -323,11 +339,12 @@ test('after 30 minutes of failed starts the queued sends are marked failed, and 
     const accepted = nextFrame(ws, (f) => f.type === 'accepted');
     ws.send(input('hello', 'r-1'));
     await accepted;
-    // Each round is two starts: the page's own and the outbox's.
-    await settled(() => launches >= 2);
+    // Wait until both the page's connect() retry and the outbox's retry() have settled and registered their timers.
+    await settled(() => timers.length >= 2);
+    const afterFirstRound = launches;
     clock.now += 29 * 60_000;
     timers.splice(0).forEach((fire) => fire());
-    await settled(() => launches >= 4);
+    await settled(() => launches > afterFirstRound && timers.length >= 2);
     clock.now += 2 * 60_000;
     const failed = nextFrame(ws, (f) => f.type === 'queued' && f.items[0]?.failed);
     timers.splice(0).forEach((fire) => fire());

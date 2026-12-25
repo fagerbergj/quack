@@ -84,7 +84,10 @@ export function sessionOutbox(d: OutboxDeps) {
   function flush(key: string) {
     if (flushing.has(key)) return;
     flushing.add(key);
-    void deliver(key).then(() => failures.delete(key), (err) => retry(key, err)).finally(() => flushing.delete(key));
+    void deliver(key).then(
+      () => { flushing.delete(key); failures.delete(key); },
+      (err) => { flushing.delete(key); retry(key, err); },
+    );
   }
 
   // A session that is gone takes its rows with it; one that can never start, or has failed to for GIVE_UP_MS, leaves them failed.

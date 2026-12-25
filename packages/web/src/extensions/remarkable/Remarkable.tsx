@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Row } from '../../sessions.ts';
 import { Badge, Button, EmptyState, IconButton, ListCard, PageHeader, TabBar, type BadgeTone } from '../../ui/index.ts';
 import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
@@ -136,7 +136,8 @@ function TriStateCheckbox({ checked, mixed, disabled, label, onChange }: {
   onChange: () => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  // Set synchronously in commit so the DOM never paints unchecked before indeterminate or races MutationObserver.
+  useLayoutEffect(() => {
     if (ref.current) ref.current.indeterminate = mixed;
   }, [mixed]);
   return (
