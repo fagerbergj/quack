@@ -35,12 +35,11 @@ COPY packages/workflows/package.json packages/workflows/
 # The postinstall patches liqe's grammar (packages/catalog's query parser), so its script comes first.
 COPY tools/patch-liqe.ts tools/
 
-FROM manifests AS prod-deps
-# Runtime keeps prod dependencies only (contracts brings typescript-compiler and @types/node); dev/lint/test tooling stays in web.
-RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
-
-FROM manifests AS web
+FROM manifests AS deps
+# Keep devDependencies (vitest, tsc, oxlint, knip) so review/impl sandboxes can hydrate repo/node_modules and run web tests offline.
 RUN --mount=type=cache,target=/root/.npm npm ci
+
+FROM deps AS web
 # The page builds q strings with the sdk's escapeTerm (@quack/sdk/query), so the sdk's source is in the build too.
 COPY packages/sdk packages/sdk
 COPY packages/web packages/web
@@ -57,7 +56,7 @@ COPY --from=oasdiff /usr/local/go /usr/local/go
 COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
 WORKDIR /app
-COPY --from=prod-deps /app/node_modules node_modules
+COPY --from=deps /app/node_modules node_modules
 COPY . .
 COPY --from=web /app/packages/web/dist /app/web
 # npm ci runs before the sources exist, so it links no bin for the workspace CLI.
