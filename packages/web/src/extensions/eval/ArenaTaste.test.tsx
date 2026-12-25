@@ -274,14 +274,14 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       choices: [{ id: 'c2', pointer: '/paths/~1sessions/get', decision: 'Use Lucene query parameter', why: [] }],
     });
 
-    // Pure focus extraction checks across sleeper.cards, malformed contract.spec, and news.report.
+    // Pure focus extraction checks: apples-to-apples shared calls/topics (never quizzing correctness on differing players/verdicts).
     expect(inferArtifactKind(contractA)).toBe('contract.spec');
     const sleeperFocus = extractArenaFocus(
-      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Keep starters.', starters: [{ slot: 'FLEX', action: 'keep', player: { name: 'Allen' } }] }) },
-      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [{ slot: 'FLEX', action: 'start', player: { name: 'Nabers' } }] }) },
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Keep starters.', starters: [{ slot: 'FLEX', action: 'start', player: { name: 'Nabers' }, why: 'Target share leads the offense.' }] }) },
+      { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [{ slot: 'FLEX', action: 'start', player: { name: 'Nabers' }, why: 'High volume WR1 with clear projection edge over bench options.' }] }) },
     );
     expect(sleeperFocus.hasFocus).toBe(true);
-    expect(sleeperFocus.topic).toContain('FLEX');
+    expect(sleeperFocus.topic).toContain('Same call · FLEX (Nabers)');
 
     const malformedContract = JSON.stringify({ kind: 'rest', document: { paths: {} }, choices: [null], intent: {} });
     expect(() => extractArenaFocus(
@@ -295,18 +295,104 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
     expect(newsFocus.hasFocus).toBe(false);
 
-    // Identical long markdown never fabricates a "Key difference", while an extra trailing paragraph in B is surfaced.
+    // Identical long markdown never fabricates a focus slice, while shared sections compare apples-to-apples.
     const longPara = 'A'.repeat(600);
     expect(extractArenaFocus(
       { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
       { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
     ).hasFocus).toBe(false);
-    const extraB = extractArenaFocus(
-      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: longPara },
-      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `${longPara}\n\nExtra B detail.` },
+    const sharedSec = extractArenaFocus(
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Summary\n${'Concise summary '.repeat(40)}` },
+      { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Summary\n${'Detailed narrative '.repeat(40)}` },
     );
-    expect(extraB.hasFocus).toBe(true);
-    expect(extraB.sideB?.markdown).toContain('Extra B detail.');
+    expect(sharedSec.hasFocus).toBe(true);
+    expect(sharedSec.topic).toContain('Same section · Summary');
+
+    // Individual finding head-to-head when both reviews flag the same file.
+    const findingFocus = extractArenaFocus(
+      {
+        kind: 'text',
+        artifactKind: 'github.review',
+        renderModality: 'text',
+        previewUrl: null,
+        sourceUrl: null,
+        content: '## Takeaway\nNeeds a null guard before merge.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:42 Session lookup crashes when cookie is missing. Add a null check before reading `.id`.',
+      },
+      {
+        kind: 'text',
+        artifactKind: 'github.review',
+        renderModality: 'text',
+        previewUrl: null,
+        sourceUrl: null,
+        content: '## Takeaway\nFix missing session handling.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:44 Unhandled TypeError on unauthenticated requests when `session` is undefined. Return 401 early.',
+      },
+    );
+    expect(findingFocus.hasFocus).toBe(true);
+    expect(findingFocus.topic).toContain('Finding · src/auth.ts:42');
+    expect(findingFocus.sideA?.heading).toMatch(/Session lookup/);
+    expect(findingFocus.sideB?.heading).toMatch(/Unhandled TypeError/);
+
+    // High-level review summary when both models approve cleanly without a shared finding.
+    const summaryFocus = extractArenaFocus(
+      {
+        kind: 'text',
+        artifactKind: 'github.review',
+        renderModality: 'text',
+        previewUrl: null,
+        sourceUrl: null,
+        content: '## Takeaway\nClean refactor with thorough tests and zero regressions.\n\n## Verdict\napprove',
+      },
+      {
+        kind: 'text',
+        artifactKind: 'github.review',
+        renderModality: 'text',
+        previewUrl: null,
+        sourceUrl: null,
+        content: '## Takeaway\nAll edge cases are covered and the diff is small and easy to follow.\n\n## Verdict\napprove',
+      },
+    );
+    expect(summaryFocus.hasFocus).toBe(true);
+    expect(summaryFocus.topic).toBe('Review summary · APPROVE');
+
+    // REST endpoints serving the same goal match even when paths are designed differently.
+    const restGoalA = JSON.stringify({
+      kind: 'rest',
+      title: 'Sessions A',
+      version: 1,
+      intent: { purpose: 'Manage sessions', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: {
+        openapi: '3.1.0',
+        paths: {
+          '/v1/sessions/{id}/cancel': {
+            post: { summary: 'Cancel an active session run', responses: { '200': { description: 'Cancelled' }, '409': { description: 'Already terminal' } } },
+          },
+        },
+      },
+      choices: [],
+    });
+    const restGoalB = JSON.stringify({
+      kind: 'rest',
+      title: 'Sessions B',
+      version: 1,
+      intent: { purpose: 'Manage sessions', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: {
+        openapi: '3.1.0',
+        paths: {
+          '/sessions/{key}:cancel': {
+            post: { summary: 'Cancel an active session', responses: { '202': { description: 'Cancellation queued' }, '404': { description: 'Missing' } } },
+          },
+        },
+      },
+      choices: [],
+    });
+    const epFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalA },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalB },
+    );
+    expect(epFocus.hasFocus).toBe(true);
+    expect(epFocus.topic).toContain('Endpoint · POST');
+    expect(epFocus.sideA?.heading).toBe('POST /v1/sessions/{id}/cancel');
+    expect(epFocus.sideB?.heading).toBe('POST /sessions/{key}:cancel');
 
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;

@@ -357,17 +357,70 @@ export async function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = 
 const NEAR_IDENTICAL_THRESHOLD = 0.08;
 const DIVERGENCE_SHORTLIST_LIMIT = 24;
 
-function metadataDivergence(p: CandidatePair): number {
+function metadataTastePriority(p: CandidatePair): number {
   const out1 = p.trial1.metrics.tokens.output;
   const out2 = p.trial2.metrics.tokens.output;
-  if ((out1 === 0) !== (out2 === 0)) return -0.5;
-  const passDiff = p.trial1.passed !== p.trial2.passed ? 0.45 : 0;
+  if ((out1 === 0) !== (out2 === 0)) return -1;
+  const passParity = p.trial1.passed === true && p.trial2.passed === true
+    ? 0.6
+    : p.trial1.passed !== p.trial2.passed
+      ? -0.8
+      : -0.6;
   const s1 = trialScore(p.trial1);
   const s2 = trialScore(p.trial2);
-  const scoreDiff = s1 !== null && s2 !== null ? Math.min(1, Math.abs(s1 - s2)) * 0.35 : 0;
+  const scoreParity = s1 !== null && s2 !== null ? (1 - Math.min(1, Math.abs(s1 - s2))) * 0.2 : 0;
   const maxOut = Math.max(out1, out2);
-  const lenDiff = maxOut > 0 ? (Math.abs(out1 - out2) / maxOut) * 0.2 : 0;
-  return passDiff + scoreDiff + lenDiff;
+  const lenContrast = maxOut > 0 ? Math.min(1, Math.abs(out1 - out2) / maxOut) * 0.2 : 0;
+  return passParity + scoreParity + lenContrast;
+}
+
+function extractVerdict(text: string): string | undefined {
+  const m = /^##\s*verdict\b[\s\S]{0,160}?\b(approve|request[_ ]changes|comment)\b/im.exec(text);
+  if (m) return m[1]!.toLowerCase().replace(/\s+/g, '_');
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    return typeof obj.verdict === 'string' ? obj.verdict.trim().toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function asText(v: unknown): string {
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+function sleeperDecisionKey(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (obj.kind === 'lineup' && Array.isArray(obj.starters)) {
+      return (obj.starters as Array<Record<string, unknown>>)
+        .filter((s) => s.action && s.action !== 'keep')
+        .map((s) => `${asText(s.slot)}:${asText((s.player as Record<string, unknown> | undefined)?.name)}`)
+        .sort()
+        .join('|');
+    }
+    if (obj.kind === 'waivers' && Array.isArray(obj.claims)) {
+      const first = obj.claims[0] as Record<string, unknown> | undefined;
+      return asText((first?.add as Record<string, unknown> | undefined)?.name).toLowerCase();
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function coreDecisionAgreement(a: string, b: string): 'same' | 'different' | 'unknown' {
+  const vA = extractVerdict(a);
+  const vB = extractVerdict(b);
+  if (vA && vB) return vA === vB ? 'same' : 'different';
+  const sA = sleeperDecisionKey(a);
+  const sB = sleeperDecisionKey(b);
+  if (sA !== undefined && sB !== undefined) return sA === sB ? 'same' : 'different';
+  return 'unknown';
 }
 
 function tokenizeSample(text: string): Set<string> {
@@ -400,7 +453,7 @@ export function contentDivergence(a: string, b: string): number {
 }
 
 function compareCandidatesMeta(a: CandidatePair, b: CandidatePair): number {
-  const md = metadataDivergence(b) - metadataDivergence(a);
+  const md = metadataTastePriority(b) - metadataTastePriority(a);
   if (Math.abs(md) > 1e-6) return md;
   if (a.datasetVersion !== b.datasetVersion) return b.datasetVersion - a.datasetVersion;
   return a.pairKey.localeCompare(b.pairKey);
@@ -439,23 +492,36 @@ function shortlistCandidates(unvoted: CandidatePair[], skips: Set<string>, pairV
 type LoadedTrialArtifact = { rawContent: string; artifactKey?: string; session?: SessionRecord };
 const SHORTLIST_READ_BATCH = 6;
 
+function styleContrastScore(rawA: string, rawB: string, modality: Modality, diff: number): number {
+  if (modality === 'ui') return diff * 0.65;
+  // Peak taste signal for text is expressive/structural contrast on the same topic (~0.45-0.65 diff), not unrelated content.
+  const sweetSpot = Math.max(0, 1 - Math.abs(diff - 0.52) / 0.52) * 0.45;
+  const lenA = rawA.trim().length;
+  const lenB = rawB.trim().length;
+  const lenRatio = Math.abs(lenA - lenB) / Math.max(lenA, lenB, 1);
+  return sweetSpot + lenRatio * 0.2;
+}
+
 async function scoreCandidate(
   ctx: ArenaContext,
   cand: CandidatePair,
 ): Promise<{ cand: CandidatePair; loaded1?: LoadedTrialArtifact; loaded2?: LoadedTrialArtifact; score: number }> {
-  const meta = metadataDivergence(cand);
+  const meta = metadataTastePriority(cand);
   try {
     const [loaded1, loaded2] = await Promise.all([
       readTrialArtifact(cand.trial1, cand.caseMeta, ctx),
       readTrialArtifact(cand.trial2, cand.caseMeta, ctx),
     ]);
     const hasEmpty = !loaded1.rawContent.trim() || !loaded2.rawContent.trim();
+    if (hasEmpty) return { cand, loaded1, loaded2, score: -2 + meta * 0.1 };
     const diff = contentDivergence(loaded1.rawContent, loaded2.rawContent);
-    const penalty = hasEmpty ? -1.5 : diff < NEAR_IDENTICAL_THRESHOLD ? -1 : 0;
-    const score = penalty + diff * 0.7 + meta * 0.3;
+    if (diff < NEAR_IDENTICAL_THRESHOLD) return { cand, loaded1, loaded2, score: -1.5 + meta * 0.1 };
+    const agreement = coreDecisionAgreement(loaded1.rawContent, loaded2.rawContent);
+    const agreementBonus = cand.modality === 'ui' || agreement === 'same' ? 0.35 : agreement === 'different' ? -0.75 : 0;
+    const score = meta + agreementBonus + styleContrastScore(loaded1.rawContent, loaded2.rawContent, cand.modality, diff);
     return { cand, loaded1, loaded2, score };
   } catch {
-    return { cand, score: meta * 0.3 - 0.5 };
+    return { cand, score: meta * 0.3 - 1 };
   }
 }
 
