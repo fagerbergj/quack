@@ -381,7 +381,8 @@ function extractVerdict(text: string): string | undefined {
   if (!trimmed.startsWith('{')) return undefined;
   try {
     const obj = JSON.parse(trimmed) as Record<string, unknown>;
-    return typeof obj.verdict === 'string' ? obj.verdict.trim().toLowerCase() : undefined;
+    const v = typeof obj.verdict === 'string' ? obj.verdict : typeof obj.overallStatus === 'string' ? obj.overallStatus : undefined;
+    return v ? v.trim().toLowerCase() : undefined;
   } catch {
     return undefined;
   }
@@ -403,9 +404,15 @@ function sleeperDecisionKey(text: string): string | undefined {
         .sort()
         .join('|');
     }
-    if (obj.kind === 'waivers' && Array.isArray(obj.claims)) {
-      const first = obj.claims[0] as Record<string, unknown> | undefined;
-      return asText((first?.add as Record<string, unknown> | undefined)?.name).toLowerCase();
+    if (obj.kind === 'waivers') {
+      if (Array.isArray(obj.candidates)) {
+        const first = obj.candidates[0] as Record<string, unknown> | undefined;
+        return asText((first?.player as Record<string, unknown> | undefined)?.name).toLowerCase();
+      }
+      if (Array.isArray(obj.claims)) {
+        const first = obj.claims[0] as Record<string, unknown> | undefined;
+        return asText((first?.add as Record<string, unknown> | undefined)?.name).toLowerCase();
+      }
     }
     return undefined;
   } catch {

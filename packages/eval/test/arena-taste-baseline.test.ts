@@ -605,6 +605,12 @@ test('Arena prioritizes apples-to-apples passing pairs with matching verdicts ov
         outputs.set(key, isA
           ? '## Verdict\napprove\n\n## Takeaway\nLooks good to merge, all edge cases handled.'
           : '## Verdict\nrequest_changes\n\n## Takeaway\nBlocking race condition in session startup.');
+      } else if (trial.caseId === 'CASE-EEE-WAIVER-SPLIT') {
+        outputs.set(key, JSON.stringify({
+          kind: 'waivers',
+          summary: isA ? 'Claim Gardner Minshew II at priority 8.' : 'Claim Brandon Aubrey first to fill the open kicker slot.',
+          candidates: [{ rank: 1, player: { name: isA ? 'Gardner Minshew II' : 'Brandon Aubrey' }, why: isA ? 'Only named starter available.' : 'Top kicker projection ahead of bye weeks.' }],
+        }));
       } else {
         // Both pass and agree on approve, communicating the same takeaway in noticeably different style & length.
         outputs.set(key, isA
@@ -624,7 +630,7 @@ test('Arena prioritizes apples-to-apples passing pairs with matching verdicts ov
   });
   try {
     const ds = (await req(app, 'POST', '/datasets', { name: 'taste-apples-ds', track: 'agent', description: '' })).data as { id: string };
-    for (const id of ['CASE-AAA-SAME', 'CASE-BBB-EMPTY', 'CASE-CCC-FAIL-SPLIT', 'CASE-DDD-OPPOSING-VERDICT', 'CASE-ZZZ-APPLES']) {
+    for (const id of ['CASE-AAA-SAME', 'CASE-BBB-EMPTY', 'CASE-CCC-FAIL-SPLIT', 'CASE-DDD-OPPOSING-VERDICT', 'CASE-EEE-WAIVER-SPLIT', 'CASE-ZZZ-APPLES']) {
       await req(app, 'POST', `/datasets/${ds.id}/cases`, { id, title: id, tags: [], body: { agentKind: 'reviewer', artifactKind: 'github.review', inputs: [`Prompt ${id}`], fixture: { docs: {} } } });
     }
     await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });

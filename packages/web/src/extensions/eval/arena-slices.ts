@@ -80,21 +80,25 @@ function textDiffScore(a: string, b: string): number {
   return total > 0 ? 1 - shared / total : 1;
 }
 
+function inferJsonArtifactKind(obj: Record<string, unknown>, text: string): string | null {
+  if (typeof obj.kind === 'string' && SLEEPER_KINDS.has(obj.kind)) return 'sleeper.cards';
+  if (parseSpec(text)) return 'contract.spec';
+  if (typeof obj.title === 'string' && Array.isArray(obj.messages)) return 'a2ui.surface';
+  if (typeof obj.overallStatus === 'string' && Array.isArray(obj.results)) return 'doctor.report';
+  if ((typeof obj.headline === 'string' && Array.isArray(obj.sections)) || (typeof obj.reportId === 'string' && Array.isArray(obj.items))) {
+    return 'news.report';
+  }
+  return null;
+}
+
 /** Infers the owning Quack artifact kind when a BlindArtifact carries no explicit artifactKind. */
 export function inferArtifactKind(content: string | null | undefined, explicitKind?: string | null): string | null {
   if (explicitKind?.trim()) return explicitKind.trim();
   const text = content ?? '';
   if (!text.trim()) return null;
   const obj = tryParseObject(text);
-  if (obj) {
-    if (typeof obj.kind === 'string' && SLEEPER_KINDS.has(obj.kind)) return 'sleeper.cards';
-    if (parseSpec(text)) return 'contract.spec';
-    if (typeof obj.title === 'string' && Array.isArray(obj.messages)) return 'a2ui.surface';
-    if (typeof obj.headline === 'string' && Array.isArray(obj.sections)) return 'news.report';
-    return null;
-  }
-  if (parseReview(text).verdict) return 'github.review';
-  return null;
+  if (obj) return inferJsonArtifactKind(obj, text);
+  return parseReview(text).verdict ? 'github.review' : null;
 }
 
 /** Builds a synthetic SealedArtifact so Quack's native read-only card renderers can draw a blind Arena output. */
@@ -126,17 +130,30 @@ function normRestPath(path: string): string {
   return path.replace(/^\/(?:api\/)?v\d+(?=\/)/i, '').replace(/\{[^}]+\}/g, '{}').replace(/\/+$/, '').toLowerCase();
 }
 
-function opGoalText(op: Operation): string {
+const REST_GOAL_STOPWORDS = new Set([
+  'get', 'post', 'put', 'patch', 'delete', 'list', 'fetch', 'read', 'retrieve', 'return', 'returns',
+  'create', 'update', 'remove', 'by', 'id', 'key', 'the', 'for', 'of', 'an', 'to', 'in', 'on',
+  'with', 'from', 'api', 'v1', 'v2', 'all', 'one', 'single', 'item', 'items', 'record', 'data',
+  'json', 'endpoint', 'request', 'response',
+]);
+
+function opGoalTokens(op: Operation): Set<string> {
   const pathWords = op.path.replace(/\{[^}]+\}/g, ' ').replace(/[^a-zA-Z0-9]+/g, ' ');
-  return [strOf(op.op.operationId), strOf(op.op.summary), strOf(op.op.description), pathWords].filter(Boolean).join(' ');
+  const raw = [strOf(op.op.operationId), strOf(op.op.summary), strOf(op.op.description), pathWords].filter(Boolean).join(' ');
+  const out = new Set<string>();
+  for (const tok of wordTokens(raw)) {
+    if (!REST_GOAL_STOPWORDS.has(tok)) out.add(tok);
+  }
+  return out;
 }
 
 function endpointGoalSimilarity(a: Operation, b: Operation): number {
   if (a.method !== b.method) return 0;
   if (normRestPath(a.path) === normRestPath(b.path)) return 1;
-  const wA = wordTokens(opGoalText(a));
-  const wB = wordTokens(opGoalText(b));
+  const wA = opGoalTokens(a);
+  const wB = opGoalTokens(b);
   const shared = [...wA].filter((w) => wB.has(w)).length;
+  if (shared === 0) return 0;
   const total = wA.size + wB.size - shared;
   return total > 0 ? shared / total : 0;
 }
@@ -198,7 +215,7 @@ function matchRestEndpoint(a: ContractSpec | undefined, b: ContractSpec | undefi
   for (const opA of opsA) {
     for (const opB of opsB) {
       const goal = endpointGoalSimilarity(opA, opB);
-      if (goal < 0.25) continue;
+      if (goal < 0.35) continue;
       const sigA = endpointSignature(a, opA);
       const sigB = endpointSignature(b, opB);
       if (sigA === sigB) continue;
@@ -439,18 +456,24 @@ function findingSide(f: ReviewItem): FocusSide {
   };
 }
 
+function reviewFindingMatchScore(fA: ReviewItem, fB: ReviewItem): number | null {
+  if (fB.path !== fA.path || fA.text.trim() === fB.text.trim()) return null;
+  const diff = textDiffScore(fA.text, fB.text);
+  if (diff < 0.08) return null;
+  const closeLines = Boolean(fA.line && fB.line && Math.abs(fA.line - fB.line) <= 25);
+  const overlap = 1 - diff;
+  if (!closeLines && overlap < 0.25) return null;
+  const lineProximity = fA.line && fB.line ? Math.max(0, 1 - Math.abs(fA.line - fB.line) / 40) : 0.35;
+  return lineProximity * 0.5 + overlap * 0.3 + Math.min(diff, 0.7) * 0.2;
+}
+
 function matchReviewFinding(itemsA: ReviewItem[], itemsB: ReviewItem[]): { a: ReviewItem; b: ReviewItem } | undefined {
   let best: { a: ReviewItem; b: ReviewItem; score: number } | undefined;
   for (const fA of itemsA) {
     if (!fA.path) continue;
     for (const fB of itemsB) {
-      if (fB.path !== fA.path || fA.text.trim() === fB.text.trim()) continue;
-      const diff = textDiffScore(fA.text, fB.text);
-      if (diff < 0.08) continue;
-      const lineProximity = fA.line && fB.line ? Math.max(0, 1 - Math.abs(fA.line - fB.line) / 40) : 0.35;
-      const overlap = 1 - diff;
-      const score = lineProximity * 0.5 + overlap * 0.3 + Math.min(diff, 0.7) * 0.2;
-      if (!best || score > best.score) best = { a: fA, b: fB, score };
+      const score = reviewFindingMatchScore(fA, fB);
+      if (score !== null && (!best || score > best.score)) best = { a: fA, b: fB, score };
     }
   }
   return best ? { a: best.a, b: best.b } : undefined;
@@ -479,9 +502,10 @@ function focusReview(textA: string, textB: string): ArenaFocus {
       sideB: findingSide(shared.b),
     };
   }
-  const sameVerdict = rA.verdict && rA.verdict === rB.verdict;
+  const sameVerdict = Boolean(rA.verdict && rA.verdict === rB.verdict);
+  if (!sameVerdict || !rA.takeaway || !rB.takeaway || rA.takeaway === rB.takeaway) return FULL_ONLY;
   return {
-    topic: sameVerdict ? `Review summary · ${rA.verdict!.toUpperCase()}` : 'Review summary',
+    topic: `Review summary · ${rA.verdict!.toUpperCase()}`,
     hasFocus: true,
     sideA: reviewSummarySide(textA),
     sideB: reviewSummarySide(textB),
@@ -589,20 +613,28 @@ function clipParagraphs(md: string, maxChars = 480): string {
 
 type NewsStory = { key: string; title: string; summary: string; source: string };
 
+function rawNewsItems(report?: Record<string, unknown>): unknown[] {
+  if (!report) return [];
+  const flat = Array.isArray(report.items) ? (report.items as unknown[]) : [];
+  const sectioned = Array.isArray(report.sections)
+    ? (report.sections as unknown[]).flatMap((sec) => {
+        const items = sec && typeof sec === 'object' ? (sec as Record<string, unknown>).items : undefined;
+        return Array.isArray(items) ? items : [];
+      })
+    : [];
+  return [...flat, ...sectioned];
+}
+
 function newsStories(report?: Record<string, unknown>): NewsStory[] {
-  if (!report || !Array.isArray(report.sections)) return [];
   const out: NewsStory[] = [];
-  for (const sec of report.sections as unknown[]) {
-    const items = (sec && typeof sec === 'object' ? (sec as Record<string, unknown>).items : undefined) as unknown[] | undefined;
-    if (!Array.isArray(items)) continue;
-    for (const raw of items) {
-      if (!raw || typeof raw !== 'object') continue;
-      const it = raw as Record<string, unknown>;
-      const title = strOf(it.title);
-      const summary = strOf(it.summary) || strOf(it.why) || strOf(it.takeaway);
-      const url = strOf(it.url).toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
-      if (title && summary) out.push({ key: url || title.toLowerCase(), title, summary, source: strOf(it.source) });
-    }
+  for (const raw of rawNewsItems(report)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const it = raw as Record<string, unknown>;
+    const title = strOf(it.title);
+    const summary = strOf(it.whyItMatters) || strOf(it.summary) || strOf(it.why) || strOf(it.takeaway);
+    const url = strOf(it.url).toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
+    const source = strOf(it.sourceName) || strOf(it.source);
+    if (title && summary) out.push({ key: url || title.toLowerCase(), title, summary, source });
   }
   return out;
 }
@@ -620,8 +652,8 @@ function focusNews(a?: Record<string, unknown>, b?: Record<string, unknown>): Ar
     });
     return { topic: `Story · ${clip(itemA.title, 34)}`, hasFocus: true, sideA: toSide(itemA), sideB: toSide(itemB) };
   }
-  const hA = strOf(a?.headline);
-  const hB = strOf(b?.headline);
+  const hA = strOf(a?.title) || strOf(a?.headline);
+  const hB = strOf(b?.title) || strOf(b?.headline);
   const sumA = strOf(a?.summary);
   const sumB = strOf(b?.summary);
   if ((!sumA && !sumB) || (hA === hB && sumA === sumB)) return FULL_ONLY;
@@ -630,6 +662,69 @@ function focusNews(a?: Record<string, unknown>, b?: Record<string, unknown>): Ar
     hasFocus: true,
     sideA: { heading: hA || undefined, lead: clip(sumA || hA, 340) },
     sideB: { heading: hB || undefined, lead: clip(sumB || hB, 340) },
+  };
+}
+
+function doctorOutcomeTone(outcome: string): SummaryTone {
+  if (outcome === 'cleared' || outcome === 'healthy') return 'success';
+  if (outcome === 'still_failing' || outcome === 'unhealthy') return 'danger';
+  return 'warning';
+}
+
+function doctorResultSide(r: Record<string, unknown>): FocusSide {
+  const outcome = strOf(r.outcome) || 'check';
+  const rec = strOf(r.recommendation);
+  return {
+    heading: strOf(r.name) || strOf(r.subjectId) || 'Check',
+    badges: [{ label: outcome.replace(/_/g, ' '), tone: doctorOutcomeTone(outcome) }],
+    lead: strOf(r.summary) ? clip(strOf(r.summary), 300) : undefined,
+    bullets: rec ? [{ label: 'Recommendation', text: clip(rec, 200) }] : undefined,
+  };
+}
+
+function indexDoctorResults(report?: Record<string, unknown>): Array<[string, Record<string, unknown>]> {
+  if (!Array.isArray(report?.results)) return [];
+  const entries: Array<[string, Record<string, unknown>]> = [];
+  for (const raw of report.results as unknown[]) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Record<string, unknown>;
+    const id = strOf(item.subjectId);
+    if (id) entries.push([id, item]);
+  }
+  return entries;
+}
+
+function matchDoctorResult(a?: Record<string, unknown>, b?: Record<string, unknown>): ArenaFocus | undefined {
+  const byIdB = new Map(indexDoctorResults(b));
+  for (const [id, rA] of indexDoctorResults(a)) {
+    const rB = byIdB.get(id);
+    if (!rB || !strOf(rA.outcome) || strOf(rA.outcome) !== strOf(rB.outcome)) continue;
+    const textA = `${strOf(rA.summary)} ${strOf(rA.recommendation)}`.trim();
+    const textB = `${strOf(rB.summary)} ${strOf(rB.recommendation)}`.trim();
+    if (!textA || !textB || textA === textB) continue;
+    return {
+      topic: `Diagnosis · ${clip(strOf(rA.name) || id, 34)}`,
+      hasFocus: true,
+      sideA: doctorResultSide(rA),
+      sideB: doctorResultSide(rB),
+    };
+  }
+  return undefined;
+}
+
+function focusDoctor(a?: Record<string, unknown>, b?: Record<string, unknown>): ArenaFocus {
+  const shared = matchDoctorResult(a, b);
+  if (shared) return shared;
+  const statusA = strOf(a?.overallStatus);
+  const statusB = strOf(b?.overallStatus);
+  const sumA = strOf(a?.summary);
+  const sumB = strOf(b?.summary);
+  if (!statusA || statusA !== statusB || !sumA || !sumB || sumA === sumB) return FULL_ONLY;
+  return {
+    topic: `Checkup summary · ${statusA.toUpperCase()}`,
+    hasFocus: true,
+    sideA: { badges: [{ label: statusA, tone: doctorOutcomeTone(statusA) }], lead: clip(sumA, 360) },
+    sideB: { badges: [{ label: statusB, tone: doctorOutcomeTone(statusB) }], lead: clip(sumB, 360) },
   };
 }
 
@@ -691,6 +786,7 @@ function focusByKind(kind: string | null, textA: string, textB: string): ArenaFo
   if (kind === 'sleeper.cards') return focusSleeper(tryParseObject(textA), tryParseObject(textB));
   if (kind === 'github.review') return focusReview(textA, textB);
   if (kind === 'news.report') return focusNews(tryParseObject(textA), tryParseObject(textB));
+  if (kind === 'doctor.report' || kind === 'doctor.checkup') return focusDoctor(tryParseObject(textA), tryParseObject(textB));
   if (kind && CARD_ONLY_KINDS.has(kind)) return FULL_ONLY;
   return focusDefectJson(tryParseObject(textA), tryParseObject(textB));
 }

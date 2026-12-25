@@ -296,11 +296,47 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(emptyNewsFocus.hasFocus).toBe(false);
 
     const sharedNewsFocus = extractArenaFocus(
-      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'Daily', sections: [{ title: 'Releases', items: [{ title: 'Radiance 0.9 ships', url: 'https://example.com/rad-09', source: 'GitHub', summary: 'Adds faster KV quantization and DFly3 support.' }] }] }) },
-      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ headline: 'Digest', sections: [{ title: 'Models', items: [{ title: 'Radiance 0.9 released', url: 'https://example.com/rad-09/', source: 'Docker Hub', summary: 'New release lowers VRAM usage by 18% on RDNA4 GPUs.' }] }] }) },
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ reportId: 'r1', title: 'Daily', summary: 'Overview A', items: [{ id: '1', title: 'Radiance 0.9 ships', url: 'https://example.com/rad-09', sourceName: 'GitHub', whyItMatters: 'Adds faster KV quantization and DFly3 support.' }] }) },
+      { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ reportId: 'r2', title: 'Digest', summary: 'Overview B', items: [{ id: '2', title: 'Radiance 0.9 released', url: 'https://example.com/rad-09/', sourceName: 'Docker Hub', whyItMatters: 'New release lowers VRAM usage by 18% on RDNA4 GPUs.' }] }) },
     );
     expect(sharedNewsFocus.hasFocus).toBe(true);
     expect(sharedNewsFocus.topic).toContain('Story · Radiance 0.9');
+
+    // Real-shape doctor.report compares shared subjectId diagnosis and never leaks raw JSON fallback.
+    const doctorBase = { generatedAt: '2026-12-25T00:00:00Z', overallStatus: 'degraded', counts: { checksTotal: 1, passing: 0, warning: 1, failing: 0, skipped: 0, activeSignals: 0, criticalSignals: 0, warningSignals: 0 } };
+    const doctorFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, summary: 'Disk check needs attention.', results: [{ subjectType: 'check', subjectId: 'disk-free', name: 'Disk Space', outcome: 'still_failing', summary: 'Root partition at 91%.', recommendation: 'Prune dangling images.' }] }) },
+      { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, summary: 'Storage pressure detected.', results: [{ subjectType: 'check', subjectId: 'disk-free', name: 'Disk Space', outcome: 'still_failing', summary: 'Volume exceeded 90% threshold.', recommendation: 'Run docker image prune and archive old logs.' }] }) },
+    );
+    expect(doctorFocus.hasFocus).toBe(true);
+    expect(doctorFocus.topic).toBe('Diagnosis · Disk Space');
+    const longDoctorDisagree = extractArenaFocus(
+      { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, overallStatus: 'healthy', summary: 'All green. '.repeat(60), results: [] }) },
+      { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, overallStatus: 'unhealthy', summary: 'Critical error. '.repeat(60), results: [] }) },
+    );
+    expect(longDoctorDisagree.hasFocus).toBe(false);
+
+    // Unrelated REST endpoints (generic get/by/id boilerplate only) must NOT pair as one Endpoint focus.
+    const unrelatedEpFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'rest', title: 'A', version: 1, intent: { purpose: 'Same purpose', nonGoals: [], audience: 'web', consumers: [], guarantees: [] }, document: { openapi: '3.1.0', paths: { '/sessions/{id}': { get: { summary: 'Get a session by id' } } } }, choices: [] }) },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'rest', title: 'B', version: 1, intent: { purpose: 'Same purpose', nonGoals: [], audience: 'web', consumers: [], guarantees: [] }, document: { openapi: '3.1.0', paths: { '/users/{id}': { get: { summary: 'Get a user by id' } } } }, choices: [] }) },
+    );
+    expect(unrelatedEpFocus.hasFocus).toBe(false);
+
+    // Distant unrelated same-file findings are not paired, and opposing/identical review summaries return FULL_ONLY.
+    const distantFinding = extractArenaFocus(
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nFix null guard.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:10 Missing null check on cookie.' },
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nFix SQL injection.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:900 Unparameterized SQL query enables injection.' },
+    );
+    expect(distantFinding.topic).toBe('Review summary · REQUEST_CHANGES');
+    expect(extractArenaFocus(
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nShip it.\n\n## Verdict\napprove' },
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nNeeds changes.\n\n## Verdict\nrequest_changes' },
+    ).hasFocus).toBe(false);
+    expect(extractArenaFocus(
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nExact same summary.\n\n## Verdict\napprove' },
+      { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nExact same summary.\n\n## Verdict\napprove' },
+    ).hasFocus).toBe(false);
 
     // Sleeper scout/trends isolates the same player news item across models.
     const scoutFocus = extractArenaFocus(
