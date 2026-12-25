@@ -98,7 +98,7 @@ function tagLeaf(q: string, fields: Record<string, ValueKind>, tag: LiqeQuery & 
   if (expr.type === 'EmptyExpression') throw new QueryError(`${field} has no value`);
   if (expr.type === 'RangeExpression') return rangeLeaf(q, field, kind, tag);
   const { quoted, raw } = rawOf(q, expr);
-  const op = OPS[tag.operator.operator];
+  const op = tag.operator ? OPS[tag.operator.operator] : undefined;
   return op ? { kind: 'compare', field, op, value: typed(field, kind, quoted ? raw : unescapeTerm(raw).text) } : termLeaf(field, kind, quoted, raw);
 }
 

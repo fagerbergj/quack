@@ -210,39 +210,43 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
   };
 
   const A2uiGrid = createComponentImplementation(apiOf('Grid'), ({ props, buildChild }) => {
-    const cols = typeof props.columns === 'number' && GRID_COLS[props.columns] ? GRID_COLS[props.columns] : GRID_COLS[2];
-    return <div className={`grid min-w-0 gap-2.5 ${cols}`}>{renderChildren(props.children, buildChild)}</div>;
+    const p = props as Record<string, unknown>;
+    const cols = typeof p.columns === 'number' && GRID_COLS[p.columns] ? GRID_COLS[p.columns] : GRID_COLS[2];
+    return <div className={`grid min-w-0 gap-2.5 ${cols}`}>{renderChildren(p.children, buildChild)}</div>;
   });
 
   const A2uiStatTile = createComponentImplementation(apiOf('StatTile'), ({ props }) => {
-    const tone = asTone(props.tone);
-    const detail = strProp(props.detail);
+    const p = props as Record<string, unknown>;
+    const tone = asTone(p.tone);
+    const detail = strProp(p.detail);
     return (
       <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
         <div className="flex items-center gap-1.5">
           <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${TONE_BG[tone]}`} />
-          <span className="truncate text-[11px] font-semibold tracking-wider text-muted uppercase">{strProp(props.label)}</span>
+          <span className="truncate text-[11px] font-semibold tracking-wider text-muted uppercase">{strProp(p.label)}</span>
         </div>
-        <div className="truncate text-[20px] leading-tight font-bold tracking-[-0.02em] text-ink tabular-nums">{strProp(props.value)}</div>
+        <div className="truncate text-[20px] leading-tight font-bold tracking-[-0.02em] text-ink tabular-nums">{strProp(p.value)}</div>
         {detail && <div className="truncate text-xs text-ink-2" title={detail}>{detail}</div>}
       </div>
     );
   });
 
-  const A2uiBadge = createComponentImplementation(apiOf('Badge'), ({ props }) => (
-    <Badge tone={asBadgeTone(props.tone)}>{strProp(props.text)}</Badge>
-  ));
+  const A2uiBadge = createComponentImplementation(apiOf('Badge'), ({ props }) => {
+    const p = props as Record<string, unknown>;
+    return <Badge tone={asBadgeTone(p.tone)}>{strProp(p.text)}</Badge>;
+  });
 
   const A2uiCallout = createComponentImplementation(apiOf('Callout'), ({ props, buildChild }) => {
-    const style = CALLOUT_STYLES[asCalloutTone(props.tone)];
-    const body = strProp(props.body);
-    const childId = strProp(props.child);
+    const p = props as Record<string, unknown>;
+    const style = CALLOUT_STYLES[asCalloutTone(p.tone)];
+    const body = strProp(p.body);
+    const childId = strProp(p.child);
     return (
       <div className={`flex flex-col gap-2 rounded-xl border px-3.5 py-3 ${style.wrap}`}>
         <div className="flex items-start gap-2.5">
           <span className="mt-0.5"><SvgIcon path={style.path} className={style.icon} /></span>
           <div className="min-w-0 flex-1">
-            <p className="m-0 text-[13px] font-semibold text-ink">{strProp(props.title)}</p>
+            <p className="m-0 text-[13px] font-semibold text-ink">{strProp(p.title)}</p>
             {body && <div className="mt-0.5 text-[13px] text-ink-2 [&_p]:m-0"><Markdown text={body} /></div>}
           </div>
         </div>
@@ -252,24 +256,25 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
   });
 
   const A2uiEventRow = createComponentImplementation(apiOf('EventRow'), ({ props, buildChild }) => {
-    const tone = asTone(props.tone);
-    const location = strProp(props.location);
-    const meta = strProp(props.meta);
-    const note = strProp(props.note);
-    const badge = strProp(props.badge);
-    const childId = strProp(props.child);
+    const p = props as Record<string, unknown>;
+    const tone = asTone(p.tone);
+    const location = strProp(p.location);
+    const meta = strProp(p.meta);
+    const note = strProp(p.note);
+    const badge = strProp(p.badge);
+    const childId = strProp(p.child);
     return (
       <article className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3.5 shadow-card sm:flex-row sm:items-start sm:gap-3.5">
         <div className="flex items-baseline justify-between gap-2 sm:w-28 sm:flex-none sm:flex-col sm:gap-0.5">
           <span className={`text-xs font-semibold tracking-tight ${tone === 'accent' ? 'text-accent-ink' : tone === 'warning' ? 'text-warning' : tone === 'danger' ? 'text-danger' : 'text-ink'}`}>
-            {strProp(props.day)}
+            {strProp(p.day)}
           </span>
-          <span className="text-xs text-muted tabular-nums">{strProp(props.time)}</span>
+          <span className="text-xs text-muted tabular-nums">{strProp(p.time)}</span>
         </div>
         <span aria-hidden="true" className={`hidden w-[3px] self-stretch rounded-full sm:block ${TONE_BG[tone]}`} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="m-0 text-sm font-semibold text-ink">{strProp(props.title)}</h3>
+            <h3 className="m-0 text-sm font-semibold text-ink">{strProp(p.title)}</h3>
             {badge && <Badge tone={tone}>{badge}</Badge>}
           </div>
           {location && (
@@ -291,11 +296,12 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
   ));
 
   const A2uiDetails = createComponentImplementation(apiOf('Details'), ({ props, buildChild }) => {
-    const childId = strProp(props.child);
+    const p = props as Record<string, unknown>;
+    const childId = strProp(p.child);
     return (
-      <details open={Boolean(props.open)} className="group rounded-xl border border-line bg-soft/60 px-3.5 py-2.5">
+      <details open={Boolean(p.open)} className="group rounded-xl border border-line bg-soft/60 px-3.5 py-2.5">
         <summary className="focus-ring flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium text-ink-2 [&::-webkit-details-marker]:hidden">
-          <span>{strProp(props.summary)}</span>
+          <span>{strProp(p.summary)}</span>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted transition group-open:rotate-180">
             <path d="m6 9 6 6 6-6" />
           </svg>

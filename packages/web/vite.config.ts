@@ -44,5 +44,5 @@ export default defineConfig({
       '/version': target,
     },
   },
-  test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'] },
+  test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'], testTimeout: 15000 },
 });

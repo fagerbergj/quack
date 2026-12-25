@@ -36,7 +36,7 @@ function tagTest(q: string, tag: Tag, fields: FieldKinds): Test {
   const field = tag.field.name;
   if (tag.field.quoted || !Object.hasOwn(fields, field)) throw new QueryError(`unknown field ${JSON.stringify(field)}; this list's fields are ${names}`);
   const expr = tag.expression;
-  if (tag.operator.operator !== ':' || expr.type !== 'LiteralExpression') throw new QueryError(`${field} takes field:value; ranges, comparisons and regular expressions are not supported`);
+  if (!tag.operator || tag.operator.operator !== ':' || expr.type !== 'LiteralExpression') throw new QueryError(`${field} takes field:value; ranges, comparisons and regular expressions are not supported`);
   // An unquoted term keeps its source text, so its backslash escapes survive liqe's own reading.
   const raw = expr.quoted ? String(expr.value) : q.slice(expr.location.start, expr.location.end);
   const kind = fields[field]!;

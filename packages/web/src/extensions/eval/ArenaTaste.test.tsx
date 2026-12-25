@@ -124,7 +124,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
   test('renders 3-pillar leaderboard with BT rating, Provisional badge, dashed Judge signal, freshness banner, and baseline modal', async () => {
     render(<Evals rows={undefined} />);
-    const table = await screen.findByRole('table', { name: '' }).catch(() => screen.getAllByRole('table')[0]!);
+    const table = (await screen.findAllByRole('table'))[0]!;
     expect(within(table).getByText('1580')).toBeInTheDocument();
     expect(within(table).getByText('± 24')).toBeInTheDocument();
     expect(within(table).getByText('Provisional (<5 votes)')).toBeInTheDocument();
