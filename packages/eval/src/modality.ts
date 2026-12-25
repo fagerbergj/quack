@@ -1,8 +1,12 @@
 import type { ArtifactKind, EvalCase, Modality, RenderModality } from './types.ts';
 
-function isUiHtml(text: string): boolean {
+function isUiHtml(text: string, htmlKey = false): boolean {
   const trimmed = text.trimStart().toLowerCase();
-  return trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html') || (trimmed.includes('<style') && trimmed.includes('<div'));
+  if (!trimmed) return false;
+  if (trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html') || (trimmed.includes('<style') && trimmed.includes('<div'))) {
+    return true;
+  }
+  return htmlKey && trimmed.startsWith('<') && trimmed.includes('>');
 }
 
 function isA2uiJson(text: string): boolean {
@@ -28,7 +32,17 @@ const MODALITY_RULES: Array<{ match: (s: ModalitySignals) => boolean; result: (s
     result: () => ({ kind: 'a2ui', renderModality: 'a2ui', modality: 'ui', mediaType: 'application/json' }),
   },
   {
-    match: ({ key, tags, raw }) => hasAny(key, ['mockup', 'html']) || hasAnyTag(tags, ['ui', 'mockup']) || isUiHtml(raw),
+    // Vision/defect inspection cases evaluate a UI screenshot in prose/JSON — never wrap text reports in an HTML iframe.
+    match: ({ key, tags, raw }) => hasAnyTag(tags, ['vision', 'defects']) && !isUiHtml(raw, hasAny(key, ['mockup', 'html'])),
+    result: () => ({ kind: 'analysis', renderModality: 'text', modality: 'analysis', mediaType: 'text/markdown' }),
+  },
+  {
+    match: ({ key, tags, raw }) => {
+      const htmlKey = hasAny(key, ['mockup', 'html']);
+      if (isUiHtml(raw, htmlKey)) return true;
+      const uiTagged = htmlKey || hasAnyTag(tags, ['ui', 'mockup', 'mockups', 'ui-mockup']);
+      return uiTagged && !raw.trim();
+    },
     result: ({ key }) => ({ kind: key.includes('mockup') ? 'mockup' : 'html', renderModality: 'html', modality: 'ui', mediaType: 'text/html' }),
   },
   {

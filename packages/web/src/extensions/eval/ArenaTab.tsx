@@ -314,6 +314,12 @@ function ArenaPairBody({ pair, reveal, score, why, tags, submitting, mobileSide,
 const isEditableTarget = (el: EventTarget | null): boolean =>
   el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 
+function preferredUiTheme(): 'light' | 'dark' {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return 'dark';
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+  return 'light';
+}
+
 export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   suites: EvalSuite[];
   onVoted?: () => void;
@@ -334,7 +340,7 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   const [reveal, setReveal] = useState<PostVoteReveal | null>(null);
   const [mobileSide, setMobileSide] = useState<'A' | 'B'>('A');
   const [uiViewport, setUiViewport] = useState<'desktop' | 'mobile'>('desktop');
-  const [uiTheme, setUiTheme] = useState<'light' | 'dark'>('light');
+  const [uiTheme, setUiTheme] = useState<'light' | 'dark'>(preferredUiTheme);
   const [displayMode, setDisplayMode] = useState<'focus' | 'full' | 'source'>('focus');
   const [sources, setSources] = useState<{ a?: string; b?: string }>({});
   const [reloadTick, setReloadTick] = useState(0);

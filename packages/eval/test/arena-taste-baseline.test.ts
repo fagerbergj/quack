@@ -645,3 +645,49 @@ test('Arena prioritizes apples-to-apples passing pairs with matching verdicts ov
     await app.stop();
   }
 });
+
+test('Vision/defect cases tagged ui with prose output render as text analysis, never HTML iframe previews', async () => {
+  const outputs = new Map<string, string>();
+  const app = createEvalApp(makeCtx({
+    deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never,
+  }), {
+    blindCoinFlip: () => false,
+    executeTrial: async (run, trial) => {
+      const key = `eval:${run.id}:${trial.caseId}:0`;
+      outputs.set(
+        key,
+        run.name === 'run-a'
+          ? 'I inspected screenshot.png.\n\n- Cards are clipped mid-word ("305 THR").\n- Footer contradicts critical alerts.'
+          : 'Visual audit of screenshot.png:\n\n- Header badges wrap inconsistently.\n- Contrast on RETRYING fails WCAG AA.',
+      );
+      return { sessionKey: key, passed: true, assertions: { delivered: true, codeScores: {}, finalScore: 0.9, regraded: false }, metrics: BASE_METRICS };
+    },
+    readAbOutput: async (key) => outputs.get(key),
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'vision-ui-core', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, {
+      id: 'case_vision_mobile_overflow',
+      title: 'Mobile 390px PR Queue: horizontal table overflow',
+      tags: ['agent', 'defects', 'mobile', 'ui', 'vision'],
+      body: { agentKind: 'general', inputs: ['Inspect screenshot.png'], fixture: { docs: {} } },
+    });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'general', model: { provider: 'local', modelId: 'm-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'general', model: { provider: 'local', modelId: 'm-b' } } });
+    await app.waitIdle();
+
+    const pair = (await req(app, 'POST', '/arena/next', { datasetId: ds.id })).data as BlindPair;
+    assert.equal(pair.exhausted, false);
+    assert.equal(pair.sideA?.artifact.renderModality, 'text');
+    assert.equal(pair.sideB?.artifact.renderModality, 'text');
+    assert.equal(pair.sideA?.artifact.modality, 'analysis');
+    assert.equal(pair.sideA?.artifact.previewUrl, null);
+    assert.equal(pair.sideB?.artifact.previewUrl, null);
+    const combined = `${pair.sideA?.artifact.content ?? ''}\n${pair.sideB?.artifact.content ?? ''}`;
+    assert.match(combined, /Cards are clipped/);
+    assert.match(combined, /Header badges wrap/);
+  } finally {
+    await app.stop();
+  }
+});

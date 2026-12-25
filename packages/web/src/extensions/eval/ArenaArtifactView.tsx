@@ -101,8 +101,8 @@ function previewUrlWithTheme(previewUrl: string | null, theme: 'light' | 'dark')
   return `${previewUrl}${previewUrl.includes('?') ? '&' : '?'}raw=1&theme=${theme}`;
 }
 
-function SandboxedUiPane({ label, previewSrc, view, viewport, sourceText }: {
-  label: string; previewSrc: string; view: 'preview' | 'source'; viewport: 'desktop' | 'mobile'; sourceText?: string;
+function SandboxedUiPane({ label, previewSrc, view, viewport, theme, sourceText }: {
+  label: string; previewSrc: string; view: 'preview' | 'source'; viewport: 'desktop' | 'mobile'; theme: 'light' | 'dark'; sourceText?: string;
 }) {
   return (
     <div className="bg-soft p-3">
@@ -111,7 +111,7 @@ function SandboxedUiPane({ label, previewSrc, view, viewport, sourceText }: {
           sandbox="allow-scripts"
           src={previewSrc}
           title={`Generated UI preview — Model ${label}`}
-          className={`block rounded-lg border border-line-strong bg-white ${viewport === 'mobile' ? 'mx-auto h-[520px] w-full max-w-[390px]' : 'h-[420px] w-full'}`}
+          className={`block rounded-lg border border-line-strong ${theme === 'dark' ? 'bg-surface' : 'bg-white'} ${viewport === 'mobile' ? 'mx-auto h-[520px] w-full max-w-[390px]' : 'h-[420px] w-full'}`}
         />
       ) : (
         <pre className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-3 font-mono text-[11.5px] text-ink">
@@ -150,6 +150,7 @@ export function ArenaArtifactView({
         previewSrc={previewUrlWithTheme(artifact.previewUrl, theme)}
         view={displayMode === 'source' ? 'source' : 'preview'}
         viewport={viewport}
+        theme={theme}
         sourceText={sourceText ?? artifact.content ?? undefined}
       />
     );

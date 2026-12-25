@@ -451,8 +451,7 @@ function findingSide(f: ReviewItem): FocusSide {
   if (f.path) badges.push({ label: f.line ? `${f.path}:${f.line}` : f.path, tone: 'neutral' });
   return {
     badges,
-    heading: f.title,
-    markdown: f.more ? clipParagraphs(f.more, 520) : undefined,
+    markdown: clipParagraphs(f.text, 560),
   };
 }
 

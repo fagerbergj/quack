@@ -388,8 +388,10 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
     expect(findingFocus.hasFocus).toBe(true);
     expect(findingFocus.topic).toContain('Finding · src/auth.ts:42');
-    expect(findingFocus.sideA?.heading).toMatch(/Session lookup/);
-    expect(findingFocus.sideB?.heading).toMatch(/Unhandled TypeError/);
+    expect(findingFocus.sideA?.heading).toBeUndefined();
+    expect(findingFocus.sideB?.heading).toBeUndefined();
+    expect(findingFocus.sideA?.markdown).toMatch(/Session lookup/);
+    expect(findingFocus.sideB?.markdown).toMatch(/Unhandled TypeError/);
 
     // High-level review summary when both models approve cleanly without a shared finding.
     const summaryFocus = extractArenaFocus(
