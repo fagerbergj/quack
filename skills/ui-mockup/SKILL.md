@@ -19,11 +19,16 @@ Design an interactive, self-contained HTML5 UI prototype (`mockup.html`) that op
 - **No duplicate shell chrome:** Mockup Studio already provides viewport (`Desktop/Tablet/Mobile`) and theme (`Light/Dark`) controls, and Quack pages render inside `Shell`. Never invent a fake preview bar, fake top navbar, fake avatar badge, or decorative duck/emoji header inside the mockup unless the user specifically asks to redesign navigation chrome.
 - **Use injected Mallard tokens:** Style against `--color-canvas`, `--color-surface`, `--color-soft`, `--color-line`, `--color-line-strong`, `--color-ink`, `--color-ink-2`, `--color-muted`, `--color-accent`, `--color-accent-ink`, `--color-success`, `--color-warning`, `--color-danger`, `--color-link`, and `--font-mono`. Never override the canvas with warm-beige washes (`#F6F5F0`) or ad-hoc color systems.
 
-### 2. Glance → Scan → Study Hierarchy (High Signal, Low Prose)
+### 2. Mallard Native Surface Grammar & Glance → Scan → Study Hierarchy
+- **Use Quack's one visual language (`packages/web/src/ui/`):** Every mockup must map 1:1 to real Mallard Native primitives so implementers never invent a second design system:
+  - Soft **`22px` cards** (`Card`, `ListCard`, `DisclosureCard`) for grouped hairline-divided lists and collapsible info cards (`Sleeper` / `Artifacts` / `Sessions` style) — never nested boxes-inside-boxes or stacked card galleries for equal KPI blocks.
+  - **`IconTile`** (`32px`, `rounded-[10px]` soft semantic tint + 16–18px icon or short tag) as the row lead on list views so rows scan instantly.
+  - **`StatusStrip`** (slim 1-line neutral `bg-soft` strip with a tiny semantic dot and a quiet right-aligned text link) for pending/stale notices instead of loud tinted alert boxes.
+  - **Pill `SearchBar`** (`rounded-full bg-soft` with inline magnifier and an icon-only circular submit button when explicit submit is needed — never a literal text `"Search"` button) paired with a circular ghost **`FilterButton`**.
+  - **One top `TabBar` only:** never stack two underline tab bars vertically; use a **`Segmented`** pill control for secondary/track switches inside a tab.
 - **One factual answer line, zero KPI card walls:** Lead with a crisp title and one scannable status line (`1 critical · 2 warn · 4 of 5 probes passing · checked 2m ago`) with `tabular-nums`. Never open with a row of equal KPI cards or redundant stat chips repeating the same counts.
-- **Terse, jargon-free product copy:** Delete tutorial subtitles (*"Probes ping integrations directly..."*), internal path leaks (`artifacts/...`), cryptic abbreviations (`occ · sess`, `TO`), and fake design-review footers (*"Sample data for design review"*, *"All-clear state..."*). Every visible word must belong in the shipped product.
-- **Hairline lists & real tables over card walls:** Default to hairline-separated rows (`divide-y`) and real `<table>`s with right-aligned `tabular-nums` numeric columns instead of stacked `rounded-2xl` card galleries or nested boxes-inside-boxes.
-- **Progressive disclosure:** Keep decision columns visible when collapsed (severity dot, title, concise 1-line summary, count, recency). Hide raw logs, stack traces, and secondary evidence behind row expansion.
+- **Terse, plain-English product copy:** Delete tutorial subtitles, internal path leaks (`artifacts/...`), stats/internal jargon (`κ`, opaque BT/Elo scores on mobile cards, cryptic abbreviations), redundant alerts (e.g. timeout badges already reflected in pass rate), and fake design-review footers. Show plain-English verdicts (`Strong · 81%`, `62% (58)`) up front.
+- **Progressive disclosure:** Default each list row to 1 bold headline + 1 muted line + 1 right-aligned cue (metric, recency, checkmark, or chevron). Tuck secondary breakdowns, raw logs, and detailed metrics inside `DisclosureCard`, row expansion, or a detail view. Never put full-width colored progress bars on dense ranking cards.
 
 ### 3. Mobile-First Layout (`390px` Zero-Overflow Rule)
 - **Never crush text beside horizontal controls on mobile:** Below `640px`, desktop tables and multi-column rows MUST stack cleanly:

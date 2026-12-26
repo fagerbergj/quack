@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { lintWebDesignCss, lintWebDesignFile } from './design-lint.ts';
+
+test('lintWebDesignFile catches raw colors, stock palettes, duplicate constants, ui->extension imports, legacy cards, raw search, and blue focus rings', () => {
+  const colors = lintWebDesignFile(
+    'packages/web/src/extensions/x/A.tsx',
+    '<div className="bg-[#ff0000] text-[rgb(0,0,0)] border-slate-200 text-red-500/80" />',
+  );
+  assert.equal(colors.length, 4);
+
+  const dups = lintWebDesignFile(
+    'packages/web/src/extensions/x/A.tsx',
+    'const ICON_BTN = "x";\nexport const MENU_ITEM = "y";',
+  );
+  assert.equal(dups.length, 2);
+
+  const uiLeak = lintWebDesignFile(
+    'packages/web/src/ui/Bad.tsx',
+    "import { X } from '../extensions/eval/ui.tsx';",
+  );
+  assert.equal(uiLeak.length, 1);
+
+  const drift = lintWebDesignFile(
+    'packages/web/src/extensions/x/Drift.tsx',
+    '<div className="rounded-xl border border-line bg-surface shadow-card focus-visible:outline-link"><input type="search" /></div>',
+  );
+  assert.equal(drift.length, 3);
+  assert.ok(drift.some((f) => f.message.includes('rounded-xl shadow-card')));
+  assert.ok(drift.some((f) => f.message.includes('type="search"')));
+  assert.ok(drift.some((f) => f.message.includes('blue focus ring')));
+});
+
+test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, and type="search" inside SearchBar / SearchFilter', () => {
+  assert.deepEqual(
+    lintWebDesignFile(
+      'packages/web/src/extensions/x/Ok.tsx',
+      '<div className="rounded-[22px] bg-surface text-ink border-line shadow-card bg-danger-bg text-danger" />',
+    ),
+    [],
+  );
+  assert.deepEqual(
+    lintWebDesignFile('packages/web/src/ui/Controls.tsx', '<input type="search" />'),
+    [],
+  );
+  assert.deepEqual(
+    lintWebDesignFile('packages/web/src/SearchFilter.tsx', '<input type="search" />'),
+    [],
+  );
+  assert.deepEqual(
+    lintWebDesignFile('packages/eval/src/other.ts', 'const bg = "bg-[#fff]";'),
+    [],
+  );
+});
+
+test('lintWebDesignCss enforces :focus-visible and accent-ink on .focus-ring', () => {
+  const valid = '.focus-ring:focus-visible, .focus-ring:has(input:focus-visible, textarea:focus-visible) { outline: 2px solid var(--color-accent-ink); }';
+  assert.deepEqual(lintWebDesignCss(valid), []);
+
+  const broken = '.focus-ring:focus-within { outline: 2px solid var(--color-link); }';
+  const findings = lintWebDesignCss(broken);
+  assert.ok(findings.length >= 3);
+});

@@ -37,10 +37,11 @@ If an agent bundle selects the new extension:
 
 ## Step 3: Add a Web UI page and step labels (optional)
 
-1. Add `packages/web/src/extensions/<name>/` (`api.ts`, `<Name>.tsx`, `index.ts`, `<Name>.test.tsx`) reusing existing UI primitives from `packages/web/src/ui/` and `textArg` from `packages/web/src/extension.ts`.
-2. Register the extension in `packages/web/src/extensions/index.ts`.
-3. Update the rail link assertions in `packages/web/src/App.test.tsx`.
-4. Ensure every browser request path matches an entry in your backend `manifest.pages`, or the gateway rejects it with HTTP `401`.
+1. Read `packages/web/AGENTS.md` and inspect `#/design` (plus reference views `Sleeper.tsx`, `ArtifactList.tsx`, and `SessionList.tsx`) so the new UI follows Quack's single Mallard Native design system (`Card`, `ListCard`, `DisclosureCard`, `IconTile`, `StatusStrip`, `SearchBar`, `FilterButton`, `Segmented`, `TabBar`).
+2. Add `packages/web/src/extensions/<name>/` (`api.ts`, `<Name>.tsx`, `index.ts`, `<Name>.test.tsx`) reusing primitives from `packages/web/src/ui/` and `textArg` from `packages/web/src/extension.ts`.
+3. Register the extension in `packages/web/src/extensions/index.ts`.
+4. Update the rail link assertions in `packages/web/src/App.test.tsx`.
+5. Ensure every browser request path matches an entry in your backend `manifest.pages`, or the gateway rejects it with HTTP `401`.
 
 ## Step 4: Write deterministic tests
 
