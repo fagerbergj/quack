@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, Segmented, Select, ToggleChip } from '../../ui/index.ts';
+import { Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, IconTile, Segmented, Select, StatusStrip, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
   getLeaderboard,
@@ -123,13 +123,13 @@ function LeaderboardMobileCards({ items, fastestKey }: { items: Array<{ row: Lea
       {items.map(({ row: m, entry: e }) => {
         const tone = passTone(e.correctness.passRate);
         return (
-          <li key={m.modelKey} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 tabular-nums">
-            <div className="flex items-start justify-between gap-2">
+          <li key={m.modelKey} className="flex flex-col gap-2.5 py-3.5 first:pt-0 last:pb-0 tabular-nums">
+            <div className="flex items-center gap-3">
+              <IconTile tone={m.rank === 1 ? 'accent' : 'neutral'} className="text-xs font-semibold">
+                #{m.rank}
+              </IconTile>
               <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-1.5">
-                  <span className="text-xs font-semibold text-muted">#{m.rank}</span>
-                  <span className="truncate text-[14px] font-semibold text-ink">{m.modelLabel}</span>
-                </div>
+                <div className="truncate text-[14.5px] font-semibold text-ink">{m.modelLabel}</div>
                 <ModelTags m={m} e={e} fastestKey={fastestKey} />
               </div>
               <div className="flex flex-none flex-col items-end leading-tight">
@@ -137,7 +137,7 @@ function LeaderboardMobileCards({ items, fastestKey }: { items: Array<{ row: Lea
                 <span className="text-[11px] text-muted">{m.passedTrials}/{m.totalTrials}</span>
               </div>
             </div>
-            <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-1.5 text-xs">
+            <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-1.5 pl-11 text-xs">
               <div><dt className="text-[10.5px] text-muted">Score</dt><dd className="m-0 font-medium text-ink">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</dd></div>
               <div><dt className="text-[10.5px] text-muted">Latency</dt><dd className="m-0 font-medium text-ink">{fmtDuration(e.systems.medianActiveLatencyMs ?? 0)}</dd></div>
               <div><dt className="text-[10.5px] text-muted">tok/s</dt><dd className="m-0 font-medium text-ink">{e.systems.tokensPerActiveSec ?? '—'}</dd></div>
@@ -362,7 +362,7 @@ function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, i
 }) {
   if (open) {
     return (
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-xl border border-line bg-surface p-3 shadow-card">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card">
         <div role="group" aria-label="Run selection" className="flex flex-wrap items-center gap-1.5">
           <span className="mr-0.5 text-[11px] font-medium tracking-wider text-muted uppercase">Run</span>
           <ToggleChip active={mode === 'latest'} onToggle={() => onMode('latest')}>Latest run</ToggleChip>
@@ -461,19 +461,12 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
       </div>
 
       {staleCells > 0 && staleModelCount > 0 && onOpenBaseline && (
-        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs">
-          <span className="flex min-w-0 items-center gap-2 text-ink-2">
-            <span aria-hidden="true" className="h-1.5 w-1.5 flex-none rounded-full bg-warning" />
-            <span className="truncate">{staleModelCount} {staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs</span>
-          </span>
-          <button
-            type="button"
-            onClick={onOpenBaseline}
-            className="flex-none cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline"
-          >
-            Re-run baseline
-          </button>
-        </div>
+        <StatusStrip
+          tone="warning"
+          message={`${staleModelCount} ${staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs`}
+          actionLabel="Re-run baseline"
+          onAction={onOpenBaseline}
+        />
       )}
 
       {sorted.length === 0 ? (

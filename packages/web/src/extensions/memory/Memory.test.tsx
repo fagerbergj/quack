@@ -378,7 +378,9 @@ describe('Memory page', () => {
 
     const input = screen.getByRole('searchbox', { name: 'Search archive' });
     await user.type(input, 'token rotation');
-    await user.click(screen.getByRole('button', { name: 'Search' }));
+    const searchBtn = screen.getByRole('button', { name: 'Search' });
+    expect(searchBtn.textContent?.trim()).toBe('');
+    await user.click(searchBtn);
 
     expect(await screen.findByText('Token refresh flow')).toBeInTheDocument();
     const snippetEl = screen.getByText((_, el) => el?.tagName === 'P' && el.textContent === 'Refresh tokens rotate on every silent renewal with a 30s grace window.');

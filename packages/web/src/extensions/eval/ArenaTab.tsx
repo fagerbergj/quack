@@ -63,7 +63,7 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
   const prompt = pair.prompt ?? '';
   const isLong = prompt.length > 160;
   return (
-    <div className="rounded-xl border border-line bg-surface px-4 py-3 shadow-card">
+    <div className="rounded-[22px] border border-line bg-surface px-4 py-3 shadow-card">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="font-semibold text-ink">{suiteName}</span>
         {focus.topic && <span className="text-muted">· {focus.topic}</span>}
@@ -114,7 +114,7 @@ function SidePanel({ label, side, revealedModel, focusSide, displayMode, viewpor
   sourceText?: string; hiddenOnMobile: boolean;
 }) {
   return (
-    <article className={`overflow-hidden rounded-xl border border-line bg-surface shadow-card ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
+    <article className={`overflow-hidden rounded-[22px] border border-line bg-surface shadow-card ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
       <div className="flex items-center gap-2 border-b border-line bg-soft/60 px-4 py-2 text-xs">
         <strong className="text-ink">Model {label}{revealedModel ? ` · ${revealedModel}` : ''}</strong>
         {revealedModel && <Badge tone="accent">Revealed</Badge>}
@@ -226,7 +226,7 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
   const label = preferenceLabel(score);
   const noteLabel = notesOpen ? 'Hide note' : noteCount ? `Note (${noteCount})` : 'Note';
   return (
-    <div className="sticky bottom-2 z-10 rounded-xl border border-line bg-surface/95 px-3 py-2 shadow-card backdrop-blur">
+    <div className="sticky bottom-2 z-10 rounded-2xl border border-line bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur">
       {notesOpen && (
         <VoteNotesDrawer why={why} tags={tags} quickTags={quickTags} onWhy={onWhy} onToggleTag={onToggleTag} />
       )}
@@ -259,7 +259,7 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
 
 function ArenaRevealBar({ reveal, onNext }: { reveal: PostVoteReveal; onNext: () => void }) {
   return (
-    <div className="sticky bottom-2 z-10 rounded-xl border border-line bg-surface/95 p-2.5 shadow-card backdrop-blur">
+    <div className="sticky bottom-2 z-10 rounded-2xl border border-line bg-surface/95 p-3 shadow-card backdrop-blur">
       <div className="flex flex-wrap items-center gap-2">
         <strong className="text-xs font-semibold text-ink">Vote recorded · {preferenceLabel(reveal.score)}</strong>
         <span className="ml-auto text-[11px] text-muted">
@@ -494,7 +494,7 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
       </div>
 
       {filtersOpen && (
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-3 shadow-card">
+        <div className="flex flex-wrap items-center gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
           <Select label="Suite" value={suiteId} onChange={(e) => setSuiteId(e.target.value)}>
             <option value="">All suites</option>
             {suites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

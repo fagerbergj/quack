@@ -116,7 +116,7 @@ export function FilterChip({ label, onRemove, className = '' }: {
   );
 }
 
-/** Standard icon-only funnel button for toggling a collapsible filter panel without crowding mobile toolbars. */
+/** Standard circular icon-only funnel button matching SearchFilter for toggling a collapsible filter panel. */
 export function FilterButton({ open, activeCount = 0, onToggle, label = 'Filter', className = '' }: {
   open: boolean; activeCount?: number; onToggle: () => void; label?: string; className?: string;
 }) {
@@ -128,16 +128,85 @@ export function FilterButton({ open, activeCount = 0, onToggle, label = 'Filter'
       aria-expanded={open}
       title={label}
       onClick={onToggle}
-      className={`focus-ring relative inline-flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-[10px] border transition sm:h-[34px] sm:w-[34px] ${highlighted ? 'border-accent bg-soft text-accent-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink'} ${className}`.trim()}
+      className={`focus-ring relative inline-flex h-10 w-10 flex-none cursor-pointer items-center justify-center rounded-full border transition sm:h-[34px] sm:w-[34px] ${highlighted ? 'border-accent/50 bg-soft text-accent-ink' : 'border-transparent bg-transparent text-ink-2 hover:bg-soft hover:text-ink'} ${className}`.trim()}
     >
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5z" />
       </svg>
       {activeCount > 0 && (
-        <span className="absolute -top-1 -right-1 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-white">
+        <span className="absolute -top-0.5 -right-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-semibold tabular-nums text-surface">
           {activeCount}
         </span>
       )}
     </button>
+  );
+}
+
+/** Pill search bar matching Artifacts/Sessions SearchFilter; uses an icon-only submit button when explicit submit is enabled. */
+export function SearchBar({
+  label,
+  placeholder,
+  value,
+  onChange,
+  onClear,
+  showClear = Boolean(value),
+  submitMode = false,
+  submitting = false,
+  submitDisabled = false,
+  submitLabel = 'Search',
+  className = '',
+}: {
+  label: string;
+  placeholder?: string;
+  value: string;
+  onChange: (value: string) => void;
+  onClear?: () => void;
+  showClear?: boolean;
+  submitMode?: boolean;
+  submitting?: boolean;
+  submitDisabled?: boolean;
+  submitLabel?: string;
+  className?: string;
+}) {
+  return (
+    <div className={`focus-ring flex h-10 min-w-0 flex-1 items-center gap-2 rounded-full bg-soft px-3.5 text-sm text-muted focus-within:bg-surface sm:h-[36px] ${className}`.trim()}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none">
+        <circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" />
+      </svg>
+      <input
+        type="search"
+        aria-label={label}
+        placeholder={placeholder ?? label}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-ink outline-none placeholder:text-muted sm:text-[13.5px] [&::-webkit-search-cancel-button]:hidden"
+      />
+      {showClear && onClear && (
+        <button
+          type="button"
+          aria-label="Clear search"
+          title="Clear search"
+          onClick={onClear}
+          className="focus-ring grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-surface hover:text-ink"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6L6 18" />
+          </svg>
+        </button>
+      )}
+      {submitMode && value.trim() && (
+        <button
+          type="submit"
+          aria-label={submitting ? 'Searching…' : submitLabel}
+          title={submitting ? 'Searching…' : submitLabel}
+          disabled={submitting || submitDisabled}
+          className="focus-ring -mr-1.5 grid size-7 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink transition hover:bg-ink-2 disabled:opacity-50"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M5 12h14M13 6l6 6-6 6" />
+          </svg>
+        </button>
+      )}
+    </div>
   );
 }

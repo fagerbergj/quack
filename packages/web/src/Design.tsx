@@ -6,19 +6,23 @@ import {
   Badge,
   Button,
   Card,
+  DisclosureCard,
   EmptyState,
   Field,
   FilterButton,
   FilterChip,
   IconButton,
+  IconTile,
   ListCard,
   MenuDivider,
   MenuItem,
   Meter,
   PageHeader,
+  SearchBar,
   Section,
   Segmented,
   Select,
+  StatusStrip,
   TabBar,
   Textarea,
   ToggleChip,
@@ -56,6 +60,7 @@ export function Design() {
   const [flagged, setFlagged] = useState(true);
   const [lastAction, setLastAction] = useState('None');
   const [note, setNote] = useState('');
+  const [query, setQuery] = useState('');
 
   const pickTheme = (next: ThemeMode) => {
     setTheme(next);
@@ -116,14 +121,24 @@ export function Design() {
         </Card>
       </Section>
 
-      <Section title="Tabs, filters & chips">
+      <Section title="Tabs, search & filters">
         <Card className="flex flex-col gap-3">
+          <div className="flex items-center gap-1.5">
+            <SearchBar
+              label="Search specimen"
+              placeholder="Search items…"
+              value={query}
+              onChange={setQuery}
+              onClear={() => setQuery('')}
+              submitMode
+            />
+            <FilterButton open={filterOpen} activeCount={flagged ? 1 : 0} onToggle={() => setFilterOpen((v) => !v)} />
+          </div>
           <TabBar
             label="Specimen tabs"
             value={tab}
             options={[['primary', 'Primary'], ['secondary', 'Secondary'], ['third', 'Third']]}
             onChange={setTab}
-            trailing={<FilterButton open={filterOpen} activeCount={flagged ? 1 : 0} onToggle={() => setFilterOpen((v) => !v)} />}
           />
           <div className="flex flex-wrap items-center gap-3">
             <Segmented label="Density" value={density} options={[['cozy', 'Cozy'], ['compact', 'Compact']]} onChange={setDensity} />
@@ -156,23 +171,35 @@ export function Design() {
         </Card>
       </Section>
 
-      <Section title="List card">
-        <ListCard>
-          <li className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-soft/70">
-            <div className="min-w-0">
-              <div className="truncate text-[14.5px] font-semibold text-ink">judge-core</div>
-              <div className="text-[12.5px] text-muted">clef + model-a · 120ms · $0.01</div>
-            </div>
-            <Badge tone="success">100%</Badge>
-          </li>
-          <li className="flex items-center justify-between gap-3 px-4 py-3 hover:bg-soft/70">
-            <div className="min-w-0">
-              <div className="truncate text-[14.5px] font-semibold text-ink">reviewer-core</div>
-              <div className="text-[12.5px] text-muted">model-a · 30s · $0.12</div>
-            </div>
-            <Badge tone="warning">80%</Badge>
-          </li>
-        </ListCard>
+      <Section title="Info cards & list rows">
+        <div className="flex flex-col gap-3">
+          <StatusStrip tone="warning" message="2 suites have stale or missing runs" actionLabel="Refresh" onAction={() => setLastAction('Refresh')} />
+          <ListCard>
+            <li className="flex items-center gap-3 px-4 py-3 hover:bg-soft/70">
+              <IconTile tone="info" className="w-10 font-mono text-[10.5px] font-bold">REST</IconTile>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[14.5px] font-semibold text-ink">judge-core</div>
+                <div className="text-[12.5px] text-muted">4/4 models · model-a</div>
+              </div>
+              <Badge tone="success">100%</Badge>
+            </li>
+            <li className="flex items-center gap-3 px-4 py-3 hover:bg-soft/70">
+              <IconTile tone="accent" className="w-10 font-mono text-[10.5px] font-bold">TS</IconTile>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[14.5px] font-semibold text-ink">reviewer-core</div>
+                <div className="text-[12.5px] text-muted">3/4 models · model-a</div>
+              </div>
+              <Badge tone="warning">80%</Badge>
+            </li>
+          </ListCard>
+          <DisclosureCard
+            title="AI judge agreement"
+            subtitle="How often the AI judge matches your Arena votes"
+            meta={<span className="font-medium text-success">Strong · 81%</span>}
+          >
+            <p className="m-0 text-xs text-ink-2">Expanded detail stays tucked away until opened.</p>
+          </DisclosureCard>
+        </div>
       </Section>
 
       <Section title="Feedback">
