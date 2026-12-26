@@ -151,20 +151,32 @@ function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisO
       entry.count++;
       entry.modalities.add(mod);
       entry.voteIds.push(v.id);
-      if (v.why && entry.samples.length < 2) entry.samples.push(v.why);
+      if (v.why?.trim() && entry.samples.length < 2) entry.samples.push(v.why.trim());
       byTag.set(tag, entry);
     }
   }
+  const usedSamples = new Set<string>();
   const synthesized: TasteSynthesisOutput['traits'] = [...byTag.entries()]
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
     .slice(0, 6)
-    .map(([tag, info]) => ({
-      text: info.samples[0] ? `${tag}: ${info.samples[0]}` : `Prefer outputs strong on ${tag}`,
-      modalities: info.modalities.size > 0 ? [...info.modalities] : ['all'],
-      domains: tag === 'general' ? [] : [tag],
-      importance: info.count >= 3 ? 'high' : info.count >= 2 ? 'medium' : 'low',
-      evidenceVoteIds: info.voteIds.slice(0, 10),
-    }));
+    .flatMap(([tag, info]) => {
+      const freshSample = info.samples.find((s) => !usedSamples.has(s.toLowerCase()));
+      if (freshSample) usedSamples.add(freshSample.toLowerCase());
+      if (tag === 'general' && !freshSample) return [];
+      const fallback = /^too\s+/i.test(tag)
+        ? `Avoid outputs that are ${tag.toLowerCase()}`
+        : `Prefer outputs with ${tag.toLowerCase()}`;
+      const text = freshSample
+        ? (tag === 'general' ? freshSample : `${tag} — ${freshSample}`)
+        : fallback;
+      return [{
+        text,
+        modalities: info.modalities.size > 0 ? [...info.modalities] : ['all'],
+        domains: tag === 'general' ? [] : [tag],
+        importance: info.count >= 3 ? 'high' : info.count >= 2 ? 'medium' : 'low',
+        evidenceVoteIds: info.voteIds.slice(0, 10),
+      }];
+    });
 
   const meanAbs = input.humanVotes.length > 0
     ? input.humanVotes.reduce((s, v) => s + Math.abs(scoreFromPreference(v)), 0) / input.humanVotes.length

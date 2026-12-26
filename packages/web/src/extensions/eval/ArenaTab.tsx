@@ -61,15 +61,14 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
 }) {
   const [expanded, setExpanded] = useState(false);
   const prompt = pair.prompt ?? '';
-  const isLong = prompt.length > 200;
-  const shown = isLong && !expanded ? `${prompt.slice(0, 180).trimEnd()}…` : prompt;
+  const isLong = prompt.length > 160;
   return (
-    <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5">
-      <div className="flex flex-wrap items-center gap-2 text-xs">
-        <Badge tone="neutral">{suiteName}</Badge>
-        {focus.topic && <Badge tone="info">{focus.topic}</Badge>}
+    <div className="rounded-2xl border border-line bg-surface px-4 py-3">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <span className="font-semibold text-ink">{suiteName}</span>
+        {focus.topic && <span className="text-muted">· {focus.topic}</span>}
         {!isUiPair && (
-          <div className="ml-auto flex items-center gap-2.5">
+          <div className="ml-auto flex items-center gap-3">
             {focus.hasFocus && (
               <button
                 type="button"
@@ -90,17 +89,18 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
         )}
       </div>
       {displayMode === 'focus' && focus.compareHint && (
-        <p className="m-0 mt-1 text-xs font-medium text-muted">{focus.compareHint}</p>
+        <p className="m-0 mt-1 text-xs text-muted">{focus.compareHint}</p>
       )}
-      <p className="m-0 mt-1.5 text-[13.5px] leading-snug text-ink-2">{shown}</p>
-      {isLong && (
+      {isLong ? (
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}
-          className="mt-1 cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-link hover:underline"
+          className={`mt-1.5 block w-full cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] leading-snug text-ink-2 ${expanded ? '' : 'line-clamp-2'}`}
         >
-          {expanded ? 'Hide prompt' : 'Full prompt'}
+          {prompt}
         </button>
+      ) : (
+        <p className="m-0 mt-1.5 text-[13px] leading-snug text-ink-2">{prompt}</p>
       )}
     </div>
   );
@@ -112,8 +112,8 @@ function SidePanel({ label, side, revealedModel, focusSide, displayMode, viewpor
   sourceText?: string; hiddenOnMobile: boolean;
 }) {
   return (
-    <article className={`overflow-hidden rounded-xl border border-line bg-surface ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
-      <div className="flex items-center gap-2 border-b border-line bg-soft px-3 py-1.5 text-xs">
+    <article className={`overflow-hidden rounded-2xl border border-line bg-surface ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
+      <div className="flex items-center gap-2 border-b border-line bg-soft/60 px-4 py-2 text-xs">
         <strong className="text-ink">Model {label}{revealedModel ? ` · ${revealedModel}` : ''}</strong>
         {revealedModel && <Badge tone="accent">Revealed</Badge>}
       </div>
@@ -153,6 +153,67 @@ function RevealBox({ label, side, preferred }: { label: 'A' | 'B'; side: Reveale
 const isUiArtifact = (side?: BlindSide) =>
   side?.artifact.renderModality === 'html' || side?.artifact.renderModality === 'a2ui';
 
+function VoteNotesDrawer({ why, tags, quickTags, onWhy, onToggleTag }: {
+  why: string; tags: string[]; quickTags: string[];
+  onWhy: (v: string) => void; onToggleTag: (t: string) => void;
+}) {
+  return (
+    <div className="mb-2 border-b border-line pb-2">
+      <input
+        aria-label="Why did you prefer this output?"
+        value={why}
+        onChange={(e) => onWhy(e.target.value)}
+        maxLength={500}
+        placeholder="Optional note — teaches your Taste Profile"
+        className="block w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink"
+      />
+      <div className="mt-1.5 flex flex-wrap gap-1">
+        {quickTags.map((t) => (
+          <ToggleChip key={t} active={tags.includes(t)} onToggle={() => onToggleTag(t)}>{t}</ToggleChip>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function VoteSliderRow({ score, label, submitting, onScore }: {
+  score: number | null; label: string; submitting: boolean; onScore: (v: number) => void;
+}) {
+  const aActive = score !== null && score < 0;
+  const bActive = score !== null && score > 0;
+  return (
+    <div className="flex items-center gap-2">
+      <button
+        type="button"
+        onClick={() => onScore(-1)}
+        className={`cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 text-xs font-semibold ${aActive ? 'text-accent-ink' : 'text-muted hover:text-ink'}`}
+      >
+        A
+      </button>
+      <input
+        type="range"
+        min={-1}
+        max={1}
+        step={0.5}
+        value={score ?? 0}
+        disabled={submitting}
+        aria-label="Preference between Model A and Model B"
+        aria-valuetext={label}
+        onChange={(e) => onScore(Number(e.target.value))}
+        className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
+      />
+      <button
+        type="button"
+        onClick={() => onScore(1)}
+        className={`cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 text-xs font-semibold ${bActive ? 'text-accent-ink' : 'text-muted hover:text-ink'}`}
+      >
+        B
+      </button>
+      <span className={`w-20 text-right text-xs font-medium ${score === null ? 'text-muted' : 'text-ink'}`}>{label}</span>
+    </div>
+  );
+}
+
 function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy, onToggleTag, onSkip, onSubmit }: {
   score: number | null; why: string; tags: string[]; quickTags: string[]; submitting: boolean;
   onScore: (v: number) => void; onWhy: (v: string) => void; onToggleTag: (t: string) => void;
@@ -161,75 +222,32 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
   const [notesOpen, setNotesOpen] = useState(false);
   const noteCount = tags.length + (why.trim() ? 1 : 0);
   const label = preferenceLabel(score);
+  const noteLabel = notesOpen ? 'Hide note' : noteCount ? `Note (${noteCount})` : 'Note';
   return (
     <div className="sticky bottom-2 z-10 rounded-xl border border-line bg-surface/95 px-3 py-2 shadow-card backdrop-blur">
       {notesOpen && (
-        <div className="mb-2 border-b border-line pb-2">
-          <input
-            aria-label="Why did you prefer this output?"
-            value={why}
-            onChange={(e) => onWhy(e.target.value)}
-            maxLength={500}
-            placeholder="Optional note — teaches your Taste Profile"
-            className="block w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink"
-          />
-          <div className="mt-1.5 flex flex-wrap gap-1">
-            {quickTags.map((t) => (
-              <ToggleChip key={t} active={tags.includes(t)} onToggle={() => onToggleTag(t)}>{t}</ToggleChip>
-            ))}
-          </div>
-        </div>
+        <VoteNotesDrawer why={why} tags={tags} quickTags={quickTags} onWhy={onWhy} onToggleTag={onToggleTag} />
       )}
-
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => onScore(-1)}
-          className={`cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 text-xs font-semibold ${score !== null && score < 0 ? 'text-accent-ink' : 'text-muted hover:text-ink'}`}
-        >
-          A
-        </button>
-        <input
-          type="range"
-          min={-1}
-          max={1}
-          step={0.5}
-          value={score ?? 0}
-          disabled={submitting}
-          aria-label="Preference between Model A and Model B"
-          aria-valuetext={label}
-          onChange={(e) => onScore(Number(e.target.value))}
-          className="h-5 min-w-0 flex-1 cursor-pointer accent-accent"
-        />
-        <button
-          type="button"
-          onClick={() => onScore(1)}
-          className={`cursor-pointer rounded-md border-0 bg-transparent px-1 py-0.5 text-xs font-semibold ${score !== null && score > 0 ? 'text-accent-ink' : 'text-muted hover:text-ink'}`}
-        >
-          B
-        </button>
-        <span className={`w-20 text-right text-xs font-medium ${score === null ? 'text-muted' : 'text-ink'}`}>{label}</span>
-      </div>
-
-      <div className="mt-1.5 flex items-center gap-2">
-        <button type="button" onClick={onSkip} className="cursor-pointer rounded-lg border border-line bg-transparent px-2.5 py-1 text-xs font-medium text-muted hover:text-ink">
+      <VoteSliderRow score={score} label={label} submitting={submitting} onScore={onScore} />
+      <div className="mt-1.5 flex items-center gap-3">
+        <button type="button" onClick={onSkip} className="cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium text-muted hover:text-ink">
           Skip
         </button>
         <button
           type="button"
           onClick={() => onScore(0)}
-          className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium ${score === 0 ? 'border-accent bg-soft text-ink' : 'border-line bg-transparent text-muted hover:text-ink'}`}
+          className={`cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium ${score === 0 ? 'font-semibold text-accent-ink' : 'text-muted hover:text-ink'}`}
         >
           Tie
         </button>
         <button
           type="button"
           onClick={() => setNotesOpen((v) => !v)}
-          className="cursor-pointer rounded-lg border border-line bg-soft px-2.5 py-1 text-xs font-medium text-ink-2 hover:text-ink"
+          className={`cursor-pointer border-0 bg-transparent px-1 py-1 text-xs font-medium ${notesOpen || noteCount ? 'text-ink' : 'text-muted hover:text-ink'}`}
         >
-          {notesOpen ? 'Hide note' : noteCount ? `Note (${noteCount})` : 'Note'}
+          {noteLabel}
         </button>
-        <Button variant="primary" className="ml-auto !py-1 text-xs" disabled={score === null || submitting} onClick={onSubmit}>
+        <Button variant="primary" size="sm" className="ml-auto" disabled={score === null || submitting} onClick={onSubmit}>
           {submitting ? 'Saving…' : 'Submit vote'}
         </Button>
       </div>
@@ -460,21 +478,17 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   const progress = reveal?.progress ?? pair?.progress;
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <div>
-          <h2 className="m-0 text-[18px] font-semibold text-ink">Blind Arena</h2>
-          <p className="m-0 mt-0.5 text-xs text-muted">Same prompt, two anonymous models. Slide toward the output you prefer — identities reveal after.</p>
-        </div>
-        <div className="ml-auto flex items-center gap-2.5">
-          {progress && (
-            <span className="text-xs text-muted tabular-nums">
+    <div className="flex flex-col gap-3 pb-24">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-muted tabular-nums">
+          {progress ? (
+            <>
               <strong className="text-ink">{progress.remainingPairs}</strong> remaining · {progress.votedPairs} voted
               {progress.skippedThisSession ? ` · ${progress.skippedThisSession} skipped` : ''}
-            </span>
-          )}
-          <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter arena pairs" />
-        </div>
+            </>
+          ) : 'Blind comparison'}
+        </span>
+        <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter arena pairs" />
       </div>
 
       {filtersOpen && (

@@ -84,7 +84,23 @@ function isPrimaryUiKey(key: string): boolean {
   return lower.includes('mockup') || lower.includes('html') || lower.includes('a2ui');
 }
 
-function selectSessionArtifact(
+const PRIMARY_ARTIFACT_KINDS = new Set([
+  'contract.spec',
+  'github.review',
+  'research.report',
+  'sleeper.cards',
+  'news.report',
+  'doctor.report',
+  'doctor.checkup',
+  'remarkable.transcript',
+]);
+
+function isSecondaryArtifactKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.endsWith('.changes') || lower.endsWith('.audit') || lower.endsWith('.meta');
+}
+
+export function selectSessionArtifact(
   rec: SessionRecord,
   evalCase: EvalCase | undefined,
 ): { rawContent: string; artifactKey?: string } | undefined {
@@ -96,14 +112,17 @@ function selectSessionArtifact(
   if (!nonEmpty.length) return undefined;
   const preferredKind = evalCase && 'artifactKind' in evalCase.body ? evalCase.body.artifactKind : undefined;
   const tagSet = new Set((evalCase?.tags ?? []).map((t) => t.toLowerCase()));
+  const primary = nonEmpty.filter(([k]) => !isSecondaryArtifactKey(k));
+  const pool = primary.length > 0 ? primary : nonEmpty;
   const matched = (preferredKind && nonEmpty.find(([k]) => k === preferredKind))
-    ?? nonEmpty.find(([k]) => isPrimaryUiKey(k))
-    ?? nonEmpty.find(([k]) => tagSet.has(k.toLowerCase()));
+    ?? pool.find(([k]) => isPrimaryUiKey(k))
+    ?? pool.find(([k]) => PRIMARY_ARTIFACT_KINDS.has(k.toLowerCase()))
+    ?? pool.find(([k]) => tagSet.has(k.toLowerCase()));
   if (matched) return { artifactKey: matched[0], rawContent: matched[1] };
-  if (nonEmpty.length === 1) return { artifactKey: nonEmpty[0]![0], rawContent: nonEmpty[0]![1] };
+  if (pool.length === 1) return { artifactKey: pool[0]![0], rawContent: pool[0]![1] };
   return {
-    artifactKey: nonEmpty[0]![0],
-    rawContent: nonEmpty.map(([k, content]) => `### ${k}\n\n${content}`).join('\n\n'),
+    artifactKey: pool[0]![0],
+    rawContent: pool.map(([k, content]) => `### ${k}\n\n${content}`).join('\n\n'),
   };
 }
 

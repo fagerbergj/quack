@@ -1,7 +1,7 @@
 import { useState, type SubmitEvent } from 'react';
-import { Button, Card, EmptyState, Field, ListCard, Select, Textarea } from '../../ui/index.ts';
+import { Button, Card, EmptyState, Field, ListCard, Select, TabBar, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
-import { fmtCost, fmtDuration, runsForSuite, subjectModel, trackLabel } from './format.ts';
+import { fmtDuration, passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { AgentEnvFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
@@ -176,67 +176,113 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
   );
 }
 
-/** Picks the run that best represents a suite's current standing: pinned baseline, else marked baseline, else newest completed run. */
-function standingRun(suite: EvalSuite, runs: EvalRun[]): { run?: EvalRun; isBaseline: boolean } {
-  const byId = suite.baselineRunId ? runs.find((r) => r.id === suite.baselineRunId) : undefined;
-  if (byId) return { run: byId, isBaseline: true };
-  const own = runsForSuite(runs, suite);
-  const marked = own.find((r) => r.isBaseline && r.status === 'completed');
-  if (marked) return { run: marked, isBaseline: true };
-  return { run: own.find((r) => r.status === 'completed'), isBaseline: false };
+const NON_EVAL_MODEL_RE = /(embed|asr|diariz|whisper|transcrib)/i;
+
+function activeModelIdsForTrack(models: DeploymentModelRow[], track: EvalTrack): Set<string> | undefined {
+  if (!models.length) return undefined;
+  const ids = models
+    .filter((m) => {
+      if (NON_EVAL_MODEL_RE.test(m.modelId)) return false;
+      if (track === 'agent' && (m.provider === 'clef' || /^clef\b/i.test(m.modelId))) return false;
+      return true;
+    })
+    .map((m) => m.modelId);
+  return ids.length > 0 ? new Set(ids) : undefined;
 }
 
-function suiteSubtitle(suite: EvalSuite, run: EvalRun | undefined, isBaseline: boolean): string {
-  if (!run?.summary) return `${trackLabel(suite.track)} · No runs yet`;
+function runModelId(subject: Record<string, unknown> | undefined): string | undefined {
+  if (!subject) return undefined;
+  const pick = (v: unknown) => (v && typeof v === 'object' && typeof (v as { modelId?: unknown }).modelId === 'string' ? (v as { modelId: string }).modelId : undefined);
+  return pick(subject.model) ?? pick(subject.judgeModel);
+}
+
+/** Picks the best current completed run among active hosted models (falling back to newest). */
+function standingRun(runs: EvalRun[], latestVer: number): EvalRun | undefined {
+  const completed = runs.filter((r) => r.status === 'completed');
+  if (!completed.length) return undefined;
+  const current = completed.filter((r) => r.datasetVersion >= latestVer);
+  const pool = current.length > 0 ? current : completed;
+  return [...pool].sort((a, b) => {
+    const rateDiff = (b.summary ? passRateOf(b.summary) : -1) - (a.summary ? passRateOf(a.summary) : -1);
+    if (rateDiff !== 0) return rateDiff;
+    const scoreDiff = (b.summary?.meanScore ?? -1) - (a.summary?.meanScore ?? -1);
+    if (scoreDiff !== 0) return scoreDiff;
+    return Number(Boolean(b.isBaseline)) - Number(Boolean(a.isBaseline));
+  })[0];
+}
+
+function suiteSubtitle(
+  suite: EvalSuite,
+  run: EvalRun | undefined,
+  modelsCurrent: number,
+  expectedModels: number,
+  staleCount: number,
+): string {
+  if (!run?.summary) return `${trackLabel(suite.track)} · No hosted runs yet`;
   const who = subjectModel(run.subject) ?? trackLabel(suite.track);
-  const parts = [who, fmtDuration(run.summary.medianActiveMs), fmtCost(run.summary.totalCostUsd)];
-  if (!isBaseline) parts.push('latest');
+  const coverage = expectedModels > 0 ? `${modelsCurrent}/${expectedModels} current` : `${modelsCurrent} current`;
+  const parts = [coverage, staleCount > 0 ? `${staleCount} stale` : '', `best ${who}`, fmtDuration(run.summary.medianActiveMs)].filter(Boolean);
   return parts.join(' · ');
 }
 
-export function SuiteScorecard({ suites, runs, datasets = [], onOpen, onRerunStale }: {
+export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpen, onRerunStale }: {
   suites: EvalSuite[];
   runs: EvalRun[];
   datasets?: Dataset[];
+  models?: DeploymentModelRow[];
   onOpen: (suiteId: string) => void;
   onRerunStale?: (suiteId: string) => void;
 }) {
+  const [track, setTrack] = useState<EvalTrack>('agent');
   if (suites.length === 0) return <EmptyState title="No suites yet." />;
+
+  const agentCount = suites.filter((s) => s.track === 'agent').length;
+  const judgeCount = suites.filter((s) => s.track === 'judge').length;
+  const visible = agentCount > 0 && judgeCount > 0 ? suites.filter((s) => s.track === track) : suites;
+  const activeTrack: EvalTrack = agentCount > 0 && judgeCount > 0 ? track : (suites[0]?.track ?? 'agent');
+  const activeIds = activeModelIdsForTrack(models, activeTrack);
+
   return (
-    <ListCard>
-      {suites.map((s) => {
-        const { run, isBaseline } = standingRun(s, runs);
-        const sub = suiteSubtitle(s, run, isBaseline);
-        const latestVer = Math.max(1, datasets.find((d) => d.id === s.datasetId)?.latestVersion ?? (typeof s.datasetVersion === 'number' ? s.datasetVersion : 1));
-        const suiteRuns = runsForSuite(runs, s).filter((r) => r.status === 'completed');
-        const modelsCurrent = new Set(suiteRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => subjectModel(r.subject) ?? r.id)).size;
-        const modelsAll = new Set(suiteRuns.map((r) => subjectModel(r.subject) ?? r.id)).size;
-        const staleCount = Math.max(0, modelsAll - modelsCurrent);
-        return (
-          <li key={s.id} className="flex items-center gap-2 pr-3">
-            <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
-              <RunStatus run={run} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  <span title={s.name} className="truncate text-[15px] font-semibold text-ink">{s.name}</span>
-                  <span className="font-mono text-[11px] text-muted">v{latestVer}</span>
-                  {modelsAll > 0 && (
-                    <span className={`text-[11px] ${staleCount > 0 ? 'font-medium text-warning' : 'text-muted'}`}>
-                      {modelsCurrent}/{modelsAll} current{staleCount > 0 ? ` · ${staleCount} stale` : ''}
-                    </span>
-                  )}
+    <div className="flex flex-col gap-3">
+      {agentCount > 0 && judgeCount > 0 && (
+        <TabBar
+          label="Suite track"
+          value={track}
+          options={[['agent', `Agent (${agentCount})`], ['judge', `Judge (${judgeCount})`]]}
+          onChange={setTrack}
+        />
+      )}
+      <ListCard>
+        {visible.map((s) => {
+          const latestVer = Math.max(1, datasets.find((d) => d.id === s.datasetId)?.latestVersion ?? (typeof s.datasetVersion === 'number' ? s.datasetVersion : 1));
+          const allSuiteRuns = runsForSuite(runs, s).filter((r) => r.status === 'completed');
+          const hostedRuns = activeIds ? allSuiteRuns.filter((r) => activeIds.has(runModelId(r.subject) ?? '')) : allSuiteRuns;
+          const run = standingRun(hostedRuns, latestVer);
+          const modelsCurrent = new Set(hostedRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => runModelId(r.subject) ?? r.id)).size;
+          const expectedModels = activeIds ? activeIds.size : new Set(hostedRuns.map((r) => runModelId(r.subject) ?? r.id)).size;
+          const staleCount = Math.max(0, expectedModels - modelsCurrent);
+          const sub = suiteSubtitle(s, run, modelsCurrent, expectedModels, staleCount);
+          return (
+            <li key={s.id} className="flex items-center gap-2 pr-3">
+              <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
+                <RunStatus run={run} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center gap-2">
+                    <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
+                    <span className="font-mono text-[11px] text-muted">v{latestVer}</span>
+                  </span>
+                  <span title={sub} className={`truncate text-xs tabular-nums ${staleCount > 0 && run ? 'text-warning' : 'text-muted'}`}>{sub}</span>
                 </span>
-                <span title={sub} className="truncate text-[12.5px] text-muted tabular-nums">{sub}</span>
-              </span>
-              <ScoreColumn run={run} />
-              <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
-            </button>
-            {staleCount > 0 && onRerunStale && (
-              <Button size="sm" onClick={() => onRerunStale(s.id)}>Re-run stale</Button>
-            )}
-          </li>
-        );
-      })}
-    </ListCard>
+                <ScoreColumn run={run} />
+                <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
+              </button>
+              {staleCount > 0 && run && onRerunStale && (
+                <Button size="sm" onClick={() => onRerunStale(s.id)}>Refresh</Button>
+              )}
+            </li>
+          );
+        })}
+      </ListCard>
+    </div>
   );
 }

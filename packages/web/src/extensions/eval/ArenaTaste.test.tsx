@@ -195,6 +195,10 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(await screen.findByRole('tab', { name: /Taste Profile/ }));
 
     expect(await screen.findByText('Profile v4')).toBeInTheDocument();
+    // Scope uses a single Select dropdown (never a multi-button scope tablist) and traits use ActionMenu.
+    expect(screen.getByLabelText('Profile scope')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Taste profile scope' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Actions for Calm UI over clutter' })).toBeInTheDocument();
     expect(screen.getByText(/3 new Arena votes since v4/)).toBeInTheDocument();
     expect(screen.getByText('Calm UI over clutter')).toBeInTheDocument();
 
@@ -202,7 +206,9 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
     expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
 
-    // Judge alignment shows baseline vs taste-aligned kappa comparison.
+    // Judge alignment disclosure shows summary match % / kappa and baseline vs taste-aligned comparison.
+    expect(screen.getByText('Judge alignment')).toBeInTheDocument();
+    expect(screen.getByText('81% match · κ 0.62')).toBeInTheDocument();
     expect(screen.getByText('Baseline — no profile')).toBeInTheDocument();
     expect(screen.getByText('Taste-aligned — with profile')).toBeInTheDocument();
     expect(screen.getByText('0.18')).toBeInTheDocument();

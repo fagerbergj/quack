@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react';
-import { Badge, Button, Card, EmptyState, IconButton, Meter, Select } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, Card, EmptyState, ListCard, MenuDivider, MenuItem, Meter, Select } from '../../ui/index.ts';
 import {
   createTasteTrait,
   deleteTasteTrait,
@@ -24,9 +24,24 @@ import { fmtPct } from './format.ts';
 
 function kappaLabel(k: number | null | undefined): string {
   if (k == null) return 'Not enough paired votes yet.';
-  if (k >= 0.6) return `${k.toFixed(2)} means the judge clearly tracks your taste, well beyond chance.`;
-  if (k >= 0.4) return `${k.toFixed(2)} means moderate alignment — more Arena votes will sharpen it.`;
-  return `${k.toFixed(2)} means weak alignment so far.`;
+  if (k >= 0.6) return `${k.toFixed(2)} — judge clearly tracks your taste beyond chance.`;
+  if (k >= 0.4) return `${k.toFixed(2)} — moderate alignment; more Arena votes will sharpen it.`;
+  return `${k.toFixed(2)} — weak alignment so far.`;
+}
+
+function formatModality(m: TraitModality): string {
+  if (m === 'ui') return 'UI';
+  if (m === 'all') return 'All';
+  return m.charAt(0).toUpperCase() + m.slice(1);
+}
+
+function traitMetaLine(trait: TasteTrait): string {
+  const strength = trait.importance === 'high' ? 'Strong' : trait.importance === 'low' ? 'Mild' : 'Moderate';
+  const mods = trait.modalities.map(formatModality).join(', ');
+  const votes = trait.evidenceVoteIds.length;
+  const parts = [strength, mods, votes > 0 ? `${votes} vote${votes === 1 ? '' : 's'}` : 'Manual'];
+  if (trait.pinned) parts.unshift('Pinned');
+  return parts.join(' · ');
 }
 
 function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
@@ -36,27 +51,29 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
 }) {
   const [draft, setDraft] = useState(trait.text);
   return (
-    <div className="border-b border-line py-3.5 last:border-b-0">
-      <div className="flex items-start gap-2.5">
-        <div className="min-w-0 flex-1">
-          <p className="m-0 text-[14px] font-semibold text-ink">{trait.text}</p>
-          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-muted">
-            <span className={`font-semibold ${trait.importance === 'high' ? 'text-accent-ink' : 'text-muted'}`}>
-              {trait.importance === 'high' ? 'Strong' : trait.importance === 'low' ? 'Mild' : 'Moderate'} preference
+    <li className="px-4 py-3">
+      <div className="flex items-start gap-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={`Show evidence for ${trait.text}`}
+          onClick={onToggleEvidence}
+          className="flex min-w-0 flex-1 cursor-pointer items-start justify-between gap-2 border-0 bg-transparent p-0 text-left"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block text-[14px] leading-snug font-medium text-ink">
+              {trait.pinned && <span aria-hidden="true" className="mr-1.5 text-accent-ink">★</span>}
+              {trait.text}
             </span>
-            {trait.modalities.map((m) => <Badge key={m} tone="neutral">{m.toUpperCase()}</Badge>)}
-            <span>· {trait.evidenceVoteIds.length} anchor vote{trait.evidenceVoteIds.length === 1 ? '' : 's'}</span>
-            {trait.pinned && <Badge tone="accent">Pinned</Badge>}
-          </div>
-        </div>
-        <div className="flex flex-none items-center gap-1">
-          <IconButton label={trait.pinned ? `Unpin ${trait.text}` : `Pin ${trait.text}`} size="sm" onClick={onPin} className={trait.pinned ? 'text-accent-ink' : ''}>
-            {trait.pinned ? '★' : '☆'}
-          </IconButton>
-          <IconButton label={`Edit ${trait.text}`} size="sm" onClick={() => (setDraft(trait.text), onStartEdit())}>✎</IconButton>
-          <IconButton label={`Remove ${trait.text}`} size="sm" onClick={onDelete}>✕</IconButton>
-          <IconButton label={`Show evidence for ${trait.text}`} size="sm" onClick={onToggleEvidence}>{expanded ? '▲' : '▼'}</IconButton>
-        </div>
+            <span className="mt-0.5 block text-xs text-muted">{traitMetaLine(trait)}</span>
+          </span>
+        </button>
+        <ActionMenu label={`Actions for ${trait.text}`}>
+          <MenuItem onSelect={onPin}>{trait.pinned ? 'Unpin preference' : 'Pin preference'}</MenuItem>
+          <MenuItem onSelect={() => (setDraft(trait.text), onStartEdit())}>Edit</MenuItem>
+          <MenuDivider />
+          <MenuItem tone="danger" onSelect={onDelete}>Remove</MenuItem>
+        </ActionMenu>
       </div>
 
       {editing && (
@@ -65,7 +82,7 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             rows={2}
-            className="w-full rounded-xl border border-line bg-surface p-2.5 text-xs text-ink"
+            className="w-full rounded-[10px] border border-line bg-soft px-3 py-2 text-xs text-ink outline-none focus:border-line-strong focus:bg-surface"
           />
           <div className="flex gap-2">
             <Button size="sm" variant="primary" onClick={() => onSaveEdit(draft)}>Save</Button>
@@ -76,20 +93,19 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
 
       {expanded && (
         <div className="mt-2.5 border-l-2 border-line pl-3 text-xs">
-          <p className="m-0 mb-1.5 font-semibold text-ink">Why this exists — your anchor votes</p>
           {!evidence || evidence.length === 0 ? (
-            <p className="m-0 text-muted">No anchor votes attached yet (added manually).</p>
+            <p className="m-0 text-muted">Added manually — no anchor votes attached.</p>
           ) : (
             evidence.map((ev) => (
               <div key={ev.id} className="border-b border-dashed border-line py-1.5 last:border-b-0">
-                <strong className="font-mono text-ink">{ev.caseId}</strong> · score {ev.score != null ? (ev.score > 0 ? `+${ev.score}` : ev.score) : ev.winner}
-                {ev.why && <div className="text-muted">“{ev.why}”</div>}
+                <strong className="font-mono text-ink">{ev.caseId}</strong>
+                {ev.why && <div className="mt-0.5 text-ink-2">“{ev.why}”</div>}
               </div>
             ))
           )}
         </div>
       )}
-    </div>
+    </li>
   );
 }
 
@@ -97,13 +113,13 @@ function buildJudgePreview(judgeChoice: string, profile: TasteProfile | null): s
   const ver = profile?.version ?? 1;
   if (judgeChoice === 'vision') {
     const traits = profile?.traits.map((t) => t.text).slice(0, 4).join(' · ') || 'No traits yet';
-    return `Vision LLM judge — UI screenshots\n[Desktop + Mobile screenshots of Model A & Model B]\nTaste Profile v${ver}: ${traits}\nRaw HTML is NOT passed — only rendered screenshots.`;
+    return `Vision LLM judge — UI screenshots\nTaste Profile v${ver}: ${traits}`;
   }
   if (judgeChoice === 'decision') {
-    return `Decision model + LLM fallback\nStep 1: fast classifier scores both answers against Taste Profile v${ver}.\nStep 2: low-confidence or over-budget pairs escalate to the LLM judge with the same profile.`;
+    return `Decision model + LLM fallback (Taste Profile v${ver})`;
   }
   const guidance = profile?.guidance || profile?.traits.map((t) => `- ${t.text}`).join('\n') || 'No guidance yet.';
-  return `Judge instructions (with Taste Profile v${ver})\n${guidance}`;
+  return `Judge instructions (Taste Profile v${ver})\n${guidance}`;
 }
 
 function buildJudgeBatchBody(leftRunId: string, rightRunId: string, judgeChoice: string, maxCases: string, models: DeploymentModelRow[]): Record<string, unknown> {
@@ -133,34 +149,32 @@ function JudgeComparisonBoxes({ agreement }: { agreement: ComparisonAgreement | 
   return (
     <>
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <div className="rounded-xl border border-line p-3.5 text-xs">
+        <div className="rounded-xl border border-line p-3 text-xs">
           <div className="flex items-center justify-between font-semibold text-ink">
             <span>Baseline — no profile</span>
             <span className="font-normal text-muted">Before</span>
           </div>
-          <div className="mt-2.5 flex justify-between"><span>Agrees with you</span><strong className="tabular-nums">{fmtPct(baseObs)}</strong></div>
+          <div className="mt-2 flex justify-between"><span>Agrees with you</span><strong className="tabular-nums">{fmtPct(baseObs)}</strong></div>
           <div className="my-1.5"><Meter value={(baseObs ?? 0) * 100} max={100} label="Baseline agreement" /></div>
           <div className="flex justify-between"><span>Chance-corrected match (κ)</span><strong className="tabular-nums">{baseKappa != null ? baseKappa.toFixed(2) : '—'}</strong></div>
         </div>
-        <div className="rounded-xl border border-accent p-3.5 text-xs">
+        <div className="rounded-xl border border-accent/50 p-3 text-xs">
           <div className="flex items-center justify-between font-semibold text-ink">
             <span>Taste-aligned — with profile</span>
             <Badge tone="success">With profile</Badge>
           </div>
-          <div className="mt-2.5 flex justify-between"><span>Agrees with you</span><strong className="tabular-nums">{fmtPct(alignObs)}</strong></div>
+          <div className="mt-2 flex justify-between"><span>Agrees with you</span><strong className="tabular-nums">{fmtPct(alignObs)}</strong></div>
           <div className="my-1.5"><Meter value={(alignObs ?? 0) * 100} max={100} label="Taste-aligned agreement" tone="accent" /></div>
           <div className="flex justify-between"><span>Chance-corrected match (κ)</span><strong className="tabular-nums">{alignKappa != null ? alignKappa.toFixed(2) : '—'}</strong></div>
-          {deltaPts !== null && <p className="m-0 mt-2 text-muted">{deltaPts >= 0 ? `+${deltaPts}` : deltaPts} points vs baseline.</p>}
+          {deltaPts !== null && <p className="m-0 mt-1.5 text-muted">{deltaPts >= 0 ? `+${deltaPts}` : deltaPts} points vs baseline.</p>}
         </div>
       </div>
-      <p className="m-0 mt-3 rounded-xl bg-soft px-3.5 py-2.5 text-xs text-ink-2">
-        <strong>How to read this:</strong> “Agrees with you” is how often the judge picks the same side as you. <strong>κ (kappa)</strong> removes chance agreement. {kappaLabel(alignKappa ?? agreement?.kappa)}
-      </p>
+      <p className="m-0 mt-2.5 text-xs text-muted">{kappaLabel(alignKappa ?? agreement?.kappa)}</p>
     </>
   );
 }
 
-function JudgeAlignmentCard({ profile, models, runs, agreement, onRefreshAgreement, onError }: {
+function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshAgreement, onError }: {
   profile: TasteProfile | null;
   models: DeploymentModelRow[];
   runs: EvalRun[];
@@ -197,48 +211,97 @@ function JudgeAlignmentCard({ profile, models, runs, agreement, onRefreshAgreeme
     }
   };
 
+  const tc = agreement?.tasteComparison;
+  const alignObs = tc?.withTaste?.observedAgreement ?? agreement?.observedAgreement;
+  const alignKappa = tc?.withTaste?.kappa ?? agreement?.kappa;
+  const summaryMeta = alignObs != null
+    ? `${fmtPct(alignObs)} match${alignKappa != null ? ` · κ ${alignKappa.toFixed(2)}` : ''}`
+    : agreement ? `${agreement.pairedCount} paired` : 'Not measured yet';
+
+  return (
+    <details className="rounded-2xl border border-line bg-surface">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-ink [&::-webkit-details-marker]:hidden">
+        <span>Judge alignment</span>
+        <span className="flex items-center gap-2 text-xs font-normal text-muted tabular-nums">
+          <span>{summaryMeta}</span>
+          <span aria-hidden="true">›</span>
+        </span>
+      </summary>
+      <div className="border-t border-line px-4 pt-3 pb-4">
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          <Select label="Judge model" value={judgeChoice} onChange={(e) => setJudgeChoice(e.target.value)}>
+            {models.filter((m) => m.provider !== 'clef').map((m) => (
+              <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>
+            ))}
+            <option value="decision">Decision model + LLM fallback</option>
+            <option value="vision">Vision LLM judge</option>
+          </Select>
+          <Select label="Cases" value={maxCases} onChange={(e) => setMaxCases(e.target.value)}>
+            <option value="20">20 cases</option>
+            <option value="48">48 cases</option>
+            <option value="100">100 cases</option>
+          </Select>
+          <div className="flex items-end">
+            <Button variant="primary" disabled={running} onClick={() => void onRunComparison()} className="w-full">
+              {running ? 'Judging…' : 'Run comparison'}
+            </Button>
+          </div>
+        </div>
+        <div className="mt-2">
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink hover:underline"
+          >
+            {showPreview ? 'Hide judge preview' : 'Preview judge prompt'}
+          </button>
+          {showPreview && (
+            <pre className="m-0 mt-2 whitespace-pre-wrap rounded-xl border border-line bg-soft p-3 font-mono text-[11.5px] text-ink">
+              {buildJudgePreview(judgeChoice, profile)}
+            </pre>
+          )}
+        </div>
+        <JudgeComparisonBoxes agreement={agreement} />
+      </div>
+    </details>
+  );
+}
+
+function AddTraitCard({ newText, newModality, newImportance, onText, onModality, onImportance, onSubmit, onCancel }: {
+  newText: string; newModality: TraitModality; newImportance: 'low' | 'medium' | 'high';
+  onText: (v: string) => void; onModality: (v: TraitModality) => void; onImportance: (v: 'low' | 'medium' | 'high') => void;
+  onSubmit: (e: SubmitEvent) => void; onCancel: () => void;
+}) {
   return (
     <Card>
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h3 className="m-0 text-[16px] font-semibold text-ink">Judge Alignment</h3>
-          <p className="m-0 mt-0.5 text-xs text-muted">Check whether giving the automated judge your Taste Profile makes it pick the way you would.</p>
+      <form onSubmit={onSubmit} className="flex flex-col gap-3">
+        <label className="text-xs font-semibold text-ink">
+          Preference
+          <input
+            required value={newText} onChange={(e) => onText(e.target.value)} maxLength={500}
+            placeholder="e.g. Lead with the takeaway; skip filler"
+            className="mt-1 block w-full rounded-[10px] border border-line bg-soft px-3 py-2 text-xs text-ink outline-none focus:border-line-strong focus:bg-surface"
+          />
+        </label>
+        <div className="grid grid-cols-2 gap-2.5">
+          <Select label="Modality" value={newModality} onChange={(e) => onModality(e.target.value as TraitModality)}>
+            <option value="prose">Prose</option>
+            <option value="ui">UI</option>
+            <option value="code">Code</option>
+            <option value="analysis">Analysis</option>
+            <option value="all">All modalities</option>
+          </Select>
+          <Select label="Strength" value={newImportance} onChange={(e) => onImportance(e.target.value as 'low' | 'medium' | 'high')}>
+            <option value="high">Strong</option>
+            <option value="medium">Moderate</option>
+            <option value="low">Mild</option>
+          </Select>
         </div>
-        {agreement && <span className="text-xs text-muted tabular-nums">{agreement.pairedCount} paired verdicts</span>}
-      </div>
-
-      <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
-        <Select label="Judge model" value={judgeChoice} onChange={(e) => setJudgeChoice(e.target.value)}>
-          {models.filter((m) => m.provider !== 'clef').map((m) => (
-            <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>
-          ))}
-          <option value="decision">Decision model + LLM fallback (fast)</option>
-          <option value="vision">Vision LLM judge (UI screenshots)</option>
-        </Select>
-        <Select label="Cases to judge" value={maxCases} onChange={(e) => setMaxCases(e.target.value)}>
-          <option value="20">20 cases</option>
-          <option value="48">48 cases</option>
-          <option value="100">100 cases</option>
-        </Select>
-        <div className="flex items-end">
-          <Button variant="primary" disabled={running} onClick={() => void onRunComparison()} className="w-full">
-            {running ? 'Judging…' : 'Run comparison'}
-          </Button>
+        <div className="flex justify-end gap-2">
+          <Button size="sm" onClick={onCancel}>Cancel</Button>
+          <Button type="submit" size="sm" variant="primary">Add</Button>
         </div>
-      </div>
-
-      <div className="mt-2.5">
-        <Button size="sm" variant="ghost" onClick={() => setShowPreview((v) => !v)}>
-          {showPreview ? 'Hide judge preview' : 'Preview what the judge sees'}
-        </Button>
-        {showPreview && (
-          <pre className="m-0 mt-2 whitespace-pre-wrap rounded-xl border border-line bg-soft p-3 font-mono text-[11.5px] text-ink">
-            {buildJudgePreview(judgeChoice, profile)}
-          </pre>
-        )}
-      </div>
-
-      <JudgeComparisonBoxes agreement={agreement} />
+      </form>
     </Card>
   );
 }
@@ -250,8 +313,7 @@ export function TasteProfileTab({ suites, models, runs, onProfileChange, onError
   onProfileChange?: (p: TasteProfile) => void;
   onError: (msg: string) => void;
 }) {
-  const [scopeType, setScopeType] = useState<'global' | 'suite'>('global');
-  const [suiteId, setSuiteId] = useState<string>('');
+  const [scopeValue, setScopeValue] = useState<string>('global');
   const [profile, setProfile] = useState<TasteProfile | null>(null);
   const [missingSuiteOverride, setMissingSuiteOverride] = useState(false);
   const [agreement, setAgreement] = useState<ComparisonAgreement | null>(null);
@@ -263,8 +325,10 @@ export function TasteProfileTab({ suites, models, runs, onProfileChange, onError
   const [newModality, setNewModality] = useState<TraitModality>('prose');
   const [newImportance, setNewImportance] = useState<'low' | 'medium' | 'high'>('medium');
   const [refreshing, setRefreshing] = useState(false);
-
   const [reloadTick, setReloadTick] = useState(0);
+
+  const scopeType: 'global' | 'suite' = scopeValue === 'global' ? 'global' : 'suite';
+  const suiteId = scopeType === 'suite' ? scopeValue : '';
   const currentScope: TasteProfileScope = scopeType === 'suite' ? { type: 'suite', suiteId } : { type: 'global', suiteId: null };
 
   const loadProfile = useCallback(() => { setReloadTick((n) => n + 1); }, []);
@@ -340,55 +404,55 @@ export function TasteProfileTab({ suites, models, runs, onProfileChange, onError
   const sortedTraits = [...(profile?.traits ?? [])].sort((a, b) => Number(b.pinned) - Number(a.pinned));
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h2 className="m-0 text-[18px] font-semibold text-ink">Taste Profile</h2>
-            {profile && <Badge tone="neutral">Profile v{profile.version}</Badge>}
-          </div>
-          <p className="m-0 mt-0.5 text-xs text-muted">What you prefer, learned from your Arena votes. Edit it — the judge listens to this.</p>
-        </div>
-
-        <div role="tablist" aria-label="Profile scope" className="inline-flex flex-wrap gap-1 rounded-xl border border-line bg-soft p-1">
-          <button
-            type="button" role="tab" aria-selected={scopeType === 'global'}
-            onClick={() => (setScopeType('global'), setSuiteId(''))}
-            className={`cursor-pointer rounded-lg border-0 px-2.5 py-1 text-xs font-semibold ${scopeType === 'global' ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted'}`}
-          >
-            Global
-          </button>
-          {suites.map((s) => (
-            <button
-              key={s.id} type="button" role="tab" aria-selected={scopeType === 'suite' && suiteId === s.id}
-              onClick={() => (setScopeType('suite'), setSuiteId(s.id))}
-              className={`cursor-pointer rounded-lg border-0 px-2.5 py-1 text-xs font-semibold ${scopeType === 'suite' && suiteId === s.id ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted'}`}
-            >
-              {s.name}
-            </button>
-          ))}
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <Select aria-label="Profile scope" value={scopeValue} onChange={(e) => setScopeValue(e.target.value)} className="min-w-0 max-w-[220px] bg-surface">
+          <option value="global">Global (all suites)</option>
+          {suites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </Select>
+        {profile && <span className="text-xs text-muted tabular-nums">Profile v{profile.version}</span>}
+        <div className="ml-auto flex items-center gap-1.5">
+          <Button size="sm" variant="primary" onClick={() => setAdding((v) => !v)}>
+            {adding ? 'Close' : '+ Add'}
+          </Button>
+          <ActionMenu label="Profile actions">
+            <MenuItem onSelect={() => void onRefresh()}>{refreshing ? 'Refreshing…' : 'Refresh from Arena votes'}</MenuItem>
+          </ActionMenu>
         </div>
       </div>
 
       {profile && profile.pendingVoteCount > 0 && (
-        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-xs">
-          <div>
-            <strong className="text-ink">{profile.pendingVoteCount} new Arena vote{profile.pendingVoteCount === 1 ? '' : 's'} since v{profile.version}.</strong>
-            <div className="text-muted">Refresh to fold the new votes in — pinned and edited traits are preserved.</div>
-          </div>
-          <Button size="sm" disabled={refreshing} onClick={() => void onRefresh()}>
-            {refreshing ? 'Refreshing…' : 'Refresh profile'}
-          </Button>
+        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs">
+          <span className="flex items-center gap-2 text-ink-2">
+            <span aria-hidden="true" className="h-1.5 w-1.5 flex-none rounded-full bg-warning" />
+            <span>{profile.pendingVoteCount} new Arena vote{profile.pendingVoteCount === 1 ? '' : 's'} since v{profile.version}</span>
+          </span>
+          <button
+            type="button"
+            disabled={refreshing}
+            onClick={() => void onRefresh()}
+            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline disabled:opacity-50"
+          >
+            {refreshing ? 'Refreshing…' : 'Refresh'}
+          </button>
         </div>
       )}
 
-      <Card>
-        {missingSuiteOverride ? (
-          <EmptyState title="Using your Global Taste Profile for this suite." detail="Add a preference below or refresh to create a suite-specific override." />
-        ) : sortedTraits.length === 0 ? (
-          <EmptyState title="No preferences yet for this scope." detail="Add one below, or vote in the Arena and refresh." />
-        ) : (
-          sortedTraits.map((t) => (
+      {adding && (
+        <AddTraitCard
+          newText={newText} newModality={newModality} newImportance={newImportance}
+          onText={setNewText} onModality={setNewModality} onImportance={setNewImportance}
+          onSubmit={(e) => void onAddTrait(e)} onCancel={() => setAdding(false)}
+        />
+      )}
+
+      {missingSuiteOverride ? (
+        <EmptyState title="Using Global Taste Profile" detail="Add a preference or refresh to create a suite-specific override." />
+      ) : sortedTraits.length === 0 ? (
+        <EmptyState title="No preferences yet" detail="Add one above, or vote in the Arena and refresh." />
+      ) : (
+        <ListCard>
+          {sortedTraits.map((t) => (
             <TraitRow
               key={t.id}
               trait={t}
@@ -402,52 +466,11 @@ export function TasteProfileTab({ suites, models, runs, onProfileChange, onError
               onDelete={() => void deleteTasteTrait(t.id).then(loadProfile).catch((e) => onError((e as Error).message))}
               onToggleEvidence={() => void onToggleEvidence(t.id)}
             />
-          ))
-        )}
-      </Card>
-
-      <div className="flex flex-wrap items-center gap-2.5">
-        <Button onClick={() => setAdding((v) => !v)}>+ Add a preference</Button>
-        <Button variant="ghost" disabled={refreshing} onClick={() => void onRefresh()}>
-          {refreshing ? 'Refreshing…' : 'Refresh profile'}
-        </Button>
-        <span className="text-xs text-muted">Pinned preferences stay at the top and are always shown to the judge.</span>
-      </div>
-
-      {adding && (
-        <Card>
-          <form onSubmit={(e) => void onAddTrait(e)} className="flex flex-col gap-3">
-            <label className="text-xs font-semibold text-ink">
-              Preference, in plain words
-              <input
-                required value={newText} onChange={(e) => setNewText(e.target.value)} maxLength={500}
-                placeholder="e.g. Prefers a short answer with the takeaway first"
-                className="mt-1 block w-full rounded-xl border border-line bg-surface px-3 py-2 text-xs text-ink"
-              />
-            </label>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              <Select label="Modality" value={newModality} onChange={(e) => setNewModality(e.target.value as TraitModality)}>
-                <option value="prose">Prose</option>
-                <option value="ui">UI</option>
-                <option value="code">Code</option>
-                <option value="analysis">Analysis</option>
-                <option value="all">All modalities</option>
-              </Select>
-              <Select label="Strength" value={newImportance} onChange={(e) => setNewImportance(e.target.value as 'low' | 'medium' | 'high')}>
-                <option value="high">Strong</option>
-                <option value="medium">Moderate</option>
-                <option value="low">Mild</option>
-              </Select>
-            </div>
-            <div className="flex gap-2">
-              <Button type="submit" size="sm" variant="primary">Add preference</Button>
-              <Button size="sm" onClick={() => setAdding(false)}>Cancel</Button>
-            </div>
-          </form>
-        </Card>
+          ))}
+        </ListCard>
       )}
 
-      <JudgeAlignmentCard
+      <JudgeAlignmentDisclosure
         profile={profile}
         models={models}
         runs={runs}

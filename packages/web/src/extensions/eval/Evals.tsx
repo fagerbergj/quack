@@ -130,9 +130,14 @@ function EvalHomeBody({ tab, data, search, actions, recentRuns, onTab, onNavigat
   if (tab === 'dashboards') return <DashboardTab datasets={data.datasets} setError={setError} />;
   return (
     <>
-      <Section title="Suites">
-        <SuiteScorecard suites={data.suites} runs={data.runs} datasets={data.datasets} onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })} onRerunStale={(suiteId) => onOpenBaseline(suiteId)} />
-      </Section>
+      <SuiteScorecard
+        suites={data.suites}
+        runs={data.runs}
+        datasets={data.datasets}
+        models={data.models}
+        onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })}
+        onRerunStale={(suiteId) => onOpenBaseline(suiteId)}
+      />
       {recentRuns.length > 0 && (
         <Section
           title="Recent runs"

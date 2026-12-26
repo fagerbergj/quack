@@ -224,8 +224,9 @@ describe('Evals', () => {
   test('opens on Suites tab when selected, compares recent runs, inspects sessions, and toggles baseline', async () => {
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('clef + qwen · 120ms · $0.01')).toBeInTheDocument();
+    expect(screen.getByText('1/1 current · best clef + qwen · 120ms')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
     expect(screen.getByText('1/4')).toBeInTheDocument();
     expect(screen.getByText('12m median')).toBeInTheDocument();
@@ -284,9 +285,14 @@ describe('Evals', () => {
   test('drills into a suite scoped by suiteId (isolating sibling suites on the same dataset), shows Pareto curves, runs suite, and launches A/B matrix', async () => {
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+    // Agent tab shows agent-suite with retired hy4-flash filtered out.
+    expect(await screen.findByText('agent-suite')).toBeInTheDocument();
+    expect(screen.getByText('Agent · No hosted runs yet')).toBeInTheDocument();
+
+    // Judge tab shows judge-suite (hosted qwen) and hides retired qwen-27b on judge-suite-alt.
+    fireEvent.click(screen.getByRole('tab', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('qwen-27b · 250ms · $0.02')).toBeInTheDocument();
-    expect(screen.getByText('hy4-flash · 30s · $0.12')).toBeInTheDocument();
+    expect(screen.getByText('Judge · No hosted runs yet')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('judge-suite'));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
@@ -366,7 +372,7 @@ describe('Evals', () => {
   test('navigates to All runs SearchFilter, Datasets, and Model rates views', async () => {
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(await screen.findByText('agent-suite')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'All runs ›' }));
     expect(await screen.findByPlaceholderText('Search runs')).toBeInTheDocument();
@@ -493,7 +499,7 @@ describe('Evals', () => {
     const user = userEvent.setup();
     render(<Evals rows={undefined} />);
     await user.click(await screen.findByRole('tab', { name: 'Suites' }));
-    expect(await screen.findByText('judge-suite')).toBeInTheDocument();
+    expect(await screen.findByText('agent-suite')).toBeInTheDocument();
 
     // Open All runs to test single-run inspection (r-adhoc-base has no baseline to compare) and regrade on judge run r2.
     await user.click(screen.getByRole('button', { name: 'All runs ›' }));
@@ -567,7 +573,7 @@ describe('Evals', () => {
     };
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     const region = await screen.findByRole('region', { name: 'Comparison report' });
 
@@ -722,7 +728,7 @@ describe('Evals', () => {
 
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     await screen.findByRole('region', { name: 'Comparison report' });
 
@@ -750,7 +756,7 @@ describe('Evals', () => {
     routes['POST /apps/eval/arena/next'] = { exhausted: true, progress: { eligiblePairs: 0, votedPairs: 0, remainingPairs: 0, exhausted: true } };
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     await screen.findByRole('region', { name: 'Comparison report' });
 
@@ -781,7 +787,7 @@ describe('Evals', () => {
 
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     await screen.findByRole('region', { name: 'Comparison report' });
 
@@ -856,7 +862,7 @@ describe('Evals', () => {
     };
     const { unmount } = render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     await screen.findByRole('region', { name: 'Comparison report' });
 
@@ -886,7 +892,7 @@ describe('Evals', () => {
     };
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('judge-suite');
+    await screen.findByText('agent-suite');
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     await screen.findByRole('region', { name: 'Comparison report' });
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/comparisons/cmp1/agreement')).toBe(true));
