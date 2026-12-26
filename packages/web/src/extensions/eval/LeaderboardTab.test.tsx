@@ -1,6 +1,6 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, test, vi } from 'vitest';
-import { useHarness } from '../../test-harness.ts';
+import { fetchMock, useHarness } from '../../test-harness.ts';
 import type { LeaderboardSummary } from './api.ts';
 import { LeaderboardTab } from './LeaderboardTab.tsx';
 
@@ -85,5 +85,12 @@ describe('LeaderboardTab mobile rankings cards', () => {
     expect(second.getByText('tok/s')).toBeInTheDocument();
     expect(second.getByText('Cache')).toBeInTheDocument();
     expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+
+    // Toggling Include retired models passes includeRetired=true to GET /apps/eval/leaderboard.
+    fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
+    fireEvent.click(screen.getByLabelText('Include retired models'));
+    await waitFor(() => {
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('includeRetired=true'))).toBe(true);
+    });
   });
 });

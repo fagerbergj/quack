@@ -372,7 +372,7 @@ export const getEvalSession = (key: string) => apiFetch(`apps/eval/sessions/${en
 export const getDashboard = (opts?: { datasetId?: string; suiteId?: string; track?: EvalTrack }) =>
   apiFetch(`apps/eval/dashboard${toQuery(opts)}`).then((r) => json<DashboardSummary>(r));
 
-export const getLeaderboard = (opts?: { track?: EvalTrack; mode?: LeaderboardMode; suiteId?: string; sortBy?: LeaderboardSortBy; includeUnrated?: boolean; freshOnly?: boolean }) =>
+export const getLeaderboard = (opts?: { track?: EvalTrack; mode?: LeaderboardMode; suiteId?: string; sortBy?: LeaderboardSortBy; includeUnrated?: boolean; freshOnly?: boolean; includeRetired?: boolean }) =>
   apiFetch(`apps/eval/leaderboard${toQuery({
     track: opts?.track,
     mode: opts?.mode,
@@ -380,6 +380,7 @@ export const getLeaderboard = (opts?: { track?: EvalTrack; mode?: LeaderboardMod
     sortBy: opts?.sortBy,
     includeUnrated: opts?.includeUnrated === false ? false : undefined,
     freshOnly: opts?.freshOnly || undefined,
+    includeRetired: opts?.includeRetired || undefined,
   })}`).then((r) => json<LeaderboardSummary>(r));
 
 export const startMatrix = (body: { suiteId?: string; datasetId?: string; track?: EvalTrack; namePrefix?: string; repeat?: number; arms: Array<{ label: string; subject: Record<string, unknown> }> }) =>
