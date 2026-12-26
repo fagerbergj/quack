@@ -90,7 +90,7 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
 function SessionLink({ r, now }: { r: Row; now: number }) {
   const l = look(r);
   return (
-    <a href={`#/s/${encodeURIComponent(r.key)}`} className="flex min-h-11 items-center gap-3 rounded-xl border border-line bg-surface px-3.5 py-2.5 text-ink no-underline hover:bg-soft">
+    <a href={`#/s/${encodeURIComponent(r.key)}`} className="flex min-h-11 items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-ink no-underline shadow-card hover:bg-soft">
       <span aria-hidden="true" className={`size-2 flex-none rounded-full ${r.waiting ? 'bg-line-strong' : 'bg-accent-ink'}`} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-[14.5px] font-semibold">{titleOf(r)}</span>

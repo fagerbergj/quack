@@ -95,7 +95,7 @@ export function LineupCard({ card, artifact, sessionKey, decisions }: { card: Ca
   const steady = card.starters.filter((s) => !isAlert(s));
   const split = calls.length > 0 && steady.length > 0;
   return (
-    <article aria-label={`Week ${card.week} lineup`} className="overflow-hidden rounded-xl border border-line bg-surface shadow-card">
+    <article aria-label={`Week ${card.week} lineup`} className="overflow-hidden rounded-[22px] border border-line bg-surface shadow-card">
       <div className="flex flex-col gap-2 border-b border-line px-4 py-3">
         <div className="flex items-center gap-2">
           <p className="m-0 text-sm font-semibold">Start / sit</p>

@@ -88,7 +88,7 @@ function PlanSections({
   return (
     <div className="flex flex-col gap-3">
       {parsed.sections.map((s) => (
-        <section key={s.heading} aria-label={s.heading} className="rounded-xl border border-line bg-surface p-3.5 shadow-card">
+        <section key={s.heading} aria-label={s.heading} className="rounded-[22px] border border-line bg-surface p-4 shadow-card">
           <div className="mb-2 flex items-center justify-between gap-2">
             <h3 className="m-0 text-[14px] font-semibold text-ink">{s.heading}</h3>
             {canComment && onStartComment && (
@@ -269,7 +269,7 @@ function PlanVerdictSummary({ verdict }: { verdict: Verdict }) {
   const failed = verdict.checks.filter(checkFailed);
   const passed = verdict.checks.filter((c) => !checkFailed(c) && !c.deferred && c.met !== null);
   return (
-    <details open={!verdict.passed} className="mb-3 rounded-xl border border-line bg-surface px-3.5 py-2 text-[13px] shadow-card">
+    <details open={!verdict.passed} className="mb-3 rounded-[22px] border border-line bg-surface px-4 py-2.5 text-[13px] shadow-card">
       <summary className={`cursor-pointer font-medium ${verdict.passed ? 'text-success' : 'text-danger'}`}>
         {verdict.passed ? 'Double-check passed' : `Double-check failed · ${failed.length} to fix`}
       </summary>

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Button, Card, EmptyState, Field, FilterButton, IconButton, ListCard, Segmented } from '../../ui/index.ts';
+import { Button, Card, EmptyState, FilterButton, IconButton, ListCard, SearchBar, Segmented } from '../../ui/index.ts';
 import type { Category, ItemFeedback, NewsItem, Report, Run } from './api.ts';
 import {
   BookmarkIcon,
@@ -389,7 +389,7 @@ export function FeedTab({
 
         {searchOpen && (
           <div className="w-full">
-            <Field type="search" aria-label="Search items" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search titles, sources, categories…" className="w-full" />
+            <SearchBar label="Search items" value={query} onChange={setQuery} onClear={() => setQuery('')} placeholder="Search titles, sources, categories…" />
           </div>
         )}
       </div>

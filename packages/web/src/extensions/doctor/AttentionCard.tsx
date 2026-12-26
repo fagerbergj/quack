@@ -143,7 +143,7 @@ export function CheckAttentionCard({ check, busy, onRetest, onCleanup, onFixPr, 
   const isFailing = check.status === 'failing';
   const primary = check.actions[0];
   return (
-    <article className="rounded-xl border border-line bg-surface p-4 shadow-card sm:px-4.5">
+    <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
           {`${check.name} · ${GROUP_LABELS[check.group]}`}
@@ -187,7 +187,7 @@ export function SignalAttentionCard({ signal, busy, onDismiss, onFixPr, onViewCh
   const primary = signal.actions.find((a) => a.type !== 'dismiss');
   const seenLabel = `Seen ${signal.occurrenceCount} time${signal.occurrenceCount === 1 ? '' : 's'} · Last seen ${relativeTime(signal.lastSeenAt)}`;
   return (
-    <article className="rounded-xl border border-line bg-surface p-4 shadow-card sm:px-4.5">
+    <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
           {`${signal.source} · ${groupLabelForSignal(signal)}`}

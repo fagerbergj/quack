@@ -159,7 +159,7 @@ function CommentComposer({ picked, onAdd, onCancel }: { picked: PickedElement; o
     setBody('');
   };
   return (
-    <div className="flex flex-col gap-2 rounded-xl border border-accent/40 bg-surface p-3 shadow-card">
+    <div className="flex flex-col gap-2 rounded-[22px] border border-accent/40 bg-surface p-3.5 shadow-card">
       <span className="truncate font-mono text-xs font-semibold text-accent-ink">Pin on {picked.label}</span>
       {picked.snippet && <p className="m-0 truncate text-xs text-muted">“{picked.snippet}”</p>}
       <textarea
@@ -259,7 +259,7 @@ function ApprovalBar({
   const sendLabel = comments.length ? `Send ${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}` : 'Send request';
 
   return (
-    <div className="flex flex-none flex-col gap-2 rounded-xl border border-line bg-surface px-3 py-2 shadow-card sm:px-3.5 sm:py-2.5">
+    <div className="flex flex-none flex-col gap-2 rounded-2xl border border-line bg-surface px-3 py-2 shadow-card sm:px-3.5 sm:py-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
           <p className="m-0 text-[13px] font-semibold text-ink sm:text-sm">{copy.headline}</p>
@@ -396,7 +396,7 @@ function StudioCanvas({
 }) {
   if (html === undefined) return <ContentState what={`v${version}`} {...loaded} />;
   if (showSource) {
-    return <pre className="m-0 overflow-x-auto rounded-xl border border-line bg-surface p-3.5 font-mono text-xs leading-relaxed text-ink shadow-card">{html}</pre>;
+    return <pre className="m-0 overflow-x-auto rounded-[22px] border border-line bg-surface p-4 font-mono text-xs leading-relaxed text-ink shadow-card">{html}</pre>;
   }
   return <MockupFrame html={html} title={titleOf(html, `Mockup v${version}`)} viewport={viewport} theme={theme} commentMode={commentMode} onPick={onPick} minHeight={320} />;
 }
