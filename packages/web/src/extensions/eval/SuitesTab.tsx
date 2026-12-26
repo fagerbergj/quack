@@ -183,7 +183,7 @@ function activeModelIdsForTrack(models: DeploymentModelRow[], track: EvalTrack):
   const ids = models
     .filter((m) => {
       if (NON_EVAL_MODEL_RE.test(m.modelId)) return false;
-      if (track === 'agent' && (m.provider === 'clef' || /^clef\b/i.test(m.modelId))) return false;
+      if (track === 'agent' && (m.provider === 'clef' || m.api === 'systemone' || /^clef\b/i.test(m.modelId))) return false;
       return true;
     })
     .map((m) => m.modelId);
@@ -217,11 +217,18 @@ function suiteSubtitle(
   modelsCurrent: number,
   expectedModels: number,
   staleCount: number,
+  missingCount: number,
 ): string {
   if (!run?.summary) return `${trackLabel(suite.track)} · No hosted runs yet`;
   const who = subjectModel(run.subject) ?? trackLabel(suite.track);
   const coverage = expectedModels > 0 ? `${modelsCurrent}/${expectedModels} current` : `${modelsCurrent} current`;
-  const parts = [coverage, staleCount > 0 ? `${staleCount} stale` : '', `best ${who}`, fmtDuration(run.summary.medianActiveMs)].filter(Boolean);
+  const parts = [
+    coverage,
+    staleCount > 0 ? `${staleCount} stale` : '',
+    missingCount > 0 ? `${missingCount} missing` : '',
+    `best ${who}`,
+    fmtDuration(run.summary.medianActiveMs),
+  ].filter(Boolean);
   return parts.join(' · ');
 }
 
@@ -258,10 +265,14 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
           const allSuiteRuns = runsForSuite(runs, s).filter((r) => r.status === 'completed');
           const hostedRuns = activeIds ? allSuiteRuns.filter((r) => activeIds.has(runModelId(r.subject) ?? '')) : allSuiteRuns;
           const run = standingRun(hostedRuns, latestVer);
-          const modelsCurrent = new Set(hostedRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => runModelId(r.subject) ?? r.id)).size;
+          const currentModelIds = new Set(hostedRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => runModelId(r.subject) ?? r.id));
+          const staleModelIds = new Set(hostedRuns.filter((r) => r.datasetVersion < latestVer && !currentModelIds.has(runModelId(r.subject) ?? r.id)).map((r) => runModelId(r.subject) ?? r.id));
+          const modelsCurrent = currentModelIds.size;
           const expectedModels = activeIds ? activeIds.size : new Set(hostedRuns.map((r) => runModelId(r.subject) ?? r.id)).size;
-          const staleCount = Math.max(0, expectedModels - modelsCurrent);
-          const sub = suiteSubtitle(s, run, modelsCurrent, expectedModels, staleCount);
+          const staleCount = staleModelIds.size;
+          const missingCount = Math.max(0, expectedModels - modelsCurrent - staleCount);
+          const needsRefresh = staleCount + missingCount > 0;
+          const sub = suiteSubtitle(s, run, modelsCurrent, expectedModels, staleCount, missingCount);
           return (
             <li key={s.id} className="flex items-center gap-2 pr-3">
               <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
@@ -271,12 +282,12 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
                     <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
                     <span className="font-mono text-[11px] text-muted">v{latestVer}</span>
                   </span>
-                  <span title={sub} className={`truncate text-xs tabular-nums ${staleCount > 0 && run ? 'text-warning' : 'text-muted'}`}>{sub}</span>
+                  <span title={sub} className={`truncate text-xs tabular-nums ${needsRefresh && run ? 'text-warning' : 'text-muted'}`}>{sub}</span>
                 </span>
                 <ScoreColumn run={run} />
                 <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
               </button>
-              {staleCount > 0 && run && onRerunStale && (
+              {needsRefresh && run && onRerunStale && (
                 <Button size="sm" onClick={() => onRerunStale(s.id)}>Refresh</Button>
               )}
             </li>

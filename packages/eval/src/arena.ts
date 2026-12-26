@@ -114,7 +114,7 @@ export function selectSessionArtifact(
   const tagSet = new Set((evalCase?.tags ?? []).map((t) => t.toLowerCase()));
   const primary = nonEmpty.filter(([k]) => !isSecondaryArtifactKey(k));
   const pool = primary.length > 0 ? primary : nonEmpty;
-  const matched = (preferredKind && nonEmpty.find(([k]) => k === preferredKind))
+  const matched = (preferredKind && pool.find(([k]) => k === preferredKind))
     ?? pool.find(([k]) => isPrimaryUiKey(k))
     ?? pool.find(([k]) => PRIMARY_ARTIFACT_KINDS.has(k.toLowerCase()))
     ?? pool.find(([k]) => tagSet.has(k.toLowerCase()));

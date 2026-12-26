@@ -94,10 +94,12 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
       {isLong ? (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className={`mt-1.5 block w-full cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] leading-snug text-ink-2 ${expanded ? '' : 'line-clamp-2'}`}
+          className="mt-1.5 flex w-full cursor-pointer items-end gap-2 border-0 bg-transparent p-0 text-left text-[13px] leading-snug text-ink-2"
         >
-          {prompt}
+          <span className={`min-w-0 flex-1 ${expanded ? '' : 'line-clamp-2'}`}>{prompt}</span>
+          <span className="flex-none text-[11px] font-medium text-link">{expanded ? 'Less' : 'More'}</span>
         </button>
       ) : (
         <p className="m-0 mt-1.5 text-[13px] leading-snug text-ink-2">{prompt}</p>

@@ -163,11 +163,12 @@ function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisO
       const freshSample = info.samples.find((s) => !usedSamples.has(s.toLowerCase()));
       if (freshSample) usedSamples.add(freshSample.toLowerCase());
       if (tag === 'general' && !freshSample) return [];
-      const fallback = /^too\s+/i.test(tag)
+      const isNegative = /^too\s+/i.test(tag);
+      const fallback = isNegative
         ? `Avoid outputs that are ${tag.toLowerCase()}`
         : `Prefer outputs with ${tag.toLowerCase()}`;
       const text = freshSample
-        ? (tag === 'general' ? freshSample : `${tag} — ${freshSample}`)
+        ? (tag === 'general' ? freshSample : isNegative ? `Avoid ${tag.toLowerCase()} — ${freshSample}` : `${tag} — ${freshSample}`)
         : fallback;
       return [{
         text,

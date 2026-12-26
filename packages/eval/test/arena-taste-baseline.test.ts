@@ -714,7 +714,7 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
       docs: {},
       runs: [],
     },
-    undefined,
+    { body: { artifactKind: 'contract.changes' } } as never,
   );
   assert.equal(picked?.artifactKey, 'contract.spec');
   assert.equal(picked?.rawContent, specJson);
@@ -726,7 +726,7 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
     executeTrial: async (run, trial) => ({ sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, metrics: BASE_METRICS }),
   });
   try {
-    const { ds, suite } = await seedDatasetAndSuite(app, 'taste-dedupe', ['c1', 'c2']);
+    const { ds, suite } = await seedDatasetAndSuite(app, 'taste-dedupe', ['c1', 'c2', 'c3']);
     await req(app, 'POST', '/runs', { track: 'agent', suiteId: suite.id, datasetId: ds.id, name: 'ra', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'qwen-a' } } });
     await req(app, 'POST', '/runs', { track: 'agent', suiteId: suite.id, datasetId: ds.id, name: 'rb', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'qwen-b' } } });
     await app.waitIdle();
@@ -739,6 +739,10 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
     await req(app, 'POST', `/arena/${p2.pairToken}/vote`, {
       score: 0.5, why: 'Lead with the direct answer', tags: [],
     });
+    const p3 = (await req(app, 'POST', '/arena/next', { suiteId: suite.id })).data as BlindPair;
+    await req(app, 'POST', `/arena/${p3.pairToken}/vote`, {
+      score: -0.5, why: 'Packed with four rows of buttons', tags: ['Too cluttered'],
+    });
 
     const job = (await req(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global', suiteId: null } })).data as TasteProfileRefreshJob;
     assert.equal(job.status === 'queued' || job.status === 'running' || job.status === 'completed', true);
@@ -750,6 +754,7 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
     assert.ok(texts.some((t) => t === 'Lead with the direct answer'), `expected raw untagged sample without general: prefix, got ${JSON.stringify(texts)}`);
     assert.ok(!texts.some((t) => t.startsWith('general:')), `unexpected general: prefix in ${JSON.stringify(texts)}`);
     assert.ok(texts.some((t) => /Avoid outputs that are too verbose/i.test(t)), `expected negative phrasing for Too verbose, got ${JSON.stringify(texts)}`);
+    assert.ok(texts.some((t) => t === 'Avoid too cluttered — Packed with four rows of buttons'), `expected negative phrasing with sample, got ${JSON.stringify(texts)}`);
   } finally {
     await app.stop();
   }
