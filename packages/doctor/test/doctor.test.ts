@@ -912,3 +912,29 @@ test('POST /cleanups/preview scans only reclaimable targets, coalesces concurren
     await hTimeout.app.stop();
   }
 });
+
+test('POST /cleanups/:id/confirm tolerates sub-millisecond mtimeMs precision from Linux lstat', async () => {
+  const nowMs = Date.parse('2026-12-26T23:00:00Z');
+  const fractionalMtimeMs = nowMs - 4 * 86_400_000 + 0.8704;
+  const memFs = createMemoryFs({
+    '/data/eval-sessions/run-frac/blob.bin': { size: 6_000_000, mtimeMs: fractionalMtimeMs },
+  });
+  const h = buildTestHarness({ overrides: { dataDir: '/data', storageFs: memFs.fs } });
+  try {
+    const prevRes = await h.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) });
+    assert.equal(prevRes.status, 200);
+    const preview = (await prevRes.json()) as CleanupPreview;
+    assert.equal(preview.targets.length, 1);
+
+    const confRes = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ targetIds: [preview.targets[0]!.id] }),
+    });
+    assert.equal(confRes.status, 200);
+    const confirmed = (await confRes.json()) as { deleted: Array<{ path: string }>; totalBytesReclaimed: number };
+    assert.deepEqual(confirmed.deleted.map((d) => d.path), ['eval-sessions/run-frac']);
+    assert.equal(confirmed.totalBytesReclaimed, 6_000_000);
+  } finally {
+    await h.app.stop();
+  }
+});

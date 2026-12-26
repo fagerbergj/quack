@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, PageHeader } from '../../ui/index.ts';
+import { Button, IconButton, PageHeader, StatusStrip } from '../../ui/index.ts';
 import {
   createDoctorCheckup,
   createDoctorRun,
@@ -44,21 +44,37 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
-function StatusSummaryText({ snapshot }: { snapshot: HealthSnapshot }) {
-  const c = snapshot.counts;
-  const breakdown = `${c.failing} failing, ${c.warning} warning${c.warning === 1 ? '' : 's'}, ${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}, ${c.passing} passing`;
-  if (c.failing + c.warning + c.activeSignals === 0) {
-    return <span title={breakdown}>{`All ${c.passing} checks passing`}</span>;
+function StatusLead({ snapshot, initializing }: { snapshot: HealthSnapshot | null; initializing: boolean }) {
+  if (!snapshot) {
+    return (
+      <span className="inline-flex items-center gap-2">
+        <span className="h-2 w-2 flex-none rounded-full bg-muted" aria-hidden="true" />
+        <span>{initializing ? 'Checking…' : 'Not checked'}</span>
+      </span>
+    );
   }
-  const primary = c.failing > 0
-    ? `${c.failing} failing`
-    : c.warning > 0
-      ? `${c.warning} warning${c.warning === 1 ? '' : 's'}`
-      : `${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}`;
-  return <span title={breakdown}>{primary}</span>;
+  const c = snapshot.counts;
+  const statusMeta = STATUS_STYLE[snapshot.overallStatus];
+  const breakdown = `${c.failing} failing, ${c.warning} warning${c.warning === 1 ? '' : 's'}, ${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}, ${c.passing} passing — checked ${relativeTime(snapshot.checkedAt)}`;
+  const primary = c.failing + c.warning + c.activeSignals === 0
+    ? `All ${c.passing} checks passing`
+    : c.failing > 0
+      ? `${c.failing} failing`
+      : c.warning > 0
+        ? `${c.warning} warning${c.warning === 1 ? '' : 's'}`
+        : `${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}`;
+  return (
+    <span title={breakdown} className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
+      <span className={`inline-flex items-center gap-1.5 font-semibold ${statusMeta.text}`}>
+        <span className={`h-2 w-2 flex-none rounded-full ${statusMeta.dot}`} aria-hidden="true" />
+        <span>{statusMeta.label}</span>
+      </span>
+      <span className="text-muted">{primary}</span>
+    </span>
+  );
 }
 
-function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, onRunChecks, onStartCheckup, onViewTranscript }: {
+function DoctorHeader({ snapshot, initializing, runningChecks, runningCheckup, onRunChecks, onStartCheckup, onViewTranscript }: {
   snapshot: HealthSnapshot | null;
   initializing: boolean;
   runningChecks: boolean;
@@ -67,56 +83,33 @@ function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, o
   onStartCheckup: () => void;
   onViewTranscript: () => void;
 }) {
-  const statusMeta = snapshot ? STATUS_STYLE[snapshot.overallStatus] : null;
   return (
     <>
-      <section aria-label="Overall status" className="flex flex-wrap items-center gap-4 rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3.5">
-          {statusMeta ? (
-            <span className={`inline-flex items-center gap-2 rounded-full border border-line px-3 py-1 text-sm font-semibold whitespace-nowrap ${statusMeta.text}`}>
-              <span className={`h-2 w-2 flex-none rounded-full ${statusMeta.dot}`} aria-hidden="true" />
-              <span>{statusMeta.label}</span>
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-2 rounded-full border border-line px-3 py-1 text-sm font-semibold text-muted">
-              <span className="h-2 w-2 flex-none rounded-full bg-muted" aria-hidden="true" />
-              <span>{initializing ? 'Checking…' : 'Not checked'}</span>
-            </span>
-          )}
-          <p className="m-0 font-medium tabular-nums text-ink">
-            {snapshot ? <StatusSummaryText snapshot={snapshot} /> : (initializing ? 'Preparing initial health snapshot…' : 'Run checks to inspect Quack.')}
-          </p>
-          {snapshot && <p className="m-0 text-[13px] whitespace-nowrap text-muted">{`Checked ${relativeTime(snapshot.checkedAt)}`}</p>}
-        </div>
-        <div className="flex w-full flex-none gap-2 sm:w-auto">
-          <Button variant="secondary" size="md" disabled={runningChecks} onClick={onRunChecks} className="flex-1 sm:flex-none">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={runningChecks ? 'animate-spin' : ''}>
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
-            </svg>
-            <span>Run checks</span>
-          </Button>
-          <Button variant="secondary" size="md" disabled={runningCheckup || !snapshot} onClick={onStartCheckup} className="flex-1 sm:flex-none">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
-            </svg>
-            <span>Checkup</span>
-          </Button>
-        </div>
-      </section>
+      <PageHeader
+        title="Doctor"
+        desktopOnlyTitle
+        lead={<StatusLead snapshot={snapshot} initializing={initializing} />}
+        actions={(
+          <>
+            <IconButton label="Run checks" title="Run checks" size="sm" disabled={runningChecks} onClick={onRunChecks}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={runningChecks ? 'animate-spin' : ''}>
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
+              </svg>
+            </IconButton>
+            <Button variant="secondary" size="sm" disabled={runningCheckup || !snapshot} onClick={onStartCheckup}>
+              Checkup
+            </Button>
+          </>
+        )}
+      />
       {(runningChecks || runningCheckup) && (
-        <div role="status" className="mt-2.5 flex flex-wrap items-center gap-2.5 rounded-2xl border border-line bg-soft px-3.5 py-2.5 text-sm text-ink-2">
-          <span className="h-3.5 w-3.5 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
-          <span>
-            {runningChecks
-              ? 'Running checks…'
-              : 'Checkup in progress — investigating current issues.'}
-          </span>
-          {runningCheckup && (
-            <button type="button" onClick={onViewTranscript} className="focus-ring ml-auto cursor-pointer border-0 bg-transparent p-0 text-sm font-semibold text-link hover:underline">
-              View transcript
-            </button>
-          )}
-        </div>
+        <StatusStrip
+          tone="info"
+          className="mt-3"
+          message={runningChecks ? 'Running checks…' : 'Checkup in progress — investigating current issues.'}
+          actionLabel={runningCheckup ? 'View transcript' : undefined}
+          onAction={runningCheckup ? onViewTranscript : undefined}
+        />
       )}
     </>
   );
@@ -135,7 +128,7 @@ function NeedsAttentionSection({ checks, signals, retestingId, dismissingId, onR
 }) {
   const total = checks.length + signals.length;
   return (
-    <section aria-label="Needs attention" className="mt-7">
+    <section aria-label="Needs attention" className="mt-5">
       <div className="mb-3 flex items-center justify-between gap-3">
         <h2 className="m-0 flex items-center gap-2 font-display text-[17px] text-ink">
           <span>Needs attention</span>
@@ -562,10 +555,8 @@ export function DoctorPage() {
   });
 
   return (
-    <main className="mx-auto max-w-[920px] px-4 pt-6 pb-16 sm:px-6 sm:pt-9">
-      <PageHeader title="Doctor" desktopOnlyTitle className="mb-5" />
-
-      <TopStatusBar
+    <main className="mx-auto max-w-[920px] px-4 pt-3 pb-16 sm:px-6 lg:pt-8">
+      <DoctorHeader
         snapshot={snapshot}
         initializing={initializing}
         runningChecks={runningChecks}
