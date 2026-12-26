@@ -13,6 +13,7 @@ type RunItem = {
   status: string;
   at: string;
   sessionKey?: string;
+  title?: string;
   detail?: string;
   durationMs?: number;
 };
@@ -389,4 +390,25 @@ test('GET /links and GET /rounds support optional cursor pagination and preserve
     const bad = await api('GET', `/rounds?${q}`);
     assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], `rounds ${q}`);
   }
+});
+
+test('event trigger runs persist their rendered title so history never leaks raw templates', async () => {
+  const { svc, api } = await start();
+  await api('PUT', `/${encodeURIComponent('sdlc/pr-review')}`, {
+    agent: 'quack',
+    on: { event: 'github.pr.labeled', match: { label: 'quack:review' } },
+    sessionKey: 'github:{{fullRepo}}#{{number}}',
+    title: 'Review {{fullRepo}}#{{number}}: {{title}}',
+    input: 'Review PR #{{number}}',
+  });
+  await svc.dispatchEvent('', {
+    seq: 1,
+    id: 'gh-1',
+    at: Date.parse('2026-01-01T08:05:00Z'),
+    type: 'github.pr.labeled',
+    data: { label: 'quack:review', fullRepo: 'fagerbergj/quack', number: 2816, title: 'Move design lint' },
+  });
+  const res = await api<{ runs: RunItem[] }>('GET', '/runs');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.runs[0]?.title, 'Review fagerbergj/quack#2816: Move design lint');
 });

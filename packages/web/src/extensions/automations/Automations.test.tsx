@@ -721,7 +721,7 @@ test('History tab fetches /apps/automations/runs, links to session keys, filters
   const history = await screen.findByRole('region', { name: 'Run history' });
   expect(await within(history).findByText('fired')).toBeInTheDocument();
   expect(within(history).getByText('125ms')).toBeInTheDocument();
-  const sessionLink = within(history).getByRole('link', { name: 'briefing:morning' });
+  const sessionLink = within(history).getByRole('link', { name: /briefing:morning/ });
   expect(sessionLink).toHaveAttribute('href', '#/s/briefing%3Amorning');
 
   // Pagination appends older runs.
@@ -733,6 +733,60 @@ test('History tab fetches /apps/automations/runs, links to session keys, filters
   await userEvent.click(within(history).getByRole('button', { name: 'Dropped' }));
   expect(await within(history).findByText('session busy')).toBeInTheDocument();
   expect(runUrls.some((u) => u.includes('status=dropped'))).toBe(true);
+});
+
+test('RunHistory never renders raw {{...}} title templates and links rows cleanly without raw session-key pills', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.startsWith('apps/automations/runs')) {
+      return Response.json({
+        runs: [
+          {
+            automationId: 'sdlc/pr-review',
+            occurrence: 'gh-1',
+            status: 'fired',
+            at: '2026-11-24T09:00:01Z',
+            sessionKey: 'github:fagerbergj/quack#2816',
+            durationMs: 4905,
+          },
+          {
+            automationId: 'sdlc/pr-review',
+            occurrence: 'gh-2',
+            status: 'fired',
+            at: '2026-11-24T08:00:01Z',
+            sessionKey: 'github:fagerbergj/quack#2810',
+            title: 'Review fagerbergj/quack#2810: Old PR',
+            durationMs: 3100,
+          },
+        ],
+      });
+    }
+    return Response.json({
+      automations: [
+        s('sdlc/pr-review', {
+          times: undefined,
+          nextRun: null,
+          title: 'Review {{fullRepo}}#{{number}}: {{title}}',
+          sessionKey: 'github:{{fullRepo}}#{{number}}',
+          on: { event: 'github.pr.labeled' },
+        }),
+      ],
+    });
+  }));
+
+  const rows = [
+    { key: 'github:fagerbergj/quack#2816', agent: 'quack', title: 'Move design lint into sloplint', failures: [] },
+  ] as unknown as Row[];
+  render(<Automations rows={rows} />);
+  const tabs = await screen.findByRole('tablist', { name: 'Automations view' });
+  await userEvent.click(within(tabs).getByRole('tab', { name: 'History' }));
+
+  const history = await screen.findByRole('region', { name: 'Run history' });
+  expect(await within(history).findByText(/Move design lint into sloplint/)).toBeInTheDocument();
+  expect(within(history).getByText('Review fagerbergj/quack#2810: Old PR')).toBeInTheDocument();
+  expect(within(history).queryByText(/\{\{fullRepo\}\}/)).toBeNull();
+  expect(within(history).queryByText('github:fagerbergj/quack#2816')).toBeNull();
+  const prLink = within(history).getByRole('link', { name: /Move design lint into sloplint/ });
+  expect(prLink).toHaveAttribute('href', '#/s/github%3Afagerbergj%2Fquack%232816');
 });
 
 test('TriggerGraph renders desktop canvas (hidden sm:block) and mobile vertical pipeline cards (sm:hidden) that select into the inspector', async () => {

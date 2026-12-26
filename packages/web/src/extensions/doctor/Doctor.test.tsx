@@ -298,4 +298,77 @@ describe('DoctorPage', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('network drop'));
     expect(runBtn).not.toBeDisabled();
   });
+
+  it('lets users cancel while cleanup preview is scanning and groups large target lists by category', async () => {
+    let resolvePreview!: (res: Response) => void;
+    const confirmedTargetIds: string[][] = [];
+    const manyTargets = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        id: `tgt_eval_${i}`,
+        path: `eval-sessions/run-${i}`,
+        kind: 'eval-sessions' as const,
+        bytes: 1_000_000_000,
+        reason: 'Completed evaluation session artifacts',
+      })),
+      {
+        id: 'tgt_work_1',
+        path: 'abc123/workspace',
+        kind: 'session-workdir' as const,
+        bytes: 2_000_000_000,
+        reason: 'Stale workspace from finished session',
+      },
+    ];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = init?.method ?? 'GET';
+      if (url.includes('apps/doctor/status')) return new Response(JSON.stringify(SAMPLE_SNAPSHOT), { status: 200 });
+      if (url.includes('apps/doctor/cleanups/preview') && method === 'POST') {
+        return new Promise<Response>((resolve) => { resolvePreview = resolve; });
+      }
+      if (url.includes('apps/doctor/cleanups/cln_big/confirm') && method === 'POST') {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { targetIds: string[] };
+        confirmedTargetIds.push(body.targetIds);
+        return new Response(JSON.stringify({
+          previewId: 'cln_big',
+          deleted: manyTargets.slice(0, 10),
+          totalBytesReclaimed: 10_000_000_000,
+          completedAt: new Date().toISOString(),
+          check: { ...SAMPLE_SNAPSHOT.checks[1]!, status: 'passing', title: 'Disk usage is healthy', passingDetail: '2.0 GB used' },
+          overallStatus: 'unhealthy',
+          counts: { ...SAMPLE_SNAPSHOT.counts, warning: 0, passing: 3 },
+          checkedAt: new Date().toISOString(),
+        }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    render(<DoctorPage />);
+    await waitFor(() => expect(screen.getByText('Local storage is filling up')).toBeInTheDocument());
+
+    // Open modal and verify Cancel works while scanning.
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
+    const scanningModal = await screen.findByRole('dialog', { name: 'Clean up storage' });
+    fireEvent.click(within(scanningModal).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog', { name: 'Clean up storage' })).not.toBeInTheDocument();
+
+    // Reopen and resolve a large preview -> grouped by category rather than 11 flat hashes.
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
+    const modal = await screen.findByRole('dialog', { name: 'Clean up storage' });
+    resolvePreview(new Response(JSON.stringify({
+      id: 'cln_big',
+      checkId: 'runtime.disk',
+      expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      totalBytes: 12_000_000_000,
+      targets: manyTargets,
+    }), { status: 200 }));
+
+    await waitFor(() => expect(within(modal).getByText(/Completed eval sessions/)).toBeInTheDocument());
+    expect(within(modal).getByText(/Stale session workspaces/)).toBeInTheDocument();
+    // Uncheck stale workspaces group, leave all 10 eval sessions selected, and confirm.
+    fireEvent.click(within(modal).getByRole('checkbox', { name: /Stale session workspaces/ }));
+    fireEvent.click(within(modal).getByRole('button', { name: 'Continue' }));
+    expect(within(modal).getByText('Delete 10 items?')).toBeInTheDocument();
+    fireEvent.click(within(modal).getByRole('button', { name: /Delete selected/ }));
+    await waitFor(() => expect(confirmedTargetIds).toEqual([manyTargets.slice(0, 10).map((t) => t.id)]));
+  });
 });

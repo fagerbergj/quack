@@ -19,7 +19,7 @@ import { isKnownCheckId, runAllChecks, runSingleCheck } from './checks.ts';
 import { createCheckupManager, type CheckupExecutor } from './checkup.ts';
 import { openDoctorDb, type SignalCursor } from './db.ts';
 import { extractStructuredSignal } from './signals.ts';
-import { createCleanupManager, scanStorage, type StorageFs } from './storage.ts';
+import { createCleanupManager, isStorageScanTimeout, scanStorage, type StorageBreakdown, type StorageFs } from './storage.ts';
 import { doctorMcpTools } from './tools.ts';
 import {
   deriveHealth,
@@ -207,6 +207,7 @@ export function createDoctorApp(
   const cleanupMgr = createCleanupManager({ dataDir, fs: overrides.storageFs, now, ttlMs: overrides.cleanupPreviewTtlMs });
 
   let activeRun: Run | undefined;
+  let inflightPreviewScan: Promise<StorageBreakdown> | undefined;
   const runTasks = new Set<Promise<void>>();
   let startupTimer: unknown;
   let stopped = false;
@@ -462,6 +463,26 @@ export function createDoctorApp(
     });
   }
 
+  function scanReclaimableCoalesced(): Promise<StorageBreakdown> {
+    if (inflightPreviewScan) return inflightPreviewScan;
+    const scan = (async () => {
+      const checkCtx = makeCheckCtx();
+      const activeSessions = await getActiveSessionKeys(checkCtx);
+      return scanStorage({
+        dataDir,
+        fs: overrides.storageFs,
+        activeSessionKeys: activeSessions,
+        staleDays: staleWorkdirDays,
+        nowMs: now(),
+        reclaimableOnly: true,
+      });
+    })();
+    inflightPreviewScan = scan;
+    const clear = () => { if (inflightPreviewScan === scan) inflightPreviewScan = undefined; };
+    void scan.then(clear, clear);
+    return scan;
+  }
+
   async function handleCleanupPreview(req: IncomingMessage, res: ServerResponse) {
     const parsed = await readJsonBody(req, res, { optional: true, allowedKeys: ['checkId'] });
     if (!parsed.ok) return;
@@ -471,11 +492,16 @@ export function createDoctorApp(
     const checkId = (parsed.value.checkId as string | undefined)?.trim() || 'runtime.disk';
     if (!isKnownCheckId(checkId)) return sendProblem(res, 404, `Unknown check: ${checkId}`, { code: 'check_not_found' });
     if (checkId !== 'runtime.disk') return sendProblem(res, 422, `Cleanup is not supported for check ${checkId}`, { code: 'cleanup_unsupported' });
-    const checkCtx = makeCheckCtx();
-    const activeSessions = await getActiveSessionKeys(checkCtx);
-    const breakdown = await scanStorage({ dataDir, fs: overrides.storageFs, activeSessionKeys: activeSessions, staleDays: staleWorkdirDays, nowMs: now() });
-    const preview = await cleanupMgr.createPreview(checkId, breakdown);
-    http.send(res, 200, preview);
+    try {
+      const breakdown = await scanReclaimableCoalesced();
+      const preview = await cleanupMgr.createPreview(checkId, breakdown);
+      http.send(res, 200, preview);
+    } catch (err) {
+      if (isStorageScanTimeout(err)) {
+        return sendProblem(res, 504, 'Storage scan timed out; try again shortly.', { code: 'scan_timeout' });
+      }
+      throw err;
+    }
   }
 
   async function handleCleanupConfirm(previewId: string, req: IncomingMessage, res: ServerResponse) {
@@ -485,7 +511,15 @@ export function createDoctorApp(
     if (!targetIds) return sendProblem(res, 422, 'targetIds must be a non-empty array of unique strings.', { code: 'invalid_target_ids' });
     const checkCtx = makeCheckCtx();
     const activeSessions = await getActiveSessionKeys(checkCtx);
-    const outcome = await cleanupMgr.confirm(previewId, targetIds, activeSessions);
+    let outcome: Awaited<ReturnType<typeof cleanupMgr.confirm>>;
+    try {
+      outcome = await cleanupMgr.confirm(previewId, targetIds, activeSessions);
+    } catch (err) {
+      if (isStorageScanTimeout(err)) {
+        return sendProblem(res, 504, 'Storage verification timed out; try again shortly.', { code: 'scan_timeout' });
+      }
+      throw err;
+    }
     if (!outcome.ok) return sendProblem(res, outcome.status, outcome.detail, { code: outcome.code });
     const refreshed = await runSingleCheck('runtime.disk', makeCheckCtx());
     const updated = replaceCheckInSnapshot(refreshed!);

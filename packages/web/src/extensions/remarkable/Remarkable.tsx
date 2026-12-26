@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Row } from '../../sessions.ts';
-import { Badge, Button, EmptyState, IconButton, ListCard, PageHeader, TabBar, type BadgeTone } from '../../ui/index.ts';
+import { Badge, Button, EmptyState, IconButton, ListCard, PageHeader, TabBar, TriStateCheckbox, type BadgeTone } from '../../ui/index.ts';
 import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
 
 type ViewMode = 'folders' | 'attention';
@@ -126,32 +126,6 @@ function collectAttention(entries: Entry[], trail: string[] = []): AttentionItem
   return trail.length === 0
     ? items.sort((a, b) => (ATTENTION_RANK[a.entry.state!] ?? 9) - (ATTENTION_RANK[b.entry.state!] ?? 9))
     : items;
-}
-
-function TriStateCheckbox({ checked, mixed, disabled, label, onChange }: {
-  checked: boolean;
-  mixed: boolean;
-  disabled?: boolean;
-  label: string;
-  onChange: () => void;
-}) {
-  const ref = useRef<HTMLInputElement>(null);
-  // Set synchronously in commit so the DOM never paints unchecked before indeterminate or races MutationObserver.
-  useLayoutEffect(() => {
-    if (ref.current) ref.current.indeterminate = mixed;
-  }, [mixed]);
-  return (
-    <input
-      ref={ref}
-      type="checkbox"
-      checked={mixed ? false : checked}
-      aria-checked={mixed ? 'mixed' : undefined}
-      disabled={disabled}
-      onChange={onChange}
-      aria-label={label}
-      className="size-4 flex-none cursor-pointer accent-accent disabled:cursor-default disabled:opacity-40"
-    />
-  );
 }
 
 function FolderRow({ entry, picked, open, onToggleIds }: {
@@ -579,6 +553,7 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
     <div className="mx-auto flex max-w-3xl flex-col gap-4 px-3 pt-3 pb-28 sm:px-4 lg:max-w-5xl lg:pt-8">
       <PageHeader
         title="reMarkable"
+        desktopOnlyTitle
         lead={tree ? <span className="tabular-nums">{subtitleOf(tree)}</span> : 'Notebooks'}
         actions={
           <IconButton label="Refresh" title="Refresh" size="sm" onClick={() => void reload()}>

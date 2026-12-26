@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PageHeader } from '../../ui/index.ts';
 import {
   createDoctorCheckup,
   createDoctorRun,
@@ -556,10 +557,7 @@ export function DoctorPage() {
 
   return (
     <main className="mx-auto max-w-[920px] px-4 pt-6 pb-16 sm:px-6 sm:pt-9">
-      <div className="mb-5">
-        <h1 className="m-0 font-display text-[26px] leading-tight tracking-tight text-ink sm:text-[28px]">Doctor</h1>
-        <p className="mt-1.5 mb-0 text-[15px] text-ink-2">Health check for Quack, in plain English.</p>
-      </div>
+      <PageHeader title="Doctor" lead="Health check for Quack, in plain English." desktopOnlyTitle className="mb-5" />
 
       <TopStatusBar
         snapshot={snapshot}
