@@ -15,6 +15,7 @@ export type RunRecord = {
   status: string;
   at: string;
   sessionKey?: string;
+  title?: string;
   detail?: string;
   durationMs?: number;
 };

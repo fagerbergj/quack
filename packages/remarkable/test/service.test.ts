@@ -235,6 +235,7 @@ test('a restart resubmits pending items with the same request id and the documen
 
   const second = start();
   const secondUrl = await listen(serveApp(second));
+  await second.start?.();
   await arrivedAtLeast(2);
   assert.deepEqual(requests, ['1', '1'], 'resubmitted with the stored request id');
   held[1](200);
@@ -269,6 +270,7 @@ test('ingest runs at most `concurrency` documents at once, oldest first, and the
 
   const second = start();
   const secondUrl = await listen(serveApp(second));
+  await second.start?.();
   assert.deepEqual(keys, ['remarkable:n2', 'remarkable:n2'], 'after a restart the head of the queue goes first, alone');
   const next = new Promise<void>((resolve) => (onCall = resolve));
   held[1]();
@@ -575,4 +577,51 @@ test('start() survives an initial sync failure without crashing and still arms p
   assert.deepEqual(settingsProblems({ pollIntervalMs: 300_000 }), []);
   assert.ok(settingsProblems({ pollIntervalMs: 5_000 }).some((p) => p.includes('>= 10000')));
   assert.ok(settingsProblems({ unknownKey: true }).some((p) => p.includes('not a remarkable setting')));
+});
+
+test('pending items from a previous run wait for start() instead of calling distributor fetch before server initialization', async () => {
+  const dir = mkdtempSync(`${tmpdir()}/rm-boot-`);
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // First boot queues a document and stops while it is still pending in SQLite.
+  const first = createRemarkableService({
+    dbPath: `${dir}/rm.db`,
+    distributorUrl: 'http://distributor.local',
+    fetch: (async (_url: string, init?: RequestInit) => new Promise<Response>((_res, rej) => {
+      init?.signal?.addEventListener('abort', () => rej(init.signal!.reason));
+    })) as typeof fetch,
+    agent: 'a',
+    client: createRmClient({ url: rm, email: EMAIL, password: PASSWORD }),
+  });
+  const firstUrl = await listen(serveApp(first));
+  await fetch(`${firstUrl}/ingest`, { method: 'POST', body: JSON.stringify({ ids: ['n2'] }) });
+  await first.stop();
+
+  // Second boot mimics packages/distributor/src/main.ts where server is in TDZ until extensions.startAll().
+  let serverReady = false;
+  let callsBeforeStart = 0;
+  const bootFetch = (async () => {
+    if (!serverReady) {
+      callsBeforeStart++;
+      throw new ReferenceError("Cannot access 'server' before initialization");
+    }
+    return new Response('{"status":"done"}');
+  }) as unknown as typeof fetch;
+
+  const second = createRemarkableService({
+    dbPath: `${dir}/rm.db`,
+    distributorUrl: 'http://distributor.local',
+    fetch: bootFetch,
+    agent: 'a',
+    client: createRmClient({ url: rm, email: EMAIL, password: PASSWORD }),
+  });
+  const secondUrl = await listen(serveApp(second));
+  await new Promise((r) => setImmediate(r));
+  assert.equal(callsBeforeStart, 0, 'factory must not hit distributor fetch before start()');
+
+  serverReady = true;
+  await second.start?.();
+  await second.settled();
+  assert.equal((await doc('n2', secondUrl)).state, 'current');
+  await second.stop();
 });

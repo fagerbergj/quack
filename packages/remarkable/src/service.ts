@@ -256,11 +256,12 @@ export function createRemarkableService(config: ServiceConfig): App & { settled(
     }, pollMs);
   };
 
-  queue.pump();
   return {
     handle,
     sync,
     async start() {
+      // Resume persisted pending ingests only after the host server is initialized and listening.
+      queue.pump();
       if (!pollMs || pollMs <= 0) return;
       await sync().catch((err) => console.warn(`remarkable: initial sync failed: ${String(err)}`));
       armPoll();

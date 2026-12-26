@@ -840,3 +840,75 @@ test('runtime.docker probes allowlisted /containers/json with quack.session labe
     await new Promise<void>((r) => gate.close(() => r()));
   }
 });
+
+test('POST /cleanups/preview scans only reclaimable targets, coalesces concurrent scans, and returns 504 on scan timeout without JS tree-walk fallback', async () => {
+  const nowMs = Date.parse('2026-12-24T12:00:00Z');
+  const oldMs = nowMs - 15 * 86_400_000;
+  const activeHash = sessionDirHash('active:session-preview');
+  const staleHash = sessionDirHash('stale:session-preview');
+  const memFs = createMemoryFs({
+    '/data/eval-sessions/run-1/blob.bin': { size: 5_000_000, mtimeMs: oldMs },
+    '/data/eval-blobs/cache.bin': { size: 50_000_000, mtimeMs: oldMs },
+    [`/data/${activeHash}/workspace/live.bin`]: { size: 12_000_000, mtimeMs: oldMs },
+    [`/data/${staleHash}/agent-def/def.json`]: { size: 1_000, mtimeMs: oldMs },
+    [`/data/${staleHash}/workspace/old.bin`]: { size: 4_000_000, mtimeMs: oldMs },
+  });
+
+  const measuredBatches: string[][] = [];
+  let releaseGate!: () => void;
+  const gate = new Promise<void>((r) => { releaseGate = r; });
+  const slowFs: StorageFs = {
+    readdir: (p) => memFs.fs.readdir(p),
+    stat: (p) => memFs.fs.stat(p),
+    rm: (p) => memFs.fs.rm(p),
+    measureDirs: async (paths) => {
+      measuredBatches.push([...paths]);
+      await gate;
+      return new Map(paths.map((p) => [p, p.includes('run-1') ? 5_000_000 : 4_000_000]));
+    },
+  };
+
+  const h = buildTestHarness({
+    runningSessions: ['active:session-preview'],
+    overrides: { dataDir: '/data', storageFs: slowFs },
+  });
+  try {
+    const p1 = h.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) });
+    const p2 = h.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) });
+    await new Promise((r) => setImmediate(r));
+    releaseGate();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    // Concurrent previews must coalesce into one scan.
+    assert.equal(measuredBatches.length, 1);
+    const scanned = measuredBatches[0]!;
+    assert.ok(scanned.includes('/data/eval-sessions/run-1'));
+    assert.ok(scanned.includes(`/data/${staleHash}/workspace`));
+    // Non-reclaimable dirs must not be scanned during preview.
+    assert.ok(!scanned.some((p) => p.includes('eval-blobs') || p.includes(activeHash) || p.includes('agent-def')));
+  } finally {
+    await h.app.stop();
+  }
+
+  // Timeout error from measureDirs must NOT fall back to recursive JS readdir/stat.
+  const walkedDeep: string[] = [];
+  const timeoutErr = Object.assign(new Error('storage scan timed out'), { code: 'ETIMEDOUT', killed: true });
+  const timeoutFs: StorageFs = {
+    readdir: async (p) => {
+      if (p.includes('deep-dir')) walkedDeep.push(p);
+      return memFs.fs.readdir(p);
+    },
+    stat: (p) => memFs.fs.stat(p),
+    rm: (p) => memFs.fs.rm(p),
+    measureDirs: async () => { throw timeoutErr; },
+  };
+  const hTimeout = buildTestHarness({ overrides: { dataDir: '/data', storageFs: timeoutFs } });
+  try {
+    const res = await hTimeout.api('http://doctor/cleanups/preview', { method: 'POST', body: JSON.stringify({ checkId: 'runtime.disk' }) });
+    assert.equal(res.status, 504);
+    assert.equal(walkedDeep.length, 0);
+  } finally {
+    await hTimeout.app.stop();
+  }
+});

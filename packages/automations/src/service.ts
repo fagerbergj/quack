@@ -107,11 +107,11 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
       if (useful) {
         const res = await submitTime(s, newest, atIso);
         if (res.outcome === 'retry') return;
-        store.recordRun(row.id, newest.toISOString(), res.outcome, atIso, { sessionKey, detail: res.detail, durationMs: res.durationMs });
+        store.recordRun(row.id, newest.toISOString(), res.outcome, atIso, { sessionKey, title: s.title, detail: res.detail, durationMs: res.durationMs });
       } else {
-        store.recordRun(row.id, newest.toISOString(), 'missed', atIso, { sessionKey, detail: 'missed deadline' });
+        store.recordRun(row.id, newest.toISOString(), 'missed', atIso, { sessionKey, title: s.title, detail: 'missed deadline' });
       }
-      for (const o of older) store.recordRun(row.id, o.toISOString(), 'missed', atIso, { sessionKey, detail: 'missed deadline' });
+      for (const o of older) store.recordRun(row.id, o.toISOString(), 'missed', atIso, { sessionKey, title: s.title, detail: 'missed deadline' });
     }
     dropIfFinished(row, s);
   }
@@ -142,7 +142,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     const queuedAt = Date.parse(item.at);
     if (!Number.isNaN(queuedAt) && +now() - queuedAt >= PENDING_TTL_MS) {
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString(), { sessionKey: submission.key, detail: 'queued trigger expired' });
+      store.updateRunStatus(item.triggerId, dedupeKey, 'expired', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: 'queued trigger expired' });
       return false;
     }
     const startMs = +now();
@@ -152,13 +152,13 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     if (res.ok) {
       const atIso = now().toISOString();
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, durationMs });
+      store.updateRunStatus(item.triggerId, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(item.triggerId, roundKey, atIso);
       return true;
     }
     if (res.status < 500 && !(await isRetryableConflict(res))) {
       store.deletePending(item.id);
-      store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, detail: `HTTP ${res.status}`, durationMs });
+      store.updateRunStatus(item.triggerId, dedupeKey, 'dropped', now().toISOString(), { sessionKey: submission.key, title: submission.title, detail: `HTTP ${res.status}`, durationMs });
     }
     return false;
   }
@@ -176,7 +176,7 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     const atIso = now().toISOString();
     const durationMs = Math.max(0, +now() - startMs);
     if (res?.ok) {
-      store.recordRun(s.id, dedupeKey, 'fired', atIso, { sessionKey: submission.key, durationMs });
+      store.recordRun(s.id, dedupeKey, 'fired', atIso, { sessionKey: submission.key, title: submission.title, durationMs });
       if (roundKey) store.incrementRound(s.id, roundKey, atIso);
       out.fired++;
       return;
@@ -184,10 +184,10 @@ export function createAutomationsService(config: ServiceConfig): App & { tick():
     const busy = !res || res.status >= 500 || (await isRetryableConflict(res));
     if (busy && (s.whenBusy ?? 'queue') === 'queue') {
       store.enqueuePending(`${s.id}:${dedupeKey}`, s.id, submission.key, { submission, dedupeKey, ...(roundKey && { roundKey }) }, atIso);
-      store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, detail: 'queued while session busy', durationMs });
+      store.recordRun(s.id, dedupeKey, 'queued', atIso, { sessionKey: submission.key, title: submission.title, detail: 'queued while session busy', durationMs });
       out.queued++;
     } else if (busy && s.whenBusy === 'drop') {
-      store.recordRun(s.id, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, detail: 'session busy', durationMs });
+      store.recordRun(s.id, dedupeKey, 'dropped', atIso, { sessionKey: submission.key, title: submission.title, detail: 'session busy', durationMs });
       out.dropped++;
     }
   }

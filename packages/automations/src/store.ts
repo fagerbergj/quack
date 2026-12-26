@@ -5,8 +5,8 @@ export type AutomationRow = { id: string; source: string; def: string; created: 
 export type SessionLink = { linkKey: string; sessionKey: string; meta?: Record<string, unknown>; updated: string };
 export type RoundRow = { triggerId: string; roundKey: string; count: number; updated: string };
 export type PendingTrigger = { id: string; triggerId: string; sessionKey: string; payload: Record<string, unknown>; at: string };
-export type RunMeta = { sessionKey?: string; detail?: string; durationMs?: number };
-export type RunRecord = { automationId: string; occurrence: string; status: string; at: string; sessionKey?: string; detail?: string; durationMs?: number };
+export type RunMeta = { sessionKey?: string; title?: string; detail?: string; durationMs?: number };
+export type RunRecord = { automationId: string; occurrence: string; status: string; at: string; sessionKey?: string; title?: string; detail?: string; durationMs?: number };
 export type RunsCursor = { at: string; automationId: string; occurrence: string };
 export type ListRunsQuery = { automationId?: string; status?: string; limit: number; after?: RunsCursor };
 export type PauseState = { paused: boolean; pausedAt: string | null; reason: string | null };
@@ -26,12 +26,13 @@ export function openAutomationsStore(dbPath: string) {
 
   const runCols = new Set((db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>).map((c) => c.name));
   if (!runCols.has('session_key')) db.exec('ALTER TABLE runs ADD COLUMN session_key TEXT');
+  if (!runCols.has('title')) db.exec('ALTER TABLE runs ADD COLUMN title TEXT');
   if (!runCols.has('detail')) db.exec('ALTER TABLE runs ADD COLUMN detail TEXT');
   if (!runCols.has('duration_ms')) db.exec('ALTER TABLE runs ADD COLUMN duration_ms INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_runs_at ON runs (at DESC, schedule DESC, occurrence DESC)');
 
   const upsertStmt = db.prepare(`INSERT INTO schedules (id, source, def, created) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET def = excluded.def, source = excluded.source`);
-  const recordRunStmt = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at, session_key, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+  const recordRunStmt = db.prepare(`INSERT OR IGNORE INTO runs (schedule, occurrence, status, at, session_key, title, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
 
   function seedConfigJobs(jobs: Record<string, Omit<Automation, 'id'>>, atIso: string) {
     const keep = new Set(Object.keys(jobs));
@@ -63,16 +64,17 @@ export function openAutomationsStore(dbPath: string) {
   const lastOccurrence = (id: string) => (db.prepare(`SELECT MAX(occurrence) AS o FROM runs WHERE schedule = ?`).get(id) as { o: string | null }).o;
   const hasRun = (id: string, occurrence: string) => Boolean(db.prepare('SELECT 1 FROM runs WHERE schedule = ? AND occurrence = ?').get(id, occurrence));
   const recordRun = (id: string, occurrence: string, status: string, at: string, meta?: RunMeta) =>
-    recordRunStmt.run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
+    recordRunStmt.run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.title ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
   const updateRunStatus = (id: string, occurrence: string, status: string, at: string, meta?: RunMeta) =>
-    db.prepare(`INSERT INTO runs (schedule, occurrence, status, at, session_key, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)
+    db.prepare(`INSERT INTO runs (schedule, occurrence, status, at, session_key, title, detail, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(schedule, occurrence) DO UPDATE SET
         status = excluded.status,
         at = excluded.at,
         session_key = COALESCE(excluded.session_key, runs.session_key),
+        title = COALESCE(excluded.title, runs.title),
         detail = excluded.detail,
         duration_ms = COALESCE(excluded.duration_ms, runs.duration_ms)`)
-      .run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
+      .run(id, occurrence, status, at, meta?.sessionKey ?? null, meta?.title ?? null, meta?.detail ?? null, meta?.durationMs ?? null);
 
   function listRuns(q: ListRunsQuery): RunRecord[] {
     const where: string[] = [];
@@ -85,8 +87,8 @@ export function openAutomationsStore(dbPath: string) {
     }
     const clause = where.length ? `WHERE ${where.join(' AND ')}` : '';
     params.push(q.limit);
-    const raw = db.prepare(`SELECT schedule, occurrence, status, at, session_key, detail, duration_ms FROM runs ${clause} ORDER BY at DESC, schedule DESC, occurrence DESC LIMIT ?`).all(...params) as Array<{
-      schedule: string; occurrence: string; status: string; at: string; session_key: string | null; detail: string | null; duration_ms: number | null;
+    const raw = db.prepare(`SELECT schedule, occurrence, status, at, session_key, title, detail, duration_ms FROM runs ${clause} ORDER BY at DESC, schedule DESC, occurrence DESC LIMIT ?`).all(...params) as Array<{
+      schedule: string; occurrence: string; status: string; at: string; session_key: string | null; title: string | null; detail: string | null; duration_ms: number | null;
     }>;
     return raw.map((r) => ({
       automationId: r.schedule,
@@ -94,6 +96,7 @@ export function openAutomationsStore(dbPath: string) {
       status: r.status,
       at: r.at,
       ...(r.session_key && { sessionKey: r.session_key }),
+      ...(r.title && { title: r.title }),
       ...(r.detail && { detail: r.detail }),
       ...(r.duration_ms !== null && { durationMs: r.duration_ms }),
     }));

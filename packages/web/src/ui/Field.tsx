@@ -1,4 +1,4 @@
-import type { InputHTMLAttributes, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from 'react';
+import { useLayoutEffect, useRef, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 
 const CONTROL = 'focus-ring rounded-[10px] border border-line bg-soft px-3 py-1.5 text-[14px] text-ink transition focus:border-accent focus:bg-surface sm:text-[13px]';
 const CONTROL_SIZE = 'min-h-11 sm:min-h-[34px]';
@@ -46,5 +46,33 @@ export function Textarea({ label, hint, grow = true, wrapperClassName = '', clas
     <Labeled label={label} hint={hint} className={wrapperClassName}>
       <textarea {...rest} className={`${CONTROL} ${grow ? 'field-grow' : ''} min-h-20 py-2 ${className}`.trim()} />
     </Labeled>
+  );
+}
+
+/** Checkbox supporting checked, unchecked, and synchronous indeterminate (`mixed`) states. */
+export function TriStateCheckbox({ checked, mixed, disabled, label, onChange, className = 'size-4' }: {
+  checked: boolean;
+  mixed: boolean;
+  disabled?: boolean;
+  label: string;
+  onChange: () => void;
+  className?: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  // Set synchronously in commit so the DOM never paints unchecked before indeterminate or races MutationObserver.
+  useLayoutEffect(() => {
+    if (ref.current) ref.current.indeterminate = mixed;
+  }, [mixed]);
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      checked={mixed ? false : checked}
+      aria-checked={mixed ? 'mixed' : undefined}
+      disabled={disabled}
+      onChange={onChange}
+      aria-label={label}
+      className={`flex-none cursor-pointer accent-accent disabled:cursor-default disabled:opacity-40 ${className}`.trim()}
+    />
   );
 }

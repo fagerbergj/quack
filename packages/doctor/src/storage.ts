@@ -15,9 +15,26 @@ export type StorageFs = {
 
 const DU_TIMEOUT_MS = 60_000;
 const DU_MAX_BUFFER = 16 * 1024 * 1024;
-const DU_BATCH_SIZE = 500;
+const DU_BATCH_SIZE = 128;
+const DU_CONCURRENCY = 4;
+const STAT_CONCURRENCY = 32;
+const RM_CONCURRENCY = 8;
 const SHALLOW_STAT_LIMIT = 128;
 const PRIORITY_CHILD_NAMES = ['metadata.json', 'events.jsonl', 'workspace', 'repo', 'tmp'] as const;
+
+export function isStorageScanTimeout(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; killed?: unknown };
+  return e.killed === true || e.code === 'ETIMEDOUT';
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += limit) {
+    out.push(...await Promise.all(items.slice(i, i + limit).map(fn)));
+  }
+  return out;
+}
 
 function parseDuOutput(stdout: string): Map<string, number> {
   const out = new Map<string, number>();
@@ -32,10 +49,14 @@ function parseDuOutput(stdout: string): Map<string, number> {
 }
 
 function runDuBatch(paths: readonly string[]): Promise<Map<string, number>> {
-  return new Promise((resolvePromise) => {
+  return new Promise((resolvePromise, rejectPromise) => {
     execFile('du', ['-sb', '--', ...paths], { timeout: DU_TIMEOUT_MS, maxBuffer: DU_MAX_BUFFER }, (err, stdout) => {
+      if (err?.killed) {
+        rejectPromise(Object.assign(new Error('Storage scan timed out.'), { code: 'ETIMEDOUT', killed: true }));
+        return;
+      }
       // GNU du exits 1 when a path vanishes mid-scan while still printing the rest.
-      if (err && (err.killed || !stdout)) {
+      if (err && !stdout) {
         resolvePromise(new Map());
         return;
       }
@@ -68,9 +89,11 @@ export const nodeStorageFs: StorageFs = {
     const unique = [...new Set(paths)];
     if (unique.length === 0) return new Map();
     if (unique.length <= DU_BATCH_SIZE) return runDuBatch(unique);
+    const chunks: string[][] = [];
+    for (let i = 0; i < unique.length; i += DU_BATCH_SIZE) chunks.push(unique.slice(i, i + DU_BATCH_SIZE));
+    const batches = await mapLimit(chunks, DU_CONCURRENCY, runDuBatch);
     const out = new Map<string, number>();
-    for (let i = 0; i < unique.length; i += DU_BATCH_SIZE) {
-      const batch = await runDuBatch(unique.slice(i, i + DU_BATCH_SIZE));
+    for (const batch of batches) {
       for (const [k, v] of batch) out.set(k, v);
     }
     return out;
@@ -136,7 +159,8 @@ async function measureDirSizes(fs: StorageFs, paths: readonly string[]): Promise
   if (fs.measureDirs) {
     try {
       measured = await fs.measureDirs(unique);
-    } catch {
+    } catch (err) {
+      if (isStorageScanTimeout(err)) throw err;
       measured = new Map();
     }
   }
@@ -164,32 +188,44 @@ type SessionPlan =
   | { kind: 'stale'; name: string; fileBytes: number; dirPaths: string[]; reclaimable: Array<{ sub: string; path: string; mtimeMs: number }> };
 type OtherEntryPlan = { name: string; path: string; isDirectory: boolean; fileBytes: number; mtimeMs: number };
 
-async function planEvalSessions(fs: StorageFs, dataDir: string, dirsToMeasure: string[]): Promise<EvalEntryPlan[]> {
+async function planEvalSessions(
+  fs: StorageFs,
+  dataDir: string,
+  activeHashes: ReadonlySet<string>,
+  reclaimableOnly: boolean,
+  dirsToMeasure: string[],
+): Promise<EvalEntryPlan[]> {
   const evalRoot = join(dataDir, 'eval-sessions');
-  const entries = await fs.readdir(evalRoot);
-  const plans: EvalEntryPlan[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory) continue;
+  const entries = (await fs.readdir(evalRoot)).filter((e) => e.isDirectory && (!reclaimableOnly || !activeHashes.has(e.name)));
+  return mapLimit(entries, STAT_CONCURRENCY, async (entry) => {
     const dirPath = join(evalRoot, entry.name);
     dirsToMeasure.push(dirPath);
-    plans.push({ name: entry.name, path: dirPath, mtimeMs: await shallowNewestMtimeMs(fs, dirPath) });
-  }
-  return plans;
+    return { name: entry.name, path: dirPath, mtimeMs: await shallowNewestMtimeMs(fs, dirPath) };
+  });
 }
 
-async function planStaleSession(fs: StorageFs, name: string, sessionPath: string, children: readonly DirEntry[], dirsToMeasure: string[]): Promise<SessionPlan> {
+async function planStaleSession(
+  fs: StorageFs,
+  name: string,
+  sessionPath: string,
+  children: readonly DirEntry[],
+  reclaimableOnly: boolean,
+  dirsToMeasure: string[],
+): Promise<SessionPlan> {
   let fileBytes = 0;
   const dirPaths: string[] = [];
   const reclaimable: Array<{ sub: string; path: string; mtimeMs: number }> = [];
   for (const child of children) {
     const childPath = join(sessionPath, child.name);
     if (child.isDirectory) {
+      const isReclaimable = RECLAIMABLE_SUBDIRS.has(child.name);
+      if (reclaimableOnly && !isReclaimable) continue;
       dirPaths.push(childPath);
       dirsToMeasure.push(childPath);
-      if (RECLAIMABLE_SUBDIRS.has(child.name)) {
+      if (isReclaimable) {
         reclaimable.push({ sub: child.name, path: childPath, mtimeMs: await shallowNewestMtimeMs(fs, childPath) });
       }
-    } else {
+    } else if (!reclaimableOnly) {
       const st = await fs.stat(childPath);
       if (st) fileBytes += st.size;
     }
@@ -203,44 +239,50 @@ async function planSessionDirs(
   topEntries: readonly DirEntry[],
   activeHashes: ReadonlySet<string>,
   cutoffMs: number,
+  reclaimableOnly: boolean,
   dirsToMeasure: string[],
 ): Promise<SessionPlan[]> {
-  const plans: SessionPlan[] = [];
-  for (const entry of topEntries) {
-    if (!entry.isDirectory || !SESSION_DIR_RE.test(entry.name)) continue;
+  const sessionEntries = topEntries.filter((e) => e.isDirectory && SESSION_DIR_RE.test(e.name));
+  const planned = await mapLimit(sessionEntries, STAT_CONCURRENCY, async (entry): Promise<SessionPlan | undefined> => {
     const sessionPath = join(dataDir, entry.name);
     if (activeHashes.has(entry.name)) {
+      if (reclaimableOnly) return undefined;
       dirsToMeasure.push(sessionPath);
-      plans.push({ kind: 'whole', path: sessionPath });
-      continue;
+      return { kind: 'whole', path: sessionPath };
     }
     const children = await fs.readdir(sessionPath);
     const newestMtimeMs = await shallowNewestMtimeMs(fs, sessionPath, children);
     if (newestMtimeMs > cutoffMs) {
+      if (reclaimableOnly) return undefined;
       dirsToMeasure.push(sessionPath);
-      plans.push({ kind: 'whole', path: sessionPath });
-      continue;
+      return { kind: 'whole', path: sessionPath };
     }
-    plans.push(await planStaleSession(fs, entry.name, sessionPath, children, dirsToMeasure));
-  }
-  return plans;
+    return planStaleSession(fs, entry.name, sessionPath, children, reclaimableOnly, dirsToMeasure);
+  });
+  return planned.filter((p): p is SessionPlan => p !== undefined);
 }
 
-async function planOtherEntries(fs: StorageFs, dataDir: string, topEntries: readonly DirEntry[], dirsToMeasure: string[]): Promise<OtherEntryPlan[]> {
-  const plans: OtherEntryPlan[] = [];
-  for (const entry of topEntries) {
-    if (entry.name === 'eval-sessions' || (entry.isDirectory && SESSION_DIR_RE.test(entry.name))) continue;
+async function planOtherEntries(
+  fs: StorageFs,
+  dataDir: string,
+  topEntries: readonly DirEntry[],
+  reclaimableOnly: boolean,
+  dirsToMeasure: string[],
+): Promise<OtherEntryPlan[]> {
+  const candidates = topEntries.filter((entry) => {
+    if (entry.name === 'eval-sessions' || (entry.isDirectory && SESSION_DIR_RE.test(entry.name))) return false;
+    return !reclaimableOnly || (entry.isDirectory && OTHER_RECLAIMABLE_DIRS.has(entry.name));
+  });
+  return mapLimit(candidates, STAT_CONCURRENCY, async (entry): Promise<OtherEntryPlan> => {
     const entryPath = join(dataDir, entry.name);
     if (entry.isDirectory) {
       dirsToMeasure.push(entryPath);
       const mtimeMs = OTHER_RECLAIMABLE_DIRS.has(entry.name) ? await shallowNewestMtimeMs(fs, entryPath) : 0;
-      plans.push({ name: entry.name, path: entryPath, isDirectory: true, fileBytes: 0, mtimeMs });
-    } else {
-      const st = await fs.stat(entryPath);
-      plans.push({ name: entry.name, path: entryPath, isDirectory: false, fileBytes: st?.size ?? 0, mtimeMs: st?.mtimeMs ?? 0 });
+      return { name: entry.name, path: entryPath, isDirectory: true, fileBytes: 0, mtimeMs };
     }
-  }
-  return plans;
+    const st = await fs.stat(entryPath);
+    return { name: entry.name, path: entryPath, isDirectory: false, fileBytes: st?.size ?? 0, mtimeMs: st?.mtimeMs ?? 0 };
+  });
 }
 
 function summarizeEvalSessions(plans: readonly EvalEntryPlan[], sizes: ReadonlyMap<string, number>, activeHashes: ReadonlySet<string>) {
@@ -300,6 +342,7 @@ export async function scanStorage(opts: {
   activeSessionKeys: readonly string[];
   staleDays: number;
   nowMs: number;
+  reclaimableOnly?: boolean;
 }): Promise<StorageBreakdown> {
   if (!opts.dataDir) {
     return { totalBytes: 0, evalSessionsBytes: 0, staleWorkdirBytes: 0, otherReclaimableBytes: 0, reclaimableBytes: 0, targets: [] };
@@ -307,12 +350,13 @@ export async function scanStorage(opts: {
   const fs = opts.fs ?? nodeStorageFs;
   const activeHashes = new Set(opts.activeSessionKeys.map(sessionDirHash));
   const cutoffMs = opts.nowMs - opts.staleDays * 86_400_000;
+  const reclaimableOnly = opts.reclaimableOnly === true;
   const topEntries = await fs.readdir(opts.dataDir);
   const dirsToMeasure: string[] = [];
   const [evalPlans, sessionPlans, otherPlans] = await Promise.all([
-    planEvalSessions(fs, opts.dataDir, dirsToMeasure),
-    planSessionDirs(fs, opts.dataDir, topEntries, activeHashes, cutoffMs, dirsToMeasure),
-    planOtherEntries(fs, opts.dataDir, topEntries, dirsToMeasure),
+    planEvalSessions(fs, opts.dataDir, activeHashes, reclaimableOnly, dirsToMeasure),
+    planSessionDirs(fs, opts.dataDir, topEntries, activeHashes, cutoffMs, reclaimableOnly, dirsToMeasure),
+    planOtherEntries(fs, opts.dataDir, topEntries, reclaimableOnly, dirsToMeasure),
   ]);
   const sizes = await measureDirSizes(fs, dirsToMeasure);
   const evalRes = summarizeEvalSessions(evalPlans, sizes, activeHashes);
@@ -421,10 +465,14 @@ export function createCleanupManager(opts: {
       if (!check.ok) return check;
       resolved.push({ target, absPath: check.absPath });
     }
-    const sizes = await measureDirSizes(fs, resolved.map((r) => r.absPath));
-    for (const { target, absPath } of resolved) {
+    const [sizes, mtimes] = await Promise.all([
+      measureDirSizes(fs, resolved.map((r) => r.absPath)),
+      mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(fs, absPath)),
+    ]);
+    for (let i = 0; i < resolved.length; i++) {
+      const { target, absPath } = resolved[i]!;
       const bytes = sizes.get(absPath) ?? 0;
-      const mtimeMs = await shallowNewestMtimeMs(fs, absPath);
+      const mtimeMs = mtimes[i] ?? 0;
       if (fingerprintChanged(bytes, mtimeMs, entry.fingerprints.get(target.id))) {
         return { ok: false, code: 'preview_stale', detail: `Target ${target.path} changed since preview; refresh preview and try again.` };
       }
@@ -443,7 +491,7 @@ export function createCleanupManager(opts: {
     const deleted: CleanupTarget[] = [];
     const failed: CleanupFailure[] = [];
     let totalBytesReclaimed = 0;
-    for (const target of check.selected) {
+    await mapLimit(check.selected, RM_CONCURRENCY, async (target) => {
       const absPath = safeResolveWithin(opts.dataDir!, target.path)!;
       try {
         await fs.rm(absPath);
@@ -452,7 +500,7 @@ export function createCleanupManager(opts: {
       } catch (err) {
         failed.push({ id: target.id, reason: err instanceof Error ? err.message : String(err) });
       }
-    }
+    });
     return { ok: true, deleted, failed, totalBytesReclaimed };
   }
 
