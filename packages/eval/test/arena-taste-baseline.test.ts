@@ -696,3 +696,66 @@ test('Vision/defect cases tagged ui with prose output render as text analysis, n
     await app.stop();
   }
 });
+
+test('selectSessionArtifact ignores secondary contract.changes audit JSON and Taste synthesis dedupes multi-tag votes cleanly', async () => {
+  const { selectSessionArtifact } = await import('../src/arena.ts');
+  const specJson = JSON.stringify({ kind: 'rest', title: 'Sessions API', version: 1, intent: { purpose: 'Manage sessions' }, document: { openapi: '3.1.0', paths: {} }, choices: [] });
+  const changesJson = JSON.stringify({ entries: [{ changeHash: 'abc123', summary: 'internal audit' }] });
+  const picked = selectSessionArtifact(
+    {
+      inputs: [],
+      outcome: { status: 'done', answer: '' },
+      turns: 2,
+      usage: { input: 0, output: 0, cacheRead: 0 },
+      artifacts: {
+        'contract.changes': [{ version: 1, content: changesJson } as never],
+        'contract.spec': [{ version: 1, content: specJson } as never],
+      },
+      docs: {},
+      runs: [],
+    },
+    { body: { artifactKind: 'contract.changes' } } as never,
+  );
+  assert.equal(picked?.artifactKey, 'contract.spec');
+  assert.equal(picked?.rawContent, specJson);
+  assert.doesNotMatch(picked?.rawContent ?? '', /### contract\.changes/);
+
+  // Taste synthesis deduplicates a single vote's `why` across tags, avoids inverted "Prefer ... Too verbose", and drops `general: `.
+  const app = createEvalApp(makeCtx(), {
+    readAbOutput: async (k) => `Response text for ${k}`,
+    executeTrial: async (run, trial) => ({ sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, metrics: BASE_METRICS }),
+  });
+  try {
+    const { ds, suite } = await seedDatasetAndSuite(app, 'taste-dedupe', ['c1', 'c2', 'c3']);
+    await req(app, 'POST', '/runs', { track: 'agent', suiteId: suite.id, datasetId: ds.id, name: 'ra', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'qwen-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', suiteId: suite.id, datasetId: ds.id, name: 'rb', subject: { track: 'agent', agent: 'writer', model: { provider: 'local', modelId: 'qwen-b' } } });
+    await app.waitIdle();
+
+    const p1 = (await req(app, 'POST', '/arena/next', { suiteId: suite.id })).data as BlindPair;
+    await req(app, 'POST', `/arena/${p1.pairToken}/vote`, {
+      score: -1, why: 'Too much jargony nonsense in B', tags: ['Clearer', 'Too verbose'],
+    });
+    const p2 = (await req(app, 'POST', '/arena/next', { suiteId: suite.id })).data as BlindPair;
+    await req(app, 'POST', `/arena/${p2.pairToken}/vote`, {
+      score: 0.5, why: 'Lead with the direct answer', tags: [],
+    });
+    const p3 = (await req(app, 'POST', '/arena/next', { suiteId: suite.id })).data as BlindPair;
+    await req(app, 'POST', `/arena/${p3.pairToken}/vote`, {
+      score: -0.5, why: 'Packed with four rows of buttons', tags: ['Too cluttered'],
+    });
+
+    const job = (await req(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global', suiteId: null } })).data as TasteProfileRefreshJob;
+    assert.equal(job.status === 'queued' || job.status === 'running' || job.status === 'completed', true);
+    await app.waitIdle();
+
+    const profile = (await req(app, 'GET', '/taste-profile?scope=global')).data as TasteProfile;
+    const texts = profile.traits.map((t) => t.text);
+    assert.equal(texts.filter((t) => t.includes('Too much jargony nonsense')).length, 1);
+    assert.ok(texts.some((t) => t === 'Lead with the direct answer'), `expected raw untagged sample without general: prefix, got ${JSON.stringify(texts)}`);
+    assert.ok(!texts.some((t) => t.startsWith('general:')), `unexpected general: prefix in ${JSON.stringify(texts)}`);
+    assert.ok(texts.some((t) => /Avoid outputs that are too verbose/i.test(t)), `expected negative phrasing for Too verbose, got ${JSON.stringify(texts)}`);
+    assert.ok(texts.some((t) => t === 'Avoid too cluttered — Packed with four rows of buttons'), `expected negative phrasing with sample, got ${JSON.stringify(texts)}`);
+  } finally {
+    await app.stop();
+  }
+});

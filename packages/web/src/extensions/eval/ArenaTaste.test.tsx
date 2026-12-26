@@ -5,6 +5,7 @@ import { AbDiffPanel } from './AbDiffPanel.tsx';
 import { ArenaTab } from './ArenaTab.tsx';
 import { extractArenaFocus, inferArtifactKind } from './arena-slices.ts';
 import { Evals } from './Evals.tsx';
+import { SuiteScorecard } from './SuitesTab.tsx';
 
 describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI', () => {
   useHarness(() => ({
@@ -195,6 +196,10 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(await screen.findByRole('tab', { name: /Taste Profile/ }));
 
     expect(await screen.findByText('Profile v4')).toBeInTheDocument();
+    // Scope uses a single Select dropdown (never a multi-button scope tablist) and traits use ActionMenu.
+    expect(screen.getByLabelText('Profile scope')).toBeInTheDocument();
+    expect(screen.queryByRole('tablist', { name: 'Profile scope' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Actions for Calm UI over clutter' })).toBeInTheDocument();
     expect(screen.getByText(/3 new Arena votes since v4/)).toBeInTheDocument();
     expect(screen.getByText('Calm UI over clutter')).toBeInTheDocument();
 
@@ -202,7 +207,9 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
     expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
 
-    // Judge alignment shows baseline vs taste-aligned kappa comparison.
+    // Judge alignment disclosure shows summary match % / kappa and baseline vs taste-aligned comparison.
+    expect(screen.getByText('Judge alignment')).toBeInTheDocument();
+    expect(screen.getByText('81% match · κ 0.62')).toBeInTheDocument();
     expect(screen.getByText('Baseline — no profile')).toBeInTheDocument();
     expect(screen.getByText('Taste-aligned — with profile')).toBeInTheDocument();
     expect(screen.getByText('0.18')).toBeInTheDocument();
@@ -587,5 +594,32 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(screen.getByRole('button', { name: /Submit vote/ }));
     expect(await screen.findByText(/Vote recorded/i)).toBeInTheDocument();
     expect(screen.getByText(/Model A — local\/sonnet/)).toBeInTheDocument();
+  });
+
+  test('SuiteScorecard excludes systemone/embed models from agent coverage and separates stale vs missing models', () => {
+    render(
+      <SuiteScorecard
+        suites={[{ id: 's-1', name: 'research-core', track: 'agent', datasetId: 'ds-1', datasetVersion: 'latest', defaultRepeat: 1, createdAt: '2026-12-01T00:00:00Z' }]}
+        datasets={[{ id: 'ds-1', name: 'research', track: 'agent', description: '', latestVersion: 2, draftCount: 0, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-02T00:00:00Z' }]}
+        models={[
+          { provider: 'local', modelId: 'model-a', contextWindow: 262144 },
+          { provider: 'local', modelId: 'model-b', contextWindow: 262144 },
+          { provider: 'local', modelId: 'model-c', contextWindow: 262144 },
+          { provider: 'local', modelId: 'decision-clf', api: 'systemone', contextWindow: 16384 },
+          { provider: 'local', modelId: 'qwen3-embed', contextWindow: 8192 },
+        ]}
+        runs={[
+          { id: 'r-cur', track: 'agent', suiteId: 's-1', name: 'cur', status: 'completed', gitSha: 'a1', subject: { track: 'agent', agent: 'research', model: { provider: 'local', modelId: 'model-a' } }, datasetId: 'ds-1', datasetVersion: 2, repeat: 1, isBaseline: false, summary: { totalTrials: 4, completedTrials: 4, failedTrials: 0, passedTrials: 4, passRate: 1, meanScore: 0.9, medianActiveMs: 5000, p90ActiveMs: 6000, medianJudgeMs: 0, totalCostUsd: 0.01, totalRequests: 4 }, createdAt: '2026-12-02T00:00:00Z' },
+          { id: 'r-stale', track: 'agent', suiteId: 's-1', name: 'old', status: 'completed', gitSha: 'a0', subject: { track: 'agent', agent: 'research', model: { provider: 'local', modelId: 'model-b' } }, datasetId: 'ds-1', datasetVersion: 1, repeat: 1, isBaseline: false, summary: { totalTrials: 4, completedTrials: 4, failedTrials: 0, passedTrials: 3, passRate: 0.75, meanScore: 0.8, medianActiveMs: 6000, p90ActiveMs: 7000, medianJudgeMs: 0, totalCostUsd: 0.01, totalRequests: 4 }, createdAt: '2026-12-01T00:00:00Z' },
+          { id: 'r-sys', track: 'agent', suiteId: 's-1', name: 'sys', status: 'completed', gitSha: 'a1', subject: { track: 'agent', agent: 'research', model: { provider: 'local', modelId: 'decision-clf' } }, datasetId: 'ds-1', datasetVersion: 2, repeat: 1, isBaseline: false, summary: { totalTrials: 4, completedTrials: 4, failedTrials: 0, passedTrials: 4, passRate: 1, meanScore: 0.99, medianActiveMs: 100, p90ActiveMs: 100, medianJudgeMs: 0, totalCostUsd: 0, totalRequests: 4 }, createdAt: '2026-12-02T00:00:00Z' },
+        ]}
+        onOpen={() => {}}
+        onRerunStale={() => {}}
+      />,
+    );
+
+    // 3 hosted agent models (decision-clf systemone + qwen3-embed excluded): 1 current, 1 stale, 1 missing; best is model-a (never decision-clf).
+    expect(screen.getByText('1/3 current · 1 stale · 1 missing · best model-a · 5.0s')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
   });
 });
