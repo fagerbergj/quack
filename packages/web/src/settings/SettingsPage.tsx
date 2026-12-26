@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Badge, Button, Card, PageHeader, Select } from '../ui/index.ts';
+import { Badge, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
 import { errMsg, getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
 import { ExtensionsSection } from './ExtensionsSection.tsx';
 import { GeneralSection } from './GeneralSection.tsx';
@@ -197,13 +197,12 @@ function SettingsSearchBar({
   const trimmed = search.trim();
   return (
     <div className="relative min-w-0">
-      <input
-        type="search"
-        aria-label="Search settings"
+      <SearchBar
+        label="Search settings"
         value={search}
-        onChange={(e) => onSearch(e.target.value)}
+        onChange={onSearch}
+        onClear={() => onSearch('')}
         placeholder="Search settings, extensions, providers, or env vars…"
-        className="focus-ring min-h-11 w-full rounded-xl border border-line bg-surface px-3.5 text-[14px] text-ink shadow-card placeholder:text-muted sm:min-h-[38px] sm:text-[13.5px]"
       />
       {trimmed && (
         <Card padding="none" className="mt-1.5 overflow-hidden">

@@ -65,7 +65,7 @@ function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, o
   const statusMeta = snapshot ? STATUS_STYLE[snapshot.overallStatus] : null;
   return (
     <>
-      <section aria-label="Overall status" className="flex flex-wrap items-center gap-4 rounded-xl border border-line bg-surface p-4 shadow-card sm:px-4.5">
+      <section aria-label="Overall status" className="flex flex-wrap items-center gap-4 rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3.5">
           {statusMeta ? (
             <span className={`inline-flex items-center gap-2 rounded-full border border-line px-3 py-1 text-sm font-semibold whitespace-nowrap ${statusMeta.text}`}>
@@ -109,7 +109,7 @@ function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, o
         </div>
       </section>
       {(runningChecks || runningCheckup) && (
-        <div role="status" className="mt-2.5 flex flex-wrap items-center gap-2.5 rounded-[9px] border border-line bg-soft px-3.5 py-2.5 text-sm text-ink-2">
+        <div role="status" className="mt-2.5 flex flex-wrap items-center gap-2.5 rounded-2xl border border-line bg-soft px-3.5 py-2.5 text-sm text-ink-2">
           <span className="h-3.5 w-3.5 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
           <span>
             {runningChecks
@@ -147,7 +147,7 @@ function NeedsAttentionSection({ checks, signals, retestingId, dismissingId, onR
         </h2>
       </div>
       {total === 0 ? (
-        <div className="rounded-xl border border-line bg-surface px-6 py-9 text-center shadow-card">
+        <div className="rounded-[22px] border border-line bg-surface px-6 py-9 text-center shadow-card">
           <span className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-success-bg text-success">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M4 12.5 9.5 18 20 6.5" />
@@ -188,14 +188,14 @@ function PassingChecksAccordion({ checks, expanded, retestingId, onToggle, onRet
         aria-expanded={expanded}
         aria-controls="doctor-healthy-groups"
         onClick={onToggle}
-        className="focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-line bg-surface px-4.5 py-3.5 text-left text-[15px] font-semibold tabular-nums text-ink shadow-card transition hover:bg-soft"
+        className="focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[22px] border border-line bg-surface px-4.5 py-3.5 text-left text-[15px] font-semibold tabular-nums text-ink shadow-card transition hover:bg-soft"
       >
         <Chevron open={expanded} />
         <span>{`${passingCount} checks passing · ${skippedCount} skipped`}</span>
         <span className="ml-auto text-[13.5px] font-medium whitespace-nowrap text-muted">4 groups</span>
       </button>
       {expanded && (
-        <div id="doctor-healthy-groups" className="mt-3 rounded-xl border border-line bg-surface px-4.5 pt-1.5 pb-3 shadow-card">
+        <div id="doctor-healthy-groups" className="mt-3 rounded-[22px] border border-line bg-surface px-4.5 pt-1.5 pb-3 shadow-card">
           {GROUP_ORDER.map((group) => {
             const rows = checks.filter((c) => c.group === group && (c.status === 'passing' || c.status === 'skipped'));
             if (rows.length === 0) return null;
@@ -259,7 +259,7 @@ function SignalHistoryAccordion({ expanded, items, loading, hasMore, onToggle, o
         {items.length > 0 && <span className="font-medium text-muted">{`· ${items.length}`}</span>}
       </button>
       {expanded && (
-        <div id="doctor-signal-history" className="mt-1 rounded-xl border border-line bg-surface px-4.5 py-2 shadow-card">
+        <div id="doctor-signal-history" className="mt-1 rounded-[22px] border border-line bg-surface px-4.5 py-2 shadow-card">
           {loading && items.length === 0 ? (
             <p className="py-2 text-sm text-muted">Loading signal history…</p>
           ) : items.length === 0 ? (

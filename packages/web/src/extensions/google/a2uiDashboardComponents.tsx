@@ -164,7 +164,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
   }
 
   return (
-    <article className={`flex flex-col gap-2.5 rounded-xl border border-line bg-surface p-3.5 shadow-card transition ${triage === 'read' ? 'opacity-75' : ''}`}>
+    <article className={`flex flex-col gap-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card transition ${triage === 'read' ? 'opacity-75' : ''}`}>
       <div className="flex items-start gap-3">
         <span aria-hidden="true" className="mt-0.5 flex h-8 w-8 flex-none items-center justify-center rounded-full border border-line bg-soft text-[11px] font-semibold tracking-tight text-ink-2">
           {initialsOf(sender)}
@@ -220,7 +220,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
     const tone = asTone(p.tone);
     const detail = strProp(p.detail);
     return (
-      <div className="flex min-w-0 flex-col gap-0.5 rounded-xl border border-line bg-surface px-3.5 py-2.5 shadow-card">
+      <div className="flex min-w-0 flex-col gap-0.5 rounded-[22px] border border-line bg-surface px-4 py-3 shadow-card">
         <div className="flex items-center gap-1.5">
           <span aria-hidden="true" className={`h-1.5 w-1.5 flex-none rounded-full ${TONE_BG[tone]}`} />
           <span className="truncate text-[11px] font-semibold tracking-wider text-muted uppercase">{strProp(p.label)}</span>
@@ -242,7 +242,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
     const body = strProp(p.body);
     const childId = strProp(p.child);
     return (
-      <div className={`flex flex-col gap-2 rounded-xl border px-3.5 py-3 ${style.wrap}`}>
+      <div className={`flex flex-col gap-2 rounded-2xl border px-3.5 py-3 ${style.wrap}`}>
         <div className="flex items-start gap-2.5">
           <span className="mt-0.5"><SvgIcon path={style.path} className={style.icon} /></span>
           <div className="min-w-0 flex-1">
@@ -264,7 +264,7 @@ export function buildQuackDashboardComponents(schemaCatalog: CatalogApi, renderC
     const badge = strProp(p.badge);
     const childId = strProp(p.child);
     return (
-      <article className="flex flex-col gap-2 rounded-xl border border-line bg-surface p-3.5 shadow-card sm:flex-row sm:items-start sm:gap-3.5">
+      <article className="flex flex-col gap-2 rounded-[22px] border border-line bg-surface p-4 shadow-card sm:flex-row sm:items-start sm:gap-3.5">
         <div className="flex items-baseline justify-between gap-2 sm:w-28 sm:flex-none sm:flex-col sm:gap-0.5">
           <span className={`text-xs font-semibold tracking-tight ${tone === 'accent' ? 'text-accent-ink' : tone === 'warning' ? 'text-warning' : tone === 'danger' ? 'text-danger' : 'text-ink'}`}>
             {strProp(p.day)}

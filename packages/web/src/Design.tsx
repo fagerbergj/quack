@@ -123,7 +123,13 @@ export function Design() {
 
       <Section title="Tabs, search & filters">
         <Card className="flex flex-col gap-3">
-          <div className="flex items-center gap-1.5">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setLastAction(`Search: ${query}`);
+            }}
+            className="flex items-center gap-1.5"
+          >
             <SearchBar
               label="Search specimen"
               placeholder="Search items…"
@@ -133,7 +139,7 @@ export function Design() {
               submitMode
             />
             <FilterButton open={filterOpen} activeCount={flagged ? 1 : 0} onToggle={() => setFilterOpen((v) => !v)} />
-          </div>
+          </form>
           <TabBar
             label="Specimen tabs"
             value={tab}

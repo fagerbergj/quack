@@ -3,7 +3,7 @@ import { listTargets, type AgentSummary, type WorkflowSummary } from '../../api.
 import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } from '../../extension.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Badge, Button, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, SearchBar, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteAutomation, getTriggerCatalog, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type TriggerCatalog } from './api.ts';
 import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
@@ -522,7 +522,7 @@ function AutomationsFilterPanel({
   onGroup: (v: string) => void;
 }) {
   return (
-    <div className="flex flex-col gap-2.5 rounded-xl border border-line bg-surface p-3 shadow-card">
+    <div className="flex flex-col gap-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card">
       <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-2">
         <span className="w-16 flex-none text-[11px] font-medium tracking-wider text-muted uppercase">Type</span>
         <div role="group" aria-label="Automation type" className="flex flex-wrap items-center gap-1.5">
@@ -590,26 +590,19 @@ function AutomationsToolbar({
   const activeFilterCount = Number(typeFilter !== 'all') + Number(statusFilter !== 'all') + Number(activeGroup !== 'all');
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <div className="focus-ring flex min-h-10 min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-3 shadow-card sm:min-h-[36px]">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
-            <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            type="search"
-            aria-label="Search automations"
-            placeholder="Search schedules and triggers…"
-            value={search}
-            onChange={(e) => onSearch(e.target.value)}
-            className="min-w-0 flex-1 border-0 bg-transparent text-[13.5px] text-ink outline-none placeholder:text-muted [&::-webkit-search-cancel-button]:hidden"
-          />
-        </div>
+      <div className="flex items-center gap-1.5">
+        <SearchBar
+          label="Search automations"
+          placeholder="Search schedules and triggers…"
+          value={search}
+          onChange={onSearch}
+          onClear={() => onSearch('')}
+        />
         <FilterButton
           open={filtersOpen}
           activeCount={activeFilterCount}
           onToggle={onToggleFilters}
           label="Filter automations"
-          className="h-10 w-10 sm:h-[36px] sm:w-[36px]"
         />
       </div>
       {filtersOpen && (

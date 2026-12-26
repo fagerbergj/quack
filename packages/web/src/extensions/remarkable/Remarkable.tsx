@@ -89,7 +89,7 @@ function FolderTreeSidebar({ tree, activeId, onSelect }: {
   const topFolders = tree.filter((e) => e.folder);
   const rootActive = activeId === null;
   return (
-    <nav aria-label="Notebook folders" className="rounded-xl border border-line bg-surface p-2 shadow-card">
+    <nav aria-label="Notebook folders" className="rounded-[22px] border border-line bg-surface p-2 shadow-card">
       <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
         <li>
           <button

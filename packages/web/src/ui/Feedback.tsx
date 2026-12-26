@@ -6,7 +6,7 @@ export function EmptyState({ title, detail, action, className = '' }: {
 }) {
   if (!detail && !action) return <p className={`m-0 px-1 text-sm text-muted ${className}`.trim()}>{title}</p>;
   return (
-    <div className={`flex flex-col items-start gap-2 rounded-xl border border-line bg-surface px-4 py-5 shadow-card ${className}`.trim()}>
+    <div className={`flex flex-col items-start gap-2 rounded-[22px] border border-line bg-surface px-4 py-5 shadow-card ${className}`.trim()}>
       <p className="m-0 text-[14.5px] font-semibold text-ink">{title}</p>
       {detail && <p className="m-0 text-[13px] text-muted">{detail}</p>}
       {action && <div className="mt-1">{action}</div>}
@@ -36,7 +36,7 @@ export function UndoBanner({ message, actionLabel = 'Undo', onUndo, onDismiss, a
   }, [hasDismiss, autoDismissMs]);
   const pos = inline ? 'w-fit max-w-full' : FIXED_POS;
   return (
-    <div role="status" className={`${pos} flex items-center gap-2 rounded-xl border border-line-strong bg-surface py-1 pr-1.5 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
+    <div role="status" className={`${pos} flex items-center gap-2 rounded-2xl border border-line-strong bg-surface py-1 pr-1.5 pl-4 text-[13.5px] text-ink shadow-lift ${className}`.trim()}>
       <span className="truncate">{message}</span>
       <button
         ref={button}
