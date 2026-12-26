@@ -226,7 +226,8 @@ describe('Evals', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('1/1 models · clef + qwen')).toBeInTheDocument();
+    expect(screen.getByText('clef + qwen')).toBeInTheDocument();
+    expect(screen.getByText('1/1 models')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
     expect(screen.getByText('1/4')).toBeInTheDocument();
     expect(screen.getByText('12m median')).toBeInTheDocument();
@@ -239,7 +240,7 @@ describe('Evals', () => {
     expect(screen.getByText('regression')).toBeInTheDocument();
     expect(screen.getByText('F1')).toBeInTheDocument();
     expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
-    expect(screen.getByText('McNemar p=0.031 · significant')).toBeInTheDocument();
+    expect(screen.getByText('McNemar p=0.031 (significant)')).toBeInTheDocument();
     expect(screen.getByText('code gate ×2')).toBeInTheDocument();
     expect(screen.getByText('Human 100% (1/0/0)')).toBeInTheDocument();
     expect(screen.getByText('LLM 88% (3/1/0)')).toBeInTheDocument();
@@ -301,8 +302,7 @@ describe('Evals', () => {
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
     expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(1);
     expect(screen.getByText('100% (1/0/0)')).toBeInTheDocument();
-    expect(screen.getByText('2.5k')).toBeInTheDocument();
-    expect(screen.getByText('1.0k in · 500 out · 1.0k cached')).toBeInTheDocument();
+    expect(screen.getByText('2.5k')).toHaveAttribute('title', '1.0k in, 500 out, 1.0k cached');
     expect(screen.getByText('2.6s / 1.3s')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
@@ -417,7 +417,7 @@ describe('Evals', () => {
     const desktopTable = within(leaderboardSection).getByRole('table');
     expect(within(desktopTable).getByText('local/qwen4-35b')).toBeInTheDocument();
     expect(within(desktopTable).getByText('Leader')).toBeInTheDocument();
-    expect(within(desktopTable).getByText('80% · 40')).toBeInTheDocument();
+    expect(within(desktopTable).getByText('80%')).toHaveAttribute('title', expect.stringContaining('40 votes'));
 
     const mobileCards = within(leaderboardSection).getByRole('list', { name: 'Model rankings' });
     expect(within(mobileCards).getByText('local/qwen4-35b')).toBeInTheDocument();
@@ -744,8 +744,8 @@ describe('Evals', () => {
     await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual(
       expect.objectContaining({ score: -1, why: null, sessionKey: expect.stringMatching(/^cmp_/) }),
     ));
-    expect(await within(panel).findByText('Response A · cand-v2')).toBeInTheDocument();
-    expect(within(panel).getByText('Response B · base-v1')).toBeInTheDocument();
+    expect(await within(panel).findByText('Response A — cand-v2')).toBeInTheDocument();
+    expect(within(panel).getByText('Response B — base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('local/qwen-cand')).toBeInTheDocument();
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Next' }));
@@ -766,8 +766,8 @@ describe('Evals', () => {
     expect(within(panel).getByText('Response A')).toBeInTheDocument();
 
     fireEvent.click(within(panel).getByLabelText('Blind mode'));
-    expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
-    expect(within(panel).getByText('Response B · cand-v2')).toBeInTheDocument();
+    expect(within(panel).getByText('Response A — base-v1')).toBeInTheDocument();
+    expect(within(panel).getByText('Response B — cand-v2')).toBeInTheDocument();
   });
 
   test('unblinding a server-swapped Arena item before voting keeps Response A aligned with client base content', async () => {
@@ -797,11 +797,11 @@ describe('Evals', () => {
 
     fireEvent.click(within(panel).getByLabelText('Blind mode'));
     expect(await within(panel).findByText('Base review body')).toBeInTheDocument();
-    expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
+    expect(within(panel).getByText('Response A — base-v1')).toBeInTheDocument();
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/preferences')).toMatchObject({ datasetId: 'ds1', caseId: 'c1', leftRunId: 'r1', rightRunId: 'r2', winner: 'left', blind: false }));
-    expect(within(panel).getByText('Response A · base-v1')).toBeInTheDocument();
+    expect(within(panel).getByText('Response A — base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('Base review body')).toBeInTheDocument();
     expect(within(panel).queryByText('Server-swapped cand content')).toBeNull();
   });
@@ -836,10 +836,11 @@ describe('Evals', () => {
     expect(bars).toHaveLength(2);
     expect(bars[0]).toHaveAttribute('aria-valuenow', '6');
     expect(bars[0]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(runningSection).getByText('6/10 trials · 60% · 5/6 passed')).toBeInTheDocument();
+    expect(within(runningSection).getByText('6/10 trials (60%)')).toBeInTheDocument();
+    expect(within(runningSection).getByText('5/6 passed')).toBeInTheDocument();
     expect(bars[1]).toHaveAttribute('aria-valuenow', '0');
     expect(bars[1]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(runningSection).getByText('0/10 trials · 0%')).toBeInTheDocument();
+    expect(within(runningSection).getByText('0/10 trials (0%)')).toBeInTheDocument();
   });
 
   test('ComparisonView renders Human-LLM Agreement strip with observed %, Cohen kappa, and paired count when pairedCount > 0 and hides it at 0', async () => {

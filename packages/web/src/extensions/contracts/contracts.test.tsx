@@ -28,7 +28,8 @@ beforeAll(async () => {
 test('version 1 shows the route, its fields with type and required, and an example', () => {
   show(1);
   expect(screen.getByRole('heading', { name: 'Sleeper schedule endpoint' })).toBeInTheDocument();
-  expect(screen.getByText('1 route · version 1')).toBeInTheDocument();
+  expect(screen.getByText('1 route')).toBeInTheDocument();
+  expect(within(screen.getByText('1 route').parentElement!).getByText('v1')).toBeInTheDocument();
   expect(screen.getByText('/apps/sleeper/schedule')).toBeInTheDocument();
   const ok = screen.getByText('The week and its runs').closest('div.rounded-xl') as HTMLElement;
   const week = within(ok).getByText('week').closest('li') as HTMLElement;
@@ -36,7 +37,7 @@ test('version 1 shows the route, its fields with type and required, and an examp
   expect(week).toHaveTextContent('REQUIRED');
   expect(week).toHaveTextContent('example9');
   expect(within(ok).getByText('at').closest('li')).toHaveTextContent('date-time');
-  expect(within(ok).getByText('job').closest('li')).toHaveTextContent('lineup · waivers');
+  expect(within(ok).getByText('job').closest('li')).toHaveTextContent('lineup, waivers');
   expect(screen.getByText(/"week": 9/)).toBeInTheDocument();
   expect(screen.queryByText('Breaking changes')).toBeNull();
   expect(screen.queryByText(/^Changed from/)).toBeNull();
@@ -228,7 +229,8 @@ test('the page links to its session and offers versions, reading only the shown 
   vi.stubGlobal('fetch', fetcher);
   location.hash = '#/artifacts';
   render(<ArtifactPage sessionKey="home:main" kind="contract.spec" version={1} rows={undefined} />);
-  expect(await screen.findByText('1 route · version 1')).toBeInTheDocument();
+  const count = await screen.findByText('1 route');
+  expect(within(count.parentElement!).getByText('v1')).toBeInTheDocument();
   expect(fetcher.mock.calls.map(([u]) => decodeURIComponent(u)).filter((u) => u.includes('version:'))).toHaveLength(1);
   expect(screen.getByRole('link', { name: 'Open its session' })).toHaveAttribute('href', '#/s/home%3Amain');
   await userEvent.click(screen.getByRole('button', { name: /^Version: v1/ }));
@@ -243,7 +245,8 @@ test('the page labels seals by the contracts app, grouping the seals of one vers
   vi.stubGlobal('fetch', fetcher);
   // The link names the spec version, as it did when the page read it from the content.
   render(<ArtifactPage sessionKey="home:main" kind="contract.spec" version={2} rows={undefined} />);
-  expect(await screen.findByText('1 route · version 2')).toBeInTheDocument();
+  const count = await screen.findByText('1 route');
+  expect(within(count.parentElement!).getByText('v2')).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: /^Version: v2/ }));
   expect(screen.getAllByRole('menuitem').map((o) => o.textContent)).toEqual(['v2', 'v1']);
   const reads = fetcher.mock.calls.map(([u]) => decodeURIComponent(u)).filter((u) => u.includes('version:'));
@@ -340,7 +343,7 @@ test('the json-schema view shows each field with type, required, enum and exampl
   expect(id).toHaveTextContent('string');
   expect(id).toHaveTextContent('REQUIRED');
   expect(id).toHaveTextContent('example1234');
-  expect(tree.getByText('mode').closest('li')).toHaveTextContent('one ofLINEUP · WAIVERS');
+  expect(tree.getByText('mode').closest('li')).toHaveTextContent('one ofLINEUP, WAIVERS');
   expect(tree.getByText('notifyTime').closest('li')).toHaveTextContent('date-time');
   await userEvent.click(within(tree.getByText('mode').closest('li') as HTMLElement).getByRole('button', { name: 'Why: Mode is a closed set of two jobs.' }));
   expect(screen.getByRole('dialog', { name: 'Why: Mode is a closed set of two jobs.' })).toBeInTheDocument();
@@ -354,7 +357,8 @@ const tsSpec = JSON.stringify({ ...settingsSpec, kind: 'typescript', title: 'SDK
 
 test('a typescript contract shows its source until its declarations load, its decision on the title meanwhile, then on its card', async () => {
   render(<>{contracts.card!(sealed(tsSpec))}</>);
-  expect(screen.getByText('1 export · version 1')).toBeInTheDocument();
+  expect(screen.getByText('1 export')).toBeInTheDocument();
+  expect(within(screen.getByText('1 export').parentElement!).getByText('v1')).toBeInTheDocument();
   expect(within(screen.getByRole('region', { name: 'Declarations' })).getByText(/export interface Manifest/).tagName).toBe('PRE');
   const why = { name: 'Why: Manifest is an interface.' };
   expect(within(screen.getByRole('heading', { name: /SDK surface/ })).getByRole('button', why)).toBeInTheDocument();

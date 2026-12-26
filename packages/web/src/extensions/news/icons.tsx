@@ -68,24 +68,6 @@ export const ChevronRightIcon = (p: IconProps) => (
   <Svg {...p}><path d="m10 6 6 6-6 6" /></Svg>
 );
 
-export const PauseIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M9 5v14M15 5v14" /></Svg>
-);
-
-export const PlayIcon = ({ size = 16, className = '' }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`flex-none ${className}`.trim()}>
-    <path d="M7 4.5v15l13-7.5-13-7.5z" />
-  </svg>
-);
-
-export const PencilIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z" /></Svg>
-);
-
-export const TrashIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></Svg>
-);
-
 export const PlusIcon = (p: IconProps) => (
   <Svg {...p}><path d="M12 5v14M5 12h14" /></Svg>
 );

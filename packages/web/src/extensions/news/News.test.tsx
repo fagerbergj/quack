@@ -204,10 +204,11 @@ describe('NewsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Restore Sponsored roundup #9' }));
     await waitFor(() => expect(screen.getByText(/Restored “Sponsored roundup #9”/)).toBeInTheDocument());
 
-    // Switch to Sources tab, edit existing source and verify unexposed fields (includePrereleases, limit, both) are preserved.
+    // Switch to Sources tab, edit existing source via ActionMenu and verify unexposed fields (includePrereleases, limit, both) are preserved.
     fireEvent.click(screen.getByRole('tab', { name: /Sources/i }));
     expect(screen.getByText('Engine releases')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit Engine releases' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Engine releases' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Engine releases renamed' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.getByText('Engine releases renamed')).toBeInTheDocument());

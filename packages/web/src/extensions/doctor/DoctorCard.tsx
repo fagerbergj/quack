@@ -20,9 +20,17 @@ const OUTCOME_LABEL: Record<DiagnosisOutcome, string> = {
   inconclusive: 'Inconclusive',
 };
 
+function reportCountsSummary(c: DoctorReportData['counts']): { label: string; title: string } {
+  const title = `${c.failing} failing, ${c.warning} warning, ${c.activeSignals} signals, ${c.passing} passing`;
+  if (c.failing > 0) return { label: `${c.failing} failing`, title };
+  if (c.warning > 0) return { label: `${c.warning} warning`, title };
+  if (c.activeSignals > 0) return { label: `${c.activeSignals} signal${c.activeSignals === 1 ? '' : 's'}`, title };
+  return { label: `${c.passing} passing`, title };
+}
+
 /** Doctor v2 checkup report artifact card rendered in transcripts and artifact views. */
 export function DoctorCard({ report }: { a: SealedArtifact; report: DoctorReportData }) {
-  const c = report.counts;
+  const summary = reportCountsSummary(report.counts);
   return (
     <Card className="flex flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -32,8 +40,8 @@ export function DoctorCard({ report }: { a: SealedArtifact; report: DoctorReport
           </Badge>
           <span className="text-sm font-semibold text-ink">Doctor Checkup</span>
         </div>
-        <span className="text-xs tabular-nums text-muted">
-          {`${c.failing} failing · ${c.warning} warning · ${c.activeSignals} signals · ${c.passing} passing`}
+        <span title={summary.title} className="text-xs tabular-nums text-muted">
+          {summary.label}
         </span>
       </div>
 

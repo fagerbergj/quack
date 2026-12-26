@@ -1,18 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { Badge, Button, EmptyState, ListCard, PageHeader, Section, type BadgeTone } from '../../ui/index.ts';
+import { VersionMark } from '../../StatusIcon.tsx';
+import { Button, EmptyState, ListCard, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { mockupRecords, mockupRows, startMockup, type MockupRecord, type MockupRowItem } from './api.ts';
 
 const EMPTY_MAP: ReadonlyMap<string, MockupRecord> = new Map();
-
-const TONE_BY_MARK: Record<MockupRowItem['mark'], BadgeTone> = {
-  ok: 'success',
-  bad: 'warning',
-  need: 'accent',
-  draft: 'neutral',
-};
 
 function CreateMockupDialog({ onClose }: { onClose: () => void }) {
   const [brief, setBrief] = useState('');
@@ -40,16 +34,13 @@ function CreateMockupDialog({ onClose }: { onClose: () => void }) {
 function MockupList({ title, entries }: { title: string; entries: MockupRowItem[] }) {
   if (entries.length === 0) return null;
   return (
-    <Section title={`${title} (${entries.length})`}>
+    <Section title={<>{title}{' '}<span className="font-normal tabular-nums">{entries.length}</span></>} label={title}>
       <ListCard>
         {entries.map((entry) => (
           <li key={entry.key}>
-            <a href={`#/s/${encodeURIComponent(entry.key)}`} className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5 text-ink no-underline hover:bg-soft">
-              <div className="min-w-0">
-                <p className="m-0 truncate text-[15px] font-semibold text-ink">{entry.name}</p>
-                <p className="m-0 text-xs text-muted">{entry.version !== undefined ? `v${entry.version}` : 'Not submitted yet'}</p>
-              </div>
-              <Badge tone={TONE_BY_MARK[entry.mark]}>{entry.status}</Badge>
+            <a href={`#/s/${encodeURIComponent(entry.key)}`} className="focus-ring flex min-h-12 items-center justify-between gap-3 px-4 py-2.5 text-ink no-underline transition hover:bg-soft">
+              <span className="min-w-0 truncate text-[15px] font-semibold text-ink">{entry.name}</span>{' '}
+              <VersionMark version={entry.version} mark={entry.mark} label={entry.status} />
             </a>
           </li>
         ))}
@@ -63,7 +54,7 @@ function buildLead(inProgress: number, approved: number): string {
   const parts: string[] = [];
   if (inProgress > 0) parts.push(`${inProgress} in progress`);
   if (approved > 0) parts.push(`${approved} approved`);
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 /** #/mockups page listing active and approved UI mockups with a New mockup launcher. */
@@ -86,6 +77,7 @@ export function Mockups({ rows }: { rows: Row[] | undefined }) {
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 lg:pt-8">
       <PageHeader
         title="Mockups"
+        desktopOnlyTitle
         lead={buildLead(inProgress.length, approved.length)}
         actions={<Button variant="primary" onClick={() => setCreating(true)}>New mockup</Button>}
       />

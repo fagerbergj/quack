@@ -9,7 +9,7 @@ const OPTIONS: ReadonlyArray<{ value: Mode; label: string; isDefault?: boolean; 
     value: 'auto',
     label: 'Auto',
     isDefault: true,
-    help: 'Auto-approve actions that clearly match your request. Uncertain actions, destructive changes, and reviews still ask.',
+    help: 'Auto-approve routine actions; destructive changes and reviews still ask.',
   },
   {
     value: 'ask',
@@ -50,7 +50,7 @@ export function PermissionsSection({ snapshot, highlightField, onSnapshot }: Pro
       <Section title="Default permissions" label="Default permissions">
         <Card data-field-key="permissions.defaultPermissions" className={`flex flex-col gap-2 ${ring}`.trim()}>
           <p className="m-0 text-[13px] text-ink-2">
-            Applies to new sessions across devices. Individual sessions can override this in the message box.
+            Default for new sessions; overridable per session.
           </p>
           <div role="radiogroup" aria-label="Default permissions mode" className="mt-1 flex flex-col gap-1.5">
             {OPTIONS.map((o) => {

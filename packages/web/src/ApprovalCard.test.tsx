@@ -197,8 +197,8 @@ test('Needs stratifies high-risk vs routine approvals, batches routine selection
   const reload = vi.fn();
   render(<Needs rows={rows} now={now} reload={reload} />);
 
-  expect(await screen.findByRole('heading', { name: 'Needs careful review · 1' })).toBeInTheDocument();
-  expect(screen.getByRole('heading', { name: 'Routine · 2' })).toBeInTheDocument();
+  expect(await screen.findByRole('heading', { name: 'Needs careful review 1' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Routine 2' })).toBeInTheDocument();
 
   // High-risk approval has no checkbox (locked out of bulk selection); routine approvals have checkboxes.
   const highCard = screen.getByRole('heading', { name: 'Force push release branch' }).closest('section')!;
@@ -216,7 +216,7 @@ test('Needs stratifies high-risk vs routine approvals, batches routine selection
   await user.click(screen.getByRole('button', { name: 'Select all routine' }));
   await user.click(screen.getByRole('button', { name: 'Approve 2 selected' }));
 
-  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Routine · 2' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Routine 2' })).toBeNull());
   expect(patched.map((p) => p.url).sort()).toEqual([
     'sessions/mail%3A1/asks/routine-1',
     'sessions/mail%3A2/asks/routine-2',
@@ -234,8 +234,8 @@ test('Needs stratifies high-risk vs routine approvals, batches routine selection
 
   await user.click(screen.getByRole('tab', { name: /Resolved/ }));
   expect(screen.getByText('Force push release branch')).toBeInTheDocument();
-  expect(screen.getByText('· wait for QA')).toBeInTheDocument();
+  expect(screen.getByText('wait for QA')).toBeInTheDocument();
   expect(screen.getByText('Label 4 receipts')).toBeInTheDocument();
   expect(screen.getByText('Archive 3 newsletters')).toBeInTheDocument();
-  expect(screen.getByRole('link', { name: 'Release PR' })).toHaveAttribute('href', '#/s/gh%3A1');
+  expect(screen.getByRole('link', { name: /Force push release branch/ })).toHaveAttribute('href', '#/s/gh%3A1');
 });

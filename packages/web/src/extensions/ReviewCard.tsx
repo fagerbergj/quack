@@ -48,7 +48,10 @@ function counts(findings: Finding[]): string[] {
 function FindingRow({ f }: { f: Item }) {
   const head = (
     <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-      <span className={`inline-flex h-[22px] items-center self-start rounded-full px-2.5 text-[12px] font-semibold ${SEVERITY[f.label] ?? 'bg-soft text-muted'}`}>{cap(f.label) + (f.anchor ? ` · ${f.anchor}` : '')}</span>
+      <span className="flex flex-wrap items-center gap-1.5">
+        <span className={`inline-flex h-[22px] items-center rounded-full px-2.5 text-[12px] font-semibold ${SEVERITY[f.label] ?? 'bg-soft text-muted'}`}>{cap(f.label)}</span>
+        {f.anchor && <span className="inline-flex h-[22px] items-center rounded-full bg-soft px-2 text-[11.5px] font-medium text-muted">{f.anchor}</span>}
+      </span>
       {f.path && <code className="font-mono text-[12px] break-all text-link">{`${f.path}:${f.line}`}</code>}
       <span className="text-[14px] leading-snug font-semibold"><Inline text={f.title} /></span>
     </span>
@@ -67,7 +70,11 @@ function List({ label, items }: { label: string; items: string[] }) {
   return (
     <div className="border-t border-line px-3.5">
       <details>
-        <summary className={summary}><span>{`${label} · ${items.length}`}</span><Chev /></summary>
+        <summary className={summary}>
+          <span>{label}</span>{' '}
+          <span className="rounded-full bg-soft px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink-2">{items.length}</span>
+          <Chev className="ml-auto" />
+        </summary>
         <div className="pb-2 text-[13px] text-ink-2"><Markdown text={items.map((i) => `- ${i}`).join('\n')} /></div>
       </details>
     </div>
@@ -99,15 +106,17 @@ function Body({ r, verdict, a, outdated }: { r: Review; verdict: string; a: Seal
     <section aria-label="Review" className="overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
       <div className={`flex items-center gap-3 border-b border-line px-3.5 py-3.5 ${v.band}`}>
         <Seal className={v.tone} />
-        <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex items-center gap-2"><span className={`font-display text-[18px] font-semibold ${v.tone}`}>{v.label}</span><TitleTick artifact={a} /></span>
-          <span className="text-[12.5px] text-ink-2">
-            {line.length ? line.join(' · ') : 'No findings'}
-            {posted && <>{' · '}<a href={posted.url} target="_blank" rel="noopener noreferrer" className="-my-3 inline-flex min-h-11 items-center">Posted to GitHub ↗</a></>}
+          <span className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-2">
+            {line.length
+              ? line.map((item) => <span key={item} className="rounded-md bg-surface/80 px-1.5 py-0.5 font-medium tabular-nums">{item}</span>)
+              : <span>No findings</span>}
           </span>
         </span>
+        {posted && <a href={posted.url} target="_blank" rel="noopener noreferrer" className="ml-auto flex min-h-11 flex-none items-center text-[12.5px] font-medium">Posted to GitHub ↗</a>}
       </div>
-      {outdated && <p className="m-0 border-b border-line px-3.5 py-2 text-[12.5px] text-muted">About an earlier commit · reviewing the latest</p>}
+      {outdated && <p className="m-0 border-b border-line px-3.5 py-2 text-[12.5px] text-muted">About an earlier commit — reviewing the latest</p>}
       {r.takeaway && <div className="px-3.5 py-3 text-[14px] leading-normal text-ink [&_p]:m-0"><Markdown text={r.takeaway} /></div>}
       <div className={outdated ? 'opacity-60' : undefined}>{r.items.map((f, i) => <FindingRow key={i} f={f} />)}</div>
       <List label="Verified" items={r.verified} />

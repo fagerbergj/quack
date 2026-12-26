@@ -302,7 +302,7 @@ const STATE: Record<Comment['state'], [string, string]> = { draft: ['Draft', 'bg
 const chip = 'rounded px-1.5 py-0.5 text-[12px] font-semibold';
 
 // Why a stranded draft cannot be sent: a newer version replaced its own, or its own is no longer up for approval.
-const strandedWhy = (c: Comment, newest: number, name: string) => `${name} ${c.artifact < newest ? 'was replaced' : 'is no longer up for approval'}, so this can't be sent`;
+const strandedWhy = (c: Comment, newest: number, name: string) => `Draft on ${name} — ${c.artifact < newest ? 'it was replaced' : 'it is no longer up for approval'}, so this can't be sent`;
 
 /** A draft on a version no longer up for approval: Remove it, or move it to the version that is, by the same anchor. */
 function Stranded({ sessionKey, c }: { sessionKey: string; c: Comment }) {
@@ -312,7 +312,7 @@ function Stranded({ sessionKey, c }: { sessionKey: string; c: Comment }) {
   const move = async () => { await createComment(sessionKey, pending!.artifact, c.anchor, c.body); await deleteComment(sessionKey, c.id); };
   return (
     <>
-      <p className="m-0 text-[13px] text-warning">Draft on {versionName(c.artifact)} · {strandedWhy(c, newest, versionName(c.artifact))}</p>
+      <p className="m-0 text-[13px] text-warning">{strandedWhy(c, newest, versionName(c.artifact))}</p>
       <span className="flex flex-wrap gap-2">
         <button type="button" onClick={() => run(deleteComment(sessionKey, c.id))} className={sec}>Remove</button>
         {pending && <button type="button" onClick={() => run(move())} className={sec}>Move to {pending.name}</button>}
@@ -330,15 +330,33 @@ function CommentCard({ sessionKey, c }: { sessionKey: string; c: Comment }) {
   const resolvable = isMe(c.author, caller) && (c.state === 'sent' || c.state === 'answered' || c.state === 'addressed');
   return (
     <li className="flex flex-col gap-2 rounded-xl border border-line p-3">
-      <div className="flex flex-wrap items-center gap-2"><code className="font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code><span className={tagCls}>{tag} · on {versionName(c.artifact)}</span></div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <code className="font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
+        <span className={tagCls}>{tag}</span>
+        <span className={tagCls} title={`On ${versionName(c.artifact)}`}>{versionName(c.artifact)}</span>
+      </div>
       <div className="flex flex-wrap gap-1.5">
         <span className={`${chip} ${stateCls}`}>{c.addressedIn ? `Addressed in ${versionName(c.addressedIn)}` : stateName}</span>
         {c.outdated && <span className={`${chip} bg-warning-bg text-warning`}>Outdated: {c.outdated.mark} in {versionName(c.outdated.in)}</span>}
         {c.state === 'resolved' && c.addressedIn && <span className={`${chip} bg-soft text-muted`}>Resolved</span>}
       </div>
       {c.outdated && <blockquote className="m-0 border-l-2 border-line pl-2 text-[13px] whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">On {versionName(c.artifact)}: {c.quote}</blockquote>}
-      <div className="flex flex-col gap-0.5"><span className="text-[12.5px] text-muted"><strong className="font-semibold text-ink">{whoName(c.author, caller)}</strong> · {time(c.createdAt)}</span><p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{c.body}</p></div>
-      {c.replies.map((r, i) => <div key={i} className="flex flex-col gap-0.5 border-l-2 border-success pl-2"><span className="text-[12.5px] text-muted"><strong className="font-semibold text-ink">Agent</strong> · {time(r.at)}</span><p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.text}</p></div>)}
+      <div className="flex flex-col gap-0.5">
+        <span className="flex items-baseline justify-between gap-2 text-[12.5px] text-muted">
+          <strong className="font-semibold text-ink">{whoName(c.author, caller)}</strong>
+          <span className="tabular-nums">{time(c.createdAt)}</span>
+        </span>
+        <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{c.body}</p>
+      </div>
+      {c.replies.map((r, i) => (
+        <div key={i} className="flex flex-col gap-0.5 border-l-2 border-success pl-2">
+          <span className="flex items-baseline justify-between gap-2 text-[12.5px] text-muted">
+            <strong className="font-semibold text-ink">Agent</strong>
+            <span className="tabular-nums">{time(r.at)}</span>
+          </span>
+          <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{r.text}</p>
+        </div>
+      ))}
       {stranded.includes(c) && <Stranded sessionKey={sessionKey} c={c} />}
       {resolvable && <button type="button" onClick={() => void resolveComment(sessionKey, c.id).then(reload, (e: Error) => setError(e.message))} className={`${sec} self-start`}>Resolve</button>}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}

@@ -34,16 +34,18 @@ test('the review card shows the seal, counts, a posted link, findings with their
   const card = screen.getByRole('region', { name: 'Review' });
   // Red, not amber, so it can't be mistaken for an approval at a glance.
   expect(within(card).getByText('Changes requested')).toHaveClass('text-danger');
-  expect(card).toHaveTextContent('1 blocking · 1 suggestion');
+  expect(within(card).getByText('1 blocking')).toBeInTheDocument();
+  expect(within(card).getByText('1 suggestion')).toBeInTheDocument();
   expect(within(card).getByRole('link', { name: 'Posted to GitHub ↗' })).toHaveAttribute('href', link.url);
-  expect(within(card).getByText('Blocking · defect')).toBeInTheDocument();
+  expect(within(card).getByText('Blocking')).toBeInTheDocument();
+  expect(within(card).getByText('defect')).toBeInTheDocument();
   expect(within(card).getByText('v1/packages/index/src/publisher.ts:58')).toBeInTheDocument();
   // A finding with more to say is its own closed disclosure, with no label to read.
-  expect(within(card).getByText('Blocking · defect').closest('summary')?.parentElement?.tagName).toBe('DETAILS');
+  expect(within(card).getByText('Blocking').closest('summary')?.parentElement?.tagName).toBe('DETAILS');
   expect(within(card).queryByText('Why and a fix')).toBeNull();
   expect(within(card).getByText('Suggestion').closest('summary')?.parentElement?.tagName).toBe('DETAILS');
-  expect(within(card).getByText('Verified · 6')).toBeInTheDocument();
-  expect(within(card).getByText('Notes · 3')).toBeInTheDocument();
+  expect(within(card).getByText('Verified', { selector: 'summary span' }).parentElement).toHaveTextContent('Verified 6');
+  expect(within(card).getByText('Notes', { selector: 'summary span' }).parentElement).toHaveTextContent('Notes 3');
   expect(within(card).getByRole('img', { name: 'Double-checked' }).parentElement).toHaveTextContent('Changes requested');
   // Verified, Notes and the full review start closed.
   expect(card.querySelectorAll('details[open]')).toHaveLength(0);
@@ -127,14 +129,16 @@ test('the opening card shows the PR with collapsible description, changes, check
   render(<PrCard o={parseOpening(OPENING)!} meta={META} />);
   const card = screen.getByRole('region', { name: 'Pull request' });
   expect(within(card).getByRole('heading', { name: 'Cost per run' })).toBeInTheDocument();
-  expect(card).toHaveTextContent('fagerbergj/quack · label quack:review');
+  expect(within(card).getByText('fagerbergj/quack')).toBeInTheDocument();
+  expect(within(card).getByText('label quack:review')).toBeInTheDocument();
   expect(within(card).getByRole('link', { name: 'GitHub ↗' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/pull/2002');
   expect(within(card).getByText('feat/v1-cost-per-run')).toBeInTheDocument();
   expect(within(card).getByText('9f43b50')).toBeInTheDocument();
   expect(within(card).getByText('2 files')).toBeInTheDocument();
   expect(within(card).getByText('+25')).toBeInTheDocument();
   expect(within(card).getByText('−11')).toBeInTheDocument();
-  expect(within(card).getByText('1 passing · 1 skipped')).toBeInTheDocument();
+  expect(within(card).getByText('1 passing')).toBeInTheDocument();
+  expect(within(card).getByText('1 skipped')).toBeInTheDocument();
   expect(within(card).getByRole('link', { name: '#2001 Cost per run' })).toHaveAttribute('href', 'https://github.com/fagerbergj/quack/issues/2001');
   // Description and Changes start open, Checks and Linked issue closed; the description renders as markdown.
   expect(card.querySelectorAll('details[open]')).toHaveLength(2);
@@ -166,11 +170,11 @@ test('the opening card takes the record for its own head only; the newest record
 
 test('a draft written against an earlier head is marked and dimmed while a run reviews the latest', () => {
   const a = sealed(md('review-changes'), { basis: 'old' });
-  const marker = 'About an earlier commit · reviewing the latest';
+  const marker = 'About an earlier commit — reviewing the latest';
   const show = (head: string) => render(<>{github.card!(a, { running: true, meta: [{ id: 'x', headSha: 'old' }, { id: head, headSha: head }] })}</>);
   const view = show('new');
   expect(screen.getByText(marker)).toBeInTheDocument();
-  expect(screen.getByText('Blocking · defect').closest('.opacity-60')).not.toBeNull();
+  expect(screen.getByText('Blocking').closest('.opacity-60')).not.toBeNull();
   view.unmount();
   show('old');
   expect(screen.queryByText(marker)).toBeNull();

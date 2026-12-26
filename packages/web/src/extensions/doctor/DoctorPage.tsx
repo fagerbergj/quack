@@ -46,12 +46,16 @@ function Chevron({ open }: { open: boolean }) {
 
 function StatusSummaryText({ snapshot }: { snapshot: HealthSnapshot }) {
   const c = snapshot.counts;
-  if (c.failing + c.warning + c.activeSignals === 0) return <>No issues · {c.passing} checks passing</>;
-  return (
-    <>
-      {`${c.failing} failing · ${c.warning} warning${c.warning === 1 ? '' : 's'} · ${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'} · ${c.passing} checks passing`}
-    </>
-  );
+  const breakdown = `${c.failing} failing, ${c.warning} warning${c.warning === 1 ? '' : 's'}, ${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}, ${c.passing} passing`;
+  if (c.failing + c.warning + c.activeSignals === 0) {
+    return <span title={breakdown}>{`All ${c.passing} checks passing`}</span>;
+  }
+  const primary = c.failing > 0
+    ? `${c.failing} failing`
+    : c.warning > 0
+      ? `${c.warning} warning${c.warning === 1 ? '' : 's'}`
+      : `${c.activeSignals} active signal${c.activeSignals === 1 ? '' : 's'}`;
+  return <span title={breakdown}>{primary}</span>;
 }
 
 function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, onRunChecks, onStartCheckup, onViewTranscript }: {
@@ -114,7 +118,7 @@ function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, o
           <span className="h-3.5 w-3.5 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
           <span>
             {runningChecks
-              ? 'Running checks… going through each area in turn. This usually takes a few seconds.'
+              ? 'Running checks…'
               : 'Checkup in progress — investigating current issues.'}
           </span>
           {runningCheckup && (
@@ -143,8 +147,9 @@ function NeedsAttentionSection({ checks, signals, retestingId, dismissingId, onR
   return (
     <section aria-label="Needs attention" className="mt-7">
       <div className="mb-3 flex items-center justify-between gap-3">
-        <h2 className="m-0 font-display text-[17px] text-ink">
-          Needs attention {total > 0 && <span className="text-sm font-medium text-muted">{`· ${total}`}</span>}
+        <h2 className="m-0 flex items-center gap-2 font-display text-[17px] text-ink">
+          <span>Needs attention</span>
+          {total > 0 && <span className="font-sans text-sm font-medium tabular-nums text-muted">{total}</span>}
         </h2>
       </div>
       {total === 0 ? (
@@ -155,9 +160,7 @@ function NeedsAttentionSection({ checks, signals, retestingId, dismissingId, onR
             </svg>
           </span>
           <h3 className="mt-0 mb-1.5 font-display text-[19px] text-ink">All healthy</h3>
-          <p className="mx-auto my-0 max-w-[420px] text-sm text-ink-2">
-            Everything is working as expected. We&rsquo;ll let you know here if anything needs attention.
-          </p>
+          <p className="mx-auto my-0 max-w-[420px] text-sm text-ink-2">No issues found.</p>
         </div>
       ) : (
         <div className="flex flex-col gap-3">
@@ -192,7 +195,12 @@ function PassingChecksAccordion({ checks, expanded, retestingId, onToggle, onRet
         className="focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[22px] border border-line bg-surface px-4.5 py-3.5 text-left text-[15px] font-semibold tabular-nums text-ink shadow-card transition hover:bg-soft"
       >
         <Chevron open={expanded} />
-        <span>{`${passingCount} checks passing · ${skippedCount} skipped`}</span>
+        <span>{`${passingCount} check${passingCount === 1 ? '' : 's'} passing`}</span>
+        {skippedCount > 0 && (
+          <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-muted">
+            {`${skippedCount} skipped`}
+          </span>
+        )}
         <span className="ml-auto text-[13.5px] font-medium whitespace-nowrap text-muted">4 groups</span>
       </button>
       {expanded && (
@@ -257,7 +265,7 @@ function SignalHistoryAccordion({ expanded, items, loading, hasMore, onToggle, o
       >
         <Chevron open={expanded} />
         <span>Signal history</span>
-        {items.length > 0 && <span className="font-medium text-muted">{`· ${items.length}`}</span>}
+        {items.length > 0 && <span className="font-medium tabular-nums text-muted">{items.length}</span>}
       </button>
       {expanded && (
         <div id="doctor-signal-history" className="mt-1 rounded-[22px] border border-line bg-surface px-4.5 py-2 shadow-card">
@@ -269,14 +277,22 @@ function SignalHistoryAccordion({ expanded, items, loading, hasMore, onToggle, o
             <>
               <div className="divide-y divide-line">
                 {items.map((h) => (
-                  <div key={h.id} className="flex flex-wrap items-baseline gap-2.5 py-2.5">
-                    <span className="font-semibold text-ink">{h.title}</span>
-                    <span className="text-[13px] tabular-nums text-muted">
-                      {`${h.source} · Seen ${h.occurrenceCount} time${h.occurrenceCount === 1 ? '' : 's'} · ${relativeTime(h.lastSeenAt)}`}
-                    </span>
-                    <span className={`ml-auto text-[13px] font-semibold whitespace-nowrap capitalize ${h.state === 'resolved' ? 'text-success' : 'text-muted'}`}>
-                      {h.state}
-                    </span>
+                  <div key={h.id} className="flex flex-wrap items-center justify-between gap-2.5 py-2.5">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                      <span className="font-semibold text-ink">{h.title}</span>
+                      <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">{h.source}</span>
+                    </div>
+                    <div className="flex flex-none items-center gap-3">
+                      <span
+                        title={`Seen ${h.occurrenceCount} time${h.occurrenceCount === 1 ? '' : 's'}`}
+                        className="text-[13px] tabular-nums whitespace-nowrap text-muted"
+                      >
+                        {relativeTime(h.lastSeenAt)}
+                      </span>
+                      <span className={`text-[13px] font-semibold whitespace-nowrap capitalize ${h.state === 'resolved' ? 'text-success' : 'text-muted'}`}>
+                        {h.state}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -557,7 +573,7 @@ export function DoctorPage() {
 
   return (
     <main className="mx-auto max-w-[920px] px-4 pt-6 pb-16 sm:px-6 sm:pt-9">
-      <PageHeader title="Doctor" lead="Health check for Quack, in plain English." desktopOnlyTitle className="mb-5" />
+      <PageHeader title="Doctor" desktopOnlyTitle className="mb-5" />
 
       <TopStatusBar
         snapshot={snapshot}

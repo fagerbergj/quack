@@ -80,7 +80,7 @@ const SAMPLE_SNAPSHOT: HealthSnapshot = {
       group: 'integrations',
       status: 'passing',
       title: 'Automations are active',
-      passingDetail: 'Running · 3 active automations',
+      passingDetail: 'Running (3 active automations)',
       checkedAt: new Date().toISOString(),
       durationMs: 18,
       actions: [{ type: 'retest', label: 'Retest', checkId: 'integrations.automations' }],
@@ -231,7 +231,7 @@ describe('DoctorPage', () => {
 
     // Quiet passing checks accordion is collapsed by default, then expands cleanly
     expect(screen.queryByText('Encryption key active (env, v1)')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /2 checks passing · 1 skipped/ }));
+    fireEvent.click(screen.getByRole('button', { name: /2 checks passing/ }));
     expect(screen.getByText('Encryption key active (env, v1)')).toBeInTheDocument();
     expect(screen.getByText('Automations')).toBeInTheDocument();
 
@@ -276,7 +276,7 @@ describe('DoctorPage', () => {
     render(<DoctorPage />);
     await waitFor(() => expect(screen.getByText('All healthy')).toBeInTheDocument());
     expect(screen.getByText('Healthy')).toBeInTheDocument();
-    expect(screen.getByText(/No issues · 2 checks passing/)).toBeInTheDocument();
+    expect(screen.getByText('All 2 checks passing')).toBeInTheDocument();
   });
 
   it('recovers cleanly when Run checks polling fails and re-enables button', async () => {

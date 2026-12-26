@@ -211,15 +211,8 @@ function standingRun(runs: EvalRun[], latestVer: number): EvalRun | undefined {
   })[0];
 }
 
-function suiteSubtitle(
-  run: EvalRun | undefined,
-  modelsCurrent: number,
-  expectedModels: number,
-): string {
-  if (!run?.summary) return 'No runs yet';
-  const who = subjectModel(run.subject) ?? '';
-  const cov = expectedModels > 0 ? `${modelsCurrent}/${expectedModels} models` : `${modelsCurrent} models`;
-  return [cov, who].filter(Boolean).join(' · ');
+function suiteCoverage(modelsCurrent: number, expectedModels: number): string {
+  return expectedModels > 0 ? `${modelsCurrent}/${expectedModels} models` : `${modelsCurrent} models`;
 }
 
 export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpen, onRerunStale }: {
@@ -251,8 +244,9 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
     const staleCount = staleModelIds.size;
     const missingCount = Math.max(0, expectedModels - modelsCurrent - staleCount);
     const needsRefresh = staleCount + missingCount > 0;
-    const sub = suiteSubtitle(run, modelsCurrent, expectedModels);
-    return { suite: s, latestVer, run, needsRefresh, sub };
+    const who = run?.summary ? (subjectModel(run.subject) ?? '') : '';
+    const cov = suiteCoverage(modelsCurrent, expectedModels);
+    return { suite: s, latestVer, run, needsRefresh, who, cov };
   });
 
   const suitesNeedingRefresh = rows.filter((r) => r.needsRefresh && r.run).length;
@@ -278,22 +272,34 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
         />
       )}
       <ListCard>
-        {rows.map(({ suite: s, latestVer, run, needsRefresh, sub }) => (
-          <li key={s.id} className="overflow-hidden">
-            <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
-              <RunStatus run={run} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex items-center gap-1.5">
-                  <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
-                  <span className="flex-none font-mono text-[11px] text-muted">v{latestVer}</span>
+        {rows.map(({ suite: s, latestVer, run, needsRefresh, who, cov }) => {
+          const subtitle = !run?.summary ? 'No runs yet' : (who || cov);
+          const showRightCoverage = Boolean(run?.summary && who);
+          return (
+            <li key={s.id} className="overflow-hidden">
+              <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
+                <RunStatus run={run} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center gap-1.5">
+                    <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
+                    <span className="flex-none font-mono text-[11px] text-muted">v{latestVer}</span>
+                  </span>
+                  <span title={subtitle} className={`truncate text-xs tabular-nums ${!showRightCoverage && needsRefresh && run ? 'text-warning' : 'text-muted'}`}>{subtitle}</span>
                 </span>
-                <span title={sub} className={`truncate text-xs tabular-nums ${needsRefresh && run ? 'text-warning' : 'text-muted'}`}>{sub}</span>
-              </span>
-              <ScoreColumn run={run} />
-              <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
-            </button>
-          </li>
-        ))}
+                {showRightCoverage && (
+                  <span
+                    title={needsRefresh ? `${cov} current on v${latestVer}` : `${cov} current`}
+                    className={`flex-none text-xs tabular-nums ${needsRefresh ? 'text-warning' : 'text-muted'}`}
+                  >
+                    {cov}
+                  </span>
+                )}
+                <ScoreColumn run={run} />
+                <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
+              </button>
+            </li>
+          );
+        })}
       </ListCard>
     </div>
   );

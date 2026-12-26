@@ -80,7 +80,16 @@ function Changes({ files }: { files: NonNullable<PrMeta['files']> }) {
 
 function Checks({ checks }: { checks: NonNullable<PrMeta['checks']> }) {
   const by = Map.groupBy(checks, checkState);
-  const hint = (['passing', 'failing', 'running', 'skipped'] as const).filter((s) => by.has(s)).map((s) => `${by.get(s)!.length} ${s}`).join(' · ');
+  const states = (['passing', 'failing', 'running', 'skipped'] as const).filter((s) => by.has(s));
+  const hint = (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {states.map((s) => (
+        <span key={s} className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums ${s === 'failing' ? 'bg-danger-bg text-danger' : s === 'passing' ? 'bg-success-bg text-success' : 'bg-soft text-muted'}`}>
+          {`${by.get(s)!.length} ${s}`}
+        </span>
+      ))}
+    </span>
+  );
   return (
     <Section name="Checks" hint={hint}>
       <ul className="m-0 flex list-none flex-col gap-1 p-0 px-3.5 pb-3 text-[12.5px]">
@@ -107,7 +116,10 @@ export function PrCard({ o, meta }: { o: Opening; meta?: PrMeta }) {
     <section aria-label="Pull request" className="overflow-hidden rounded-[20px] border border-line bg-surface shadow-card">
       <div className="flex flex-col gap-1.5 px-3.5 pt-3.5 pb-2.5">
         <span className="flex items-center gap-2 text-[12px] text-ink-2">
-          <span className="min-w-0 flex-1 truncate">{`${o.repo} · ${o.why}`}</span>
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            <span className="truncate font-mono">{o.repo}</span>
+            {o.why && <span className="truncate rounded-md bg-soft px-1.5 py-0.5 text-[11px] text-muted" title={o.why}>{o.why}</span>}
+          </span>
           <a href={url} target="_blank" rel="noopener noreferrer" className="flex min-h-11 flex-none items-center px-1 lg:min-h-0">GitHub ↗</a>
         </span>
         <h2 className="m-0 text-[17px] leading-snug">{o.title || meta?.title || `#${o.number}`}</h2>

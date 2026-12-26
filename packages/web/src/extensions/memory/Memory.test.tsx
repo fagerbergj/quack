@@ -196,8 +196,14 @@ describe('Memory page', () => {
     const authLink = screen.getByRole('link', { name: 'Auth architecture' });
     expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
-    expect(screen.getByText(/14 chunks · researcher · Report/)).toBeInTheDocument();
-    expect(screen.getByText(/5 chunks · remarkable · Note/)).toBeInTheDocument();
+    const authRow = authLink.closest('li')!;
+    expect(within(authRow).getByText('14 chunks')).toBeInTheDocument();
+    expect(within(authRow).getByText('researcher')).toBeInTheDocument();
+    expect(within(authRow).getByText('Report')).toBeInTheDocument();
+    const standupRow = screen.getByRole('link', { name: 'Standup notes' }).closest('li')!;
+    expect(within(standupRow).getByText('5 chunks')).toBeInTheDocument();
+    expect(within(standupRow).getByText('remarkable')).toBeInTheDocument();
+    expect(within(standupRow).getByText('Note')).toBeInTheDocument();
     expect(screen.queryByText('Session')).toBeNull();
     // Unfiltered list below the 50-session limit shows its own count rather than "2 of 22".
     expect(screen.getByRole('heading', { name: 'Archived sessions 2' })).toBeInTheDocument();

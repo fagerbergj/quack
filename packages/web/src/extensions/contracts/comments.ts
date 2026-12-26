@@ -70,7 +70,7 @@ export function readReason(reason: string): { note: string; comments?: number } 
   return { note: reason.slice(0, last.index).trim(), comments: comments.length };
 }
 
-/** The reason in one line of prose: "<note> · 3 comments". */
+/** The reason in plain text: note and comment count on separate lines. */
 export function reasonText(reason: string): string {
   const r = readReason(reason);
   if (r.comments === undefined) return r.note;

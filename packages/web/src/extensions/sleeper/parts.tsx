@@ -23,7 +23,10 @@ export function NewsList({ items }: { items: News }) {
           {items.filter((n) => n.player === name).map((n) => (
             <a key={n.url} href={n.url} target="_blank" rel="noreferrer" className="flex min-h-11 min-w-0 flex-col justify-center break-words lg:min-h-0 lg:py-1">
               {n.title}
-              <span className="text-muted">{`${host(n.url)} · ${n.date.slice(0, 10)}`}</span>
+              <span className="flex items-baseline justify-between gap-2 text-muted">
+                <span className="truncate">{host(n.url)}</span>
+                <span className="flex-none tabular-nums">{n.date.slice(0, 10)}</span>
+              </span>
             </a>
           ))}
         </div>

@@ -116,12 +116,13 @@ function Activity({ start, steps }: { start: number; steps: Step[] }) {
   const shown = all ? steps : steps.slice(0, SHOWN);
   const names = steps.flatMap((s) => (s.t === 'call' ? [s.call.name] : s.t === 'orphan' ? [s.result.toolName] : []));
   const autoCount = steps.filter((s) => s.t !== 'think' && s.autoApproved).length;
-  const parts = [names.length ? `Worked${duration(start, steps)}` : 'Thought', names.length ? `${names.length} ${names.length === 1 ? 'tool' : 'tools'}` : '', countBy(names)].filter(Boolean);
+  const toolList = countBy(names);
+  const label = names.length ? `Worked${duration(start, steps)} (${names.length} ${names.length === 1 ? 'tool' : 'tools'})` : 'Thought';
   return (
     <details>
       <summary className={`${sum} ${meta} hover:text-ink`}>
         <Chevron />
-        <span className="min-w-0 truncate">{parts.join(' · ')}</span>
+        <span className="min-w-0 truncate" title={toolList || undefined}>{label}</span>
         {autoCount > 0 && <Badge tone="accent" className="whitespace-nowrap">{`${autoCount} auto-approved`}</Badge>}
       </summary>
       <div className="mt-1.5 ml-1.5 flex flex-col gap-1 border-l-2 border-line pl-4">

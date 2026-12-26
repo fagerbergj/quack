@@ -153,7 +153,7 @@ function StatsAndFailuresBar({ report }: { report: ComparisonReport }) {
       )}
       {stats?.mcnemarP != null && (
         <Badge tone={stats.significant ? 'accent' : 'neutral'}>
-          McNemar p={stats.mcnemarP.toFixed(3)}{stats.significant ? ' · significant' : ''}
+          McNemar p={stats.mcnemarP.toFixed(3)}{stats.significant ? ' (significant)' : ''}
         </Badge>
       )}
       <FailureBadges label="Base failures" counts={report.baseline.summary.failureCounts} />
@@ -415,14 +415,26 @@ export function ComparisonView({ report, datasetId, baselines = [], models = [],
             <span className="font-mono font-semibold text-ink">{inspected.sessionKey}</span>
             <Button variant="ghost" size="sm" onClick={() => setInspected(undefined)}>Close</Button>
           </div>
-          <p className="m-0 mb-2 text-ink-2 tabular-nums">
-            status {inspected.outcome.status} · {inspected.turns} turns · {inspected.usage.input} in / {inspected.usage.cacheRead} cached / {inspected.usage.output} out
-          </p>
+          <div className="mb-2 flex flex-wrap items-center gap-2 text-ink-2 tabular-nums">
+            <Badge tone="neutral">{inspected.outcome.status}</Badge>
+            <span title={`${inspected.usage.input} in, ${inspected.usage.cacheRead} cached, ${inspected.usage.output} out`}>
+              {inspected.turns} {inspected.turns === 1 ? 'turn' : 'turns'}
+            </span>
+          </div>
           {Object.entries(inspected.artifacts).map(([kind, vs]) => {
             const last = vs.at(-1);
             return last && (
               <details key={kind} open className="mt-1">
-                <summary className="cursor-pointer font-medium text-ink">{kind} v{last.version}{last.verdict ? ` (${last.verdict.passed ? 'passed' : 'failed'} · ${last.verdict.score.toFixed(2)})` : ''}</summary>
+                <summary className="cursor-pointer font-medium text-ink">
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span>{kind} v{last.version}</span>
+                    {last.verdict && (
+                      <Badge tone={last.verdict.passed ? 'success' : 'warning'}>
+                        {last.verdict.passed ? 'passed' : 'failed'} ({last.verdict.score.toFixed(2)})
+                      </Badge>
+                    )}
+                  </span>
+                </summary>
                 <pre className="mt-1.5 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-2.5 text-[11px] text-ink">{last.content}</pre>
               </details>
             );

@@ -86,9 +86,11 @@ test('SessionInfo shows the active session model from GET /sessions/<key> even w
   });
   render(<RailBody sessionKey="ui:m1" title="t" agent="reviewer" view={{ items: [] } as never} meta={[]} items={[]} approvals={[]} questions={[]} />);
   const info = within(await screen.findByRole('region', { name: 'Session' }));
-  expect((await info.findByText('Model')).nextElementSibling).toHaveTextContent('qwen4-35b · local');
+  expect((await info.findByText('Model')).nextElementSibling).toHaveTextContent('qwen4-35b');
+  expect(info.getByText('qwen4-35b')).toHaveAttribute('title', 'local/qwen4-35b');
   await setSessionModel('ui:m1', 'local/qwen3.8-27b');
   expect(await info.findByText('qwen3.8-27b')).toBeInTheDocument();
-  expect(info.getByText('Model').nextElementSibling).toHaveTextContent('qwen3.8-27b · local');
+  expect(info.getByText('Model').nextElementSibling).toHaveTextContent('qwen3.8-27b');
+  expect(info.getByText('qwen3.8-27b')).toHaveAttribute('title', 'local/qwen3.8-27b');
   expect(info.getByRole('link', { name: 'reviewer' })).toHaveAttribute('href', '#/agents/reviewer');
 });

@@ -229,9 +229,9 @@ function targetBucket(s: AutomationItem): { id: string; kind: 'workflow' | 'sess
   const colon = key.indexOf(':');
   if (colon > 0 && key.includes('{{')) {
     const prefix = key.slice(0, colon);
-    return { id: `target:session:${prefix}:*`, kind: 'session', label: `${prefix}:*`, subtitle: s.agent ? `Agent · ${s.agent}` : 'Session' };
+    return { id: `target:session:${prefix}:*`, kind: 'session', label: `${prefix}:*`, subtitle: s.agent ? `Agent: ${s.agent}` : 'Session' };
   }
-  return { id: `target:session:${key}`, kind: 'session', label: key, subtitle: s.agent ? `Agent · ${s.agent}` : 'Session' };
+  return { id: `target:session:${key}`, kind: 'session', label: key, subtitle: s.agent ? `Agent: ${s.agent}` : 'Session' };
 }
 
 const EVENT_WIDTH = 228;

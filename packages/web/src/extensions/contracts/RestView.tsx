@@ -191,7 +191,10 @@ export function Header({ spec, count, file, verdict, info = [] }: { spec: Contra
           {verdict?.passed && <StatusIcon verdict={verdict} />}
           <Info choices={info} label={info.length === 1 ? undefined : `Why: ${info.length} decisions about the whole contract`} />
         </h2>
-        <span className="text-xs text-muted">{count} · version {spec.version}</span>
+        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+          <span>{count}</span>
+          <span className="rounded-md bg-soft px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-ink-2">v{spec.version}</span>
+        </div>
       </div>
       <button type="button" aria-label={`Download ${file.label}`} title={`Download ${file.label}`} onClick={file.save} className={round}>{svg('M12 4v11M7 10l5 5 5-5M5 20h14')}</button>
     </header>

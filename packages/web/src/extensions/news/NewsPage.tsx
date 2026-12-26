@@ -45,13 +45,14 @@ type ToastState = { message: string; undo?: () => void };
 const EMPTY_PROFILE: InterestProfile = { id: '', interests: [], exclusions: [], categories: [], updatedAt: '' };
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function buildLeadText(summary: NewsSummary | undefined, unreadCount: number): string {
-  const parts = [`${unreadCount} unread item${unreadCount === 1 ? '' : 's'}`];
-  if (summary?.lastReportGeneratedAt) parts.push(`Last report ${formatShortTime(summary.lastReportGeneratedAt)}`);
+function buildLead(summary: NewsSummary | undefined, unreadCount: number): { text: string; tip?: string } {
+  const text = unreadCount > 0 ? `${unreadCount} unread` : 'All caught up';
+  const tipParts: string[] = [];
+  if (summary?.lastReportGeneratedAt) tipParts.push(`Last report ${formatShortTime(summary.lastReportGeneratedAt)}`);
   if (summary?.nextScheduledRunAt) {
-    parts.push(`Next run ${formatShortDate(summary.nextScheduledRunAt)} at ${formatShortTime(summary.nextScheduledRunAt)}`);
+    tipParts.push(`Next run ${formatShortDate(summary.nextScheduledRunAt)} at ${formatShortTime(summary.nextScheduledRunAt)}`);
   }
-  return parts.join(' · ');
+  return { text, tip: tipParts.join(', ') || undefined };
 }
 
 export function NewsPage() {
@@ -331,11 +332,13 @@ export function NewsPage() {
     }
   }
 
+  const lead = buildLead(summary, unreadCount);
   return (
-    <div className="mx-auto flex w-full max-w-[900px] flex-col gap-3 px-4 pt-5 pb-20 sm:px-6">
+    <div className="mx-auto flex w-full max-w-[900px] flex-col gap-3 px-4 pt-3 pb-20 sm:px-6 lg:pt-8">
       <PageHeader
         title="News Report"
-        lead={buildLeadText(summary, unreadCount)}
+        desktopOnlyTitle
+        lead={<span title={lead.tip}>{lead.text}</span>}
         actions={(
           <Button size="sm" variant="primary" disabled={Boolean(activeRun)} onClick={() => void handleRunNow()}>
             <RefreshIcon size={15} className={activeRun ? 'animate-spin' : ''} />

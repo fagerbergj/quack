@@ -157,7 +157,7 @@ function buildSearchIndex(snapshot: ConfigSnapshot): SearchItem[] {
     for (const def of ext.schema) {
       items.push({
         id: `ext-${ext.name}-${def.key}`,
-        title: `${ext.name} · ${def.label}`,
+        title: `${ext.name} — ${def.label}`,
         detail: def.description || def.key,
         category: 'extensions',
         extension: ext.name,

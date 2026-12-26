@@ -46,7 +46,7 @@ const waiverItems = (c: TrendsCard) => c.items.filter((i) => i.kind === 'waiver'
 test('waiver adds rank by count, largest bar first', () => {
   // Reversed, so the feed order is ascending and only a sort puts the largest first.
   render(<SHAPES.trends c={card<TrendsCard>(trends8, (c) => void c.items.reverse())} />);
-  const counts = within(screen.getByText(/· adds$/).parentElement!).getAllByRole('listitem').map((li) => li.lastElementChild!.textContent!);
+  const counts = within(screen.getByText('Adds').closest('section')!).getAllByRole('listitem').map((li) => li.lastElementChild!.textContent!);
   const value = (s: string) => Number.parseFloat(s) * (s.includes('M') ? 1e6 : s.includes('k') ? 1e3 : 1);
   expect(counts.length).toBeGreaterThan(1);
   expect(counts.map(value)).toEqual(counts.map(value).toSorted((a, b) => b - a));
@@ -55,7 +55,7 @@ test('waiver adds rank by count, largest bar first', () => {
 test('one waiver item without a count turns the group to chips, never a bar with a guessed number', () => {
   render(<SHAPES.trends c={card<TrendsCard>(trends8, (c) => void (waiverItems(c)[0].text = 'Rising fast in the league.'))} />);
   expect(screen.getByText('Wire & breakouts')).toBeInTheDocument();
-  expect(screen.queryByText(/· adds$/)).toBeNull();
+  expect(screen.queryByText('Adds')).toBeNull();
 });
 
 test('a trend kind the labels do not know reads as a sentence, and a player with no position gets no empty tag', () => {
@@ -68,13 +68,13 @@ const c0Name = () => (JSON.parse(trends8.content) as TrendsCard).items[0].player
 
 test('the drop line names the role as the opened card does', () => {
   render(<SHAPES.waivers c={card<WaiversCard>(waivers8, (c) => void (c.candidates[0].drop.role = 'bench'))} />);
-  expect(screen.getByText(/· Bench$/)).toBeInTheDocument();
+  expect(screen.getByText('Bench')).toBeInTheDocument();
 });
 
 test('a digest with no game of yours lists every game and no scoreline', () => {
   render(<SHAPES.digest c={card<DigestCard>(digest7, (c) => c.games.forEach((g) => (g.mine = false)))} />);
   expect(screen.queryByText('vs')).toBeNull();
-  expect(within(screen.getByText('Other games').parentElement!).getAllByRole('listitem')).toHaveLength(5);
+  expect(within(screen.getByText('Other games').closest('section')!).getAllByRole('listitem')).toHaveLength(5);
 });
 
 test('standings with no team inside the playoff line draw no line', () => {

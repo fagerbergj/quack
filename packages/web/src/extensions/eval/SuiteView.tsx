@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ActionMenu, Button, Card, EmptyState, Field, MenuItem, PageHeader, Section, Select } from '../../ui/index.ts';
 import { runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
@@ -8,15 +8,14 @@ import { ActiveComparison, RunListCard, useRunActions } from './RunList.tsx';
 import { defaultSuiteAgent, MatrixLauncher } from './SuitesTab.tsx';
 import { JudgeOptionFields } from './ui.tsx';
 
-function suiteMeta(suite: EvalSuite, dataset?: Dataset): string {
+function suiteMeta(suite: EvalSuite, dataset?: Dataset): ReactNode {
   const version = suite.datasetVersion === 'latest' ? (dataset?.latestVersion ? `v${dataset.latestVersion}` : 'latest') : `v${suite.datasetVersion}`;
-  const dsPart = dataset && dataset.name !== suite.name ? `${dataset.name} ${version}` : version;
-  return [
-    trackLabel(suite.track),
-    dsPart,
+  const details = [
+    dataset && dataset.name !== suite.name ? `${dataset.name} ${version}` : version,
     suite.defaultRepeat > 1 ? `×${suite.defaultRepeat}` : '',
     suite.track === 'agent' && suite.environment?.timeoutMs ? `${fmtDuration(suite.environment.timeoutMs)} limit` : '',
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean).join(', ');
+  return <span title={details}>{trackLabel(suite.track)} suite ({version})</span>;
 }
 
 function SuiteActionsMenu({ onMatrix, onOpenDataset }: { onMatrix: () => void; onOpenDataset?: () => void }) {
@@ -51,7 +50,7 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
       const subject = suite.track === 'judge'
         ? { track: 'judge', artifactKind, ...(rubric && { rubricName: rubric }), judgeModel: model, decisionModel: dm, reuse, decisionOnly }
         : { track: 'agent', agent, model };
-      await runSuite(suite.id, { name: `${suite.name} · ${model.modelId}`, subject });
+      await runSuite(suite.id, { name: `${suite.name} (${model.modelId})`, subject });
       onLaunched();
     } catch (err) {
       setError((err as Error).message);
@@ -155,7 +154,7 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
         <Card>
           <details>
             <summary className="flex min-h-8 cursor-pointer items-center justify-between text-[14.5px] font-semibold text-ink">
-              <span>Dataset · {dataset.name}</span>
+              <span>Dataset: {dataset.name}</span>
               <span className="text-xs font-normal text-muted tabular-nums">{dataset.latestVersion > 0 ? `v${dataset.latestVersion}` : 'No versions'}</span>
             </summary>
             <div className="mt-3">

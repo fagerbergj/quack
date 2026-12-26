@@ -23,19 +23,20 @@ test('lintWebDesignFile catches raw colors, stock palettes, duplicate constants,
 
   const drift = lintWebDesignFile(
     'packages/web/src/extensions/x/Drift.tsx',
-    '<div className="rounded-xl border border-line bg-surface shadow-card focus-visible:outline-link"><input type="search" /></div>',
+    '<div className="rounded-xl border border-line bg-surface shadow-card focus-visible:outline-link"><input type="search" /><span>{a} · {b}</span></div>',
   );
-  assert.equal(drift.length, 3);
+  assert.equal(drift.length, 4);
   assert.ok(drift.some((f) => f.message.includes('rounded-xl shadow-card')));
   assert.ok(drift.some((f) => f.message.includes('type="search"')));
   assert.ok(drift.some((f) => f.message.includes('blue focus ring')));
+  assert.ok(drift.some((f) => f.message.includes('middot-joined metadata')));
 });
 
-test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, and type="search" inside SearchBar / SearchFilter', () => {
+test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, type="search" in SearchBar/SearchFilter, comments, and .split middots', () => {
   assert.deepEqual(
     lintWebDesignFile(
       'packages/web/src/extensions/x/Ok.tsx',
-      '<div className="rounded-[22px] bg-surface text-ink border-line shadow-card bg-danger-bg text-danger" />',
+      "// a · b in comment\nconst [d] = s.split(' · ');\n<div className=\"rounded-[22px] bg-surface text-ink border-line shadow-card bg-danger-bg text-danger\" />",
     ),
     [],
   );

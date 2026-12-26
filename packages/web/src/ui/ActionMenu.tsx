@@ -28,17 +28,18 @@ export function ActionMenu({ label, align = 'right', widthClass = 'min-w-44', tr
 }
 
 /** Action or navigation row inside `ActionMenu`; closes the menu automatically on selection. */
-export function MenuItem({ onSelect, href, tone = 'default', className = '', children }: {
-  onSelect?: () => void; href?: string; tone?: 'default' | 'danger'; className?: string; children: ReactNode;
+export function MenuItem({ onSelect, href, tone = 'default', disabled = false, className = '', children }: {
+  onSelect?: () => void; href?: string; tone?: 'default' | 'danger'; disabled?: boolean; className?: string; children: ReactNode;
 }) {
   const close = useContext(MenuCloseContext);
-  const cls = `${ITEM_CLASS} ${tone === 'danger' ? 'text-danger' : 'text-ink'} ${className}`.trim();
+  const cls = `${ITEM_CLASS} ${tone === 'danger' ? 'text-danger' : 'text-ink'} ${disabled ? 'cursor-not-allowed opacity-50' : ''} ${className}`.trim();
   const handle = () => {
+    if (disabled) return;
     close(false);
     onSelect?.();
   };
   if (href) return <a role="menuitem" href={href} onClick={handle} className={cls}>{children}</a>;
-  return <button type="button" role="menuitem" onClick={handle} className={cls}>{children}</button>;
+  return <button type="button" role="menuitem" disabled={disabled} onClick={handle} className={cls}>{children}</button>;
 }
 
 /** Visual separator between groups of items inside `ActionMenu`. */

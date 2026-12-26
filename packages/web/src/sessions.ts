@@ -47,7 +47,7 @@ export function group(rows: Row[]): Groups {
 }
 
 /** The row's line for a failed run: the step and the error's first line. */
-export const failedLine = (f: Failure) => `Run failed at ${f.step} · ${f.error.split('\n')[0]}`;
+export const failedLine = (f: Failure) => `Run failed at ${f.step}: ${f.error.split('\n')[0]}`;
 
 /** The anchor an approval or question card carries in the ledger, which the context rail scrolls to. */
 export const needId = (id: string) => `need-${id}`;
@@ -71,7 +71,7 @@ export function spendLabel(s: Spend | undefined): { text: string; title: string 
   const used = input + output;
   if (s.cost <= 0 && used === 0) return undefined;
   const text = s.cost <= 0 ? `${compact(used)} tokens` : s.cost < 0.01 ? '<$0.01' : `$${s.cost.toFixed(2)}`;
-  return { text, title: [`${COUNT.format(input)} in`, `${COUNT.format(output)} out`, `${COUNT.format(cacheRead)} cached`, ...(cacheWrite ? [`${COUNT.format(cacheWrite)} cache write`] : [])].join(' · ') };
+  return { text, title: [`${COUNT.format(input)} in`, `${COUNT.format(output)} out`, `${COUNT.format(cacheRead)} cached`, ...(cacheWrite ? [`${COUNT.format(cacheWrite)} cache write`] : [])].join(', ') };
 }
 
 const DAY = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });

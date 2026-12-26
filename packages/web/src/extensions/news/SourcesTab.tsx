@@ -1,20 +1,13 @@
-import { useState } from 'react';
-import { Button, EmptyState, Field, IconButton, ListCard, Select } from '../../ui/index.ts';
+import { useMemo, useState } from 'react';
+import { ActionMenu, Button, EmptyState, Field, IconTile, ListCard, MenuDivider, MenuItem, SearchBar, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
 import { testNewsSourceDraft, type Source, type SourceKind, type SourceTestResult } from './api.ts';
-import { formatRelativeAge, PauseIcon, PencilIcon, PlayIcon, PlusIcon, RefreshIcon, SourceKindIcon, TrashIcon } from './icons.tsx';
+import { formatRelativeAge, PlusIcon, SourceKindIcon } from './icons.tsx';
 
 const KIND_LABELS: Record<SourceKind, string> = {
   rss: 'RSS / Atom feed',
   huggingface: 'Hugging Face',
   git_releases: 'Release feed',
   docker_tags: 'Docker Hub image',
-};
-
-const KIND_HINTS: Record<SourceKind, string> = {
-  rss: 'Paste a public HTTPS feed address. You can test it before saving.',
-  huggingface: 'Search by topic, author, or file extension to watch for new model uploads.',
-  git_releases: 'Pick a GitHub or Codeberg repository to watch for new releases or tags.',
-  docker_tags: 'Watch a Docker Hub or OCI image repository for new tags or digest updates.',
 };
 
 type DraftFields = {
@@ -110,21 +103,28 @@ const strVal = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallb
 
 function sourceDetailLine(s: Source): string {
   const c = s.config;
+  if (s.kind === 'rss') {
+    const raw = strVal(c.url);
+    try { return new URL(raw).hostname.replace(/^www\./, ''); } catch { return raw || 'RSS feed'; }
+  }
+  if (s.kind === 'huggingface') {
+    return strVal(c.author) || strVal(c.search) || strVal(c.fileExtension) || 'Hugging Face';
+  }
+  if (s.kind === 'git_releases') return `${strVal(c.owner)}/${strVal(c.repo)}`;
+  return strVal(c.repository) || 'Docker Hub';
+}
+
+function sourceTooltip(s: Source): string {
+  const c = s.config;
   if (s.kind === 'rss') return strVal(c.url, 'RSS feed');
   if (s.kind === 'huggingface') {
-    const parts = [
-      strVal(c.search) ? `Query: ${strVal(c.search)}` : '',
-      strVal(c.author) ? `Author: ${strVal(c.author)}` : '',
-      strVal(c.fileExtension) ? `File: ${strVal(c.fileExtension)}` : '',
-    ].filter(Boolean);
-    return parts.join(' · ') || 'Hugging Face';
+    return [strVal(c.search) && `Query: ${strVal(c.search)}`, strVal(c.author) && `Author: ${strVal(c.author)}`, strVal(c.fileExtension) && `File: ${strVal(c.fileExtension)}`]
+      .filter(Boolean)
+      .join(', ') || 'Hugging Face';
   }
-  if (s.kind === 'git_releases') {
-    const prov = c.provider === 'codeberg' ? 'Codeberg' : 'GitHub';
-    return `${prov} · ${strVal(c.owner)}/${strVal(c.repo)}`;
-  }
+  if (s.kind === 'git_releases') return `${c.provider === 'codeberg' ? 'Codeberg' : 'GitHub'}: ${strVal(c.owner)}/${strVal(c.repo)}`;
   const tagPat = strVal(c.tagPattern);
-  return `${strVal(c.repository)}${tagPat ? ` · ${tagPat}` : ' · all tags'}`;
+  return `${strVal(c.repository)} (${tagPat || 'all tags'})`;
 }
 
 function SourceKindFields({
@@ -269,12 +269,11 @@ function SourceModal({
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="news-source-modal-title" className="fixed inset-0 z-50 flex items-end justify-center bg-shade p-0 sm:items-center sm:p-6">
       <div className="max-h-[88vh] w-full max-w-[540px] overflow-auto rounded-t-2xl border border-line bg-surface p-5 shadow-lift sm:rounded-2xl">
-        <h2 id="news-source-modal-title" className="mt-0 mb-1 text-[18px] font-semibold text-ink">
+        <h2 id="news-source-modal-title" className="mt-0 mb-3 text-[18px] font-semibold text-ink">
           {editing ? 'Edit source' : 'Add a source'}
         </h2>
-        <p className="mt-0 mb-4 text-[13.5px] text-muted">Pick what you want to follow. Test it before saving.</p>
 
-        <div role="group" aria-label="Source type" className="mb-3 flex flex-wrap gap-1.5">
+        <div role="group" aria-label="Source type" className="mb-4 flex flex-wrap gap-1.5">
           {(['rss', 'huggingface', 'git_releases', 'docker_tags'] as const).map((k) => (
             <button
               key={k}
@@ -288,8 +287,6 @@ function SourceModal({
             </button>
           ))}
         </div>
-
-        <p className="mt-0 mb-4 rounded-lg bg-soft px-3 py-2 text-xs text-muted">{KIND_HINTS[kind]}</p>
 
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1 text-xs font-semibold text-ink">
@@ -320,6 +317,52 @@ function SourceModal({
   );
 }
 
+type SourceStatusFilter = 'all' | 'attention' | 'paused';
+
+function sourceHealth(s: Source): { paused: boolean; errored: boolean; tone: BadgeTone; subtitle: string; subCls: string } {
+  const paused = s.status === 'paused';
+  const errored = !paused && (s.sync.status === 'error' || s.sync.status === 'degraded');
+  if (errored) return { paused, errored, tone: 'danger', subtitle: s.sync.lastError?.message || 'Needs attention', subCls: 'text-danger' };
+  if (paused) return { paused, errored, tone: 'neutral', subtitle: 'Paused', subCls: 'text-muted' };
+  return { paused, errored, tone: 'neutral', subtitle: sourceDetailLine(s), subCls: 'text-muted' };
+}
+
+function SourceRow({ s, polling, onPoll, onTogglePause, onEdit, onDelete }: {
+  s: Source;
+  polling: boolean;
+  onPoll: () => void;
+  onTogglePause: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const { paused, errored, tone, subtitle, subCls } = sourceHealth(s);
+  const age = paused ? 'Paused' : formatRelativeAge(s.lastPolledAt);
+  const metaTip = `${s.itemCount} item${s.itemCount === 1 ? '' : 's'}, checked ${formatRelativeAge(s.lastPolledAt)}`;
+  return (
+    <li className={`flex min-h-14 items-center gap-3 py-2.5 pr-2 pl-3.5 sm:pl-4 ${paused ? 'opacity-65' : ''}`}>
+      <IconTile tone={tone} title={KIND_LABELS[s.kind]} aria-hidden="true">
+        <SourceKindIcon kind={s.kind} />
+      </IconTile>
+      <div className="min-w-0 flex-1">
+        <div className="truncate text-[14.5px] font-semibold text-ink">{s.name}</div>
+        <div title={sourceTooltip(s)} className={`mt-0.5 truncate text-xs ${subCls}`}>{subtitle}</div>
+      </div>
+      {!paused && (
+        <span title={metaTip} className={`flex-none text-xs tabular-nums whitespace-nowrap ${errored ? 'font-medium text-danger' : 'text-muted'}`}>
+          {errored ? 'Error' : age}
+        </span>
+      )}
+      <ActionMenu label={`Actions for ${s.name}`}>
+        <MenuItem disabled={polling} onSelect={onPoll}>{polling ? 'Polling…' : 'Poll now'}</MenuItem>
+        <MenuItem onSelect={onTogglePause}>{paused ? 'Resume' : 'Pause'}</MenuItem>
+        <MenuItem onSelect={onEdit}>Edit</MenuItem>
+        <MenuDivider />
+        <MenuItem tone="danger" onSelect={onDelete}>Remove</MenuItem>
+      </ActionMenu>
+    </li>
+  );
+}
+
 export function SourcesTab({
   sources,
   pollingId,
@@ -337,18 +380,51 @@ export function SourcesTab({
 }) {
   const [modalSource, setModalSource] = useState<Source | null | undefined>(undefined);
   const [confirmDelete, setConfirmDelete] = useState<Source | null>(null);
+  const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<SourceStatusFilter>('all');
+
+  const errorCount = useMemo(
+    () => sources.filter((s) => s.status !== 'paused' && (s.sync.status === 'error' || s.sync.status === 'degraded')).length,
+    [sources],
+  );
+  const visible = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return sources.filter((s) => {
+      const paused = s.status === 'paused';
+      const errored = !paused && (s.sync.status === 'error' || s.sync.status === 'degraded');
+      if (statusFilter === 'attention' && !errored) return false;
+      if (statusFilter === 'paused' && !paused) return false;
+      if (!q) return true;
+      return `${s.name} ${sourceTooltip(s)} ${s.sync.lastError?.message ?? ''}`.toLowerCase().includes(q);
+    });
+  }, [sources, query, statusFilter]);
 
   return (
-    <div className="flex flex-col gap-4 pt-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="m-0 font-sans text-[17px] font-semibold text-ink">Sources</h2>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Public HTTPS feeds and release streams checked on each run.</p>
-        </div>
-        <Button size="sm" variant="primary" onClick={() => setModalSource(null)}>
+    <div className="flex flex-col gap-3 pt-4">
+      <div className="flex items-center gap-2">
+        {sources.length > 0 ? (
+          <SearchBar label="Search sources" placeholder="Search sources…" value={query} onChange={setQuery} onClear={() => setQuery('')} />
+        ) : (
+          <div className="flex-1">
+            <h2 className="m-0 font-sans text-[17px] font-semibold text-ink">Sources</h2>
+          </div>
+        )}
+        <Button size="sm" variant="primary" onClick={() => setModalSource(null)} className="flex-none whitespace-nowrap">
           <PlusIcon size={15} /> Add source
         </Button>
       </div>
+
+      {sources.length > 0 && (errorCount > 0 || statusFilter !== 'all') && (
+        <div role="group" aria-label="Source status filter" className="flex flex-wrap items-center gap-1.5">
+          <ToggleChip active={statusFilter === 'all'} onToggle={() => setStatusFilter('all')}>All</ToggleChip>
+          {errorCount > 0 && (
+            <ToggleChip active={statusFilter === 'attention'} onToggle={() => setStatusFilter('attention')}>
+              {`Needs attention (${errorCount})`}
+            </ToggleChip>
+          )}
+          <ToggleChip active={statusFilter === 'paused'} onToggle={() => setStatusFilter('paused')}>Paused</ToggleChip>
+        </div>
+      )}
 
       {sources.length === 0 ? (
         <EmptyState
@@ -356,56 +432,23 @@ export function SourcesTab({
           detail="Add an RSS/Atom feed, Hugging Face query, GitHub/Codeberg release stream, or Docker Hub repository."
           action={<Button size="sm" variant="primary" onClick={() => setModalSource(null)}>Add source</Button>}
         />
+      ) : visible.length === 0 ? (
+        <EmptyState title="No matching sources" detail="Try clearing your search or status filter." />
       ) : (
         <ListCard>
-          {sources.map((s) => {
-            const paused = s.status === 'paused';
-            const errored = !paused && (s.sync.status === 'error' || s.sync.status === 'degraded');
-            const dotCls = paused ? 'bg-muted' : errored ? 'bg-danger' : 'bg-success';
-            const healthText = paused ? 'Paused' : errored ? 'Needs attention' : s.sync.status === 'never_polled' ? 'Not polled yet' : 'Healthy';
-            return (
-              <li key={s.id} className="flex flex-wrap items-start gap-3 px-4 py-3.5 sm:flex-nowrap">
-                <div className="grid h-9 w-9 flex-none place-items-center rounded-[10px] bg-soft text-ink-2">
-                  <SourceKindIcon kind={s.kind} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[14.5px] font-semibold text-ink">{s.name}</div>
-                  <div className="mt-0.5 truncate text-xs text-muted">{sourceDetailLine(s)}</div>
-                  <div className="mt-1 inline-flex items-center gap-1.5 text-xs font-medium text-ink-2">
-                    <span className={`h-2 w-2 rounded-full ${dotCls}`} aria-hidden="true" />
-                    <span>{healthText}</span>
-                  </div>
-                  {errored && s.sync.lastError && (
-                    <div className="mt-1 text-xs text-danger">{s.sync.lastError.message}</div>
-                  )}
-                </div>
-                <div className="order-3 w-full pl-12 text-xs tabular-nums text-muted sm:order-none sm:w-auto sm:pl-0 sm:text-right">
-                  <div>{paused ? 'Paused' : `Checked ${formatRelativeAge(s.lastPolledAt)}`}</div>
-                  <div>{s.itemCount} item{s.itemCount === 1 ? '' : 's'}</div>
-                </div>
-                <div className="ml-auto flex flex-none items-center gap-0.5 sm:ml-0">
-                  <IconButton size="sm" label={`Poll ${s.name} now`} disabled={pollingId === s.id} onClick={() => onPoll(s)}>
-                    <RefreshIcon size={15} className={pollingId === s.id ? 'animate-spin' : ''} />
-                  </IconButton>
-                  <IconButton size="sm" label={`${paused ? 'Resume' : 'Pause'} ${s.name}`} onClick={() => onTogglePause(s)}>
-                    {paused ? <PlayIcon size={15} /> : <PauseIcon size={15} />}
-                  </IconButton>
-                  <IconButton size="sm" label={`Edit ${s.name}`} onClick={() => setModalSource(s)}>
-                    <PencilIcon size={15} />
-                  </IconButton>
-                  <IconButton size="sm" label={`Delete ${s.name}`} className="hover:text-danger" onClick={() => setConfirmDelete(s)}>
-                    <TrashIcon size={15} />
-                  </IconButton>
-                </div>
-              </li>
-            );
-          })}
+          {visible.map((s) => (
+            <SourceRow
+              key={s.id}
+              s={s}
+              polling={pollingId === s.id}
+              onPoll={() => onPoll(s)}
+              onTogglePause={() => onTogglePause(s)}
+              onEdit={() => setModalSource(s)}
+              onDelete={() => setConfirmDelete(s)}
+            />
+          ))}
         </ListCard>
       )}
-
-      <p className="m-0 text-xs text-muted">
-        Paused sources are skipped on the next run. Poll now checks a single source without running the full curator.
-      </p>
 
       {modalSource !== undefined && (
         <SourceModal editing={modalSource} onClose={() => setModalSource(undefined)} onSave={onSaveSource} />
@@ -415,7 +458,7 @@ export function SourcesTab({
         <div role="dialog" aria-modal="true" aria-labelledby="news-confirm-del" className="fixed inset-0 z-50 flex items-center justify-center bg-shade p-4">
           <div className="w-full max-w-[400px] rounded-2xl border border-line bg-surface p-5 shadow-lift">
             <h2 id="news-confirm-del" className="mt-0 mb-1.5 text-[17px] font-semibold text-ink">Remove “{confirmDelete.name}”?</h2>
-            <p className="mt-0 mb-4 text-xs text-muted">Past items from this source stay in old reports, but no new items will be checked.</p>
+            <p className="mt-0 mb-4 text-xs text-muted">Past items stay in old reports.</p>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="secondary" onClick={() => setConfirmDelete(null)}>Cancel</Button>
               <Button size="sm" variant="danger" onClick={() => { onDeleteSource(confirmDelete); setConfirmDelete(null); }}>Remove</Button>

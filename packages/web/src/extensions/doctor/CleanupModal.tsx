@@ -142,10 +142,10 @@ function ScanningState({ headingId, onClose }: { headingId: string; onClose: () 
       <h3 id={headingId} className="m-0 font-sans text-[19px] font-semibold text-ink">Clean up storage</h3>
       <div className="mt-3 flex items-center gap-2.5 text-sm text-ink-2">
         <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
-        <span>Scanning reclaimable storage targets…</span>
+        <span>Scanning storage…</span>
       </div>
       <p className="mt-2 mb-0 text-xs text-muted">
-        Measuring completed eval runs and stale session workspaces. Large volumes can take a few seconds.
+        Measuring completed eval runs and stale workspaces.
       </p>
       <div className="mt-4 flex justify-end">
         <Button variant="secondary" size="md" data-autofocus onClick={onClose}>Cancel</Button>
@@ -161,7 +161,7 @@ function PreviewTargetList({ targets, selected, onToggleOne, onToggleMany }: {
   onToggleMany: (ids: readonly string[], allSelected: boolean) => void;
 }) {
   if (targets.length === 0) {
-    return <p className="mt-4 mb-0 text-sm text-muted">No reclaimable storage targets were found.</p>;
+    return <p className="mt-4 mb-0 text-sm text-muted">Nothing to clean up.</p>;
   }
   if (targets.length > GROUP_THRESHOLD) {
     const groups = groupTargets(targets);

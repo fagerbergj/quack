@@ -71,8 +71,8 @@ export function PrArtifactCard({ artifact }: { artifact: SealedArtifact }) {
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-muted">
             <span className="font-mono">{data.repository}</span>
-            {data.issueNumber && <span>· Closes #{data.issueNumber}</span>}
-            {data.planVersion && <span>· Plan v{data.planVersion}</span>}
+            {data.issueNumber && <Badge tone="neutral">Closes #{data.issueNumber}</Badge>}
+            {data.planVersion && <Badge tone="neutral" className="tabular-nums">Plan v{data.planVersion}</Badge>}
           </div>
           <h3 className="m-0 text-[15.5px] font-semibold leading-snug text-ink">{data.title}</h3>
         </div>

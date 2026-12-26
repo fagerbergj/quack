@@ -28,7 +28,7 @@ export function SystemSection({ snapshot, highlightField, refreshing = false, on
             <div className="min-w-0 flex-1">
               <p className="m-0 text-[14px] font-medium text-ink">First-run setup wizard</p>
               <p className="m-0 mt-0.5 text-xs text-ink-2">
-                Walk through model provider connection, default model, permissions, and extension setup.
+                Configure providers, default model, and extensions.
               </p>
             </div>
             <Button size="sm" variant="secondary" onClick={onOpenWizard}>
@@ -59,23 +59,21 @@ export function SystemSection({ snapshot, highlightField, refreshing = false, on
           className={`flex flex-col gap-1 ${highlightField === 'system.about' ? 'ring-2 ring-accent/60' : ''}`}
         >
           {version && (
-            <p className="m-0 text-[14px] text-ink tabular-nums">
+            <div className="flex flex-wrap items-center gap-2 text-[14px] text-ink tabular-nums">
+              <span className="font-medium">quack v1</span>
               {version.commit && COMMIT_RE.test(version.commit) ? (
-                <>
-                  quack v1 ·{' '}
-                  <a
-                    href={`https://github.com/fagerbergj/quack/commit/${encodeURIComponent(version.commit)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-mono text-accent-ink underline-offset-2 hover:underline"
-                  >
-                    {shortCommit(version.commit)}
-                  </a>
-                </>
+                <a
+                  href={`https://github.com/fagerbergj/quack/commit/${encodeURIComponent(version.commit)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-md bg-soft px-1.5 py-0.5 font-mono text-xs text-accent-ink no-underline hover:underline"
+                >
+                  {shortCommit(version.commit)}
+                </a>
               ) : (
-                'quack v1 · development build'
+                <Badge tone="neutral">development build</Badge>
               )}
-            </p>
+            </div>
           )}
           {version?.builtAt && (
             <p className="m-0 text-xs text-muted tabular-nums">
@@ -83,7 +81,7 @@ export function SystemSection({ snapshot, highlightField, refreshing = false, on
             </p>
           )}
           <p className="m-0 mt-1 text-xs text-muted">
-            Settings are stored in the server configuration database and also manageable via the <code className="font-mono">quack config</code> CLI.
+            Also configurable via <code className="font-mono">quack config</code>.
           </p>
         </Card>
       </Section>

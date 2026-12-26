@@ -139,7 +139,7 @@ function initialFormDraft(ext: Pick<ExtensionConfigView, 'schema' | 'values'>): 
 
 function fieldHint(def: ConfigFieldDef): string | undefined {
   if (!def.envVar) return def.description;
-  return def.description ? `${def.description} · ${def.envVar}` : def.envVar;
+  return def.description ? `${def.description} (${def.envVar})` : def.envVar;
 }
 
 const INPUT_TYPE: Partial<Record<ConfigFieldDef['kind'], string>> = { number: 'number', url: 'url' };
@@ -379,10 +379,9 @@ function BrowsePackageRow({
       </div>
       {confirming && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-soft/50 px-3 py-2 text-xs">
-          <div className="min-w-0 flex-1 text-ink-2">
-            <span className="font-mono font-medium text-ink">{installSpec}</span>
-            {pkg.author && <span> · {pkg.author}</span>}
-            <span> · Runs server-side code.</span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-ink-2">
+            <span className="font-mono font-medium text-ink" title={pkg.author ? `by ${pkg.author}` : undefined}>{installSpec}</span>
+            <span>Runs server-side code.</span>
           </div>
           <div className="flex flex-none items-center gap-1.5">
             <Button size="sm" variant="ghost" disabled={busy} onClick={onCancelConfirm}>

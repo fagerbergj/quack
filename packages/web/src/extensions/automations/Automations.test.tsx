@@ -67,11 +67,10 @@ test('a schedule is titled by its session, falls back to the agent for a new ses
   expect(await screen.findByRole('link', { name: 'Week 11 recap' })).toHaveAttribute('href', '#/s/sleeper%3AL1%3A11%3Adigest');
   expect(screen.queryByText('sleeper/digest/recap')).toBeNull();
   expect(screen.getByRole('link', { name: 'Weekly plan' })).toHaveAttribute('href', '#/s/weekly');
-  expect(screen.getByText('Every Monday')).toBeInTheDocument();
-  expect(screen.getByText(/last ran Nov 2/)).toBeInTheDocument();
+  expect(screen.getByText('Every Monday').parentElement).toHaveAttribute('title', expect.stringMatching(/last ran Nov 2/));
   expect(screen.getByText('2 missed')).toBeInTheDocument();
   expect(screen.getByText('morning-note')).toBeInTheDocument();
-  expect(screen.getByText(/New session each run/)).toBeInTheDocument();
+  expect(screen.getByText('Every day').parentElement).toHaveAttribute('title', expect.stringMatching(/New session each run/));
   expect(screen.getByRole('button', { name: 'More for morning-note' })).toBeInTheDocument();
   expect(screen.getAllByText(/^Every (day|Monday)$/)).toHaveLength(2);
   expect(screen.queryByText(/Once/)).toBeNull();
@@ -210,11 +209,11 @@ test('a network failure names the cause', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Automations is unavailable: Failed to fetch');
 });
 
-test('one set time says nothing more, several say how many are coming', async () => {
+test('one set time says nothing more, several carry the count in their tooltip', async () => {
   server([s('once'), s('thrice', { times: [at(24, 9, 0), at(25, 9, 0), at(26, 9, 0)] })]);
   render(<Automations rows={undefined} />);
   const thrice = (await screen.findByRole('link', { name: 'thrice' })).closest('li')!;
-  expect(thrice).toHaveTextContent('sleeper-digest · 3 set times');
+  expect(within(thrice).getByText('sleeper-digest')).toHaveAttribute('title', 'sleeper-digest, 3 set times');
   expect(screen.getByRole('link', { name: 'once' }).closest('li')).not.toHaveTextContent(/set time|Once/);
 });
 
@@ -230,7 +229,7 @@ test('a cron schedule says its cadence in a word or two; the time and zone are i
   const cadence = async (name: string, short: string, full: string) => {
     const shown = within(await row(name)).getByText(short);
     expect(shown).toHaveAttribute('aria-hidden', 'true');
-    expect(shown.parentElement).toHaveAttribute('title', full);
+    expect(shown.parentElement).toHaveAttribute('title', expect.stringContaining(full));
     expect(within(await row(name)).getByText(full)).toHaveClass('sr-only');
   };
   await cadence('weekly', 'Every Monday', 'Every Monday at 9:00 America/New_York');

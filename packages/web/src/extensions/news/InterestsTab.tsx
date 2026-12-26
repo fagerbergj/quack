@@ -1,10 +1,59 @@
 import { useState } from 'react';
-import { Button, Card, EmptyState, Field, IconButton, ListCard } from '../../ui/index.ts';
+import { ActionMenu, Button, EmptyState, Field, IconButton, ListCard, MenuItem, Section } from '../../ui/index.ts';
 import type { Category, InterestProfile, Mute, NewsItem, Source } from './api.ts';
-import { CloseIcon } from './icons.tsx';
+import { categoryDotClass, ChevronIcon, CloseIcon } from './icons.tsx';
 
 function toSlug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'category';
+}
+
+function CategoryRow({ category, expanded, onToggleExpand, onToggleEnabled, onRemove }: {
+  category: Category;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  onToggleEnabled: () => void;
+  onRemove: () => void;
+}) {
+  const hasGuidance = Boolean(category.guidance?.trim());
+  return (
+    <li>
+      <div className="flex min-h-12 items-center gap-3 py-2 pr-2 pl-4">
+        <span className={`h-2 w-2 flex-none rounded-full ${categoryDotClass(category.id)}`} aria-hidden="true" />
+        {hasGuidance ? (
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={onToggleExpand}
+            className="focus-ring flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left"
+          >
+            <span className="truncate text-[14.5px] font-semibold text-ink">{category.name}</span>
+            <ChevronIcon open={expanded} />
+          </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink">{category.name}</span>
+        )}
+        <label className="relative inline-flex h-6 w-10 flex-none cursor-pointer items-center">
+          <input
+            type="checkbox"
+            checked={category.enabled}
+            onChange={onToggleEnabled}
+            aria-label={`Enable ${category.name}`}
+            className="peer sr-only"
+          />
+          <span className="h-6 w-10 rounded-full bg-line-strong transition peer-checked:bg-accent" />
+          <span className="pointer-events-none absolute left-0.5 h-5 w-5 rounded-full bg-surface shadow-thumb transition peer-checked:translate-x-4" />
+        </label>
+        <ActionMenu label={`Actions for ${category.name}`}>
+          <MenuItem tone="danger" onSelect={onRemove}>Remove category</MenuItem>
+        </ActionMenu>
+      </div>
+      {expanded && hasGuidance && (
+        <p className="m-0 border-t border-line bg-soft/35 px-4 py-2.5 text-xs leading-relaxed text-ink-2">
+          {category.guidance}
+        </p>
+      )}
+    </li>
+  );
 }
 
 export function InterestsTab({
@@ -26,6 +75,7 @@ export function InterestsTab({
 }) {
   const [catName, setCatName] = useState('');
   const [catGuidance, setCatGuidance] = useState('');
+  const [expandedCat, setExpandedCat] = useState<string | null>(null);
   const [directive, setDirective] = useState('');
   const [exclusion, setExclusion] = useState('');
 
@@ -59,7 +109,7 @@ export function InterestsTab({
     const v = directive.trim();
     if (!v) return;
     setDirective('');
-    onSaveProfile({ ...profile, interests: [...profile.interests, v] }, 'Direction added — applies to the next run.');
+    onSaveProfile({ ...profile, interests: [...profile.interests, v] }, 'Direction added.');
   }
 
   function removeDirective(idx: number) {
@@ -78,40 +128,19 @@ export function InterestsTab({
   }
 
   return (
-    <div className="flex flex-col gap-6 pt-4">
-      <div>
-        <h2 className="m-0 font-sans text-[17px] font-semibold text-ink">Interests</h2>
-        <p className="mt-0.5 mb-0 text-xs text-muted">Plain-English guidance for the curator. Changes apply to the next run.</p>
-      </div>
-
-      <section className="flex flex-col gap-2.5">
-        <div>
-          <h3 className="m-0 font-sans text-[15px] font-semibold text-ink">Categories</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Turn a category off to pause it in future runs, or add your own.</p>
-        </div>
+    <div className="flex flex-col gap-5 pt-4">
+      <Section title="Categories" className="flex flex-col gap-2.5">
         {profile.categories.length > 0 && (
           <ListCard>
             {profile.categories.map((c) => (
-              <li key={c.id} className="flex items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="text-sm font-semibold text-ink">{c.name}</div>
-                  {c.guidance && <div className="mt-0.5 text-xs text-muted">Curator guidance: {c.guidance}</div>}
-                </div>
-                <IconButton size="sm" label={`Remove category ${c.name}`} className="hover:text-danger" onClick={() => removeCategory(c.id)}>
-                  <CloseIcon size={15} />
-                </IconButton>
-                <label className="relative inline-flex h-6 w-10 flex-none cursor-pointer items-center">
-                  <input
-                    type="checkbox"
-                    checked={c.enabled}
-                    onChange={() => toggleCategory(c.id)}
-                    aria-label={`Enable ${c.name}`}
-                    className="peer sr-only"
-                  />
-                  <span className="h-6 w-10 rounded-full bg-line-strong transition peer-checked:bg-accent" />
-                  <span className="pointer-events-none absolute left-0.5 h-5 w-5 rounded-full bg-surface shadow-thumb transition peer-checked:translate-x-4" />
-                </label>
-              </li>
+              <CategoryRow
+                key={c.id}
+                category={c}
+                expanded={expandedCat === c.id}
+                onToggleExpand={() => setExpandedCat((cur) => (cur === c.id ? null : c.id))}
+                onToggleEnabled={() => toggleCategory(c.id)}
+                onRemove={() => removeCategory(c.id)}
+              />
             ))}
           </ListCard>
         )}
@@ -120,7 +149,7 @@ export function InterestsTab({
             value={catName}
             onChange={(e) => setCatName(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') addCategory(); }}
-            placeholder="New category, e.g. Reading"
+            placeholder="New category"
             aria-label="New category name"
             className="min-w-[160px] flex-1"
           />
@@ -128,47 +157,41 @@ export function InterestsTab({
             value={catGuidance}
             onChange={(e) => setCatGuidance(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') addCategory(); }}
-            placeholder="Optional curator guidance…"
-            aria-label="Optional curator guidance"
+            placeholder="Optional notes…"
+            aria-label="Optional category notes"
             className="min-w-[200px] flex-1"
           />
           <Button size="sm" variant="secondary" onClick={addCategory}>Add category</Button>
         </div>
-      </section>
+      </Section>
 
-      <section className="flex flex-col gap-2.5">
-        <div>
-          <h3 className="m-0 font-sans text-[15px] font-semibold text-ink">What to look for</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Tell the curator what matters, in your own words.</p>
-        </div>
-        <div className="flex flex-col gap-2">
-          {profile.interests.map((dir, i) => (
-            <Card key={`${dir}-${i}`} padding="sm" className="flex items-start gap-2.5">
-              <p className="m-0 flex-1 text-sm text-ink-2">{dir}</p>
-              <IconButton size="sm" label="Remove direction" className="hover:text-danger" onClick={() => removeDirective(i)}>
-                <CloseIcon size={15} />
-              </IconButton>
-            </Card>
-          ))}
-        </div>
+      <Section title="What to look for" className="flex flex-col gap-2.5">
+        {profile.interests.length > 0 && (
+          <ListCard>
+            {profile.interests.map((dir, i) => (
+              <li key={`${dir}-${i}`} className="flex items-center gap-2.5 py-2.5 pr-2 pl-4">
+                <p className="m-0 min-w-0 flex-1 text-sm text-ink-2">{dir}</p>
+                <IconButton size="sm" label="Remove direction" className="flex-none hover:text-danger" onClick={() => removeDirective(i)}>
+                  <CloseIcon size={15} />
+                </IconButton>
+              </li>
+            ))}
+          </ListCard>
+        )}
         <div className="flex flex-wrap gap-2">
           <Field
             value={directive}
             onChange={(e) => setDirective(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') addDirective(); }}
-            placeholder="Add a direction, e.g. Prefer releases with a changelog…"
+            placeholder="Add a topic or rule…"
             aria-label="New direction"
             className="min-w-[200px] flex-1"
           />
           <Button size="sm" variant="secondary" onClick={addDirective}>Add</Button>
         </div>
-      </section>
+      </Section>
 
-      <section className="flex flex-col gap-2.5">
-        <div>
-          <h3 className="m-0 font-sans text-[15px] font-semibold text-ink">Skip these</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Topics and kinds of posts to leave out of reports.</p>
-        </div>
+      <Section title="Skip these" className="flex flex-col gap-2.5">
         {profile.exclusions.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {profile.exclusions.map((ex, i) => (
@@ -191,21 +214,17 @@ export function InterestsTab({
             value={exclusion}
             onChange={(e) => setExclusion(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') addExclusion(); }}
-            placeholder="Add something to skip, e.g. Sponsored posts…"
+            placeholder="Add something to skip…"
             aria-label="New exclusion"
             className="min-w-[200px] flex-1"
           />
           <Button size="sm" variant="secondary" onClick={addExclusion}>Add</Button>
         </div>
-      </section>
+      </Section>
 
-      <section className="flex flex-col gap-2.5">
-        <div>
-          <h3 className="m-0 font-sans text-[15px] font-semibold text-ink">What we’ve learned from your feedback</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Active mutes and recent thumbs-up/down signals shaping future runs.</p>
-        </div>
+      <Section title="Feedback & mutes" className="flex flex-col gap-2.5">
         {mutes.length === 0 && feedbackItems.length === 0 ? (
-          <EmptyState title="No learned rules yet" detail="Mute a source or rate items in the Feed tab to guide future runs." />
+          <EmptyState title="No feedback or mutes yet" />
         ) : (
           <ListCard>
             {mutes.map((m) => {
@@ -213,11 +232,11 @@ export function InterestsTab({
                 ? `Muted source: ${sourceNames.get(m.sourceId ?? '') ?? m.sourceId ?? 'Unknown'}`
                 : `Muted ${m.scope}: ${m.value ?? ''}`;
               return (
-                <li key={m.id} className="flex items-start gap-3 px-4 py-3">
-                  <span className="mt-1.5 h-2 w-2 flex-none rounded-full bg-warning" aria-hidden="true" />
+                <li key={m.id} className="flex items-center gap-3 py-2.5 pr-2 pl-4">
+                  <span className="h-2 w-2 flex-none rounded-full bg-warning" aria-hidden="true" />
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-medium text-ink">{label}</div>
-                    {m.reason && <div className="mt-0.5 text-xs text-muted">{m.reason}</div>}
+                    <div className="truncate text-sm font-medium text-ink">{label}</div>
+                    {m.reason && <div className="mt-0.5 truncate text-xs text-muted">{m.reason}</div>}
                   </div>
                   <IconButton size="sm" label={`Remove mute ${label}`} onClick={() => onDeleteMute(m)}>
                     <CloseIcon size={15} />
@@ -226,12 +245,12 @@ export function InterestsTab({
               );
             })}
             {feedbackItems.map((it) => (
-              <li key={it.id} className="flex items-start gap-3 px-4 py-3">
-                <span className={`mt-1.5 h-2 w-2 flex-none rounded-full ${it.feedback === 'thumbs_up' ? 'bg-success' : 'bg-danger'}`} aria-hidden="true" />
+              <li key={it.id} className="flex items-center gap-3 py-2.5 pr-2 pl-4">
+                <span className={`h-2 w-2 flex-none rounded-full ${it.feedback === 'thumbs_up' ? 'bg-success' : 'bg-danger'}`} aria-hidden="true" />
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-sm font-medium text-ink">{it.title}</div>
                   <div className="mt-0.5 text-xs text-muted">
-                    Marked {it.feedback === 'thumbs_up' ? 'relevant' : 'not relevant'}
+                    {it.feedback === 'thumbs_up' ? 'Marked relevant' : 'Marked not relevant'}
                   </div>
                 </div>
                 <IconButton size="sm" label={`Clear feedback on ${it.title}`} onClick={() => onClearFeedback(it)}>
@@ -241,7 +260,7 @@ export function InterestsTab({
             ))}
           </ListCard>
         )}
-      </section>
+      </Section>
     </div>
   );
 }

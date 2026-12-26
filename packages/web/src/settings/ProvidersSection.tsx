@@ -92,8 +92,8 @@ export function ProviderTestBanner({ result, onImportModels }: { result: Provide
       className={`flex flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-xs ${result.ok ? 'border-line bg-success-bg text-success' : 'border-danger-line bg-danger-bg text-danger'}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold">
-          {result.ok ? `Connected · ${result.latencyMs} ms` : `Connection failed · ${result.latencyMs} ms`}
+        <span className="font-semibold" title={`${result.latencyMs} ms`}>
+          {result.ok ? 'Connected' : 'Connection failed'}
         </span>
         {result.ok && result.models.length > 0 && (
           <span className="tabular-nums">{result.models.length} models discovered</span>
@@ -387,7 +387,7 @@ function ProviderEditor({
       {isNew ? (
         <SecretInput label="API key" description="Optional for local endpoints." onChange={(write) => setDraft((d) => ({ ...d, apiKeyDraft: write }))} />
       ) : (
-        <SecretInput label="API key" current={provider?.apiKey} description="Write-only credential saved independently." onSave={saveApiKeyStandalone} />
+        <SecretInput label="API key" current={provider?.apiKey} onSave={saveApiKeyStandalone} />
       )}
 
       <div className="flex flex-wrap items-center gap-2">

@@ -16,7 +16,7 @@ const approval: SealedArtifact = {
 test('opening an approval shows the approved spec, not the record, and names its version rather than the record number', async () => {
   routes['GET /sessions/contracts%3As1/artifacts'] = byVersion([spec]);
   render(<ArtifactView sessionKey="contracts:s1" versions={[approval]} a={approval} onPick={() => {}} />);
-  expect(await screen.findByText('Approved')).toBeInTheDocument();
+  expect(await screen.findByRole('img', { name: 'Approved' })).toBeInTheDocument();
   expect(screen.getAllByText(new RegExp(v2.title)).length).toBeGreaterThan(0);
   expect(screen.queryByText('approval')).toBeNull();
   expect(screen.getByRole('button', { name: /Version/ })).toHaveTextContent('v2');

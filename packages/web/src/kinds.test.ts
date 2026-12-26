@@ -68,7 +68,7 @@ test('an approve being checked reads Approving, muted, and puts the session in n
 
 test('a failed last run reads its step until a new run works on it; pending asks read as waiting', () => {
   const failed = ended('failed', [{ step: 'ocr', error: 'timeout\nstack' }]);
-  expect(look(row('remarkable:d1', failed))).toMatchObject({ line: 'Run failed at ocr · timeout', tone: 'bad' });
+  expect(look(row('remarkable:d1', failed))).toMatchObject({ line: 'Run failed at ocr: timeout', tone: 'bad' });
   expect(look(row('remarkable:d1', { state: 'running', ...failed })).line).toBe('Transcribing');
   expect(look(row('remarkable:d1', { pendingAsks: 2 }))).toMatchObject({ line: '2 waiting on you', tone: 'warn' });
   expect(look(row('remarkable:d1', { pendingAsks: 1 })).line).toBe('Waiting on you');

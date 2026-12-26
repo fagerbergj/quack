@@ -92,7 +92,7 @@ export function GeneralSection({ snapshot, highlightField, onSnapshot }: Props) 
             <Select
               label="Default model"
               aria-label="Default model"
-              hint="Used for new sessions when neither the session nor its agent chooses one."
+              hint="Used when a session or agent doesn't specify one."
               value={defaultModel}
               disabled={busy}
               onChange={(e) => void updateModel({ defaultModel: e.target.value || null })}
@@ -108,7 +108,7 @@ export function GeneralSection({ snapshot, highlightField, onSnapshot }: Props) 
             <Select
               label="Fallback model"
               aria-label="Fallback model"
-              hint="Optional secondary model used if the primary provider is unavailable."
+              hint="Used if the primary provider is unavailable."
               value={fallbackModel}
               disabled={busy}
               onChange={(e) => void updateModel({ fallbackModel: e.target.value || null })}

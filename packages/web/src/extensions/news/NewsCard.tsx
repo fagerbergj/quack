@@ -11,8 +11,11 @@ export function NewsCard({ a, report }: { a: SealedArtifact; report: NewsReportA
           <span className="text-[14.5px] font-semibold text-ink">{report.title}</span>
           <Badge tone="neutral" className="tabular-nums">v{report.version || a.version}</Badge>
         </div>
-        <span className="text-xs tabular-nums text-muted">
-          {report.keptCount} kept · {report.filteredCount} filtered · {report.sourcesChecked} sources
+        <span
+          className="text-xs tabular-nums text-muted"
+          title={`${report.filteredCount} filtered, ${report.sourcesChecked} sources checked`}
+        >
+          {report.keptCount} kept
         </span>
       </div>
       <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">{report.summary}</p>

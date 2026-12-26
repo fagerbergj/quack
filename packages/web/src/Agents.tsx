@@ -3,10 +3,11 @@ import { getAgent, listAgents, listWorkflows, promoteAgent, type AgentDetail, ty
 import { Modal, useAction } from './Housekeeping.tsx';
 import { lineDiff, type Line } from './lineDiff.ts';
 import { Markdown } from './Markdown.tsx';
-import { StatusMark, VersionMark } from './StatusIcon.tsx';
+import { VersionMark } from './StatusIcon.tsx';
+import { IconTile, ListCard, PageHeader, Section } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
-const card = 'rounded-[18px] border border-line bg-surface p-3.5 shadow-card';
+const card = 'rounded-[22px] border border-line bg-surface p-4 shadow-card';
 const label = 'm-0 mb-2 px-1 text-xs font-semibold tracking-wider text-muted uppercase';
 const BRAND_LABELS: Record<string, string> = { github: 'GitHub', remarkable: 'reMarkable', pr: 'PR', id: 'ID' };
 const humanize = (key: string) =>
@@ -48,13 +49,36 @@ export function commonModel(agents: AgentSummary[]): { model?: string; all: bool
 
 const chip = 'flex-none rounded-md border border-line bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2';
 
+function AgentGlyph() {
+  return (
+    <IconTile tone="accent" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="4" y="8" width="16" height="12" rx="3" />
+        <path d="M12 4v4M9 14h.01M15 14h.01" />
+      </svg>
+    </IconTile>
+  );
+}
+
+function WorkflowGlyph() {
+  return (
+    <IconTile tone="info" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="12" r="2.5" /><circle cx="6" cy="18" r="2.5" />
+        <path d="M8.5 7.2 15.5 10.8M8.5 16.8l7-3.6" />
+      </svg>
+    </IconTile>
+  );
+}
+
 // The spaces between parts only keep them apart in the accessible name; on screen the flex gap does that.
 function AgentRow({ a, prefix, common }: { a: AgentSummary; prefix: string; common?: string }) {
   const status = markOf(a.status);
   return (
     <li>
-      <a href={`#/agents/${encodeURIComponent(a.name)}`} className="flex min-h-12 items-center gap-3 px-4 py-2 text-ink no-underline hover:bg-soft">
-        <span className="flex min-w-0 flex-1 flex-col">
+      <a href={`#/agents/${encodeURIComponent(a.name)}`} className="focus-ring flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4">
+        <AgentGlyph />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-[14.5px] font-semibold [overflow-wrap:anywhere]">{prefix && <span className="font-normal text-muted">{`${prefix}-`}</span>}{a.name.slice(prefix ? prefix.length + 1 : 0)}</span>
           {a.description && ' '}
           {a.description && <span className="truncate text-[12.5px] text-muted">{a.description}</span>}
@@ -67,10 +91,6 @@ function AgentRow({ a, prefix, common }: { a: AgentSummary; prefix: string; comm
   );
 }
 
-const list = 'm-0 flex list-none flex-col divide-y divide-line p-0';
-const head = 'm-0 flex items-baseline gap-2 border-y border-line bg-soft px-4 py-2 font-sans text-xs font-semibold tracking-wider text-muted uppercase';
-const dot = <span aria-hidden="true" className="text-muted">·</span>;
-
 const dotPrefixOf = (name: string) => (name.includes('.') ? name.slice(0, name.indexOf('.')) : '');
 
 function workflowGroups(workflows: WorkflowSummary[]): Array<{ prefix: string; items: WorkflowSummary[] }> {
@@ -82,10 +102,16 @@ function workflowGroups(workflows: WorkflowSummary[]): Array<{ prefix: string; i
 }
 
 function WorkflowRow({ w, prefix }: { w: WorkflowSummary; prefix: string }) {
+  const retentionTip = w.retention ? `Retained for ${w.retention.idleDays} idle days` : undefined;
   return (
     <li>
-      <a href={`#/agents/${encodeURIComponent(w.name)}`} className="flex min-h-12 items-center gap-3 px-4 py-2 text-ink no-underline hover:bg-soft">
-        <span className="flex min-w-0 flex-1 flex-col">
+      <a
+        href={`#/agents/${encodeURIComponent(w.name)}`}
+        title={retentionTip}
+        className="focus-ring flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4"
+      >
+        <WorkflowGlyph />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-[14.5px] font-semibold [overflow-wrap:anywhere]">
             {prefix && <span className="font-normal text-muted">{`${prefix}.`}</span>}
             {w.name.slice(prefix ? prefix.length + 1 : 0)}
@@ -93,23 +119,21 @@ function WorkflowRow({ w, prefix }: { w: WorkflowSummary; prefix: string }) {
           {w.description && ' '}
           {w.description && <span className="truncate text-[12.5px] text-muted">{w.description}</span>}
         </span>{' '}
-        {w.retention && <><span className={chip} title={`Retained for ${w.retention.idleDays} idle days`}>{`${w.retention.idleDays}d retention`}</span>{' '}</>}
         <span aria-hidden="true" className="flex-none text-muted">›</span>
       </a>
     </li>
   );
 }
 
-function Lead({ agents, workflowsCount, common: { model, all } }: { agents: AgentSummary[]; workflowsCount: number; common: ReturnType<typeof commonModel> }) {
+function leadSummary(agents: AgentSummary[], workflowsCount: number, common: ReturnType<typeof commonModel>): { text: string; tip?: string } {
   const promoted = agents.filter((a) => a.status === 'promoted').length;
-  return (
-    <p className="m-0 mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[13px] text-ink-2">
-      <span>{count(agents.length, 'agent')}</span>
-      {workflowsCount > 0 && <>{' '}{dot}{' '}<span>{count(workflowsCount, 'workflow')}</span></>}
-      {promoted > 0 && <>{' '}{dot}{' '}<span className="inline-flex items-center gap-1.5">{`${promoted} promoted`}{' '}<StatusMark mark="ok" label="Promoted: runs unattended" /></span></>}
-      {model && <>{' '}{dot}{' '}<span>{all ? 'all' : 'most'} on {model === DEFAULT ? 'the default model' : <span className={chip}>{model}</span>}</span></>}
-    </p>
-  );
+  const counts = [count(agents.length, 'agent'), workflowsCount > 0 ? count(workflowsCount, 'workflow') : ''].filter(Boolean).join(', ');
+  const modelNote = common.model ? `${common.all ? 'all' : 'most'} on ${common.model === DEFAULT ? 'the default model' : common.model}` : '';
+  const tipParts = [promoted > 0 ? `${promoted} promoted` : '', modelNote].filter(Boolean);
+  if (common.model && common.model !== DEFAULT) {
+    return { text: `${counts} (${common.model})`, tip: tipParts.join(', ') || undefined };
+  }
+  return { text: counts, tip: tipParts.join(', ') || undefined };
 }
 
 async function loadAgentCatalog() {
@@ -122,35 +146,44 @@ export function AgentList() {
   const value = data?.agents;
   const workflows = data?.workflows ?? [];
   const common = commonModel(value ?? []);
+  const summary = value?.length ? leadSummary(value, workflows.length, common) : undefined;
   return (
-    <div className="mx-auto flex max-w-3xl flex-col gap-5 px-4 py-4 lg:py-8">
-      <div>
-        <h1 className="m-0 mb-3 hidden text-[19px] lg:block">Agents</h1>
-        {error && <p role="alert" className="px-1 text-sm text-danger">Could not load agents: {error}</p>}
-        {value?.length === 0 && workflows.length === 0 && <p className="px-1 text-sm text-muted">No agents yet.</p>}
-        {!!value?.length && <Lead agents={value} workflowsCount={workflows.length} common={common} />}
-        <div className="overflow-hidden rounded-[18px] border border-line bg-surface shadow-card empty:hidden">
-          {value && agentGroups(value).map((g) => (
-            <section key={g.prefix} aria-label={g.prefix ? `${g.prefix} agents` : 'Agents'}>
-              {g.prefix && <h2 className={head}>{g.prefix}{' '}<span className="font-normal tracking-normal normal-case">{count(g.agents.length, 'agent')}</span></h2>}
-              <ul className={list}>{g.agents.map((a) => <AgentRow key={a.name} a={a} prefix={g.prefix} common={common.model} />)}</ul>
-            </section>
-          ))}
-        </div>
-      </div>
-      {workflows.length > 0 && (
-        <section aria-label="Workflows">
-          <h2 className={label}>Workflows</h2>
-          <div className="overflow-hidden rounded-[18px] border border-line bg-surface shadow-card">
-            {workflowGroups(workflows).map((g) => (
-              <div key={g.prefix || 'all'}>
-                {g.prefix && <h3 className={head}>{g.prefix}{' '}<span className="font-normal tracking-normal normal-case">{count(g.items.length, 'workflow')}</span></h3>}
-                <ul className={list}>{g.items.map((w) => <WorkflowRow key={w.name} w={w} prefix={g.prefix} />)}</ul>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+    <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 pt-3 pb-16 sm:px-6 lg:pt-8">
+      <PageHeader
+        title="Agents"
+        desktopOnlyTitle
+        lead={summary && <span title={summary.tip}>{summary.text}</span>}
+      />
+      {error && <p role="alert" className="m-0 px-1 text-sm text-danger">Could not load agents: {error}</p>}
+      {value?.length === 0 && workflows.length === 0 && <p className="m-0 px-1 text-sm text-muted">No agents yet.</p>}
+      {value && agentGroups(value).map((g) => (
+        <Section
+          key={g.prefix || 'agents'}
+          label={g.prefix ? `${g.prefix} agents` : 'Agents'}
+          title={
+            <>
+              {g.prefix || 'Agents'}{' '}
+              <span className="font-normal tabular-nums">{g.agents.length}</span>
+            </>
+          }
+        >
+          <ListCard>{g.agents.map((a) => <AgentRow key={a.name} a={a} prefix={g.prefix} common={common.model} />)}</ListCard>
+        </Section>
+      ))}
+      {workflows.length > 0 && workflowGroups(workflows).map((g) => (
+        <Section
+          key={g.prefix || 'workflows'}
+          label={g.prefix ? `${g.prefix} workflows` : 'Workflows'}
+          title={
+            <>
+              {g.prefix || 'Workflows'}{' '}
+              <span className="font-normal tabular-nums">{g.items.length}</span>
+            </>
+          }
+        >
+          <ListCard>{g.items.map((w) => <WorkflowRow key={w.name} w={w} prefix={g.prefix} />)}</ListCard>
+        </Section>
+      ))}
     </div>
   );
 }

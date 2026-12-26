@@ -16,9 +16,9 @@ test('a running session queued for a model slot reads "Waiting…" in the list, 
   const running = await screen.findByRole('region', { name: 'Running' });
   const queued = within(running).getByRole('link', { name: /Queued/ });
   expect(queued).toHaveTextContent('Waiting…');
-  expect(queued).toHaveTextContent('Waiting for local capacity · 2 ahead');
+  expect(queued).toHaveTextContent('Waiting for local capacity (2 ahead)');
   expect(queued).not.toHaveTextContent(/\d+ s\b/);
-  expect(within(queued).getByTitle('Waiting for local capacity · 2 ahead')).toBeInTheDocument();
+  expect(within(queued).getByTitle('Waiting for local capacity (2 ahead)')).toBeInTheDocument();
   expect(within(running).getByRole('link', { name: /Going/ })).not.toHaveTextContent(/Waiting/);
 });
 
@@ -31,8 +31,8 @@ test('the session view says "Waiting…" instead of what it is generating, and d
   expect(screen.queryByText('Waiting…')).not.toBeInTheDocument();
   ws.frame({ type: 'waiting', waiting: { since: 60_000, ahead: 2, provider: 'local' } });
   expect(screen.getByText('Waiting…')).toBeInTheDocument();
-  expect(screen.getByText('Waiting for local capacity · 2 ahead')).toHaveClass('sr-only');
-  expect(screen.getByTitle('Waiting for local capacity · 2 ahead')).toBeInTheDocument();
+  expect(screen.getByText('Waiting for local capacity (2 ahead)')).toHaveClass('sr-only');
+  expect(screen.getByTitle('Waiting for local capacity (2 ahead)')).toBeInTheDocument();
   expect(screen.queryByText(/\d+ s\b/)).not.toBeInTheDocument();
   ws.frame({ type: 'waiting', waiting: null });
   expect(screen.queryByText('Waiting…')).not.toBeInTheDocument();
@@ -46,10 +46,10 @@ test('a double-check queued for a model slot keeps its check rows under "Waiting
   const checks = [{ criterion: 'c', id: 'sup', label: 'A claim is not stated', weight: 1 }, { criterion: 'c', id: 'cites', label: 'Cites no source', weight: 'gate', met: 1 }];
   ws.frame(snapshot({ run: true, tools: [{ callId: 'b', name: 'submit_report', status: 'running', details: { rubric: 'r', checks } }] }));
   ws.frame({ type: 'waiting', waiting: { since: 60_000, ahead: 3, provider: 'local' } });
-  expect(screen.getByText('Waiting for local capacity · 3 ahead')).toHaveClass('sr-only');
+  expect(screen.getByText('Waiting for local capacity (3 ahead)')).toHaveClass('sr-only');
   expect(screen.getByText('Waiting…')).toBeInTheDocument();
   expect(within(screen.getByRole('list', { name: 'Checks running' })).getByText('A claim is not stated')).toBeInTheDocument();
-  expect(screen.getByText(/^Done ·/)).toBeInTheDocument();
+  expect(screen.getByText('Done').closest('summary')).toHaveTextContent('Done 1');
 });
 
 test('a run waiting to retry its model endpoint reads "Waiting…", with the provider and its last error for assistive tech and the tooltip', async () => {
@@ -60,7 +60,7 @@ test('a run waiting to retry its model endpoint reads "Waiting…", with the pro
   ws.frame(snapshot({ run: true }));
   ws.frame({ type: 'waiting', waiting: { since: 60_000, ahead: 0, provider: 'local', error: '502 peer proxy error: connect: no route to host' } });
   expect(screen.getByText('Waiting…')).toBeInTheDocument();
-  expect(screen.getByTitle('Waiting to retry local · 502 peer proxy error: connect: no route to host')).toBeInTheDocument();
+  expect(screen.getByTitle('Waiting to retry local: 502 peer proxy error: connect: no route to host')).toBeInTheDocument();
   expect(screen.queryByText(/capacity/)).not.toBeInTheDocument();
 });
 
@@ -74,6 +74,6 @@ test('a stopped session waiting to retry its model endpoint reads "Waiting…" i
   render(<App />);
   const retrying = await screen.findByRole('link', { name: /Retrying/ });
   expect(retrying).toHaveTextContent('Waiting…');
-  expect(within(retrying).getByTitle('Waiting to retry local · 502 peer proxy error')).toBeInTheDocument();
+  expect(within(retrying).getByTitle('Waiting to retry local: 502 peer proxy error')).toBeInTheDocument();
   expect(screen.getByRole('link', { name: /Left/ })).not.toHaveTextContent(/Waiting/);
 });

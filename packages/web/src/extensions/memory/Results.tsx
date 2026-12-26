@@ -46,9 +46,10 @@ function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
         <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
           {title}
         </a>
-        <span className="flex-none text-xs text-muted tabular-nums whitespace-nowrap">
-          {[hit.date, hitKind].filter(Boolean).join(' · ')}
-        </span>
+        <div className="flex flex-none items-center gap-2 whitespace-nowrap">
+          {hitKind && <Badge tone="neutral">{hitKind}</Badge>}
+          {hit.date && <span className="text-xs text-muted tabular-nums">{hit.date}</span>}
+        </div>
       </div>
       {hit.heading && <p className="m-0 text-xs font-medium text-ink-2">{hit.heading}</p>}
       <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{highlightSnippet(hit.snippet, query)}</p>
@@ -122,21 +123,25 @@ function SessionRow({
     ...session.artifactKinds.map((k) => kindLabel(k)),
     ...(hasToolOnly ? ['Tool results'] : []),
   ];
-  const metaParts = [session.date, plural(session.chunks, 'chunk'), formatTargetName(session.agent), ...kindTags].filter(Boolean);
+  const agentName = formatTargetName(session.agent);
+  const chunkLabel = plural(session.chunks, 'chunk');
 
   return (
     <li className="px-4 py-3">
       <div className="flex items-start gap-3">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
               {title}
             </a>
             {session.excluded && <Badge tone="danger">Excluded</Badge>}
+            {kindTags.map((tag) => <Badge key={tag} tone="neutral">{tag}</Badge>)}
           </div>
-          <span className="text-[12px] text-muted tabular-nums">
-            {metaParts.join(' · ')}
-          </span>
+          {agentName && <span className="truncate text-[12px] text-muted">{agentName}</span>}
+        </div>
+        <div className="flex flex-none flex-col items-end gap-0.5 text-right text-xs tabular-nums whitespace-nowrap text-muted">
+          {session.date && <span>{session.date}</span>}
+          <span className="text-[11px]">{chunkLabel}</span>
         </div>
         <ActionMenu label={`Actions for ${title}`}>
           <MenuItem onSelect={() => setInspecting((v) => !v)}>

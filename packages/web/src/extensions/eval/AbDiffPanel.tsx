@@ -73,9 +73,17 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
             {ordered.map((v, i) => (
               <details key={`${kind}-${v.version}`} open={i === 0} className="rounded-lg border border-line bg-soft/40 p-2">
                 <summary className="cursor-pointer font-medium text-ink">
-                  {kind} v{v.version}
-                  {ordered.length > 1 && i === 0 ? ' (latest)' : ''}
-                  {showVerdict && v.verdict ? ` · ${v.verdict.passed ? 'passed' : 'failed'} (${v.verdict.score.toFixed(2)})` : ''}
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span>
+                      {kind} v{v.version}
+                      {ordered.length > 1 && i === 0 ? ' (latest)' : ''}
+                    </span>
+                    {showVerdict && v.verdict && (
+                      <Badge tone={v.verdict.passed ? 'success' : 'warning'}>
+                        {v.verdict.passed ? 'passed' : 'failed'} ({v.verdict.score.toFixed(2)})
+                      </Badge>
+                    )}
+                  </span>
                 </summary>
                 <div className="mt-2">
                   <RenderedArtifact content={v.content} artifactKind={kind} sideId={`${kind}-${v.version}`} raw={raw} maxHeightClass="max-h-96" />
@@ -125,7 +133,7 @@ const isUiBlindArtifact = (art?: BlindArtifact): art is BlindArtifact =>
 function ResponseCardHeader({ label, id, showIdentity, slot }: {
   label: string; id?: RevealIdentity; showIdentity: boolean; slot: BlindSlotPayload;
 }) {
-  const heading = showIdentity && id ? `${label} · ${id.runName}` : label;
+  const heading = showIdentity && id ? `${label} — ${id.runName}` : label;
   const showModel = Boolean(showIdentity && id?.modelLabel && id.modelLabel !== id.runName);
   return (
     <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
@@ -135,7 +143,9 @@ function ResponseCardHeader({ label, id, showIdentity, slot }: {
         {showModel && id && <span className="font-mono text-[11px] text-muted">{id.modelLabel}</span>}
       </div>
       {showIdentity && slot.turns > 0 && (
-        <span className="tabular-nums text-[11px] text-muted">{slot.turns}t · {slot.usage.output} out</span>
+        <span title={`${slot.usage.output} output tokens`} className="tabular-nums text-[11px] text-muted">
+          {slot.turns} {slot.turns === 1 ? 'turn' : 'turns'}
+        </span>
       )}
     </div>
   );

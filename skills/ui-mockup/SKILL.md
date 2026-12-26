@@ -22,17 +22,17 @@ Design an interactive, self-contained HTML5 UI prototype (`mockup.html`) that op
 ### 2. Mallard Native Surface Grammar & Glance → Scan → Study Hierarchy
 - **Use Quack's one visual language (`packages/web/src/ui/`):** Every mockup must map 1:1 to real Mallard Native primitives so implementers never invent a second design system:
   - Soft **`22px` cards** (`Card`, `ListCard`, `DisclosureCard`) for grouped hairline-divided lists and collapsible info cards (`Sleeper` / `Artifacts` / `Sessions` style) — never nested boxes-inside-boxes or stacked card galleries for equal KPI blocks.
-  - **`IconTile`** (`32px`, `rounded-[10px]` soft semantic tint + 16–18px icon or short tag) as the row lead on list views so rows scan instantly.
+  - **`IconTile`** (`32px`, `rounded-[10px]` soft semantic tint + 16–18px icon) as the row lead on list views so rows scan instantly.
   - **`StatusStrip`** (slim 1-line neutral `bg-soft` strip with a tiny semantic dot and a quiet right-aligned text link) for pending/stale notices instead of loud tinted alert boxes.
   - **Pill `SearchBar`** (`rounded-full bg-soft` with inline magnifier and an icon-only circular submit button when explicit submit is needed — never a literal text `"Search"` button) paired with a circular ghost **`FilterButton`**.
   - **One top `TabBar` only:** never stack two underline tab bars vertically; use a **`Segmented`** pill control for secondary/track switches inside a tab.
-- **One factual answer line, zero KPI card walls:** Lead with a crisp title and one scannable status line (`1 critical · 2 warn · 4 of 5 probes passing · checked 2m ago`) with `tabular-nums`. Never open with a row of equal KPI cards or redundant stat chips repeating the same counts.
-- **Terse, plain-English product copy:** Delete tutorial subtitles, internal path leaks (`artifacts/...`), stats/internal jargon (`κ`, opaque BT/Elo scores on mobile cards, cryptic abbreviations), redundant alerts (e.g. timeout badges already reflected in pass rate), and fake design-review footers. Show plain-English verdicts (`Strong · 81%`, `62% (58)`) up front.
-- **Progressive disclosure:** Default each list row to 1 bold headline + 1 muted line + 1 right-aligned cue (metric, recency, checkmark, or chevron). Tuck secondary breakdowns, raw logs, and detailed metrics inside `DisclosureCard`, row expansion, or a detail view. Never put full-width colored progress bars on dense ranking cards.
+- **One fact per line, zero middot soup or KPI walls:** Lead with a crisp title and one scannable status line (`1 critical, 4 of 5 probes passing`) with `tabular-nums`. Never concatenate multiple facts with middots (`a · b · c`) on card subtitles — put secondary metadata in a `title` tooltip, drop it, or separate it with real layout slots. Never open with a row of equal KPI cards or redundant stat chips repeating the same counts.
+- **Terse, plain-English product copy:** Delete tutorial subtitles, internal path leaks (`artifacts/...`), stats/internal jargon (`κ`, opaque BT/Elo scores on mobile cards, cryptic abbreviations), redundant alerts (e.g. timeout badges already reflected in pass rate), repeated `"Approved"` pills where a green checkmark (`✓`) suffices, and fake design-review footers. Show plain-English verdicts (`Strong (81%)`, `62% (58)`) up front.
+- **Progressive disclosure:** Default each list row to 1 bold headline + 1 single-fact muted line + 1 right-aligned cue (metric, recency, checkmark, or chevron). Tuck secondary breakdowns, raw logs, and detailed metrics inside `DisclosureCard`, row expansion, or a detail view. Never put full-width colored progress bars on dense ranking cards.
 
 ### 3. Mobile-First Layout (`390px` Zero-Overflow Rule)
 - **Never crush text beside horizontal controls on mobile:** Below `640px`, desktop tables and multi-column rows MUST stack cleanly:
-  - Compact meta line (`• Critical · tool` left, `3 sessions · 18m ago` right)
+  - Compact meta line (`• Critical` left, `18m ago` right)
   - Full-width bold title
   - Full-width 1-line summary
   - Actions revealed inside row expansion or a single `⋯` menu—never squeeze `Investigate ⋯ ›` beside a narrow 2-word text column.

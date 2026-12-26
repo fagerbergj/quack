@@ -145,9 +145,14 @@ export function CheckAttentionCard({ check, busy, onRetest, onCleanup, onFixPr, 
   return (
     <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
-          {`${check.name} · ${GROUP_LABELS[check.group]}`}
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
+            {check.name}
+          </p>
+          <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">
+            {GROUP_LABELS[check.group]}
+          </span>
+        </div>
         <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${isFailing ? 'text-danger' : 'text-warning'}`}>
           <span className={`h-2 w-2 rounded-full ${isFailing ? 'bg-danger' : 'bg-warning'}`} aria-hidden="true" />
           {isFailing ? 'Failing' : 'Warning'}
@@ -185,13 +190,19 @@ export function SignalAttentionCard({ signal, busy, onDismiss, onFixPr, onViewCh
 }) {
   const isCritical = signal.severity === 'critical';
   const primary = signal.actions.find((a) => a.type !== 'dismiss');
-  const seenLabel = `Seen ${signal.occurrenceCount} time${signal.occurrenceCount === 1 ? '' : 's'} · Last seen ${relativeTime(signal.lastSeenAt)}`;
+  const seenCount = `Seen ${signal.occurrenceCount} time${signal.occurrenceCount === 1 ? '' : 's'}`;
+  const lastSeen = `Last seen ${relativeTime(signal.lastSeenAt)}`;
   return (
     <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
-          {`${signal.source} · ${groupLabelForSignal(signal)}`}
-        </p>
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
+            {signal.source}
+          </p>
+          <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">
+            {groupLabelForSignal(signal)}
+          </span>
+        </div>
         <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${isCritical ? 'text-danger' : 'text-warning'}`}>
           <span className={`h-2 w-2 rounded-full ${isCritical ? 'bg-danger' : 'bg-warning'}`} aria-hidden="true" />
           {isCritical ? 'Critical signal' : 'Warning signal'}
@@ -199,7 +210,7 @@ export function SignalAttentionCard({ signal, busy, onDismiss, onFixPr, onViewCh
       </div>
       <h3 className="mt-2 mb-1 font-sans text-[16.5px] font-semibold leading-snug text-ink">{signal.title}</h3>
       <p className="m-0 text-[14px] leading-relaxed text-ink-2">{signal.whyItMatters}</p>
-      <p className="mt-2 mb-0 text-[13px] tabular-nums text-muted">{seenLabel}</p>
+      <p title={seenCount} className="mt-2 mb-0 text-[13px] tabular-nums text-muted">{lastSeen}</p>
       <EvidenceChips items={signal.evidence} />
       {signal.diagnosis && <DiagnosisCallout diagnosis={signal.diagnosis} subjectName={signal.title} onViewCheckup={onViewCheckup} />}
       <div className="mt-3.5 flex flex-wrap items-center gap-2">

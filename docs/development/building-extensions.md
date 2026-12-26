@@ -37,7 +37,7 @@ If an agent bundle selects the new extension:
 
 ## Step 3: Add a Web UI page and step labels (optional)
 
-1. Read `packages/web/AGENTS.md` and inspect `#/design` (plus reference views `Sleeper.tsx`, `ArtifactList.tsx`, and `SessionList.tsx`) so the new UI follows Quack's single Mallard Native design system (`Card`, `ListCard`, `DisclosureCard`, `IconTile`, `StatusStrip`, `SearchBar`, `FilterButton`, `Segmented`, `TabBar`).
+1. Read `packages/web/AGENTS.md` and inspect `#/design` (plus reference views `Sleeper.tsx`, `ArtifactList.tsx`, and `SessionList.tsx`) so the new UI follows Quack's single Mallard Native design system (`Card`, `ListCard`, `DisclosureCard`, `IconTile`, `StatusStrip`, `SearchBar`, `FilterButton`, `Segmented`, `TabBar`, one fact per subtitle line with no `·`-concatenated metadata, and `StatusMark`/`VersionMark` checkmarks instead of repeated `"Approved"` pills).
 2. Add `packages/web/src/extensions/<name>/` (`api.ts`, `<Name>.tsx`, `index.ts`, `<Name>.test.tsx`) reusing primitives from `packages/web/src/ui/` and `textArg` from `packages/web/src/extension.ts`.
 3. Register the extension in `packages/web/src/extensions/index.ts`.
 4. Update the rail link assertions in `packages/web/src/App.test.tsx`.

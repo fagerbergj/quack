@@ -185,7 +185,7 @@ export function Design() {
               <IconTile tone="info" className="w-10 font-mono text-[10.5px] font-bold">REST</IconTile>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[14.5px] font-semibold text-ink">judge-core</div>
-                <div className="text-[12.5px] text-muted">4/4 models · model-a</div>
+                <div className="text-[12.5px] text-muted" title="model-a">4/4 models</div>
               </div>
               <Badge tone="success">100%</Badge>
             </li>
@@ -193,7 +193,7 @@ export function Design() {
               <IconTile tone="accent" className="w-10 font-mono text-[10.5px] font-bold">TS</IconTile>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-[14.5px] font-semibold text-ink">reviewer-core</div>
-                <div className="text-[12.5px] text-muted">3/4 models · model-a</div>
+                <div className="text-[12.5px] text-muted" title="model-a">3/4 models</div>
               </div>
               <Badge tone="warning">80%</Badge>
             </li>
@@ -201,7 +201,7 @@ export function Design() {
           <DisclosureCard
             title="AI judge agreement"
             subtitle="How often the AI judge matches your Arena votes"
-            meta={<span className="font-medium text-success">Strong · 81%</span>}
+            meta={<span className="font-medium text-success tabular-nums" title="Strong agreement">81%</span>}
           >
             <p className="m-0 text-xs text-ink-2">Expanded detail stays tucked away until opened.</p>
           </DisclosureCard>

@@ -99,15 +99,16 @@ function Detail({ s }: { s: AutomationItem }) {
   const rawTarget = sessionOf(s) ? targetOf(s) : undefined;
   const who = rawTarget ? formatTargetName(rawTarget) : 'New session each run';
   // One set time is the default and says nothing; several say how many are coming.
-  if (!s.cron) return <span title={rawTarget} className="text-[12.5px] text-muted">{(s.times?.length ?? 0) > 1 ? `${who} · ${s.times!.length} set times` : who}</span>;
+  if (!s.cron) {
+    const timesNote = (s.times?.length ?? 0) > 1 ? `${s.times!.length} set times` : undefined;
+    return <span title={[rawTarget, timesNote].filter(Boolean).join(', ') || undefined} className="truncate text-[12.5px] text-muted">{who}</span>;
+  }
   const { short, full, named } = cadence(s.cron, s.tz);
+  const tip = [full, who, s.lastRun ? `last ran ${WHEN.format(new Date(s.lastRun))}` : ''].filter(Boolean).join(' — ');
   return (
-    <span className="truncate text-[12.5px] text-muted">
-      <span title={rawTarget}>{who}</span> · <span title={full} className="text-accent-ink">
-        <svg width="12" height="12" className="mr-1 inline align-[-1px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={REPEAT} /></svg>
-        {named ? <><span aria-hidden="true">{short}</span><span className="sr-only">{full}</span></> : <Reveal short={short} full={full} />}
-      </span>
-      {s.lastRun && <span> · last ran {WHEN.format(new Date(s.lastRun))}</span>}
+    <span title={tip} className="truncate text-[12.5px] text-accent-ink">
+      <svg width="12" height="12" className="mr-1 inline align-[-1px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={REPEAT} /></svg>
+      {named ? <><span aria-hidden="true">{short}</span><span className="sr-only">{full}</span></> : <Reveal short={short} full={full} />}
     </span>
   );
 }
@@ -766,8 +767,8 @@ function PausedBanner({ pausedAt, reason, busy, onResume }: {
             Automations paused — scheduled runs and event triggers won&apos;t fire until resumed
           </p>
           {(since || reason) && (
-            <p className="m-0 mt-0.5 text-[12px] text-muted">
-              {since && `Paused ${since}`}{since && reason ? ' · ' : ''}{reason}
+            <p className="m-0 mt-0.5 text-[12px] text-muted" title={since ? `Paused ${since}` : undefined}>
+              {reason || (since ? `Paused ${since}` : '')}
             </p>
           )}
         </div>

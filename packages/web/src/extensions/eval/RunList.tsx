@@ -1,7 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
 import { StatusMark } from '../../StatusIcon.tsx';
-import { ActionMenu, Button, Card, Field, ListCard, MenuItem, Meter, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, Card, Field, ListCard, MenuItem, Meter, Textarea } from '../../ui/index.ts';
 import { cancelEvalRun, compareEvalRuns, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
@@ -9,7 +9,6 @@ import { RunDetail } from './RunDetail.tsx';
 import { AgentEnvFields, JudgeOptionFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
 const REOPEN_MS = 2_000;
-const DOT = <span aria-hidden="true" className="text-line-strong">·</span>;
 
 type LaunchFields = {
   agent: string; model: string; promptOverride: string;
@@ -248,38 +247,49 @@ function RunMenu({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline 
       <MenuItem onSelect={onInspect}>Inspect trials</MenuItem>
       {run.status === 'completed' && run.track === 'judge' && <MenuItem onSelect={onRegrade}>Regrade</MenuItem>}
       {run.status === 'completed' && <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>}
-      <div className="mt-1 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
-        {trackLabel(run.track)} · v{run.datasetVersion} · {run.gitSha.slice(0, 8)}
+      <div
+        title={`Commit ${run.gitSha.slice(0, 8)}`}
+        className="mt-1 flex items-center justify-between gap-2 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted"
+      >
+        <span>{trackLabel(run.track)} v{run.datasetVersion}</span>
+        <span>{run.gitSha.slice(0, 8)}</span>
       </div>
     </ActionMenu>
   );
 }
 
-function progressDetail(status: string, total: number, done: number, passed: number, failed: number): string {
-  if (total <= 0) return status === 'running' ? 'Starting trials…' : 'Waiting in queue';
-  const pct = Math.round((done / total) * 100);
-  const parts = [`${done}/${total} trials`, `${pct}%`];
-  if (done > 0) parts.push(`${passed}/${done} passed`);
-  if (failed > 0) parts.push(plural(failed, 'error'));
-  return parts.join(' · ');
+function runProgressStats(run: EvalRun) {
+  const p = run.progress ?? run.summary;
+  const total = p?.totalTrials ?? 0;
+  const failed = p?.failedTrials ?? 0;
+  const done = p ? p.completedTrials + failed : 0;
+  const passed = p?.passedTrials ?? 0;
+  const tone: 'warning' | 'info' | 'accent' = failed > 0 ? 'warning' : run.status === 'running' ? 'info' : 'accent';
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const detail = total <= 0
+    ? (run.status === 'running' ? 'Starting trials…' : 'Waiting in queue')
+    : `${done}/${total} trials (${pct}%)`;
+  return { total, done, passed, failed, tone, detail };
 }
 
 function RunProgressBar({ run }: { run: EvalRun }) {
-  const p = run.progress ?? run.summary;
-  const total = p?.totalTrials ?? 0;
-  const done = p ? p.completedTrials + p.failedTrials : 0;
-  const passed = p?.passedTrials ?? 0;
-  const failed = p?.failedTrials ?? 0;
-  const tone = failed > 0 ? 'warning' : run.status === 'running' ? 'info' : 'accent';
+  const { total, done, passed, failed, tone, detail } = runProgressStats(run);
   return (
-    <Meter
-      value={total > 0 ? done : 0}
-      max={total > 0 ? total : 1}
-      label={run.status === 'running' ? 'Running' : 'Queued'}
-      tone={tone}
-      detail={progressDetail(run.status, total, done, passed, failed)}
-      className="max-w-md pt-0.5"
-    />
+    <div className="flex max-w-md flex-col gap-0.5 pt-0.5">
+      <Meter
+        value={total > 0 ? done : 0}
+        max={total > 0 ? total : 1}
+        label={run.status === 'running' ? 'Running' : 'Queued'}
+        tone={tone}
+        detail={detail}
+      />
+      {done > 0 && (
+        <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
+          <span>{passed}/{done} passed</span>
+          {failed > 0 && <span className="text-warning">{plural(failed, 'error')}</span>}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -291,12 +301,10 @@ function RunDetails({ run }: { run: EvalRun }) {
   }
   const s = run.summary;
   return (
-    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-muted tabular-nums">
-      {run.isBaseline && <><span className="font-medium text-accent-ink">{run.baselineTag ?? 'Baseline'}</span>{DOT}</>}
-      <span>{fmtDuration(s.medianActiveMs)} median</span>
-      {DOT}
-      <span>{fmtCost(s.totalCostUsd)}</span>
-      {s.failedTrials > 0 && <>{DOT}<span className="text-warning">{plural(s.failedTrials, 'error')}</span></>}
+    <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted tabular-nums">
+      {run.isBaseline && <Badge tone="accent">{run.baselineTag ?? 'Baseline'}</Badge>}
+      <span title={`Total cost ${fmtCost(s.totalCostUsd)}`}>{fmtDuration(s.medianActiveMs)} median</span>
+      {s.failedTrials > 0 && <Badge tone="warning">{plural(s.failedTrials, 'error')}</Badge>}
     </span>
   );
 }

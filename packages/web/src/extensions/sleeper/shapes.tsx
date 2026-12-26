@@ -92,8 +92,19 @@ export const metas: Record<string, (c: CardData) => string | undefined> = {
 
 export const faabBid = (x: Pick<WaiverCandidateData, 'size'>): string | undefined => (x.size?.kind === 'faab' ? `$${x.size.bid} FAAB (${x.size.pct}%)` : undefined);
 
+function DropLine({ drop }: { drop?: WaiverDrop }) {
+  if (!drop) return <span />;
+  const role = drop.role === 'ir' ? 'IR' : drop.role && sentence(drop.role);
+  return (
+    <span className="min-w-0 break-words text-[13px] text-danger">
+      {`− ${drop.player.name}`}
+      {drop.player.pos && <Pos>{drop.player.pos}</Pos>}
+      {role && <span className="ml-1.5 rounded-[5px] bg-surface px-1 py-px align-[1px] text-[10.5px] font-medium text-muted">{role}</span>}
+    </span>
+  );
+}
+
 function Claim({ x, decisions }: { x: WaiverCandidateData; decisions?: DecisionTracker }) {
-  const drop = x.drop;
   const bid = faabBid(x);
   const meta = [x.market_rank && `ROS ${x.market_rank}`, x.snap_trend && `Snaps ${x.snap_trend}`, x.playoff_sched].filter((v): v is string => Boolean(v));
   const itemKey = waiverItemKey(x.player);
@@ -107,15 +118,12 @@ function Claim({ x, decisions }: { x: WaiverCandidateData; decisions?: DecisionT
         {x.breakout && <span className="ml-1.5 rounded-[5px] bg-success-bg px-1.5 py-px align-[1px] text-[10.5px] font-semibold text-success">Breakout</span>}
       </span>
       <span className={`row-span-2 text-right text-[18px] ${big}`}>{Number(x.proj).toFixed(1)}<small className="block text-[10.5px] font-medium text-muted">proj</small></span>
-      <span className="min-w-0 break-words text-[13px] text-danger">{drop && <>{`− ${drop.player.name} `}<span className="text-muted">{[drop.player.pos, drop.role === 'ir' ? 'IR' : drop.role && sentence(drop.role)].filter(Boolean).join(' · ')}</span></>}</span>
+      <DropLine drop={x.drop} />
       {(bid || meta.length > 0) && (
-        <span className="col-start-2 col-end-4 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] tabular-nums text-muted">
+        <span className="col-start-2 col-end-4 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums text-muted">
           {bid && <span className="rounded-md bg-warning-bg px-1.5 py-0.5 font-mono font-semibold text-warning">{bid}</span>}
-          {meta.map((item, i) => (
-            <span key={item} className="inline-flex items-center gap-1.5 font-mono">
-              {i > 0 && <span aria-hidden="true">·</span>}
-              <span>{item}</span>
-            </span>
+          {meta.map((item) => (
+            <span key={item} className="rounded-md bg-surface px-1.5 py-0.5 font-mono text-ink-2">{item}</span>
           ))}
         </span>
       )}
@@ -190,7 +198,10 @@ function TrendGroup({ kind, items }: { kind: string; items: NamedTrendItem[] }) 
   const chart = kind === 'waiver' && rows.every((r) => r.n !== undefined);
   return (
     <section className="flex flex-col gap-1.5">
-      <Label>{chart ? `${KINDS.waiver} · adds` : (KINDS[kind] ?? sentence(kind))}</Label>
+      <div className="flex items-baseline justify-between gap-2">
+        <Label>{KINDS[kind] ?? sentence(kind)}</Label>
+        {chart && <span className="text-[11px] font-medium text-muted">Adds</span>}
+      </div>
       {chart ? <Adds rows={rows as Array<{ i: NamedTrendItem; n: number }>} /> : <Chips items={items} />}
     </section>
   );
@@ -230,7 +241,10 @@ function Scoreline({ g, team, proj }: { g: DigestGame; team?: string; proj: bool
 function Games({ games, proj }: { games: DigestGame[]; proj: boolean }) {
   return (
     <section className="flex flex-col gap-1.5">
-      <Label>{proj ? 'Other games · projected' : 'Other games'}</Label>
+      <div className="flex items-baseline justify-between gap-2">
+        <Label>Other games</Label>
+        {proj && <span className="text-[11px] font-medium text-muted">Projected</span>}
+      </div>
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0 text-[12.5px]">
         {games.map((g) => {
           const [a, b] = g.home.pts >= g.away.pts ? [g.home, g.away] : [g.away, g.home];
@@ -283,11 +297,10 @@ function Digest({ c: raw, team }: Shape) {
   );
 }
 
-type Swing = { d: number; text: string; why: string };
-const known = (m: MissRow) => (m.knowable ? 'knowable' : 'not knowable');
+type Swing = { d: number; text: string; kind: string; knowable: boolean };
 const swings = (c: RetroCard): Swing[] => [
-  ...(c.misses ?? []).map((m) => ({ d: m.swing ?? 0, text: `${m.better?.name} over ${m.started?.name}`, why: `lineup · ${known(m)}` })),
-  ...(c.waiver_misses ?? []).map((m) => ({ d: (m.pts ?? 0) - (m.over_pts ?? 0), text: `${m.name} over ${m.over_name}`, why: `waiver · ${known(m)}` })),
+  ...(c.misses ?? []).map((m) => ({ d: m.swing ?? 0, text: `${m.better?.name} over ${m.started?.name}`, kind: 'Lineup', knowable: Boolean(m.knowable) })),
+  ...(c.waiver_misses ?? []).map((m) => ({ d: (m.pts ?? 0) - (m.over_pts ?? 0), text: `${m.name} over ${m.over_name}`, kind: 'Waiver', knowable: Boolean(m.knowable) })),
 ].sort((a, b) => b.d - a.d).slice(0, 3);
 
 function Swings({ c }: { c: RetroCard }) {
@@ -301,7 +314,12 @@ function Swings({ c }: { c: RetroCard }) {
           <li key={s.text} className="flex items-baseline gap-2">
             <span className="w-[3.4em] flex-none font-semibold tabular-nums text-warning">{`+${pts(s.d)}`}</span>
             <span className="min-w-0 break-words">{s.text}</span>
-            <span className="ml-auto hidden flex-none text-[12px] text-muted @md:inline">{s.why}</span>
+            <span
+              className="ml-auto hidden flex-none rounded bg-soft px-1.5 py-0.5 text-[11px] text-muted @md:inline"
+              title={s.knowable ? 'Knowable' : 'Not knowable'}
+            >
+              {s.kind}
+            </span>
           </li>
         ))}
       </ul>

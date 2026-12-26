@@ -169,7 +169,7 @@ function FolderRow({ entry, picked, open, onToggleIds }: {
             {changed > 0 && <Badge tone="warning" className="tabular-nums">{changed} changed</Badge>}
             {ingesting > 0 && <Badge tone="info" className="tabular-nums">{ingesting} ingesting</Badge>}
           </span>
-          <span className="block text-xs text-muted tabular-nums">Folder · {plural(n, 'notebook')}</span>
+          <span className="block text-xs text-muted tabular-nums">{plural(n, 'notebook')}</span>
         </span>
         <span aria-hidden="true" className="text-muted">›</span>
       </button>
@@ -182,7 +182,6 @@ function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }:
 }) {
   const badge = STATE_BADGE[entry.state ?? 'current'];
   const modified = day(entry.modified);
-  const subtitle = [folderPath, modified].filter(Boolean).join(' · ');
   const linkLabel = entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript';
   return (
     <li className={`px-3.5 py-2.5 transition-colors sm:px-4 ${on ? 'bg-soft/60' : ''}`}>
@@ -200,17 +199,20 @@ function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }:
               <span className="truncate text-[14px] font-medium text-ink">{entry.name}</span>
               {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
             </span>
-            {subtitle && <span className="block text-xs text-muted tabular-nums">{subtitle}</span>}
+            {folderPath && <span className="block truncate text-xs text-muted">{folderPath}</span>}
           </span>
         </label>
-        {entry.state !== 'new' && (
-          <a
-            href={`#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`}
-            className="focus-ring inline-flex min-h-8 flex-none items-center rounded-md px-2.5 text-xs font-medium text-link no-underline hover:bg-soft hover:underline"
-          >
-            {linkLabel}
-          </a>
-        )}
+        <div className="flex flex-none items-center gap-2">
+          {modified && <span className="text-xs text-muted tabular-nums whitespace-nowrap">{modified}</span>}
+          {entry.state !== 'new' && (
+            <a
+              href={`#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`}
+              className="focus-ring inline-flex min-h-8 flex-none items-center rounded-md px-2.5 text-xs font-medium text-link no-underline hover:bg-soft hover:underline"
+            >
+              {linkLabel}
+            </a>
+          )}
+        </div>
       </div>
       {entry.state === 'failed' && (
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 sm:ml-7">
@@ -351,7 +353,7 @@ function subtitleOf(tree: Entry[]): string {
     ingesting && `${ingesting} ingesting`,
     fresh && `${fresh} new`,
   ].filter(Boolean);
-  return parts.length ? parts.join(' · ') : 'Everything is up to date';
+  return parts.length ? parts.join(', ') : 'Everything is up to date';
 }
 
 function attentionBadgeTone(tree: Entry[]): BadgeTone {
