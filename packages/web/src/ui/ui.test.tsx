@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { Design } from '../Design.tsx';
-import { ActionMenu, Badge, Button, EmptyState, FilterButton, FilterChip, MenuDivider, MenuItem, Meter, Segmented, TabBar, ToggleChip, UndoBanner } from './index.ts';
+import { ActionMenu, Badge, Button, DisclosureCard, EmptyState, FilterButton, FilterChip, IconTile, MenuDivider, MenuItem, Meter, SearchBar, Segmented, StatusStrip, TabBar, ToggleChip, UndoBanner } from './index.ts';
 
 afterEach(() => {
   delete document.documentElement.dataset.theme;
@@ -78,6 +78,43 @@ describe('ui primitives', () => {
     expect(onToggleFilter).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: 'Remove filter: Status: Open' }));
     expect(onRemove).toHaveBeenCalledTimes(1);
+  });
+
+  test('IconTile, StatusStrip, DisclosureCard, and SearchBar preserve semantics and icon-only submit', () => {
+    const onRefresh = vi.fn();
+    const onSubmit = vi.fn((e: { preventDefault: () => void }) => e.preventDefault());
+    const onClear = vi.fn();
+    render(
+      <>
+        <IconTile tone="info" title="REST">REST</IconTile>
+        <StatusStrip tone="warning" message="2 items stale" actionLabel="Refresh" onAction={onRefresh} />
+        <DisclosureCard title="Agreement" subtitle="How often AI matches you" meta="Strong · 81%">
+          <p>Hidden details</p>
+        </DisclosureCard>
+        <form onSubmit={onSubmit}>
+          <SearchBar label="Search items" value="hello" onChange={() => {}} onClear={onClear} submitMode />
+        </form>
+      </>,
+    );
+    expect(screen.getByTitle('REST')).toHaveTextContent('REST');
+    expect(screen.getByRole('status')).toHaveTextContent('2 items stale');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    const toggle = screen.getByRole('button', { name: /Agreement/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('Hidden details')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText('Hidden details')).toBeInTheDocument();
+
+    // Icon-only submit button has accessible label "Search" and zero visible text.
+    const submitBtn = screen.getByRole('button', { name: 'Search' });
+    expect(submitBtn.textContent?.trim()).toBe('');
+    fireEvent.click(submitBtn);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(onClear).toHaveBeenCalledTimes(1);
   });
 
   test('Design specimen renders all primitives and switches theme preview', () => {

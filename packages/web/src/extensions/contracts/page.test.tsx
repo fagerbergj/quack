@@ -107,3 +107,18 @@ test('a long contract name wraps to two lines beside its status instead of trunc
   render(<Contracts rows={[row('a')]} />);
   expect(screen.getByText('Draft a')).toHaveClass('line-clamp-2');
 });
+
+test('Search contracts filters by contract name and kind and shows an empty state when nothing matches', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ contracts: records.slice(0, 3) })));
+  render(<Contracts rows={[row('a'), row('b'), row('c')]} />);
+  await waitFor(() => expect(names('Approved')).toHaveLength(1));
+
+  const search = screen.getByRole('searchbox', { name: 'Search contracts' });
+  await userEvent.type(search, 'typescript');
+  expect(names('In progress')).toEqual(['TS Extension SDK v3 ✗']);
+  expect(screen.queryByRole('region', { name: 'Approved' })).toBeNull();
+
+  await userEvent.clear(search);
+  await userEvent.type(search, 'nonexistent');
+  expect(screen.getByText('No contracts match.')).toBeInTheDocument();
+});

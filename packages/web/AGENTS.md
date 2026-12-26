@@ -10,13 +10,15 @@ Import shared primitives from `src/ui/index.ts` (or extend `src/ui/` when a patt
 | --- | --- |
 | Page title, lead, back link, header actions | `PageHeader`, `BackLink` |
 | Titled section with optional right action | `Section` |
-| Elevated surface or divided list container | `Card`, `ListCard` |
+| Elevated surface or divided list container (`22px` cards) | `Card`, `ListCard` |
+| Tinted list-row icon/tag tile, collapsible info card, 1-line status strip | `IconTile`, `DisclosureCard`, `StatusStrip` |
+| Pill search bar (icon-only submit when needed) & circular filter button | `SearchBar`, `FilterButton`, `FilterChip` |
 | Actions and icon-only buttons | `Button` (`primary` \| `secondary` \| `ghost` \| `danger`, `sm` \| `md`), `IconButton` |
 | Overflow `⋯` action menu | `ActionMenu`, `MenuItem`, `MenuDivider` |
 | Status pill or uppercase verdict tag | `Badge` (`neutral` \| `accent` \| `info` \| `success` \| `warning` \| `danger` \| `merged`) |
-| Exclusive switcher or pressable filter chip | `Segmented`, `ToggleChip` |
+| Top tabs, inline track switcher, or pressable filter chip | `TabBar`, `Segmented`, `ToggleChip` |
 | Inputs, dropdowns, auto-growing textareas | `Field`, `Select`, `Textarea` |
-| Progress or budget bar | `Meter` (`accent` \| `info` \| `success` \| `warning` \| `danger`) |
+| Progress or budget bar (avoid inside dense ranking cards) | `Meter` (`accent` \| `info` \| `success` \| `warning` \| `danger`) |
 | Empty state or undoable delete toast | `EmptyState`, `UndoBanner` |
 
 ## Mallard Tokens & Styling
@@ -27,8 +29,10 @@ Import shared primitives from `src/ui/index.ts` (or extend `src/ui/` when a patt
 
 ## Layout, Targets & Accessibility
 
+- Match the calm Mallard Native visual language (`Sleeper`, `Artifacts`, `Sessions`): soft `rounded-[22px]` cards, `IconTile` row leads, progressive disclosure via `DisclosureCard`, pill `SearchBar` (never a literal text `"Search"` button), and `StatusStrip` instead of loud tinted alert boxes.
+- Never stack two underline `TabBar`s vertically — use `Segmented` for secondary/track switches inside a tab. Never repeat primary boxed buttons on every row of a list.
 - Interactive controls keep `min-h-11` (44px) on touch viewports and `sm:min-h-[34px]` on desktop; use `.focus-ring` for keyboard focus and `.field-grow` for auto-sizing textareas.
-- Radii: `rounded-xl` for cards, list containers, and menus; `rounded-[10px]` for buttons, inputs, and chips. Do not put `overflow-hidden` on `ListCard` (it clips `ActionMenu` popups).
+- Radii: `rounded-[22px]` for `Card`, `ListCard`, and `DisclosureCard`; `rounded-full` for `SearchBar` and `FilterButton`; `rounded-[10px]` for `IconTile`, buttons, inputs, and chips. Do not put `overflow-hidden` on `ListCard` (it clips `ActionMenu` popups).
 - Top-level `Shell` routes pass `desktopOnlyTitle` to `PageHeader` so mobile does not duplicate the shell's title bar; sub-views render a `BackLink` and visible `h1`.
 - Use `#/design` in `npm run dev -w @quack/web` to inspect all `src/ui/` primitives across light, dark, and mobile viewports.
 

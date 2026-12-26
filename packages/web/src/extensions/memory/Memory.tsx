@@ -9,6 +9,7 @@ import {
   FilterChip,
   MenuItem,
   PageHeader,
+  SearchBar,
   ToggleChip,
   UndoBanner,
 } from '../../ui/index.ts';
@@ -380,7 +381,7 @@ function MemoryFilterPanel({
   onToggleExcluded: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-3 shadow-card">
+    <div className="flex flex-col gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
       <ScopeFilterRow scopes={scopes} onToggleScope={onToggleScope} onClearScopes={onClearScopes} />
       <DateFilterRow
         date={date}
@@ -479,47 +480,23 @@ function SearchToolbar({
   const activeCount = scopes.size + (dateChip ? 1 : 0) + (mode !== 'rrf' ? 1 : 0) + (showExcluded ? 1 : 0);
   return (
     <form onSubmit={onSubmit} className="flex flex-col gap-2">
-      <div className="flex items-center gap-2">
-        <div className="focus-ring flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl border border-line bg-surface px-3 shadow-card sm:min-h-[38px]">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted">
-            <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
-          </svg>
-          <input
-            type="search"
-            aria-label="Search archive"
-            placeholder="Search past sessions, reports, and notes…"
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            className="min-w-0 flex-1 border-0 bg-transparent text-[14px] text-ink outline-none placeholder:text-muted sm:text-[13.5px] [&::-webkit-search-cancel-button]:hidden"
-          />
-          {showClear && (
-            <button
-              type="button"
-              aria-label="Clear search"
-              onClick={onClear}
-              className="focus-ring grid size-7 flex-none cursor-pointer place-items-center rounded-md border-0 bg-transparent text-muted hover:bg-soft hover:text-ink"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-            </button>
-          )}
-          {query.trim() && (
-            <button
-              type="submit"
-              disabled={searching || dateInvalid}
-              className="focus-ring inline-flex h-7 flex-none cursor-pointer items-center rounded-lg border-0 bg-ink px-2.5 text-xs font-medium text-on-ink transition hover:bg-ink-2 disabled:opacity-50"
-            >
-              {searching ? 'Searching…' : 'Search'}
-            </button>
-          )}
-        </div>
+      <div className="flex items-center gap-1.5">
+        <SearchBar
+          label="Search archive"
+          placeholder="Search past sessions, reports, and notes…"
+          value={query}
+          onChange={onQueryChange}
+          onClear={onClear}
+          showClear={showClear}
+          submitMode
+          submitting={searching}
+          submitDisabled={dateInvalid}
+        />
         <FilterButton
           open={filtersOpen}
           activeCount={activeCount}
           onToggle={onToggleFilters}
           label="Filter memory"
-          className="h-11 w-11 sm:h-[38px] sm:w-[38px]"
         />
       </div>
       {filtersOpen && (

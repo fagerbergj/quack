@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react';
-import { ActionMenu, Badge, Button, Card, EmptyState, ListCard, MenuDivider, MenuItem, Meter, Select } from '../../ui/index.ts';
+import { ActionMenu, Badge, Button, Card, DisclosureCard, EmptyState, ListCard, MenuDivider, MenuItem, Meter, Select, StatusStrip } from '../../ui/index.ts';
 import {
   createTasteTrait,
   deleteTasteTrait,
@@ -225,54 +225,47 @@ function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshA
   const quality = agreementQuality(alignObs, alignKappa, paired);
 
   return (
-    <details className="rounded-xl border border-line bg-surface shadow-card">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
-        <span className="min-w-0">
-          <span className="block text-sm font-medium text-ink">AI judge agreement</span>
-          <span className="block text-xs text-muted">How often the AI judge matches your Arena votes</span>
-        </span>
-        <span className="flex flex-none items-center gap-2 text-xs tabular-nums">
-          <span className={`font-medium ${quality.cls}`}>{quality.label}</span>
-          <span aria-hidden="true" className="text-muted">›</span>
-        </span>
-      </summary>
-      <div className="border-t border-line px-4 pt-3 pb-4">
-        <div className="grid gap-2.5 sm:grid-cols-3">
-          <Select label="Judge model" value={judgeChoice} onChange={(e) => setJudgeChoice(e.target.value)}>
-            {models.filter((m) => m.provider !== 'clef').map((m) => (
-              <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>
-            ))}
-            <option value="decision">Decision model + LLM fallback</option>
-            <option value="vision">Vision LLM judge</option>
-          </Select>
-          <Select label="Cases" value={maxCases} onChange={(e) => setMaxCases(e.target.value)}>
-            <option value="20">20 cases</option>
-            <option value="48">48 cases</option>
-            <option value="100">100 cases</option>
-          </Select>
-          <div className="flex items-end">
-            <Button variant="primary" disabled={running} onClick={() => void onRunComparison()} className="w-full">
-              {running ? 'Judging…' : 'Run comparison'}
-            </Button>
-          </div>
+    <DisclosureCard
+      title="AI judge agreement"
+      subtitle="How often the AI judge matches your Arena votes"
+      meta={<span className={`font-medium ${quality.cls}`}>{quality.label}</span>}
+      keepMounted
+    >
+      <div className="grid gap-2.5 sm:grid-cols-3">
+        <Select label="Judge model" value={judgeChoice} onChange={(e) => setJudgeChoice(e.target.value)}>
+          {models.filter((m) => m.provider !== 'clef').map((m) => (
+            <option key={`${m.provider}/${m.modelId}`} value={`${m.provider}/${m.modelId}`}>{m.provider}/{m.modelId}</option>
+          ))}
+          <option value="decision">Decision model + LLM fallback</option>
+          <option value="vision">Vision LLM judge</option>
+        </Select>
+        <Select label="Cases" value={maxCases} onChange={(e) => setMaxCases(e.target.value)}>
+          <option value="20">20 cases</option>
+          <option value="48">48 cases</option>
+          <option value="100">100 cases</option>
+        </Select>
+        <div className="flex items-end">
+          <Button variant="primary" disabled={running} onClick={() => void onRunComparison()} className="w-full">
+            {running ? 'Judging…' : 'Run comparison'}
+          </Button>
         </div>
-        <div className="mt-2">
-          <button
-            type="button"
-            onClick={() => setShowPreview((v) => !v)}
-            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink hover:underline"
-          >
-            {showPreview ? 'Hide judge preview' : 'Preview judge prompt'}
-          </button>
-          {showPreview && (
-            <pre className="m-0 mt-2 whitespace-pre-wrap rounded-xl border border-line bg-soft p-3 font-mono text-[11.5px] text-ink">
-              {buildJudgePreview(judgeChoice, profile)}
-            </pre>
-          )}
-        </div>
-        <JudgeComparisonBoxes agreement={agreement} />
       </div>
-    </details>
+      <div className="mt-2">
+        <button
+          type="button"
+          onClick={() => setShowPreview((v) => !v)}
+          className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink hover:underline"
+        >
+          {showPreview ? 'Hide judge preview' : 'Preview judge prompt'}
+        </button>
+        {showPreview && (
+          <pre className="m-0 mt-2 whitespace-pre-wrap rounded-xl border border-line bg-soft p-3 font-mono text-[11.5px] text-ink">
+            {buildJudgePreview(judgeChoice, profile)}
+          </pre>
+        )}
+      </div>
+      <JudgeComparisonBoxes agreement={agreement} />
+    </DisclosureCard>
   );
 }
 
@@ -431,20 +424,13 @@ export function TasteProfileTab({ suites, models, runs, onProfileChange, onError
       </div>
 
       {profile && profile.pendingVoteCount > 0 && (
-        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs">
-          <span className="flex items-center gap-2 text-ink-2">
-            <span aria-hidden="true" className="h-1.5 w-1.5 flex-none rounded-full bg-warning" />
-            <span>{profile.pendingVoteCount} new Arena vote{profile.pendingVoteCount === 1 ? '' : 's'} since v{profile.version}</span>
-          </span>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={() => void onRefresh()}
-            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline disabled:opacity-50"
-          >
-            {refreshing ? 'Refreshing…' : 'Refresh'}
-          </button>
-        </div>
+        <StatusStrip
+          tone="warning"
+          message={`${profile.pendingVoteCount} new Arena vote${profile.pendingVoteCount === 1 ? '' : 's'} since v${profile.version}`}
+          actionLabel={refreshing ? 'Refreshing…' : 'Refresh'}
+          actionDisabled={refreshing}
+          onAction={() => void onRefresh()}
+        />
       )}
 
       {adding && (

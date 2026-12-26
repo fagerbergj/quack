@@ -1,5 +1,5 @@
 import { useState, type SubmitEvent } from 'react';
-import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, Textarea } from '../../ui/index.ts';
+import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, StatusStrip, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
 import { passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
@@ -270,19 +270,12 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
         </div>
       )}
       {suitesNeedingRefresh > 0 && onRerunStale && (
-        <div role="status" className="flex items-center justify-between gap-2 rounded-xl border border-line bg-soft px-3.5 py-2 text-xs">
-          <span className="flex min-w-0 items-center gap-2 text-ink-2">
-            <span aria-hidden="true" className="h-1.5 w-1.5 flex-none rounded-full bg-warning" />
-            <span className="truncate">{suitesNeedingRefresh} {suitesNeedingRefresh === 1 ? 'suite has' : 'suites have'} stale or missing runs</span>
-          </span>
-          <button
-            type="button"
-            onClick={onRerunStale}
-            className="flex-none cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline"
-          >
-            Refresh
-          </button>
-        </div>
+        <StatusStrip
+          tone="warning"
+          message={`${suitesNeedingRefresh} ${suitesNeedingRefresh === 1 ? 'suite has' : 'suites have'} stale or missing runs`}
+          actionLabel="Refresh"
+          onAction={onRerunStale}
+        />
       )}
       <ListCard>
         {rows.map(({ suite: s, latestVer, run, needsRefresh, sub }) => (
