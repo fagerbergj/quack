@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type SubmitEvent } from 'react';
 import { validateConfigValue } from '@quack/sdk/config-schema';
 import { Dialog } from '../Dialog.tsx';
 import { ExtensionGraph } from '../extensions-ui/ExtensionGraph.tsx';
-import { Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, ListCard, Section, Select, TabBar, Textarea, ToggleChip } from '../ui/index.ts';
+import { Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, ListCard, SearchBar, Section, Select, TabBar, Textarea, ToggleChip } from '../ui/index.ts';
 import {
   downloadExtension,
   errMsg,
@@ -446,18 +446,16 @@ function BrowseTab({ busy, onInstallSpec }: { busy: boolean; onInstallSpec: (spe
   return (
     <div className="flex min-w-0 flex-col gap-5">
       <Section title="Registry search" label="Search extension registry">
-        <form onSubmit={onSearchSubmit} className="mb-3 flex flex-wrap items-center gap-2 sm:flex-nowrap">
-          <input
-            type="search"
-            aria-label="Search extension packages"
+        <form onSubmit={onSearchSubmit} className="mb-3 flex items-center gap-2">
+          <SearchBar
+            label="Search extension packages"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={setQuery}
+            onClear={() => setQuery('')}
             placeholder="Search npm quack-extension packages…"
-            className="focus-ring min-h-10 min-w-0 flex-1 rounded-[10px] border border-line bg-surface px-3 text-[13.5px] text-ink placeholder:text-muted sm:min-h-[34px] sm:text-[13px]"
+            submitMode
+            submitting={searching}
           />
-          <Button type="submit" size="sm" variant="secondary" disabled={searching}>
-            {searching ? 'Searching…' : 'Search'}
-          </Button>
         </form>
         {searchError && <p role="alert" className="m-0 mb-2 text-xs text-danger">{searchError}</p>}
         {searched && results.length === 0 ? (
@@ -657,7 +655,7 @@ function InstalledTab({
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {filtersOpen && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface p-3 shadow-card">
+        <div className="flex flex-wrap items-center gap-2 rounded-[22px] border border-line bg-surface p-4 shadow-card">
           <span className="text-[11px] font-medium tracking-wider text-muted uppercase">Status</span>
           <div role="group" aria-label="Filter installed extensions" className="flex flex-wrap items-center gap-1.5">
             {FILTERS.map(([val, text]) => (

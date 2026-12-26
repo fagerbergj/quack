@@ -128,7 +128,7 @@ export function FilterButton({ open, activeCount = 0, onToggle, label = 'Filter'
       aria-expanded={open}
       title={label}
       onClick={onToggle}
-      className={`focus-ring relative inline-flex h-10 w-10 flex-none cursor-pointer items-center justify-center rounded-full border transition sm:h-[34px] sm:w-[34px] ${highlighted ? 'border-accent/50 bg-soft text-accent-ink' : 'border-transparent bg-transparent text-ink-2 hover:bg-soft hover:text-ink'} ${className}`.trim()}
+      className={`focus-ring relative inline-flex h-10 w-10 flex-none cursor-pointer items-center justify-center rounded-full border transition sm:h-[36px] sm:w-[36px] ${highlighted ? 'border-accent/50 bg-soft text-accent-ink' : 'border-transparent bg-transparent text-ink-2 hover:bg-soft hover:text-ink'} ${className}`.trim()}
     >
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5z" />

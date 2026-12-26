@@ -79,7 +79,7 @@ export function PasteTray({ paste }: { paste: PasteState }) {
         })}
       </ul>
       {expanded && (
-        <div className="flex flex-col gap-1 rounded-xl border border-line-strong bg-surface p-2 shadow-card">
+        <div className="flex flex-col gap-1 rounded-2xl border border-line-strong bg-surface p-2 shadow-card">
           <div className="flex items-center justify-between gap-2 px-1 text-[12px] text-ink-2">
             <span className="font-mono">{pastedBlockLabel(expanded)}</span>
             <button
