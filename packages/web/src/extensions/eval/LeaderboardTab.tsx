@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, Meter, Segmented, Select, ToggleChip } from '../../ui/index.ts';
+import { Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, Segmented, Select, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
   getLeaderboard,
@@ -92,20 +92,15 @@ function sortEntries(list: Array<{ row: LeaderboardRow; entry: LeaderboardEntry 
   });
 }
 
-function ModelTags({ m, e }: { m: LeaderboardRow; e: LeaderboardEntry }) {
+function ModelTags({ m, e, fastestKey }: { m: LeaderboardRow; e: LeaderboardEntry; fastestKey: string | null }) {
   const stale = e.freshnessSummary.stale + e.freshnessSummary.missing;
-  if (m.rank !== 1 && !m.paretoSpeed && !m.paretoCost && m.timeoutTrials === 0 && stale === 0) return null;
+  const isFastest = fastestKey === m.modelKey;
+  if (m.rank !== 1 && !isFastest && stale === 0) return null;
   return (
     <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted">
       {m.rank === 1 && <span className="font-semibold text-accent-ink">Leader</span>}
-      {m.paretoSpeed && <span>Fastest</span>}
-      {m.paretoCost && <span>Best $/task</span>}
+      {isFastest && <span>Fastest</span>}
       {stale > 0 && <span className="font-medium text-warning">{stale} stale</span>}
-      {m.timeoutTrials > 0 && (
-        <span title={`${m.timeoutTrials} timed out`} className="font-medium text-danger">
-          {m.timeoutTrials} timeout{m.timeoutTrials === 1 ? '' : 's'}
-        </span>
-      )}
     </div>
   );
 }
@@ -116,11 +111,16 @@ const PASS_TEXT: Record<'success' | 'warning' | 'danger', string> = {
   danger: 'text-danger',
 };
 
-function LeaderboardMobileCards({ items }: { items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }> }) {
+function formatArenaSummary(p: LeaderboardEntry['preference']): string {
+  if (p.voteCount === 0) return '—';
+  if (p.provisional) return `<5 votes (${p.voteCount})`;
+  return `${fmtPct(p.winRate)} (${p.voteCount})`;
+}
+
+function LeaderboardMobileCards({ items, fastestKey }: { items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>; fastestKey: string | null }) {
   return (
     <ul aria-label="Model rankings" className="m-0 flex list-none flex-col divide-y divide-line p-0 sm:hidden">
       {items.map(({ row: m, entry: e }) => {
-        const bt = formatRating(e.preference);
         const tone = passTone(e.correctness.passRate);
         return (
           <li key={m.modelKey} className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0 tabular-nums">
@@ -130,7 +130,7 @@ function LeaderboardMobileCards({ items }: { items: Array<{ row: LeaderboardRow;
                   <span className="text-xs font-semibold text-muted">#{m.rank}</span>
                   <span className="truncate text-[14px] font-semibold text-ink">{m.modelLabel}</span>
                 </div>
-                <ModelTags m={m} e={e} />
+                <ModelTags m={m} e={e} fastestKey={fastestKey} />
               </div>
               <div className="flex flex-none flex-col items-end leading-tight">
                 <span className={`text-[15px] font-bold ${PASS_TEXT[tone]}`}>{fmtPct(e.correctness.passRate)}</span>
@@ -143,15 +143,9 @@ function LeaderboardMobileCards({ items }: { items: Array<{ row: LeaderboardRow;
               <div><dt className="text-[10.5px] text-muted">tok/s</dt><dd className="m-0 font-medium text-ink">{e.systems.tokensPerActiveSec ?? '—'}</dd></div>
               <div><dt className="text-[10.5px] text-muted">Cache</dt><dd className="m-0 font-medium text-ink">{fmtPct(e.systems.cacheHitRate)}</dd></div>
               <div className="col-span-2">
-                <dt className="text-[10.5px] text-muted">Taste (BT)</dt>
-                <dd className="m-0 font-medium text-ink">
-                  {bt.text}{bt.ci ? ` ${bt.ci}` : ''}
-                  {e.preference.provisional && e.preference.voteCount > 0 && <span className="ml-1.5 text-[10.5px] text-warning">Provisional</span>}
-                </dd>
+                <dt className="text-[10.5px] text-muted">Arena win rate</dt>
+                <dd className="m-0 font-medium text-ink">{formatArenaSummary(e.preference)}</dd>
               </div>
-              {e.tasteAlignedJudge && (
-                <div><dt className="text-[10.5px] text-muted">Judge (auto)</dt><dd className="m-0 font-medium text-muted">{e.tasteAlignedJudge.judgeRating ?? fmtPct(e.tasteAlignedJudge.judgeWinRate)}</dd></div>
-              )}
             </dl>
           </li>
         );
@@ -169,8 +163,8 @@ function TasteJudgeCell({ judge }: { judge: LeaderboardEntry['tasteAlignedJudge'
   );
 }
 
-function ThreePillarRowGroup({ m, e, expanded, onToggle, onOpenArena }: {
-  m: LeaderboardRow; e: LeaderboardEntry; expanded: boolean; onToggle: () => void; onOpenArena?: () => void;
+function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena }: {
+  m: LeaderboardRow; e: LeaderboardEntry; fastestKey: string | null; expanded: boolean; onToggle: () => void; onOpenArena?: () => void;
 }) {
   const bt = formatRating(e.preference);
   const staleCount = e.freshnessSummary.stale + e.freshnessSummary.missing;
@@ -188,15 +182,12 @@ function ThreePillarRowGroup({ m, e, expanded, onToggle, onOpenArena }: {
             <span className="font-semibold text-muted">#{m.rank}</span>
             <span className="font-semibold text-ink">{m.modelLabel}</span>
           </div>
-          <ModelTags m={m} e={e} />
+          <ModelTags m={m} e={e} fastestKey={fastestKey} />
         </td>
         <td className="py-2.5 pr-3 whitespace-nowrap">
           <div className="flex items-center gap-1.5">
-            <span className="font-semibold text-ink">{fmtPct(e.correctness.passRate)}</span>
+            <span className={`font-semibold ${PASS_TEXT[passTone(e.correctness.passRate)]}`}>{fmtPct(e.correctness.passRate)}</span>
             <span className="text-muted">({m.passedTrials}/{m.totalTrials})</span>
-          </div>
-          <div className="mt-1 w-20">
-            <Meter value={e.correctness.passRate * 100} max={100} label={`${m.modelLabel} pass rate`} tone={passTone(e.correctness.passRate)} />
           </div>
         </td>
         <td className="py-2.5 pr-3">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</td>
@@ -241,12 +232,22 @@ function ThreePillarRowGroup({ m, e, expanded, onToggle, onOpenArena }: {
   );
 }
 
+function fastestModelKey(items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>): string | null {
+  let best: { key: string; ms: number } | null = null;
+  for (const { row, entry } of items) {
+    const ms = entry.systems.medianActiveLatencyMs;
+    if (ms != null && ms > 0 && (!best || ms < best.ms)) best = { key: row.modelKey, ms };
+  }
+  return best?.key ?? null;
+}
+
 function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>; onOpenArena?: () => void }) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const fastestKey = items.length > 1 ? fastestModelKey(items) : null;
   return (
     <Card as="section" aria-label="Model leaderboard">
       <h2 className="m-0 mb-3 text-[15px] font-semibold text-ink">Model Rankings</h2>
-      <LeaderboardMobileCards items={items} />
+      <LeaderboardMobileCards items={items} fastestKey={fastestKey} />
       <div className="hidden overflow-x-auto sm:block">
         <table className="w-full border-collapse text-left text-xs">
           <thead>
@@ -276,6 +277,7 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
                 key={m.modelKey}
                 m={m}
                 e={e}
+                fastestKey={fastestKey}
                 expanded={expandedKey === m.modelKey}
                 onToggle={() => setExpandedKey(expandedKey === m.modelKey ? null : m.modelKey)}
                 onOpenArena={onOpenArena}
@@ -285,7 +287,7 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
         </table>
       </div>
       <p className="m-0 mt-3 text-[11.5px] text-muted">
-        BT rating reflects your Arena votes (± 95% CI; &lt;5 votes = Provisional).
+        Arena win rate comes from your blind votes; Elo (BT) is centered at 1500 (&lt;5 votes = Provisional).
       </p>
     </Card>
   );

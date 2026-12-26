@@ -207,9 +207,9 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
     expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
 
-    // Judge alignment disclosure shows summary match % / kappa and baseline vs taste-aligned comparison.
-    expect(screen.getByText('Judge alignment')).toBeInTheDocument();
-    expect(screen.getByText('81% match · κ 0.62')).toBeInTheDocument();
+    // AI judge agreement disclosure shows plain-English quality verdict and baseline vs taste-aligned comparison.
+    expect(screen.getByText('AI judge agreement')).toBeInTheDocument();
+    expect(screen.getByText('Strong · 81%')).toBeInTheDocument();
     expect(screen.getByText('Baseline — no profile')).toBeInTheDocument();
     expect(screen.getByText('Taste-aligned — with profile')).toBeInTheDocument();
     expect(screen.getByText('0.18')).toBeInTheDocument();
@@ -619,7 +619,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
 
     // 3 hosted agent models (decision-clf systemone + qwen3-embed excluded): 1 current, 1 stale, 1 missing; best is model-a (never decision-clf).
-    expect(screen.getByText('1/3 (1 stale, 1 missing) · model-a')).toBeInTheDocument();
+    expect(screen.getByText('1/3 models · model-a')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('1 suite has stale or missing runs');
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
     // Row button enforces min-w-0 inside overflow-hidden list item so mobile pass rates never clip off-card.

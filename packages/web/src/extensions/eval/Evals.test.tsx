@@ -226,7 +226,7 @@ describe('Evals', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('1/1 current · clef + qwen · 120ms')).toBeInTheDocument();
+    expect(screen.getByText('1/1 models · clef + qwen')).toBeInTheDocument();
     expect(screen.getByText('25%')).toBeInTheDocument();
     expect(screen.getByText('1/4')).toBeInTheDocument();
     expect(screen.getByText('12m median')).toBeInTheDocument();
@@ -287,12 +287,12 @@ describe('Evals', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     // Agent tab shows agent-suite with retired hy4-flash filtered out.
     expect(await screen.findByText('agent-suite')).toBeInTheDocument();
-    expect(screen.getByText('No hosted runs yet')).toBeInTheDocument();
+    expect(screen.getByText('No runs yet')).toBeInTheDocument();
 
     // Judge tab shows judge-suite (hosted qwen) and hides retired qwen-27b on judge-suite-alt.
     fireEvent.click(screen.getByRole('button', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('No hosted runs yet')).toBeInTheDocument();
+    expect(screen.getByText('No runs yet')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('judge-suite'));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();

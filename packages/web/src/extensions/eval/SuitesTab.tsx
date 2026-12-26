@@ -1,7 +1,7 @@
 import { useState, type SubmitEvent } from 'react';
 import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
-import { fmtDuration, passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
+import { passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
 import { AgentEnvFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx';
 
@@ -215,15 +215,11 @@ function suiteSubtitle(
   run: EvalRun | undefined,
   modelsCurrent: number,
   expectedModels: number,
-  staleCount: number,
-  missingCount: number,
 ): string {
-  if (!run?.summary) return 'No hosted runs yet';
+  if (!run?.summary) return 'No runs yet';
   const who = subjectModel(run.subject) ?? '';
-  const covBase = expectedModels > 0 ? `${modelsCurrent}/${expectedModels}` : `${modelsCurrent}`;
-  const gaps = [staleCount > 0 ? `${staleCount} stale` : '', missingCount > 0 ? `${missingCount} missing` : ''].filter(Boolean);
-  const coverage = gaps.length > 0 ? `${covBase} (${gaps.join(', ')})` : `${covBase} current`;
-  return [coverage, who, gaps.length === 0 ? fmtDuration(run.summary.medianActiveMs) : ''].filter(Boolean).join(' · ');
+  const cov = expectedModels > 0 ? `${modelsCurrent}/${expectedModels} models` : `${modelsCurrent} models`;
+  return [cov, who].filter(Boolean).join(' · ');
 }
 
 export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpen, onRerunStale }: {
@@ -255,7 +251,7 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
     const staleCount = staleModelIds.size;
     const missingCount = Math.max(0, expectedModels - modelsCurrent - staleCount);
     const needsRefresh = staleCount + missingCount > 0;
-    const sub = suiteSubtitle(run, modelsCurrent, expectedModels, staleCount, missingCount);
+    const sub = suiteSubtitle(run, modelsCurrent, expectedModels);
     return { suite: s, latestVer, run, needsRefresh, sub };
   });
 
