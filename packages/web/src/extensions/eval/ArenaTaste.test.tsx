@@ -135,11 +135,12 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(screen.getByText(/stale or missing suite runs/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Re-run baseline' }));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/1 run to start · 1 up to date skipped/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 run to start/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/1 up to date skipped/i)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start baseline run' }));
 
     const progress = await screen.findByRole('status', { name: 'Baseline refresh progress' });
-    expect(within(progress).getByText(/1 planned · 1 skipped/)).toBeInTheDocument();
+    expect(within(progress).getByText(/1 planned/)).toHaveAttribute('title', '1 up to date skipped');
     fireEvent.click(within(progress).getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/baseline/refresh/base_1/cancel'))).toBe(true));
   });
@@ -209,7 +210,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
     // AI judge agreement disclosure shows plain-English quality verdict and baseline vs taste-aligned comparison.
     expect(screen.getByText('AI judge agreement')).toBeInTheDocument();
-    expect(screen.getByText('Strong · 81%')).toBeInTheDocument();
+    expect(screen.getByText('Strong (81%)')).toBeInTheDocument();
     expect(screen.getByText('Baseline — no profile')).toBeInTheDocument();
     expect(screen.getByText('Taste-aligned — with profile')).toBeInTheDocument();
     expect(screen.getByText('0.18')).toBeInTheDocument();
@@ -288,7 +289,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'lineup', week: 8, summary: 'Start Nabers.', starters: [{ slot: 'FLEX', action: 'start', player: { name: 'Nabers' }, why: 'High volume WR1 with clear projection edge over bench options.' }] }) },
     );
     expect(sleeperFocus.hasFocus).toBe(true);
-    expect(sleeperFocus.topic).toContain('Same call · FLEX (Nabers)');
+    expect(sleeperFocus.topic).toContain('Same call: FLEX (Nabers)');
 
     const malformedContract = JSON.stringify({ kind: 'rest', document: { paths: {} }, choices: [null], intent: {} });
     expect(() => extractArenaFocus(
@@ -307,7 +308,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'news.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ reportId: 'r2', title: 'Digest', summary: 'Overview B', items: [{ id: '2', title: 'Radiance 0.9 released', url: 'https://example.com/rad-09/', sourceName: 'Docker Hub', whyItMatters: 'New release lowers VRAM usage by 18% on RDNA4 GPUs.' }] }) },
     );
     expect(sharedNewsFocus.hasFocus).toBe(true);
-    expect(sharedNewsFocus.topic).toContain('Story · Radiance 0.9');
+    expect(sharedNewsFocus.topic).toContain('Story: Radiance 0.9');
 
     // Real-shape doctor.report compares shared subjectId diagnosis and never leaks raw JSON fallback.
     const doctorBase = { generatedAt: '2026-12-25T00:00:00Z', overallStatus: 'degraded', counts: { checksTotal: 1, passing: 0, warning: 1, failing: 0, skipped: 0, activeSignals: 0, criticalSignals: 0, warningSignals: 0 } };
@@ -316,7 +317,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, summary: 'Storage pressure detected.', results: [{ subjectType: 'check', subjectId: 'disk-free', name: 'Disk Space', outcome: 'still_failing', summary: 'Volume exceeded 90% threshold.', recommendation: 'Run docker image prune and archive old logs.' }] }) },
     );
     expect(doctorFocus.hasFocus).toBe(true);
-    expect(doctorFocus.topic).toBe('Diagnosis · Disk Space');
+    expect(doctorFocus.topic).toBe('Diagnosis: Disk Space');
     const longDoctorDisagree = extractArenaFocus(
       { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, overallStatus: 'healthy', summary: 'All green. '.repeat(60), results: [] }) },
       { kind: 'text', artifactKind: 'doctor.report', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ ...doctorBase, overallStatus: 'unhealthy', summary: 'Critical error. '.repeat(60), results: [] }) },
@@ -335,7 +336,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nFix null guard.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:10 Missing null check on cookie.' },
       { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nFix SQL injection.\n\n## Verdict\nrequest_changes\n\n## Findings\n- blocking: src/auth.ts:900 Unparameterized SQL query enables injection.' },
     );
-    expect(distantFinding.topic).toBe('Review summary · REQUEST_CHANGES');
+    expect(distantFinding.topic).toBe('Review summary: REQUEST_CHANGES');
     expect(extractArenaFocus(
       { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nShip it.\n\n## Verdict\napprove' },
       { kind: 'text', artifactKind: 'github.review', renderModality: 'text', previewUrl: null, sourceUrl: null, content: '## Takeaway\nNeeds changes.\n\n## Verdict\nrequest_changes' },
@@ -351,7 +352,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'sleeper.cards', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'trends', week: 12, summary: '4 items.', items: [{ kind: 'injury', source: 'Team release', player: { name: 'Deshaun Watson' }, text: 'Browns confirmed Out for the year following surgery.' }] }) },
     );
     expect(scoutFocus.hasFocus).toBe(true);
-    expect(scoutFocus.topic).toContain('Scout note · Deshaun Watson');
+    expect(scoutFocus.topic).toContain('Scout note: Deshaun Watson');
 
     // TypeScript contract isolates the same exported type declaration side-by-side.
     const tsFocus = extractArenaFocus(
@@ -359,7 +360,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket B', version: 1, intent: { purpose: 'Live socket', nonGoals: [], audience: 'web', consumers: [], guarantees: [] }, document: 'export type SessionFrame = { type: "full"; cursor: string };', choices: [] }) },
     );
     expect(tsFocus.hasFocus).toBe(true);
-    expect(tsFocus.topic).toBe('Type · SessionFrame');
+    expect(tsFocus.topic).toBe('Type: SessionFrame');
 
     // Identical long markdown never fabricates a focus slice, while fuzzy shared sections compare apples-to-apples.
     const longPara = 'A'.repeat(600);
@@ -372,7 +373,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'markdown', renderModality: 'text', previewUrl: null, sourceUrl: null, content: `## Executive Summary\n${'Detailed narrative '.repeat(40)}` },
     );
     expect(sharedSec.hasFocus).toBe(true);
-    expect(sharedSec.topic).toContain('Same section · Summary');
+    expect(sharedSec.topic).toContain('Same section: Summary');
 
     // Individual finding head-to-head when both reviews flag the same file (including >140-char finding without title duplication).
     const longOpeningA = 'Session lookup crashes when the authentication cookie is missing on concurrent reconnect requests across worker restarts and leaves the socket half-open without cleanup';
@@ -395,7 +396,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       },
     );
     expect(findingFocus.hasFocus).toBe(true);
-    expect(findingFocus.topic).toContain('Finding · src/auth.ts:42');
+    expect(findingFocus.topic).toContain('Finding: src/auth.ts:42');
     expect(findingFocus.sideA?.heading).toBeUndefined();
     expect(findingFocus.sideB?.heading).toBeUndefined();
     expect(findingFocus.sideA?.markdown).toContain(longOpeningA);
@@ -423,7 +424,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       },
     );
     expect(summaryFocus.hasFocus).toBe(true);
-    expect(summaryFocus.topic).toBe('Review summary · APPROVE');
+    expect(summaryFocus.topic).toBe('Review summary: APPROVE');
 
     // REST endpoints serving the same goal match even when paths are designed differently.
     const restGoalA = JSON.stringify({
@@ -461,7 +462,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalB },
     );
     expect(epFocus.hasFocus).toBe(true);
-    expect(epFocus.topic).toContain('Endpoint · POST');
+    expect(epFocus.topic).toContain('Endpoint: POST');
     expect(epFocus.compareHint).toMatch(/endpoint/i);
     expect(epFocus.sideA?.heading).toBe('POST /v1/sessions/{id}/cancel');
     expect(epFocus.sideB?.heading).toBe('POST /sessions/{key}:cancel');
@@ -516,11 +517,11 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: jsSchemaB },
     );
     expect(schemaFocus.hasFocus).toBe(true);
-    expect(schemaFocus.topic).toBe('Schema · quack.artifacts');
+    expect(schemaFocus.topic).toBe('Schema: quack.artifacts');
     expect(schemaFocus.compareHint).toMatch(/field names/i);
     expect(schemaFocus.sideA?.monoHeading).toBe(true);
     expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('version* (integer)') && b.text.includes('+1 more'))).toBe(true);
-    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Values' && b.text.includes('v1 · v2'))).toBe(true);
+    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Values' && b.text.includes('v1, v2'))).toBe(true);
     expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Strict')).toBe(true);
     expect(schemaFocus.sideB?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('byKind* (object)'))).toBe(true);
 
@@ -619,7 +620,8 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
 
     // 3 hosted agent models (decision-clf systemone + qwen3-embed excluded): 1 current, 1 stale, 1 missing; best is model-a (never decision-clf).
-    expect(screen.getByText('1/3 models · model-a')).toBeInTheDocument();
+    expect(screen.getByText('model-a')).toBeInTheDocument();
+    expect(screen.getByText('1/3 models')).toBeInTheDocument();
     expect(screen.getByRole('status')).toHaveTextContent('1 suite has stale or missing runs');
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
     // Row button enforces min-w-0 inside overflow-hidden list item so mobile pass rates never clip off-card.

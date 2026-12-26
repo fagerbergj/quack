@@ -103,7 +103,7 @@ export const countLines = (text: string): number => {
 export const isLargePaste = (text: string): boolean => countLines(text) >= LARGE_LINES || text.length >= LARGE_CHARS;
 
 export function pastedBlockLabel(block: Pick<PastedBlock, 'text' | 'lines'>): string {
-  return block.lines > 1 ? `[${block.lines} lines pasted]` : `[1 line · ${block.text.length} chars pasted]`;
+  return block.lines > 1 ? `[${block.lines} lines pasted]` : '[1 line pasted]';
 }
 
 /** Joins typed text, pasted text blocks, and cleaned link URLs into the outgoing message string. */

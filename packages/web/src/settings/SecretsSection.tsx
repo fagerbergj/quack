@@ -5,9 +5,9 @@ import { errMsg, patchSecret, rotateMasterKey, type ConfigSnapshot, type SecretR
 import { SecretInput } from './SecretInput.tsx';
 
 function formatSourceSummary(ref: SecretRef): { text: string; tone: 'neutral' | 'success' | 'warning' } {
-  if (ref.source === 'stored') return { text: `Stored · ${ref.hint}`, tone: 'neutral' };
-  if (ref.source === 'env') return { text: `Env · ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
-  return { text: `File · ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
+  if (ref.source === 'stored') return { text: `Stored ${ref.hint}`, tone: 'neutral' };
+  if (ref.source === 'env') return { text: `Env: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
+  return { text: `File: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
 }
 
 function sourceLabel(source: ConfigSnapshot['masterKey']['source']): string {
@@ -110,12 +110,9 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: Props) 
               <span className="text-[14px] font-medium text-ink">{sourceLabel(masterKey.source)}</span>
               <Badge tone="neutral" className="font-mono">v{masterKey.keyVersion}</Badge>
             </div>
-            <p className="m-0 mt-1 text-xs text-ink-2">
-              Stored secrets are encrypted at rest and never returned in plaintext.
-            </p>
             {!canRotate && (
               <p className="m-0 mt-1 text-xs text-muted">
-                Keys supplied by an environment variable or key file are rotated externally.
+                Rotated externally (env or key file).
               </p>
             )}
           </div>

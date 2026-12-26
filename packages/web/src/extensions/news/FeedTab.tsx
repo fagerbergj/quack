@@ -85,42 +85,45 @@ function FeedItemRow({
   const downActive = item.feedback === 'thumbs_down';
 
   return (
-    <li className="px-4 py-4">
-      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
-        <span className={`h-2 w-2 flex-none rounded-full ${categoryDotClass(item.categoryId)}`} aria-hidden="true" />
-        <span>{categoryName}</span>
-        <span aria-hidden="true">·</span>
-        <span className="truncate">{sourceText}</span>
-        {mergedCount > 1 && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-ink-2" title="Multiple sources reported the same update">
-            <MergeIcon size={12} />
-            {mergedCount} sources merged
-          </span>
-        )}
-        <span aria-hidden="true">·</span>
-        <span className="tabular-nums">{formatShortTime(item.publishedAt ?? item.discoveredAt)}</span>
-        {!isRead && <span className="h-2 w-2 flex-none rounded-full bg-accent" title="Unread" aria-label="Unread" />}
+    <li className="px-4 py-3.5">
+      <div className="flex items-center justify-between gap-2 text-xs text-muted">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <span className={`h-2 w-2 flex-none rounded-full ${categoryDotClass(item.categoryId)}`} aria-hidden="true" />
+          <span className="truncate font-medium text-ink-2">{categoryName}</span>
+          {mergedCount > 1 && (
+            <span className="inline-flex flex-none items-center gap-1 rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-ink-2" title="Multiple sources reported the same update">
+              <MergeIcon size={12} />
+              {mergedCount} sources merged
+            </span>
+          )}
+        </span>
+        <span className="inline-flex flex-none items-center gap-1.5 tabular-nums">
+          <time>{formatShortTime(item.publishedAt ?? item.discoveredAt)}</time>
+          {!isRead && <span className="h-2 w-2 flex-none rounded-full bg-accent" title="Unread" aria-label="Unread" />}
+        </span>
       </div>
 
-      <h3 className={`mt-1.5 mb-1 font-sans text-[16px] leading-snug font-semibold tracking-[-0.01em] ${isRead ? 'text-ink-2' : 'text-ink'}`}>
+      <h3 className={`mt-1.5 mb-1 font-sans text-[15.5px] leading-snug font-semibold tracking-[-0.01em] ${isRead ? 'text-ink-2' : 'text-ink'}`}>
         <a href={item.url} target="_blank" rel="noreferrer" onClick={() => { if (!isRead) onToggleRead(); }} className="text-inherit no-underline hover:text-link hover:underline">
           {item.title}
         </a>
       </h3>
 
       {item.whyItMatters && (
-        <p className="m-0 max-w-[68ch] text-[14px] leading-relaxed text-ink-2">{item.whyItMatters}</p>
+        <p className="m-0 max-w-[68ch] text-[13.5px] leading-relaxed text-ink-2">{item.whyItMatters}</p>
       )}
 
-      <div className="mt-3 flex items-center gap-1">
+      <div className="mt-2.5 flex items-center gap-1">
         <a
           href={item.url}
           target="_blank"
           rel="noreferrer"
+          title={sourceText}
           onClick={() => { if (!isRead) onToggleRead(); }}
-          className="focus-ring mr-auto inline-flex items-center gap-1 rounded-lg px-1 py-1 text-[13px] font-medium text-link no-underline hover:underline"
+          className="focus-ring mr-auto inline-flex min-w-0 items-center gap-1 truncate rounded-lg px-1 py-1 text-xs font-medium text-link no-underline hover:underline"
         >
-          Open source <ExternalIcon size={13} />
+          <span className="truncate">{sourceText}</span>
+          <ExternalIcon size={12} />
         </a>
         <IconButton size="sm" label={isRead ? 'Mark as unread' : 'Mark as read'} aria-pressed={isRead} className={pressedCls(isRead)} onClick={onToggleRead}>
           <CheckIcon size={16} />
@@ -344,13 +347,18 @@ export function FeedTab({
 
       {currentReport ? (
         <Card>
-          <h2 className="mt-0 mb-1.5 font-sans text-[16px] font-semibold text-ink">
-            {currentReport.title} <span className="font-normal text-muted">v{currentReport.version}</span>
-          </h2>
-          <p className="m-0 max-w-[66ch] text-[14.5px] leading-relaxed text-ink-2">{currentReport.summary}</p>
-          <div className="mt-3 border-t border-line pt-2.5 text-xs tabular-nums text-muted">
-            {currentReport.keptCount} kept · {currentReport.filteredCount} filtered out · {currentReport.sourcesChecked} sources checked · Curated at {formatShortTime(currentReport.generatedAt)}
+          <div className="mb-1.5 flex items-baseline justify-between gap-2">
+            <h2 className="m-0 min-w-0 font-sans text-[15.5px] font-semibold text-ink">
+              {currentReport.title}
+            </h2>
+            <span
+              className="flex-none text-xs tabular-nums text-muted"
+              title={`v${currentReport.version}: ${currentReport.keptCount} kept, ${currentReport.filteredCount} filtered out, ${currentReport.sourcesChecked} sources checked`}
+            >
+              {formatShortTime(currentReport.generatedAt)}
+            </span>
           </div>
+          <p className="m-0 max-w-[66ch] text-[14px] leading-relaxed text-ink-2">{currentReport.summary}</p>
         </Card>
       ) : (
         <EmptyState
@@ -360,7 +368,7 @@ export function FeedTab({
         />
       )}
 
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <ReportSwitcher reports={reports} reportIdx={reportIdx} currentReport={currentReport} onSelectReport={onSelectReport} />
 
         <div className="flex flex-wrap items-center gap-1.5">

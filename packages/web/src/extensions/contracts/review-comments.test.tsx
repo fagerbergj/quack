@@ -56,7 +56,7 @@ test('with a mouse, a route, a field and a change row offer Comment on hover or 
   await userEvent.click(within(sheet).getByRole('button', { name: 'Add to review' }));
   expect(sent('POST')).toEqual([[`${APP.slice(1)}/comments`, { artifact: 2, anchor: { on: 'document', ptr: ROUTE }, body: 'Say what week means.' }]]);
   await waitFor(() => expect(bar()).toHaveTextContent('1 draft comment'));
-  expect(within(bar()).getByRole('button', { name: 'Review · 1' })).toBeInTheDocument();
+  expect(within(bar()).getByRole('button', { name: 'Review 1' })).toBeInTheDocument();
   expect(within(pane).getByRole('button', { name: '1 comment on GET /apps/sleeper/schedule' }), 'the marker on its element').toBeInTheDocument();
 });
 
@@ -91,8 +91,8 @@ test('a version that waits on nobody takes no comments, but a sent comment still
   expect(thread).toHaveTextContent('Addressed in v2');
   expect(thread).toHaveTextContent('Outdated: changed in v2');
   expect(thread).toHaveTextContent('On v1: {"summary":"…"}');
-  expect(thread).toHaveTextContent('You ·');
-  expect(thread).toHaveTextContent(/Agent · .*Now says what week is\./);
+  expect(within(thread).getByText('You')).toBeInTheDocument();
+  expect(thread).toHaveTextContent(/Agent.*Now says what week is\./);
   await userEvent.click(within(thread).getByRole('button', { name: 'Resolve' }));
   expect(sent('POST')).toEqual([[`${APP.slice(1)}/comments/cmt_1:resolve`, undefined]]);
 });
@@ -101,7 +101,7 @@ async function reviewOpen(drafts: Comment[]) {
   pointer(false);
   const pane = open('proposed', drafts);
   await waitFor(() => expect(bar()).toHaveTextContent(`${drafts.length} draft`));
-  await userEvent.click(within(bar()).getByRole('button', { name: `Review · ${drafts.length}` }));
+  await userEvent.click(within(bar()).getByRole('button', { name: `Review ${drafts.length}` }));
   return { pane, sheet: screen.getByRole('dialog', { name: 'Your review of v2' }) };
 }
 
@@ -221,7 +221,7 @@ async function stranded() {
   expect(within(bar()).getByRole('button', { name: 'Ask for changes' }), 'a stranded draft is not one the review can send').toBeInTheDocument();
   await userEvent.click(await within(bar()).findByRole('button', { name: '1 draft is on a replaced version' }));
   const sheet = screen.getByRole('dialog', { name: "Drafts that can't be sent" });
-  expect(sheet).toHaveTextContent('Draft on v2 · v2 was replaced, so this can\'t be sent');
+  expect(sheet).toHaveTextContent("Draft on v2 — it was replaced, so this can't be sent");
   expect(within(sheet).getByText('Body of cmt_old').tagName, 'its text stays readable and selectable').toBe('P');
   return sheet;
 }
@@ -284,7 +284,7 @@ test('viewing an older version hides inline comment actions while keeping the ne
   await userEvent.click(within(pane).getByRole('button', { name: /^Version: v2/ }));
   await userEvent.click(screen.getByRole('menuitem', { name: /^v1/ }));
   await waitFor(() => expect(within(pane).queryByRole('button', { name: /^Comment on/ })).toBeNull());
-  expect(within(bar()).getByRole('button', { name: 'Review · 1' })).toBeInTheDocument();
+  expect(within(bar()).getByRole('button', { name: 'Review 1' })).toBeInTheDocument();
   expect(bar()).toHaveTextContent('1 draft comment');
   expect(bar()).not.toHaveTextContent('draft is on');
   await userEvent.click(within(pane).getByRole('button', { name: 'Follow the newest version' }));

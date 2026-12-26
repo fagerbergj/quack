@@ -300,7 +300,7 @@ describe('SettingsPage', () => {
 
     fireEvent.change(searchBox, { target: { value: 'QUACK_EXA_API_KEY' } });
     const listbox = screen.getByRole('listbox', { name: 'Matching settings' });
-    expect(within(listbox).getByText(/exa · Search API key/)).toBeInTheDocument();
+    expect(within(listbox).getByText(/exa — Search API key/)).toBeInTheDocument();
     expect(within(listbox).getByText('Extensions')).toBeInTheDocument();
 
     fireEvent.change(searchBox, { target: { value: 'Request timeout' } });
@@ -366,7 +366,7 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('Display name'), { target: { value: 'Ollama Local' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
-    await waitFor(() => expect(screen.getByText(/Connected · 42 ms/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Connected')).toHaveAttribute('title', '42 ms'));
     expect(screen.getByText(/2 models discovered/)).toBeInTheDocument();
     expect(screen.getByText(/do not report tool calling support|does not report tool calling support/i)).toBeInTheDocument();
 
@@ -451,7 +451,7 @@ describe('SettingsPage', () => {
     fireEvent.change(screen.getByLabelText('Base URL'), { target: { value: 'https://other.example/v1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
 
-    await waitFor(() => expect(screen.getByText(/Connected · 42 ms/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Connected')).toHaveAttribute('title', '42 ms'));
     const testCall = fetchMock.mock.calls.find(([input]) => callUrl(input).endsWith('config/providers/test'));
     expect(testCall).toBeDefined();
     const sentBody = callBody(testCall![1]);
@@ -482,7 +482,7 @@ describe('OnboardingWizard', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Test connection' }));
-    await waitFor(() => expect(screen.getByText(/Connected · 42 ms/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Connected')).toHaveAttribute('title', '42 ms'));
     expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));

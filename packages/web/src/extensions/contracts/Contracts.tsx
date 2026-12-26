@@ -17,6 +17,35 @@ const KIND_TONE: Record<string, BadgeTone> = {
   JSON: 'merged',
 };
 
+function ContractKindIcon({ tag }: { tag?: string }) {
+  if (tag === 'REST') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M7 8l-4 4 4 4M17 8l4 4-4 4M3 12h18" />
+      </svg>
+    );
+  }
+  if (tag === 'TS') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M16 18l6-6-6-6M8 6l-6 6 6 6M14.5 4l-5 16" />
+      </svg>
+    );
+  }
+  if (tag === 'JSON') {
+    return (
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1M16 21h1a2 2 0 0 0 2-2v-5a2 2 0 0 1 2-2 2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />
+    </svg>
+  );
+}
+
 function NewContract({ onClose }: { onClose: () => void }) {
   const [text, setText] = useState('');
   const { busy, error, go } = useAction(() => startContract(text).then((key) => void (location.hash = `#/s/${encodeURIComponent(key)}`)), onClose);
@@ -36,12 +65,9 @@ function Item({ c }: { c: Contract }) {
   return (
     <li>
       <a href={`#/s/${encodeURIComponent(c.key)}`} className="focus-ring flex min-h-15 items-center gap-3 px-3 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4">
-        <IconTile tone={tone} title={c.kind?.name} className="w-10 font-mono text-[10.5px] font-bold tracking-tight">
-          {c.kind?.tag ?? (
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />
-            </svg>
-          )}
+        <IconTile tone={tone} title={c.kind?.name ?? 'Contract'}>
+          <ContractKindIcon tag={c.kind?.tag} />
+          {c.kind?.tag && <span className="sr-only" title={c.kind.name}>{c.kind.tag}</span>}
         </IconTile>{' '}
         <span className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold [overflow-wrap:anywhere]">{c.name}</span>{' '}
         <VersionMark version={c.version} mark={c.mark} label={c.status} />

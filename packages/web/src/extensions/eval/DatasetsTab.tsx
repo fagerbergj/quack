@@ -58,9 +58,17 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
       <div className="flex flex-wrap items-start justify-between gap-3">
         {!embedded && (
           <div className="min-w-0">
-            <h3 className="m-0 text-[15px] font-semibold text-ink">{ds.name}</h3>
-            <p className="m-0 mt-0.5 text-xs text-muted tabular-nums">
-              {trackLabel(ds.track)} · {ds.latestVersion > 0 ? `v${ds.latestVersion}` : 'No versions'} · {plural(drafts.length, 'draft')}
+            <div className="flex items-center gap-2">
+              <h3 className="m-0 text-[15px] font-semibold text-ink">{ds.name}</h3>
+              <span className="font-mono text-[11px] text-muted tabular-nums">
+                {ds.latestVersion > 0 ? `v${ds.latestVersion}` : 'No versions'}
+              </span>
+            </div>
+            <p
+              title={drafts.length > 0 ? plural(drafts.length, 'draft') : undefined}
+              className="m-0 mt-0.5 text-xs text-muted"
+            >
+              {trackLabel(ds.track)}
             </p>
           </div>
         )}
@@ -101,9 +109,12 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
         <Section title="Pinned versions">
           <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line p-0">
             {versions.map((v) => (
-              <li key={v.version} className="flex items-center justify-between gap-2 px-3 py-2 text-xs tabular-nums">
-                <span className="font-medium text-ink">v{v.version} · {plural(v.caseHashes.length, 'case')}</span>
-                <span className="truncate text-muted">{v.note || v.createdAt.slice(0, 10)}</span>
+              <li key={v.version} className="flex items-center justify-between gap-3 px-3 py-2 text-xs tabular-nums">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="flex-none font-mono font-medium text-ink">v{v.version}</span>
+                  <span className="truncate text-muted">{v.note || v.createdAt.slice(0, 10)}</span>
+                </div>
+                <span className="flex-none text-muted">{plural(v.caseHashes.length, 'case')}</span>
               </li>
             ))}
           </ul>
@@ -179,7 +190,7 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
             {datasets.map((d) => {
               const isSelected = selected?.id === d.id;
               const version = d.latestVersion > 0 ? `v${d.latestVersion}` : 'No versions';
-              const right = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(' · ');
+              const metaTitle = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(', ');
               return (
                 <li key={d.id}>
                   <button
@@ -190,10 +201,10 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
-                      {d.description && <span title={d.description} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description}</span>}
+                      <span title={d.description || trackLabel(d.track)} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description || trackLabel(d.track)}</span>
                     </span>
-                    <span className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>
-                      {right}
+                    <span title={metaTitle} className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>
+                      {version}
                     </span>
                   </button>
                 </li>

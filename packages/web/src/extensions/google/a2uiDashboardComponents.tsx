@@ -120,6 +120,26 @@ function EmailRowActions({
 const allowedEmailActions = (raw: unknown): EmailAction[] =>
   Array.isArray(raw) ? raw.filter((a): a is EmailAction => a === 'archive' || a === 'mark_read' || a === 'trash') : ['archive', 'mark_read', 'trash'];
 
+function EmailRowHeader({ sender, badge, tone, isRead, account, time }: {
+  sender: string; badge: string; tone: BadgeTone; isRead: boolean; account: string; time: string;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        <span className="truncate text-[13px] font-semibold text-ink">{sender}</span>
+        {badge && <Badge tone={tone}>{badge}</Badge>}
+        {isRead && <Badge tone="success">Read</Badge>}
+      </div>
+      {(time || account) && (
+        <div className="flex flex-none items-center gap-1.5">
+          {account && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] text-muted">{account}</span>}
+          {time && <span className="text-[11px] text-muted tabular-nums">{time}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function EmailRowView({ props }: { props: Record<string, unknown> }) {
   const dispatch = useContext(A2uiActionContext);
   const [triage, setTriage] = useState<TriageState>('idle');
@@ -131,7 +151,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
   const sender = strProp(props.sender) || 'Unknown sender';
   const subject = strProp(props.subject);
   const summary = strProp(props.summary);
-  const metaRight = [strProp(props.time), strProp(props.account)].filter(Boolean).join(' · ');
+  const time = strProp(props.time);
   const account = strProp(props.account);
   const threadId = strProp(props.threadId);
   const badge = strProp(props.badge);
@@ -170,14 +190,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
           {initialsOf(sender)}
         </span>
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="truncate text-[13px] font-semibold text-ink">{sender}</span>
-              {badge && <Badge tone={asTone(props.tone)}>{badge}</Badge>}
-              {triage === 'read' && <Badge tone="success">Read</Badge>}
-            </div>
-            {metaRight && <span className="flex-none text-[11px] text-muted tabular-nums">{metaRight}</span>}
-          </div>
+          <EmailRowHeader sender={sender} badge={badge} tone={asTone(props.tone)} isRead={triage === 'read'} account={account} time={time} />
           <p className="m-0 mt-0.5 text-sm font-medium text-ink">{subject}</p>
           {summary && <p className="m-0 mt-1 text-[13px] leading-snug text-ink-2">{summary}</p>}
         </div>

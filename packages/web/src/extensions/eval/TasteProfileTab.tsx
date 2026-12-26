@@ -35,13 +35,17 @@ function formatModality(m: TraitModality): string {
   return m.charAt(0).toUpperCase() + m.slice(1);
 }
 
-function traitMetaLine(trait: TasteTrait): string {
+function traitMeta(trait: TasteTrait): { mods: string; strength: string; title: string } {
   const strength = trait.importance === 'high' ? 'Strong' : trait.importance === 'low' ? 'Mild' : 'Moderate';
   const mods = trait.modalities.map(formatModality).join(', ');
   const votes = trait.evidenceVoteIds.length;
-  const parts = [strength, mods, votes > 0 ? `${votes} vote${votes === 1 ? '' : 's'}` : 'Manual'];
-  if (trait.pinned) parts.unshift('Pinned');
-  return parts.join(' · ');
+  const parts = [
+    trait.pinned ? 'Pinned' : '',
+    strength,
+    mods,
+    votes > 0 ? `${votes} vote${votes === 1 ? '' : 's'}` : 'Manual',
+  ].filter(Boolean);
+  return { mods, strength, title: parts.join(', ') };
 }
 
 function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
@@ -50,6 +54,7 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
   onDelete: () => void; onToggleEvidence: () => void;
 }) {
   const [draft, setDraft] = useState(trait.text);
+  const meta = traitMeta(trait);
   return (
     <li className="px-4 py-3">
       <div className="flex items-start gap-2">
@@ -58,15 +63,16 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
           aria-expanded={expanded}
           aria-label={`Show evidence for ${trait.text}`}
           onClick={onToggleEvidence}
-          className="flex min-w-0 flex-1 cursor-pointer items-start justify-between gap-2 border-0 bg-transparent p-0 text-left"
+          className="flex min-w-0 flex-1 cursor-pointer items-start justify-between gap-3 border-0 bg-transparent p-0 text-left"
         >
           <span className="min-w-0 flex-1">
             <span className="block text-[14px] leading-snug font-medium text-ink">
               {trait.pinned && <span aria-hidden="true" className="mr-1.5 text-accent-ink">★</span>}
               {trait.text}
             </span>
-            <span className="mt-0.5 block text-xs text-muted">{traitMetaLine(trait)}</span>
+            <span title={meta.title} className="mt-0.5 block text-xs text-muted">{meta.mods}</span>
           </span>
+          <span title={meta.title} className="flex-none text-xs text-muted">{meta.strength}</span>
         </button>
         <ActionMenu label={`Actions for ${trait.text}`}>
           <MenuItem onSelect={onPin}>{trait.pinned ? 'Unpin preference' : 'Pin preference'}</MenuItem>
@@ -112,7 +118,7 @@ function TraitRow({ trait, expanded, editing, evidence, onPin, onStartEdit, onSa
 function buildJudgePreview(judgeChoice: string, profile: TasteProfile | null): string {
   const ver = profile?.version ?? 1;
   if (judgeChoice === 'vision') {
-    const traits = profile?.traits.map((t) => t.text).slice(0, 4).join(' · ') || 'No traits yet';
+    const traits = profile?.traits.map((t) => t.text).slice(0, 4).join('; ') || 'No traits yet';
     return `Vision LLM judge — UI screenshots\nTaste Profile v${ver}: ${traits}`;
   }
   if (judgeChoice === 'decision') {
@@ -176,9 +182,9 @@ function JudgeComparisonBoxes({ agreement }: { agreement: ComparisonAgreement | 
 
 function agreementQuality(obs: number | null | undefined, kappa: number | null | undefined, paired: number): { label: string; cls: string } {
   if (obs == null || paired === 0) return { label: 'Not measured yet', cls: 'text-muted' };
-  if (obs >= 0.75 && (kappa == null || kappa >= 0.5)) return { label: `Strong · ${fmtPct(obs)}`, cls: 'text-success' };
-  if (obs >= 0.55 && (kappa == null || kappa >= 0.25)) return { label: `Moderate · ${fmtPct(obs)}`, cls: 'text-ink-2' };
-  return { label: `Poor · ${fmtPct(obs)}`, cls: 'text-danger' };
+  if (obs >= 0.75 && (kappa == null || kappa >= 0.5)) return { label: `Strong (${fmtPct(obs)})`, cls: 'text-success' };
+  if (obs >= 0.55 && (kappa == null || kappa >= 0.25)) return { label: `Moderate (${fmtPct(obs)})`, cls: 'text-ink-2' };
+  return { label: `Poor (${fmtPct(obs)})`, cls: 'text-danger' };
 }
 
 function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshAgreement, onError }: {

@@ -116,7 +116,10 @@ function BreakLines({ spec, found }: { spec: ContractSpec; found?: Break[] }) {
   const listed = listedBreaks(spec);
   return (
     <section className="flex flex-col gap-2">
-      <h3 className={h3}>{listed.length ? `What could break · ${listed.length}` : 'The spec lists no breaks'}</h3>
+      <h3 className={`${h3} flex items-center gap-2`}>
+        <span>{listed.length ? 'What could break' : 'The spec lists no breaks'}</span>
+        {listed.length > 0 && <>{' '}<span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-semibold tabular-nums text-ink-2">{listed.length}</span></>}
+      </h3>
       {listed.length > 0 && <ul className="m-0 flex list-none flex-col gap-2 p-0">{listed.map((b, i) => (
         <li key={i} className="flex items-baseline gap-2.5 [overflow-wrap:anywhere]">
           <Glyph m="breaking" />

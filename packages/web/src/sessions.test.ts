@@ -24,6 +24,6 @@ test('spendLabel keeps its text and token breakdown', () => {
   expect(spendLabel(spend(0.004, { input: 1 }))?.text).toBe('<$0.01');
   const l = spendLabel(spend(1.234, { input: 1234567, output: 89, cacheRead: 1000, cacheWrite: 2 }))!;
   expect(l.text).toBe('$1.23');
-  expect(l.title.replace(/[,.   ]/g, '')).toBe('1234567in·89out·1000cached·2cachewrite');
+  expect(l.title.split(', ').map((p) => p.replace(/[,.   ]/g, ''))).toEqual(['1234567in', '89out', '1000cached', '2cachewrite']);
   expect(spendLabel(spend(0, { input: 2000000, output: 417000 }))?.text).toBe('2.4M tokens');
 });

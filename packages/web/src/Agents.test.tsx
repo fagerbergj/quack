@@ -61,8 +61,7 @@ test('promoted agents lead, and with no majority model the lead names none and e
   expect(main().getByRole('link', { name: /reviewer/ })).toHaveTextContent('local/m');
   expect(main().getByRole('link', { name: /quack/ })).toHaveTextContent('Default model');
   expect(main().queryByText(/ on /)).toBeNull();
-  expect(main().getByText('1 promoted')).toBeInTheDocument();
-  expect(main().queryByText(/all on/)).toBeNull();
+  expect(main().getByText('2 agents')).toHaveAttribute('title', '1 promoted');
 });
 
 test('the detail renders the prompt as markdown, the rubric as a list and settings as labelled fields', async () => {
@@ -123,25 +122,26 @@ test('with one model for all, the lead names it once and no row repeats it', asy
   fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'sleeper-retro', version: 6, status: 'draft', model: 'local/m' }, { name: 'sleeper-digest', version: 3, status: 'draft', model: 'local/m' }] }));
   open('#/agents');
   const group = await main().findByRole('region', { name: 'sleeper agents' });
-  expect(within(group).getByRole('heading')).toHaveAccessibleName('sleeper 2 agents');
-  expect(main().getByText('local/m')).toBeInTheDocument();
+  expect(within(group).getByRole('heading')).toHaveAccessibleName('sleeper 2');
+  expect(main().getByText(/local\/m/)).toBeInTheDocument();
   expect(within(group).getAllByRole('link').map((l) => l.textContent)).toEqual(['sleeper-digest v3 ›', 'sleeper-retro v6 ›']);
 });
 
-test('agents with no pinned model read as all on the default model, with no chip', async () => {
+test('agents with no pinned model keep default-model info in tooltip without repeating Default model chips', async () => {
   fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'contracts', version: 19, status: 'draft' }, { name: 'reviewer', version: 16, status: 'promoted' }] }));
   open('#/agents');
   await main().findByRole('link', { name: /contracts/ });
-  expect(main().getByText(/all on the default model/)).toBeInTheDocument();
+  expect(main().getByText('2 agents')).toHaveAttribute('title', '1 promoted, all on the default model');
   expect(main().queryByText('Default model')).toBeNull();
 });
 
-test('one agent reads as one agent, and the lead keeps its parts apart for a screen reader', async () => {
+test('one agent reads cleanly with secondary promoted/model metadata tucked in tooltip', async () => {
   fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'reviewer', version: 16, status: 'promoted' }] }));
   open('#/agents');
   await main().findByRole('link', { name: /reviewer/ });
-  const lead = main().getByText('1 agent').parentElement!;
-  expect(lead.textContent).toBe('1 agent · 1 promoted ✓ · all on the default model');
+  const lead = main().getByText('1 agent');
+  expect(lead.textContent).toBe('1 agent');
+  expect(lead).toHaveAttribute('title', '1 promoted, all on the default model');
 });
 
 test('commonModel names a model only when more than half run it: none on a tie or an empty list', () => {
@@ -164,13 +164,15 @@ test('the list displays grouped workflows alongside the top-level agent', async 
   }));
   open('#/agents');
   expect(await main().findByRole('link', { name: /quack/ })).toHaveAttribute('href', '#/agents/quack');
-  const lead = main().getByText('1 agent').parentElement!;
-  expect(lead.textContent).toContain('3 workflows');
+  expect(main().getByText('1 agent, 3 workflows')).toBeInTheDocument();
 
+  const sleeperRegion = main().getByRole('region', { name: 'sleeper workflows' });
+  const lineupLink = within(sleeperRegion).getByRole('link', { name: /sleeper\.lineup/ });
+  expect(lineupLink).toHaveAttribute('href', '#/agents/sleeper.lineup');
+  expect(lineupLink).toHaveAttribute('title', 'Retained for 30 idle days');
   const workflowsRegion = main().getByRole('region', { name: 'Workflows' });
-  expect(within(workflowsRegion).getByRole('link', { name: /sleeper\.lineup/ })).toHaveAttribute('href', '#/agents/sleeper.lineup');
   expect(within(workflowsRegion).getByRole('link', { name: /remarkable\.ingest/ })).toHaveAttribute('href', '#/agents/remarkable.ingest');
-  expect(within(workflowsRegion).getAllByText('30d retention')).toHaveLength(2);
+  expect(main().queryByText('30d retention')).toBeNull();
 });
 
 test('a failing GET /workflows surfaces an error instead of silently hiding workflows', async () => {

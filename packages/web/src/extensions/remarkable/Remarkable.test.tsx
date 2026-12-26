@@ -26,7 +26,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 test('each notebook shows its ingest state, complete header counts, and only changed ones start selected', async () => {
   render(<Remarkable rows={undefined} />);
-  expect(await screen.findByText('1 failed · 2 changed · 2 new')).toBeInTheDocument();
+  expect(await screen.findByText('1 failed, 2 changed, 2 new')).toBeInTheDocument();
   for (const [name, label] of [['Campaign Notes', 'Changed'], ['Fresh pad', 'New'], ['Broken pad', 'Ingest failed']]) {
     expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByText(label)).toBeInTheDocument();
   }
@@ -84,7 +84,7 @@ test('FolderRow rolls up recursive failed, changed, and ingesting counts and hea
   ];
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ tree: nestedTree }), { status: 200 })));
   render(<Remarkable rows={undefined} />);
-  expect(await screen.findByText('1 failed · 1 changed · 1 ingesting · 1 new')).toBeInTheDocument();
+  expect(await screen.findByText('1 failed, 1 changed, 1 ingesting, 1 new')).toBeInTheDocument();
 
   const contents = screen.getByRole('region', { name: 'Folder contents' });
   const workBtn = within(contents).getByRole('button', { name: /Work/ });
@@ -154,7 +154,7 @@ test('ingested notebooks link to their session while new notebooks do not', asyn
 test('status reports failed or new notebooks instead of saying everything is up to date', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ tree: [nb('c', 'Broken pad', 'failed'), nb('b', 'Fresh pad', 'new')] }), { status: 200 })));
   render(<Remarkable rows={undefined} />);
-  expect(await screen.findByText('1 failed · 1 new')).toBeInTheDocument();
+  expect(await screen.findByText('1 failed, 1 new')).toBeInTheDocument();
   expect(screen.queryByText('Everything is up to date')).toBeNull();
   const row = screen.getByLabelText('Select Broken pad').closest('li')!;
   expect(within(row).getByText('Ingest failed.')).toBeInTheDocument();

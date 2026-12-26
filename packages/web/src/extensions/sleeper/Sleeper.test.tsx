@@ -80,7 +80,7 @@ test("the current week's lineup shows the live card and when it locks", async ()
   page(ALL.filter((r) => !r.key.endsWith(':9:lineup')));
   const lineup = await card('Week 8 lineup');
   expect(lineup.getByText('Joe Burrow')).toBeInTheDocument();
-  expect(lineup.getByText(/Bench · /)).toBeInTheDocument();
+  expect(lineup.getByText('Bench')).toBeInTheDocument();
   expect(screen.getByRole('region', { name: 'This week' })).toHaveTextContent(/Lineup lock(s|ed)Sun/);
   expect(screen.getByLabelText('Today').closest('section')).toHaveTextContent('Sun');
 });
@@ -91,7 +91,8 @@ test('waivers open to ranked claims, who to drop, why and the news', async () =>
   const w = await card('Week 8 waivers');
   expect(w.getByText('+ Pat Freiermuth')).toBeInTheDocument();
   expect(w.getAllByText(/− Jordyn Tyson/).length).toBeGreaterThan(0);
-  expect(w.getByText(/Rolling · priority 8 of 10/)).toBeInTheDocument();
+  expect(w.getByText('Rolling')).toBeInTheDocument();
+  expect(within(w.getByText('Rolling').parentElement!).getByText('Priority 8 of 10')).toBeInTheDocument();
   expect(w.getByText(/Freiermuth sits wk 9 but starts wk 10/)).toBeInTheDocument();
   expect(w.getByText('52 more players checked')).toBeInTheDocument();
   expect(w.getByText('News (2)')).toBeInTheDocument();
@@ -117,7 +118,8 @@ test('the header is the toggle: it names the card, says whether it is open, and 
   expect(w.queryByRole('link', { name: 'Ask about this' })).toBeNull();
   await userEvent.click(head);
   expect(head).toHaveAttribute('aria-expanded', 'true');
-  expect(w.getByText(/Rolling · priority 8 of 10/)).toBeInTheDocument();
+  expect(w.getByText('Rolling')).toBeInTheDocument();
+  expect(within(w.getByText('Rolling').parentElement!).getByText('Priority 8 of 10')).toBeInTheDocument();
   expect(w.getByRole('link', { name: 'Ask about this' })).toBeInTheDocument();
   await userEvent.click(head);
   expect(head).toHaveAttribute('aria-expanded', 'false');
@@ -129,13 +131,14 @@ test('each job closes to its own shape', async () => {
   expect(w.getByText('Priority 8 of 10')).toBeInTheDocument();
   expect(w.getByText('+ Pat Freiermuth')).toBeInTheDocument();
   expect(w.getByText('9.2')).toHaveTextContent('9.2proj');
-  expect(w.getByText(/− Jordyn Tyson/)).toHaveTextContent('− Jordyn Tyson WR · IR');
+  expect(w.getByText(/− Jordyn Tyson/)).toHaveTextContent('− Jordyn TysonWRIR');
   expect(w.getByText('Rostered in 42% of leagues')).toBeInTheDocument();
   expect(w.getByText('52 more players checked')).toBeInTheDocument();
   const t = await card('Week 8 scout');
   expect(t.getByText('Lamar Jackson').closest('li')).toHaveTextContent('↓Lamar Jackson QBOut');
   expect(t.getByText('James Cook III').closest('li')).toHaveTextContent('?James Cook III RBQuestionable');
-  expect(t.getByText('Wire & breakouts · adds')).toBeInTheDocument();
+  expect(t.getByText('Wire & breakouts')).toBeInTheDocument();
+  expect(t.getByText('Adds')).toBeInTheDocument();
   expect(t.getByText('Devin Singletary').closest('li')).toHaveTextContent('Devin Singletary RB563k adds');
   const h = await card('League history');
   expect(h.getByText('5 seasons')).toBeInTheDocument();
@@ -162,7 +165,8 @@ test('a preview labels every number as projected and puts your team first', asyn
     page();
     const p = await card('Week 7 preview');
     expect(p.getAllByText('projected')).toHaveLength(2);
-    expect(p.getByText('Other games · projected')).toBeInTheDocument();
+    expect(p.getByText('Other games')).toBeInTheDocument();
+    expect(p.getByText('Projected')).toBeInTheDocument();
     expect(p.getAllByText(/^\d+\.\d\d$/)[0]).toHaveTextContent('140.28');
     expect(p.getAllByText(/^\d+\.\d\d$/)[0]!.previousElementSibling).toHaveTextContent('Substation Supremacy');
   } finally {
@@ -183,7 +187,8 @@ test('scout groups by kind, names the player and carries no player id', async ()
   const t = await card('Week 8 scout');
   expect(t.getByText('Injuries & practice')).toBeInTheDocument();
   expect(t.getByText('Wire & breakouts')).toBeInTheDocument();
-  expect(t.getByText('Devin Singletary · RB · NYG')).toBeInTheDocument();
+  expect(t.getByText('Devin Singletary')).toBeInTheDocument();
+  expect(t.getByText('Devin Singletary').parentElement).toHaveTextContent('RB NYG');
   expect(t.getByText(/Devin Singletary leads free-agent adds/)).toBeInTheDocument();
   expect(document.body).not.toHaveTextContent(/6130|4881|7547/);
   expect(t.getByText('Source notes')).toBeInTheDocument();
@@ -195,7 +200,8 @@ test('the recap opens to every game and the standings with the playoff line', as
   const r = await card('Week 7 recap');
   expect(r.getByText('140.28')).toBeInTheDocument();
   expect(r.getAllByText('Rice Cooker').length).toBeGreaterThan(0);
-  expect(r.getByText('Standings · top 6 make it')).toBeInTheDocument();
+  expect(r.getByText('Standings')).toBeInTheDocument();
+  expect(r.getByText('Top 6 make it')).toBeInTheDocument();
   expect(r.getByText('Final scores from Sleeper, week 7.')).toBeInTheDocument();
 });
 
@@ -205,7 +211,8 @@ test('the retro still opens in a past week to figures, lineup and waiver misses 
   await userEvent.click(screen.getByRole('button', { name: 'Earlier week' }));
   await userEvent.click(await screen.findByRole('button', { name: 'Week 7 retro' }));
   const r = await card('Week 7 retro');
-  expect(r.getByText('scored · won')).toBeInTheDocument();
+  expect(r.getByText('scored')).toBeInTheDocument();
+  expect(r.getByText('Won')).toBeInTheDocument();
   expect(r.getByText('165.08')).toBeInTheDocument();
   expect(r.getByText('Jameson Williams over Justin Jefferson')).toBeInTheDocument();
   expect(r.getByText('Tampa Bay Buccaneers over New England Patriots')).toBeInTheDocument();
@@ -220,7 +227,7 @@ test('league history opens to every season with its record and draft', async () 
   expect(h.getByText('In progress')).toBeInTheDocument();
   expect(h.getByText('2025')).toBeInTheDocument();
   expect(h.getByText(/Champion The Olave Garden/)).toBeInTheDocument();
-  expect(h.getByText(/Draft 6 steals · 2 reaches/)).toBeInTheDocument();
+  expect(h.getByText('Draft: 6 steals, 2 reaches')).toBeInTheDocument();
 });
 
 test('the week stepper goes back, and a past week shows only results that exist', async () => {
@@ -280,11 +287,11 @@ test('Run a job lists every active job with its last result and starts one throu
   // The running lineup is a link to its session, retro is retired; every other active row is one button.
   expect(sheet.getAllByRole('button', { name: /^Run / })).toHaveLength(5);
   expect(sheet.queryByRole('button', { name: 'Run Retro' })).toBeNull();
-  expect(sheet.getByRole('link', { name: /^Lineup Running · open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'lineup'))}`);
-  expect(sheet.getByRole('button', { name: 'Run Recap' })).toHaveAccessibleDescription(/Week 7 recap · Sun/);
-  expect(sheet.getAllByText(/next Tue 1:15 AM/)).toHaveLength(1);
+  expect(sheet.getByRole('link', { name: /^Lineup Running Open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'lineup'))}`);
+  expect(sheet.getByRole('button', { name: 'Run Recap' })).toHaveAccessibleDescription(/Week 7 recap\s*Sun/);
+  expect(sheet.getAllByText(/Next Tue 1:15 AM/)).toHaveLength(1);
   await userEvent.click(sheet.getByRole('button', { name: 'Run Waivers' }));
-  expect(await sheet.findByRole('link', { name: /^Waivers Running · open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'waivers'))}`);
+  expect(await sheet.findByRole('link', { name: /^Waivers Running Open/ })).toHaveAttribute('href', `#/s/${encodeURIComponent(key(9, 'waivers'))}`);
   expect(sheet.queryByRole('button', { name: 'Run Waivers' })).toBeNull();
   const posts = calls.filter(([, i]) => i?.method === 'POST');
   expect(posts.map(([u]) => u)).toEqual(['apps/sleeper/jobs/waivers/runs']);
@@ -410,7 +417,8 @@ test('a lineup card with signals shows posture, ROS rank, snap trend, weather an
     live = 8;
     page(ALL.filter((r) => !r.key.endsWith(':9:lineup')));
     const lineup = await card('Week 8 lineup');
-    expect(lineup.getByText('Underdog −12.4 · ceiling')).toBeInTheDocument();
+    expect(lineup.getByText('Underdog −12.4')).toBeInTheDocument();
+    expect(lineup.getByText('Ceiling')).toBeInTheDocument();
     expect(lineup.getByText('ROS QB4')).toBeInTheDocument();
     expect(lineup.getByText('Snaps 60%→88%')).toBeInTheDocument();
     expect(lineup.getByText('Wind 20mph rain')).toBeInTheDocument();

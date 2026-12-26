@@ -43,7 +43,7 @@ test('PlanCard and PlanDecisionCard render structured sections and formatted rev
     sealedAt: 200,
   };
   render(<PlanDecisionCard artifact={changes} />);
-  expect(screen.getByText('Plan changes requested · v1')).toBeInTheDocument();
+  expect(screen.getByText('Plan changes requested')).toBeInTheDocument();
   expect(screen.getByText('Cap backoff at 5 minutes.')).toBeInTheDocument();
 
   const approved: SealedArtifact = {
@@ -54,7 +54,8 @@ test('PlanCard and PlanDecisionCard render structured sections and formatted rev
     sealedAt: 300,
   };
   render(<PlanDecisionCard artifact={approved} />);
-  expect(screen.getByText('Plan approved · v2')).toBeInTheDocument();
+  expect(screen.getByText('Plan approved')).toBeInTheDocument();
+  expect(screen.getByText('v2')).toBeInTheDocument();
 });
 
 test('PlanStudio lets a reviewer pin section comments, request changes, or approve the plan', async () => {
@@ -192,5 +193,5 @@ test('github extension matches implementation.plan artifact kinds and lazily ren
   const decisionCard = github.card?.(approved);
   expect(decisionCard).toBeTruthy();
   render(<>{decisionCard}</>);
-  expect(await screen.findByText('Plan approved · v1')).toBeInTheDocument();
+  expect(await screen.findByText('Plan approved')).toBeInTheDocument();
 });

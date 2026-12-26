@@ -147,7 +147,7 @@ function buildEditedTrigger(s: AutomationItem, d: EditDraft): AutomationInput {
   return base;
 }
 
-const targetLabel = (s: AutomationItem) => (s.action ? `Action · ${s.action}` : s.workflow ? `Workflow · ${s.workflow}` : `Agent · ${s.agent ?? 'quack'}`);
+const targetLabel = (s: AutomationItem) => (s.action ? `Action: ${s.action}` : s.workflow ? `Workflow: ${s.workflow}` : `Agent: ${s.agent ?? 'quack'}`);
 const targetBadge = (s: AutomationItem) => (s.action ? 'action' : s.workflow ? 'workflow' : s.agent && s.agent !== 'quack' ? s.agent : undefined);
 
 function TriggerPayloadBlock({ s }: { s: AutomationItem }) {
@@ -319,9 +319,15 @@ export function TriggerDetails({ s, onToggle, onSave, onDelete }: { s: Automatio
           <dd className="m-0 font-mono text-[12px] text-ink [overflow-wrap:anywhere]">{s.id}</dd>
         </div>
         {rules.length > 0 && (
-          <div className="flex flex-col gap-0.5 sm:col-span-2">
+          <div className="flex flex-col gap-1 sm:col-span-2">
             <dt className="text-[11px] font-semibold tracking-wider text-ink-2 uppercase">Rules</dt>
-            <dd className="m-0 text-ink">{rules.join(' · ')}</dd>
+            <dd className="m-0 flex flex-wrap gap-1.5">
+              {rules.map((rule) => (
+                <span key={rule} className="rounded-md border border-line bg-surface px-1.5 py-0.5 text-[12px] text-ink">
+                  {rule}
+                </span>
+              ))}
+            </dd>
           </div>
         )}
         {activeRounds.length > 0 && (

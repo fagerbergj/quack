@@ -45,14 +45,15 @@ export function byWhom(resolvers: Record<string, number> = {}) {
   return out;
 }
 
-/** "60 items · 52 by Clef, 8 by the judge model", with each resolver's own id in the tooltip; nothing for a check of one item. */
+/** "60 items (52 by Clef, 8 by the judge model)", with each resolver's own id in the tooltip; nothing for a check of one item. */
 export function resolverLine(c: Pick<Check, 'units' | 'resolvers' | 'reused'>): { text: string; tip: string } | undefined {
   if (!c.units || c.units < 2 || !c.resolvers) return undefined;
   const w = byWhom(c.resolvers);
   const reused = w.reused + Object.keys(c.reused ?? {}).length;
   const parts = [w.clef && `${w.clef} by Clef`, w.judge && `${w.judge} by the judge model`, w.code && `${w.code} by code`, reused && `${reused} from earlier versions`].filter(Boolean);
   const tip = Object.entries(c.resolvers).map(([k, n]) => `${n} by ${k}`).join(', ');
-  return { text: [`${c.units} items`, parts.join(', ')].filter(Boolean).join(' · '), tip: tip || 'No item was asked' };
+  const text = parts.length ? `${c.units} items (${parts.join(', ')})` : `${c.units} items`;
+  return { text, tip: tip || 'No item was asked' };
 }
 
 const FIRST = 5;

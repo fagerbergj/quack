@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { StatusMark } from '../../StatusIcon.tsx';
-import { Card, EmptyState, Select, ToggleChip } from '../../ui/index.ts';
+import { Badge, Card, EmptyState, Select, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getDashboard, type DashboardArm, type DashboardCaseRow, type DashboardSummary, type Dataset } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct, fmtTokens, trackLabel } from './format.ts';
@@ -22,12 +22,7 @@ function TokenCell({ arm }: { arm: DashboardArm }) {
     ...(t.reasoning > 0 ? [`${fmtTokens(t.reasoning)} reasoning`] : []),
     ...(t.cacheWrite > 0 ? [`${fmtTokens(t.cacheWrite)} cache write`] : []),
   ] : [];
-  return (
-    <div>
-      <div>{fmtTokens(total)}</div>
-      {parts.length > 0 && <div className="text-[11px] text-muted">{parts.join(' · ')}</div>}
-    </div>
-  );
+  return <span title={parts.length > 0 ? parts.join(', ') : undefined}>{fmtTokens(total)}</span>;
 }
 
 function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
@@ -44,7 +39,7 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
             <th className="py-2 pr-3 font-medium">Score</th>
             <th className="py-2 pr-3 font-medium">{perPassed ? '$/Passed' : '$/Task'}</th>
             <th className="py-2 pr-3 font-medium">Time (total / median)</th>
-            <th className="py-2 pr-3 font-medium">Tokens (in / out / cached)</th>
+            <th className="py-2 pr-3 font-medium">Tokens</th>
             <th className="py-2 pr-3 font-medium">Cache</th>
             <th className="py-2 pr-3 font-medium">tok/s</th>
             <th className="py-2 font-medium">A/B (W/T/L)</th>
@@ -54,19 +49,22 @@ function EfficiencyTable({ arms, perPassed, paretoCost, paretoSpeed }: {
           {arms.map((a) => (
             <tr key={a.runId}>
               <td className="py-2.5 pr-3">
-                <div className="font-semibold text-ink">{a.name}</div>
-                <div className="text-[11px] text-muted">
-                  {a.modelLabel}
-                  {paretoCost.has(a.runId) && <span className="text-accent-ink"> · Best $/task</span>}
-                  {paretoSpeed.has(a.runId) && <span className="text-accent-ink"> · Fastest</span>}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-ink">{a.name}</span>
+                  {paretoCost.has(a.runId) && <Badge tone="accent">Best $/task</Badge>}
+                  {paretoSpeed.has(a.runId) && <Badge tone="accent">Fastest</Badge>}
                 </div>
+                <div className="text-[11px] text-muted">{a.modelLabel}</div>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtPct(a.passRate)} <span className="text-muted">({a.passedTrials}/{a.totalTrials})</span></td>
               <td className="py-2.5 pr-3">{a.meanScore?.toFixed(2) ?? '—'}</td>
               <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(perPassed ? a.costPerPassedTaskUsd : a.costPerTaskUsd)}</td>
-              <td className="py-2.5 pr-3 whitespace-nowrap">
+              <td
+                title={a.meanTurns ? `p90 ${fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}, ${a.meanTurns} avg turns` : `p90 ${fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}`}
+                className="py-2.5 pr-3 whitespace-nowrap"
+              >
                 <div>{fmtDuration(a.totalWallMs ?? a.medianActiveMs)} / {fmtDuration(a.medianWallMs ?? a.medianActiveMs)}</div>
-                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}{a.meanTurns ? ` · ${a.meanTurns} turns` : ''}</div>
+                <div className="text-[11px] text-muted">p90 {fmtDuration(a.p90WallMs ?? a.p90ActiveMs)}</div>
               </td>
               <td className="py-2.5 pr-3 whitespace-nowrap"><TokenCell arm={a} /></td>
               <td className="py-2.5 pr-3">{fmtPct(a.cacheHitRate)}</td>
@@ -100,9 +98,9 @@ function CaseMatrix({ arms, cases }: { arms: DashboardArm[]; cases: DashboardCas
                 return (
                   <td key={a.runId} className="py-2.5 pr-3 text-muted whitespace-nowrap">
                     {cell ? (
-                      <span className="inline-flex items-center gap-1.5">
+                      <span title={`Cost ${fmtCost(cell.costUsd)}`} className="inline-flex items-center gap-1.5">
                         <StatusMark mark={cell.passed ? 'ok' : 'bad'} label={cell.passed ? 'Passed' : 'Failed'} />
-                        <span>{fmtDuration(cell.activeMs)} · {fmtCost(cell.costUsd)}</span>
+                        <span>{fmtDuration(cell.activeMs)}</span>
                       </span>
                     ) : '—'}
                   </td>

@@ -116,7 +116,7 @@ function SessionInfo({ sessionKey, agent, created, activity }: { sessionKey: str
   const [provider, id] = model?.includes('/') ? [model.slice(0, model.indexOf('/')), model.slice(model.indexOf('/') + 1)] : [undefined, model];
   const rows: Array<[string, ReactNode]> = [
     ...(agent ? [['Agent', <a key="agent" href={`#/agents/${encodeURIComponent(agent)}`} className="text-link no-underline hover:underline">{agent}</a>] as [string, ReactNode]] : []),
-    ...(id ? [['Model', <>{id}{provider && <span className="text-muted"> · {provider}</span>}</>] as [string, ReactNode]] : []),
+    ...(id ? [['Model', <span key="model" title={provider ? `${provider}/${id}` : undefined}>{id}</span>] as [string, ReactNode]] : []),
     ...(created ? [['Started', clock(created)] as [string, ReactNode]] : []),
     ...(created && activity ? [['Last activity', clock(activity)] as [string, ReactNode]] : []),
   ];

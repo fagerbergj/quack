@@ -153,18 +153,32 @@ const jobRow = 'flex min-h-14 w-full items-center gap-3 rounded-xl border-0 bg-t
 const glyph = (d: string) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="flex-none text-muted"><path d={d} /></svg>;
 
 // The whole row runs the job; once started it becomes a link to the run, so a second tap cannot start another.
-function JobRow({ job, name, line, live, onRun }: { job: string; name: string; line: string; live: string | undefined; onRun: SheetProps['onRun'] }) {
-  const text = (second: string) => (
-    <span className="flex min-w-0 flex-1 flex-col">
-      <span className="text-[14px] font-medium text-ink">{name}</span>{' '}
-      <span id={`job-${job}`} className="truncate text-[12px] text-muted">{second}</span>
+function JobRow({ job, name, lastTitle, lastDay, nextLabel, live, onRun }: { job: string; name: string; lastTitle: string; lastDay?: string; nextLabel?: string; live: string | undefined; onRun: SheetProps['onRun'] }) {
+  const text = (second: string, right?: string) => (
+    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <span className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-[14px] font-medium text-ink">{name}</span>
+        {nextLabel && !live && <span className="flex-none text-[11.5px] tabular-nums text-muted">{nextLabel}</span>}
+      </span>{' '}
+      <span id={`job-${job}`} className="flex items-baseline justify-between gap-2 text-[12px] text-muted">
+        <span className="truncate">{second}</span>
+        {right && <>{' '}<span className="flex-none">{right}</span></>}
+      </span>
     </span>
   );
-  if (live) return <a href={`#/s/${encodeURIComponent(live)}`} className={jobRow}>{text('Running · open')}{glyph('M9 6l6 6-6 6')}</a>;
+  if (live) {
+    return (
+      <a href={`#/s/${encodeURIComponent(live)}`} className={jobRow}>
+        {text('Running')}{' '}
+        <span className="flex-none text-[12px] font-medium text-link">Open</span>
+        {glyph('M9 6l6 6-6 6')}
+      </a>
+    );
+  }
   const starting = live === '';
   return (
     <button type="button" aria-label={`Run ${name}`} aria-describedby={`job-${job}`} disabled={starting} onClick={() => onRun(job, name)} className={`${jobRow} cursor-pointer disabled:cursor-default disabled:hover:bg-transparent`}>
-      {text(starting ? 'Starting…' : line)}
+      {text(starting ? 'Starting…' : lastTitle, starting ? undefined : lastDay)}
       {!starting && glyph('M8 5l11 7-11 7z')}
     </button>
   );
@@ -187,8 +201,10 @@ function JobSheet({ found, runs, live, status, onRun, onClose }: SheetProps) {
             const name = JOBS[job]!.label;
             const last = found.find((r) => r.job === job);
             const next = runs.find((r) => r.job === job);
-            const line = [last ? `${titleOf(last)} · ${weekday(last.artifact.sealedAt)}` : 'Nothing yet', next && `next ${slot(Date.parse(next.at))}`].filter(Boolean).join(' · ');
-            return <li key={job}><JobRow job={job} name={name} line={line} live={live(job)} onRun={onRun} /></li>;
+            const lastTitle = last ? titleOf(last) : 'Nothing yet';
+            const lastDay = last ? weekday(last.artifact.sealedAt) : undefined;
+            const nextLabel = next ? `Next ${slot(Date.parse(next.at))}` : undefined;
+            return <li key={job}><JobRow job={job} name={name} lastTitle={lastTitle} lastDay={lastDay} nextLabel={nextLabel} live={live(job)} onRun={onRun} /></li>;
           })}
         </ul>
       </div>
@@ -215,18 +231,16 @@ function JumpBar({ jobs }: { jobs: string[] }) {
     document.getElementById(`sleeper-${job}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   return (
-    <nav aria-label="Jump to section" className="flex flex-wrap items-center justify-center gap-x-1 gap-y-0.5 text-[13px] text-ink-2">
-      {unique.map((job, i) => (
-        <span key={job} className="inline-flex items-center gap-1">
-          {i > 0 && <span aria-hidden="true" className="text-muted">·</span>}
-          <button
-            type="button"
-            onClick={() => scrollTo(job)}
-            className="focus-ring cursor-pointer rounded-md border-0 bg-transparent px-1.5 py-1 text-[13px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink"
-          >
-            {JUMP_LABELS[job]}
-          </button>
-        </span>
+    <nav aria-label="Jump to section" className="flex flex-wrap items-center justify-center gap-1.5 text-[13px] text-ink-2">
+      {unique.map((job) => (
+        <button
+          key={job}
+          type="button"
+          onClick={() => scrollTo(job)}
+          className="focus-ring cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-[12.5px] font-medium text-ink-2 transition hover:bg-soft hover:text-ink"
+        >
+          {JUMP_LABELS[job]}
+        </button>
       ))}
     </nav>
   );
@@ -260,7 +274,7 @@ function Header({ week, weeks, current, team, prev, next, past, onWeek, onMenu }
                 className="w-auto cursor-pointer bg-surface text-ink-2"
               >
                 {[...weeks].reverse().map((w) => (
-                  <option key={w} value={w}>{w === current ? `Wk ${w} · now` : `Wk ${w}`}</option>
+                  <option key={w} value={w}>{w === current ? `Wk ${w} (now)` : `Wk ${w}`}</option>
                 ))}
               </Select>
             )}

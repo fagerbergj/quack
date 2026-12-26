@@ -66,7 +66,9 @@ function Section({ name, rows, kind, selected, now, cap }: { name: string; rows:
   const visible = hidden ? rows.slice(0, cap) : rows;
   return (
     <section aria-label={name}>
-      <p className="m-0 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3 lg:pb-1 lg:text-[11px]">{`${name} · ${rows.length}`}</p>
+      <p className="m-0 flex items-baseline gap-1.5 px-4 pt-[18px] pb-1.5 text-xs font-semibold tracking-[.06em] text-muted uppercase lg:px-4 lg:pt-3 lg:pb-1 lg:text-[11px]">
+        <span>{name}</span>{' '}<span className="font-normal tabular-nums">{rows.length}</span>
+      </p>
       <div className="flex flex-col gap-px">
         {visible.map((r) => <RowLink key={r.key} r={r} kind={kind === 'needs' && r.failures.length ? 'failed' : kind} current={r.key === selected} now={now} />)}
       </div>

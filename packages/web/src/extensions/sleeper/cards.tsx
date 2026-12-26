@@ -11,7 +11,15 @@ import {
 } from './shapes.tsx';
 import type { Result } from './week.ts';
 
-const who = (p: PlayerRef) => `${p.name} · ${p.pos}${p.team ? ` · ${p.team}` : ''}`;
+function PlayerName({ p, className = 'text-[14px] font-medium' }: { p: PlayerRef; className?: string }) {
+  const tag = [p.pos, p.team].filter(Boolean).join(' ');
+  return (
+    <span className={`inline-flex flex-wrap items-center gap-1.5 ${className}`}>
+      <span>{p.name}</span>
+      {tag && <span className="rounded-[5px] bg-soft px-1.5 py-px font-mono text-[11px] font-semibold text-muted">{tag}</span>}
+    </span>
+  );
+}
 
 const chip = 'rounded-md bg-soft px-1.5 py-0.5 text-[11px] font-medium text-ink-2';
 const Chip = ({ children, tone = chip }: { children: ReactNode; tone?: string }) => <span className={tone}>{children}</span>;
@@ -20,13 +28,25 @@ const Row = ({ children, className = '' }: { children: ReactNode; className?: st
   <li className={`flex min-w-0 flex-col gap-1 border-t border-line py-3 first:border-t-0 ${className}`.trim()}>{children}</li>
 );
 const List = ({ children }: { children: ReactNode }) => <ul className="m-0 flex list-none flex-col p-0">{children}</ul>;
-const Figure = ({ n, label }: { n: string; label: string }) => <div className="min-w-0"><p className="m-0 text-[22px] font-semibold tabular-nums tracking-[-0.02em]">{n}</p><p className="m-0 text-[12px] text-muted">{label}</p></div>;
+const Figure = ({ n, label, tag }: { n: string; label: string; tag?: ReactNode }) => (
+  <div className="min-w-0">
+    <p className="m-0 flex items-baseline gap-1.5 text-[22px] font-semibold tabular-nums tracking-[-0.02em]">{n}{tag}</p>
+    <p className="m-0 text-[12px] text-muted">{label}</p>
+  </div>
+);
 const Sum = ({ text }: { text: string }) => <Blurb text={text} whole />;
 
-function waiverHeader(c: WaiversCard): string {
-  if (c.waiver_type === 'faab') return c.faab_left != null ? `FAAB · $${c.faab_left} left` : 'FAAB';
-  const kind = sentence(c.waiver_type);
-  return c.my_priority != null ? `${kind} · priority ${c.my_priority} of ${c.teams}` : kind;
+function WaiverHeader({ c }: { c: WaiversCard }) {
+  const kind = c.waiver_type === 'faab' ? 'FAAB' : sentence(c.waiver_type);
+  const detail = c.waiver_type === 'faab'
+    ? (c.faab_left != null ? `$${c.faab_left} left` : undefined)
+    : (c.my_priority != null ? `Priority ${c.my_priority} of ${c.teams}` : undefined);
+  return (
+    <div className="mt-2 flex items-center justify-between gap-2 text-[12px] text-muted">
+      <Chip>{kind}</Chip>
+      {detail && <span className="tabular-nums">{detail}</span>}
+    </div>
+  );
 }
 
 function CandidateBadges({ x }: { x: WaiverCandidateData }) {
@@ -34,20 +54,27 @@ function CandidateBadges({ x }: { x: WaiverCandidateData }) {
   const meta = [x.market_rank && `ROS ${x.market_rank}`, x.snap_trend && `Snaps ${x.snap_trend}`, x.playoff_sched].filter((v): v is string => Boolean(v));
   if (!bid && !meta.length) return null;
   return (
-    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 pl-7 text-[11.5px] tabular-nums text-muted">
+    <div className="flex flex-wrap items-center gap-1.5 pl-7 text-[11.5px] tabular-nums text-muted">
       {bid && <Chip tone="rounded bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] font-semibold text-warning">{bid}</Chip>}
-      {meta.map((item, i) => (
-        <span key={item} className="inline-flex items-center gap-1.5 font-mono">
-          {i > 0 && <span aria-hidden="true">·</span>}
-          <span>{item}</span>
-        </span>
+      {meta.map((item) => (
+        <Chip key={item} tone="rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2">{item}</Chip>
       ))}
     </div>
   );
 }
 
+function CandidateDetails({ x }: { x: WaiverCandidateData }) {
+  const posTeam = [x.player.pos, x.player.team].filter(Boolean).join(' ');
+  return (
+    <div className="flex flex-wrap items-center gap-2 pl-7 text-[12px] text-muted">
+      {posTeam && <Chip tone="rounded-[5px] bg-soft px-1.5 py-px font-mono text-[11px] font-semibold text-muted">{posTeam}</Chip>}
+      {x.bye != null && <span>{`Bye ${x.bye}`}</span>}
+      {x.owned_pct != null && <span className="ml-auto tabular-nums">{`${x.owned_pct}% owned`}</span>}
+    </div>
+  );
+}
+
 function WaiverCandidate({ x, decisions }: { x: WaiverCandidateData; decisions?: DecisionTracker }) {
-  const details = [x.player.pos, x.player.team, x.owned_pct != null && `${x.owned_pct}% owned`, x.bye != null && `bye ${x.bye}`].filter(Boolean).join(' · ');
   const itemKey = waiverItemKey(x.player);
   const skipped = decisions?.get(itemKey) === 'skipped';
   return (
@@ -60,7 +87,7 @@ function WaiverCandidate({ x, decisions }: { x: WaiverCandidateData; decisions?:
         </span>
         <span className="flex-none text-[14px] font-semibold tabular-nums">{x.proj.toFixed(1)}</span>
       </div>
-      <p className="m-0 pl-7 text-[12px] text-muted">{details}</p>
+      <CandidateDetails x={x} />
       <CandidateBadges x={x} />
       {x.drop && <p className="m-0 pl-7 text-[13px] text-ink-2">{`− ${x.drop.player.name}`}{x.drop.role === 'starter' && <> <Chip>Starter</Chip></>}{x.drop.player.inj && <> <Chip>{x.drop.player.inj}</Chip></>}</p>}
       <div className="pl-7">
@@ -78,12 +105,12 @@ function Waivers({ c: raw, decisions }: { c: CardData; decisions?: DecisionTrack
   return (
     <>
       <Sum text={c.summary} />
-      <p className="m-0 mt-2 text-[12px] text-muted">{waiverHeader(c)}</p>
+      <WaiverHeader c={c} />
       <List>{c.candidates.map((x) => <WaiverCandidate key={x.rank} x={x} decisions={decisions} />)}</List>
       {also.length > 0 && (
         <details className="text-[13px]">
           <summary className="flex min-h-11 cursor-pointer items-center text-ink-2">{`${also.length} more players checked`}</summary>
-          <List>{also.map((a) => <Row key={a.player.id}><span className="text-[13px] font-medium">{who(a.player)}</span><Blurb text={a.why} /></Row>)}</List>
+          <List>{also.map((a) => <Row key={a.player.id}><PlayerName p={a.player} className="text-[13px] font-medium" /><Blurb text={a.why} /></Row>)}</List>
         </details>
       )}
     </>
@@ -128,7 +155,7 @@ function Trends({ c: raw }: { c: CardData }) {
           <List>
             {items.filter((i) => i.kind === k).map((i, n) => (
               <Row key={n}>
-                {i.player && <span className="text-[14px] font-medium">{who(i.player)}</span>}
+                {i.player && <PlayerName p={i.player} />}
                 <Blurb text={unid(i.text).replace(`${i.player?.name}: `, '')} />
                 {i.link ? <a href={i.link} target="_blank" rel="noreferrer" className="text-[12px] text-link">{i.source}</a> : <span className="text-[12px] text-muted">{i.source}</span>}
               </Row>
@@ -161,7 +188,10 @@ function Recap({ c: raw }: { c: CardData }) {
           </Row>
         ))}
       </List>
-      <H>{`Standings · top ${standings.filter((s) => s.in_playoff_line).length} make it`}</H>
+      <div className="mt-4 mb-1 flex items-baseline justify-between gap-2">
+        <h3 className="m-0 text-[12px] font-semibold uppercase tracking-[0.06em] text-muted">Standings</h3>
+        <span className="text-[12px] text-muted">{`Top ${standings.filter((s) => s.in_playoff_line).length} make it`}</span>
+      </div>
       <List>{standings.map((s) => <li key={s.rosterId} className="flex gap-2 py-1.5 text-[13px]"><span className="w-5 text-muted">{s.rank}</span><span className="min-w-0 flex-1 break-words">{s.team.trim()}</span><span className="tabular-nums text-ink-2">{record(s)}</span></li>)}</List>
       {c.source_note && <p className="m-0 mt-2 text-[12px] text-muted">{c.source_note}</p>}
     </>
@@ -191,7 +221,15 @@ function Retro({ c: raw }: { c: CardData }) {
   if (c.bye) return <Sum text={c.summary ?? 'Bye week.'} />;
   return (
     <>
-      <div className="grid grid-cols-3 gap-3"><Figure n={pts(c.started)} label={c.won ? 'scored · won' : 'scored · lost'} /><Figure n={pts(c.best)} label="best possible" /><Figure n={pts(c.left)} label="left on bench" /></div>
+      <div className="grid grid-cols-3 gap-3">
+        <Figure
+          n={pts(c.started)}
+          label="scored"
+          tag={<span className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-bold uppercase tracking-[0.06em] ${c.won ? 'bg-success-bg text-success' : 'bg-danger-bg text-danger'}`}>{c.won ? 'Won' : 'Lost'}</span>}
+        />
+        <Figure n={pts(c.best)} label="best possible" />
+        <Figure n={pts(c.left)} label="left on bench" />
+      </div>
       {c.summary && <div className="mt-3"><Sum text={c.summary} /></div>}
       <Misses title="Lineup misses" rows={c.misses ?? []} />
       <Misses title="Waiver misses" rows={c.waiver_misses ?? []} />
@@ -204,11 +242,11 @@ function Season({ s }: { s: SeasonRow }) {
   const draft = s.draft ?? [];
   const count = (v: string) => draft.filter((d) => d.verdict === v).length;
   const bits = [`${count('steal')} steals`, `${count('reach')} reaches`].filter((b) => !b.startsWith('0 '));
-  const facts = [`PF rank ${s.pf_rank}`, `PA rank ${s.pa_rank}`, `Efficiency ${s.eff}%`, `Bench ${pts(s.left_total)}`, ...(bits.length ? [`Draft ${bits.join(' · ')}`] : [])];
+  const facts = [`PF rank ${s.pf_rank}`, `PA rank ${s.pa_rank}`, `Efficiency ${s.eff}%`, `Bench ${pts(s.left_total)}`, ...(bits.length ? [`Draft: ${bits.join(', ')}`] : [])];
   return (
     <Row>
       <div className="flex min-w-0 items-baseline gap-2"><span className="text-[15px] font-semibold">{s.season}</span><span className="tabular-nums text-ink-2">{record(s)}</span>{s.in_progress ? <Chip>In progress</Chip> : s.champion && <span className="min-w-0 break-words text-[12px] text-muted">{`Champion ${s.champion}`}</span>}</div>
-      <p className="m-0 text-[12px] text-muted">{facts.join(' · ')}</p>
+      <div className="flex flex-wrap gap-1.5">{facts.map((f) => <Chip key={f}>{f}</Chip>)}</div>
       {s.note && <Blurb text={s.note} />}
       {(s.cited ?? []).map((p) => <p key={p.pick} className="m-0 text-[12px] text-muted">{`Pick ${p.pick} ${p.player.name}: ${p.player.pos}${p.drafted_as} drafted, ${p.player.pos}${p.finished} finish, ${sentence(String(p.verdict).replace(/_/g, ' '))}`}</p>)}
     </Row>

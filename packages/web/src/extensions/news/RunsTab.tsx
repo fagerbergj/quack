@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Button, Card, EmptyState, ListCard } from '../../ui/index.ts';
+import { Button, Card, EmptyState, ListCard, Section } from '../../ui/index.ts';
 import type { NewsSummary, Run } from './api.ts';
 import { ChevronIcon, formatShortDate, formatShortTime } from './icons.tsx';
 
@@ -35,18 +35,16 @@ export function RunsTab({
 
   return (
     <div className="flex flex-col gap-5 pt-4">
-      <div>
-        <h2 className="m-0 font-sans text-[17px] font-semibold text-ink">Runs</h2>
-        <p className="mt-0.5 mb-0 text-xs text-muted">When reports were made, and what each run found.</p>
-      </div>
-
       <Card padding="none">
         <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3.5">
           <div>
             <div className="text-sm font-semibold text-ink">Last run</div>
-            <div className="mt-0.5 text-xs tabular-nums text-muted">
+            <div
+              className="mt-0.5 text-xs tabular-nums text-muted"
+              title={latest ? `Duration ${formatDuration(latest.startedAt, latest.completedAt)}` : undefined}
+            >
               {latest
-                ? `${formatShortDate(latest.createdAt)} at ${formatShortTime(latest.createdAt)} · ${formatDuration(latest.startedAt, latest.completedAt)}`
+                ? `${formatShortDate(latest.createdAt)} at ${formatShortTime(latest.createdAt)}`
                 : 'No runs yet'}
             </div>
           </div>
@@ -73,26 +71,19 @@ export function RunsTab({
         </div>
 
         <div className="px-4 py-3.5">
-          <div className="text-sm font-semibold text-ink">Scheduled via Automations</div>
-          <p className="mt-0.5 mb-2 text-xs text-muted">
-            {summary?.automationLabel
-              ? `${summary.automationLabel}${summary.nextScheduledRunAt ? ` · Next run ${formatShortDate(summary.nextScheduledRunAt)} at ${formatShortTime(summary.nextScheduledRunAt)}` : ''}`
-              : 'Automations owns recurring schedules for News Report.'}
-          </p>
-          <a href="#/automations" className="text-xs font-medium text-link hover:underline">
+          <div className="text-sm font-semibold text-ink">Schedule</div>
+          {summary?.automationLabel && (
+            <p className="mt-0.5 mb-2 text-xs text-muted">{summary.automationLabel}</p>
+          )}
+          <a href="#/automations" className={`${summary?.automationLabel ? '' : 'mt-1 inline-block '}text-xs font-medium text-link hover:underline`}>
             Manage in Automations →
           </a>
         </div>
       </Card>
 
-      <section className="flex flex-col gap-2">
-        <div>
-          <h3 className="m-0 font-sans text-[15px] font-semibold text-ink">Recent runs</h3>
-          <p className="mt-0.5 mb-0 text-xs text-muted">Newest first. Select a run to inspect details.</p>
-        </div>
-
+      <Section title="Recent runs">
         {runs.length === 0 ? (
-          <EmptyState title="No runs yet" detail="Click Run now to check your active sources." />
+          <EmptyState title="No runs yet" />
         ) : (
           <ListCard>
             {runs.map((r) => {
@@ -108,15 +99,14 @@ export function RunsTab({
                     <span className={`h-2 w-2 flex-none rounded-full ${runDotClass(r.status)}`} aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <div className="text-sm font-semibold tabular-nums text-ink">
-                        {formatShortDate(r.createdAt)} · {formatShortTime(r.createdAt)}
+                        {formatShortDate(r.createdAt)}, {formatShortTime(r.createdAt)}
                       </div>
-                      <div className="mt-0.5 text-xs tabular-nums text-muted">
-                        {formatDuration(r.startedAt, r.completedAt)} · {r.triggeredBy}
+                      <div title={`Triggered by ${r.triggeredBy}`} className="mt-0.5 text-xs tabular-nums text-muted">
+                        {formatDuration(r.startedAt, r.completedAt)}
                       </div>
                     </div>
-                    <div className="text-right text-xs tabular-nums text-muted">
-                      <div>{r.discoveredCount} found · {r.keptCount} kept</div>
-                      <div>{r.filteredCount} filtered</div>
+                    <div title={`${r.discoveredCount} found, ${r.filteredCount} filtered`} className="text-right text-xs tabular-nums text-muted">
+                      <div>{r.keptCount} kept</div>
                     </div>
                     <ChevronIcon open={isOpen} />
                   </button>
@@ -152,7 +142,7 @@ export function RunsTab({
             })}
           </ListCard>
         )}
-      </section>
+      </Section>
     </div>
   );
 }

@@ -28,7 +28,7 @@ test('a re-check round credits answers reused from an earlier version to that ve
   const row = screen.getByText(/^6 of 6 done/, { selector: '.sr-only' }).closest('li')!;
   expect(row).toHaveAttribute('title', '6 of 6 done, 1 by Clef, 4 from earlier versions, 1 undecided or not needed');
   expect(widths(row, 6)).toEqual([6, 0, 0]);
-  expect(resolverLine({ units: 6, resolvers: { reused: 4, 'qwen3.8-flash-next': 2 } })?.text).toBe('6 items · 2 by the judge model, 4 from earlier versions');
+  expect(resolverLine({ units: 6, resolvers: { reused: 4, 'qwen3.8-flash-next': 2 } })?.text).toBe('6 items (2 by the judge model, 4 from earlier versions)');
 });
 
 test('a running check that gains no answer for 2 minutes reads "Waiting…" until its count moves again', () => {
@@ -104,7 +104,7 @@ test('a check opens on its first 5 failing items; the rest wait behind "N more f
 
 test('an expanded check says how many items it ran over and who settled them, each model named in the tooltip', () => {
   render(<CheckResult verdict={verdict([check({ met: 0.9, units: 60, notes: ['f1: no.'], resolvers: { clef: 52, 'qwen3.8-flash-next': 8 } }), check({ id: 'one', units: 1, resolvers: { code: 1 } })])} open />);
-  expect(screen.getByText('60 items · 52 by Clef, 8 by the judge model')).toHaveAttribute('title', '52 by clef, 8 by qwen3.8-flash-next');
+  expect(screen.getByText('60 items (52 by Clef, 8 by the judge model)')).toHaveAttribute('title', '52 by clef, 8 by qwen3.8-flash-next');
   expect(screen.queryByText(/^1 items/)).toBeNull();
-  expect(resolverLine({ units: 4, resolvers: { code: 1, clef: 1 }, reused: { a: 1, b: 1 } })?.text).toBe('4 items · 1 by Clef, 1 by code, 2 from earlier versions');
+  expect(resolverLine({ units: 4, resolvers: { code: 1, clef: 1 }, reused: { a: 1, b: 1 } })?.text).toBe('4 items (1 by Clef, 1 by code, 2 from earlier versions)');
 });

@@ -89,13 +89,15 @@ function Ask({ failed, hasHome }: { failed: boolean; hasHome: boolean }) {
 
 function SessionLink({ r, now }: { r: Row; now: number }) {
   const l = look(r);
+  const subtitle = l.wait ? <Waiting w={l.wait} /> : (l.line || l.label);
   return (
-    <a href={`#/s/${encodeURIComponent(r.key)}`} className="flex min-h-11 items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-ink no-underline shadow-card hover:bg-soft">
+    <a href={`#/s/${encodeURIComponent(r.key)}`} title={l.label} className="flex min-h-11 items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-ink no-underline shadow-card hover:bg-soft">
       <span aria-hidden="true" className={`size-2 flex-none rounded-full ${r.waiting ? 'bg-line-strong' : 'bg-accent-ink'}`} />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate text-[14.5px] font-semibold">{titleOf(r)}</span>
-        <span className="truncate text-[12.5px] text-muted">{[...new Set([l.label, l.wait ? '' : l.line, age(r.createdAt, now)])].filter(Boolean).join(' · ')}{l.wait && <> · <Waiting w={l.wait} /></>}</span>
+        {subtitle && <span className="truncate text-[12.5px] text-muted">{subtitle}</span>}
       </span>
+      <time dateTime={r.createdAt} className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">{age(r.createdAt, now)}</time>
       <span aria-hidden="true" className="text-muted">›</span>
     </a>
   );
@@ -106,7 +108,9 @@ function Running({ rows, now }: { rows: Row[]; now: number }) {
   return (
     <section aria-label="Running" className="flex flex-col gap-2 lg:hidden">
       <div className="flex items-baseline justify-between">
-        <h2 className="m-0 font-sans text-xs font-semibold tracking-[.06em] text-muted uppercase">{`Running · ${rows.length}`}</h2>
+        <h2 className="m-0 flex items-baseline gap-1.5 font-sans text-xs font-semibold tracking-[.06em] text-muted uppercase">
+          <span>Running</span>{' '}<span className="font-normal tabular-nums">{rows.length}</span>
+        </h2>
         <a href="#/sessions" className="grid min-h-11 place-items-center text-[13.5px] text-link no-underline">All sessions</a>
       </div>
       {rows.map((r) => <SessionLink key={r.key} r={r} now={now} />)}

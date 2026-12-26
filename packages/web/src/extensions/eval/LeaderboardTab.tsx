@@ -76,9 +76,10 @@ function formatRating(p: LeaderboardEntry['preference']): { text: string; ci: st
   return { text: String(Math.round(p.rating)), ci: half != null ? `± ${half}` : null };
 }
 
-function formatWinVotes(p: LeaderboardEntry['preference']): string {
-  if (p.voteCount === 0) return '—';
-  return `${fmtPct(p.winRate)} · ${p.voteCount}`;
+function formatWinRate(p: LeaderboardEntry['preference']): { text: string; title?: string } {
+  if (p.voteCount === 0) return { text: '—' };
+  const votes = `${p.voteCount} vote${p.voteCount === 1 ? '' : 's'}`;
+  return { text: fmtPct(p.winRate), title: `${votes} (${p.wins}W/${p.ties}T/${p.losses}L)` };
 }
 
 function sortEntries(list: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>, sortBy: SortKey) {
@@ -191,9 +192,11 @@ function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena
           </div>
         </td>
         <td className="py-2.5 pr-3">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</td>
-        <td className="py-2.5 pr-3 whitespace-nowrap">
-          <span>{e.correctness.suiteCoverage.coveredSuites}/{e.correctness.suiteCoverage.totalSuites}</span>
-          {staleCount > 0 && <span className="ml-1.5 text-[11px] font-medium text-warning">· {staleCount} stale</span>}
+        <td
+          title={staleCount > 0 ? `${staleCount} stale or missing` : undefined}
+          className={`py-2.5 pr-3 whitespace-nowrap ${staleCount > 0 ? 'font-medium text-warning' : ''}`}
+        >
+          {e.correctness.suiteCoverage.coveredSuites}/{e.correctness.suiteCoverage.totalSuites}
         </td>
         <td className="py-2.5 pr-3 whitespace-nowrap">{fmtDuration(e.systems.medianActiveLatencyMs ?? 0)}</td>
         <td className="py-2.5 pr-3">{e.systems.tokensPerActiveSec ?? '—'}</td>
@@ -206,7 +209,9 @@ function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena
             <Badge tone="warning" title="Fewer than 5 human Arena votes">Provisional (&lt;5 votes)</Badge>
           )}
         </td>
-        <td className="py-2.5 pr-3 whitespace-nowrap">{formatWinVotes(e.preference)}</td>
+        <td title={formatWinRate(e.preference).title} className="py-2.5 pr-3 whitespace-nowrap">
+          {formatWinRate(e.preference).text}
+        </td>
         <td className="py-2.5 pr-3 whitespace-nowrap"><TasteJudgeCell judge={e.tasteAlignedJudge} /></td>
         <td className="py-2.5 pl-2 text-right whitespace-nowrap">
           <div className="inline-flex items-center gap-0.5">
@@ -219,10 +224,14 @@ function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena
         <tr className="bg-soft/60 text-xs text-ink-2">
           <td colSpan={12} className="px-3 py-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span>
-                W/T/L: <strong>{e.preference.wins}/{e.preference.ties}/{e.preference.losses}</strong>
-                {detailParts.length > 0 ? ` · ${detailParts.join(' · ')}` : ''}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span>
+                  W/T/L: <strong>{e.preference.wins}/{e.preference.ties}/{e.preference.losses}</strong>
+                </span>
+                {detailParts.map((part) => (
+                  <Badge key={part} tone="warning">{part}</Badge>
+                ))}
+              </div>
               {onOpenArena && <Button size="sm" onClick={onOpenArena}>Vote on it in Arena →</Button>}
             </div>
           </td>
@@ -266,8 +275,8 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
               <th className="py-2 pr-3 font-medium">tok/s</th>
               <th className="py-2 pr-3 font-medium">Cache</th>
               <th className="py-2 pr-3 font-medium">$/Task</th>
-              <th className="py-2 pr-3 font-medium">Taste (BT)</th>
-              <th className="py-2 pr-3 font-medium">Win · Votes</th>
+              <th className="py-2 pr-3 font-medium" title="Bradley-Terry Elo centered at 1500 (<5 votes = Provisional)">Taste (BT)</th>
+              <th className="py-2 pr-3 font-medium" title="From your blind Arena votes">Win rate</th>
               <th className="py-2 pr-3 font-medium" title="Automated judge signal — separate from human votes">Judge (auto)</th>
             </tr>
           </thead>
@@ -286,20 +295,21 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
           </tbody>
         </table>
       </div>
-      <p className="m-0 mt-3 text-[11.5px] text-muted">
-        Arena win rate comes from your blind votes; Elo (BT) is centered at 1500 (&lt;5 votes = Provisional).
-      </p>
     </Card>
   );
 }
 
 function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => void }) {
   const rate = cell.passRate ?? 0;
+  const title = [
+    cell.runName,
+    cell.meanScore != null ? `score ${cell.meanScore.toFixed(2)}` : '',
+  ].filter(Boolean).join(' — ');
   return (
     <button
       type="button"
       onClick={onOpen}
-      title={cell.runName ?? ''}
+      title={title}
       className="focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center rounded-[10px] border-0 bg-transparent px-2 py-1 text-left transition hover:bg-soft sm:min-h-[34px]"
     >
       <div className="flex items-center gap-1.5 whitespace-nowrap">
@@ -310,7 +320,7 @@ function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => 
         {cell.freshness === 'stale' && <Badge tone="warning">v{cell.evaluatedDatasetVersion}</Badge>}
       </div>
       <div className="mt-0.5 text-[11px] text-muted whitespace-nowrap">
-        {cell.meanScore != null ? `${cell.meanScore.toFixed(2)} · ` : ''}{fmtDuration(cell.medianActiveMs)}
+        {fmtDuration(cell.medianActiveMs)}
       </div>
     </button>
   );

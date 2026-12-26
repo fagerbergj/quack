@@ -229,12 +229,12 @@ function useArchiveSearch(setActionError: (msg: string) => void) {
 
 function StatsLead({ stats }: { stats: MemoryStats }) {
   const parts = statsLeadParts(stats);
+  if (parts.length <= 1) return <span className="text-[12.5px] text-muted">{parts[0]}</span>;
   return (
-    <span className="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] tabular-nums">
-      {parts.map((part, i) => (
-        <span key={part} className="inline-flex items-center gap-1.5 whitespace-nowrap">
-          <span>{part}</span>
-          {i < parts.length - 1 && <span aria-hidden="true" className="text-muted">·</span>}
+    <span className="inline-flex flex-wrap items-center gap-1.5 text-[12px] tabular-nums">
+      {parts.map((part) => (
+        <span key={part} className="rounded-full border border-line bg-soft px-2 py-0.5 whitespace-nowrap text-ink-2">
+          {part}
         </span>
       ))}
     </span>

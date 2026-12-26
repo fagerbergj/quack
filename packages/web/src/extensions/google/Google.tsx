@@ -86,12 +86,6 @@ function formatConnectedAt(value: number | string | undefined): string {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? CONNECTED_DATE_FMT.format(new Date(ms)) : '';
 }
 
-function accountMeta(account: GoogleAccount): string {
-  const scopes = formatScopes(account.scopes);
-  const connected = formatConnectedAt(account.connectedAt);
-  return [scopes, connected && `Connected ${connected}`, 'writes require approval'].filter(Boolean).join(' · ');
-}
-
 function accountDisplayName(account: GoogleAccount): string {
   const nickname = (account.label ?? '').trim();
   return nickname ? `${nickname} (${account.email})` : account.email;
@@ -103,8 +97,9 @@ function pageLead(accounts: GoogleAccount[]) {
   const errored = accounts.filter((a) => a.lastError).length;
   if (!errored) return base;
   return (
-    <span className="tabular-nums">
-      {base} · <span className="font-medium text-danger">{errored} {errored === 1 ? 'needs' : 'need'} reconnect</span>
+    <span className="inline-flex flex-wrap items-center gap-2 tabular-nums">
+      <span>{base}</span>
+      <Badge tone="danger">{`${errored} ${errored === 1 ? 'needs' : 'need'} reconnect`}</Badge>
     </span>
   );
 }
@@ -132,6 +127,48 @@ function AccountErrorBanner({ accounts, onReconnect }: { accounts: GoogleAccount
   );
 }
 
+function DisconnectDialog({ email, busy, onClose, onConfirm }: {
+  email: string; busy: boolean; onClose: () => void; onConfirm: () => void;
+}) {
+  return (
+    <Dialog
+      labelledBy={`disconnect-${email}`}
+      onClose={() => { if (!busy) onClose(); }}
+      className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
+    >
+      <h3 id={`disconnect-${email}`} className="m-0 text-[15px] font-semibold text-ink">
+        Disconnect {email}?
+      </h3>
+      <p className="m-0 text-[13px] text-ink-2">
+        Quack will stop accessing Gmail and Calendar for this account until you reconnect it.
+      </p>
+      <div className="flex justify-end gap-2 pt-1">
+        <Button size="sm" data-autofocus disabled={busy} onClick={onClose}>Cancel</Button>
+        <Button size="sm" variant="danger" disabled={busy} onClick={onConfirm}>
+          {busy ? 'Disconnecting…' : 'Disconnect'}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
+function AccountSummary({ account, nickname, detailText, detailTitle }: {
+  account: GoogleAccount; nickname: string; detailText: string; detailTitle: string;
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="truncate text-[14.5px] font-semibold text-ink">{nickname || account.email}</span>
+        {account.isDefault && <Badge tone="success">Default</Badge>}
+        {account.lastError && <Badge tone="danger">Reconnect needed</Badge>}
+      </div>
+      {nickname && <span className="truncate text-xs text-ink-2">{account.email}</span>}
+      {account.lastError && <p className="m-0 mt-0.5 text-xs text-danger">{account.lastError}</p>}
+      <p title={detailTitle} className="m-0 mt-0.5 truncate text-xs text-muted">{detailText}</p>
+    </div>
+  );
+}
+
 function AccountRow({ account, onUpdated, onReconnect, onError }: {
   account: GoogleAccount; onUpdated: () => void; onReconnect: () => void; onError: (m: string) => void;
 }) {
@@ -140,7 +177,10 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   const [label, setLabel] = useState(account.label ?? '');
   const [busy, setBusy] = useState(false);
   const nickname = (account.label ?? '').trim();
-  const meta = accountMeta(account);
+  const scopes = formatScopes(account.scopes);
+  const connected = formatConnectedAt(account.connectedAt);
+  const detailText = scopes || 'Writes require approval';
+  const detailTitle = [connected && `Connected ${connected}`, 'Writes require approval'].filter(Boolean).join(', ');
 
   const saveLabel = async (e: SubmitEvent) => {
     e.preventDefault();
@@ -181,17 +221,9 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   return (
     <li className="flex flex-col gap-2 px-4 py-3">
       <div className="flex items-start gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[14.5px] font-semibold text-ink">{nickname || account.email}</span>
-            {account.isDefault && <Badge tone="success">Default</Badge>}
-            {account.lastError && <Badge tone="danger">Reconnect needed</Badge>}
-          </div>
-          {nickname && <span className="truncate text-xs text-ink-2">{account.email}</span>}
-          {account.lastError && <p className="m-0 mt-0.5 text-xs text-danger">{account.lastError}</p>}
-          <p className="m-0 mt-0.5 text-xs text-muted tabular-nums">{meta}</p>
-        </div>
-        <div className="flex flex-none items-center gap-1.5">
+        <AccountSummary account={account} nickname={nickname} detailText={detailText} detailTitle={detailTitle} />
+        <div className="flex flex-none items-center gap-2">
+          {connected && <span className="hidden text-xs tabular-nums text-muted sm:inline">{`Connected ${connected}`}</span>}
           {account.lastError && (
             <Button size="sm" variant="danger" aria-label={`Reconnect ${account.email}`} onClick={onReconnect}>
               Reconnect
@@ -206,24 +238,12 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
         </div>
       </div>
       {confirmDisconnect && (
-        <Dialog
-          labelledBy={`disconnect-${account.email}`}
-          onClose={() => { if (!busy) setConfirmDisconnect(false); }}
-          className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
-        >
-          <h3 id={`disconnect-${account.email}`} className="m-0 text-[15px] font-semibold text-ink">
-            Disconnect {account.email}?
-          </h3>
-          <p className="m-0 text-[13px] text-ink-2">
-            Quack will stop accessing Gmail and Calendar for this account until you reconnect it.
-          </p>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button size="sm" data-autofocus disabled={busy} onClick={() => setConfirmDisconnect(false)}>Cancel</Button>
-            <Button size="sm" variant="danger" disabled={busy} onClick={() => void disconnect()}>
-              {busy ? 'Disconnecting…' : 'Disconnect'}
-            </Button>
-          </div>
-        </Dialog>
+        <DisconnectDialog
+          email={account.email}
+          busy={busy}
+          onClose={() => setConfirmDisconnect(false)}
+          onConfirm={() => void disconnect()}
+        />
       )}
       {editing && (
         <form onSubmit={saveLabel} className="flex flex-wrap items-end gap-2 pt-1">

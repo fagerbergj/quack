@@ -18,9 +18,15 @@ export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void 
     <Card className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <h3 className="m-0 truncate text-[15px] font-semibold text-ink">{run.name}</h3>
-          <p className="m-0 text-xs text-muted tabular-nums">
-            {trackLabel(run.track)} · v{run.datasetVersion} · {run.status} · {run.gitSha.slice(0, 8)}
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="m-0 truncate text-[15px] font-semibold text-ink">{run.name}</h3>
+            <Badge tone={run.status === 'failed' ? 'danger' : run.status === 'completed' ? 'success' : 'neutral'}>{run.status}</Badge>
+          </div>
+          <p
+            title={`Dataset v${run.datasetVersion}, commit ${run.gitSha.slice(0, 8)}`}
+            className="m-0 text-xs text-muted tabular-nums"
+          >
+            {trackLabel(run.track)}
           </p>
         </div>
         <Button size="sm" onClick={onClose}>Close</Button>
@@ -41,8 +47,11 @@ export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void 
                   {t.repeatIndex > 0 && <span className="text-muted">#{t.repeatIndex + 1}</span>}
                   <Badge tone={badge.tone}>{badge.label}</Badge>
                   {t.score != null && <span className="text-muted tabular-nums">score {t.score.toFixed(2)}</span>}
-                  <span className="ml-auto text-muted tabular-nums">
-                    {fmtDuration(t.metrics.activeMs || t.metrics.wallMs)} · {fmtCost(t.metrics.estimatedCostUsd)}
+                  <span
+                    title={`Estimated cost: ${fmtCost(t.metrics.estimatedCostUsd)}`}
+                    className="ml-auto text-muted tabular-nums"
+                  >
+                    {fmtDuration(t.metrics.activeMs || t.metrics.wallMs)}
                   </span>
                 </div>
                 {t.error && <p className="m-0 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-danger-bg/60 px-2.5 py-1.5 font-mono text-[11.5px] break-words text-danger">{t.error}</p>}

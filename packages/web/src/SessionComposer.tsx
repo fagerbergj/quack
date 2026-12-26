@@ -84,7 +84,7 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
         <div className="flex items-center gap-1 pr-1.5 pl-1">
           <AttachButton attach={attach} />
           <label htmlFor="steer" className="sr-only">Message</label>
-          <textarea id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message · sends after this step' : 'Message'} className="field-grow max-h-[220px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted" />
+          <textarea id="steer" value={input} onChange={(e) => setInput(e.target.value)} onPaste={(e) => { paste.handlePaste(e, input, setInput); }} onKeyDown={(e) => { if (!paste.handleKeyDown(e)) composerKeyDown(e, setInput); }} rows={1} placeholder={busy ? 'Message (sends after this step)' : 'Message'} className="field-grow max-h-[220px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-[15px] leading-relaxed outline-none placeholder:text-muted" />
           {busy && empty ? (
             <button type="button" onClick={stop} disabled={state !== 'open' || stopping} aria-busy={stopping} aria-label="Stop" title={queued.length ? 'Stop this run; queued messages still send' : 'Stop this run'} className={btn}>
               <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" /></svg>

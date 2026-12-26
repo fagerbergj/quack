@@ -19,12 +19,9 @@ function SignalPills({ s }: { s: RowSignals }) {
   const meta = [s.market_rank && `ROS ${s.market_rank}`, s.snap_trend && `Snaps ${s.snap_trend}`].filter((x): x is string => Boolean(x));
   if (!meta.length && !s.weather) return null;
   return (
-    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] tabular-nums text-muted">
-      {meta.map((item, i) => (
-        <span key={item} className="inline-flex items-center gap-1.5 font-mono">
-          {i > 0 && <span aria-hidden="true">·</span>}
-          <span>{item}</span>
-        </span>
+    <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] tabular-nums text-muted">
+      {meta.map((item) => (
+        <span key={item} className="rounded bg-soft px-1.5 py-0.5 font-mono text-ink-2">{item}</span>
       ))}
       {s.weather && <span className="rounded bg-warning-bg px-1.5 py-0.5 font-medium text-warning">{sentence(s.weather)}</span>}
     </div>
@@ -34,8 +31,14 @@ function SignalPills({ s }: { s: RowSignals }) {
 function PostureBadge({ p }: { p?: Posture }) {
   if (!p) return null;
   const tone = p.label === 'favorite' ? 'bg-success-bg text-success' : p.label === 'underdog' ? 'bg-warning-bg text-warning' : 'bg-soft text-muted';
-  const text = p.label === 'favorite' ? `Favorite +${p.margin.toFixed(1)} · floor` : p.label === 'underdog' ? `Underdog −${Math.abs(p.margin).toFixed(1)} · ceiling` : 'Even matchup';
-  return <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tone}`}>{text}</span>;
+  const text = p.label === 'favorite' ? `Favorite +${p.margin.toFixed(1)}` : p.label === 'underdog' ? `Underdog −${Math.abs(p.margin).toFixed(1)}` : 'Even matchup';
+  const slant = p.label === 'favorite' ? 'Floor' : p.label === 'underdog' ? 'Ceiling' : undefined;
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-1.5">
+      <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${tone}`}>{text}</span>
+      {slant && <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">{slant}</span>}
+    </div>
+  );
 }
 
 // Locks at the earliest kickoff among slots still open; undefined when every game has started.
@@ -54,12 +57,18 @@ function StarterBadges({ s }: { s: Starter }) {
   );
 }
 
-function starterSubtitle(s: Starter): string {
+function StarterMeta({ s }: { s: Starter }) {
   const g = s.game;
-  const parts = [`${s.player.pos} · ${s.player.team ?? 'FA'}`];
-  if (g) parts.push(`${g.home ? 'vs' : '@'} ${g.opponent}${g.kickoff ? ` · ${when(g.kickoff)}` : ''}`);
-  if (s.replaces) parts.push(`replaces ${s.replaces.name}`);
-  return parts.join(' · ');
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted">
+        <span className="rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] text-ink-2">{`${s.player.pos} ${s.player.team ?? 'FA'}`}</span>
+        {g && <span>{`${g.home ? 'vs' : '@'} ${g.opponent}`}</span>}
+        {g?.kickoff && <span className="ml-auto tabular-nums">{when(g.kickoff)}</span>}
+      </div>
+      {s.replaces && <p className="m-0 text-[12px] text-muted">{`replaces ${s.replaces.name}`}</p>}
+    </>
+  );
 }
 
 function StarterRow({ s, decisions }: { s: Starter; decisions?: DecisionTracker }) {
@@ -78,7 +87,7 @@ function StarterRow({ s, decisions }: { s: Starter; decisions?: DecisionTracker 
         <span className="flex-none text-[14px] font-semibold tabular-nums">{s.proj.toFixed(1)}</span>
       </div>
       <div className="flex flex-col gap-1 pl-12">
-        <p className="m-0 text-[12px] text-muted">{starterSubtitle(s)}</p>
+        <StarterMeta s={s} />
         <SignalPills s={s} />
         <p className="m-0 break-words text-[13px] text-ink-2">{s.why}</p>
         <NewsList items={s.news ?? []} />
@@ -126,11 +135,20 @@ export function LineupCard({ card, artifact, sessionKey, decisions }: { card: Ca
         <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{card.starters.map((s) => <StarterRow key={s.slot} s={s} decisions={decisions} />)}</ul>
       )}
       <details className="border-t border-line px-4 py-3 text-[13px]">
-        <summary className="flex min-h-11 cursor-pointer items-center text-ink-2 lg:min-h-6">{`Bench · ${card.bench.length}`}</summary>
+        <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 text-ink-2 lg:min-h-6">
+          <span>Bench</span>
+          <span className="rounded-full bg-soft px-2 py-0.5 text-[11.5px] font-medium tabular-nums text-muted">{card.bench.length}</span>
+        </summary>
         <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
           {card.bench.map((b) => (
             <li key={b.player.id} className="flex flex-col gap-1">
-              <div className="flex gap-2"><span className="min-w-0 flex-1 break-words">{`${b.player.name} · ${b.player.pos}`}</span><span className="tabular-nums text-ink-2">{b.proj.toFixed(1)}</span></div>
+              <div className="flex items-baseline gap-2">
+                <span className="min-w-0 flex-1 break-words">
+                  {b.player.name}{' '}
+                  <span className="ml-1 rounded-[5px] bg-soft px-1 py-px font-mono text-[10.5px] font-semibold text-muted">{b.player.pos}</span>
+                </span>
+                <span className="tabular-nums text-ink-2">{b.proj.toFixed(1)}</span>
+              </div>
               <SignalPills s={b} />
             </li>
           ))}

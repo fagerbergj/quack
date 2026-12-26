@@ -164,7 +164,8 @@ describe('Google extension page', () => {
     render(<Google />);
     await screen.findByText('me@gmail.com');
 
-    expect(screen.getByText(/2 connected accounts/)).toHaveTextContent('2 connected accounts · 1 needs reconnect');
+    expect(screen.getByText('2 connected accounts')).toBeInTheDocument();
+    expect(screen.getByText('1 needs reconnect')).toBeInTheDocument();
 
     const banner = screen.getByRole('region', { name: 'Account connection issues' });
     const dashboard = screen.getByRole('region', { name: 'Daily dashboard' });
@@ -232,14 +233,16 @@ describe('Google extension page', () => {
     const personalRow = screen.getByText('me@gmail.com').closest('li')!;
     expect(within(personalRow).getByText('Personal').className).toContain('font-semibold');
     expect(within(personalRow).getByText('me@gmail.com').className).toContain('text-xs');
-    expect(within(personalRow).getByText('Gmail & Calendar · Connected Apr 15, 2026 · writes require approval')).toBeInTheDocument();
+    expect(within(personalRow).getByText('Gmail & Calendar')).toBeInTheDocument();
+    expect(within(personalRow).getByText('Connected Apr 15, 2026')).toBeInTheDocument();
 
     const readerRow = screen.getByText('reader@corp.com').closest('li')!;
     expect(within(readerRow).getByText('reader@corp.com').className).toContain('font-semibold');
-    expect(within(readerRow).getByText('Gmail (read-only) · Connected Apr 15, 2026 · writes require approval')).toBeInTheDocument();
+    expect(within(readerRow).getByText('Gmail (read-only)')).toBeInTheDocument();
+    expect(within(readerRow).getByText('Connected Apr 15, 2026')).toBeInTheDocument();
 
     const minimalRow = screen.getByText('minimal@corp.com').closest('li')!;
-    expect(within(minimalRow).getByText('writes require approval')).toBeInTheDocument();
+    expect(within(minimalRow).getByText('Writes require approval')).toBeInTheDocument();
     expect(within(minimalRow).queryByText(/1970/)).toBeNull();
   });
 
@@ -259,7 +262,8 @@ describe('Google extension page', () => {
 
     render(<Google />);
     await screen.findByText('me@gmail.com');
-    expect(screen.getByText(/2 connected accounts/)).toHaveTextContent('2 connected accounts · 2 need reconnect');
+    expect(screen.getByText('2 connected accounts')).toBeInTheDocument();
+    expect(screen.getByText('2 need reconnect')).toBeInTheDocument();
 
     const banner = screen.getByRole('region', { name: 'Account connection issues' });
     expect(banner).toHaveTextContent(/2 accounts need reconnection/);

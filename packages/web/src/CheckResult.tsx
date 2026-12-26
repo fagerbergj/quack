@@ -8,7 +8,7 @@ export const chev = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" 
 function headline(v: Verdict, failed: number): string {
   if (v.passed) return 'Double-check passed';
   const fix = `${failed} to fix`;
-  return v.limitReached ? `Double-check failed at the ${v.cap === 'gates' ? 'gate' : 'revision'} limit · ${fix}` : `Double-check failed · ${fix}`;
+  return v.limitReached ? `Double-check failed at the ${v.cap === 'gates' ? 'gate' : 'revision'} limit (${fix})` : `Double-check failed (${fix})`;
 }
 
 /** A version's check result: every criterion with pass or fail and the judge's note; a failed version opens on what its revision must fix. */
@@ -58,13 +58,14 @@ const keyOf = (c: LiveCheck) => `${c.criterion}.${c.id}`;
 /** How far the double-check has got and what it has found so far; checks are named by the problem they look for. */
 export const progressLabel = (checks: Live['checks']) => {
   const failed = checks.filter(failedNow).length;
-  return `Double-checking · ${checkedCount(checks)} of ${checks.length} · ${failed ? `${failed} problem${failed > 1 ? 's' : ''}` : 'nothing found yet'}`;
+  const count = `${checkedCount(checks)} of ${checks.length}`;
+  return failed ? `Double-checking ${count} (${failed} ${failed === 1 ? 'problem' : 'problems'})` : `Double-checking ${count}`;
 };
 
 const doneSummary = (done: Live['checks']) => {
   const n = (f: (c: LiveCheck) => boolean) => done.filter(f).length;
   const parts = [[n(failedNow), 'problem'], [n((c) => c.met !== null && !failedNow(c)), 'nothing found'], [n((c) => c.met === null), "didn't apply"]] as const;
-  return parts.filter(([k]) => k > 0).map(([k, w]) => (w === 'problem' ? `${k} problem${k > 1 ? 's' : ''}` : `${k} ${w}`)).join(' · ');
+  return parts.filter(([k]) => k > 0).map(([k, w]) => (w === 'problem' ? `${k} problem${k > 1 ? 's' : ''}` : `${k} ${w}`)).join(', ');
 };
 
 /** A check with no new answer for this long reads "Waiting…": its items are queued for a model. */
@@ -130,7 +131,9 @@ export function CheckProgress({ checks }: { checks: Live['checks'] }) {
       </ul>
       {done.length > 0 && (
         <details>
-          <summary className="flex min-h-11 cursor-pointer list-none items-center text-muted hover:text-ink lg:min-h-8 [&::-webkit-details-marker]:hidden">{`Done · ${doneSummary(done)}`}</summary>
+          <summary title={doneSummary(done)} className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 text-muted hover:text-ink lg:min-h-8 [&::-webkit-details-marker]:hidden">
+            <span>Done</span>{' '}<span className="font-normal tabular-nums">{done.length}</span>
+          </summary>
           <ul aria-label="Checks done" className="m-0 flex list-none flex-col p-0">
             {done.map((c) => <li key={keyOf(c)} className="flex min-h-8 items-center gap-2"><Mark check={{ ...c, met: c.met!, notes: [] }} /><span className="min-w-0 flex-1 break-words">{c.label}</span></li>)}
           </ul>

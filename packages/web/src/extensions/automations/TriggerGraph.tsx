@@ -189,14 +189,17 @@ function useContainerWidth(el: React.RefObject<HTMLDivElement | null>) {
   return w;
 }
 
-function GroupInspector({ heading, subtitle, triggerIds, items, onPick }: {
-  heading: string; subtitle: string; triggerIds: string[]; items: AutomationItem[]; onPick: (id: string) => void;
+function GroupInspector({ heading, badge, subtitle, triggerIds, items, onPick }: {
+  heading: string; badge?: string; subtitle: string; triggerIds: string[]; items: AutomationItem[]; onPick: (id: string) => void;
 }) {
   const matched = items.filter((s) => triggerIds.includes(s.id));
   return (
     <div className="flex flex-col gap-2.5 rounded-2xl border border-line bg-surface p-4">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <code className="font-mono text-[14px] font-semibold text-ink">{heading}</code>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <code className="font-mono text-[14px] font-semibold text-ink">{heading}</code>
+          {badge && <Badge tone="neutral">{badge}</Badge>}
+        </div>
         <span className="text-[12px] text-muted">{subtitle}</span>
       </div>
       <div className="flex flex-wrap gap-2">
@@ -271,10 +274,11 @@ function MobilePipelineCard({ trigger, target, selected, nowMs, onSelect }: {
               <span className="text-muted">Any payload</span>
             )}
           </PipelineStep>
-          <PipelineStep label={target ? `Target · ${target.subtitle}` : 'Target'}>
+          <PipelineStep label="Target">
             <span className="block truncate font-mono text-[12px] font-semibold text-ink">
               {target?.label ?? trigger.schedule.sessionKey ?? trigger.schedule.action ?? ''}
             </span>
+            {target && <span className="block truncate text-[11px] text-muted">{target.subtitle}</span>}
           </PipelineStep>
         </span>
       </button>
@@ -405,7 +409,8 @@ export function TriggerGraph({ items, nowMs, renderInspector }: {
         {selectedTarget && (
           <GroupInspector
             heading={selectedTarget.label}
-            subtitle={`${selectedTarget.subtitle} · ${selectedTarget.triggerIds.length} ${selectedTarget.triggerIds.length === 1 ? 'trigger' : 'triggers'}`}
+            badge={selectedTarget.subtitle}
+            subtitle={`${selectedTarget.triggerIds.length} ${selectedTarget.triggerIds.length === 1 ? 'trigger' : 'triggers'}`}
             triggerIds={selectedTarget.triggerIds}
             items={items}
             onPick={(id) => setPicked({ kind: 'trigger', id })}

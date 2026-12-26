@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { decideApproval, type Approval } from '../../api.ts';
 import { SessionKeyContext, type StudioProps } from '../../extension.ts';
+import { VersionMark } from '../../StatusIcon.tsx';
 import { ActionMenu, Badge, Button, Card, MenuItem } from '../../ui/index.ts';
 import { ContentState, useContent } from '../../useContent.tsx';
 import { FollowNewest, VersionMenu, type VersionItem } from '../../VersionMenu.tsx';
@@ -113,7 +114,7 @@ export function ApprovedMockup({ approval }: { approval: { version: number; hash
   if (loaded.content === undefined) return <ContentState what={`v${approval.version}`} {...loaded} />;
   return (
     <div className="flex flex-col gap-2.5">
-      <div><Badge tone="success">Approved v{approval.version}</Badge></div>
+      <div><VersionMark version={approval.version} mark="ok" label="Approved" /></div>
       <StandaloneMockup html={loaded.content} title={approval.title} />
     </div>
   );
@@ -133,8 +134,9 @@ export function ChangesRequestedCard({ content }: { content: string }) {
   const { note: prose, comments } = parseMockupReview(note);
   return (
     <Card className="flex flex-col gap-2.5">
-      <div className="flex items-center gap-2">
-        <Badge tone="warning">Changes requested{version ? ` · v${version}` : ''}</Badge>
+      <div className="flex items-center gap-1.5">
+        <Badge tone="warning">Changes requested</Badge>
+        {version && <Badge tone="neutral" className="font-mono">v{version}</Badge>}
       </div>
       {prose && <p className="m-0 text-sm text-ink">{prose}</p>}
       {comments.length > 0 && (
@@ -204,7 +206,7 @@ function approvalCopy(proposal: Approval | undefined, versionLabel: string, stan
   if (proposal) return { headline: `${versionLabel} waits on you`, detail: 'Pin comments or approve this revision.' };
   if (standing === 'approved') return { headline: `${versionLabel} is approved`, detail: 'Message the agent in chat for a new revision.' };
   if (running) return { headline: `Drafting ${versionLabel}…`, detail: 'Generating the next revision.' };
-  return { headline: `${versionLabel} · ${STANDING_LABELS[standing] ?? standing}`, detail: 'Send a message in chat to iterate.' };
+  return { headline: `${versionLabel} — ${STANDING_LABELS[standing] ?? standing}`, detail: 'Send a message in chat to iterate.' };
 }
 
 function ApprovalBar({

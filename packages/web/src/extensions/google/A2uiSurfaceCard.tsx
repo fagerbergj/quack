@@ -79,8 +79,8 @@ export function A2uiSurfaceCard({
     <div className={bare ? 'flex flex-wrap items-baseline justify-between gap-2 px-1' : 'flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5'}>
       <div className="min-w-0">
         <h2 className="m-0 truncate text-[16px] font-semibold tracking-[-0.015em] text-ink">{parsed.title}</h2>
-        <p className="m-0 text-xs text-muted">
-          Updated {new Date(artifact.sealedAt).toLocaleString()} · v{artifact.version}
+        <p title={`Version ${artifact.version}`} className="m-0 text-xs text-muted">
+          Updated {new Date(artifact.sealedAt).toLocaleString()}
         </p>
       </div>
       {headerAction}

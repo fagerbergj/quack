@@ -88,7 +88,7 @@ describe('ui primitives', () => {
       <>
         <IconTile tone="info" title="REST">REST</IconTile>
         <StatusStrip tone="warning" message="2 items stale" actionLabel="Refresh" onAction={onRefresh} />
-        <DisclosureCard title="Agreement" subtitle="How often AI matches you" meta="Strong · 81%">
+        <DisclosureCard title="Agreement" subtitle="How often AI matches you" meta="81%">
           <p>Hidden details</p>
         </DisclosureCard>
         <form onSubmit={onSubmit}>

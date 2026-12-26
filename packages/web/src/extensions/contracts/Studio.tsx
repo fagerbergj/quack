@@ -3,6 +3,7 @@ import { checkFailed, listAsks, type Approval, type Ask, type SealedArtifact, ty
 import { ArtifactBoundary } from '../../ArtifactBoundary.tsx';
 import { CheckResult } from '../../CheckResult.tsx';
 import { SessionKeyContext, type Stand, type StudioProps } from '../../extension.ts';
+import { VersionMark } from '../../StatusIcon.tsx';
 import { ContentState, useContent, type Content } from '../../useContent.tsx';
 import { useLoad } from '../../useLoad.ts';
 import { FollowNewest, iconButton, VersionMenu, type VersionItem } from '../../VersionMenu.tsx';
@@ -35,7 +36,7 @@ export function ApprovedSpec({ approval }: { approval: { artifact: number; hash:
   if (!spec) return <ContentState what={`version ${approval.version}`} {...c} />;
   return (
     <>
-      <p className="m-0"><span className="rounded-md bg-success-bg px-2 py-0.5 text-xs text-success">Approved</span></p>
+      <p className="m-0"><VersionMark version={approval.version} mark="ok" label="Approved" /></p>
       <Standalone spec={spec} />
     </>
   );
@@ -62,15 +63,15 @@ export type Standing = { name: string; verdict?: Verdict | null; status?: Versio
 
 // A version not up for approval, by its status; a verdict the socket carries only explains a draft the judge failed or is still checking.
 function waiting({ name, verdict, status, running, approved }: Standing): State {
-  const yet = approved ? ` · ${approved} is approved` : '';
+  const yet = approved ? ` (${approved} is approved)` : '';
   if (!status) return { can: false, title: `Reading where ${name} stands…` };
-  if (status === 'proposed') return running ? { can: false, title: `${name} passed its checks`, sub: 'The agent puts it up for approval when this step ends · nothing waits on you yet' } : { can: false, title: `${name} is not up for approval`, sub: 'Send a message and the agent puts it up again' };
+  if (status === 'proposed') return running ? { can: false, title: `${name} passed its checks`, sub: 'The agent puts it up for approval when this step ends — nothing waits on you yet' } : { can: false, title: `${name} is not up for approval`, sub: 'Send a message and the agent puts it up again' };
   if (verdict && !verdict.passed) {
     const failed = verdict.checks.filter(checkFailed).map((c) => c.label).join('; ') || verdict.gatesFailed.join(', ');
-    return { can: false, title: `${name} failed its checks`, sub: verdict.limitReached ? 'Tell the agent what to change' : `The agent is revising it · nothing waits on you${yet}`, detail: `Failed: ${failed}` };
+    return { can: false, title: `${name} failed its checks`, sub: verdict.limitReached ? 'Tell the agent what to change' : `The agent is revising it — nothing waits on you${yet}`, detail: `Failed: ${failed}` };
   }
   if (verdict === null) return { can: false, title: `Checking ${name}`, sub: `Nothing waits on you yet${yet}` };
-  return running ? { can: false, title: `The agent is drafting ${name}`, sub: `Nothing waits on you${yet}` } : { can: false, title: `${name} is a draft`, sub: 'Not up for approval · send a message and the agent goes on' };
+  return running ? { can: false, title: `The agent is drafting ${name}`, sub: `Nothing waits on you${yet}` } : { can: false, title: `${name} is a draft`, sub: 'Not up for approval — send a message and the agent goes on' };
 }
 
 /** What a rejection by the checks found, from the judge's "- missed criterion.id (k of n): note; note" lines: a share counts its misses. */
@@ -86,17 +87,17 @@ export function problemsOf(reason = '') {
 function notApproved(name: string, running: boolean, reason?: string): State {
   const { count, sentences } = problemsOf(reason);
   const found = count ? `${count} ${count === 1 ? 'problem' : 'problems'} found` : 'problems found';
-  return { can: false, title: `${name} wasn't approved: ${found}`, sub: running ? 'The agent is revising it · nothing needs you' : 'Nothing needs you', detail: (sentences.length ? sentences.join('\n') : reason)?.split('\n').slice(0, 3).join('\n') };
+  return { can: false, title: `${name} wasn't approved: ${found}`, sub: running ? 'The agent is revising it — nothing needs you' : 'Nothing needs you', detail: (sentences.length ? sentences.join('\n') : reason)?.split('\n').slice(0, 3).join('\n') };
 }
 
 /** Where the newest version stands, as one status line for every state. Only a version the judge passed is ever put up for approval. */
 export function approvalState(s: Standing & { isApproved: boolean }): State {
   const { name, running, rejection } = s;
-  if (s.isApproved) return { can: false, done: true, title: `${name} is approved`, sub: running ? 'The agent is working · nothing waits on you' : 'Nothing in progress · nothing waits on you' };
+  if (s.isApproved) return { can: false, done: true, title: `${name} is approved`, sub: running ? 'The agent is working — nothing waits on you' : 'Nothing in progress — nothing waits on you' };
   if (s.status === 'changes_requested' && rejection?.by.kind === 'checks') return notApproved(name, running, rejection.reason);
   if (s.status === 'changes_requested') {
     const who = !rejection ? 'someone' : rejection.by.kind === 'person' ? rejection.by.id : 'a reviewer';
-    return { can: false, title: `Changes asked for ${name}`, sub: `Asked by ${who}${running ? ' · the agent is revising it' : ''} · nothing waits on you`, detail: rejection?.reason && reasonText(rejection.reason).split('\n').filter(Boolean).slice(0, 2).join('\n') };
+    return { can: false, title: `Changes asked for ${name}`, sub: `Asked by ${who}${running ? ', the agent is revising it' : ''} — nothing waits on you`, detail: rejection?.reason && reasonText(rejection.reason).split('\n').filter(Boolean).slice(0, 2).join('\n') };
   }
   if (s.proposal?.approving) return { can: false, title: `Approving ${name}…`, sub: 'Nothing needs you', why: `Making sure ${name} does what it says before it's approved` };
   const held = s.proposal?.checks;
@@ -142,7 +143,14 @@ function HeldLine({ name, checks, onOpen }: { name: string; checks: NonNullable<
 // Review, with draft comments in hand, else Ask for changes.
 function AskButton({ onAsk }: { onAsk: () => void }) {
   const { drafts, open } = useComments();
-  if (drafts.length) return <button type="button" onClick={() => open({ kind: 'review' })} className={sec}>Review · {drafts.length}</button>;
+  if (drafts.length) {
+    return (
+      <button type="button" onClick={() => open({ kind: 'review' })} className={`${sec} inline-flex items-center gap-1.5`}>
+        <span>Review</span>{' '}
+        <span className="rounded-full bg-soft px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink-2">{drafts.length}</span>
+      </button>
+    );
+  }
   return <button type="button" onClick={onAsk} className={sec}>Ask for changes</button>;
 }
 

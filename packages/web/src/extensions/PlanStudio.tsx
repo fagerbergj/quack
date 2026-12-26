@@ -157,8 +157,9 @@ export function PlanDecisionCard({ artifact }: { artifact: SealedArtifact }) {
     <Card className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <Badge tone={approved ? 'success' : 'warning'}>
-          {approved ? 'Plan approved' : 'Plan changes requested'}{version ? ` · v${version}` : ''}
+          {approved ? 'Plan approved' : 'Plan changes requested'}
         </Badge>
+        {version && <Badge tone="neutral" className="tabular-nums">v{version}</Badge>}
       </div>
       {prose && !approved && <p className="m-0 text-[13.5px] text-ink">{prose}</p>}
       {comments.length > 0 && (
@@ -271,7 +272,10 @@ function PlanVerdictSummary({ verdict }: { verdict: Verdict }) {
   return (
     <details open={!verdict.passed} className="mb-3 rounded-[22px] border border-line bg-surface px-4 py-2.5 text-[13px] shadow-card">
       <summary className={`cursor-pointer font-medium ${verdict.passed ? 'text-success' : 'text-danger'}`}>
-        {verdict.passed ? 'Double-check passed' : `Double-check failed · ${failed.length} to fix`}
+        <span className="inline-flex items-center gap-2">
+          <span>{verdict.passed ? 'Double-check passed' : 'Double-check failed'}</span>
+          {!verdict.passed && <Badge tone="danger" className="tabular-nums">{failed.length} to fix</Badge>}
+        </span>
       </summary>
       <div className="mt-2 flex flex-wrap gap-1.5">
         {failed.map((c) => <Badge key={`${c.criterion}.${c.id}`} tone="warning">{`✗ ${c.label}`}</Badge>)}

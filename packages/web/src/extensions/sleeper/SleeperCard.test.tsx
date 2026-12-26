@@ -41,7 +41,8 @@ test('FAAB waivers show remaining FAAB and candidate bids instead of priority nu
   w.candidates[0].size = { kind: 'faab', bid: 18, left: 65, pct: 28 };
   pane({ ...(waivers8 as unknown as SealedArtifact), content: JSON.stringify(w) });
   const card = within(await screen.findByRole('article', { name: 'Week 8 waivers' }));
-  expect(card.getByText('FAAB · $65 left')).toBeInTheDocument();
+  expect(card.getByText('FAAB')).toBeInTheDocument();
+  expect(card.getByText('$65 left')).toBeInTheDocument();
   expect(card.getByText('$18 FAAB (28%)')).toBeInTheDocument();
   expect(card.queryByText(/priority null/i)).toBeNull();
 });

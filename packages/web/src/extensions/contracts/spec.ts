@@ -84,7 +84,7 @@ const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
 function facts(s: Json): Field['facts'] {
   return [['default', s.default], ['example', s.example ?? (Array.isArray(s.examples) ? s.examples[0] : undefined)], ['one of', s.enum]]
     .filter(([, v]) => v !== undefined)
-    .map(([k, v]) => [k as string, Array.isArray(v) ? v.map(show).join(' · ') : show(v)]);
+    .map(([k, v]) => [k as string, Array.isArray(v) ? v.map(show).join(', ') : show(v)]);
 }
 
 type Step = { r: { schema: Json; ptr: string }; seen: string[] } | { cycle: string } | undefined;

@@ -379,7 +379,9 @@ test('renders the snapshot transcript, then streamed events', async () => {
   const result = entry('e3', [{ role: 'toolResult', toolCallId: 't1', toolName: 'bash', content: [{ type: 'text', text: 'a.txt' }], isError: false, timestamp: 2 }]);
   ws.frame(view({ entries: [entry('e1', [{ role: 'user', content: 'hi', timestamp: 1 }]), final, result] }));
   expect(screen.getAllByRole('article', { name: 'Assistant' })).toHaveLength(1);
-  expect(screen.getByText('Worked · 1 tool · bash').closest('details')).not.toHaveAttribute('open');
+  const work = screen.getByText('Worked (1 tool)');
+  expect(work).toHaveAttribute('title', 'bash');
+  expect(work.closest('details')).not.toHaveAttribute('open');
   expect(screen.getByRole('status')).toHaveTextContent('Idle');
 });
 
@@ -414,7 +416,9 @@ test('tool calls show a summary, expand to arguments and output, truncate long o
       result('t2', 'bash', 'exit 1\nboom', true),
     ],
   }));
-  const group = screen.getByText('Worked · 2 tools · web_search, bash').closest('details')!;
+  const summary = screen.getByText('Worked (2 tools)');
+  expect(summary).toHaveAttribute('title', 'web_search, bash');
+  const group = summary.closest('details')!;
   expect(group).not.toHaveAttribute('open');
   expect(within(group).getByText('weighing options')).toBeInTheDocument();
 
@@ -534,7 +538,7 @@ test('a send while a run works is a server-side follow-up shown as a chip; Send 
 
   ws.frame(view({ run: true }));
   expect(screen.queryByRole('group', { name: 'While the agent is working' })).toBeNull();
-  expect(box()).toHaveAttribute('placeholder', 'Message · sends after this step');
+  expect(box()).toHaveAttribute('placeholder', 'Message (sends after this step)');
   await send('turn left');
   expect(ws.sent[1]).toEqual({ type: 'input', requestId: expect.any(String), input: 'turn left', whenBusy: 'followUp' });
   accept(ws);
@@ -788,7 +792,8 @@ test('About reads development build when the image carries no commit', async () 
   routes['GET /version'] = { commit: null, builtAt: null };
   location.hash = '#/settings/system';
   render(<App />);
-  expect(await screen.findByText('quack v1 · development build')).toBeInTheDocument();
+  expect(await screen.findByText('quack v1')).toBeInTheDocument();
+  expect(screen.getByText('development build')).toBeInTheDocument();
   expect(screen.queryByText(/^Built /)).toBeNull();
 });
 
@@ -834,7 +839,7 @@ test('assistant text renders as markdown with a table, highlighted code and cita
   expect(within(reply).getByRole('table')).toHaveTextContent('vLLM');
   expect(reply.querySelector('.cite')).toHaveTextContent('S9');
   await waitFor(() => expect(reply.querySelector('pre code.hljs .hljs-keyword')).toHaveTextContent('const'));
-  expect(screen.getByText('Worked 4 s · 3 tools · web_search, web_fetch ×2')).toBeInTheDocument();
+  expect(screen.getByText('Worked 4 s (3 tools)')).toHaveAttribute('title', 'web_search, web_fetch ×2');
 });
 
 const REPORT = { kind: 'research.report', version: 2, hash: 'h2', content: '## Short answer\n\nGain is 1.9x [S9].', sealedAt: 2, verdict: { passed: false, gatesFailed: [], score: 0.5, checks: [{ criterion: 'citations', id: 'support', label: 'Cites a source that does not say it', weight: 3, met: 0, notes: ['S7 does not mention TP'] }, { criterion: 'dated', id: 'claims', label: 'A claim has no date', weight: 2, met: 1, notes: [] }] } };
@@ -1250,7 +1255,7 @@ test('a failed run shows Failed in the header and a card with the step, the firs
   expect(within(card).getByText('Validation failed for tool "decide":')).toBeInTheDocument();
   await userEvent.click(within(card).getByText('Full error'));
   expect(within(card).getByText(/must not have more than 300 characters/)).toBeVisible();
-  expect(screen.getByRole('status')).toHaveTextContent('Failed · decide');
+  expect(screen.getByRole('status')).toHaveTextContent('Failed at decide');
   routes['POST /sessions/ui%3Au1/resume'] = { submissionId: '2', status: 'placed' };
   await userEvent.click(within(card).getByRole('button', { name: 'Run again' }));
   expect(fetchMock).toHaveBeenCalledWith('sessions/ui%3Au1/resume', { method: 'POST', redirect: 'manual' });
@@ -1279,7 +1284,7 @@ test('a session whose last run failed is under Needs you with its step and the e
   location.hash = '#/sessions';
   render(<App />);
   const needs = await screen.findByRole('region', { name: 'Needs you' });
-  expect(within(needs).getByText('Run failed at decide · Validation failed for tool "decide":')).toBeInTheDocument();
+  expect(within(needs).getByText('Run failed at decide: Validation failed for tool "decide":')).toBeInTheDocument();
   expect(fetchMock.mock.calls.filter(([u]) => /^(index|asks)/.test(String(u)))).toEqual([]);
 });
 
@@ -1298,7 +1303,7 @@ test('Home pond goes still when a session has failed', async () => {
   stubViewport(false);
   location.hash = '#/';
   render(<App />);
-  await screen.findByText('Run failed at decide · Validation failed for tool "decide":');
+  await screen.findByText('Run failed at decide: Validation failed for tool "decide":');
   expect(screen.getByText('What do you need?').closest('.pond')).toHaveClass('still');
 });
 
@@ -1466,7 +1471,8 @@ test('Sleeper leads with the week strip and renders a lineup card, with no verdi
   expect(within(card).getByText(/replaces Concepcion/)).toBeInTheDocument();
   const news = within(card).getByText('News (1)').closest('details')!;
   expect(within(news).getByRole('link', { name: /Practice report/ })).toHaveAttribute('href', 'https://nfl.com/x');
-  expect(news).toHaveTextContent('nfl.com · 2026-10-30');
+  expect(within(news).getByText('nfl.com')).toBeInTheDocument();
+  expect(within(news).getByText('2026-10-30')).toBeInTheDocument();
   expect(within(card).getByRole('link', { name: 'Ask about this' })).toHaveAttribute('href', `#/s/${encodeURIComponent(KEY)}`);
 });
 
@@ -1939,7 +1945,7 @@ test('the header shows the cost with tokens on hover when the model is priced, a
   const ws = await openSession();
   ws.frame(snapshot({ usage: { models: { 'p/m': { input: 1200, output: 300, cacheRead: 5, cost: { total: 0.4162 } } }, tools: {} } }));
   const chip = await screen.findByText('$0.42');
-  expect(chip).toHaveAttribute('title', '1,200 in · 300 out · 5 cached');
+  expect(chip).toHaveAttribute('title', '1,200 in, 300 out, 5 cached');
   ws.frame(snapshot({ usage: { models: { 'p/m': { input: 1200, output: 300, cost: { total: 0 } } }, tools: {} } }));
   expect(await screen.findByText('2k tokens')).toBeInTheDocument();
   expect(screen.queryByText(/\$/)).toBeNull();
@@ -2119,7 +2125,7 @@ describe('the session page as a ledger', () => {
     const log = await screen.findByRole('log', { name: 'Transcript' });
     await waitFor(() => expect(ledgerOf(log)).toHaveLength(2));
     const [one, two] = ledgerOf(log);
-    expect(within(one).getByText(/Double-check failed · 1 to fix$/).closest('details')).toHaveAttribute('open');
+    expect(within(one).getByText(/Double-check failed \(1 to fix\)$/).closest('details')).toHaveAttribute('open');
     expect(within(one).getByText('The revision must fix')).toBeInTheDocument();
     expect(within(one).getByText('Finding 2 has no line number.')).toBeInTheDocument();
     expect(two.querySelector('[data-mark="ok"]')).not.toBeNull();
@@ -2143,14 +2149,16 @@ describe('the session page as a ledger', () => {
     const checking = (checks: object[]) => view({ entries: entries.slice(0, 2), run: true, tools: [{ callId: 'b', name: 'submit_review', status: 'running', details: { rubric: 'r', checks } }] });
     const base = { criterion: 'c', weight: 2 };
     ws.frame(checking([{ ...base, id: 'cites', label: 'Cites lines' }, { ...base, id: 'tone', label: 'Polite tone' }, { ...base, id: 'scope', label: 'Stays in scope' }]));
-    expect(await screen.findByLabelText('Double-checking · 0 of 3 · nothing found yet')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Double-checking 0 of 3')).toBeInTheDocument();
     const running = screen.getByRole('list', { name: 'Checks running' });
     expect(within(running).getAllByText('Checking')).toHaveLength(3);
-    expect(screen.queryByText(/^Done ·/)).toBeNull();
+    expect(screen.queryByText('Done')).toBeNull();
     ws.frame(checking([{ ...base, id: 'cites', label: 'Cites lines', met: 0 }, { ...base, id: 'tone', label: 'Polite tone', met: 1 }, { ...base, id: 'scope', label: 'Stays in scope' }]));
-    expect(await screen.findByLabelText('Double-checking · 2 of 3 · 1 problem')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Double-checking 2 of 3 (1 problem)')).toBeInTheDocument();
     expect(within(screen.getByRole('list', { name: 'Checks running' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Stays in scopeChecking']);
-    const done = screen.getByText('Done · 1 problem · 1 nothing found');
+    const done = screen.getByText('Done').closest('summary')!;
+    expect(done).toHaveTextContent('Done 2');
+    expect(done).toHaveAttribute('title', '1 problem, 1 nothing found');
     expect(done.closest('details')).not.toHaveAttribute('open');
     expect(within(screen.getByRole('list', { name: 'Checks done' })).getByRole('img', { name: 'Failed' })).toBeInTheDocument();
     expect(screen.queryByText('Waiting for the double-check')).toBeNull();

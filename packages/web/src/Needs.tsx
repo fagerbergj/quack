@@ -6,6 +6,7 @@ import { titleOf } from './kinds.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { QuestionCard } from './Questions.tsx';
 import { age, failedLine, needId, type Row } from './sessions.ts';
+import { StatusMark, type Mark } from './StatusIcon.tsx';
 import { Badge, Button, EmptyState, ListCard, TabBar, type BadgeTone } from './ui/index.ts';
 import { useLoad } from './useLoad.ts';
 
@@ -346,10 +347,10 @@ function FailedCard({ row, done }: { row: Row; done: () => void }) {
   );
 }
 
-const DECISION_META: Record<ResolvedEntry['decision'], { label: string; tone: BadgeTone }> = {
-  approved: { label: 'Approved', tone: 'success' },
-  rejected: { label: 'Rejected', tone: 'danger' },
-  answered: { label: 'Answered', tone: 'info' },
+const DECISION_META: Record<ResolvedEntry['decision'], { label: string; mark: Mark }> = {
+  approved: { label: 'Approved', mark: 'ok' },
+  rejected: { label: 'Rejected', mark: 'bad' },
+  answered: { label: 'Answered', mark: 'ok' },
 };
 
 function ResolvedAuditList({ entries, now }: { entries: ResolvedEntry[]; now: number }) {
@@ -361,22 +362,21 @@ function ResolvedAuditList({ entries, now }: { entries: ResolvedEntry[]; now: nu
       {entries.map((entry) => {
         const meta = DECISION_META[entry.decision];
         return (
-          <li key={entry.key} className="flex flex-col gap-1 px-3.5 py-2.5 sm:px-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex min-w-0 items-center gap-2">
-                <Badge tone={meta.tone}>{meta.label}</Badge>
-                <span className="truncate text-[13.5px] font-medium text-ink">{entry.label}</span>
-              </div>
+          <li key={entry.key}>
+            <a
+              href={`#/s/${encodeURIComponent(entry.sessionKey)}`}
+              title={entry.note || entry.sessionTitle}
+              className="focus-ring flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4"
+            >
+              <StatusMark mark={meta.mark} label={meta.label} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="truncate text-[14px] font-medium text-ink">{entry.label}</span>
+                <span className="truncate text-xs text-muted">{entry.note || entry.sessionTitle}</span>
+              </span>
               <time className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">
                 {age(new Date(entry.resolvedAt).toISOString(), now)}
               </time>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
-              <a href={`#/s/${encodeURIComponent(entry.sessionKey)}`} className="text-link no-underline hover:underline">
-                {entry.sessionTitle}
-              </a>
-              {entry.note && <span className="truncate">{`· ${entry.note}`}</span>}
-            </div>
+            </a>
           </li>
         );
       })}
@@ -424,8 +424,8 @@ function RoutineGroup({ items, selectedKeys, busy, now, titled, onToggleSelect, 
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <h3 className="m-0 font-sans text-[11.5px] font-semibold tracking-[.05em] tabular-nums text-ink-2 uppercase">
-          {`Routine · ${items.length}`}
+        <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-ink-2 uppercase">
+          <span>Routine</span>{' '}<span className="font-normal tabular-nums">{items.length}</span>
         </h3>
         <div className="flex flex-wrap items-center gap-1.5">
           <Button size="sm" variant="ghost" disabled={busy} onClick={onToggleAll}>
@@ -480,8 +480,8 @@ function WaitingBody({ highRisk, routine, questions, failed, selectedKeys, bulkB
     <div className="flex flex-col gap-3">
       {highRisk.length > 0 && (
         <div className="flex flex-col gap-2">
-          <h3 className="m-0 font-sans text-[11.5px] font-semibold tracking-[.05em] tabular-nums text-danger uppercase">
-            {`Needs careful review · ${highRisk.length}`}
+          <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-danger uppercase">
+            <span>Needs careful review</span>{' '}<span className="font-normal tabular-nums">{highRisk.length}</span>
           </h3>
           {highRisk.map((a) => (
             <ApprovalCard
@@ -640,7 +640,9 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
 
   return (
     <section aria-label="Needs you" className="flex flex-col gap-2.5">
-      <h2 className="m-0 font-sans text-xs font-semibold tracking-[.06em] tabular-nums text-warning uppercase">{`Needs you · ${count}`}</h2>
+      <h2 className="m-0 flex items-baseline gap-1.5 font-sans text-xs font-semibold tracking-[.06em] text-warning uppercase">
+        <span>Needs you</span>{' '}<span className="font-normal tabular-nums">{count}</span>
+      </h2>
       {history.length > 0 && (
         <TabBar
           label="Needs you views"

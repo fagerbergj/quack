@@ -23,7 +23,6 @@ function StatusText({ text, tone }: { text: string; tone: Tone }) {
 const ICON = { width: 18, height: 18, viewBox: '0 0 24 24', 'aria-hidden': true } as const;
 // Every header action is this one 44px icon button; text actions live in the overflow menu.
 export const iconBtn = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 no-underline hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
-const dot = "before:mr-1.5 before:content-['·']";
 
 type Facts = { sessionKey: string; name: SessionTitle; status: string; tone: Tone; spend?: Spend; archived?: boolean };
 
@@ -36,12 +35,12 @@ function Title({ sessionKey, name, status, tone, spend, archived }: Facts) {
         {name.full}
       </h1>
       {/* Clipped across only, so a chip's hit area can reach past the 18px line to the 24px minimum target without growing the bar. */}
-      <p className="m-0 flex min-w-0 items-center gap-1.5 overflow-x-clip text-[12px] leading-[18px] whitespace-nowrap text-muted">
+      <p className="m-0 flex min-w-0 items-center gap-2.5 overflow-x-clip text-[12px] leading-[18px] whitespace-nowrap text-muted">
         <StatusText text={status} tone={tone} />
         <span className="contents [&>*]:relative [&>*]:before:absolute [&>*]:before:inset-x-0 [&>*]:before:-inset-y-1 [&>*]:before:content-['']"><SessionChips sessionKey={sessionKey} /></span>
-        {name.scope && <span className={`min-w-0 truncate ${dot}`}>{name.scope}</span>}
-        <SpendChip spend={spend} className={`flex-none ${dot}`} />
-        {archived && <span className={`flex-none ${dot}`}>Archived</span>}
+        {name.scope && <span className="min-w-0 truncate">{name.scope}</span>}
+        <SpendChip spend={spend} className="flex-none" />
+        {archived && <span className="flex-none rounded bg-soft px-1.5 text-[11px] text-ink-2">Archived</span>}
       </p>
     </div>
   );
@@ -123,6 +122,6 @@ export function statusOf(state: SocketState, waiting: number, running: boolean, 
   if (state !== 'open') return [state === 'reconnecting' ? 'Reconnecting' : 'Connecting', 'idle'];
   if (waiting) return ['Waiting on you', 'wait'];
   if (approving) return [APPROVING.line, 'run'];
-  if (failed && !running) return [`Failed · ${failed.step}`, 'fail'];
+  if (failed && !running) return [`Failed at ${failed.step}`, 'fail'];
   return running ? ['Running', 'run'] : ['Idle', 'idle'];
 }

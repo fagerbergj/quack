@@ -66,7 +66,7 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
     <div className="rounded-[22px] border border-line bg-surface px-4 py-3 shadow-card">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="font-semibold text-ink">{suiteName}</span>
-        {focus.topic && <span className="text-muted">· {focus.topic}</span>}
+        {focus.topic && <Badge tone="neutral">{focus.topic}</Badge>}
         {!isUiPair && (
           <div className="ml-auto flex items-center gap-3">
             {focus.hasFocus && (
@@ -116,8 +116,9 @@ function SidePanel({ label, side, revealedModel, focusSide, displayMode, viewpor
   return (
     <article className={`overflow-hidden rounded-[22px] border border-line bg-surface shadow-card ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
       <div className="flex items-center gap-2 border-b border-line bg-soft/60 px-4 py-2 text-xs">
-        <strong className="text-ink">Model {label}{revealedModel ? ` · ${revealedModel}` : ''}</strong>
-        {revealedModel && <Badge tone="accent">Revealed</Badge>}
+        <strong className="flex-none text-ink">Model {label}</strong>
+        {revealedModel && <span className="min-w-0 truncate font-mono text-ink-2">{revealedModel}</span>}
+        {revealedModel && <Badge tone="accent" className="ml-auto">Revealed</Badge>}
       </div>
       <ArenaArtifactView
         side={label === 'A' ? 'a' : 'b'}
@@ -134,20 +135,23 @@ function SidePanel({ label, side, revealedModel, focusSide, displayMode, viewpor
 }
 
 function RevealBox({ label, side, preferred }: { label: 'A' | 'B'; side: RevealedSide; preferred: boolean }) {
-  const meta = [
-    side.stats.passed ? 'Pass' : 'Fail',
-    side.stats.rubricScore != null ? side.stats.rubricScore.toFixed(2) : null,
+  const extraStats = [
+    side.stats.rubricScore != null ? `Score ${side.stats.rubricScore.toFixed(2)}` : null,
     side.stats.latencyMs != null ? fmtDuration(side.stats.latencyMs) : null,
     side.stats.tokensPerActiveSec != null ? `${side.stats.tokensPerActiveSec} tok/s` : null,
     side.stats.cacheHitRate != null ? `${fmtPct(side.stats.cacheHitRate)} cache` : null,
-  ].filter(Boolean).join(' · ');
+  ].filter(Boolean).join(', ');
   return (
     <div className={`rounded-lg border px-2.5 py-2 ${preferred ? 'border-accent bg-soft/80' : 'border-line bg-surface'}`}>
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <strong className="text-ink">Model {label} — {side.modelId}</strong>
         {preferred && <Badge tone="accent">Your pick</Badge>}
       </div>
-      <div className="mt-1 text-[11px] text-muted tabular-nums">{meta}</div>
+      <div title={extraStats || undefined} className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted tabular-nums">
+        <Badge tone={side.stats.passed ? 'success' : 'warning'}>{side.stats.passed ? 'Pass' : 'Fail'}</Badge>
+        {side.stats.rubricScore != null && <span>Score {side.stats.rubricScore.toFixed(2)}</span>}
+        {side.stats.latencyMs != null && <span className="ml-auto">{fmtDuration(side.stats.latencyMs)}</span>}
+      </div>
     </div>
   );
 }
@@ -261,7 +265,8 @@ function ArenaRevealBar({ reveal, onNext }: { reveal: PostVoteReveal; onNext: ()
   return (
     <div className="sticky bottom-2 z-10 rounded-2xl border border-line bg-surface/95 p-3 shadow-card backdrop-blur">
       <div className="flex flex-wrap items-center gap-2">
-        <strong className="text-xs font-semibold text-ink">Vote recorded · {preferenceLabel(reveal.score)}</strong>
+        <strong className="text-xs font-semibold text-ink">Vote recorded</strong>
+        <Badge tone="neutral">{preferenceLabel(reveal.score)}</Badge>
         <span className="ml-auto text-[11px] text-muted">
           {reveal.progress.remainingPairs > 0 ? `${reveal.progress.remainingPairs} remaining` : 'Last pair'}
         </span>
@@ -478,15 +483,20 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
 
   const activeFilterCount = Number(Boolean(suiteId)) + Number(Boolean(modality)) + Number(includeRetired);
   const progress = reveal?.progress ?? pair?.progress;
+  const progressTitle = progress
+    ? [
+        `${progress.votedPairs} voted`,
+        progress.skippedThisSession ? `${progress.skippedThisSession} skipped` : '',
+      ].filter(Boolean).join(', ')
+    : undefined;
 
   return (
     <div className="flex flex-col gap-3 pb-24">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs text-muted tabular-nums">
+        <span title={progressTitle} className="text-xs text-muted tabular-nums">
           {progress ? (
             <>
-              <strong className="text-ink">{progress.remainingPairs}</strong> remaining · {progress.votedPairs} voted
-              {progress.skippedThisSession ? ` · ${progress.skippedThisSession} skipped` : ''}
+              <strong className="text-ink">{progress.remainingPairs}</strong> remaining
             </>
           ) : 'Blind comparison'}
         </span>
