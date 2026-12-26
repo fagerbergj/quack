@@ -387,6 +387,8 @@ export function SourcesTab({
     () => sources.filter((s) => s.status !== 'paused' && (s.sync.status === 'error' || s.sync.status === 'degraded')).length,
     [sources],
   );
+  const pausedCount = useMemo(() => sources.filter((s) => s.status === 'paused').length, [sources]);
+  const showFilters = sources.length > 0 && (errorCount > 0 || pausedCount > 0 || statusFilter !== 'all');
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return sources.filter((s) => {
@@ -414,7 +416,7 @@ export function SourcesTab({
         </Button>
       </div>
 
-      {sources.length > 0 && (errorCount > 0 || statusFilter !== 'all') && (
+      {showFilters && (
         <div role="group" aria-label="Source status filter" className="flex flex-wrap items-center gap-1.5">
           <ToggleChip active={statusFilter === 'all'} onToggle={() => setStatusFilter('all')}>All</ToggleChip>
           {errorCount > 0 && (
@@ -422,7 +424,11 @@ export function SourcesTab({
               {`Needs attention (${errorCount})`}
             </ToggleChip>
           )}
-          <ToggleChip active={statusFilter === 'paused'} onToggle={() => setStatusFilter('paused')}>Paused</ToggleChip>
+          {(pausedCount > 0 || statusFilter === 'paused') && (
+            <ToggleChip active={statusFilter === 'paused'} onToggle={() => setStatusFilter('paused')}>
+              {pausedCount > 0 ? `Paused (${pausedCount})` : 'Paused'}
+            </ToggleChip>
+          )}
         </div>
       )}
 

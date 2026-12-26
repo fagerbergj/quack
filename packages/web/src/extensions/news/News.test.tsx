@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NewsCard } from './NewsCard.tsx';
 import { NewsPage } from './NewsPage.tsx';
+import { SourcesTab } from './SourcesTab.tsx';
+import type { Source } from './api.ts';
 
 afterEach(() => {
   cleanup();
@@ -235,5 +237,47 @@ describe('NewsPage', () => {
     // Switch to Runs tab and verify Automations link + open run report.
     fireEvent.click(screen.getByRole('tab', { name: 'Runs' }));
     expect(screen.getByRole('link', { name: /Manage in Automations/i })).toHaveAttribute('href', '#/automations');
+  });
+});
+
+describe('SourcesTab', () => {
+  const mkSource = (overrides: Partial<Source> & Pick<Source, 'id' | 'name'>): Source => ({
+    kind: 'rss',
+    config: { url: 'https://example.com/feed.xml' },
+    status: 'active',
+    sync: { status: 'ok', lastError: null },
+    itemCount: 3,
+    lastPolledAt: '2026-04-12T06:00:00Z',
+    ...overrides,
+  });
+
+  it('shows Paused filter when paused sources exist without errors and supports search filtering', () => {
+    const noop = () => undefined;
+    const sources = [
+      mkSource({ id: 's1', name: 'Active Blog', config: { url: 'https://blog.example.com/rss' } }),
+      mkSource({ id: 's2', name: 'Paused Releases', status: 'paused', config: { url: 'https://paused.example.com/rss' } }),
+    ];
+    render(
+      <SourcesTab
+        sources={sources}
+        pollingId={null}
+        onPoll={noop}
+        onTogglePause={noop}
+        onSaveSource={async () => undefined}
+        onDeleteSource={noop}
+      />,
+    );
+
+    const pausedBtn = screen.getByRole('button', { name: 'Paused (1)' });
+    fireEvent.click(pausedBtn);
+    expect(screen.getByText('Paused Releases')).toBeInTheDocument();
+    expect(screen.queryByText('Active Blog')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+    expect(screen.getByText('Active Blog')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search sources' }), { target: { value: 'blog.example' } });
+    expect(screen.getByText('Active Blog')).toBeInTheDocument();
+    expect(screen.queryByText('Paused Releases')).not.toBeInTheDocument();
   });
 });

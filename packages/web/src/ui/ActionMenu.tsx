@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useContext, type MouseEvent, type ReactNode } from 'react';
 import { MoreIcon } from '../MoreIcon.tsx';
 import { useMenu } from '../useMenu.ts';
 import { IconButton } from './Button.tsx';
@@ -33,12 +33,28 @@ export function MenuItem({ onSelect, href, tone = 'default', disabled = false, c
 }) {
   const close = useContext(MenuCloseContext);
   const cls = `${ITEM_CLASS} ${tone === 'danger' ? 'text-danger' : 'text-ink'} ${disabled ? 'cursor-not-allowed opacity-50' : ''} ${className}`.trim();
-  const handle = () => {
-    if (disabled) return;
+  const handle = (e: MouseEvent) => {
+    if (disabled) {
+      e.preventDefault();
+      return;
+    }
     close(false);
     onSelect?.();
   };
-  if (href) return <a role="menuitem" href={href} onClick={handle} className={cls}>{children}</a>;
+  if (href) {
+    return (
+      <a
+        role="menuitem"
+        href={disabled ? undefined : href}
+        aria-disabled={disabled || undefined}
+        tabIndex={disabled ? -1 : undefined}
+        onClick={handle}
+        className={cls}
+      >
+        {children}
+      </a>
+    );
+  }
   return <button type="button" role="menuitem" disabled={disabled} onClick={handle} className={cls}>{children}</button>;
 }
 

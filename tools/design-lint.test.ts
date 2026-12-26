@@ -30,6 +30,13 @@ test('lintWebDesignFile catches raw colors, stock palettes, duplicate constants,
   assert.ok(drift.some((f) => f.message.includes('type="search"')));
   assert.ok(drift.some((f) => f.message.includes('blue focus ring')));
   assert.ok(drift.some((f) => f.message.includes('middot-joined metadata')));
+
+  const mixedMiddot = lintWebDesignFile(
+    'packages/web/src/extensions/x/Mixed.tsx',
+    "const parts = s.split(' · '); const label = `${a} · ${b}`;",
+  );
+  assert.equal(mixedMiddot.length, 1);
+  assert.ok(mixedMiddot[0]!.message.includes('middot-joined metadata'));
 });
 
 test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, type="search" in SearchBar/SearchFilter, comments, and .split middots', () => {

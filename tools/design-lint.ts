@@ -17,7 +17,7 @@ const BLUE_FOCUS = /focus(?:-visible|-within)?:(?:after:)?(?:outline|border|ring
 const RAW_SEARCH_INPUT = /\btype\s*=\s*['"]search['"]/;
 const LEGACY_CARD = /\brounded-xl\b.*\bshadow-card\b|\bshadow-card\b.*\brounded-xl\b/;
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
-const SPLIT_MIDDOT = /\.split\(\s*['"]\s*·\s*['"]\s*\)/;
+const SPLIT_MIDDOT = /\.split\(\s*['"]\s*·\s*['"]\s*\)/g;
 const SEARCH_PRIMITIVES = new Set(['ui/Controls.tsx', 'SearchFilter.tsx']);
 const SKIP_FILES = new Set(['test-harness.ts', 'setup.ts']);
 
@@ -29,7 +29,7 @@ function scanLine(rel: string, line: string, lineNo: number, file: string, out: 
   if (RAW_SEARCH_INPUT.test(line) && !SEARCH_PRIMITIVES.has(rel)) {
     out.push({ file, line: lineNo, message: 'raw type="search" input (use SearchBar or SearchFilter from src/ui/)' });
   }
-  if (line.includes('·') && !COMMENT_LINE.test(line) && !SPLIT_MIDDOT.test(line)) {
+  if (!COMMENT_LINE.test(line) && line.replace(SPLIT_MIDDOT, '').includes('·')) {
     out.push({ file, line: lineNo, message: 'middot-joined metadata (show one fact per line, move detail to a title tooltip, or separate with layout slots)' });
   }
   if (rel.startsWith('ui/')) {
