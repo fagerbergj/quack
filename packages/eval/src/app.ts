@@ -204,11 +204,21 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     return buildDashboard(runs, trialsByRun, caseTitles, prefs, { datasetId, suiteId, track });
   }
 
-  async function listCandidateModelKeys(): Promise<string[]> {
+  const NON_EVAL_MODEL_RE = /(embed|asr|diariz|whisper|transcrib)/i;
+
+  async function listActiveModelKeys(track: EvalTrack = 'agent'): Promise<string[]> {
     const { models } = await listModels();
     return models
-      .filter((m) => m.provider !== 'clef' && m.api !== 'systemone' && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId))
+      .filter((m) => {
+        if (NON_EVAL_MODEL_RE.test(m.modelId)) return false;
+        if (track === 'agent' && (m.provider === 'clef' || m.api === 'systemone' || /^clef\b/i.test(m.modelId))) return false;
+        return true;
+      })
       .map((m) => `${m.provider}/${m.modelId}`);
+  }
+
+  async function listCandidateModelKeys(): Promise<string[]> {
+    return listActiveModelKeys('agent');
   }
 
   async function buildLeaderboardView(url: URL) {
@@ -225,16 +235,17 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const datasetId = url.searchParams.get('datasetId') ?? undefined;
     const includeUnrated = url.searchParams.get('includeUnrated') !== 'false';
     const freshOnly = url.searchParams.get('freshOnly') === 'true';
+    const includeRetired = url.searchParams.get('includeRetired') === 'true' || Boolean(matrixId);
     const suites = store.listSuites();
     const runs = store.listRuns({ track: rawTrack, limit: 500 }).filter((r) => r.status === 'completed' || r.status === 'failed');
     const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
     const prefs = store.listPreferences();
     const latestVersionByDataset = new Map(store.listDatasets().map((d) => [d.id, Math.max(1, d.latestVersion)]));
-    const candidateKeys = await listCandidateModelKeys();
-    const activeModels = candidateKeys.length > 0 ? new Set(candidateKeys) : undefined;
+    const activeKeys = await listActiveModelKeys(rawTrack);
+    const activeModels = activeKeys.length > 0 ? new Set(activeKeys) : undefined;
     return buildLeaderboard(suites, runs, trialsByRun, prefs, {
       track: rawTrack, mode: rawMode, suiteId, matrixId, datasetId,
-      sortBy: rawSort as LeaderboardSortBy, includeUnrated, freshOnly, latestVersionByDataset, activeModels, now,
+      sortBy: rawSort as LeaderboardSortBy, includeUnrated, freshOnly, includeRetired, latestVersionByDataset, activeModels, now,
     });
   }
 

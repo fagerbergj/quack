@@ -352,10 +352,10 @@ function CrossSuiteMatrix({ models, suites, onOpenSuite }: {
   );
 }
 
-function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, onMode, onSortBy, onFreshOnly, onMinVotesOnly }: {
-  open: boolean; mode: LeaderboardMode; sortBy: SortKey; freshOnly: boolean; minVotesOnly: boolean;
+function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, includeRetired, onMode, onSortBy, onFreshOnly, onMinVotesOnly, onIncludeRetired }: {
+  open: boolean; mode: LeaderboardMode; sortBy: SortKey; freshOnly: boolean; minVotesOnly: boolean; includeRetired: boolean;
   onMode: (m: LeaderboardMode) => void; onSortBy: (s: SortKey) => void;
-  onFreshOnly: (v: boolean) => void; onMinVotesOnly: (v: boolean) => void;
+  onFreshOnly: (v: boolean) => void; onMinVotesOnly: (v: boolean) => void; onIncludeRetired: (v: boolean) => void;
 }) {
   if (open) {
     return (
@@ -384,16 +384,23 @@ function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, o
           <input type="checkbox" checked={minVotesOnly} onChange={(e) => onMinVotesOnly(e.target.checked)} />
           <span>Only rated models (5+ votes)</span>
         </label>
+        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+          <input type="checkbox" checked={includeRetired} onChange={(e) => onIncludeRetired(e.target.checked)} />
+          <span>Include retired models</span>
+        </label>
       </div>
     );
   }
-  if (mode === 'latest' && sortBy === 'rank' && !freshOnly && !minVotesOnly) return null;
+  const chips: Array<{ label: string; clear: () => void }> = [];
+  if (mode !== 'latest') chips.push({ label: 'Best run', clear: () => onMode('latest') });
+  if (sortBy !== 'rank') chips.push({ label: `Sort: ${SORT_LABELS[sortBy]}`, clear: () => onSortBy('rank') });
+  if (freshOnly) chips.push({ label: 'Latest suite versions only', clear: () => onFreshOnly(false) });
+  if (minVotesOnly) chips.push({ label: '5+ votes only', clear: () => onMinVotesOnly(false) });
+  if (includeRetired) chips.push({ label: 'Including retired', clear: () => onIncludeRetired(false) });
+  if (chips.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {mode !== 'latest' && <FilterChip label="Best run" onRemove={() => onMode('latest')} />}
-      {sortBy !== 'rank' && <FilterChip label={`Sort: ${SORT_LABELS[sortBy]}`} onRemove={() => onSortBy('rank')} />}
-      {freshOnly && <FilterChip label="Latest suite versions only" onRemove={() => onFreshOnly(false)} />}
-      {minVotesOnly && <FilterChip label="5+ votes only" onRemove={() => onMinVotesOnly(false)} />}
+      {chips.map((c) => <FilterChip key={c.label} label={c.label} onRemove={c.clear} />)}
     </div>
   );
 }
@@ -410,11 +417,12 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
   const [sortBy, setSortBy] = useState<SortKey>('rank');
   const [freshOnly, setFreshOnly] = useState(false);
   const [minVotesOnly, setMinVotesOnly] = useState(false);
+  const [includeRetired, setIncludeRetired] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
 
   const { data, error: loadError } = useLoad(
-    () => getLeaderboard({ track, mode, ...(freshOnly && { freshOnly: true }), ...(minVotesOnly && { includeUnrated: false }) }),
-    [track, mode, freshOnly, minVotesOnly],
+    () => getLeaderboard({ track, mode, ...(freshOnly && { freshOnly: true }), ...(minVotesOnly && { includeUnrated: false }), ...(includeRetired && { includeRetired: true }) }),
+    [track, mode, freshOnly, minVotesOnly, includeRetired],
     EMPTY,
   );
 
@@ -425,7 +433,7 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
     .filter((m) => !search || m.modelLabel.toLowerCase().includes(search.toLowerCase()))
     .map((row) => ({ row, entry: entryMap.get(row.modelKey) ?? entryFromLegacyRow(row) }));
   const sorted = sortEntries(combined, sortBy);
-  const activeFilterCount = Number(mode !== 'latest') + Number(sortBy !== 'rank') + Number(freshOnly) + Number(minVotesOnly);
+  const activeFilterCount = Number(mode !== 'latest') + Number(sortBy !== 'rank') + Number(freshOnly) + Number(minVotesOnly) + Number(includeRetired);
 
   const staleCells = (data.freshnessSummary?.stale ?? 0) + (data.freshnessSummary?.missing ?? 0);
   const staleModelCount = combined.filter(({ entry }) => entry.configured !== false && entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
@@ -449,8 +457,8 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
           }
         />
         <LeaderboardFilterPanel
-          open={filtersOpen} mode={mode} sortBy={sortBy} freshOnly={freshOnly} minVotesOnly={minVotesOnly}
-          onMode={setMode} onSortBy={setSortBy} onFreshOnly={setFreshOnly} onMinVotesOnly={setMinVotesOnly}
+          open={filtersOpen} mode={mode} sortBy={sortBy} freshOnly={freshOnly} minVotesOnly={minVotesOnly} includeRetired={includeRetired}
+          onMode={setMode} onSortBy={setSortBy} onFreshOnly={setFreshOnly} onMinVotesOnly={setMinVotesOnly} onIncludeRetired={setIncludeRetired}
         />
       </div>
 

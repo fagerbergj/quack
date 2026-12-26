@@ -311,8 +311,10 @@ export type LeaderboardOptions = {
   sortBy?: LeaderboardSortBy;
   includeUnrated?: boolean;
   freshOnly?: boolean;
+  /** When false (default) and activeModels is non-empty, retired/unconfigured models are omitted from leaderboard rows. */
+  includeRetired?: boolean;
   latestVersionByDataset?: Map<string, number>;
-  /** Active configured candidate model keys (`provider/modelId`); when non-empty, freshnessSummary ignores retired models. */
+  /** Active configured candidate model keys (`provider/modelId`); scopes default rows and freshnessSummary to hosted models. */
   activeModels?: ReadonlySet<string>;
   now?: () => Date;
 };
@@ -347,6 +349,8 @@ export function buildLeaderboard(
   const sortBy: LeaderboardSortBy = opts.sortBy ?? 'correctness';
   const includeUnrated = opts.includeUnrated ?? true;
   const freshOnly = opts.freshOnly ?? false;
+  const includeRetired = opts.includeRetired ?? false;
+  const active = opts.activeModels && opts.activeModels.size > 0 ? opts.activeModels : undefined;
 
   const trackSuites = allSuites
     .filter((s) => s.track === track && (!opts.suiteId || s.id === opts.suiteId) && (!opts.datasetId || s.datasetId === opts.datasetId))
@@ -370,8 +374,10 @@ export function buildLeaderboard(
   const built = [...picksByModel.entries()].map(([mk, picks]) =>
     buildModelSummary(mk, picks, trackSuites, latestVerBySuite, humanRatings.get(mk), judgeSignalOf(mk, judgeRatings.get(mk), tasteJudgeOnly, runModel), freshOnly),
   );
-  const entries = built.map((b) => b.entry).filter((e) => includeUnrated || !e.preference.provisional);
-  const aggFreshness = applyConfiguredFreshness(entries, opts.activeModels);
+  const entries = built
+    .map((b) => b.entry)
+    .filter((e) => (includeUnrated || !e.preference.provisional) && (includeRetired || !active || active.has(e.modelId)));
+  const aggFreshness = applyConfiguredFreshness(entries, active);
   sortEntries(entries, sortBy, trackSuites.length);
   for (const e of entries) {
     const dom = entries.filter((o) => o.modelId !== e.modelId && dominatesOnPillars(o, e)).map((o) => o.modelId);

@@ -191,7 +191,7 @@ test('GET /leaderboard validates mode and returns cross-suite summary', async ()
   await app.stop();
 });
 
-test('buildLeaderboard scopes freshnessSummary to activeModels and excludes decision/embed/retired models', () => {
+test('buildLeaderboard hides retired models by default and restores them with includeRetired while scoping freshnessSummary', () => {
   const suites = [suite('s1', 'coding-core', 'ds-1'), suite('s2', 'vision-ui-core', 'ds-2')];
   const runs: EvalRun[] = [
     { ...agentRun('r-active-1', 's1', 'ds-1', 'muse-glimmer-1.5', '2026-12-24T01:00:00Z'), datasetVersion: 2 },
@@ -206,20 +206,30 @@ test('buildLeaderboard scopes freshnessSummary to activeModels and excludes deci
   ]);
   const latestVersionByDataset = new Map([['ds-1', 2], ['ds-2', 2]]);
 
-  const lb = buildLeaderboard(suites, runs, trials, [], {
+  // Default (includeRetired=false): only actively hosted models appear on the leaderboard.
+  const activeOnly = buildLeaderboard(suites, runs, trials, [], {
     track: 'agent',
     mode: 'latest',
     latestVersionByDataset,
     activeModels: new Set(['local/muse-glimmer-1.5']),
   });
+  assert.deepEqual(activeOnly.entries.map((e) => e.modelId), ['local/muse-glimmer-1.5']);
+  assert.deepEqual(activeOnly.models.map((m) => m.modelKey), ['local/muse-glimmer-1.5']);
+  assert.equal(activeOnly.entries[0]!.configured, true);
+  assert.deepEqual(activeOnly.freshnessSummary, { current: 2, stale: 0, missing: 0, total: 2 });
 
-  // Retired model still appears for historical comparison, tagged configured: false, and does not dirty freshnessSummary.
-  assert.equal(lb.entries.length, 2);
-  const active = lb.entries.find((e) => e.modelId === 'local/muse-glimmer-1.5')!;
-  const retired = lb.entries.find((e) => e.modelId === 'local/hy4-flash')!;
-  assert.equal(active.configured, true);
+  // Opt-in includeRetired=true: retired model reappears tagged configured: false without dirtying freshnessSummary.
+  const withRetired = buildLeaderboard(suites, runs, trials, [], {
+    track: 'agent',
+    mode: 'latest',
+    includeRetired: true,
+    latestVersionByDataset,
+    activeModels: new Set(['local/muse-glimmer-1.5']),
+  });
+  assert.equal(withRetired.entries.length, 2);
+  const retired = withRetired.entries.find((e) => e.modelId === 'local/hy4-flash')!;
   assert.equal(retired.configured, false);
   assert.equal(retired.freshnessSummary.stale, 1);
   assert.equal(retired.freshnessSummary.missing, 1);
-  assert.deepEqual(lb.freshnessSummary, { current: 2, stale: 0, missing: 0, total: 2 });
+  assert.deepEqual(withRetired.freshnessSummary, { current: 2, stale: 0, missing: 0, total: 2 });
 });
