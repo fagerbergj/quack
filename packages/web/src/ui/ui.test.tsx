@@ -25,6 +25,19 @@ describe('ui primitives', () => {
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
+  test('ActionMenu skips disabled items when focusing on open', () => {
+    render(
+      <ActionMenu label="Item actions">
+        <MenuItem disabled onSelect={() => {}}>Busy</MenuItem>
+        <MenuItem disabled href="#/blocked">Blocked link</MenuItem>
+        <MenuItem onSelect={() => {}}>Active</MenuItem>
+      </ActionMenu>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Item actions' }));
+    expect(screen.getByRole('menuitem', { name: 'Active' })).toHaveFocus();
+    expect(screen.getByRole('menuitem', { name: 'Blocked link' })).not.toHaveAttribute('href');
+  });
+
   test('Segmented, ToggleChip, Meter, Badge, EmptyState, and UndoBanner preserve a11y semantics', () => {
     const onChange = vi.fn();
     const onToggle = vi.fn();
