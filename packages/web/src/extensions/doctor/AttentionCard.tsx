@@ -1,3 +1,4 @@
+import { Button, IconButton } from '../../ui/index.ts';
 import {
   GROUP_LABELS,
   groupLabelForSignal,
@@ -76,21 +77,21 @@ function DiagnosisCallout({ diagnosis, subjectName, onViewCheckup }: {
   );
 }
 
-function EvidenceChips({ items }: { items?: EvidenceItem[] }) {
+function EvidenceList({ items }: { items?: EvidenceItem[] }) {
   if (!items || items.length === 0) return null;
   return (
-    <div aria-label="Evidence" className="mt-2.5 flex flex-wrap gap-1.5">
+    <dl aria-label="Evidence" className="mt-3 mb-0 divide-y divide-line rounded-xl border border-line bg-soft/45 px-3">
       {items.map((e, i) => (
-        <span
-          key={`${e.label}-${i}`}
-          className="rounded-full border border-line bg-soft px-2.5 py-0.5 text-xs tabular-nums text-ink-2"
-        >
-          {`${e.label}: ${e.value}`}
-        </span>
+        <div key={`${e.label}-${i}`} className="flex items-baseline justify-between gap-3 py-1.5 text-xs">
+          <dt className="min-w-0 truncate text-muted">{e.label}</dt>
+          <dd className="m-0 flex-none font-medium tabular-nums text-ink">{e.value}</dd>
+        </div>
       ))}
-    </div>
+    </dl>
   );
 }
+
+const PRIMARY_LINK_CLS = 'focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border-0 bg-ink px-3.5 text-[13.5px] font-semibold text-on-ink no-underline transition hover:bg-ink-2 sm:min-h-[34px] sm:text-[13px]';
 
 function PrimaryActionControl({ action, onCleanup, onRetest, onFixPr }: {
   action: Action;
@@ -98,36 +99,24 @@ function PrimaryActionControl({ action, onCleanup, onRetest, onFixPr }: {
   onRetest: (checkId: string) => void;
   onFixPr: (action: Action) => void;
 }) {
-  const cls = 'focus-ring inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-[9px] bg-accent px-3.5 py-2 text-[13.5px] font-semibold text-on-ink no-underline transition hover:brightness-105';
   if (action.type === 'open_settings' && action.settingsPath?.startsWith('#/')) {
     return (
-      <a href={action.settingsPath} title={action.settingsPath} className={cls}>
+      <a href={action.settingsPath} title={action.settingsPath} className={PRIMARY_LINK_CLS}>
         <PrimaryActionIcon type={action.type} />
         <span>{action.label}</span>
       </a>
     );
   }
-  if (action.type === 'cleanup') {
-    return (
-      <button type="button" onClick={() => onCleanup(action.checkId ?? 'runtime.disk')} className={cls}>
-        <PrimaryActionIcon type="cleanup" />
-        <span>{action.label}</span>
-      </button>
-    );
-  }
-  if (action.type === 'retest' && action.checkId) {
-    return (
-      <button type="button" onClick={() => onRetest(action.checkId!)} className={cls}>
-        <PrimaryActionIcon type="retest" />
-        <span>{action.label}</span>
-      </button>
-    );
-  }
+  const onClick = action.type === 'cleanup'
+    ? () => onCleanup(action.checkId ?? 'runtime.disk')
+    : action.type === 'retest' && action.checkId
+      ? () => onRetest(action.checkId!)
+      : () => onFixPr(action);
   return (
-    <button type="button" onClick={() => onFixPr(action)} className={cls}>
+    <Button variant="primary" size="md" onClick={onClick}>
       <PrimaryActionIcon type={action.type} />
       <span>{action.label}</span>
-    </button>
+    </Button>
   );
 }
 
@@ -144,37 +133,25 @@ export function CheckAttentionCard({ check, busy, onRetest, onCleanup, onFixPr, 
   const primary = check.actions[0];
   return (
     <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
-            {check.name}
-          </p>
-          <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">
-            {GROUP_LABELS[check.group]}
-          </span>
-        </div>
-        <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${isFailing ? 'text-danger' : 'text-warning'}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span title={GROUP_LABELS[check.group]} className="truncate text-xs font-medium text-muted">
+          {check.name}
+        </span>
+        <span className={`inline-flex flex-none items-center gap-1.5 text-xs font-semibold ${isFailing ? 'text-danger' : 'text-warning'}`}>
           <span className={`h-2 w-2 rounded-full ${isFailing ? 'bg-danger' : 'bg-warning'}`} aria-hidden="true" />
           {isFailing ? 'Failing' : 'Warning'}
         </span>
       </div>
-      <h3 className="mt-2 mb-1 font-sans text-[16.5px] font-semibold leading-snug text-ink">{check.title}</h3>
-      {check.whyItMatters && <p className="m-0 text-[14px] leading-relaxed text-ink-2">{check.whyItMatters}</p>}
-      <EvidenceChips items={check.evidence} />
+      <h3 className="mt-1.5 mb-1 font-sans text-[16px] font-semibold leading-snug text-ink">{check.title}</h3>
+      {check.whyItMatters && <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">{check.whyItMatters}</p>}
+      <EvidenceList items={check.evidence} />
       {check.diagnosis && <DiagnosisCallout diagnosis={check.diagnosis} subjectName={check.name} onViewCheckup={onViewCheckup} />}
-      <div className="mt-3.5 flex flex-wrap items-center gap-2">
+      <div className="mt-3.5 flex items-center gap-2">
         {primary && <PrimaryActionControl action={primary} onCleanup={onCleanup} onRetest={onRetest} onFixPr={onFixPr} />}
         <span className="flex-1" />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onRetest(check.id)}
-          aria-label={`Retest ${check.name}`}
-          title="Retest"
-          className="focus-ring inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-[9px] border border-line bg-surface text-ink-2 transition hover:bg-soft disabled:cursor-default disabled:opacity-55"
-        >
+        <IconButton label={`Retest ${check.name}`} title="Retest" size="sm" disabled={busy} onClick={() => onRetest(check.id)}>
           <RefreshIcon spin={busy} />
-        </button>
+        </IconButton>
       </div>
     </article>
   );
@@ -194,40 +171,28 @@ export function SignalAttentionCard({ signal, busy, onDismiss, onFixPr, onViewCh
   const lastSeen = `Last seen ${relativeTime(signal.lastSeenAt)}`;
   return (
     <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <p className="m-0 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">
-            {signal.source}
-          </p>
-          <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">
-            {groupLabelForSignal(signal)}
-          </span>
-        </div>
-        <span className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${isCritical ? 'text-danger' : 'text-warning'}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span title={groupLabelForSignal(signal)} className="truncate text-xs font-medium text-muted">
+          {signal.source}
+        </span>
+        <span className={`inline-flex flex-none items-center gap-1.5 text-xs font-semibold ${isCritical ? 'text-danger' : 'text-warning'}`}>
           <span className={`h-2 w-2 rounded-full ${isCritical ? 'bg-danger' : 'bg-warning'}`} aria-hidden="true" />
           {isCritical ? 'Critical signal' : 'Warning signal'}
         </span>
       </div>
-      <h3 className="mt-2 mb-1 font-sans text-[16.5px] font-semibold leading-snug text-ink">{signal.title}</h3>
-      <p className="m-0 text-[14px] leading-relaxed text-ink-2">{signal.whyItMatters}</p>
-      <p title={seenCount} className="mt-2 mb-0 text-[13px] tabular-nums text-muted">{lastSeen}</p>
-      <EvidenceChips items={signal.evidence} />
+      <h3 className="mt-1.5 mb-1 font-sans text-[16px] font-semibold leading-snug text-ink">{signal.title}</h3>
+      <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">{signal.whyItMatters}</p>
+      <p title={seenCount} className="mt-1.5 mb-0 text-xs tabular-nums text-muted">{lastSeen}</p>
+      <EvidenceList items={signal.evidence} />
       {signal.diagnosis && <DiagnosisCallout diagnosis={signal.diagnosis} subjectName={signal.title} onViewCheckup={onViewCheckup} />}
-      <div className="mt-3.5 flex flex-wrap items-center gap-2">
+      <div className="mt-3.5 flex items-center gap-2">
         {primary && <PrimaryActionControl action={primary} onCleanup={() => {}} onRetest={() => {}} onFixPr={onFixPr} />}
         <span className="flex-1" />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => onDismiss(signal)}
-          aria-label={`Dismiss signal: ${signal.title}`}
-          title="Dismiss"
-          className="focus-ring inline-flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-[9px] border border-line bg-surface text-ink-2 transition hover:bg-soft disabled:cursor-default disabled:opacity-55"
-        >
+        <IconButton label={`Dismiss signal: ${signal.title}`} title="Dismiss" size="sm" disabled={busy} onClick={() => onDismiss(signal)}>
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             <path d="M6 6l12 12M18 6 6 18" />
           </svg>
-        </button>
+        </IconButton>
       </div>
     </article>
   );
