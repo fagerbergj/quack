@@ -132,7 +132,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(within(table).getByText('1522')).toBeInTheDocument();
 
     // Freshness banner opens Re-run baseline modal, starts job, and cancels cleanly.
-    expect(screen.getByText(/have stale or missing suite runs/i)).toBeInTheDocument();
+    expect(screen.getByText(/stale or missing suite runs/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Re-run baseline' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/1 run to start · 1 up to date skipped/i)).toBeInTheDocument();
@@ -619,7 +619,12 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     );
 
     // 3 hosted agent models (decision-clf systemone + qwen3-embed excluded): 1 current, 1 stale, 1 missing; best is model-a (never decision-clf).
-    expect(screen.getByText('1/3 current · 1 stale · 1 missing · best model-a · 5.0s')).toBeInTheDocument();
+    expect(screen.getByText('1/3 (1 stale, 1 missing) · model-a')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('1 suite has stale or missing runs');
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    // Row button enforces min-w-0 inside overflow-hidden list item so mobile pass rates never clip off-card.
+    const rowBtn = screen.getByRole('button', { name: /research-core/ });
+    expect(rowBtn.className).toContain('min-w-0');
+    expect(rowBtn.closest('li')?.className).toContain('overflow-hidden');
   });
 });

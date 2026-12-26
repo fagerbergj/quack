@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { listTargets } from '../../api.ts';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, IconButton, MenuDivider, MenuItem, PageHeader, Section, TabBar } from '../../ui/index.ts';
+import { ActionMenu, MenuDivider, MenuItem, Section, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
   getArenaProgress,
@@ -21,7 +21,6 @@ import { ArenaTab } from './ArenaTab.tsx';
 import { BaselineProgressBar, BaselineRefreshModal } from './BaselineRefreshModal.tsx';
 import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetsTab } from './DatasetsTab.tsx';
-import { plural } from './format.ts';
 import { LeaderboardTab } from './LeaderboardTab.tsx';
 import { RatesTab } from './RatesTab.tsx';
 import { ActiveComparison, LaunchForm, RunListCard, useRunActions, useWatchActiveRun } from './RunList.tsx';
@@ -109,8 +108,8 @@ function EvalHomeSheets({ sheet, data, onDone, onCancel, setError }: {
   return null;
 }
 
-function EvalHomeBody({ tab, data, search, actions, recentRuns, onTab, onNavigate, onOpenBaseline, onVoted, onTasteStale, setError }: {
-  tab: TopTab; data: Loaded; search: string; actions: ReturnType<typeof useRunActions>; recentRuns: EvalRun[];
+function EvalHomeBody({ tab, data, actions, recentRuns, onTab, onNavigate, onOpenBaseline, onVoted, onTasteStale, setError }: {
+  tab: TopTab; data: Loaded; actions: ReturnType<typeof useRunActions>; recentRuns: EvalRun[];
   onTab: (t: TopTab) => void; onNavigate: (v: View) => void; onOpenBaseline: (suiteId?: string) => void;
   onVoted: () => void; onTasteStale: (stale: boolean) => void; setError: (m: string) => void;
 }) {
@@ -118,7 +117,6 @@ function EvalHomeBody({ tab, data, search, actions, recentRuns, onTab, onNavigat
     return (
       <LeaderboardTab
         setError={setError}
-        search={search}
         onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })}
         onOpenArena={() => onTab('arena')}
         onOpenBaseline={() => onOpenBaseline()}
@@ -136,7 +134,7 @@ function EvalHomeBody({ tab, data, search, actions, recentRuns, onTab, onNavigat
         datasets={data.datasets}
         models={data.models}
         onOpen={(suiteId) => onNavigate({ kind: 'suite', suiteId })}
-        onRerunStale={(suiteId) => onOpenBaseline(suiteId)}
+        onRerunStale={() => onOpenBaseline()}
       />
       {recentRuns.length > 0 && (
         <Section
@@ -154,8 +152,6 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   tab: TopTab; onTab: (t: TopTab) => void; data: Loaded; reload: () => void; setError: (m: string) => void; onNavigate: (v: View) => void;
 }) {
   const [sheet, setSheet] = useState<Sheet>('none');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [search, setSearch] = useState('');
   const [baselineModal, setBaselineModal] = useState<{ open: boolean; suiteId?: string }>({ open: false });
   const [baselineJob, setBaselineJob] = useState<BaselineRefreshJob | null>(null);
   const [badgeTick, setBadgeTick] = useState(0);
@@ -165,8 +161,6 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   const actions = useRunActions(data.runs, reload, setError);
   const liveRuns = data.runs.filter((r) => r.status === 'running' || r.status === 'queued');
   const recentRuns = data.runs.filter((r) => r.status !== 'cancelled' && r.status !== 'running' && r.status !== 'queued').slice(0, RECENT_LIMIT);
-  const baselines = data.runs.filter((r) => r.isBaseline).length;
-  const lead = [plural(data.suites.length, 'suite'), baselines > 0 ? plural(baselines, 'baseline') : ''].filter(Boolean).join(' · ');
 
   const onMenuAction = (action: 'new-run' | 'new-suite' | 'matrix' | 'baseline' | 'runs' | 'datasets' | 'rates') => {
     setError('');
@@ -176,18 +170,8 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   };
 
   return (
-    <div className="flex flex-col gap-5">
-      <PageHeader
-        title="Evals"
-        lead={lead}
-        desktopOnlyTitle
-        actions={
-          <div className="flex items-center gap-1">
-            <IconButton label="Search and filter models" size="sm" onClick={() => (onTab('leaderboard'), setSearchOpen((v) => !v))}>⌕</IconButton>
-            <HomeMenu hasSuites={data.suites.length > 0} onAction={onMenuAction} />
-          </div>
-        }
-      />
+    <div className="flex flex-col gap-3.5">
+      <h1 className="m-0 hidden px-1 text-[20px] font-bold tracking-[-0.02em] text-ink lg:block">Evals</h1>
 
       <TabBar
         label="Eval view"
@@ -200,17 +184,8 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
           ['dashboards', 'Dashboards'],
         ]}
         onChange={onTab}
+        trailing={<HomeMenu hasSuites={data.suites.length > 0} onAction={onMenuAction} />}
       />
-
-      {searchOpen && tab === 'leaderboard' && (
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Filter models by name…"
-          aria-label="Filter models by name"
-          className="w-full max-w-xs rounded-xl border border-line bg-surface px-3 py-1.5 text-xs text-ink"
-        />
-      )}
 
       {baselineJob && <BaselineProgressBar job={baselineJob} onUpdated={setBaselineJob} onError={setError} />}
       <EvalHomeSheets sheet={sheet} data={data} onDone={() => (setSheet('none'), reload())} onCancel={() => setSheet('none')} setError={setError} />
@@ -223,7 +198,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
       )}
 
       <EvalHomeBody
-        tab={tab} data={data} search={search} actions={actions} recentRuns={recentRuns}
+        tab={tab} data={data} actions={actions} recentRuns={recentRuns}
         onTab={onTab} onNavigate={onNavigate} onOpenBaseline={(suiteId) => setBaselineModal({ open: true, suiteId })}
         onVoted={() => setBadgeTick((t) => t + 1)} onTasteStale={setTasteStale} setError={setError}
       />

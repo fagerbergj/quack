@@ -219,7 +219,7 @@ function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshA
     : agreement ? `${agreement.pairedCount} paired` : 'Not measured yet';
 
   return (
-    <details className="rounded-2xl border border-line bg-surface">
+    <details className="rounded-xl border border-line bg-surface shadow-card">
       <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-ink [&::-webkit-details-marker]:hidden">
         <span>Judge alignment</span>
         <span className="flex items-center gap-2 text-xs font-normal text-muted tabular-nums">

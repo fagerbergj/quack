@@ -86,6 +86,10 @@ describe('LeaderboardTab mobile rankings cards', () => {
     expect(second.getByText('Cache')).toBeInTheDocument();
     expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
 
+    // Mobile rankings stay calm: no per-card Arena buttons or thick pass-rate progress bars.
+    expect(within(mobileList).queryByRole('button', { name: 'Arena' })).toBeNull();
+    expect(within(mobileList).queryByRole('progressbar')).toBeNull();
+
     // Toggling Include retired models passes includeRetired=true to GET /apps/eval/leaderboard.
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
     fireEvent.click(screen.getByLabelText('Include retired models'));
