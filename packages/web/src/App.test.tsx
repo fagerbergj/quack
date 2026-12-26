@@ -1805,6 +1805,15 @@ test('Home shows what needs you and what is running, each linking to its session
   expect(screen.queryByText('Old work')).toBeNull();
 });
 
+test('Home shows a Home conversation card when home:main exists and omits standalone All sessions when idle', async () => {
+  routes['GET /sessions'] = { sessions: [sess('home:main', { title: 'quack', lastActivity: '2026-04-12T10:00:00.000Z' })] };
+  phoneAt('#/');
+  render(<App />);
+  const homeLink = await screen.findByRole('link', { name: /Home conversation/ });
+  expect(homeLink).toHaveAttribute('href', '#/s/home%3Amain');
+  expect(screen.queryByRole('link', { name: 'All sessions' })).toBeNull();
+});
+
 test('an approval with a summary reads in plain words and keeps the raw call behind Details', async () => {
   routes['GET /sessions'] = { sessions: [waiting('home:h1', { title: 'Waivers', state: 'running' })] };
   routes['GET /asks'] = { asks: [ask('home:h1', 'a', { toolCall: { tool: 'start', args: { summary: 'Process waivers for week 9' } } })] };

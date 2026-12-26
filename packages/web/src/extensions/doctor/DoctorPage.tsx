@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PageHeader } from '../../ui/index.ts';
+import { Button, PageHeader } from '../../ui/index.ts';
 import {
   createDoctorCheckup,
   createDoctorRun,
@@ -89,28 +89,18 @@ function TopStatusBar({ snapshot, initializing, runningChecks, runningCheckup, o
           {snapshot && <p className="m-0 text-[13px] whitespace-nowrap text-muted">{`Checked ${relativeTime(snapshot.checkedAt)}`}</p>}
         </div>
         <div className="flex w-full flex-none gap-2 sm:w-auto">
-          <button
-            type="button"
-            disabled={runningChecks}
-            onClick={onRunChecks}
-            className="focus-ring inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-2 rounded-[9px] border border-line bg-surface px-3 text-sm font-semibold text-ink hover:bg-soft disabled:cursor-default disabled:opacity-55 sm:flex-none"
-          >
+          <Button variant="secondary" size="md" disabled={runningChecks} onClick={onRunChecks} className="flex-1 sm:flex-none">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={runningChecks ? 'animate-spin' : ''}>
               <path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" />
             </svg>
             <span>Run checks</span>
-          </button>
-          <button
-            type="button"
-            disabled={runningCheckup || !snapshot}
-            onClick={onStartCheckup}
-            className="focus-ring inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-2 rounded-[9px] border border-line bg-surface px-3 text-sm font-semibold text-ink hover:bg-soft disabled:cursor-default disabled:opacity-55 sm:flex-none"
-          >
+          </Button>
+          <Button variant="secondary" size="md" disabled={runningCheckup || !snapshot} onClick={onStartCheckup} className="flex-1 sm:flex-none">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M3 12h4l2.5-6 4 12 2.5-6h5" />
             </svg>
             <span>Checkup</span>
-          </button>
+          </Button>
         </div>
       </section>
       {(runningChecks || runningCheckup) && (

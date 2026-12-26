@@ -11,6 +11,7 @@ import { age, group, pendingInput, type Row } from './sessions.ts';
 import { composerKeyDown } from './composer.ts';
 import { composeDraft, usePaste } from './paste.ts';
 import { PasteTray } from './PasteTray.tsx';
+import { IconTile } from './ui/index.ts';
 
 const HOME_AGENT = 'quack';
 // The one standing conversation; every Home send lands in it.
@@ -118,17 +119,40 @@ function Running({ rows, now }: { rows: Row[]; now: number }) {
   );
 }
 
+function HomeConversationCard({ row, now }: { row: Row; now: number }) {
+  const l = look(row);
+  const subtitle = l.wait ? <Waiting w={l.wait} /> : l.line;
+  const ts = row.lastActivity ?? row.createdAt;
+  return (
+    <a
+      href={`#/s/${encodeURIComponent(HOME_KEY)}`}
+      className="focus-ring flex min-h-14 items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-ink no-underline shadow-card transition hover:bg-soft"
+    >
+      <IconTile tone={row.state === 'running' ? 'accent' : 'neutral'} aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+        </svg>
+      </IconTile>
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="truncate text-[14.5px] font-semibold">Home conversation</span>
+        {subtitle && <span className="truncate text-[12.5px] text-muted">{subtitle}</span>}
+      </span>
+      <time dateTime={ts} className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">{age(ts, now)}</time>
+      <span aria-hidden="true" className="text-muted">›</span>
+    </a>
+  );
+}
+
 export function Home({ rows, error, now, reload }: { rows: Row[] | undefined; error: string; now: number; reload: () => void }) {
   const g = group(rows ?? []);
-  const hasHome = Boolean(rows?.some((r) => r.key === HOME_KEY));
+  const homeRow = rows?.find((r) => r.key === HOME_KEY);
   return (
-    <div className="mx-auto flex w-full max-w-[640px] flex-col gap-6 px-4 py-6 lg:py-12">
-      <Ask failed={g.needs.some((r) => r.failures.length > 0)} hasHome={hasHome} />
-      {hasHome && <a href={`#/s/${encodeURIComponent(HOME_KEY)}`} className="grid min-h-11 place-items-center self-start text-[13.5px] text-link no-underline">Open conversation</a>}
+    <div className="mx-auto flex w-full max-w-[640px] flex-col gap-5 px-4 py-6 lg:py-12">
+      <Ask failed={g.needs.some((r) => r.failures.length > 0)} hasHome={Boolean(homeRow)} />
+      {homeRow && <HomeConversationCard row={homeRow} now={now} />}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       <Needs rows={rows ?? []} now={now} reload={reload} />
       <Running rows={g.running} now={now} />
-      {rows && !g.running.length && <a href="#/sessions" className="grid min-h-11 lg:hidden place-items-center self-start text-[13.5px] text-link no-underline">All sessions</a>}
     </div>
   );
 }
