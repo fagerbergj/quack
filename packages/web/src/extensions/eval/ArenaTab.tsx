@@ -63,7 +63,7 @@ function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplay
   const prompt = pair.prompt ?? '';
   const isLong = prompt.length > 160;
   return (
-    <div className="rounded-2xl border border-line bg-surface px-4 py-3">
+    <div className="rounded-xl border border-line bg-surface px-4 py-3 shadow-card">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         <span className="font-semibold text-ink">{suiteName}</span>
         {focus.topic && <span className="text-muted">· {focus.topic}</span>}
@@ -114,7 +114,7 @@ function SidePanel({ label, side, revealedModel, focusSide, displayMode, viewpor
   sourceText?: string; hiddenOnMobile: boolean;
 }) {
   return (
-    <article className={`overflow-hidden rounded-2xl border border-line bg-surface ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
+    <article className={`overflow-hidden rounded-xl border border-line bg-surface shadow-card ${hiddenOnMobile ? 'hidden sm:block' : 'block'}`}>
       <div className="flex items-center gap-2 border-b border-line bg-soft/60 px-4 py-2 text-xs">
         <strong className="text-ink">Model {label}{revealedModel ? ` · ${revealedModel}` : ''}</strong>
         {revealedModel && <Badge tone="accent">Revealed</Badge>}

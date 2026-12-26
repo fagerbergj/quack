@@ -86,6 +86,13 @@ describe('LeaderboardTab mobile rankings cards', () => {
     expect(second.getByText('Cache')).toBeInTheDocument();
     expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
 
+    // Mobile rankings stay calm: no per-card Arena buttons, progress bars, or timeout/cost badge noise; only one model gets Fastest.
+    expect(within(mobileList).queryByRole('button', { name: 'Arena' })).toBeNull();
+    expect(within(mobileList).queryByRole('progressbar')).toBeNull();
+    expect(within(mobileList).getAllByText('Fastest')).toHaveLength(1);
+    expect(within(mobileList).queryByText(/timeout/i)).toBeNull();
+    expect(within(mobileList).queryByText('Best $/task')).toBeNull();
+
     // Toggling Include retired models passes includeRetired=true to GET /apps/eval/leaderboard.
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
     fireEvent.click(screen.getByLabelText('Include retired models'));

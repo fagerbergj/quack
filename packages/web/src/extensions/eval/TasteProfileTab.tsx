@@ -174,6 +174,13 @@ function JudgeComparisonBoxes({ agreement }: { agreement: ComparisonAgreement | 
   );
 }
 
+function agreementQuality(obs: number | null | undefined, kappa: number | null | undefined, paired: number): { label: string; cls: string } {
+  if (obs == null || paired === 0) return { label: 'Not measured yet', cls: 'text-muted' };
+  if (obs >= 0.75 && (kappa == null || kappa >= 0.5)) return { label: `Strong · ${fmtPct(obs)}`, cls: 'text-success' };
+  if (obs >= 0.55 && (kappa == null || kappa >= 0.25)) return { label: `Moderate · ${fmtPct(obs)}`, cls: 'text-ink-2' };
+  return { label: `Poor · ${fmtPct(obs)}`, cls: 'text-danger' };
+}
+
 function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshAgreement, onError }: {
   profile: TasteProfile | null;
   models: DeploymentModelRow[];
@@ -214,17 +221,19 @@ function JudgeAlignmentDisclosure({ profile, models, runs, agreement, onRefreshA
   const tc = agreement?.tasteComparison;
   const alignObs = tc?.withTaste?.observedAgreement ?? agreement?.observedAgreement;
   const alignKappa = tc?.withTaste?.kappa ?? agreement?.kappa;
-  const summaryMeta = alignObs != null
-    ? `${fmtPct(alignObs)} match${alignKappa != null ? ` · κ ${alignKappa.toFixed(2)}` : ''}`
-    : agreement ? `${agreement.pairedCount} paired` : 'Not measured yet';
+  const paired = tc?.withTaste?.pairedCount ?? agreement?.pairedCount ?? 0;
+  const quality = agreementQuality(alignObs, alignKappa, paired);
 
   return (
-    <details className="rounded-2xl border border-line bg-surface">
-      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 text-sm font-medium text-ink [&::-webkit-details-marker]:hidden">
-        <span>Judge alignment</span>
-        <span className="flex items-center gap-2 text-xs font-normal text-muted tabular-nums">
-          <span>{summaryMeta}</span>
-          <span aria-hidden="true">›</span>
+    <details className="rounded-xl border border-line bg-surface shadow-card">
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 px-4 py-3 [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="block text-sm font-medium text-ink">AI judge agreement</span>
+          <span className="block text-xs text-muted">How often the AI judge matches your Arena votes</span>
+        </span>
+        <span className="flex flex-none items-center gap-2 text-xs tabular-nums">
+          <span className={`font-medium ${quality.cls}`}>{quality.label}</span>
+          <span aria-hidden="true" className="text-muted">›</span>
         </span>
       </summary>
       <div className="border-t border-line px-4 pt-3 pb-4">
