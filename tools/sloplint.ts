@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript-compiler';
 import { baseSources, cycleFindings } from './cycles.ts';
+import { designLintFindings } from './design-lint.ts';
 import { clones, MIN_TOKENS } from './dupl.ts';
 import { tangleFindings } from './tangles.ts';
 
@@ -142,6 +143,9 @@ function run(mode: string, ref: string | undefined): number {
   for (const c of clones(tree, files)) findings.push({ rel: c.file, line: c.line, message: `lines ${c.line}-${c.endLine} duplicate ${relative(process.cwd(), join(root, c.other))}:${c.otherLine} (${MIN_TOKENS}+ tokens)` });
   const base = mode === 'repo' ? { sources: new Map<string, string>(), moved: new Map<string, string>() } : baseSources(root, ref!, tree, linted);
   for (const c of [...cycleFindings(base, tree), ...tangleFindings(base, tree)]) findings.push({ rel: c.file, line: c.line, message: c.message });
+  const designFiles = new Map([...files.keys()].map((rel) => [rel, tree.get(rel)!]));
+  const checkCss = mode === 'repo' || touched.has('packages/web/src/index.css');
+  for (const d of designLintFindings(root, designFiles, checkCss)) findings.push({ rel: d.file, line: d.line, message: d.message });
   for (const f of findings) console.log(`${relative(process.cwd(), join(root, f.rel))}:${f.line}: ${f.message}`);
   if (findings.length === 0) console.log('sloplint: ok');
   return Math.min(findings.length, 1);
