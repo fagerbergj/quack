@@ -77,7 +77,7 @@ export const nodeStorageFs: StorageFs = {
   async stat(path) {
     try {
       const s = await lstat(path);
-      return { size: s.size, mtimeMs: s.mtimeMs, isDirectory: s.isDirectory() };
+      return { size: s.size, mtimeMs: Math.trunc(s.mtimeMs), isDirectory: s.isDirectory() };
     } catch {
       return undefined;
     }
@@ -132,14 +132,14 @@ function selectShallowChildNames(entries: readonly DirEntry[]): string[] {
 async function shallowNewestMtimeMs(fs: StorageFs, path: string, prefetchedEntries?: readonly DirEntry[]): Promise<number> {
   const st = await fs.stat(path);
   if (!st) return 0;
-  if (!st.isDirectory) return st.mtimeMs;
+  if (!st.isDirectory) return Math.trunc(st.mtimeMs);
   const entries = prefetchedEntries ?? await fs.readdir(path);
   const childStats = await Promise.all(selectShallowChildNames(entries).map((name) => fs.stat(join(path, name))));
   let newest = st.mtimeMs;
   for (const child of childStats) {
     if (child && child.mtimeMs > newest) newest = child.mtimeMs;
   }
-  return newest;
+  return Math.trunc(newest);
 }
 
 async function measureTreeBytes(fs: StorageFs, path: string): Promise<number> {
@@ -410,7 +410,7 @@ function resolveTargetForCleanup(
 function fingerprintChanged(bytes: number, mtimeMs: number, expected?: { bytes: number; mtimeMs: number }): boolean {
   if (bytes === 0) return true;
   if (!expected) return false;
-  return bytes !== expected.bytes || (expected.mtimeMs > 0 && mtimeMs !== expected.mtimeMs);
+  return bytes !== expected.bytes || (expected.mtimeMs > 0 && Math.trunc(mtimeMs) !== Math.trunc(expected.mtimeMs));
 }
 
 /** Manages short-lived 2-step storage cleanup previews with expiry, staleness, and active-session guards. */
