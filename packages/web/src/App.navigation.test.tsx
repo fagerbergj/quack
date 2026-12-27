@@ -34,7 +34,7 @@ test('api and ws urls resolve under a /v1/ page path', async () => {
 test('the rail links every area and marks the current one', async () => {
   render(<App />);
   const rail = screen.getAllByRole('navigation', { name: 'Main' })[0]!;
-  expect(within(rail).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/', '#/sessions', '#/artifacts', '#/sleeper', '#/agents', '#/remarkable', '#/automations', '#/contracts', '#/mockups', '#/news', '#/evals', '#/memory', '#/google', '#/doctor', '#/settings']);
+  expect(within(rail).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/', '#/sessions', '#/artifacts', '#/sleeper', '#/agents', '#/remarkable', '#/automations', '#/contracts', '#/mockups', '#/news', '#/evals', '#/memory', '#/google', '#/doctor', '#/homelab', '#/settings']);
   expect(within(rail).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
   await userEvent.click(within(rail).getByRole('link', { name: 'Artifacts' }));
   expect(within(rail).getByRole('link', { name: 'Artifacts' })).toHaveAttribute('aria-current', 'page');
@@ -164,7 +164,7 @@ describe('bottom bar', () => {
     const rail = screen.getAllByRole('navigation', { name: 'Main' })[0]!;
     const top = () => [...rail.querySelectorAll(':scope > a')].map((l) => l.textContent);
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents']);
-    expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Automations', 'Contracts', 'Mockups', 'News', 'Evals', 'Memory', 'Google', 'Doctor', 'Settings']);
+    expect([...rail.querySelectorAll('details a')].map((l) => l.textContent)).toEqual(['Sessions', 'Artifacts', 'Sleeper', 'Automations', 'Contracts', 'Mockups', 'News', 'Evals', 'Memory', 'Google', 'Doctor', 'Homelab', 'Settings']);
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Sessions' }));
     expect(top()).toEqual(['Home', 'reMarkable', 'Agents', 'Sessions']);
   });

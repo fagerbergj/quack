@@ -1,6 +1,6 @@
 {
   "name": "quack",
-  "version": 32,
+  "version": 33,
   "status": "promoted",
   "aliases": [
     "contracts",
@@ -40,6 +40,9 @@
       "deferred": true
     },
     "home": {},
+    "homelab": {
+      "deferred": true
+    },
     "judge": {
       "maxRevisions": 2,
       "decisionModel": {
