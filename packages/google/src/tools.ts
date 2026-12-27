@@ -1,8 +1,8 @@
 import { defineExtension, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
-import { arr, bool, int, obj, opt, str } from '@earendil-works/pi-schema';
+import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { appEndpoint, appMcpCaller, deferTools, mcpToolsToRegistrations, registerArtifactKind, type McpToolDef } from '@quack/sdk';
 import { A2UI_SURFACE_KIND, renderUiTool } from './a2ui.ts';
-import type { CalendarEvent, CalendarInfo } from './calendar.ts';
+import { RSVP_RESPONSES, SEND_UPDATES_MODES, type CalendarEvent, type CalendarInfo, type RsvpResponse } from './calendar.ts';
 import type { PublicAccount } from './db.ts';
 import type { GmailFilter, GmailFilterAction, GmailFilterCriteria, GmailLabel, MessageDetail, MessagePreview, MessageSummary } from './gmail.ts';
 import type { UnsubscribeInfo } from './unsubscribe.ts';
@@ -241,6 +241,19 @@ export function googleMcpTools(req: GoogleRequester): McpToolDef[] {
       '/calendar/events/update', (d) => { const e = d.event as CalendarEvent; return `Updated event "${e.summary}" (${e.start} → ${e.end}, id=${e.id}) on ${e.account}.`; },
     ),
     postMcpTool(
+      req, 'calendar_respond_event', 'RSVP to a Google Calendar invite as an attendee (accepted, declined, or tentative) without deleting the event.',
+      obj({
+        account: accountParam,
+        calendarId: opt(str()),
+        eventId: str({ description: 'Event ID from calendar_events' }),
+        responseStatus: oneOf(RSVP_RESPONSES, { description: 'RSVP response: accepted, declined, or tentative' }),
+        comment: opt(str({ description: 'Optional response note to include with the RSVP' })),
+        sendUpdates: opt(oneOf(SEND_UPDATES_MODES, { description: 'Who receives email notifications: all (default), externalOnly, or none' })),
+      }, { open: true }),
+      '/calendar/events/respond',
+      (d) => { const e = d.event as CalendarEvent; return `Responded "${String(d.responseStatus)}" to "${e.summary}" (${e.start}, id=${e.id}) on ${e.account}.`; },
+    ),
+    postMcpTool(
       req, 'calendar_delete_event', 'Delete a Google Calendar event.',
       obj({ account: accountParam, calendarId: opt(str()), eventId: str() }, { open: true }),
       '/calendar/events/delete', (d) => `Deleted event ${String(d.eventId)} from ${String(d.account)}.`,
@@ -322,6 +335,30 @@ async function enrichDeleteFilterApproval(req: GoogleRequester, account: string,
   };
 }
 
+const RSVP_VERB: Record<RsvpResponse, string> = { accepted: 'Accept', declined: 'Decline', tentative: 'Tentatively accept' };
+
+async function enrichRespondEventApproval(req: GoogleRequester, account: string, args: Record<string, unknown>): Promise<EnrichResult> {
+  const eventId = strArg(args, 'eventId');
+  if (!eventId) return { ok: false, message: 'eventId is required' };
+  const status = strArg(args, 'responseStatus') as RsvpResponse | undefined;
+  if (!status || !RSVP_RESPONSES.includes(status)) return { ok: false, message: `responseStatus must be one of: ${RSVP_RESPONSES.join(', ')}` };
+  const res = await req<{ event: CalendarEvent }>('/calendar/events/get', { account, calendarId: strArg(args, 'calendarId'), eventId }).catch(() => null);
+  const ev = res?.ok ? res.data.event : undefined;
+  const label = ev ? `"${ev.summary}"${ev.start ? ` (${ev.start})` : ''}` : eventId;
+  const comment = strArg(args, 'comment');
+  const preview: PreviewRow[] = [
+    ...(ev ? [{ title: ev.summary, ...(ev.start && { subtitle: ev.start }) }] : []),
+    ...(comment ? [{ title: 'Note', subtitle: comment }] : []),
+  ];
+  return {
+    ok: true,
+    extra: {
+      approvalSummary: `${RSVP_VERB[status]} calendar invite ${label} on ${account}`,
+      ...(preview.length && { preview }),
+    },
+  };
+}
+
 const GATE_ENRICHERS: Record<string, (req: GoogleRequester, account: string, args: Record<string, unknown>) => Promise<EnrichResult>> = {
   gmail_create_filter: enrichCreateFilterApproval,
   gmail_delete_filter: enrichDeleteFilterApproval,
@@ -329,6 +366,7 @@ const GATE_ENRICHERS: Record<string, (req: GoogleRequester, account: string, arg
   gmail_unsubscribe: enrichUnsubscribeApproval,
   calendar_create_event: async (_r, account, a) => ({ ok: true, extra: { approvalSummary: `Create calendar event "${strArg(a, 'summary') || 'event'}"${strArg(a, 'start') ? ` (${strArg(a, 'start')})` : ''} on ${account}` } }),
   calendar_update_event: async (_r, account, a) => ({ ok: true, extra: { approvalSummary: `Update calendar event ${strArg(a, 'summary') ? `"${strArg(a, 'summary')}"` : (strArg(a, 'eventId') || 'event')} on ${account}` } }),
+  calendar_respond_event: enrichRespondEventApproval,
   calendar_delete_event: async (_r, account, a) => ({ ok: true, extra: { approvalSummary: `Delete calendar event ${strArg(a, 'eventId') || 'event'} on ${account}` } }),
 };
 

@@ -4,7 +4,7 @@ import {
   badRequest, checkedSettings, createMcpHandler, escapeHtml, HttpError, inProcessFetch, methodNotAllowed,
   notFound, safeDecode, sendError, sendProblem, serviceHttp, type App, type AppContext,
 } from '@quack/sdk';
-import { createCalendarClient } from './calendar.ts';
+import { createCalendarClient, RSVP_RESPONSES, SEND_UPDATES_MODES, type RsvpResponse, type SendUpdates } from './calendar.ts';
 import { openGoogleDb, toPublicAccount, type AccountRecord } from './db.ts';
 import { createGmailClient, type AuthFetcher } from './gmail.ts';
 import { buildAuthUrl, createTokenManager, exchangeCode } from './oauth.ts';
@@ -289,7 +289,23 @@ export function createGoogleApp(ctx: AppContext, deps: GoogleAppDeps = {}): App 
       send(res, 200, { busy: items, ...(errors.length && { errors }) });
     }],
     ['POST', /^\/calendar\/events\/create$/, postOne(async (e, b) => ({ event: await calendar.createEvent(e, { calendarId: optStr(b.calendarId), summary: reqStr(b.summary, 'summary'), start: reqStr(b.start, 'start'), end: reqStr(b.end, 'end'), timeZone: optStr(b.timeZone), location: optStr(b.location), description: optStr(b.description) }) }), 201)],
+    ['POST', /^\/calendar\/events\/get$/, postOne(async (e, b) => ({ event: await calendar.getEvent(e, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId') }) }))],
     ['POST', /^\/calendar\/events\/update$/, postOne(async (e, b) => ({ event: await calendar.updateEvent(e, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId'), summary: optStr(b.summary), start: optStr(b.start), end: optStr(b.end), timeZone: optStr(b.timeZone), location: typeof b.location === 'string' ? b.location : undefined, description: typeof b.description === 'string' ? b.description : undefined }) }))],
+    ['POST', /^\/calendar\/events\/respond$/, postOne(async (e, b) => {
+      const responseStatus = reqStr(b.responseStatus, 'responseStatus') as RsvpResponse;
+      if (!RSVP_RESPONSES.includes(responseStatus)) throw badRequest(`responseStatus must be one of: ${RSVP_RESPONSES.join(', ')}`);
+      const rawSend = optStr(b.sendUpdates);
+      const sendUpdates = (rawSend ?? 'all') as SendUpdates;
+      if (rawSend && !SEND_UPDATES_MODES.includes(sendUpdates)) throw badRequest(`sendUpdates must be one of: ${SEND_UPDATES_MODES.join(', ')}`);
+      const event = await calendar.respondEvent(e, {
+        calendarId: optStr(b.calendarId),
+        eventId: reqStr(b.eventId, 'eventId'),
+        responseStatus,
+        comment: typeof b.comment === 'string' ? b.comment : undefined,
+        sendUpdates,
+      });
+      return { event, responseStatus, sendUpdates };
+    })],
     ['POST', /^\/calendar\/events\/delete$/, postOne((e, b) => calendar.deleteEvent(e, { calendarId: optStr(b.calendarId), eventId: reqStr(b.eventId, 'eventId') }))],
   ];
 
