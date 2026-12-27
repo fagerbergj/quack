@@ -2,6 +2,7 @@ import { contentText, type ClassifierModel, type ImageContent, type Model, type 
 import { num as schemaNum, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { HttpError, mapLimit, parseModelRef, unprocessable, withGenerationGate } from '@quack/sdk';
 import { resolveEvalSessionDir } from './agent-runner.ts';
+import { extractDeliveredArtifact, selectSessionArtifact } from './trial-artifact.ts';
 import { abWinnerToArena, arenaWinnerToAb, deriveArenaWinner } from './bradley-terry.ts';
 import { inferModality } from './modality.ts';
 import { abWinRateOf, modelKey, round } from './rates.ts';
@@ -26,6 +27,7 @@ import type {
   ArenaWinner,
   ArtifactKind,
   EvalCase,
+  EvalTrial,
   EvaluationMode,
   JudgeKind,
   JudgeRef,
@@ -189,23 +191,23 @@ function outputCapFor(model: ReturnType<MutableModels['getModel']>): number {
   return Math.min(MAX_OUTPUT_CHARS, Math.max(0, Math.floor((budget * BYTES_PER_TOKEN) / 2)));
 }
 
-async function readSessionOutput(sessionsDir: string | undefined, sessionKey: string): Promise<{ text?: string; artifactKey?: string }> {
-  if (!sessionsDir) return {};
-  const dir = resolveEvalSessionDir(sessionsDir, sessionKey);
-  if (!dir) return {};
-  const record = await readSession(dir);
-  const entries = Object.entries(record.artifacts);
-  const parts: string[] = [];
-  let firstKey: string | undefined;
-  for (const [kind, versions] of entries) {
-    const last = versions.at(-1);
-    if (last?.content?.trim()) {
-      firstKey ??= kind;
-      parts.push(entries.length === 1 ? last.content.trim() : `## Artifact (${kind} v${last.version})\n${last.content.trim()}`);
+async function readSessionOutput(
+  sessionsDir: string | undefined,
+  trial: EvalTrial | undefined,
+  evalCase: EvalCase | undefined,
+): Promise<{ text?: string; artifactKey?: string }> {
+  const sessionKey = trial?.sessionKey;
+  if (sessionsDir && sessionKey) {
+    const dir = resolveEvalSessionDir(sessionsDir, sessionKey);
+    if (dir) {
+      const record = await readSession(dir);
+      const selected = selectSessionArtifact(record, evalCase);
+      if (selected) return { text: selected.rawContent, artifactKey: selected.artifactKey };
+      if (record.outcome.status === 'done' && record.outcome.answer.trim()) return { text: record.outcome.answer.trim() };
     }
   }
-  if (parts.length) return { text: parts.join('\n\n'), artifactKey: firstKey };
-  return { text: record.outcome.status === 'done' && record.outcome.answer.trim() ? record.outcome.answer.trim() : undefined };
+  const delivered = extractDeliveredArtifact(trial?.delivered ?? []);
+  return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : {};
 }
 
 export type DecisionModelConfig = ModelRef & { maxInputTokens?: number; act?: number };
@@ -338,11 +340,11 @@ async function judgeLlmPass(
 type CaseJudgePlan = {
   caseId: string; title: string; taskPrompt: string; evalCase?: EvalCase;
   datasetId: string; leftRunId: string; rightRunId: string;
-  leftSessionKey?: string; rightSessionKey?: string;
+  leftTrial?: EvalTrial; rightTrial?: EvalTrial;
   requestedJudge: JudgeRef; primaryLlm?: ResolvedLlm; primaryClassifier?: ResolvedClassifier; decisionClassifier?: ResolvedClassifier;
   positionSwap: boolean; evaluationMode: EvaluationMode; visualReq?: VisualEvaluationRequest;
   taste?: CompiledTasteGuidance; jmKey: string; reasoning: ThinkingLevel | 'off';
-  loadOutput: (key: string) => Promise<{ text?: string; artifactKey?: string }>;
+  loadOutput: (trial: EvalTrial | undefined, evalCase: EvalCase | undefined) => Promise<{ text?: string; artifactKey?: string }>;
   deps: BlindAbDeps;
 };
 
@@ -485,10 +487,14 @@ function resolveCaseOutputsModality(evalCase: EvalCase | undefined, loadedL: { t
 }
 
 async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult> {
-  if (!plan.leftSessionKey && !plan.rightSessionKey) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved session key' };
+  const hasAnySource = Boolean(
+    plan.leftTrial?.sessionKey || plan.rightTrial?.sessionKey
+    || plan.leftTrial?.delivered?.length || plan.rightTrial?.delivered?.length,
+  );
+  if (!hasAnySource) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved session key' };
   const [loadedL, loadedR] = await Promise.all([
-    plan.leftSessionKey ? plan.loadOutput(plan.leftSessionKey) : Promise.resolve<{ text?: string; artifactKey?: string }>({}),
-    plan.rightSessionKey ? plan.loadOutput(plan.rightSessionKey) : Promise.resolve<{ text?: string; artifactKey?: string }>({}),
+    plan.loadOutput(plan.leftTrial, plan.evalCase),
+    plan.loadOutput(plan.rightTrial, plan.evalCase),
   ]);
   const [outL, outR] = [loadedL.text, loadedR.text];
   if (!outL && !outR) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved output artifact' };
@@ -561,7 +567,17 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
     ? requestedIds.filter((id) => leftByCase.has(id) && rightByCase.has(id))
     : [...leftByCase.keys()].filter((id) => rightByCase.has(id)).sort();
   const shared = req.maxCases && req.maxCases > 0 ? sharedBase.slice(0, req.maxCases) : sharedBase;
-  const loadOutput = deps.readOutput ? async (key: string) => ({ text: await deps.readOutput!(key) }) : (key: string) => readSessionOutput(deps.sessionsDir, key);
+  const loadOutput = async (trial: EvalTrial | undefined, evalCase: EvalCase | undefined): Promise<{ text?: string; artifactKey?: string }> => {
+    if (deps.readOutput) {
+      if (trial?.sessionKey) {
+        const text = await deps.readOutput(trial.sessionKey);
+        if (text !== undefined) return { text };
+      }
+      const delivered = extractDeliveredArtifact(trial?.delivered ?? []);
+      return delivered ? { text: delivered.rawContent, artifactKey: delivered.artifactKey } : {};
+    }
+    return readSessionOutput(deps.sessionsDir, trial, evalCase);
+  };
   const progress: AbJobProgress = { total: shared.length, completed: 0, evaluated: 0, skipped: 0, errors: 0 };
   deps.onProgress?.({ ...progress });
 
@@ -573,7 +589,7 @@ export async function runBlindAbJudge(req: BlindAbRequest, deps: BlindAbDeps): P
       res = await evaluateCasePlan({
         caseId, title: evalCase?.title ?? caseId, taskPrompt: formatTaskPrompt(evalCase, caseId), evalCase,
         datasetId: setup.leftRun.datasetId, leftRunId: setup.leftRun.id, rightRunId: setup.rightRun.id,
-        leftSessionKey: leftByCase.get(caseId)?.sessionKey, rightSessionKey: rightByCase.get(caseId)?.sessionKey,
+        leftTrial: leftByCase.get(caseId), rightTrial: rightByCase.get(caseId),
         requestedJudge: setup.requestedJudge, primaryLlm: setup.primaryLlm, primaryClassifier: setup.primaryClassifier,
         decisionClassifier: setup.decisionClassifier, positionSwap: req.positionSwap ?? true, evaluationMode,
         visualReq: req.visual, taste, jmKey: setup.jmKey, reasoning: req.reasoning ?? DEFAULT_REASONING, loadOutput, deps,

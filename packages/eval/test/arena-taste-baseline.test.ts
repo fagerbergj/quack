@@ -566,6 +566,55 @@ test('eval.settings.constitution seeds global preferences from config and respec
   assert.deepEqual(synced.traits.map((t) => t.text), ['Do not leak investigation steps into the answer']);
 });
 
+test('A/B judge and /agreement/check fall back to trial.delivered when preserved session directories are missing', async () => {
+  const classifyStates: Array<Record<string, unknown>> = [];
+  const llmFaux = fauxProvider({ provider: 'local', models: [{ id: 'qwen-judge', input: ['text'] }] });
+  const models = createModels();
+  models.setProvider(llmFaux.provider);
+  attachClassifierStub(models, {
+    provider: 'local',
+    id: 'clef',
+    classify: async (_m, context) => {
+      classifyStates.push(context.state as Record<string, unknown>);
+      return {
+        api: 'typesafe-system-one', provider: 'local', model: 'clef', timestamp: Date.now(), stopReason: 'stop',
+        usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        answers: { better: { type: 'choice', value: 'B', probabilities: { A: 0.05, B: 0.92, TIE: 0.03 } } },
+      };
+    },
+  });
+
+  const app = h.app({ deployment: { providers: { local: { models: { 'qwen-a': {}, 'qwen-b': {}, 'qwen-judge': {}, clef: { api: 'systemone' } } } } } as never }, {
+    models,
+    executeTrial: async (run, trial) => ({
+      sessionKey: `eval:${run.id}:${trial.caseId}:0`,
+      passed: true,
+      delivered: [{ commitId: 'abc123', event: 'APPROVE', body: `Review from ${run.name}`, comments: [] }],
+      metrics: ARENA_METRICS,
+    }),
+  });
+
+  const { ds, suite } = await seedDatasetAndSuite(app, 'delivered-ab-ds', ['c1']);
+  const [r1, r2] = await runPair(app, ds.id, [{ name: 'ra', modelId: 'qwen-a', agent: 'reviewer' }, { name: 'rb', modelId: 'qwen-b', agent: 'reviewer' }], { suiteId: suite.id });
+  const [leftRun, rightRun] = r1!.id < r2!.id ? [r1!, r2!] : [r2!, r1!];
+  await evalReq(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'c1', leftRunId: leftRun.id, rightRunId: rightRun.id, score: 0.8, modality: 'prose' });
+
+  const res = await evalReq<AbJudgeJob>(app, 'POST', '/agreement/check', {
+    judge: { kind: 'llm', modelId: 'local/qwen-judge' },
+    decisionModel: { kind: 'classifier', modelId: 'local/clef' },
+    tasteProfile: { scope: 'global', suiteId: null },
+    positionSwap: false,
+    maxCases: 10,
+  });
+  assert.equal(res.status, 202);
+  await app.waitIdle();
+  const job = (await evalReq<AbJudgeJob>(app, 'GET', `/ab/jobs/${res.data.jobId}`)).data;
+  assert.deepEqual([job.status, job.progress.evaluated, job.progress.skipped], ['completed', 1, 0]);
+  const candA = classifyStates[0]?.candidateA;
+  assert.equal(typeof candA, 'string');
+  assert.match(candA as string, /## Verdict\napprove/);
+});
+
 test('Arena unwraps delivered artifact envelopes and formats GitHub review delivery JSON into canonical github.review markdown', async () => {
   const app = h.app({ deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never }, {
     blindCoinFlip: () => false,

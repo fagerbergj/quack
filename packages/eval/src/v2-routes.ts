@@ -42,6 +42,7 @@ export function buildV2Routes(deps: {
       const opts = parseBatchJudgeOptions(body, defaultConcurrency);
       const batches = collectHumanVotedBatches(arenaCtx.store, { suiteId: opts.suiteId, datasetId: opts.datasetId, maxCases: opts.maxCases ?? 48 });
       if (!batches.length) throw unprocessable('No human Arena votes found to test alignment against.', 'no-human-votes');
+      if (opts.tasteProfile) taste.getProfile({ type: 'global', suiteId: null });
       const job = abJobs.startMultiPairJob(batches, opts);
       res.setHeader('location', `/ab/jobs/${job.id}`);
       res.setHeader('retry-after', '2');
