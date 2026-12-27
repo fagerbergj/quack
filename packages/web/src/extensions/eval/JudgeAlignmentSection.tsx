@@ -208,9 +208,14 @@ function useJudgeJob(onRefreshAgreement: () => void, onError: (msg: string) => v
       if (next.status === 'queued' || next.status === 'running') return setActiveJob({ ...activeJob, job: next });
       setActiveJob(null);
       if (next.status === 'failed') return onError(next.error || 'Judge job failed.');
+      const { evaluated, skipped, errors } = next.progress;
+      if (evaluated === 0 && (skipped > 0 || errors > 0)) {
+        const details = [skipped > 0 && `${skipped} skipped`, errors > 0 && `${errors} failed`].filter(Boolean).join(', ');
+        return onError(`No pairs could be judged (${details}).`);
+      }
       const noun = activeJob.kind === 'align' ? 'voted pair' : 'unvoted Arena pair';
       const verb = activeJob.kind === 'align' ? 'Checked' : 'Judged';
-      setLastSummary(`${verb} ${plural(next.progress.evaluated, noun)} with ${next.judgeModel}.`);
+      setLastSummary(`${verb} ${plural(evaluated, noun)} with ${next.judgeModel}.`);
       onRefreshAgreement();
     }).catch((err) => { setActiveJob(null); onError(errMsg(err)); });
   }, 1200);
