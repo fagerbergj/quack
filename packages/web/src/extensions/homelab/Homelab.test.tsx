@@ -213,6 +213,7 @@ describe('HomelabPage', () => {
     expect(within(dialog).getByText('TZ')).toBeInTheDocument();
     expect(within(dialog).getByText('Values remain masked in Komodo')).toBeInTheDocument();
 
+    fireEvent.click(within(dialog).getByRole('button', { name: /Compose file/ }));
     const editor = within(dialog).getByLabelText('Compose file');
     fireEvent.change(editor, { target: { value: 'services:\n  plex:\n    image: lscr.io/linuxserver/plex:1.41\n' } });
     const skipInput = within(dialog).getByLabelText('Skip auto-update services');
@@ -275,7 +276,7 @@ describe('HomelabPage', () => {
 
     fireEvent.change(within(logsDialog).getByLabelText('Log tail lines'), { target: { value: '250' } });
     await waitFor(() => expect(fetchSpy.mock.calls.some(([u]) => urlOf(u).includes('tail=250'))).toBe(true));
-    fireEvent.click(within(logsDialog).getByRole('button', { name: 'Close' }));
+    fireEvent.click(within(logsDialog).getByRole('button', { name: 'Close logs' }));
 
     fireEvent.click(within(refreshedPlexRow).getByRole('button', { name: 'Actions for plex' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Restart' }));

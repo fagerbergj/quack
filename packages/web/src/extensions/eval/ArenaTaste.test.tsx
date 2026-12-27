@@ -166,11 +166,12 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(screen.getByRole('option', { name: /Clef \(local\/clef\)/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: 'local/clef' })).toBeNull();
 
-    for (const t of ['Judge alignment', 'Ready (81%)', 'Without Constitution', 'With Constitution', '+23 points vs baseline.', 'Clef']) {
+    for (const t of ['Judge alignment', 'Ready (81%)', 'Baseline', '+23 pts vs baseline']) {
       expect(screen.getByText(t)).toBeInTheDocument();
     }
+    expect(screen.getAllByText('With Constitution').length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole('button', { name: /Inspect 1 disagreement/ }));
+    fireEvent.click(screen.getByRole('button', { name: /1 disagreement/ }));
     expect(await screen.findByText(/Too many badges on right/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Test alignment' }));
