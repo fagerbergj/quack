@@ -24,7 +24,7 @@ const LEADERBOARD: LeaderboardSummary = {
 describe('LeaderboardTab mobile rankings cards', () => {
   useHarness(() => ({ 'GET /apps/eval/leaderboard': LEADERBOARD }));
 
-  test('renders tok/s and Cache fields on mobile Model Rankings cards in parity with desktop table', async () => {
+  test('renders calm mobile Model Rankings rows and reveals full metrics on expand', async () => {
     render(<LeaderboardTab setError={vi.fn()} onOpenSuite={vi.fn()} />);
 
     const mobileList = await screen.findByRole('list', { name: 'Model rankings' });
@@ -32,20 +32,31 @@ describe('LeaderboardTab mobile rankings cards', () => {
     expect(items).toHaveLength(2);
 
     const first = within(items[0]!);
-    for (const t of ['local/qwen-35b', 'tok/s', '84', 'Cache', '62%', '0.912']) expect(first.getByText(t)).toBeInTheDocument();
-
-    const second = within(items[1]!);
-    for (const t of ['local/fallback-mini', 'tok/s', 'Cache']) expect(second.getByText(t)).toBeInTheDocument();
-    expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+    expect(first.getByText('local/qwen-35b')).toBeInTheDocument();
+    expect(first.getByText('90%')).toBeInTheDocument();
+    expect(first.queryByText('Cache')).toBeNull();
 
     expect(within(mobileList).queryByRole('button', { name: 'Arena' })).toBeNull();
     expect(within(mobileList).queryByRole('progressbar')).toBeNull();
-    expect(within(mobileList).getAllByText('Fastest')).toHaveLength(1);
     expect(within(mobileList).queryByText(/timeout/i)).toBeNull();
     expect(within(mobileList).queryByText('Best $/task')).toBeNull();
 
+    fireEvent.click(first.getByRole('button'));
+    for (const t of ['Speed', '84 tok/s', 'Cache', '62%', '0.912']) expect(first.getByText(t)).toBeInTheDocument();
+
+    const second = within(items[1]!);
+    expect(second.getByText('local/fallback-mini')).toBeInTheDocument();
+    fireEvent.click(second.getByRole('button'));
+    for (const t of ['Speed', 'Cache', 'Timeouts']) expect(second.getByText(t)).toBeInTheDocument();
+    expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
+
+    const desktopToggle = screen.getByRole('button', { name: 'Details for local/qwen-35b' });
+    expect(desktopToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(desktopToggle);
+    expect(desktopToggle).toHaveAttribute('aria-expanded', 'true');
+
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
-    fireEvent.click(screen.getByLabelText('Include retired models'));
+    fireEvent.click(screen.getByRole('button', { name: 'Include retired' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('includeRetired=true'))).toBe(true));
   });
 });

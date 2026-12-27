@@ -126,7 +126,7 @@ describe('Evals', () => {
       })],
     },
     'GET /apps/eval/dashboard': {
-      warnings: [],
+      warnings: ['Code revision changed', 'Dataset version changed'],
       arms: [
         { runId: 'r1', name: 'base-v1', modelLabel: 'qwen', isBaseline: true, passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2, costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005, medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200, totalWallMs: 2600, medianWallMs: 1300, p90WallMs: 1600, meanTurns: 4, tokens: { input: 1000, output: 500, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, totalTokens: 2500, cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0, abWinRate: 1, paretoCost: true, paretoSpeed: true },
         { runId: 'r2', name: 'cand-v2', modelLabel: 'qwen-27b', isBaseline: false, passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2, costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012, medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800, totalWallMs: 3200, medianWallMs: 1600, p90WallMs: 2000, meanTurns: 6, tokens: { input: 200, output: 300, cacheRead: 1800, cacheWrite: 0, reasoning: 0 }, totalTokens: 2300, cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0, abWinRate: 0, paretoCost: false, paretoSpeed: false },
@@ -201,17 +201,18 @@ describe('Evals', () => {
     expect(screen.getByText('No runs yet')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('judge-suite'));
-    expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
+    const priceCurve = await screen.findByRole('img', { name: 'Price / Task Curve' });
+    expect(priceCurve).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
     expect(screen.queryByText('other-suite-run')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
-    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(1);
+    expect(within(priceCurve).getAllByText(/\(Pareto\)/)).toHaveLength(1);
     expect(screen.getByText('100% (1/0/0)')).toBeInTheDocument();
     expect(screen.getByText('2.5k')).toHaveAttribute('title', '1.0k in, 500 out, 1.0k cached');
     expect(screen.getByText('2.6s / 1.3s')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
-    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(2);
+    expect(within(screen.getByRole('img', { name: 'Price / Task Curve' })).getAllByText(/\(Pareto\)/)).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
     expect(screen.getByText('aborted-draft')).toBeInTheDocument();
@@ -326,6 +327,7 @@ describe('Evals', () => {
     const mobile = within(lb).getByRole('list', { name: 'Model rankings' });
     expect(within(mobile).getByText('local/qwen4-35b')).toBeInTheDocument();
     expect(within(mobile).getByText('Leader')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Speed & cost curves/ }));
     expect(screen.getByRole('img', { name: 'Model Speed Frontier' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Model Cost Frontier' })).toBeInTheDocument();
 
@@ -341,10 +343,12 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Dashboards' }));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByText('Code revision changed')).toBeInTheDocument();
+    expect(screen.getByText('Dataset version changed')).toBeInTheDocument();
     expect(screen.getByLabelText('Dataset')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
-    expect(await screen.findByText('Cross-Suite Matrix')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Cross-Suite Matrix/ }));
     fireEvent.click(screen.getByRole('button', { name: 'agent-suite' }));
     expect(await screen.findByRole('heading', { name: 'agent-suite' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '‹ Evals' }));

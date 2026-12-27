@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { errMsg, plural, usePoll } from '../../format.ts';
-import { Badge, Button, DisclosureCard, Meter, Select } from '../../ui/index.ts';
+import { ActionMenu, Button, DisclosureCard, MenuItem, Select, StatusStrip } from '../../ui/index.ts';
 import {
   getAbJudgeJob, startAlignmentCheck, startArenaAutomate,
   type AbJudgeJob, type AgreementDisagreement, type AgreementMetrics, type ComparisonAgreement,
@@ -55,11 +55,11 @@ function buildJudgePreview(judgeChoice: string, profile: TasteProfile | null, mo
   const clef = models.find(isClassifierModel);
   const fallback = models.find(isLlmJudgeModel);
   const header = judgeChoice === 'clef' && clef
-    ? `Judge: Clef (${modelRefStr(clef)})${fallback ? ` with ${modelRefStr(fallback)} fallback` : ''} — Constitution v${ver}`
+    ? `Judge: Clef (${modelRefStr(clef)})${fallback ? ` + ${modelRefStr(fallback)}` : ''} (v${ver})`
     : judgeChoice === 'vision'
-      ? `Judge: Vision LLM (UI screenshots) — Constitution v${ver}`
-      : `Judge: ${judgeChoice} — Constitution v${ver}`;
-  const rules = profile?.traits.map((t) => `- ${t.text}`).join('\n') || 'No rules yet.';
+      ? `Judge: Vision LLM (v${ver})`
+      : `Judge: ${judgeChoice} (v${ver})`;
+  const rules = profile?.traits.map((t) => `- ${t.text}`).join('\n') || 'No preferences yet.';
   const intro = profile?.guidance?.trim() && !/^User preferences \(\d+ votes/i.test(profile.guidance.trim()) ? `${profile.guidance.trim()}\n\n` : '';
   return `${header}\n\n${intro}${rules}`;
 }
@@ -74,112 +74,77 @@ function alignmentStatus(withTaste: AgreementMetrics | null | undefined) {
   return { label: `Needs work (${fmtPct(obs)})`, cls: 'text-danger', ready: false };
 }
 
-function AlignmentBox({ title, badge, obs, paired, kappa, meterLabel, accent, footer }: {
-  title: string; badge: ReactNode; obs?: number | null; paired?: number; kappa?: number | null;
-  meterLabel: string; accent?: boolean; footer?: string | null;
+function resolveJudgeChoice(judgeChoice: string, models: DeploymentModelRow[], clefModel: DeploymentModelRow | undefined, llmModels: DeploymentModelRow[]): string {
+  const valid = judgeChoice === 'vision' || (judgeChoice === 'clef' && Boolean(clefModel)) || llmModels.some((m) => modelRefStr(m) === judgeChoice);
+  return valid || models.length === 0 ? judgeChoice : defaultJudgeChoice(models);
+}
+
+function AlignmentStat({ label, obs, paired, kappa, sub }: {
+  label: string; obs?: number | null; paired?: number; kappa?: number | null; sub?: string | null;
 }) {
-  const tip = kappa != null ? `Chance-corrected agreement (κ): ${kappa.toFixed(2)}` : undefined;
+  const tip = [paired ? plural(paired, 'voted pair') : 'No paired votes', kappa != null ? `κ ${kappa.toFixed(2)}` : null].filter(Boolean).join(', ');
   return (
-    <div title={tip} className={`rounded-xl border ${accent ? 'border-accent/50' : 'border-line'} p-3 text-xs`}>
-      <div className="flex items-center justify-between font-semibold text-ink"><span>{title}</span>{badge}</div>
-      <div className="mt-2 flex justify-between">
-        <span className="text-muted">{paired ? `${plural(paired, 'voted pair')}` : 'No paired votes'}</span>
-        <strong className="tabular-nums text-ink">{fmtPct(obs)}</strong>
-      </div>
-      <div className="my-1.5"><Meter value={(obs ?? 0) * 100} max={100} label={meterLabel} tone={accent ? 'accent' : undefined} /></div>
-      {footer && <p className="m-0 text-muted">{footer}</p>}
+    <div title={tip} className="min-w-0">
+      <div className="text-xs text-muted">{label}</div>
+      <div className="mt-0.5 text-[22px] font-bold tracking-[-0.02em] text-ink tabular-nums">{fmtPct(obs)}</div>
+      <div className="text-xs text-muted">{sub ?? (paired ? plural(paired, 'pair') : 'Not run')}</div>
     </div>
   );
 }
 
-function DisagreementList({ items }: { items: AgreementDisagreement[] }) {
-  const [open, setOpen] = useState(false);
-  if (!items.length) return null;
-  return (
-    <div className="mt-3">
-      <button type="button" onClick={() => setOpen((v) => !v)} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink hover:underline">
-        {open ? 'Hide disagreements' : `Inspect ${plural(items.length, 'disagreement')}`}
-      </button>
-      {open && (
-        <ul className="mt-2 divide-y divide-line rounded-xl border border-line bg-soft p-0 list-none text-xs">
-          {items.map((d, i) => (
-            <li key={`${d.datasetId}:${d.caseId}:${d.judgeModel}:${i}`} className="px-3 py-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono font-medium text-ink">{d.caseId}</span>
-                <span className="text-muted">You: {d.humanWinner} / Judge: {d.judgeWinner}</span>
-              </div>
-              {d.humanWhy && <p className="m-0 mt-1 text-ink-2">Your note: “{d.humanWhy}”</p>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
-function ActiveJobBar({ job, kind }: { job: AbJudgeJob; kind: 'align' | 'automate' }) {
-  const { completed, total } = job.progress;
-  const label = kind === 'align' ? 'Testing alignment against Arena votes' : 'Automating unvoted Arena pairs';
-  return (
-    <div className="mt-3 rounded-xl border border-line bg-soft px-3 py-2.5 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-medium text-ink">{label}</span>
-        <span className="tabular-nums text-muted">{completed}/{total || '…'}</span>
-      </div>
-      <div className="mt-1.5"><Meter value={completed} max={Math.max(1, total)} label={label} tone="accent" /></div>
-    </div>
-  );
-}
-
-function JudgeControlsRow({ clefModel, fallbackLlm, llmModels, judgeChoice, maxCases, running, activeKind, ready, onJudgeChange, onMaxCasesChange, onStart }: {
+function JudgeControls({ clefModel, fallbackLlm, llmModels, judgeChoice, maxCases, running, activeKind, ready, showPreview, onJudgeChange, onMaxCasesChange, onStart, onTogglePreview }: {
   clefModel: DeploymentModelRow | undefined; fallbackLlm: DeploymentModelRow | undefined; llmModels: DeploymentModelRow[];
-  judgeChoice: string; maxCases: string; running: boolean; activeKind: 'align' | 'automate' | null; ready: boolean;
-  onJudgeChange: (v: string) => void; onMaxCasesChange: (v: string) => void; onStart: (kind: 'align' | 'automate') => void;
+  judgeChoice: string; maxCases: string; running: boolean; activeKind: 'align' | 'automate' | null; ready: boolean; showPreview: boolean;
+  onJudgeChange: (v: string) => void; onMaxCasesChange: (v: string) => void; onStart: (kind: 'align' | 'automate') => void; onTogglePreview: () => void;
 }) {
   return (
-    <div className="grid gap-2.5 sm:grid-cols-3">
-      <Select label="Judge" value={judgeChoice} onChange={(e) => onJudgeChange(e.target.value)}>
-        {clefModel && (
-          <option value="clef">
-            Clef ({modelRefStr(clefModel)}){fallbackLlm ? ` + ${fallbackLlm.modelId}` : ''}
-          </option>
-        )}
-        {llmModels.map((m) => <option key={modelRefStr(m)} value={modelRefStr(m)}>{modelRefStr(m)}</option>)}
-        <option value="vision">Vision LLM (UI screenshots)</option>
-      </Select>
-      <Select label="Sample" value={maxCases} onChange={(e) => onMaxCasesChange(e.target.value)}>
-        <option value="20">20 pairs</option>
-        <option value="48">48 pairs</option>
-        <option value="100">100 pairs</option>
-      </Select>
-      <div className="flex items-end gap-2">
-        <Button variant="primary" disabled={running} onClick={() => onStart('align')} className="flex-1">
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+        <Select compact aria-label="Judge" value={judgeChoice} onChange={(e) => onJudgeChange(e.target.value)}>
+          {clefModel && (
+            <option value="clef">
+              Clef ({modelRefStr(clefModel)}){fallbackLlm ? ` + ${fallbackLlm.modelId}` : ''}
+            </option>
+          )}
+          {llmModels.map((m) => <option key={modelRefStr(m)} value={modelRefStr(m)}>{modelRefStr(m)}</option>)}
+          <option value="vision">Vision LLM</option>
+        </Select>
+        <Select compact aria-label="Sample" value={maxCases} onChange={(e) => onMaxCasesChange(e.target.value)}>
+          <option value="20">20 pairs</option>
+          <option value="48">48 pairs</option>
+          <option value="100">100 pairs</option>
+        </Select>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="primary" disabled={running} onClick={() => onStart('align')}>
           {running && activeKind === 'align' ? 'Testing…' : 'Test alignment'}
         </Button>
-        <Button variant={ready ? 'primary' : 'secondary'} disabled={running} onClick={() => onStart('automate')} title={ready ? 'Judge unvoted Arena pairs with your Constitution' : 'Recommended once Constitution agreement reaches 80%+'}>
+        <Button size="sm" variant={ready ? 'primary' : 'secondary'} disabled={running} onClick={() => onStart('automate')} title={ready ? 'Judge unvoted Arena pairs with your Constitution' : 'Recommended once alignment reaches 80%+'}>
           {running && activeKind === 'automate' ? 'Judging…' : 'Automate'}
         </Button>
+        <div className="ml-auto">
+          <ActionMenu label="Alignment options">
+            <MenuItem onSelect={onTogglePreview}>{showPreview ? 'Hide judge prompt' : 'Preview judge prompt'}</MenuItem>
+          </ActionMenu>
+        </div>
       </div>
     </div>
   );
 }
 
-function JudgeBreakdownList({ judges }: { judges: NonNullable<ComparisonAgreement['judges']> }) {
+function JudgeBreakdownRows({ judges }: { judges: NonNullable<ComparisonAgreement['judges']> }) {
   if (!judges.length) return null;
   return (
-    <ul className="mt-3 divide-y divide-line rounded-xl border border-line p-0 list-none text-xs">
+    <ul className="m-0 mt-3 list-none divide-y divide-line border-t border-line p-0 text-xs">
       {judges.map((j) => {
         const shown = j.withTaste ?? j.metrics;
         return (
-          <li key={j.judgeModel} className="flex items-center justify-between gap-3 px-3 py-2">
-            <div className="min-w-0">
-              <span className="font-mono text-ink">{j.judgeModel}</span>
-              <span className="ml-2 text-muted">{j.withTaste ? 'Constitution' : 'Baseline only'}</span>
+          <li key={j.judgeModel} className="flex items-center justify-between gap-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-mono text-ink">{j.judgeModel}</div>
+              <div className="text-muted">{j.withTaste ? 'With Constitution' : 'Baseline only'}</div>
             </div>
-            <div className="flex flex-none items-center gap-2">
-              {j.judgeKind === 'classifier' && <Badge tone="accent">Clef</Badge>}
-              <span className="tabular-nums font-medium text-ink">{fmtPct(shown.observedAgreement)}</span>
-            </div>
+            <span className="flex-none font-semibold text-ink tabular-nums">{fmtPct(shown.observedAgreement)}</span>
           </li>
         );
       })}
@@ -187,14 +152,31 @@ function JudgeBreakdownList({ judges }: { judges: NonNullable<ComparisonAgreemen
   );
 }
 
-function alignmentFooter(deltaPts: number | null, humanCount: number): string {
-  if (deltaPts !== null) return `${deltaPts >= 0 ? `+${deltaPts}` : deltaPts} points vs baseline.`;
-  return humanCount > 0 ? `${plural(humanCount, 'Arena vote')} ready to test against.` : 'Vote in the Arena to calibrate the judge.';
-}
-
-function resolveJudgeChoice(judgeChoice: string, models: DeploymentModelRow[], clefModel: DeploymentModelRow | undefined, llmModels: DeploymentModelRow[]): string {
-  const valid = judgeChoice === 'vision' || (judgeChoice === 'clef' && Boolean(clefModel)) || llmModels.some((m) => modelRefStr(m) === judgeChoice);
-  return valid || models.length === 0 ? judgeChoice : defaultJudgeChoice(models);
+function DisagreementList({ items }: { items: AgreementDisagreement[] }) {
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
+  return (
+    <div className="mt-3 border-t border-line pt-2.5">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="focus-ring flex w-full cursor-pointer items-center justify-between border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink">
+        <span>{`${plural(items.length, 'disagreement')}`}</span>
+        <span className="text-link">{open ? 'Hide' : 'Inspect'}</span>
+      </button>
+      {open && (
+        <ul className="m-0 mt-2 list-none divide-y divide-line p-0 text-xs">
+          {items.map((d, i) => (
+            <li key={`${d.datasetId}:${d.caseId}:${d.judgeModel}:${i}`} className="py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono font-medium text-ink">{d.caseId}</span>
+                <span className="flex-none text-muted">{`Judge: ${d.judgeWinner}`}</span>
+              </div>
+              <div className="mt-0.5 text-muted">{`You picked ${d.humanWinner}`}</div>
+              {d.humanWhy && <div className="mt-0.5 text-ink-2">{`“${d.humanWhy}”`}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 function useJudgeJob(onRefreshAgreement: () => void, onError: (msg: string) => void) {
@@ -215,7 +197,7 @@ function useJudgeJob(onRefreshAgreement: () => void, onError: (msg: string) => v
       }
       const noun = activeJob.kind === 'align' ? 'voted pair' : 'unvoted Arena pair';
       const verb = activeJob.kind === 'align' ? 'Checked' : 'Judged';
-      setLastSummary(`${verb} ${plural(evaluated, noun)} with ${next.judgeModel}.`);
+      setLastSummary(`${verb} ${plural(evaluated, noun)}.`);
       onRefreshAgreement();
     }).catch((err) => { setActiveJob(null); onError(errMsg(err)); });
   }, 1200);
@@ -252,54 +234,43 @@ export function JudgeAlignmentSection({ profile, suiteId, models, agreement, onR
   const tc = agreement?.tasteComparison;
   const status = alignmentStatus(tc?.withTaste);
   const deltaPts = tc?.deltaObservedAgreement != null ? Math.round(tc.deltaObservedAgreement * 100) : null;
+  const withSub = deltaPts !== null ? `${deltaPts >= 0 ? `+${deltaPts}` : deltaPts} pts vs baseline` : null;
 
   return (
     <DisclosureCard
       title="Judge alignment"
-      subtitle={status.ready ? 'Aligned with your votes and ready to automate the Arena' : 'Test Clef against your Arena votes as you tune the Constitution'}
       meta={<span className={`font-medium ${status.cls}`}>{status.label}</span>}
       defaultOpen
       keepMounted
     >
-      <JudgeControlsRow
+      <JudgeControls
         clefModel={clefModel} fallbackLlm={llmModels[0]} llmModels={llmModels}
-        judgeChoice={effectiveJudgeChoice} maxCases={maxCases} running={running} activeKind={activeJob?.kind ?? null} ready={status.ready}
-        onJudgeChange={setJudgeChoice} onMaxCasesChange={setMaxCases} onStart={startJob}
+        judgeChoice={effectiveJudgeChoice} maxCases={maxCases} running={running} activeKind={activeJob?.kind ?? null}
+        ready={status.ready} showPreview={showPreview}
+        onJudgeChange={setJudgeChoice} onMaxCasesChange={setMaxCases} onStart={startJob} onTogglePreview={() => setShowPreview((v) => !v)}
       />
 
-      {activeJob && <ActiveJobBar job={activeJob.job} kind={activeJob.kind} />}
+      {activeJob && (
+        <div className="mt-3">
+          <StatusStrip
+            tone="info"
+            message={`${activeJob.kind === 'align' ? 'Testing' : 'Judging'} ${activeJob.job.progress.completed}/${activeJob.job.progress.total || '…'} pairs`}
+          />
+        </div>
+      )}
       {lastSummary && <p className="m-0 mt-2.5 text-xs text-success">{lastSummary}</p>}
 
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <AlignmentBox
-          title="Without Constitution"
-          badge={<span className="font-normal text-muted">Baseline</span>}
-          obs={tc?.withoutTaste?.observedAgreement}
-          paired={tc?.withoutTaste?.pairedCount}
-          kappa={tc?.withoutTaste?.kappa}
-          meterLabel="Baseline agreement"
-        />
-        <AlignmentBox
-          title="With Constitution"
-          badge={<Badge tone={status.ready ? 'success' : 'neutral'}>{status.ready ? 'Ready' : `v${profile?.version ?? 1}`}</Badge>}
-          obs={tc?.withTaste?.observedAgreement}
-          paired={tc?.withTaste?.pairedCount}
-          kappa={tc?.withTaste?.kappa}
-          meterLabel="Constitution agreement"
-          accent
-          footer={alignmentFooter(deltaPts, agreement?.humanCount ?? 0)}
-        />
+      {showPreview && (
+        <pre className="m-0 mt-3 overflow-x-auto rounded-2xl bg-soft p-3 font-mono text-[11.5px] whitespace-pre-wrap text-ink">{buildJudgePreview(effectiveJudgeChoice, profile, models)}</pre>
+      )}
+
+      <div className="mt-3 grid grid-cols-2 gap-4 border-t border-line pt-3">
+        <AlignmentStat label="With Constitution" obs={tc?.withTaste?.observedAgreement} paired={tc?.withTaste?.pairedCount} kappa={tc?.withTaste?.kappa} sub={withSub} />
+        <AlignmentStat label="Baseline" obs={tc?.withoutTaste?.observedAgreement} paired={tc?.withoutTaste?.pairedCount} kappa={tc?.withoutTaste?.kappa} />
       </div>
 
-      <JudgeBreakdownList judges={agreement?.judges ?? []} />
+      <JudgeBreakdownRows judges={agreement?.judges ?? []} />
       <DisagreementList items={agreement?.disagreements ?? []} />
-
-      <div className="mt-2.5">
-        <button type="button" onClick={() => setShowPreview((v) => !v)} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-muted hover:text-ink hover:underline">
-          {showPreview ? 'Hide judge prompt' : 'Preview judge prompt'}
-        </button>
-        {showPreview && <pre className="m-0 mt-2 whitespace-pre-wrap rounded-xl border border-line bg-soft p-3 font-mono text-[11.5px] text-ink">{buildJudgePreview(effectiveJudgeChoice, profile, models)}</pre>}
-      </div>
     </DisclosureCard>
   );
 }

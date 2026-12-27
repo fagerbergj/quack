@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errMsg } from '../../format.ts';
-import { Badge, Button, Card, EmptyState, FilterButton, Select, ToggleChip } from '../../ui/index.ts';
+import { StatusMark } from '../../StatusIcon.tsx';
+import { Badge, Button, Card, EmptyState, FilterButton, Segmented, Select, ToggleChip } from '../../ui/index.ts';
 import {
   arenaNext, arenaSkip, arenaVote, fetchArenaPairSources,
   type BlindPair, type BlindSide, type EvalSuite, type Modality, type PostVoteReveal, type RevealedSide,
@@ -23,20 +24,6 @@ const preferenceLabel = (score: number | null) => (score === null ? 'Slide A ↔
 const isUiArtifact = (side?: BlindSide) => side?.artifact.renderModality === 'html' || side?.artifact.renderModality === 'a2ui';
 const isEditableTarget = (el: EventTarget | null) =>
   el instanceof HTMLElement && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
-
-function MiniSeg<T extends string>({ label, value, options, onChange }: {
-  label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void;
-}) {
-  return (
-    <div role="group" aria-label={label} className="inline-flex rounded-lg border border-line bg-soft p-0.5">
-      {options.map(([v, text]) => (
-        <button key={v} type="button" onClick={() => onChange(v)} className={`cursor-pointer rounded-md border-0 px-2 py-1 font-medium ${value === v ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted'}`}>
-          {text}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 function PromptHeader({ pair, suiteName, focus, displayMode, isUiPair, onDisplayMode }: {
   pair: BlindPair; suiteName: string; focus: ArenaFocus; displayMode: 'focus' | 'full' | 'source'; isUiPair: boolean;
@@ -100,13 +87,13 @@ function RevealBox({ label, side, preferred }: { label: 'A' | 'B'; side: Reveale
     s.cacheHitRate != null && `${fmtPct(s.cacheHitRate)} cache`,
   ].filter(Boolean).join(', ');
   return (
-    <div className={`rounded-lg border px-2.5 py-2 ${preferred ? 'border-accent bg-soft/80' : 'border-line bg-surface'}`}>
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <strong className="text-ink">Model {label} — {side.modelId}</strong>
-        {preferred && <Badge tone="accent">Your pick</Badge>}
+    <div className={`rounded-xl border px-3 py-2 ${preferred ? 'border-accent bg-soft/70' : 'border-line bg-surface'}`}>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <strong className="truncate text-ink">Model {label} — {side.modelId}</strong>
+        {preferred && <span className="flex-none font-semibold text-accent-ink">Your pick</span>}
       </div>
-      <div title={extraStats || undefined} className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-muted tabular-nums">
-        <Badge tone={s.passed ? 'success' : 'warning'}>{s.passed ? 'Pass' : 'Fail'}</Badge>
+      <div title={extraStats || undefined} className="mt-1 flex items-center gap-2 text-[11px] text-muted tabular-nums">
+        <StatusMark mark={s.passed ? 'ok' : 'bad'} label={s.passed ? 'Passed' : 'Failed'} />
         {s.rubricScore != null && <span>Score {s.rubricScore.toFixed(2)}</span>}
         {s.latencyMs != null && <span className="ml-auto">{fmtDuration(s.latencyMs)}</span>}
       </div>
@@ -181,11 +168,10 @@ function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, 
         </div>
       )}
       {isUiPair && (
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs">
-          <span className="font-semibold text-muted">Generated UI preview</span>
-          <MiniSeg label="Viewport, synced for both previews" value={uiViewport} options={[['desktop', 'Desktop'], ['mobile', 'Mobile']]} onChange={onUiViewport} />
-          <MiniSeg label="Theme, synced for both previews" value={uiTheme} options={[['light', 'Light'], ['dark', 'Dark']]} onChange={onUiTheme} />
-          <MiniSeg label="Preview or source" value={displayMode === 'source' ? 'source' : 'preview'} options={[['preview', 'Preview'], ['source', 'Source']]} onChange={(v) => onDisplayMode(v === 'source' ? 'source' : 'full')} />
+        <div className="flex flex-wrap items-center gap-2">
+          <Segmented label="Viewport, synced for both previews" value={uiViewport} options={[['desktop', 'Desktop'], ['mobile', 'Mobile']]} onChange={onUiViewport} />
+          <Segmented label="Theme, synced for both previews" value={uiTheme} options={[['light', 'Light'], ['dark', 'Dark']]} onChange={onUiTheme} />
+          <Segmented label="Preview or source" value={displayMode === 'source' ? 'source' : 'preview'} options={[['preview', 'Preview'], ['source', 'Source']]} onChange={(v) => onDisplayMode(v === 'source' ? 'source' : 'full')} />
         </div>
       )}
       <div className="grid gap-2.5 sm:grid-cols-2">
@@ -198,7 +184,7 @@ function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, 
             <strong className="text-xs font-semibold text-ink">Vote recorded</strong>
             <Badge tone="neutral">{preferenceLabel(reveal.score)}</Badge>
             <span className="ml-auto text-[11px] text-muted">{reveal.progress.remainingPairs > 0 ? `${reveal.progress.remainingPairs} remaining` : 'Last pair'}</span>
-            <Button variant="primary" className="!py-1 text-xs" onClick={onNext}>Next pair →</Button>
+            <Button size="sm" variant="primary" onClick={onNext}>Next pair →</Button>
           </div>
           <div className="mt-2 grid gap-2 sm:grid-cols-2">
             <RevealBox label="A" side={reveal.sideA} preferred={reveal.derivedWinner === 'a'} />
@@ -320,23 +306,20 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: { suites: Ev
         <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter arena pairs" />
       </div>
       {filtersOpen && (
-        <div className="flex flex-wrap items-center gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
-          <Select label="Suite" value={suiteId} onChange={(e) => setSuiteId(e.target.value)}>
+        <Card className="flex flex-wrap items-end gap-3">
+          <Select compact label="Suite" value={suiteId} onChange={(e) => setSuiteId(e.target.value)}>
             <option value="">All suites</option>
             {suites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </Select>
-          <Select label="Modality" value={modality} onChange={(e) => setModality(e.target.value as Modality | '')}>
+          <Select compact label="Modality" value={modality} onChange={(e) => setModality(e.target.value as Modality | '')}>
             <option value="">All modalities</option>
             <option value="ui">UI &amp; Mockups</option>
             <option value="prose">Prose</option>
             <option value="code">Code</option>
             <option value="analysis">Analysis</option>
           </Select>
-          <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-            <input type="checkbox" checked={includeRetired} onChange={(e) => setIncludeRetired(e.target.checked)} />
-            Include retired models
-          </label>
-        </div>
+          <ToggleChip active={includeRetired} onToggle={() => setIncludeRetired((v) => !v)}>Include retired</ToggleChip>
+        </Card>
       )}
       {loading && <p className="m-0 text-sm text-muted">Loading next blind pair…</p>}
       {!loading && (!pair || pair.exhausted) && (

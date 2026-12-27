@@ -1,6 +1,6 @@
 import { useState, type SubmitEvent } from 'react';
 import { errMsg } from '../../format.ts';
-import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, StatusStrip, Textarea } from '../../ui/index.ts';
+import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, StatusStrip, Textarea, ToggleChip } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
 import { passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
 import { RunStatus, ScoreColumn } from './RunList.tsx';
@@ -67,16 +67,14 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
             <Field label="Judge kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} wrapperClassName="flex-row items-center" className="w-44" />
           )}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-1.5">
           {models.map((m) => {
             const key = `${m.provider}/${m.modelId}`;
-            const active = picked.includes(key);
             return (
-              <label key={key} className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[10px] border px-2.5 py-1.5 text-xs transition ${active ? 'border-accent bg-soft font-medium text-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft'}`}>
-                <input type="checkbox" checked={active} onChange={() => toggle(key)} />
+              <ToggleChip key={key} active={picked.includes(key)} onToggle={() => toggle(key)}>
                 <span className="font-mono">{key}</span>
-                {m.contextWindow ? <span className="text-ink-2">({Math.round(m.contextWindow / 1024)}k)</span> : null}
-              </label>
+                {m.contextWindow ? <span className="ml-1.5 text-[11px] opacity-70 tabular-nums">{`${Math.round(m.contextWindow / 1000)}k`}</span> : null}
+              </ToggleChip>
             );
           })}
         </div>
