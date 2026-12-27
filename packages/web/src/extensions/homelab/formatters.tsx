@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { BadgeTone, MeterTone } from '../../ui/index.ts';
+import { useState, type ReactNode } from 'react';
+import { ActionMenu, IconTile, type BadgeTone, type MeterTone } from '../../ui/index.ts';
 
 const OK_STATES = new Set(['ok', 'running', 'healthy', 'complete', 'completed', 'up']);
 const WARN_STATES = new Set(['starting', 'restarting', 'paused', 'deploying', 'pending', 'in_progress', 'degraded', 'unknown', 'removing']);
@@ -62,6 +62,38 @@ export function useConfirmAction<T>(run: (item: T) => Promise<void>) {
     }
   };
   return { pending, setPending, confirmBusy, executePending };
+}
+
+export function HomelabListRow({ tone, icon, title, subtitle, monoSubtitle = false, tooltip, trailing, menuLabel, onOpen, menu }: {
+  tone: BadgeTone;
+  icon: ReactNode;
+  title: string;
+  subtitle: string;
+  monoSubtitle?: boolean;
+  tooltip: string;
+  trailing: ReactNode;
+  menuLabel: string;
+  onOpen: () => void;
+  menu: ReactNode;
+}) {
+  return (
+    <li className="flex items-center gap-1 pr-2 transition-colors hover:bg-soft/70 sm:pr-3">
+      <button
+        type="button"
+        onClick={onOpen}
+        title={tooltip}
+        className="focus-ring flex min-h-15 min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent py-2.5 pr-2 pl-3 text-left text-ink sm:pl-4"
+      >
+        <IconTile tone={tone}>{icon}</IconTile>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[15px] font-semibold text-ink">{title}</span>
+          <span className={`truncate text-muted ${monoSubtitle ? 'font-mono text-[12px]' : 'text-[13px]'}`}>{subtitle}</span>
+        </span>
+        <span className="flex flex-none items-center gap-2.5 text-xs tabular-nums">{trailing}</span>
+      </button>
+      <ActionMenu label={menuLabel}>{menu}</ActionMenu>
+    </li>
+  );
 }
 
 export function RefreshIcon({ spinning = false }: { spinning?: boolean }) {

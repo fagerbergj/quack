@@ -15,6 +15,7 @@ function ServerCard({ server, counts, showStatus }: { server: HomelabServer; cou
     server.coreCount !== undefined ? plural(server.coreCount, 'core') : '',
     load !== undefined ? `Load ${load.toFixed(2)}` : '',
   ].filter(Boolean).join(', ') || undefined;
+  const serverTitle = server.version ? `Komodo v${server.version.replace(/^v/i, '')}` : undefined;
   const cpuVal = server.cpuPerc ?? 0;
   const memPct = pctOf(server.memUsedGb, server.memTotalGb);
   const diskPct = pctOf(server.diskUsedGb, server.diskTotalGb);
@@ -22,28 +23,18 @@ function ServerCard({ server, counts, showStatus }: { server: HomelabServer; cou
 
   return (
     <Card padding="md" className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex items-center justify-between gap-2">
+        <div title={serverTitle} className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
             className={`h-2 w-2 flex-none rounded-full ${online ? 'bg-success' : 'bg-danger'}`}
           />
           <span className="truncate text-[15px] font-semibold text-ink">{server.name}</span>
-          {server.version && (
-            <span className="text-xs tabular-nums text-muted">{`v${server.version.replace(/^v/i, '')}`}</span>
-          )}
         </div>
         {showStatus && (
-          <div className="flex items-center gap-2 text-xs tabular-nums">
-            {counts.updatesAvailable > 0 ? (
-              <Badge tone="info">{plural(counts.updatesAvailable, 'update')}</Badge>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-muted">
-                <span>Up to date</span>
-                <StatusMark mark="ok" label="Up to date" />
-              </span>
-            )}
-          </div>
+          counts.updatesAvailable > 0
+            ? <Badge tone="info">{plural(counts.updatesAvailable, 'update')}</Badge>
+            : <StatusMark mark="ok" label="All stacks up to date" />
         )}
       </div>
 

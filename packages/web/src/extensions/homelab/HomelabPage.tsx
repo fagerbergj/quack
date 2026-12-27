@@ -35,16 +35,13 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
 function HomelabLead({ data }: { data: ConfiguredOverview }) {
   const unhealthy = data.counts.stacksUnhealthy + data.counts.containersUnhealthy;
   const healthy = unhealthy === 0;
-  const summary = unhealthy > 0
+  const label = unhealthy > 0
     ? `${plural(unhealthy, 'workload')} need attention`
     : `${data.counts.stacksRunning}/${data.counts.stacksTotal} stacks running`;
   return (
-    <span title={data.komodoUrl} className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-      <span className={`inline-flex items-center gap-1.5 font-semibold ${healthy ? 'text-success' : 'text-danger'}`}>
-        <span aria-hidden="true" className={`h-2 w-2 flex-none rounded-full ${healthy ? 'bg-success' : 'bg-danger'}`} />
-        <span>{healthy ? 'Healthy' : 'Attention'}</span>
-      </span>
-      <span className="text-muted">{summary}</span>
+    <span title={data.komodoUrl} className="inline-flex items-center gap-1.5 tabular-nums">
+      <span aria-hidden="true" className={`h-2 w-2 flex-none rounded-full ${healthy ? 'bg-success' : 'bg-danger'}`} />
+      <span className={healthy ? 'text-ink-2' : 'font-semibold text-danger'}>{label}</span>
     </span>
   );
 }

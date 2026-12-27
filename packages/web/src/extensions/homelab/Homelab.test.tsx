@@ -250,24 +250,23 @@ describe('HomelabPage', () => {
     expect(fetchSpy.mock.calls.some(([u, i]) => urlOf(u).endsWith('apps/homelab/check-updates') && i?.method === 'POST')).toBe(true);
   });
 
-  it('switches to Containers tab, filters state, clicks row for logs, and restarts via ActionMenu', async () => {
+  it('switches to Containers tab, groups by stack, filters state, clicks row for logs, and restarts via ActionMenu', async () => {
     const fetchSpy = mockHomelabApi();
     render(<HomelabPage />);
     await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('tab', { name: /Containers/ }));
-    const containersList = await screen.findByRole('list', { name: 'Homelab containers' });
-    const plexRow = within(containersList).getAllByRole('listitem')[0]!;
+    const mediaList = await screen.findByRole('list', { name: 'media containers' });
+    const plexRow = within(mediaList).getAllByRole('listitem')[0]!;
     expect(within(plexRow).getByText('plex')).toBeInTheDocument();
-    expect(within(plexRow).getByText('4.2%')).toBeInTheDocument();
     expect(within(plexRow).getByText('1.4GiB')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Stopped' }));
     expect(screen.queryByText('plex')).not.toBeInTheDocument();
-    expect(screen.getByText('caddy')).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'caddy containers' })).getByText('caddy')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'All' }));
 
-    const refreshedPlexRow = within(screen.getByRole('list', { name: 'Homelab containers' })).getAllByRole('listitem')[0]!;
+    const refreshedPlexRow = within(screen.getByRole('list', { name: 'media containers' })).getAllByRole('listitem')[0]!;
     fireEvent.click(within(refreshedPlexRow).getAllByRole('button')[0]!);
     const logsDialog = await screen.findByRole('dialog', { name: 'Logs: plex' });
     await waitFor(() => expect(within(logsDialog).getByText('plex server ready')).toBeInTheDocument());

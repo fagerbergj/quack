@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { ConfirmDialog } from '../../Dialog.tsx';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { ActionMenu, Badge, EmptyState, IconTile, ListCard, MenuDivider, MenuItem, SearchBar, Segmented } from '../../ui/index.ts';
+import { StatusMark, type Mark } from '../../StatusIcon.tsx';
+import { EmptyState, ListCard, MenuDivider, MenuItem, SearchBar, Section, Segmented } from '../../ui/index.ts';
 import type { ContainerAction, HomelabContainer } from './api.ts';
-import { BoxIcon, shortMem, stateTone, useConfirmAction } from './formatters.tsx';
+import { BoxIcon, HomelabListRow, shortMem, stateTone, useConfirmAction } from './formatters.tsx';
 
 type StateFilter = 'all' | 'running' | 'stopped';
 type PendingContainerAction = {
@@ -23,7 +23,7 @@ const STATE_OPTIONS = [
   ['stopped', 'Stopped'],
 ] as const;
 
-const projectOf = (c: HomelabContainer): string | undefined => c.composeProject ?? c.project;
+const projectOf = (c: HomelabContainer): string => c.composeProject?.trim() || c.project?.trim() || 'Standalone';
 
 const formatCpu = (v?: number | string): string | undefined => {
   if (typeof v === 'number') return Number.isFinite(v) ? `${v.toFixed(1)}%` : undefined;
@@ -39,10 +39,33 @@ function matchesContainer(container: HomelabContainer, query: string, filter: St
   const project = projectOf(container);
   return (
     container.name.toLowerCase().includes(q)
-    || (project?.toLowerCase().includes(q) ?? false)
+    || project.toLowerCase().includes(q)
     || container.image.toLowerCase().includes(q)
     || container.serverName.toLowerCase().includes(q)
   );
+}
+
+function groupByProject(containers: readonly HomelabContainer[]): Array<[string, HomelabContainer[]]> {
+  const map = new Map<string, HomelabContainer[]>();
+  for (const c of containers) {
+    const key = projectOf(c);
+    const list = map.get(key);
+    if (list) list.push(c);
+    else map.set(key, [c]);
+  }
+  return [...map.entries()].sort(([a], [b]) => {
+    if (a === 'Standalone') return 1;
+    if (b === 'Standalone') return -1;
+    return a.localeCompare(b);
+  });
+}
+
+function containerMark(container: HomelabContainer): { mark: Mark; label: string } {
+  if (container.health === 'unhealthy') return { mark: 'bad', label: 'Unhealthy' };
+  const s = container.state.toLowerCase();
+  if (s === 'running') return { mark: 'ok', label: container.health === 'healthy' ? 'Healthy' : 'Running' };
+  if (s === 'exited' || s === 'stopped' || s === 'created' || s === 'paused') return { mark: 'draft', label: container.state };
+  return { mark: 'bad', label: container.state };
 }
 
 function ContainerRow({ container, busy, onOpenLogs, onConfirmAction }: {
@@ -52,59 +75,48 @@ function ContainerRow({ container, busy, onOpenLogs, onConfirmAction }: {
   onConfirmAction: (pending: PendingContainerAction) => void;
 }) {
   const running = container.state.toLowerCase() === 'running';
-  const unhealthy = container.health === 'unhealthy';
   const toggleAction: ContainerAction = running ? 'stop' : 'start';
-  const project = projectOf(container);
   const cpu = formatCpu(container.cpuPerc);
   const mem = shortMem(container.memUsage);
   const tone = stateTone(container.state, container.health);
+  const status = containerMark(container);
+  const detailsTitle = [
+    container.status || container.state,
+    cpu ? `CPU ${cpu}` : '',
+    mem ? `RAM ${mem}` : '',
+  ].filter(Boolean).join(', ');
 
   return (
-    <li className="flex items-center gap-1 pr-2 transition-colors hover:bg-soft/70 sm:pr-3">
-      <button
-        type="button"
-        onClick={() => onOpenLogs(container)}
-        title={container.status || container.image}
-        className="focus-ring flex min-h-14 min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent py-2.5 pr-2 pl-3 text-left text-ink sm:pl-4"
-      >
-        <IconTile tone={tone}>
-          <BoxIcon />
-        </IconTile>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-[14.5px] font-semibold text-ink">{container.name}</span>
-            {project && project !== container.name && (
-              <span className="hidden truncate text-xs text-muted sm:inline">{project}</span>
-            )}
-          </span>
-          <span className="truncate font-mono text-[12px] text-muted">{container.image}</span>
-        </span>
-        <span className="flex flex-none items-center gap-2.5 text-xs tabular-nums">
-          {unhealthy || !running ? (
-            <Badge tone={tone}>{unhealthy ? 'unhealthy' : container.state}</Badge>
-          ) : (
-            <>
-              {cpu && <span className="hidden w-12 text-right text-muted sm:inline-block">{cpu}</span>}
-              {mem && <span className="hidden w-18 text-right text-ink-2 md:inline-block">{mem}</span>}
-              <StatusMark mark="ok" label={container.health === 'healthy' ? 'Healthy' : 'Running'} />
-            </>
-          )}
-        </span>
-      </button>
-
-      <ActionMenu label={`Actions for ${container.name}`}>
-        <MenuItem onSelect={() => onOpenLogs(container)}>View logs</MenuItem>
-        <MenuDivider />
-        <MenuItem disabled={busy} onSelect={() => onConfirmAction({ container, action: 'restart' })}>Restart</MenuItem>
-        <MenuItem
-          disabled={busy}
-          tone={running ? 'danger' : 'default'}
-          onSelect={() => onConfirmAction({ container, action: toggleAction })}
-        >
-          {ACTION_LABELS[toggleAction].verb}
-        </MenuItem>
-      </ActionMenu>
-    </li>
+    <HomelabListRow
+      tone={tone}
+      icon={<BoxIcon />}
+      title={container.name}
+      subtitle={container.image}
+      monoSubtitle
+      tooltip={detailsTitle}
+      onOpen={() => onOpenLogs(container)}
+      menuLabel={`Actions for ${container.name}`}
+      trailing={(
+        <>
+          {running && mem && <span className="hidden w-18 text-right text-muted sm:inline-block">{mem}</span>}
+          <StatusMark mark={status.mark} label={status.label} />
+        </>
+      )}
+      menu={(
+        <>
+          <MenuItem onSelect={() => onOpenLogs(container)}>View logs</MenuItem>
+          <MenuDivider />
+          <MenuItem disabled={busy} onSelect={() => onConfirmAction({ container, action: 'restart' })}>Restart</MenuItem>
+          <MenuItem
+            disabled={busy}
+            tone={running ? 'danger' : 'default'}
+            onSelect={() => onConfirmAction({ container, action: toggleAction })}
+          >
+            {ACTION_LABELS[toggleAction].verb}
+          </MenuItem>
+        </>
+      )}
+    />
   );
 }
 
@@ -120,9 +132,10 @@ export function ContainersTab({ containers, busyKey, onOpenLogs, onContainerActi
     (item) => onContainerAction(item.container, item.action),
   );
   const filtered = useMemo(() => containers.filter((c) => matchesContainer(c, query, filter)), [containers, query, filter]);
+  const groups = useMemo(() => groupByProject(filtered), [filtered]);
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <SearchBar
           label="Filter containers"
@@ -135,23 +148,29 @@ export function ContainersTab({ containers, busyKey, onOpenLogs, onContainerActi
         <Segmented label="Container state" value={filter} options={STATE_OPTIONS} onChange={setFilter} />
       </div>
 
-      {filtered.length === 0 ? (
+      {groups.length === 0 ? (
         <EmptyState
           title={containers.length === 0 ? 'No containers found' : 'No matching containers'}
           detail={containers.length === 0 ? 'No Docker containers were reported by Komodo.' : 'Try another container name, stack, or image.'}
         />
       ) : (
-        <ListCard aria-label="Homelab containers">
-          {filtered.map((container) => (
-            <ContainerRow
-              key={`${container.serverId}:${container.id}`}
-              container={container}
-              busy={busyKey !== null}
-              onOpenLogs={onOpenLogs}
-              onConfirmAction={setPending}
-            />
+        <div className="flex flex-col gap-5">
+          {groups.map(([project, items]) => (
+            <Section key={project} title={project}>
+              <ListCard aria-label={`${project} containers`}>
+                {items.map((container) => (
+                  <ContainerRow
+                    key={`${container.serverId}:${container.id}`}
+                    container={container}
+                    busy={busyKey !== null}
+                    onOpenLogs={onOpenLogs}
+                    onConfirmAction={setPending}
+                  />
+                ))}
+              </ListCard>
+            </Section>
           ))}
-        </ListCard>
+        </div>
       )}
 
       {pending && (

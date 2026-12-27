@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
 import { ConfirmDialog } from '../../Dialog.tsx';
 import { plural } from '../../format.ts';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { ActionMenu, Badge, EmptyState, IconTile, ListCard, MenuDivider, MenuItem, SearchBar } from '../../ui/index.ts';
+import { StatusMark, type Mark } from '../../StatusIcon.tsx';
+import { Badge, EmptyState, ListCard, MenuDivider, MenuItem, SearchBar } from '../../ui/index.ts';
 import type { HomelabStack } from './api.ts';
-import { LayersIcon, stateTone, useConfirmAction } from './formatters.tsx';
+import { HomelabListRow, LayersIcon, stateTone, useConfirmAction } from './formatters.tsx';
 
 type PendingStackAction = {
   stack: HomelabStack;
@@ -25,6 +25,13 @@ function stackSubtitle(stack: HomelabStack): string {
   return names.length <= 5 ? names.join(', ') : `${names.slice(0, 5).join(', ')} +${names.length - 5}`;
 }
 
+function stackMark(state: string): { mark: Mark; label: string } {
+  const s = state.toLowerCase();
+  if (s === 'running') return { mark: 'ok', label: 'Running' };
+  if (s === 'stopped' || s === 'down' || s === 'paused' || s === 'created') return { mark: 'draft', label: state };
+  return { mark: 'bad', label: state };
+}
+
 function StackRow({ stack, showServer, busyKey, onInspect, onCheck, onConfirmAction }: {
   stack: HomelabStack;
   showServer: boolean;
@@ -35,50 +42,39 @@ function StackRow({ stack, showServer, busyKey, onInspect, onCheck, onConfirmAct
 }) {
   const checking = busyKey === `check:${stack.id}`;
   const busy = busyKey !== null;
-  const running = stack.state.toLowerCase() === 'running';
   const tileTone = stack.updatesAvailable > 0 ? 'info' : stateTone(stack.state);
   const subtitle = stackSubtitle(stack);
-  const metaTitle = showServer ? `${stack.serverName} — ${stack.status || stack.state}` : (stack.status || stack.state);
+  const status = stackMark(stack.state);
+  const metaTitle = [
+    showServer ? stack.serverName : '',
+    plural(stack.services.length, 'service'),
+    stack.status || stack.state,
+  ].filter(Boolean).join(', ');
 
   return (
-    <li className="flex items-center gap-1 pr-2 transition-colors hover:bg-soft/70 sm:pr-3">
-      <button
-        type="button"
-        onClick={() => onInspect(stack)}
-        title={metaTitle}
-        className="focus-ring flex min-h-14 min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent py-2.5 pr-2 pl-3 text-left text-ink sm:pl-4"
-      >
-        <IconTile tone={tileTone}>
-          <LayersIcon />
-        </IconTile>
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[15px] font-semibold text-ink">{stack.name}</span>
-          <span className="truncate text-[13px] text-muted">{subtitle}</span>
-        </span>
-        <span className="flex flex-none items-center gap-2 text-xs tabular-nums">
-          {stack.updatesAvailable > 0 ? (
-            <Badge tone="info">{plural(stack.updatesAvailable, 'update')}</Badge>
-          ) : !running ? (
-            <Badge tone={stateTone(stack.state)}>{stack.state}</Badge>
-          ) : (
-            <>
-              <span className="hidden text-muted sm:inline">{plural(stack.services.length, 'service')}</span>
-              <StatusMark mark="ok" label="Running" />
-            </>
-          )}
-        </span>
-      </button>
-
-      <ActionMenu label={`Actions for ${stack.name}`}>
-        <MenuItem onSelect={() => onInspect(stack)}>Inspect &amp; edit</MenuItem>
-        <MenuItem disabled={busy} onSelect={() => onCheck(stack)}>
-          {checking ? 'Checking…' : 'Check updates'}
-        </MenuItem>
-        <MenuDivider />
-        <MenuItem disabled={busy} onSelect={() => onConfirmAction({ stack, kind: 'deploy' })}>Deploy</MenuItem>
-        <MenuItem disabled={busy} onSelect={() => onConfirmAction({ stack, kind: 'restart' })}>Restart</MenuItem>
-      </ActionMenu>
-    </li>
+    <HomelabListRow
+      tone={tileTone}
+      icon={<LayersIcon />}
+      title={stack.name}
+      subtitle={subtitle}
+      tooltip={metaTitle}
+      onOpen={() => onInspect(stack)}
+      menuLabel={`Actions for ${stack.name}`}
+      trailing={stack.updatesAvailable > 0
+        ? <Badge tone="info">{plural(stack.updatesAvailable, 'update')}</Badge>
+        : <StatusMark mark={status.mark} label={status.label} />}
+      menu={(
+        <>
+          <MenuItem onSelect={() => onInspect(stack)}>Inspect &amp; edit</MenuItem>
+          <MenuItem disabled={busy} onSelect={() => onCheck(stack)}>
+            {checking ? 'Checking…' : 'Check updates'}
+          </MenuItem>
+          <MenuDivider />
+          <MenuItem disabled={busy} onSelect={() => onConfirmAction({ stack, kind: 'deploy' })}>Deploy</MenuItem>
+          <MenuItem disabled={busy} onSelect={() => onConfirmAction({ stack, kind: 'restart' })}>Restart</MenuItem>
+        </>
+      )}
+    />
   );
 }
 
