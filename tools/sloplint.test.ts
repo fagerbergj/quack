@@ -100,3 +100,20 @@ test('the CLI fails a new import cycle under packages/, passes a move inside one
   const moved = sloplint('diff', 'cycle');
   assert.equal(moved.status, 0, moved.lines.join('\n'));
 });
+
+test('runSloplint flags 120+ token duplicates across test files while ignoring shorter blocks', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'sloplint-test-dupl-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, env, encoding: 'utf8' });
+  const body = Array.from({ length: 18 }, (_, i) => `  const v${i} = step(${i}, 'ok');`).join('\n');
+  mkdirSync(join(dir, 'packages/p/test'), { recursive: true });
+  writeFileSync(join(dir, 'packages/p/test/a.test.ts'), `function runA() {\n${body}\n  return v0;\n}\n`);
+  writeFileSync(join(dir, 'packages/p/test/b.test.ts'), `function runB() {\n${body}\n  return v0;\n}\n`);
+  git('init', '-q', '-b', 'main');
+  git('add', '.');
+  git('commit', '-qm', 'base');
+  const res = runSloplint('repo', undefined, dir);
+  assert.equal(res.status, 1, res.lines.join('\n'));
+  assert.match(res.lines.join('\n'), /packages\/p\/test\/a\.test\.ts:.*duplicate.*b\.test\.ts.*120\+ tokens/);
+});

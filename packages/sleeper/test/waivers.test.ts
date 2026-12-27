@@ -1,42 +1,24 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
-import { adapterScores, readSession } from '@quack/eval';
+import { adapterScores } from '@quack/eval';
 import { buildEvidence } from '@quack/judge';
-import { replayed } from './replayed.ts';
-import { createAutomationsService } from '@quack/automations';
-import { Artifacts, serveApp } from '@quack/sdk';
-import { openSession } from '@quack/session';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { runWorkflow, workflowExtension } from '@quack/workflows';
 import {
-  liveLeague, buildWaiverFacts, manifest, buildWaiversCard, createSleeperClient, createSleeperService, nextProcessing, registerWaiversSchedules, waiversDeclaration, waiversInputsOf, waiversKey, waiversRubric, waiversRun, waiversWorkflow,
+  liveLeague, buildWaiverFacts, manifest, buildWaiversCard, nextProcessing, registerWaiversSchedules, waiversDeclaration, waiversInputsOf, waiversKey, waiversRubric, waiversRun, waiversWorkflow,
   type WaiverFacts, type WaiversCard,
 } from '../src/index.ts';
 import { closeCalls, teamNeeds, wideOwned, worth } from '../src/waivers/facts.ts';
 import type { WaiverDecision } from '../src/waivers/card.ts';
-import { sleeperJudge } from './judge.ts';
+import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { replayed } from './replayed.ts';
 
-type Fixtures = Record<string, unknown>;
-const base = JSON.parse(readFileSync(new URL('./fixtures/waivers.json', import.meta.url), 'utf8')) as Fixtures;
+const base = loadFixture('waivers.json');
 const baseLeague = base['/v1/league/L1'] as { settings: Record<string, unknown> };
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = { league: 'L1', week: 9, owner: 'mallard' };
 
 const faab: Fixtures = { ...base, '/v1/league/L1': { ...baseLeague, settings: { ...baseLeague.settings, waiver_type: 2 } } };
 
-const clientOf = (fixtures: Fixtures) => createSleeperClient({
-  fetch: (async (input: string) => {
-    const path = new URL(input).pathname;
-    return path in fixtures ? new Response(JSON.stringify(fixtures[path])) : new Response('null');
-  }) as unknown as typeof fetch,
-  now: () => AT,
-});
+const clientOf = (fixtures: Fixtures) => fixtureClient(fixtures, AT);
 const snapshotOf = (fixtures: Fixtures) => (league: string) => liveLeague(clientOf(fixtures), league);
 const factsOf = async (fixtures: Fixtures = base, news?: Parameters<typeof buildWaiverFacts>[0]['news']) => buildWaiverFacts({ client: clientOf(fixtures), news }, await snapshotOf(fixtures)('L1'), INPUT, AT);
 
@@ -55,11 +37,7 @@ const card = async (fixtures: Fixtures = base, d?: WaiverDecision) => {
   const f = await factsOf(fixtures);
   return { f, card: buildWaiversCard(f, d ?? (f.waiverType === 'faab' ? decision : rollingDecision)) };
 };
-const gate = async (id: string, f: WaiverFacts, c: unknown) => {
-  const check = waiversRubric.criteria.flatMap((k) => k.checks).find((k) => k.id === id)!;
-  const content = JSON.stringify(c);
-  return check.code!(content, buildEvidence(waiversDeclaration, waiversInputsOf(f, content)).evidence);
-};
+const gate = (id: string, f: WaiverFacts, c: unknown) => checkRubricGate(waiversRubric, waiversDeclaration, waiversInputsOf, id, f, c);
 const GATES = ['drop_ladder', 'widely_owned_accounted', 'no_bare_ids'];
 
 test('facts hold the waiver context, the competition table, bucketed free agents and the roster roles from the recorded week', async () => {
@@ -188,7 +166,7 @@ test('empty season stats still build the facts, omit the season rate and compare
 });
 
 // Week-12 and week-9 facts rebuilt from the league's recorded Sleeper data (league and team renamed), for the owner-labelled prod cards.
-const real = JSON.parse(readFileSync(new URL('./fixtures/waivers-real.json', import.meta.url), 'utf8')) as { week12: WaiverFacts; week9: WaiverFacts };
+const real = loadFixture<{ week12: WaiverFacts; week9: WaiverFacts }>('waivers-real.json');
 const idOf = (f: WaiverFacts, name: string) => [...Object.values(f.free), ...Object.values(f.roster)].find((p) => p.name === name)!.id;
 const claimsOf = (f: WaiverFacts, pairs: Array<[string, string]>) =>
   buildWaiversCard(f, { claims: pairs.map(([add, drop]) => ({ add: idOf(f, add), drop: idOf(f, drop), why: `${add} for ${drop}.` })), passed: [], summary: 'Claims.' });
@@ -356,39 +334,15 @@ test('a claim\'s news check reads the card\'s row with the league currency, its 
   assert.deepEqual(ev.claims.map((u) => Object.keys(u.state.claim as object)), [['rank', 'add', 'why'], ['rank', 'add', 'why']]);
 });
 
-async function runWaivers(fixtures: Fixtures, d: WaiverDecision, news?: Parameters<typeof buildWaiverFacts>[0]['news'], stale?: Fixtures) {
-  const judged: string[] = [];
-  const responses: FauxResponseStep[] = [
-    () => fauxAssistantMessage(JSON.stringify(d)),
-    ...Array.from({ length: 40 }, () => (c: { messages: Array<{ content: unknown }> }) => {
-      const asked = String(c.messages.at(-1)!.content);
-      if (/failed its checks/.test(asked)) return fauxAssistantMessage(JSON.stringify(d));
-      judged.push(asked);
-      const pitfall = /trending or ownership number given/.test(asked);
-      return fauxAssistantMessage(JSON.stringify({ choice: pitfall ? 'no' : 'yes', confidence: 1, reason: 'ok' }));
-    }),
-  ];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-waivers-'));
-  // `stale` stands in for a once-a-day snapshot a job must not decide from.
-  const workflow = waiversWorkflow({ client: clientOf(fixtures), now: () => AT, news, ...(stale && { snapshot: snapshotOf(stale) }) } as never);
-  const m = faux.getModel();
-  const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the waiver scout.', extensions: [...(await sleeperJudge()), workflowExtension([workflow])] } });
-  try {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify(INPUT));
-    assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
-    const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['sleeper.cards'].versions[0];
-    const verdict = sealed.verdict as { passed: boolean; rubric: string; gatesFailed: string[]; checks: Array<{ id: string; units: number; met: unknown }> };
-    await s.close();
-    return { sealed, judged, verdict, record: await readSession(dir) };
-  } finally {
-    await s.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+const runWaivers = (fixtures: Fixtures, d: WaiverDecision, news?: Parameters<typeof buildWaiverFacts>[0]['news'], stale?: Fixtures) =>
+  runCardWorkflow({
+    workflow: waiversWorkflow({ client: clientOf(fixtures), now: () => AT, news, ...(stale && { snapshot: snapshotOf(stale) }) } as never),
+    input: INPUT,
+    decision: d,
+    instructions: 'You are the waiver scout.',
+    prefix: 'quack-waivers-',
+    pitfall: /trending or ownership number given/,
+  });
 
 test('the workflow seals a rolling-league card and the judge passes it, with no news to score close calls on', async () => {
   const { sealed, judged, verdict, record } = await runWaivers(base, rollingDecision);
@@ -455,20 +409,15 @@ test('the run starts 12 hours before processing and is due an hour ahead of it; 
 });
 
 test('the schedules service lists the waivers run with its session key and deadline, once however often it registers', async () => {
-  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  try {
+  await withSchedules(async ({ url, list }) => {
     const now = () => AT;
     await registerWaiversSchedules({ url }, clientOf(base), 'L1', 'mallard', now);
     const ids = await registerWaiversSchedules({ url }, clientOf(base), 'L1', 'mallard', now);
     assert.deepEqual(ids, ['sleeper/waivers/L1']);
-    const { automations: listed } = await (await fetch(url)).json();
+    const listed = await list();
     assert.equal(listed.length, 1);
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/waivers/L1', workflow: 'sleeper.waivers', times: ['2026-11-10T20:00:00.000Z'], deadline: '2026-11-11T07:00:00.000Z', sessionKey: 'sleeper:L1:9:waivers', input: JSON.stringify(INPUT) });
-    const noDay = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0 } } };
-    assert.deepEqual(await registerWaiversSchedules({ url }, clientOf(noDay), 'L1', 'mallard', now), []);
+    assert.deepEqual(await registerWaiversSchedules({ url }, clientOf({ ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0 } } }), 'L1', 'mallard', now), []);
     const unknown = { ...base, '/v1/league/L1': { ...baseLeague, settings: { waiver_type: 0, daily_waivers: 1 } } };
     const logged: unknown[] = [];
     const orig = console.error;
@@ -479,52 +428,23 @@ test('the schedules service lists the waivers run with its session key and deadl
       console.error = orig;
     }
     assert.match(String(logged[0]), /league L1 has daily waivers/);
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
+  });
 });
 
 test('the waivers job starts on demand under the week session key, beside the lineup route', async () => {
-  const calls: Array<{ url: string; body: { input: string; requestId: string } }> = [];
-  const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
   let tick = 0;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(base), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', fetch: fake, now: () => new Date(AT + tick++) }));
-  await new Promise<void>((r) => service.listen(0, r));
-  const post = (path: string, method = 'POST') => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method, headers: { authorization: 'Bearer t' } });
-  try {
-    const first = await post('/jobs/waivers/runs');
-    assert.equal(first.status, 202);
-    assert.deepEqual(await first.json(), { sessionKey: 'sleeper:L1:9:waivers' });
-    await post('/jobs/waivers/runs?week=9');
+  await withSleeperApp({ client: clientOf(base), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT + tick++) }, async ({ client, calls }) => {
+    const first = await client.post('/jobs/waivers/runs');
+    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:L1:9:waivers' }]);
+    await client.post('/jobs/waivers/runs?week=9');
     assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Awaivers/invocations?workflow=sleeper.waivers');
-    assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
+    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
     assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
-    assert.equal((await post('/jobs/waivers/runs?week=x')).status, 400);
-    assert.equal((await post('/jobs/waivers/runs', 'GET')).status, 405);
-  } finally {
-    await service.stop();
-  }
+    assert.equal((await client.post('/jobs/waivers/runs?week=x')).status, 400);
+    assert.equal((await client.get('/jobs/waivers/runs')).status, 405);
+  });
 });
 
-type ListedSchedule = { id: string; times: string[]; deadline?: string; sessionKey?: string; input?: string };
-
-async function withSchedules(run: (h: { url: string; list: () => Promise<ListedSchedule[]>; clock: { at: number }; fired: string[]; tick: () => Promise<void> }) => Promise<void>) {
-  const clock = { at: AT };
-  const fired: string[] = [];
-  const fake = (async (u: string) => (fired.push(decodeURIComponent(u)), new Response('{}'))) as unknown as typeof fetch;
-  const schedules = createAutomationsService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(clock.at), fetch: fake });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const list = async () => ((await (await fetch(url)).json()) as { automations: ListedSchedule[] }).automations;
-  try {
-    await run({ url, list, clock, fired, tick: () => schedules.tick() });
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
-}
 const register = (url: string, fixtures: Fixtures, at: number) => registerWaiversSchedules({ url }, clientOf(fixtures), 'L1', 'mallard', () => at);
 const withSettings = (fx: Fixtures, settings: object, week = 9): Fixtures => {
   const league = fx['/v1/league/L1'] as { settings: Record<string, unknown> };

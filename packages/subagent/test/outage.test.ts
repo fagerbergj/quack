@@ -1,30 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LiveDoc } from '@earendil-works/pi-durable';
+import { tempDirs } from '@quack/sdk/testing';
 import { agentSpec, openSession, parseDefinition, parseDeployment } from '@quack/session';
 import { FakeClock } from '../../capacity/test/fake-clock.ts';
 import { subagentExtension } from '../src/index.ts';
+import { childConversations, delivered, makeFauxModels } from './helpers.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-subagent-outage-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+const dir = dirs.make('quack-subagent-outage-');
+after(() => dirs.cleanup());
 const HOUR = 3_600_000;
 
-function delivered(messages: Array<{ role: string; content: unknown }>) {
-  return messages
-    .filter((m) => m.role === 'user')
-    .map((m) => contentText(m.content as never))
-    .flatMap((t) => {
-      const m = /^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t);
-      return m ? [m[1]!] : [];
-    });
-}
-
-// The parent hands each task to a child; a child whose task is in `down` gets that error, as from an endpoint refusing it.
 function endpoint(provider?: string) {
   const down = new Map<string, string>();
   const tries = new Map<string, number>();
@@ -46,12 +36,8 @@ function endpoint(provider?: string) {
     await hold;
     return fauxAssistantMessage(`done ${text}`);
   };
-  const faux = fauxProvider({ ...(provider && { provider }), models: [{ id: 'm' }] });
-  faux.setResponses(Array.from({ length: 400 }, () => step as never));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  return { down, tries, models, model: { provider: m.provider, modelId: m.id }, holdWith: (p?: Promise<void>) => { hold = p; } };
+  const { models, model } = makeFauxModels(step, { count: 400, provider });
+  return { down, tries, models, model, holdWith: (p?: Promise<void>) => { hold = p; } };
 }
 
 type Endpoint = ReturnType<typeof endpoint>;
@@ -59,11 +45,10 @@ let n = 0;
 async function open(e: Endpoint, clock: FakeClock, name = `s${n++}`, outageHours = 6) {
   const session = await openSession({ dir: join(dir, name), models: e.models, agent: { model: e.model, extensions: [subagentExtension()] }, now: () => new Date(clock.t), setTimer: clock.setTimer, outageHours });
   const said = async (text: string) => (await session.messages(10)).some((x) => x.role === 'assistant' && x.text === text);
-  const children = () => session.root.commit(async (tx) => (await tx.scanConversations({ ownerConversationId: session.root.id }, 10)).items.map((c) => c.id), BACKGROUND_CONTEXT);
+  const children = async () => (await childConversations(session)).map((c) => c.id);
   return { session, said, children, waiting: async () => (await session.standing()).waiting };
 }
 
-// Moves a minute at a time until `done`, up to `limitMs` of Harness time.
 async function until(clock: FakeClock, done: () => Promise<boolean>, limitMs = HOUR) {
   for (let waited = 0; waited <= limitMs; waited += 60_000) {
     if (await done()) return true;
@@ -79,8 +64,7 @@ test('a subagent child whose model refuses connections shows the parent waiting 
   const { session, said, waiting } = await open(e, clock);
   await session.submit('parent a', 'r1');
   assert.ok(await until(clock, async () => (e.tries.get('a') ?? 0) >= 3));
-  assert.deepEqual([(await waiting())?.provider, (await waiting())?.error], [e.model.provider, 'Connection error.']);
-  assert.equal((await session.standing()).note, `Waiting to retry ${e.model.provider}: Connection error.`);
+  assert.deepEqual([(await waiting())?.provider, (await waiting())?.error, (await session.standing()).note], [e.model.provider, 'Connection error.', `Waiting to retry ${e.model.provider}: Connection error.`]);
   e.down.delete('a');
   assert.ok(await until(clock, () => said('done a')));
   assert.equal(await waiting(), null);
@@ -163,12 +147,10 @@ test('a stop while a child is parked aborts the child: it tries the model no mor
   const sent = await session.submit('parent a', 'r1');
   assert.ok(await until(clock, async () => (e.tries.get('a') ?? 0) >= 3));
   assert.notEqual(await waiting(), null);
-  const stopped = await session.abort('service');
-  assert.deepEqual(stopped.aborted, [sent.submissionId]);
+  assert.deepEqual((await session.abort('service')).aborted, [sent.submissionId]);
   const [child] = await children();
   const live = await session.harness.snapshot(LiveDoc, child!, BACKGROUND_CONTEXT);
-  assert.deepEqual([live?.run, live?.runFailure?.reason], [undefined, 'aborted']);
-  assert.equal(await waiting(), null);
+  assert.deepEqual([live?.run, live?.runFailure?.reason, await waiting()], [undefined, 'aborted', null]);
   const tries = e.tries.get('a');
   await clock.advance(HOUR);
   assert.equal(e.tries.get('a'), tries);
@@ -186,8 +168,7 @@ test('a session whose pick is on another provider than its agent\'s shows a park
   const { session, said, waiting } = await open({ ...e, model: spec.model }, clock);
   await session.submit('parent a', 'r1');
   assert.ok(await until(clock, async () => (e.tries.get('a') ?? 0) >= 3));
-  assert.deepEqual([(await waiting())?.provider, (await waiting())?.error], ['picked', 'Connection error.']);
-  assert.equal(agentSide.state.callCount, 0, 'the agent\'s own provider is never called');
+  assert.deepEqual([(await waiting())?.provider, (await waiting())?.error, agentSide.state.callCount], ['picked', 'Connection error.', 0]);
   e.down.delete('a');
   assert.ok(await until(clock, () => said('done a')));
   await session.close();

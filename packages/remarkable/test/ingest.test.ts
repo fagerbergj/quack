@@ -1,16 +1,18 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai';
-import { Artifacts, decide, serveApp } from '@quack/sdk';
+import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { Artifacts, decide, inProcessFetch } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
 import { runWorkflow, startWorkflow, WorkflowDoc, workflowExtension } from '@quack/workflows';
 import { decisionModelChoice, createIngestService, createRemarkableService, INGEST_WORKFLOW, ingestWorkflow, manifest, NONE, PAGE_WIDTH, parseTopic, problems, renderNotebook, renderPages, type IngestService, type Transcript } from '../src/index.ts';
 
-// A real two-page PDF, written by hand so the render step runs the actual library.
+const dirs = tempDirs();
+after(() => dirs.cleanup());
+
 function pdf(pages: number): Uint8Array {
   const objs = ['<< /Type /Catalog /Pages 2 0 R >>', `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, i) => `${4 + i * 2} 0 R`).join(' ')}] /Count ${pages} >>`, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>'];
   for (let i = 0; i < pages; i++) {
@@ -18,31 +20,34 @@ function pdf(pages: number): Uint8Array {
     objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 445 594] /Resources << /Font << /F1 3 0 R >> >> /Contents ${5 + i * 2} 0 R >>`, `<< /Length ${body.length} >>\nstream\n${body}\nendstream`);
   }
   let out = '%PDF-1.4\n';
-  const at = objs.map((o, i) => {
-    const pos = out.length;
-    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
-    return pos;
-  });
+  const at = objs.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
   const xref = out.length;
   out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return new TextEncoder().encode(out);
 }
 
-// Synthetic .rmdoc zips written by fixtures/make-rmdoc.py: a one-page v6 notebook, one whose page is not v6, and a PDF-type document.
 const fixture = async (name: 'notebook' | 'pdf' | 'broken') => new Uint8Array(await readFile(join(import.meta.dirname, 'fixtures', `${name}.rmdoc`)));
+const input = JSON.stringify({ id: 'n1', name: 'Notes', version: 'v1' });
+const transcribing = (d: { steps: Array<{ name: string; progress?: { done: number; total: number } | null }> }) => d.steps.find((r) => r.name === 'transcribe');
 
-// The service half's state, held in memory: what outlives a session is the topic list.
 function fakeService(topics: string[] = []): IngestService & { list: string[] } {
   return { list: topics, pdf: async () => pdf(2), rmdoc: async () => fixture('pdf'), topics: async () => [...topics], addTopic: async (n) => { if (!topics.some((t) => t.toLowerCase() === n.toLowerCase())) topics.push(n); } };
 }
 
+function makeModels(steps: FauxResponseStep[]) {
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  faux.setResponses(steps);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  return { models, ref: { provider: m.provider, modelId: m.id } };
+}
+
 type Answers = { topic: string; proposal?: string };
 
-// A model that answers by what it is asked: an image is a page to transcribe, the rest are the decision points and the topic proposal.
 function fakeModel(answers: Answers) {
   const calls: string[] = [];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(Array.from({ length: 20 }, () => (c: { messages: Array<{ content: unknown }> }) => {
+  const built = makeModels(Array.from({ length: 20 }, () => (c: { messages: Array<{ content: unknown }> }) => {
     const last = c.messages.at(-1)!.content;
     if (Array.isArray(last)) {
       const [{ text }, image] = last as Array<{ text: string; type: string; mimeType?: string }>;
@@ -50,37 +55,35 @@ function fakeModel(answers: Answers) {
       calls.push(`transcribe ${text}`);
       return fauxAssistantMessage(`Handwritten words of ${text.slice(0, -1)}`);
     }
-    const ask = String(last);
-    const choose = (choice: string) => fauxAssistantMessage(JSON.stringify({ choice, confidence: 0.9, reason: 'fits' }));
-    if (ask.includes('Which existing topic')) return calls.push('topic'), choose(answers.topic);
+    if (String(last).includes('Which existing topic')) {
+      calls.push('topic');
+      return fauxAssistantMessage(JSON.stringify({ choice: answers.topic, confidence: 0.9, reason: 'fits' }));
+    }
     calls.push('propose');
     return fauxAssistantMessage(answers.proposal ?? 'unused');
   }));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  return { models, ref: { provider: m.provider, modelId: m.id }, calls };
+  return { ...built, calls };
 }
 
+const openIngest = (dir: string, m: { models: ReturnType<typeof createModels>; ref: { provider: string; modelId: string } }, workflow: ReturnType<typeof ingestWorkflow>) =>
+  openSession({ dir, models: m.models, agent: { model: m.ref, instructions: 'You transcribe.', extensions: [workflowExtension([workflow])] } });
+
 async function ingest(service: IngestService, answers: Answers, runs: Array<{ version: string; request?: string }> = [{ version: 'v1' }], opts: { explicitVision?: boolean } = {}) {
-  const { models, ref, calls } = fakeModel(answers);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
-  const workflow = ingestWorkflow({ service, ...(opts.explicitVision !== false && { visionModel: ref }) });
-  const s = await openSession({ dir, models, agent: { model: ref, instructions: 'You transcribe.', extensions: [workflowExtension([workflow])] } });
+  const m = fakeModel(answers);
+  const workflow = ingestWorkflow({ service, ...(opts.explicitVision !== false && { visionModel: m.ref }) });
+  const s = await openIngest(dirs.make('quack-rm-'), m, workflow);
   try {
     const outcomes = [];
     for (const r of runs) outcomes.push(await runWorkflow(s.harness, s.root, workflow, JSON.stringify({ id: 'n1', name: 'Notes', version: r.version }), r.request ?? r.version));
     const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript']?.versions ?? [];
-    return { outcomes, sealed, calls, transcript: (i = 0) => JSON.parse(sealed[i].content) as Transcript };
+    return { outcomes, sealed, calls: m.calls, transcript: (i = 0) => JSON.parse(sealed[i].content) as Transcript };
   } finally {
     await s.close();
-    await rm(dir, { recursive: true, force: true });
   }
 }
 
 test('a two-page document is rendered, transcribed per page and sealed with its topic', async () => {
-  const service = fakeService();
-  const r = await ingest(service, { topic: NONE, proposal: '"Home Renovation".' });
+  const r = await ingest(fakeService(), { topic: NONE, proposal: '"Home Renovation".' });
   assert.equal(r.outcomes[0].status, 'completed', JSON.stringify(r.outcomes[0]));
   assert.equal(r.sealed.length, 1);
   assert.deepEqual(r.transcript(), {
@@ -95,42 +98,28 @@ test('a two-page document is rendered, transcribed per page and sealed with its 
 test('none of these proposes a topic that joins the list, and an existing topic wins without proposing', async () => {
   const service = fakeService(['taxes']);
   const first = await ingest(service, { topic: NONE, proposal: 'garden plan' });
-  assert.equal(first.transcript().topic, 'garden plan');
-  assert.deepEqual(service.list, ['taxes', 'garden plan']);
+  assert.deepEqual([first.transcript().topic, service.list], ['garden plan', ['taxes', 'garden plan']]);
   const next = await ingest(service, { topic: 'garden plan' });
-  assert.equal(next.transcript().topic, 'garden plan');
-  assert.ok(!next.calls.includes('propose'));
-  assert.deepEqual(service.list, ['taxes', 'garden plan']);
+  assert.deepEqual([next.transcript().topic, next.calls.includes('propose'), service.list], ['garden plan', false, ['taxes', 'garden plan']]);
 });
 
 test('a re-ingest of the same version joins the sealed run: no model call, one version, one topic', async () => {
   const service = fakeService();
   const r = await ingest(service, { topic: NONE, proposal: 'bike frame' }, [{ version: 'v1' }, { version: 'v1' }]);
   assert.deepEqual(r.outcomes.map((o) => o.status), ['completed', 'completed']);
-  assert.equal(r.sealed.length, 1);
-  assert.equal(r.calls.filter((c) => c === 'propose').length, 1);
-  assert.equal(r.calls.length, 4);
-  assert.deepEqual(service.list, ['bike frame']);
+  assert.deepEqual([r.sealed.length, r.calls.filter((c) => c === 'propose').length, r.calls.length, service.list], [1, 1, 4, ['bike frame']]);
 });
 
 test('a page the model returns empty fails the transcribe step and seals nothing', async () => {
-  const service = fakeService();
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(Array.from({ length: 6 }, () => fauxAssistantMessage('  ')));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
-  const workflow = ingestWorkflow({ service });
-  const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([workflow])] } });
+  const workflow = ingestWorkflow({ service: fakeService() });
+  const s = await openIngest(dirs.make('quack-rm-'), makeModels(Array.from({ length: 6 }, () => fauxAssistantMessage('  '))), workflow);
   try {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify({ id: 'n1', name: 'Notes', version: 'v1' }), 'v1');
+    const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
     assert.equal(outcome.status, 'failed');
     assert.match(outcome.status === 'failed' ? outcome.error.message : '', /^step transcribe: 2 of 2 pages could not be transcribed \(pages 1, 2: the model returned an empty page\)/);
     assert.equal((await s.harness.snapshot(Artifacts, s.root.id, ctx))?.kinds['remarkable.transcript'], undefined);
   } finally {
     await s.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -146,18 +135,15 @@ test('a v6 notebook page renders through rmc to a non-blank JPEG at the tablet s
   assert.equal(pages.length, 1);
   const { loadImage, createCanvas } = await import('@napi-rs/canvas');
   const image = await loadImage(Buffer.from(pages[0]));
-  assert.deepEqual([image.width, image.height], [PAGE_WIDTH, 1871]); // rmc's viewBox is one unit wider and taller than the 1404x1872 screen
-  const ctx = createCanvas(image.width, image.height).getContext('2d');
-  ctx.drawImage(image, 0, 0);
-  const dark = ctx.getImageData(0, 0, image.width, image.height).data.filter((v, i) => i % 4 === 0 && v < 100).length;
+  assert.deepEqual([image.width, image.height], [PAGE_WIDTH, 1871]);
+  const c2d = createCanvas(image.width, image.height).getContext('2d');
+  c2d.drawImage(image, 0, 0);
+  const dark = c2d.getImageData(0, 0, image.width, image.height).data.filter((v, i) => i % 4 === 0 && v < 100).length;
   assert.ok(dark > 500, `ink pixels: ${dark}`);
 });
 
-test('a PDF-type document is left to the export', async () => {
+test('a PDF-type document is left to the export, and a page rmc cannot read fails naming its number', async () => {
   assert.equal(await renderNotebook(await fixture('pdf'), 'Notes'), undefined);
-});
-
-test('a page rmc cannot read fails naming its number and the document', async () => {
   await assert.rejects(renderNotebook(await fixture('broken'), 'Notes'), /^Error: could not render page 1 of Notes: \S+/);
 });
 
@@ -182,11 +168,9 @@ test('parseTopic keeps a short name, reuses an existing one by case, and refuses
 test('the decision-model resolver answers from the decision model, and escalates when it is over its input cap', async () => {
   const point = { name: 'type', question: 'What kind?', options: ['meeting', 'idea'], evidence: 'x'.repeat(100) };
   let asked: unknown;
-  const model = { id: 'clef', type: 'classifier' };
-  const api = { models: { getAllModels: () => [model], classify: async (_m: unknown, c: unknown) => ((asked = c), { stopReason: 'stop', answers: { pick: { type: 'choice', choice: 'idea', probabilities: { idea: 0.9 }, confidence: 0.9 } } }) } };
+  const api = { models: { getAllModels: () => [{ id: 'clef', type: 'classifier' }], classify: async (_m: unknown, c: unknown) => ((asked = c), { stopReason: 'stop', answers: { pick: { type: 'choice', choice: 'idea', probabilities: { idea: 0.9 }, confidence: 0.9 } } }) } };
   const ref = { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 };
-  const got = await decisionModelChoice(ref, (o) => `is ${o}`).resolve(point, api as never, ctx);
-  assert.equal(got?.choice, 'idea');
+  assert.equal((await decisionModelChoice(ref, (o) => `is ${o}`).resolve(point, api as never, ctx))?.choice, 'idea');
   assert.deepEqual((asked as { questions: { pick: { criteria: unknown } } }).questions.pick.criteria, { meeting: 'is meeting', idea: 'is idea' });
   assert.equal(await decisionModelChoice({ ...ref, maxInputTokens: 10 }, String).resolve(point, api as never, ctx), undefined);
 });
@@ -233,29 +217,24 @@ test('topics() follows nextPageToken to the last page', async () => {
 
 test('the service serves the PDF and keeps the topic list, and the ingest client reads both', async () => {
   const service = createRemarkableService({ dbPath: ':memory:', distributorUrl: 'http://unused', agent: 'a', client: { tree: async () => [], documents: async () => ['n 1', 'other'].map((id) => ({ id, name: id, version: '1', modified: '' })), downloadRmdoc: async () => Buffer.from(await fixture('notebook')), downloadPdf: async (id) => { if (id !== 'n 1') throw new Error('rmfakecloud GET /x: response is not a PDF'); return Buffer.from(pdf(1)); } } });
-  const server = serveApp(service).listen(0);
-  await new Promise((r) => server.once('listening', r));
+  const appFetch = inProcessFetch((req, res) => service.handle(req, res));
   try {
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    const client = createIngestService(url, 't');
+    const client = createIngestService('http://rm.test', 't', appFetch);
     assert.deepEqual(await client.topics(), []);
     await client.addTopic('  Home   renovation ');
     await client.addTopic('home RENOVATION');
     assert.deepEqual(await client.topics(), ['Home renovation']);
     assert.equal((await renderPages(await client.pdf('n 1'))).length, 1);
     await assert.rejects(client.pdf('other'), /returned 502: rmfakecloud GET .*not a PDF/);
-    assert.equal((await fetch(`${url}/topics`, { method: 'POST', headers: { authorization: 'Bearer t' }, body: '{"name":""}' })).status, 400);
+    assert.equal((await appFetch('http://rm.test/topics', { method: 'POST', headers: { authorization: 'Bearer t' }, body: '{"name":""}' })).status, 400);
   } finally {
-    server.close();
     await service.stop();
   }
 });
 
-// Two pages; `page` decides each vision call's reply by page number and attempt, and 'hang' stalls a call until the session closes.
 function scripted(page: (n: number, attempt: number) => string) {
   const attempts = new Map<number, number>();
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(Array.from({ length: 30 }, () => async (c: { messages: Array<{ content: unknown }> }, o?: { signal?: AbortSignal }) => {
+  const built = makeModels(Array.from({ length: 30 }, () => async (c: { messages: Array<{ content: unknown }> }, o?: { signal?: AbortSignal }) => {
     const last = c.messages.at(-1)!.content;
     if (!Array.isArray(last)) {
       const ask = String(last);
@@ -268,22 +247,13 @@ function scripted(page: (n: number, attempt: number) => string) {
     if (r === 'hang') await new Promise((_, reject) => o?.signal?.addEventListener('abort', () => reject(o.signal!.reason)));
     return fauxAssistantMessage(r);
   }));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  return { models, ref: { provider: m.provider, modelId: m.id }, attempts };
+  return { ...built, attempts };
 }
-
-const open = (dir: string, m: ReturnType<typeof scripted>, workflow: ReturnType<typeof ingestWorkflow>) =>
-  openSession({ dir, models: m.models, agent: { model: m.ref, instructions: 'You transcribe.', extensions: [workflowExtension([workflow])] } });
-const input = JSON.stringify({ id: 'n1', name: 'Notes', version: 'v1' });
-const transcribing = (d: { steps: Array<{ name: string; progress?: { done: number; total: number } | null }> }) => d.steps.find((r) => r.name === 'transcribe');
 
 test('a page that fails every try fails the document, its error never reaches a transcript, and a retry asks again only for that page', async () => {
   const m = scripted((n, attempt) => (n === 1 && attempt <= 3 ? ' ' : `page ${n} words`));
-  const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
   const workflow = ingestWorkflow({ service: fakeService(), visionModel: m.ref });
-  const s = await open(dir, m, workflow);
+  const s = await openIngest(dirs.make('quack-rm-'), m, workflow);
   try {
     const failed = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
     assert.equal(failed.status, 'failed');
@@ -299,55 +269,48 @@ test('a page that fails every try fails the document, its error never reaches a 
     assert.deepEqual((JSON.parse(sealed[0].content) as Transcript).pages.map((p) => p.text), ['page 1 words', 'page 2 words']);
   } finally {
     await s.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
 test('pages kept for one version are not reused for the next', async () => {
   const m = scripted((n) => `page ${n} words`);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
   const workflow = ingestWorkflow({ service: fakeService(), visionModel: m.ref });
-  const s = await open(dir, m, workflow);
+  const s = await openIngest(dirs.make('quack-rm-'), m, workflow);
   try {
     for (const version of ['v1', 'v2']) assert.equal((await runWorkflow(s.harness, s.root, workflow, JSON.stringify({ id: 'n1', name: 'Notes', version }), version)).status, 'completed');
     assert.deepEqual([m.attempts.get(1), m.attempts.get(2)], [2, 2]);
   } finally {
     await s.close();
-    await rm(dir, { recursive: true, force: true });
   }
 });
 
 test('a restart mid-transcribe resumes at the next page; the finished page is visible while the step still runs', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
+  const dir = dirs.make('quack-rm-');
   const workflow = ingestWorkflow({ service: fakeService() });
+  const a = await openIngest(dir, scripted((n) => (n === 1 ? 'one' : 'hang')), workflow);
+  await startWorkflow(a.harness, a.root, workflow, input, 'v1');
+  const watch = (await a.harness.watchDoc(WorkflowDoc, a.root.id, ctx))!;
   try {
-    const a = await open(dir, scripted((n) => (n === 1 ? 'one' : 'hang')), workflow);
-    await startWorkflow(a.harness, a.root, workflow, input, 'v1');
-    const watch = (await a.harness.watchDoc(WorkflowDoc, a.root.id, ctx))!;
-    try {
-      await new Promise<void>((resolve) => {
-        const check = async () => { if (watch.value && transcribing(watch.value)?.progress?.done === 1) resolve(); };
-        void check();
-        watch.start(check);
-      });
-    } finally {
-      await watch.stop();
-    }
-    await a.close();
-
-    const second = scripted((n) => `again ${n}`);
-    const b = await open(dir, second, workflow);
-    try {
-      const outcome = await runWorkflow(b.harness, b.root, workflow, input, 'v1');
-      assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
-      assert.deepEqual([second.attempts.get(1), second.attempts.get(2)], [undefined, 1]);
-      const sealed = (await b.harness.snapshot(Artifacts, b.root.id, ctx))!.kinds['remarkable.transcript'].versions;
-      assert.deepEqual((JSON.parse(sealed[0].content) as Transcript).pages.map((p) => p.text), ['one', 'again 2']);
-    } finally {
-      await b.close();
-    }
+    await new Promise<void>((resolve) => {
+      const check = async () => { if (watch.value && transcribing(watch.value)?.progress?.done === 1) resolve(); };
+      void check();
+      watch.start(check);
+    });
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await watch.stop();
+  }
+  await a.close();
+
+  const second = scripted((n) => `again ${n}`);
+  const b = await openIngest(dir, second, workflow);
+  try {
+    const outcome = await runWorkflow(b.harness, b.root, workflow, input, 'v1');
+    assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
+    assert.deepEqual([second.attempts.get(1), second.attempts.get(2)], [undefined, 1]);
+    const sealed = (await b.harness.snapshot(Artifacts, b.root.id, ctx))!.kinds['remarkable.transcript'].versions;
+    assert.deepEqual((JSON.parse(sealed[0].content) as Transcript).pages.map((p) => p.text), ['one', 'again 2']);
+  } finally {
+    await b.close();
   }
 });
 
@@ -355,21 +318,16 @@ test('propose retries transient errors and verbose replies with a repair turn, f
   const runWith = async (proposals: Array<ReturnType<typeof fauxAssistantMessage>>) => {
     let idx = 0;
     const seenMessages: Array<Array<{ role?: string; content: unknown }>> = [];
-    const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-    faux.setResponses(Array.from({ length: 12 }, () => (c: { messages: Array<{ role?: string; content: unknown }> }) => {
+    const m = makeModels(Array.from({ length: 12 }, () => (c: { messages: Array<{ role?: string; content: unknown }> }) => {
       const last = c.messages.at(-1)!.content;
       if (Array.isArray(last)) return fauxAssistantMessage('Handwritten words');
       if (String(last).includes('Which existing topic')) return fauxAssistantMessage(JSON.stringify({ choice: NONE, confidence: 0.9, reason: 'none' }));
       seenMessages.push([...c.messages]);
       return proposals[Math.min(idx++, proposals.length - 1)];
     }));
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
     const slept: number[] = [];
-    const dir = await mkdtemp(join(tmpdir(), 'quack-rm-'));
     const workflow = ingestWorkflow({ service: fakeService(), sleep: async (ms) => { slept.push(ms); } });
-    const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [workflowExtension([workflow])] } });
+    const s = await openIngest(dirs.make('quack-rm-'), m, workflow);
     try {
       const outcome = await runWorkflow(s.harness, s.root, workflow, input, 'v1');
       const doc = (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!;
@@ -377,7 +335,6 @@ test('propose retries transient errors and verbose replies with a repair turn, f
       return { outcome, nameStep: doc.steps.find((st) => st.name === 'name'), sealed, seenMessages, slept };
     } finally {
       await s.close();
-      await rm(dir, { recursive: true, force: true });
     }
   };
 
@@ -386,20 +343,12 @@ test('propose retries transient errors and verbose replies with a repair turn, f
     fauxAssistantMessage('This handwritten document covers far too many different things at once'),
     fauxAssistantMessage('shop layout'),
   ]);
-  assert.equal(recovered.outcome.status, 'completed');
-  assert.equal((JSON.parse(recovered.sealed[0].content) as Transcript).topic, 'shop layout');
-  assert.equal(recovered.nameStep?.turns, 2, 'only completed replies report turns, not stopReason error');
-  assert.equal(recovered.seenMessages.length, 3);
-  assert.deepEqual(recovered.slept, [1000], 'backs off after a transient model error, not after a format repair');
-  assert.equal(recovered.seenMessages[2].length, 3, 'third call carries the failed assistant reply and repair follow-up');
+  assert.deepEqual([recovered.outcome.status, (JSON.parse(recovered.sealed[0].content) as Transcript).topic, recovered.nameStep?.turns, recovered.seenMessages.length], ['completed', 'shop layout', 2, 3]);
+  assert.deepEqual([recovered.slept, recovered.seenMessages[2].length], [[1000], 3]);
   assert.match(String(recovered.seenMessages[2][2].content), /2 to 4 word topic name/);
 
-  const permanent = await runWith([
-    fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 exceeds context length' }),
-    fauxAssistantMessage('unused'),
-  ]);
-  assert.equal(permanent.outcome.status, 'failed');
-  assert.equal(permanent.seenMessages.length, 1, 'permanent model error does not burn retries');
+  const permanent = await runWith([fauxAssistantMessage('', { stopReason: 'error', errorMessage: '400 exceeds context length' }), fauxAssistantMessage('unused')]);
+  assert.deepEqual([permanent.outcome.status, permanent.seenMessages.length], ['failed', 1]);
   assert.match(permanent.outcome.status === 'failed' ? permanent.outcome.error.message : '', /^step propose: 400 exceeds context length/);
 
   const failed = await runWith([

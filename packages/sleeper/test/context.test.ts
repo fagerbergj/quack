@@ -1,26 +1,21 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { buildFacts, buildTradeFacts, buildWaiverFacts, createSleeperClient, liveLeague } from '../src/index.ts';
+import { buildFacts, buildTradeFacts, buildWaiverFacts, liveLeague } from '../src/index.ts';
 import { contextLines, dvpRanks, faDepth, fetchRecent, starterBar, type Recent } from '../src/context.ts';
 import type { TradeFacts } from '../src/trades/facts.ts';
 import { factsPrompt as lineupPrompt } from '../src/lineup/workflow.ts';
 import { factsPrompt as waiversPrompt } from '../src/waivers/workflow.ts';
 import { finderPrompt } from '../src/trades/workflow.ts';
+import { fixtureClient, loadFixture } from './helpers.ts';
 
 // Week 12 of a real 10-team PPR league, trimmed to the rostered players, the top free agents and their teams' depth.
-const week12 = JSON.parse(readFileSync(new URL('./fixtures/week12.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+const week12 = loadFixture('week12.json');
 const AT = Date.parse('2026-11-27T15:00:00Z');
 const INPUT = { league: 'L1', week: 12, owner: 'mallard' };
 const MAYER = '9482';
 const HENRY = '3214';
 
-const fetchOf = (fx: Record<string, unknown>, fail = new Set<string>()) => (async (input: string) => {
-  const path = new URL(input).pathname;
-  if (fail.has(path)) return new Response('boom', { status: 500 });
-  return path in fx ? new Response(JSON.stringify(fx[path])) : new Response('null');
-}) as unknown as typeof fetch;
-const client = (fx = week12, fail?: Set<string>) => createSleeperClient({ fetch: fetchOf(fx, fail), now: () => AT, sleep: async () => {} });
+const client = (fx = week12, fail?: Set<string>) => fixtureClient(fx, AT, { fail, sleep: async () => {} });
 
 async function jobFacts(fx = week12, fail?: Set<string>) {
   const c = client(fx, fail);

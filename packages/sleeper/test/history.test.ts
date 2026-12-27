@@ -1,37 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { buildEvidence } from '@quack/judge';
-import { Artifacts, serveApp } from '@quack/sdk';
-import { readSession } from '@quack/eval';
-import { replayed } from './replayed.ts';
-import { openSession } from '@quack/session';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { runWorkflow, workflowExtension } from '@quack/workflows';
 import {
-  buildHistoryCard, buildHistoryFacts, createSleeperClient, createSleeperService, DEFINITIONS, historyDeclaration, historyInputsOf, historyKey, historyWorkflow, verdictOf,
+  buildHistoryCard, buildHistoryFacts, DEFINITIONS, historyDeclaration, historyInputsOf, historyKey, historyWorkflow, verdictOf,
   type HistoryCard,
 } from '../src/index.ts';
 import type { HistoryDecision } from '../src/history/card.ts';
+import { fixtureClient, loadFixture, runCardWorkflow, withSleeperApp, type Fixtures } from './helpers.ts';
 import { refusedRun } from './refused.ts';
-import { sleeperJudge } from './judge.ts';
+import { replayed } from './replayed.ts';
 
-type Fixtures = Record<string, unknown>;
-const fixtures = JSON.parse(readFileSync(new URL('./fixtures/history.json', import.meta.url), 'utf8')) as Fixtures;
+const fixtures = loadFixture('history.json');
 const INPUT = { league: 'H2', week: 3, owner: 'mallard' };
-
-const clientOf = (fx: Fixtures = fixtures) => createSleeperClient({
-  fetch: (async (input: string) => {
-    const path = new URL(input).pathname;
-    return path in fx ? new Response(JSON.stringify(fx[path])) : new Response('null');
-  }) as unknown as typeof fetch,
-  now: () => 0,
-});
+const clientOf = (fx: Fixtures = fixtures) => fixtureClient(fx, 0);
 const factsOf = (input: Parameters<typeof buildHistoryFacts>[1] = INPUT, fx: Fixtures = fixtures) => buildHistoryFacts(clientOf(fx), input);
 
 const decision: HistoryDecision = {
@@ -95,38 +76,15 @@ test('a row\'s judge evidence carries that season\'s figures and its note; a sea
   assert.deepEqual(ev.notes[0].state, { row: { season: '2025', note: decision.seasons[0].text } });
 });
 
-async function run(d: HistoryDecision) {
-  const judged: string[] = [];
-  const responses: FauxResponseStep[] = [
-    () => fauxAssistantMessage(JSON.stringify(d)),
-    ...Array.from({ length: 40 }, () => (c: { messages: Array<{ content: unknown }> }) => {
-      const asked = String(c.messages.at(-1)!.content);
-      judged.push(asked);
-      return fauxAssistantMessage(JSON.stringify({ choice: /one week, one bust|equate lineup efficiency/.test(asked) ? 'no' : 'yes', confidence: 1, reason: 'ok' }));
-    }),
-  ];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-history-'));
-  const workflow = historyWorkflow({ client: clientOf(), now: () => 0 });
-  const m = faux.getModel();
-  const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the history analyst.', extensions: [...(await sleeperJudge()), workflowExtension([workflow])] } });
-  try {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify(INPUT));
-    assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
-    const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['sleeper.cards'].versions[0];
-    await s.close();
-    return { record: await readSession(dir), sealed, judged, verdict: sealed.verdict as { passed: boolean; rubric: string; gatesFailed: string[] } };
-  } finally {
-    await s.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
 test('the workflow seals a history card whose figures are the tools and the judge passes it', async () => {
-  const { sealed, verdict, judged, record } = await run(decision);
+  const { sealed, verdict, judged, record } = await runCardWorkflow({
+    workflow: historyWorkflow({ client: clientOf(), now: () => 0 }),
+    input: INPUT,
+    decision,
+    instructions: 'You are the history analyst.',
+    prefix: 'quack-history-',
+    pitfall: /one week, one bust|equate lineup efficiency/,
+  });
   assert.deepEqual(await replayed(record, sealed), historyInputsOf(await factsOf(), sealed.content), 'the recording rebuilds the inputs the judge read');
   const c = JSON.parse(sealed.content) as HistoryCard;
   assert.deepEqual([c.kind, c.seasons.map((s) => s.season), c.seasons[1].draft!.length], ['history', ['2026', '2025'], 3]);
@@ -135,22 +93,15 @@ test('the workflow seals a history card whose figures are the tools and the judg
 });
 
 test('the history job starts on demand under the week key, and is never scheduled', async () => {
-  const calls: Array<{ url: string; body: { input: string } }> = [];
-  const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(), distributorUrl: 'http://d', owner: 'mallard', league: 'H2', fetch: fake, now: () => new Date(0) }));
-  await new Promise<void>((r) => service.listen(0, r));
-  const post = (path: string, method = 'POST') => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method, headers: { authorization: 'Bearer t' } });
-  try {
-    const first = await post('/jobs/history/runs');
-    assert.deepEqual([first.status, await first.json()], [202, { sessionKey: 'sleeper:H2:3:history' }]);
+  await withSleeperApp({ client: clientOf(), distributorUrl: 'http://d', owner: 'mallard', league: 'H2', now: () => new Date(0) }, async ({ client, calls }) => {
+    const first = await client.post('/jobs/history/runs');
+    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:H2:3:history' }]);
     assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AH2%3A3%3Ahistory/invocations?workflow=sleeper.history');
-    assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
-    assert.equal((await post('/jobs/history/runs', 'GET')).status, 405);
+    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
+    assert.equal((await client.get('/jobs/history/runs')).status, 405);
     assert.equal(calls.length, 1);
     assert.equal(historyKey('H2', 3), 'sleeper:H2:3:history');
-  } finally {
-    await service.stop();
-  }
+  });
 });
 
 test('a model host refusing the history call fails the card step with the host\'s error', async () => {

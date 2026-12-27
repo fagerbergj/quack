@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { IncomingMessage, ServerResponse } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { buildEvidence, codeResults, score } from '@quack/judge';
 import { Approvals, Artifacts, latestSealed, resolveApproval, sealedVersions, SESSION_CALL_HEADER } from '@quack/sdk';
+import { appClient, jsonRes, makeAppContext, tempDirs } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
 import {
   designMockup,
@@ -26,6 +23,9 @@ import {
   validateMockupHtml,
 } from '../src/index.ts';
 
+const dirs = tempDirs();
+after(() => dirs.cleanup());
+
 const VALID_V1 = `<!doctype html>
 <html lang="en">
 <head>
@@ -42,90 +42,91 @@ const VALID_V1 = `<!doctype html>
 
 const VALID_V2 = VALID_V1.replace('Spent $1,240 of $2,500 this month.', 'Spent $1,240 of $2,500 · 50% remaining.');
 
+const routeFetch = (routes: Record<string, unknown>) =>
+  (async (url: string) => {
+    const path = url.replace('http://dist.test', '');
+    return path in routes ? jsonRes(routes[path]) : new Response('not found', { status: 404 });
+  }) as unknown as typeof fetch;
+
+const clientFor = (fetch: typeof globalThis.fetch) =>
+  appClient(mockupsApp(makeAppContext({ distributorUrl: 'http://dist.test', fetch })));
+
 test('validateMockupHtml accepts self-contained HTML and catches all policy/structure issues in one pass', () => {
   assert.deepEqual(validateMockupHtml(VALID_V1), []);
   assert.deepEqual(parseMockupMeta(VALID_V1), { title: 'Budget Tracker', description: 'Monthly spending overview and category caps' });
   assert.equal(summarizeMockup(VALID_V1), 'Budget Tracker — Monthly spending overview and category caps');
 
-  const broken = `<html><head><link rel="stylesheet" href="theme.css"><script src="app.js"></script><style>@import "extra.css";</style></head><body><iframe src="x"></iframe><a href="javascript:alert(1)">x</a></body></html>`;
+  const broken = '<html><head><link rel="stylesheet" href="theme.css"><script src="app.js"></script><style>@import "extra.css";</style></head><body><iframe src="x"></iframe><a href="javascript:alert(1)">x</a></body></html>';
   const problems = validateMockupHtml(broken);
-  assert.ok(problems.some((p) => /<title>/i.test(p)));
-  assert.ok(problems.some((p) => /<body>/i.test(p)));
-  assert.ok(problems.some((p) => /<script src=/i.test(p)));
-  assert.ok(problems.some((p) => /external stylesheet/i.test(p)));
-  assert.ok(problems.some((p) => /iframe/i.test(p)));
-  assert.ok(problems.some((p) => /javascript:/i.test(p)));
+  for (const pat of [/<title>/i, /<body>/i, /<script src=/i, /external stylesheet/i, /iframe/i, /javascript:/i]) {
+    assert.ok(problems.some((p) => pat.test(p)), `expected ${pat}`);
+  }
 });
 
 test('Mockup Studio session lifecycle: write -> submit -> request changes with review block -> edit in place -> approve', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-mockups-'));
+  const faux = fauxProvider({ models: [{ id: 'faux-mockup' }] });
+  faux.setResponses([
+    fauxAssistantMessage(fauxToolCall('write', { path: MOCKUP_PATH, content: VALID_V1 }), { stopReason: 'toolUse' }),
+    // First reply forgets submit_mockup; awaitingMockupApproval must nudge even before any sealed version exists.
+    fauxAssistantMessage('Draft ready without submitting.'),
+    fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('edit', {
+      path: MOCKUP_PATH,
+      edits: [{ oldText: 'Spent $1,240 of $2,500 this month.', newText: 'Spent $1,240 of $2,500 · 50% remaining.' }],
+    }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
+    fauxAssistantMessage('Budget Tracker v2 is approved.'),
+  ]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const sess = await openSession({
+    dir: dirs.make('quack-mockups-'),
+    models,
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...mockupsSessionExtensions()] },
+  });
   try {
-    const faux = fauxProvider({ models: [{ id: 'faux-mockup' }] });
-    faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('write', { path: MOCKUP_PATH, content: VALID_V1 }), { stopReason: 'toolUse' }),
-      // First reply forgets submit_mockup; awaitingMockupApproval must nudge even before any sealed version exists.
-      fauxAssistantMessage('Draft ready without submitting.'),
-      fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('edit', {
-        path: MOCKUP_PATH,
-        edits: [{ oldText: 'Spent $1,240 of $2,500 this month.', newText: 'Spent $1,240 of $2,500 · 50% remaining.' }],
-      }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('submit_mockup', {}), { stopReason: 'toolUse' }),
-      fauxAssistantMessage('Budget Tracker v2 is approved.'),
-    ]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
-    const sess = await openSession({
-      dir,
-      models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...mockupsSessionExtensions()] },
-    });
-    try {
-      await sess.root.commit(async (tx) => { await tx.doc(Approvals, sess.root.id); }, ctx);
-      const waitProposal = async (version: number) => {
-        const watch = (await sess.harness.watchDoc(Approvals, sess.root.id, ctx))!;
-        const pick = () => Object.entries(watch.value?.items ?? {}).find(([, a]) => a.tool === 'propose_mockup' && !a.verdict && !a.withdrawn && (a.args as { version?: number }).version === version)?.[0];
-        try {
-          return await new Promise<string>((resolve) => {
-            const hit = pick();
-            if (hit) return resolve(hit);
-            watch.start(() => { const id = pick(); if (id) resolve(id); return Promise.resolve(); });
-          });
-        } finally {
-          await watch.stop();
-        }
-      };
+    await sess.root.commit(async (tx) => { await tx.doc(Approvals, sess.root.id); }, ctx);
+    const waitProposal = async (version: number) => {
+      const watch = (await sess.harness.watchDoc(Approvals, sess.root.id, ctx))!;
+      const pick = () => Object.entries(watch.value?.items ?? {}).find(([, a]) => a.tool === 'propose_mockup' && !a.verdict && !a.withdrawn && (a.args as { version?: number }).version === version)?.[0];
+      try {
+        return await new Promise<string>((resolve) => {
+          const hit = pick();
+          if (hit) return resolve(hit);
+          watch.start(() => { const id = pick(); if (id) resolve(id); return Promise.resolve(); });
+        });
+      } finally {
+        await watch.stop();
+      }
+    };
 
-      const who = { kind: 'person' as const, name: 'jason' };
-      const run = sess.submit('Mock up a monthly budget tracker', 'r-1', true);
-      const id1 = await waitProposal(1);
-      const reviewReason = 'Add percentage remaining.\n\n```mockup-review\n[{"anchor":"#summary","label":"summary","body":"Show percent remaining"}]\n```';
-      assert.equal(await resolveApproval(sess.root, id1, { decision: 'reject', by: who, reason: reviewReason }, ctx), true);
+    const who = { kind: 'person' as const, name: 'jason' };
+    const run = sess.submit('Mock up a monthly budget tracker', 'r-1', true);
+    const id1 = await waitProposal(1);
+    const reviewReason = 'Add percentage remaining.\n\n```mockup-review\n[{"anchor":"#summary","label":"summary","body":"Show percent remaining"}]\n```';
+    assert.equal(await resolveApproval(sess.root, id1, { decision: 'reject', by: who, reason: reviewReason }, ctx), true);
 
-      const id2 = await waitProposal(2);
-      assert.equal(await resolveApproval(sess.root, id2, { decision: 'approve', by: who }, ctx), true);
+    const id2 = await waitProposal(2);
+    assert.equal(await resolveApproval(sess.root, id2, { decision: 'approve', by: who }, ctx), true);
 
-      const result = await run;
-      assert.equal(result.status, 'done');
+    const result = await run;
+    assert.equal(result.status, 'done');
 
-      const doc = await sess.harness.snapshot(Artifacts, sess.root.id, ctx);
-      const htmls = sealedVersions(doc, MOCKUP_KIND);
-      assert.equal(htmls.length, 2);
-      assert.equal(htmls[1]!.content, VALID_V2);
-      assert.equal(sealedVersions(doc, MOCKUP_CHANGES_KIND).length, 1);
-      assert.equal(sealedVersions(doc, MOCKUP_APPROVED_KIND).length, 1);
-      assert.equal(latestSealed(doc, MOCKUP_APPROVED_KIND)?.outcome, 'v2');
-    } finally {
-      await sess.close();
-    }
+    const doc = await sess.harness.snapshot(Artifacts, sess.root.id, ctx);
+    const htmls = sealedVersions(doc, MOCKUP_KIND);
+    assert.equal(htmls.length, 2);
+    assert.equal(htmls[1]!.content, VALID_V2);
+    assert.equal(sealedVersions(doc, MOCKUP_CHANGES_KIND).length, 1);
+    assert.equal(sealedVersions(doc, MOCKUP_APPROVED_KIND).length, 1);
+    assert.equal(latestSealed(doc, MOCKUP_APPROVED_KIND)?.outcome, 'v2');
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await sess.close();
   }
 });
 
 test('mockupsApp lists Mockup Studio sessions and per-version standing, and designMockup starts mockups:<id>', async () => {
-  const routes: Record<string, unknown> = {
+  const client = clientFor(routeFetch({
     '/sessions?q=key%3Amockups%5C%3A*+AND+-state%3Aarchived&orderBy=createdAt&pageSize=200': {
       sessions: [{ key: 'mockups:m1', title: 'Fallback' }],
       nextPageToken: 'p2',
@@ -134,15 +135,10 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
       sessions: [{ key: 'mockups:m2', title: 'Page Two' }],
     },
     '/artifacts?q=kind%3Amockup%5C.html&pageSize=200': {
-      artifacts: [
-        { session: 'mockups:m1', kind: MOCKUP_KIND, version: 2 },
-        { session: 's:chat-1', kind: MOCKUP_KIND, version: 1 },
-      ],
+      artifacts: [{ session: 'mockups:m1', kind: MOCKUP_KIND, version: 2 }, { session: 's:chat-1', kind: MOCKUP_KIND, version: 1 }],
     },
     '/sessions/s%3Achat-1': { key: 's:chat-1', title: 'Chat Session', state: 'idle' },
-    '/sessions/s%3Achat-1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
-      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
-    },
+    '/sessions/s%3Achat-1/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }] },
     '/sessions/s%3Achat-1/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
     '/sessions/mockups%3Am1': { key: 'mockups:m1', title: 'Fallback' },
     '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
@@ -161,27 +157,9 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
     },
     '/sessions/mockups%3Am2/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [] },
     '/sessions/mockups%3Am2/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
-  };
+  }));
 
-  const fakeFetch = (async (url: string) => {
-    const path = url.replace('http://dist.test', '');
-    if (!(path in routes)) return new Response('not found', { status: 404 });
-    return new Response(JSON.stringify(routes[path]), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as unknown as typeof fetch;
-
-  const app = mockupsApp({ distributorUrl: 'http://dist.test', dataDir: '/tmp', fetch: fakeFetch, settings: {}, logger: { info() {}, warn() {}, error() {} } } as never);
-  const callApp = async (path: string) => {
-    let status = 0;
-    let body = '';
-    const res = {
-      writeHead(code: number) { status = code; return res; },
-      end(chunk?: string) { if (chunk) body += chunk; },
-    } as unknown as ServerResponse;
-    await app.handle({ method: 'GET', url: path } as IncomingMessage, res);
-    return { status, json: JSON.parse(body) as Record<string, unknown> };
-  };
-
-  const list = await callApp('/mockups');
+  const list = await client.get('/mockups');
   assert.equal(list.status, 200);
   assert.deepEqual(list.json.mockups, [
     { key: 'mockups:m1', title: 'Budget Tracker', draft: 2, proposed: 2, approved: 2, changesRequested: 1, pendingApproval: false },
@@ -189,24 +167,19 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
     { key: 's:chat-1', title: 'Budget Tracker', draft: 1, pendingApproval: false },
   ]);
 
-  const one = await callApp('/mockups/mockups%3Am1');
+  const one = await client.get('/mockups/mockups%3Am1');
   assert.equal(one.status, 200);
-  assert.deepEqual(one.json.versions, [
-    { version: 1, status: 'changes_requested' },
-    { version: 2, status: 'approved' },
-  ]);
+  assert.deepEqual(one.json.versions, [{ version: 1, status: 'changes_requested' }, { version: 2, status: 'approved' }]);
+  assert.equal((await client.get('/mockups/%zz')).status, 404);
 
-  const badEscape = await callApp('/mockups/%zz');
-  assert.equal(badEscape.status, 404);
-
-  const generalistOne = await callApp('/mockups/s%3Achat-1');
+  const generalistOne = await client.get('/mockups/s%3Achat-1');
   assert.equal(generalistOne.status, 200);
   assert.deepEqual(generalistOne.json.versions, [{ version: 1, status: 'draft' }]);
 
   let posted: { url: string; body: Record<string, unknown> } | undefined;
   const startFetch = (async (url: string, init?: RequestInit) => {
     posted = { url, body: typeof init?.body === 'string' ? JSON.parse(init.body) : {} };
-    return new Response(JSON.stringify({ status: 'accepted' }), { status: 202 });
+    return jsonRes({ status: 'accepted' }, 202);
   }) as unknown as typeof fetch;
   const started = await designMockup.start({ description: 'Personal finance dashboard. Show monthly caps.' }, { distributorUrl: 'http://dist.test', fetch: startFetch } as never);
   assert.match(started.session, /^mockups:/);
@@ -215,44 +188,24 @@ test('mockupsApp lists Mockup Studio sessions and per-version standing, and desi
 });
 
 test('a session-stamped mockupsApp call reads only the own-session mockup, never the catalog', async () => {
-  const routes: Record<string, unknown> = {
+  const client = clientFor(routeFetch({
     '/sessions/impl%3Aacme%2Fwidgets%2310': { key: 'impl:acme/widgets#10', title: 'Implement acme/widgets#10', state: 'running' },
-    '/sessions/impl%3Aacme%2Fwidgets%2310/artifacts?q=kind%3Amockup.*&pageSize=1000': {
-      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
-    },
+    '/sessions/impl%3Aacme%2Fwidgets%2310/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }] },
     '/sessions/impl%3Aacme%2Fwidgets%2310/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
     '/sessions/review%3Ax/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [] },
     '/sessions/review%3Ax/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
     '/sessions/mockups%3Am1': { key: 'mockups:m1', title: 'Fallback' },
-    '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': {
-      artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }],
-    },
+    '/sessions/mockups%3Am1/artifacts?q=kind%3Amockup.*&pageSize=1000': { artifacts: [{ kind: MOCKUP_KIND, version: 1, content: VALID_V1 }] },
     '/sessions/mockups%3Am1/asks?q=tool%3Apropose_mockup&pageSize=1000': { asks: [] },
-  };
-  const fakeFetch = (async (url: string) => {
-    const path = url.replace('http://dist.test', '');
-    if (!(path in routes)) return new Response('not found', { status: 404 });
-    return new Response(JSON.stringify(routes[path]), { status: 200, headers: { 'content-type': 'application/json' } });
-  }) as unknown as typeof fetch;
-  const app = mockupsApp({ distributorUrl: 'http://dist.test', dataDir: '/tmp', fetch: fakeFetch, settings: {}, logger: { info() {}, warn() {}, error() {} } } as never);
-  const callApp = async (path: string, session?: string) => {
-    let status = 0;
-    let body = '';
-    const res = {
-      writeHead(code: number) { status = code; return res; },
-      end(chunk?: string) { if (chunk) body += chunk; },
-    } as unknown as ServerResponse;
-    await app.handle({ method: 'GET', url: path, headers: session ? { [SESSION_CALL_HEADER]: session } : {} } as IncomingMessage, res);
-    return { status, json: JSON.parse(body) as { mockups?: unknown[] } };
-  };
-  const own = await callApp('/mockups', 'impl:acme/widgets#10');
+  }));
+  const asSession = (path: string, session: string) => client.get<{ mockups?: unknown[] }>(path, { [SESSION_CALL_HEADER]: session });
+
+  const own = await asSession('/mockups', 'impl:acme/widgets#10');
   assert.equal(own.status, 200);
   assert.deepEqual(own.json.mockups, [{ key: 'impl:acme/widgets#10', title: 'Budget Tracker', draft: 1, pendingApproval: false }]);
-  const ownOne = await callApp('/mockups/impl%3Aacme%2Fwidgets%2310', 'impl:acme/widgets#10');
-  assert.equal(ownOne.status, 200);
-  assert.equal((await callApp('/mockups/mockups%3Am1', 'impl:acme/widgets#10')).status, 404, 'another session mockup is never readable by a session');
-  const empty = await callApp('/mockups', 'review:x');
-  assert.deepEqual(empty.json.mockups, [], 'a session with no sealed mockup sees an empty list');
+  assert.equal((await asSession('/mockups/impl%3Aacme%2Fwidgets%2310', 'impl:acme/widgets#10')).status, 200);
+  assert.equal((await asSession('/mockups/mockups%3Am1', 'impl:acme/widgets#10')).status, 404, 'another session mockup is never readable by a session');
+  assert.deepEqual((await asSession('/mockups', 'review:x')).json.mockups, [], 'a session with no sealed mockup sees an empty list');
 });
 
 test('mockupEvalAdapter rubric checks HTML validity, landmark anchors, and Mallard theme tokens', async () => {
@@ -270,20 +223,11 @@ test('mockupEvalAdapter rubric checks HTML validity, landmark anchors, and Malla
   assert.equal(good.score, 1);
 
   const bare = '<!doctype html><html><head><title>Plain</title></head><body><p>Hello mockup world</p></body></html>';
-  const weak = score(mockupRubric, codeResults(mockupRubric, bare, evidence));
-  assert.ok(weak.gatesFailed.includes('structure.landmarks_tagged'));
+  assert.ok(score(mockupRubric, codeResults(mockupRubric, bare, evidence)).gatesFailed.includes('structure.landmarks_tagged'));
 });
 
 test('mockupsApp returns 503 problem+json when the catalog is unavailable', async () => {
-  const failingFetch = (async () => new Response('down', { status: 500 })) as unknown as typeof fetch;
-  const app = mockupsApp({ distributorUrl: 'http://dist.test', dataDir: '/tmp', fetch: failingFetch, settings: {}, logger: { info() {}, warn() {}, error() {} } } as never);
-  let status = 0;
-  let body = '';
-  const res = {
-    writeHead(code: number) { status = code; return res; },
-    end(chunk?: string) { if (chunk) body += chunk; },
-  } as unknown as ServerResponse;
-  await app.handle({ method: 'GET', url: '/mockups', headers: {} } as IncomingMessage, res);
-  assert.equal(status, 503);
-  assert.match((JSON.parse(body) as { detail: string }).detail, /catalog is unavailable/);
+  const res = await clientFor((async () => new Response('down', { status: 500 })) as unknown as typeof fetch).get<{ detail: string }>('/mockups');
+  assert.equal(res.status, 503);
+  assert.match(res.json.detail, /catalog is unavailable/);
 });

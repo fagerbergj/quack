@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { mock, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, fauxAssistantMessage, fauxProvider, isRetryableAssistantError } from '@earendil-works/pi-ai';
 import { gate } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
 import { agentSpec, availableModels, bundleProblems, buildModels, declaredEnv, loadAgent, openSession, parseDefinition, parseDeployment, readModelChoice, referencedProviders, resolveDeployment, resolveExtensions, resolveModel, withCurrentExtensions, type Catalog } from '../src/index.ts';
+import { captureChatServer } from './helpers.ts';
+
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const deployment = {
   defaultModel: 'local/qwen3.8-27b',
@@ -85,23 +87,19 @@ test('a definition pinned before the judge was an extension is judged with the s
 test('a pinned definition is judged with its agent\'s current judge settings and keeps the rest of its pin', async () => {
   const clef = { provider: 'clef', modelId: 'clef', maxInputTokens: 8192 };
   const withJudge: Catalog = { ...catalog, contracts: () => [], judge: Object.assign((config: unknown) => [{ name: `judge:${JSON.stringify(config)}` } as never], { configSource: 'current' as const }) };
-  const dir = await mkdtemp(join(tmpdir(), 'quack-def-'));
-  try {
-    const path = join(dir, 'agent.json');
-    await writeFile(path, JSON.stringify({ name: 'contracts', version: 6, model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: { judge: { maxRevisions: 2 }, contracts: {} } }));
-    await writeFile(join(dir, 'prompt.md'), 'Contracts v6.');
-    const current = { name: 'contracts', version: 13, model: 'local/other', extensions: { judge: { maxRevisions: 2, decisionModel: clef }, contracts: {}, coding: {} } };
-    const moved = { ...deployment, providers: { local: { ...deployment.providers.local, models: { ...deployment.providers.local.models, other: { contextWindow: 1000, maxTokens: 100 } } } } };
-    const spec = await loadAgent(path, parseDeployment(moved), withJudge, [], current);
-    assert.deepEqual(spec.extensions!.map((e) => e.name), [`judge:${JSON.stringify({ maxRevisions: 2, decisionModel: clef })}`], 'only the judge follows v13: no coding');
-    assert.equal(spec.instructions, 'Contracts v6.');
-    assert.equal(spec.model.modelId, 'other', 'the model follows the current bundle');
-    const legacy = { name: 'reviewer', version: 4, model: 'local/qwen3.8-27b', extensions: { github: { maxRevisions: 2 } } };
-    assert.equal(parseDefinition(legacy, parseDeployment(deployment), withJudge, { extensions: { github: {} } }).extensions.judge, undefined, 'a current bundle without the judge drops even settings lifted from an old pin');
-    assert.equal(referencedProviders(withCurrentExtensions(JSON.parse(await readFile(path, 'utf8')), current, withJudge), { ...deployment, providers: { ...deployment.providers, clef: { baseUrl: 'http://x' } } }).includes('clef'), true, 'the decision model\'s provider is resolved for the session');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const dir = dirs.make('quack-def-');
+  const path = join(dir, 'agent.json');
+  await writeFile(path, JSON.stringify({ name: 'contracts', version: 6, model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: { judge: { maxRevisions: 2 }, contracts: {} } }));
+  await writeFile(join(dir, 'prompt.md'), 'Contracts v6.');
+  const current = { name: 'contracts', version: 13, model: 'local/other', extensions: { judge: { maxRevisions: 2, decisionModel: clef }, contracts: {}, coding: {} } };
+  const moved = { ...deployment, providers: { local: { ...deployment.providers.local, models: { ...deployment.providers.local.models, other: { contextWindow: 1000, maxTokens: 100 } } } } };
+  const spec = await loadAgent(path, parseDeployment(moved), withJudge, [], current);
+  assert.deepEqual(spec.extensions!.map((e) => e.name), [`judge:${JSON.stringify({ maxRevisions: 2, decisionModel: clef })}`], 'only the judge follows v13: no coding');
+  assert.equal(spec.instructions, 'Contracts v6.');
+  assert.equal(spec.model.modelId, 'other', 'the model follows the current bundle');
+  const legacy = { name: 'reviewer', version: 4, model: 'local/qwen3.8-27b', extensions: { github: { maxRevisions: 2 } } };
+  assert.equal(parseDefinition(legacy, parseDeployment(deployment), withJudge, { extensions: { github: {} } }).extensions.judge, undefined, 'a current bundle without the judge drops even settings lifted from an old pin');
+  assert.equal(referencedProviders(withCurrentExtensions(JSON.parse(await readFile(path, 'utf8')), current, withJudge), { ...deployment, providers: { ...deployment.providers, clef: { baseUrl: 'http://x' } } }).includes('clef'), true, 'the decision model\'s provider is resolved for the session');
 });
 
 test('withCurrentExtensions replaces any extension with configSource current and keeps pinned ones', () => {
@@ -129,32 +127,28 @@ test('withCurrentExtensions takes the model from the current bundle, defaults it
 });
 
 test('a definition loads its prompt file, and a reopened session takes the new prompt and model', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-def-'));
-  try {
-    const path = join(dir, 'agent.json');
-    await writeFile(path, JSON.stringify({ name: 'reviewer', version: 1, model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: {} }));
-    await writeFile(join(dir, 'prompt.md'), 'Review v1.');
-    assert.equal((await loadAgent(path, parseDeployment(deployment), catalog)).instructions, 'Review v1.');
+  const dir = dirs.make('quack-def-');
+  const path = join(dir, 'agent.json');
+  await writeFile(path, JSON.stringify({ name: 'reviewer', version: 1, model: 'local/qwen3.8-27b', prompt: 'prompt.md', extensions: {} }));
+  await writeFile(join(dir, 'prompt.md'), 'Review v1.');
+  assert.equal((await loadAgent(path, parseDeployment(deployment), catalog)).instructions, 'Review v1.');
 
-    const faux = fauxProvider({ models: [{ id: 'a' }, { id: 'b' }] });
-    let secondSaw = '';
-    faux.setResponses([fauxAssistantMessage('ok'), (c) => { secondSaw = JSON.stringify(c.messages); return fauxAssistantMessage('again'); }]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const sessionDir = join(dir, 'session');
-    const first = await openSession({ dir: sessionDir, models, agent: { model: { provider: faux.provider.id, modelId: 'a' }, instructions: 'Review v1.' } });
-    await first.submit('first question', 'h-1', true);
-    await first.close();
-    const second = await openSession({ dir: sessionDir, models, agent: { model: { provider: faux.provider.id, modelId: 'b' }, instructions: 'Review v2.' } });
-    const agent = await second.root.agent(BACKGROUND_CONTEXT);
-    assert.equal(agent.instructions, 'Review v2.');
-    assert.equal(agent.model?.modelId, 'b');
-    await second.submit('second question', 'h-2', true);
-    assert.match(secondSaw, /first question/, 'the reopened session keeps its history');
-    await second.close();
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const faux = fauxProvider({ models: [{ id: 'a' }, { id: 'b' }] });
+  let secondSaw = '';
+  faux.setResponses([fauxAssistantMessage('ok'), (c) => { secondSaw = JSON.stringify(c.messages); return fauxAssistantMessage('again'); }]);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const sessionDir = join(dir, 'session');
+  const first = await openSession({ dir: sessionDir, models, agent: { model: { provider: faux.provider.id, modelId: 'a' }, instructions: 'Review v1.' } });
+  await first.submit('first question', 'h-1', true);
+  await first.close();
+  const second = await openSession({ dir: sessionDir, models, agent: { model: { provider: faux.provider.id, modelId: 'b' }, instructions: 'Review v2.' } });
+  const agent = await second.root.agent(BACKGROUND_CONTEXT);
+  assert.equal(agent.instructions, 'Review v2.');
+  assert.equal(agent.model?.modelId, 'b');
+  await second.submit('second question', 'h-2', true);
+  assert.match(secondSaw, /first question/, 'the reopened session keeps its history');
+  await second.close();
 });
 
 test('rejects an unknown deployment time zone', () => {
@@ -174,28 +168,17 @@ test('collects the problems each selected extension reports for its own config',
   assert.doesNotThrow(() => parseDefinition(agent({}), deployment, { picky: entry }));
 });
 
-// Real pi-ai conversion: capture the chat-completions request body a model actually sends.
 async function sentBody(images: boolean): Promise<string> {
-  const bodies: string[] = [];
-  const server = createServer((req, res) => {
-    let body = '';
-    req.on('data', (c) => (body += c));
-    req.on('end', () => {
-      bodies.push(body);
-      res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: [DONE]\n\n');
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const srv = await captureChatServer('data: [DONE]\n\n');
   try {
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     process.env.QUACK_VISION_TEST_KEY = 'k';
-    const models = buildModels(parseDeployment({ defaultModel: 'local/omni', providers: { local: { baseUrl, apiKeyEnv: 'QUACK_VISION_TEST_KEY', models: { omni: { contextWindow: 8192, maxTokens: 512, images } } } } }));
+    const models = buildModels(parseDeployment({ defaultModel: 'local/omni', providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_VISION_TEST_KEY', models: { omni: { contextWindow: 8192, maxTokens: 512, images } } } } }));
     const content = [{ type: 'text' as const, text: 'Page 1.' }, { type: 'image' as const, data: 'AAAA', mimeType: 'image/jpeg' }];
     await models.completeSimple(models.getModel('local', 'omni')!, { messages: [{ role: 'user', content, timestamp: 0 }] });
   } finally {
-    server.close();
+    await srv.close();
   }
-  return bodies.join('');
+  return srv.rawBodies.join('');
 }
 
 test('an images: true model sends the image block; a text-only model sends a placeholder', async () => {
@@ -208,16 +191,14 @@ test('an images: true model sends the image block; a text-only model sends a pla
 // The wrapper is applied in buildModels, so prove it there: the helper alone passes while a refactor drops the wiring.
 test('a provider built from the deployment reports a full K/V pool as retryable', async () => {
   const message = 'prompt read (BGEN slot 1): the K/V pool is full (153729 positions on this lane, 801 more pages wanted, 761 free)';
-  const server = createServer((_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ error: { type: 'server_error', message } })}\n\ndata: [DONE]\n\n`));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const srv = await captureChatServer(`data: ${JSON.stringify({ error: { type: 'server_error', message } })}\n\ndata: [DONE]\n\n`);
   try {
     process.env.QUACK_WIRING_TEST_KEY = 'k';
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    const models = buildModels(parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl, apiKeyEnv: 'QUACK_WIRING_TEST_KEY', models: { m: { contextWindow: 8192, maxTokens: 512 } } } } }));
+    const models = buildModels(parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_WIRING_TEST_KEY', models: { m: { contextWindow: 8192, maxTokens: 512 } } } } }));
     const reply = await models.completeSimple(models.getModel('local', 'm')!, { messages: [{ role: 'user', content: 'go', timestamp: 0 }] });
     assert.ok(isRetryableAssistantError(reply as never), 'buildModels must wrap the provider');
   } finally {
-    server.close();
+    await srv.close();
   }
 });
 
@@ -253,24 +234,14 @@ test('thinkingBudget validates as a positive integer and forwards thinking_token
   for (const bad of [0, -100, 1.5, '8192']) {
     assert.throws(() => parseDeployment({ defaultModel: 'local/m', providers: { local: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 4096, thinkingBudget: bad as never } } } } }), /thinkingBudget must be a positive integer/);
   }
-  const bodies: Array<Record<string, unknown>> = [];
-  const server = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', () => {
-      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
-      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const srv = await captureChatServer();
   try {
     process.env.QUACK_BUDGET_TEST_KEY = 'k';
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     const models = buildModels(parseDeployment({
       defaultModel: 'local/capped',
       providers: {
         local: {
-          baseUrl, apiKeyEnv: 'QUACK_BUDGET_TEST_KEY',
+          baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_BUDGET_TEST_KEY',
           models: {
             capped: { contextWindow: 65536, maxTokens: 16384, reasoning: true, thinkingBudget: 8192 },
             plain: { contextWindow: 65536, maxTokens: 16384, reasoning: true },
@@ -280,10 +251,10 @@ test('thinkingBudget validates as a positive integer and forwards thinking_token
     }));
     await models.completeSimple(models.getModel('local', 'capped')!, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] });
     await models.completeSimple(models.getModel('local', 'plain')!, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] });
-    assert.equal(bodies[0]?.thinking_token_budget, 8192);
-    assert.equal(bodies[1]?.thinking_token_budget, undefined);
+    assert.equal(srv.bodies[0]?.thinking_token_budget, 8192);
+    assert.equal(srv.bodies[1]?.thinking_token_budget, undefined);
   } finally {
-    server.close();
+    await srv.close();
   }
 });
 
@@ -295,25 +266,15 @@ test('reasoningEffort validates on models and agents, resolves agent over model,
   }
   assert.deepEqual(bundleProblems({ name: 'r', version: 1, reasoningEffort: 'xhigh', extensions: {} }), []);
 
-  const bodies: Array<Record<string, unknown>> = [];
-  const server = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', () => {
-      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>);
-      res.writeHead(200, { 'content-type': 'text/event-stream' }).end(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`);
-    });
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const dir = await mkdtemp(join(tmpdir(), 'quack-effort-'));
+  const srv = await captureChatServer();
+  const dir = dirs.make('quack-effort-');
   try {
     process.env.QUACK_EFFORT_TEST_KEY = 'k';
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     const dep = parseDeployment({
       defaultModel: 'local/qwen4',
       providers: {
         local: {
-          baseUrl, apiKeyEnv: 'QUACK_EFFORT_TEST_KEY',
+          baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_EFFORT_TEST_KEY',
           models: {
             qwen4: { contextWindow: 65536, maxTokens: 16384, reasoning: true },
             withDefault: { contextWindow: 65536, maxTokens: 16384, reasoning: true, reasoningEffort: 'low' },
@@ -336,14 +297,13 @@ test('reasoningEffort validates on models and agents, resolves agent over model,
     await runOnce('capped', { model: { provider: 'local', modelId: 'capped' }, reasoningEffort: 'xhigh' });
     await runOnce('plain', { model: { provider: 'local', modelId: 'plain' }, reasoningEffort: 'xhigh' });
     await runOnce('unset', { model: { provider: 'local', modelId: 'qwen4' } });
-    assert.equal(bodies[0]?.reasoning_effort, 'xhigh');
-    assert.equal(bodies[0]?.thinking_token_budget, undefined, 'xhigh without thinkingBudget must not inject a default token cap');
-    assert.equal(bodies[1]?.reasoning_effort, 'xhigh');
-    assert.equal(bodies[1]?.thinking_token_budget, 8192);
-    assert.equal(bodies[2]?.reasoning_effort, undefined, 'non-reasoning models ignore reasoningEffort');
-    assert.equal(bodies[3]?.reasoning_effort, undefined, 'unset reasoningEffort defers to server default');
+    assert.equal(srv.bodies[0]?.reasoning_effort, 'xhigh');
+    assert.equal(srv.bodies[0]?.thinking_token_budget, undefined, 'xhigh without thinkingBudget must not inject a default token cap');
+    assert.equal(srv.bodies[1]?.reasoning_effort, 'xhigh');
+    assert.equal(srv.bodies[1]?.thinking_token_budget, 8192);
+    assert.equal(srv.bodies[2]?.reasoning_effort, undefined, 'non-reasoning models ignore reasoningEffort');
+    assert.equal(srv.bodies[3]?.reasoning_effort, undefined, 'unset reasoningEffort defers to server default');
 
-    // Reopening a session updates or clears thinkingLevel when the definition changes.
     const reopenedDir = join(dir, 'xhigh');
     const s2 = await openSession({ dir: reopenedDir, models, agent: { model: { provider: 'local', modelId: 'qwen4' }, reasoningEffort: 'low' } });
     assert.equal((await s2.root.agent(BACKGROUND_CONTEXT)).thinkingLevel, 'low');
@@ -352,8 +312,7 @@ test('reasoningEffort validates on models and agents, resolves agent over model,
     assert.equal((await s3.root.agent(BACKGROUND_CONTEXT)).thinkingLevel, 'off');
     await s3.close();
   } finally {
-    server.close();
-    await rm(dir, { recursive: true, force: true });
+    await srv.close();
   }
 });
 
@@ -451,27 +410,19 @@ test('a listed peer form of a hand-written model is that model, and hidden, non-
 });
 
 test('a session runs a model its provider lists but the deployment never wrote, under the id the provider listed', async () => {
-  const bodies: Array<{ model?: string; max_tokens?: number; max_completion_tokens?: number }> = [];
-  const server = createServer((req, res) => {
-    if (req.method === 'GET') return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ id: 'qwen' }, { id: 'peer/deepseek', meta: { llamaswap: { peerID: 'peer', type: 'peer' } } }] }));
-    let body = '';
-    req.on('data', (c) => (body += c));
-    req.on('end', () => (bodies.push(JSON.parse(body)), res.writeHead(200, { 'content-type': 'text/event-stream' }).end('data: [DONE]\n\n')));
-  });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const srv = await captureChatServer('data: [DONE]\n\n', () => ({ data: [{ id: 'qwen' }, { id: 'peer/deepseek', meta: { llamaswap: { peerID: 'peer', type: 'peer' } } }] }));
   try {
-    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
     process.env.QUACK_DISCOVERED_TEST_KEY = 'k';
-    const resolved = await resolveDeployment(parseDeployment({ providers: { local: { baseUrl, apiKeyEnv: 'QUACK_DISCOVERED_TEST_KEY', models: { qwen: { contextWindow: 4096 } } } } }));
+    const resolved = await resolveDeployment(parseDeployment({ providers: { local: { baseUrl: srv.baseUrl, apiKeyEnv: 'QUACK_DISCOVERED_TEST_KEY', models: { qwen: { contextWindow: 4096 } } } } }));
     const def = parseDefinition({ name: 'x', version: 1, extensions: {} }, resolved, {}, undefined, { session: 'local/peer/deepseek' });
     const spec = await agentSpec(def, {});
     assert.deepEqual(spec.model, { provider: 'local', modelId: 'peer/deepseek' });
     const models = buildModels(resolved);
     await models.completeSimple(models.getModel(spec.model.provider, spec.model.modelId)!, { messages: [{ role: 'user', content: 'hi', timestamp: 0 }] });
-    assert.equal(bodies[0]?.model, 'peer/deepseek');
-    assert.equal(bodies[0]?.max_completion_tokens ?? bodies[0]?.max_tokens, 8_192, 'a quarter of the guessed window, not all of it');
+    assert.equal(srv.bodies[0]?.model, 'peer/deepseek');
+    assert.equal(srv.bodies[0]?.max_completion_tokens ?? srv.bodies[0]?.max_tokens, 8_192, 'a quarter of the guessed window, not all of it');
   } finally {
-    server.close();
+    await srv.close();
   }
 });
 
@@ -568,12 +519,11 @@ test('a deployment with no defaultModel loads, and a session start then asks eve
 });
 
 test('the session\'s pick and the Settings default are read from the session dir', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-choice-'));
+  const dir = dirs.make('quack-choice-');
   assert.deepEqual(readModelChoice(dir), {});
   await writeFile(join(dir, 'model'), 'local/b\n');
   await writeFile(join(dir, 'default-model'), 'local/a');
   assert.deepEqual(readModelChoice(dir), { session: 'local/b', default: 'local/a' });
-  await rm(dir, { recursive: true });
 });
 
 test('compaction.idle validates enabled and threshold in (0, 1) and forwards to AgentSpec', async () => {

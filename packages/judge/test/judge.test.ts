@@ -1,9 +1,4 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createModels, createProvider, envApiKeyAuth, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
@@ -12,20 +7,20 @@ import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { Artifacts, artifactsExtension, gateGenerations, seal, type ArtifactKind } from '@quack/sdk';
+import { listenServer, tempDirs } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
 import { check, feedback, progressOf, report, score, settled, undecidedMessage, type CheckResult, type Declaration, type Inputs, type JudgeOptions, type Plan, type Rubric, type Verdict } from '../src/index.ts';
 
-const dirs: string[] = [];
-const servers: Array<() => void> = [];
+const dirs = tempDirs();
+const servers: Array<() => Promise<void>> = [];
 after(async () => {
-  servers.forEach((close) => close());
-  await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
+  await Promise.all(servers.map((close) => close()));
+  dirs.cleanup();
 });
 
-// A stand-in for Clef speaking its real wire format; probability decides per question text and unit, as Clef never sees a check id.
 const clefCalls: Array<{ unit: string; questions: string[] }> = [];
 async function fakeClef(probability: (question: string, unit: string) => number) {
-  const server = createServer((req, res) => {
+  const srv = await listenServer((req, res) => {
     void (async () => {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -35,10 +30,9 @@ async function fakeClef(probability: (question: string, unit: string) => number)
       const answers = Object.fromEntries(Object.entries(questions as Record<string, { instructions: string }>).map(([q, { instructions }]) => [q, { type: 'noul', noul: probability(instructions, unit) }]));
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ answers, usage: { input_tokens: 100, output_tokens: 0 } }));
     })();
-  }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  servers.push(() => server.close());
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  });
+  servers.push(srv.close);
+  return `${srv.url}/v1`;
 }
 
 const review: ArtifactKind = { kind: 'github.review', path: 'artifacts/review.md' };
@@ -93,9 +87,7 @@ function submitThrough(opts: JudgeOptions) {
   return defineExtension({ name: 'judge-under-test', tools: [submit] });
 }
 
-async function run(baseUrl: string | undefined, maxInputTokens: number, responses: FauxResponseStep[], dir?: string, request = 'review-1') {
-  dir ??= await mkdtemp(join(tmpdir(), 'quack-judge-'));
-  dirs.push(dir);
+async function run(baseUrl: string | undefined, maxInputTokens: number, responses: FauxResponseStep[], dir = dirs.make('quack-judge-'), request = 'review-1') {
   const faux = fauxProvider({ models: [{ id: 'worker' }] });
   faux.setResponses(responses);
   const models = createModels();

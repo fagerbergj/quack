@@ -1,26 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import type { RequestListener } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import type { AddressInfo } from 'node:net';
-import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
+import type { NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { credentialBroker, containerEnv, dockerApi, dockerLauncher, onSessionNetwork, parseDockerHost, parseHostConfig, reapSessions, sessionDirName, sessionHost, type DockerCall } from '../src/index.ts';
 import { loadManifests } from '@quack/runtime/catalog';
+import { listenServer, tempDirs } from '@quack/sdk/testing';
+import { containerEnv, credentialBroker, dockerApi, dockerLauncher, onSessionNetwork, parseDockerHost, parseHostConfig, reapSessions, sessionDirName, sessionHost, type DockerCall } from '../src/index.ts';
 import { assertServiceNames, proxyKeyedServices, proxyProviders, servicesFromManifests } from '../src/keyed-services.ts';
 import { sessionDriver } from '../src/session-driver.ts';
 
+const dirs = tempDirs();
 const cleanups: Array<() => void | Promise<void>> = [];
 after(async () => {
-  for (const fn of cleanups) await fn();
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+  dirs.cleanup();
 });
 
-const listen = async (handler: Parameters<typeof createServer>[1]) => {
-  const server = createServer(handler).listen(0, '127.0.0.1');
-  await new Promise((r) => server.once('listening', r));
-  cleanups.push(() => void server.close());
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+const listen = async (handler: RequestListener) => {
+  const srv = await listenServer(handler);
+  cleanups.push(srv.close);
+  return srv.url;
 };
 
 type ContainerBody = { Image: string; Env: string[]; HostConfig: { Runtime: string; NetworkMode: string; Binds?: string[]; Mounts?: unknown[]; CapDrop: string[]; [k: string]: unknown }; [k: string]: unknown };
@@ -61,16 +63,36 @@ function fakeDocker(sessionUrl: string) {
   return { api, containers, calls, sessionUrl, nextStart };
 }
 
+type LauncherOpts = Parameters<typeof dockerLauncher>[0];
+const makeLauncher = (opts: Partial<LauncherOpts> & Pick<LauncherOpts, 'api' | 'broker'>) =>
+  dockerLauncher({
+    image: 'i', runtime: 'runsc', network: 'n', data: { hostDir: '/h' },
+    distributorUrl: 'http://d', inherit: () => ({}), sleep: async () => {}, startTimeoutMs: 1000,
+    ...opts,
+  });
+
+function spyMint(broker: ReturnType<typeof credentialBroker>) {
+  const minted: string[] = [];
+  const orig = broker.mint.bind(broker);
+  broker.mint = (key) => { const t = orig(key); minted.push(t); return t; };
+  return { minted, last: () => minted.at(-1) ?? '' };
+}
+
 async function setup(inheritedEnv: NodeJS.ProcessEnv = {}, defaultAgent?: string, egressProxy?: string) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-docker-'));
-  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  const sessionUrl = await listen((_req, res) => res.end('{}'));
+  const dataDir = dirs.make('quack-docker-');
+  const sessionUrl = await listen((_req, res) => void res.end('{}'));
   const docker = fakeDocker(sessionUrl);
   const broker = credentialBroker();
-  const launch = dockerLauncher({ api: docker.api, broker, image: 'quack:test', runtime: 'runsc', network: 'quack-sessions', data: { hostDir: '/srv/quack/data' }, distributorUrl: 'http://quack-v1:8080', egressProxy, inherit: () => inheritedEnv, urlFor: () => sessionUrl, sleep: async () => {}, startTimeoutMs: 1000 });
+  const launch = makeLauncher({
+    api: docker.api, broker, image: 'quack:test', network: 'quack-sessions', data: { hostDir: '/srv/quack/data' },
+    distributorUrl: 'http://quack-v1:8080', egressProxy, inherit: () => inheritedEnv, urlFor: () => sessionUrl,
+  });
   const driver = sessionHost({ dataDir, defaultAgent }, launch);
   return { driver, docker, broker, dataDir };
 }
+
+const brokerServer = (broker: ReturnType<typeof credentialBroker>) =>
+  listen((req, res) => void broker.route(req, res).then((ok) => ok || res.writeHead(404).end()));
 
 test('a session starts in its own gVisor container that mounts only its own directory', async () => {
   const { driver, docker, dataDir } = await setup();
@@ -113,7 +135,7 @@ test('the container gets no secrets: keyed services are proxied, the distributor
   const secret = { QUACK_GH_SERVICE_URL: 'http://gh:1', QUACK_GH_SERVICE_TOKEN: 'long-lived-gh', QUACK_EXA_API_KEY: 'exa-secret', LANGFUSE_BASE_URL: 'http://lf', LANGFUSE_PUBLIC_KEY: 'pk-real', LANGFUSE_SECRET_KEY: 'sk-real', QUACK_STRAY_API_KEY: 'stray-secret', PATH: '/usr/bin' };
   const { driver, docker, broker } = await setup(secret);
   await driver.ensure('a');
-  const env: string[] = [...docker.containers.values()][0].body.Env;
+  const env = [...docker.containers.values()][0].body.Env;
   const text = env.join('\n');
   for (const leaked of ['long-lived-gh', 'exa-secret', 'pk-real', 'sk-real', 'stray-secret']) assert.ok(!text.includes(leaked), `${leaked} must not reach the container`);
   assert.ok(env.includes('QUACK_SESSION_LISTENER_URL=http://quack-v1:8080') && env.includes('QUACK_LAUNCH_TOKEN_FILE=/session/.listener-token'));
@@ -126,10 +148,9 @@ test('the container gets no secrets: keyed services are proxied, the distributor
 
 test('a session with a named data volume mounts only its subpath of it', async () => {
   const { docker, broker } = await setup();
-  const dir = await mkdtemp(join(tmpdir(), 'quack-vol-'));
+  const dir = dirs.make('quack-vol-');
   await mkdir(join(dir, 'abc'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  const launch = dockerLauncher({ api: docker.api, broker, image: 'i', runtime: 'runsc', network: 'n', data: { volume: 'quack_quack-v1-data' }, distributorUrl: 'http://d', inherit: () => ({}), urlFor: () => docker.sessionUrl, sleep: async () => {}, startTimeoutMs: 1000 });
+  const launch = makeLauncher({ api: docker.api, broker, data: { volume: 'quack_quack-v1-data' }, urlFor: () => docker.sessionUrl });
   await launch({ key: 'a', dir: join(dir, 'abc'), agentPath: undefined });
   const { HostConfig } = [...docker.containers.values()][0].body;
   assert.deepEqual(HostConfig.Mounts, [{ Type: 'volume', Source: 'quack_quack-v1-data', Target: '/session', VolumeOptions: { Subpath: 'abc' } }]);
@@ -137,9 +158,7 @@ test('a session with a named data volume mounts only its subpath of it', async (
 });
 
 test('every provider is routed through the broker, keyed or not, and only keyed ones get the real key upstream', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-prov-'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  const cfg = join(dir, 'deploy.json');
+  const cfg = join(dirs.make('quack-prov-'), 'deploy.json');
   await writeFile(cfg, JSON.stringify({ providers: { hosted: { baseUrl: 'https://llm.example/v1', models: {} }, local: { baseUrl: 'http://swap:1/v1', models: {} } } }));
   const { driver, docker, dataDir } = await setup({ QUACK_CONFIG: cfg, QUACK_HOSTED_API_KEY: 'hosted-secret' });
   const warnings: string[] = [];
@@ -147,7 +166,7 @@ test('every provider is routed through the broker, keyed or not, and only keyed 
   console.warn = (m: string) => void warnings.push(m);
   await driver.ensure('a').finally(() => (console.warn = warn));
   assert.deepEqual(warnings, [], 'a provider key the driver replaced with the token is not reported as dropped');
-  const env: string[] = [...docker.containers.values()][0].body.Env;
+  const env = [...docker.containers.values()][0].body.Env;
   assert.ok(!env.join('\n').includes('hosted-secret'));
   assert.ok(env.some((e) => /^QUACK_HOSTED_API_KEY=[0-9a-f]{64}$/.test(e)));
   const written = JSON.parse(await readFile(join(dataDir, sessionDirName('a'), 'deployment.json'), 'utf8'));
@@ -170,7 +189,6 @@ test('proxyKeyedServices proxies manifest-declared services including custom one
   const broker = credentialBroker();
   const token = broker.mint('a');
   const p = { broker, distributorUrl: 'http://d', token };
-  // Default manifest services: Exa and Langfuse; incomplete Basic auth is skipped.
   const defaults = proxyKeyedServices(
     { QUACK_EXA_API_KEY: 'exa-k', LANGFUSE_BASE_URL: upstream, LANGFUSE_SECRET_KEY: 'sk-only' },
     p,
@@ -178,7 +196,6 @@ test('proxyKeyedServices proxies manifest-declared services including custom one
   );
   assert.deepEqual(defaults, { QUACK_EXA_URL: 'http://d/proxy/QUACK_EXA', QUACK_EXA_API_KEY: token });
   assert.ok(broker.has('QUACK_EXA') && !broker.has('LANGFUSE'));
-  // Custom services: both header and basic auth.
   const custom = proxyKeyedServices(
     { ACME_KEY: 'acme-secret', BASIC_URL: upstream, BASIC_USER: 'u1', BASIC_PASS: 'p1' },
     p,
@@ -191,36 +208,29 @@ test('proxyKeyedServices proxies manifest-declared services including custom one
     ACME_URL: 'http://d/proxy/ACME', ACME_KEY: token,
     BASIC_URL: 'http://d/proxy/BASIC_SVC', BASIC_USER: 'placeholder', BASIC_PASS: token,
   });
-  const front = await listen((req, res) => void broker.route(req, res).then((ok) => ok || res.writeHead(404).end()));
+  const front = await brokerServer(broker);
   assert.equal((await fetch(`${front}/proxy/ACME/v1`, { headers: { 'x-api-key': token } })).status, 200);
   assert.equal((await fetch(`${front}/proxy/BASIC_SVC/v1`, { headers: { authorization: `Basic ${Buffer.from(`placeholder:${token}`).toString('base64')}` } })).status, 200);
   assert.deepEqual(seen, ['acme-secret undefined', `undefined Basic ${Buffer.from('u1:p1').toString('base64')}`]);
 });
 
 test('an operator can pass a named secret through', async () => {
-  const broker = credentialBroker();
-  const { env } = containerEnv({ QUACK_EXA_API_KEY: 'exa' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: ['QUACK_EXA_API_KEY'], proxiedServices: servicesFromManifests(await loadManifests()), dir: '/data/x' });
+  const { env } = containerEnv({ QUACK_EXA_API_KEY: 'exa' }, { key: 'k', token: 't', broker: credentialBroker(), distributorUrl: 'http://d', passthrough: ['QUACK_EXA_API_KEY'], proxiedServices: servicesFromManifests(await loadManifests()), dir: '/data/x' });
   assert.equal(env.QUACK_EXA_API_KEY, 'exa');
 });
 
 test('two manifests naming one proxied service are refused when the services are flattened', () => {
-  assert.throws(
-    () => assertServiceNames([
-      { name: 'ACME', urlEnv: 'ACME_URL', secretEnv: 'ACME_KEY', header: 'x-api-key' },
-      { name: 'ACME', urlEnv: 'ACME_URL', secretEnv: 'ACME_KEY', header: 'x-api-key' },
-    ]),
-    /proxied service ACME is declared by two extensions/,
-  );
+  const svc = { name: 'ACME', urlEnv: 'ACME_URL', secretEnv: 'ACME_KEY', header: 'x-api-key' };
+  assert.throws(() => assertServiceNames([svc, svc]), /proxied service ACME is declared by two extensions/);
 });
 
 test('the pinned agent definition and deployment config are addressed inside the container', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-cfg-'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const dir = dirs.make('quack-cfg-');
   await writeFile(join(dir, 'deploy.json'), '{"providers":{}}');
   await writeFile(join(dir, 'agent.json'), JSON.stringify({ name: 'echo', version: 1, extensions: {} }));
   const { driver, docker, dataDir } = await setup({ QUACK_CONFIG: join(dir, 'deploy.json') }, join(dir, 'agent.json'));
   await driver.ensure('a');
-  const env: string[] = [...docker.containers.values()][0].body.Env;
+  const env = [...docker.containers.values()][0].body.Env;
   assert.ok(env.includes('QUACK_CONFIG=/session/deployment.json'));
   assert.ok(env.includes('QUACK_AGENT=/session/agent-def/agent.json'));
   assert.equal(await readFile(join(dataDir, sessionDirName('a'), 'deployment.json'), 'utf8'), '{"providers":{}}');
@@ -234,22 +244,20 @@ test('the broker forwards with the real token for a live session token and refus
   });
   const broker = credentialBroker();
   broker.register('PROVIDER_x', upstream, 'long-lived');
-  const front = await listen((req, res) => void broker.route(req, res).then((handled) => handled || res.writeHead(404).end()));
+  const front = await brokerServer(broker);
   const token = broker.mint('a');
   assert.equal((await fetch(`${front}/proxy/PROVIDER_x/predict?x=1`, { headers: { authorization: `Bearer ${token}` } })).status, 200);
   assert.equal(seen, 'GET /predict?x=1 Bearer long-lived undefined');
-  const badProxy = await fetch(`${front}/proxy/PROVIDER_x/predict`, { headers: { authorization: 'Bearer long-lived' } });
-  assert.equal(badProxy.status, 401);
-  assert.equal(badProxy.headers.get('www-authenticate'), 'Bearer');
-  const noAuthProxy = await fetch(`${front}/proxy/PROVIDER_x/predict`);
-  assert.equal(noAuthProxy.status, 401);
-  assert.equal(noAuthProxy.headers.get('www-authenticate'), 'Bearer');
+  for (const headers of [{ authorization: 'Bearer long-lived' }, undefined]) {
+    const r = await fetch(`${front}/proxy/PROVIDER_x/predict`, headers ? { headers } : undefined);
+    assert.equal(r.status, 401);
+    assert.equal(r.headers.get('www-authenticate'), 'Bearer');
+  }
   broker.register('QUACK_EXA', upstream, { 'x-api-key': 'real-exa' });
   assert.equal((await fetch(`${front}/proxy/QUACK_EXA/search`, { method: 'POST', headers: { 'x-api-key': token, 'content-type': 'application/json' }, body: '{}' })).status, 200);
   assert.equal(seen, 'POST /search undefined real-exa');
   broker.register('LANGFUSE', upstream, { authorization: 'Basic real' });
-  const basic = Buffer.from(`session:${token}`).toString('base64');
-  await fetch(`${front}/proxy/LANGFUSE/api/x`, { method: 'POST', headers: { authorization: `Basic ${basic}` }, body: '{}' });
+  await fetch(`${front}/proxy/LANGFUSE/api/x`, { method: 'POST', headers: { authorization: `Basic ${Buffer.from(`session:${token}`).toString('base64')}` }, body: '{}' });
   assert.equal(seen, 'POST /api/x Basic real undefined');
   assert.equal((await fetch(`${front}/proxy/NOPE/x`, { headers: { authorization: `Bearer ${token}` } })).status, 404);
   broker.revoke(token);
@@ -261,13 +269,14 @@ test('the broker forwards with the real token for a live session token and refus
 test('the broker reaches http and https upstreams alike, trusting a CA it is given', async () => {
   const tls = { cert: await readFile(new URL('./fixtures/tls/cert.pem', import.meta.url)), key: await readFile(new URL('./fixtures/tls/key.pem', import.meta.url)) };
   const seen: string[] = [];
-  const answer: Parameters<typeof createServer>[1] = (req, res) => { seen.push(`${req.method} ${req.url} ${String(req.headers['x-api-key'])}`); res.end('{"ok":true}'); };
+  const answer: RequestListener = (req, res) => { seen.push(`${req.method} ${req.url} ${String(req.headers['x-api-key'])}`); res.end('{"ok":true}'); };
   const secure = createTlsServer(tls, answer).listen(0, '127.0.0.1');
   await new Promise((r) => secure.once('listening', r));
-  cleanups.push(() => void secure.close());
+  cleanups.push(() => { secure.closeAllConnections?.(); return new Promise<void>((r) => secure.close(() => r())); });
+  const secureUrl = `https://127.0.0.1:${(secure.address() as AddressInfo).port}`;
   const plain = await listen(answer);
   const broker = credentialBroker({ ca: tls.cert });
-  broker.register('QUACK_EXA', `https://127.0.0.1:${(secure.address() as AddressInfo).port}`, { 'x-api-key': 'real-exa' });
+  broker.register('QUACK_EXA', secureUrl, { 'x-api-key': 'real-exa' });
   broker.register('LANGFUSE', plain, { 'x-api-key': 'real-lf' });
   const front = await listen((req, res) => void broker.route(req, res));
   const token = broker.mint('a');
@@ -275,9 +284,8 @@ test('the broker reaches http and https upstreams alike, trusting a CA it is giv
   assert.deepEqual(await call('QUACK_EXA'), [200, { ok: true }]);
   assert.deepEqual(await call('LANGFUSE'), [200, { ok: true }]);
   assert.deepEqual(seen, ['POST /search real-exa', 'POST /search real-lf']);
-  // Without the CA the self-signed upstream is refused, as an untrusted certificate must be.
   const untrusting = credentialBroker();
-  untrusting.register('QUACK_EXA', `https://127.0.0.1:${(secure.address() as AddressInfo).port}`, {});
+  untrusting.register('QUACK_EXA', secureUrl, {});
   const strict = await listen((req, res) => void untrusting.route(req, res));
   assert.equal((await fetch(`${strict}/proxy/QUACK_EXA/search`, { headers: { 'x-api-key': untrusting.mint('a') } })).status, 502);
 });
@@ -292,7 +300,7 @@ test('a request body over 1 MiB reaches the upstream intact, and the upstream\'s
   });
   const broker = credentialBroker();
   broker.register('PROVIDER_big', upstream, 'real');
-  const front = await listen((req, res) => void broker.route(req, res).then((handled) => handled || res.writeHead(404).end()));
+  const front = await brokerServer(broker);
   const body = Buffer.alloc(3 << 20, 'abc');
   const res = await fetch(`${front}/proxy/PROVIDER_big/v1/chat`, { method: 'POST', headers: { authorization: `Bearer ${broker.mint('a')}`, 'content-type': 'application/octet-stream' }, body });
   assert.deepEqual([res.status, await res.text()], [413, 'upstream limit']);
@@ -301,13 +309,11 @@ test('a request body over 1 MiB reaches the upstream intact, and the upstream\'s
 
 test('a stopped session loses its token', async () => {
   const { driver, broker } = await setup();
-  const minted: string[] = [];
-  const mint = broker.mint.bind(broker);
-  broker.mint = (key) => (minted.push(mint(key)), minted.at(-1)!);
+  const spy = spyMint(broker);
   await driver.ensure('a');
   const front = await listen((req, res) => void broker.route(req, res).then(() => res.writableEnded || res.end()));
   broker.register('QUACK_X', front, 't');
-  const status = async () => (await fetch(`${front}/proxy/QUACK_X/`, { headers: { authorization: `Bearer ${minted[0]}` } })).status;
+  const status = async () => (await fetch(`${front}/proxy/QUACK_X/`, { headers: { authorization: `Bearer ${spy.minted[0]}` } })).status;
   assert.notEqual(await status(), 401);
   await driver.stop('a');
   assert.equal(await status(), 401);
@@ -317,65 +323,54 @@ test('a stopped session loses its token', async () => {
 test('a dropped removal wait leaves the running session its token and its container; only the real removal ends them', async () => {
   const { docker } = await setup();
   const broker = credentialBroker();
-  let token = '';
-  const mint = broker.mint.bind(broker);
-  broker.mint = (key) => (token = mint(key));
+  const spy = spyMint(broker);
   let dropWait: (err: Error) => void = () => {};
   let gateDown = true;
-  const gate: DockerCall = async (method, path, body) => {
-    if (!path.includes('/wait?') || !gateDown) return docker.api(method, path, body);
-    return new Promise((_resolve, reject) => (dropWait = reject));
-  };
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  const launch = dockerLauncher({ api: gate, broker, image: 'i', runtime: 'runsc', network: 'n', data: { hostDir: '/h' }, distributorUrl: 'http://d', inherit: () => ({}), urlFor: () => docker.sessionUrl, sleep: async () => {}, startTimeoutMs: 1000 });
+  const gate: DockerCall = async (method, path, body) =>
+    path.includes('/wait?') && gateDown ? new Promise((_resolve, reject) => (dropWait = reject)) : docker.api(method, path, body);
   const exits: string[] = [];
-  const driver = sessionHost({ dataDir, onExit: (key) => exits.push(key) }, launch);
+  const driver = sessionHost(
+    { dataDir: dirs.make('quack-gate-'), onExit: (key) => exits.push(key) },
+    makeLauncher({ api: gate, broker, urlFor: () => docker.sessionUrl }),
+  );
   await driver.ensure('a');
   const [container] = [...docker.containers.values()];
   gateDown = false;
   dropWait(new Error('socket hang up'));
   await new Promise((r) => setImmediate(r));
-  assert.equal(broker.sessionOf(token), 'a', 'the session still holds its launch credential');
+  assert.equal(broker.sessionOf(spy.last()), 'a', 'the session still holds its launch credential');
   assert.deepEqual(exits, [], 'no exit is reported for a container that is still running');
   assert.equal(docker.containers.get(container.name), container, 'the running container is not replaced');
   container.exit();
   await new Promise((r) => setImmediate(r));
-  assert.equal(broker.sessionOf(token), undefined);
+  assert.equal(broker.sessionOf(spy.last()), undefined);
   assert.deepEqual(exits, ['a']);
 });
 
 test('a container that exits while starting fails the start and leaves no token', async () => {
   const { docker, broker } = await setup();
+  const spy = spyMint(broker);
   const dead: DockerCall = async (method, path, body) => {
     const res = await docker.api(method, path, body);
     if (path.endsWith('/start')) [...docker.containers.values()][0].exit();
     return res;
   };
-  const dir = await mkdtemp(join(tmpdir(), 'quack-dead-'));
+  const dir = dirs.make('quack-dead-');
   await mkdir(join(dir, 'abc'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  let token = '';
-  const mint = broker.mint.bind(broker);
-  broker.mint = (key: string) => (token = mint(key));
-  const launch = dockerLauncher({ api: dead, broker, image: 'i', runtime: 'runsc', network: 'n', data: { hostDir: '/h' }, distributorUrl: 'http://d', inherit: () => ({}), urlFor: () => 'http://127.0.0.1:9', sleep: async () => {}, startTimeoutMs: 1000 });
+  const launch = makeLauncher({ api: dead, broker, urlFor: () => 'http://127.0.0.1:9' });
   await assert.rejects(launch({ key: 'a', dir: join(dir, 'abc'), agentPath: undefined }), /exited during start/);
-  assert.match(token, /^[0-9a-f]{64}$/, 'the launch minted a credential before the start failed');
-  assert.equal(broker.sessionOf(token), undefined, 'the failed launch revokes its credential');
+  assert.match(spy.last(), /^[0-9a-f]{64}$/, 'the launch minted a credential before the start failed');
+  assert.equal(broker.sessionOf(spy.last()), undefined, 'the failed launch revokes its credential');
 });
 
 test('a container that cannot be created fails the start and leaves no token', async () => {
   const { docker, broker } = await setup();
-  let token = '';
-  const mint = broker.mint.bind(broker);
-  broker.mint = (key) => (token = mint(key));
+  const spy = spyMint(broker);
   const refuse: DockerCall = async (method, path, body) => (path.startsWith('/containers/create') ? { status: 500, body: undefined } : docker.api(method, path, body));
-  const dir = await mkdtemp(join(tmpdir(), 'quack-refused-'));
+  const dir = dirs.make('quack-refused-');
   await mkdir(join(dir, 'abc'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  const launch = dockerLauncher({ api: refuse, broker, image: 'i', runtime: 'runsc', network: 'n', data: { hostDir: '/h' }, distributorUrl: 'http://d', inherit: () => ({}), sleep: async () => {}, startTimeoutMs: 1000 });
-  await assert.rejects(launch({ key: 'a', dir: join(dir, 'abc'), agentPath: undefined }));
-  assert.equal(broker.sessionOf(token), undefined);
+  await assert.rejects(makeLauncher({ api: refuse, broker })({ key: 'a', dir: join(dir, 'abc'), agentPath: undefined }));
+  assert.equal(broker.sessionOf(spy.last()), undefined);
 });
 
 test('reapSessions removes containers a previous distributor left', async () => {
@@ -426,8 +421,7 @@ test('dockerApi speaks JSON to a TCP host such as a socket proxy', async () => {
     let body = '';
     req.on('data', (c) => (body += c)).on('end', () => res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({ got: `${req.method} ${req.url} ${body}` })));
   });
-  const res = await dockerApi(parseDockerHost(url.replace('http', 'tcp')))('POST', '/containers/create?name=x', { a: 1 });
-  assert.deepEqual(res, { status: 201, body: { got: 'POST /containers/create?name=x {"a":1}' } });
+  assert.deepEqual(await dockerApi(parseDockerHost(url.replace('http', 'tcp')))('POST', '/containers/create?name=x', { a: 1 }), { status: 201, body: { got: 'POST /containers/create?name=x {"a":1}' } });
   assert.deepEqual(parseDockerHost('unix:///var/run/docker.sock'), { socketPath: '/var/run/docker.sock' });
 });
 
@@ -450,17 +444,15 @@ test('a model response streams through the broker as it is produced', async () =
 });
 
 test('a container gets its server token as a file in its own mount, listens on its interface, and is probed with that token', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-docker-'));
-  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
+  const dataDir = dirs.make('quack-docker-');
   const probes: Array<string | undefined> = [];
   const sessionUrl = await listen((req, res) => (probes.push(req.headers.authorization), res.end('{}')));
   const docker = fakeDocker(sessionUrl);
-  const launch = dockerLauncher({ api: docker.api, broker: credentialBroker(), image: 'i', runtime: 'runsc', network: 'n', data: { hostDir: '/h' }, distributorUrl: 'http://d:8081', inherit: () => ({}), urlFor: () => sessionUrl, sleep: async () => {}, startTimeoutMs: 1000 });
-  const driver = sessionHost({ dataDir }, launch);
+  const driver = sessionHost({ dataDir }, makeLauncher({ api: docker.api, broker: credentialBroker(), distributorUrl: 'http://d:8081', urlFor: () => sessionUrl }));
   await driver.ensure('a');
   const token = driver.credential('a')!;
   assert.equal(await readFile(join(dataDir, sessionDirName('a'), '.launch-token'), 'utf8'), token);
-  const env: string[] = [...docker.containers.values()][0].body.Env;
+  const env = [...docker.containers.values()][0].body.Env;
   assert.ok(env.includes('QUACK_SESSION_TOKEN_FILE=/session/.launch-token') && env.includes('QUACK_SESSION_HOST=0.0.0.0'));
   assert.ok(!env.some((e) => e.includes(token)), 'the token is never in the environment, which its shells could read');
   assert.deepEqual(probes, [`Bearer ${token}`]);
@@ -471,7 +463,6 @@ const sessionNet: DockerCall = async (_m, path) => {
   if (path === '/networks/quack-sessions') return { status: 200, body: fenced };
   return path.startsWith('/containers/json') ? { status: 200, body: [] } : { status: 404, body: { message: 'no such network' } };
 };
-// This host as a container on the proxy network (eth0) and the session network (eth1).
 const nic = (address: string) => ({ address, family: address.includes(':') ? 'IPv6' : 'IPv4', internal: address === '127.0.0.1' }) as NetworkInterfaceInfo;
 const attached = { lo: [nic('127.0.0.1')], eth0: [nic('172.18.0.3')], eth1: [nic('172.30.0.7'), nic('fe80::1')] };
 
@@ -495,6 +486,5 @@ test('the session listener binds loopback under the process driver and only the 
   assert.equal((await sessionDriver({}, o)).listenAddress, '127.0.0.1');
   const docker = { QUACK_SESSION_DRIVER: 'docker', QUACK_HOST_DATA_DIR: '/srv/d', QUACK_SESSION_DISTRIBUTOR_URL: 'http://172.30.0.7:8081', QUACK_SESSION_EGRESS_PROXY: 'http://172.30.0.3:3128', QUACK_SESSION_IMAGE: 'quack:1' };
   assert.equal((await sessionDriver(docker, o, { api: sessionNet, interfaces: attached })).listenAddress, '172.30.0.7');
-  const detached = { lo: attached.lo, eth0: attached.eth0 };
-  await assert.rejects(sessionDriver(docker, o, { api: sessionNet, interfaces: detached }), /no address on docker network quack-sessions/);
+  await assert.rejects(sessionDriver(docker, o, { api: sessionNet, interfaces: { lo: attached.lo, eth0: attached.eth0 } }), /no address on docker network quack-sessions/);
 });

@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { defineExtension, defineTask, defineTool, type Extension } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog } from '@quack/catalog';
 import { Approvals, Artifacts, EVENT_MAX_BYTES, Questions, eventBytes, inProcessFetch, SessionTitle, setDefaultSessionTitle, type Question } from '@quack/sdk';
-import { currentEvents, LifecycleStream, openSession, readStream, revisions, sessionFacts, startLifecycleSender } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { currentEvents, LifecycleStream, readStream, revisions, sessionFacts, startLifecycleSender } from '../src/index.ts';
+import { fauxSession } from './helpers.ts';
 
+const dirs = tempDirs();
 const cleanups: Array<() => Promise<unknown>> = [];
-after(async () => { for (const c of cleanups.reverse()) await c(); });
+after(async () => { for (const c of cleanups.reverse()) await c(); dirs.cleanup(); });
 
 const KEY = 'chat:lifecycle';
 const facts = { agent: 'quack', version: 2, createdAt: Date.parse('2026-11-06T09:00:00Z') };
@@ -63,20 +65,19 @@ test('an over-cap run end is cut with a marker until it fits; other events are l
   assert.ok(data.lastMessage.endsWith(' … [truncated]') || data.failedSteps[0]!.error.endsWith(' … [truncated]'));
 });
 
-type Setup = { hold?: Promise<void>; responses?: Parameters<ReturnType<typeof fauxProvider>['setResponses']>[0]; extensions?: Extension[]; now?: () => Date };
+type Setup = { hold?: Promise<void>; responses?: FauxResponseStep[]; extensions?: Extension[]; now?: () => Date };
 
 async function harness(key = KEY, setup: Setup = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-lifecycle-'));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const dir = dirs.make('quack-lifecycle-');
   await writeFile(join(dir, 'agent'), 'quack');
   await writeFile(join(dir, 'session-key'), key);
   await writeFile(join(dir, 'created'), String(facts.createdAt));
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(setup.responses ?? [fauxAssistantMessage('All done here.'), fauxAssistantMessage('Second answer.')]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: setup.extensions }, ...(setup.now && { now: setup.now }) });
+  const { session } = await fauxSession({
+    dir,
+    responses: setup.responses ?? [fauxAssistantMessage('All done here.'), fauxAssistantMessage('Second answer.')],
+    extensions: setup.extensions,
+    ...(setup.now && { now: setup.now }),
+  });
   const store = sqliteCatalog(join(dir, 'catalog.sqlite'), { currency: 'USD' });
   const catalog = createCatalog({ store, journal: fileJournal(join(dir, 'journal')), log: () => {} });
   const route = eventsRoute(catalog);

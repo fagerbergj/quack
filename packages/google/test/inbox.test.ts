@@ -1,28 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { Approvals, inProcessFetch, resolveApproval, type Approval, type AppContext } from '@quack/sdk';
-import { openSession } from '@quack/session';
-import { createGoogleApp, googleSessionExtensions, googleTools, openGoogleDb, parseUnsubscribeHeaders, postOneClickUnsubscribe } from '../src/index.ts';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { resolveApproval } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
+import { googleSessionExtensions, googleTools, parseUnsubscribeHeaders, postOneClickUnsubscribe } from '../src/index.ts';
+import { createTestGoogleApp, openGoogleSession, seedGoogleAccount, textOf, waitForOpenApproval } from './helpers.ts';
 
-function makeAppCtx(dbPath: string): AppContext {
-  return {
-    settings: {},
-    dbPath,
-    distributorUrl: 'http://dist.test',
-    fetch,
-    peerFetch: () => fetch,
-    deployment: {},
-    env: { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csec' },
-    subscribe: () => () => {},
-  } as never;
-}
-
-const textOf = (out: { output?: ReadonlyArray<{ type: string; text?: string }> }) => out.output?.[0]?.text ?? '';
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 test('parseUnsubscribeHeaders parses RFC 2369 / RFC 8058 headers and ignores unsafe schemes or credentials', () => {
   assert.deepEqual(
@@ -67,11 +54,9 @@ test('postOneClickUnsubscribe sends RFC 8058 form POST and rejects private, loop
 });
 
 test('inbox tools paginate search, create labels idempotently, batch modify without TRASH/SPAM, and gate only destructive actions', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-google-inbox-'));
+  const dir = dirs.make('quack-google-inbox-');
   const dbPath = join(dir, 'google.sqlite');
-  const seed = openGoogleDb(dbPath);
-  seed.upsertAccount({ email: 'me@gmail.com', label: 'personal', scopes: ['gmail', 'calendar'], refreshToken: 'rt-1', connectedAt: 1_700_000_000_000 });
-  seed.close();
+  seedGoogleAccount(dbPath, { scopes: ['gmail', 'calendar'] });
 
   const requests: Array<{ method: string; url: string; body?: unknown }> = [];
   const unsubCalls: Array<{ url: string; body: string }> = [];
@@ -138,14 +123,10 @@ test('inbox tools paginate search, create labels idempotently, batch modify with
     return new Response('not found', { status: 404 });
   }) as typeof fetch;
 
-  const app = createGoogleApp(makeAppCtx(dbPath), {
+  const { app, appFetch } = createTestGoogleApp({ dbPath }, {
     googleFetch: fakeGoogle,
-    unsubscribePost: async (url, body) => {
-      unsubCalls.push({ url: url.href, body });
-      return { ok: true, status: 202 };
-    },
+    unsubscribePost: async (url, body) => (unsubCalls.push({ url: url.href, body }), { ok: true, status: 202 }),
   });
-  const appFetch = inProcessFetch((req, res) => app.handle(req, res));
 
   try {
     const tools = googleTools({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch });
@@ -175,74 +156,51 @@ test('inbox tools paginate search, create labels idempotently, batch modify with
     const modCall = requests.find((r) => r.url.endsWith('/batchModify'));
     assert.deepEqual(modCall?.body, { ids: ['m-1', 'm-2'], addLabelIds: ['Label_2'], removeLabelIds: ['INBOX'] });
 
-    // 4. End-to-end session: reversible writes (create_label, modify_labels, create_draft) run without approval;
-    //    consequential writes (batch gmail_trash and gmail_unsubscribe) pause for one approval each.
-    const faux = fauxProvider({ models: [{ id: 'faux-inbox' }] });
-    faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('gmail_create_label', { name: 'Wait' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { messageIds: ['m-1', 'm-2'], removeLabels: ['INBOX'] }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_create_draft', { to: 'alex@example.com', subject: 'Re: Coffee', body: 'Sure!' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_trash', { messageIds: ['m-1', 'm-2'] }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-1' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-2' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-3' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage('Triaged.'),
-    ]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
-    const s = await openSession({
+    const s = await openGoogleSession({
       dir: join(dir, 'sess'),
-      models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: googleSessionExtensions({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch }) },
+      modelId: 'faux-inbox',
+      responses: [
+        fauxAssistantMessage(fauxToolCall('gmail_create_label', { name: 'Wait' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { messageIds: ['m-1', 'm-2'], removeLabels: ['INBOX'] }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_create_draft', { to: 'alex@example.com', subject: 'Re: Coffee', body: 'Sure!' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_trash', { messageIds: ['m-1', 'm-2'] }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-1' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-2' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_unsubscribe', { messageId: 'm-3' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage('Triaged.'),
+      ],
+      extensions: googleSessionExtensions({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch }),
     });
-    const waitForApproval = async () => {
-      await s.root.commit(async (tx) => { await tx.doc(Approvals, s.root.id); }, ctx);
-      const watch = (await s.harness.watchDoc(Approvals, s.root.id, ctx))!;
-      const openOf = () => Object.entries(watch.value?.items ?? {}).filter(([, a]) => !a.verdict && !a.withdrawn).map(([id, a]) => ({ id, ...a }));
-      try {
-        return await new Promise<Array<Approval & { id: string }>>((resolve) => {
-          const hit = openOf();
-          if (hit.length) return resolve(hit);
-          watch.start(async () => { const rows = openOf(); if (rows.length) resolve(rows); });
-        });
-      } finally {
-        await watch.stop();
-      }
-    };
     try {
       await s.submit('triage inbox', 'r-1');
 
-      // First approval MUST be gmail_trash (create_label, modify_labels, create_draft ran automatically) with enriched summary & email previews.
-      let open = await waitForApproval();
-      assert.equal(open[0]!.tool, 'gmail_trash');
-      const trashArgs = open[0]!.args as { messageIds: string[]; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
+      let open = await waitForOpenApproval(s);
+      assert.equal(open.tool, 'gmail_trash');
+      const trashArgs = open.args as { messageIds: string[]; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
       assert.deepEqual(trashArgs.messageIds, ['m-1', 'm-2']);
       assert.equal(trashArgs.approvalSummary, 'Move 2 emails to Trash (me@gmail.com)');
       assert.deepEqual(trashArgs.preview, [
         { title: '50% off today', subtitle: 'deals@store.example' },
         { title: 'Issue 99', subtitle: 'news@blog.example' },
       ]);
-      await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
+      await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
 
-      // Next three approvals are gmail_unsubscribe (one-click, manual link, no header) with enriched sender/target previews.
       const expectedSummaries = [
         'Unsubscribe from deals@store.example (me@gmail.com)',
         'Unsubscribe from news@blog.example (me@gmail.com)',
         'Unsubscribe from alex@example.com (me@gmail.com)',
       ];
       for (const [idx, expectedId] of (['m-1', 'm-2', 'm-3'] as const).entries()) {
-        open = await waitForApproval();
-        assert.equal(open[0]!.tool, 'gmail_unsubscribe');
-        const unsubArgs = open[0]!.args as { messageId: string; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
+        open = await waitForOpenApproval(s);
+        assert.equal(open.tool, 'gmail_unsubscribe');
+        const unsubArgs = open.args as { messageId: string; approvalSummary?: string; preview?: Array<{ title: string; subtitle?: string }> };
         assert.equal(unsubArgs.messageId, expectedId);
         assert.equal(unsubArgs.approvalSummary, expectedSummaries[idx]);
         if (expectedId === 'm-1') assert.match(unsubArgs.preview?.[0]?.subtitle ?? '', /One-click POST → store\.example/);
-        await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
+        await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'person', name: 'jason' } }, ctx);
       }
 
-      const done = await s.submit('triage inbox', 'r-1', true);
-      assert.equal(done.status, 'done');
+      assert.equal((await s.submit('triage inbox', 'r-1', true)).status, 'done');
       assert.deepEqual(unsubCalls, [{ url: 'https://store.example/unsub/1', body: 'List-Unsubscribe=One-Click' }]);
       assert.ok(requests.some((r) => r.url.endsWith('/batchModify') && JSON.stringify(r.body) === JSON.stringify({ ids: ['m-1', 'm-2'], addLabelIds: ['TRASH'], removeLabelIds: ['INBOX'] })));
     } finally {
@@ -250,6 +208,5 @@ test('inbox tools paginate search, create labels idempotently, batch modify with
     }
   } finally {
     await app.stop?.();
-    await rm(dir, { recursive: true, force: true });
   }
 });

@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, test } from 'node:test';
 import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { gateGenerations, inProcessFetch, inSessionSlot, observeGeneration, onRunEnded, primeSessionEndpoint, runEnded, whileWaiting, withGenerationGate, type ModelWait } from '@quack/sdk';
+import { appClient, tempDirs } from '@quack/sdk/testing';
 import { agentSpec, openSession, startLifecycleSender } from '@quack/session';
 import { capacityLimits, createCapacityService, capacityFromEnv, capacitySessionExtensions, CapacityGate, HOLD_MS, httpClient, LeaseLedger, type GatedCall, type Lease, type LeaseClient } from '../src/index.ts';
 import { FakeClock } from './fake-clock.ts';
@@ -14,10 +13,21 @@ const TTL = 30_000;
 const MINUTE = 60_000;
 
 const clock = new FakeClock();
+const dirs = tempDirs();
 let table: LeaseLedger;
-const open: LeaseLedger[] = [];
-const fresh = (limit = 6) => (table = new LeaseLedger({ dbPath: ':memory:', capacity: { swap: limit }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer }), open.push(table), table);
-afterEach(() => (clock.reset(), open.splice(0).forEach((t) => t.close())));
+const cleanups: Array<() => void> = [];
+const fresh = (limit: number | Record<string, number> = 6) => {
+  const capacity = typeof limit === 'number' ? { swap: limit } : limit;
+  const ledger = new LeaseLedger({ dbPath: ':memory:', capacity, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  table = ledger;
+  cleanups.push(() => ledger.close());
+  return ledger;
+};
+afterEach(() => {
+  clock.reset();
+  for (const fn of cleanups.splice(0)) fn();
+  dirs.cleanup();
+});
 
 // In process, as the service answers: a first acquire at once, the next held until the place changes.
 const direct = (t: LeaseLedger): LeaseClient => ({
@@ -756,8 +766,7 @@ test('a shared call riding a free held lease reports no wait; one waiting its tu
 });
 
 test('with several calls queued on different providers, the report is the oldest wait whole: its since, ahead and provider', async () => {
-  table = new LeaseLedger({ dbPath: ':memory:', capacity: { x: 1, y: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  open.push(table);
+  fresh({ x: 1, y: 1 });
   await gate('hx').begin('x');
   await gate('hy').begin('y');
   void gate('rival').begin('x').catch(() => {});
@@ -780,15 +789,13 @@ test('with several calls queued on different providers, the report is the oldest
 });
 
 test('calls finishing out of order free their own lease, not the newest one', async () => {
-  table = new LeaseLedger({ dbPath: ':memory:', capacity: { x: 2, y: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  open.push(table);
+  fresh({ x: 2, y: 1 });
   const g = gate('s');
   const x1 = await g.begin('x');
   const y1 = await g.begin('y');
   g.end(x1);
   const x2 = await g.begin('x');
-  const held = () => table.endpoints().map((e) => [e.endpoint, e.held.length]);
-  assert.deepEqual(held(), [['x', 1], ['y', 1]], 'the y call is still generating, so its lease stays held');
+  assert.deepEqual(table.endpoints().map((e) => [e.endpoint, e.held.length]), [['x', 1], ['y', 1]]);
   const rival = { granted: false };
   void gate('o').begin('y').then(() => (rival.granted = true));
   await clock.advance(2000);
@@ -844,13 +851,11 @@ async function gatedSession(steps: FauxResponseStep[], limit = 1, hear = true, r
   const models = createModels();
   models.setProvider(faux.provider);
   const m = faux.getModel();
-  table = new LeaseLedger({ dbPath: ':memory:', capacity: { [m.provider]: limit }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  open.push(table);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-capacity-'));
+  fresh({ [m.provider]: limit });
+  const dir = dirs.make('quack-capacity-');
   const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: capacitySessionExtensions({}, gate('s')) }, retry });
   const sender = hear ? await startLifecycleSender(session, { url: 'http://d', token: 't', key: 'k', facts: async () => ({ agent: 'a', version: 1, createdAt: 0 }), fetch: async () => Response.json({ acked: 0 }), setTimer: () => () => {} }) : { stop: async () => {} };
-  const close = async () => (await sender.stop(), await session.close(), await rm(dir, { recursive: true, force: true }));
-  return { session, provider: m.provider, close };
+  return { session, provider: m.provider, close: async () => (await sender.stop(), await session.close()) };
 }
 // Bounded well under the lease TTL, so a slot that comes back here was released, not lapsed.
 async function within(ms: number, done: () => boolean) {
@@ -926,20 +931,27 @@ test('a call aborted before afterResponse ends with its invocation, so the next 
 // The app as the /apps gateway hands it requests, relative to its mount; no socket.
 function served(capacity: Record<string, number>, now: () => number = clock.now) {
   const app = createCapacityService({ dbPath: ':memory:', capacity, leaseTtlMs: TTL, now, setTimer: clock.setTimer });
-  const fetch = inProcessFetch((req, res) => app.handle(req, res));
-  const call = async (method: string, path: string, headers?: Record<string, string>) => {
-    const r = await fetch(`http://capacity${path}`, { method, headers });
-    const text = await r.text();
-    return { status: r.status, type: r.headers.get('content-type'), allow: r.headers.get('allow'), json: text ? JSON.parse(text) : undefined };
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    app.stop();
   };
-  return { fetch, call, stop: () => app.stop() };
+  cleanups.push(stop);
+  const fetch = inProcessFetch((req, res) => app.handle(req, res));
+  const client = appClient(app);
+  const call = async (method: string, path: string, headers?: Record<string, string>) => {
+    const r = await client.req<Record<string, unknown>>(method, path, undefined, headers);
+    return { status: r.status, type: r.headers.get('content-type'), allow: r.headers.get('allow'), json: r.json };
+  };
+  return { app, fetch, call, stop };
 }
 const at = (ms: number) => new Date(ms).toISOString();
 
 test('a lease is acquired with PUT, read with GET, extended with :heartbeat and released with DELETE', async () => {
   const { call, stop } = served({ swap: 1 });
   const t0 = clock.now();
-  const a = (await call('PUT', '/endpoints/swap/leases/a')).json;
+  const a = (await call('PUT', '/endpoints/swap/leases/a')).json as { leaseToken: string; state: string; expireTime: string };
   assert.equal(typeof a.leaseToken, 'string');
   assert.ok(a.leaseToken.length > 0);
   assert.deepEqual({ state: a.state, expireTime: a.expireTime }, { state: 'granted', expireTime: at(t0 + TTL) });
@@ -1053,274 +1065,189 @@ test('capacity comes from providers and optional per-model overrides (0 = ungate
 });
 
 test('per-model capacity overrides isolate dedicated buckets, 0 opts out, and unconfigured models share the provider bucket', async () => {
-  const limits = { local: 1, 'local/omni': 1, 'local/clef': 0 };
-  const svc = createCapacityService({ dbPath: ':memory:', capacity: limits, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  try {
-    const client = httpClient('http://cap', 'tok', inProcessFetch(svc.handle));
-    // Two different models without overrides share the provider bucket (`local`, capacity 1).
-    assert.equal((await client.acquire('local/muse', 's1')).state, 'granted');
-    assert.equal((await client.acquire('local/qwen', 's2')).state, 'queued');
+  const { fetch, call } = served({ local: 1, 'local/omni': 1, 'local/clef': 0 });
+  const client = httpClient('http://cap', 'tok', fetch);
+  assert.equal((await client.acquire('local/muse', 's1')).state, 'granted');
+  assert.equal((await client.acquire('local/qwen', 's2')).state, 'queued');
+  assert.equal((await client.acquire('local/omni', 's3')).state, 'granted');
+  assert.equal((await client.acquire('local/omni', 's4')).state, 'queued');
+  assert.equal((await client.acquire('local/clef', 's5')).state, 'granted');
 
-    // A model with its own capacity gets its own independent bucket (`local/omni`, capacity 1).
-    assert.equal((await client.acquire('local/omni', 's3')).state, 'granted');
-    assert.equal((await client.acquire('local/omni', 's4')).state, 'queued');
+  await client.release('local/muse', 's1');
+  assert.equal((await client.acquire('local/qwen', 's2')).state, 'granted');
 
-    // A model with capacity: 0 explicitly opts out of the provider limit even while `local` is full.
-    assert.equal((await client.acquire('local/clef', 's5')).state, 'granted');
-
-    // Releasing s1 unblocks s2 on the shared provider bucket.
-    await client.release('local/muse', 's1');
-    assert.equal((await client.acquire('local/qwen', 's2')).state, 'granted');
-
-    // Operate view lists only gated (> 0) buckets, omitting 0-capacity opt-out entries.
-    const res = await inProcessFetch(svc.handle)('http://cap/endpoints');
-    const body = (await res.json()) as { endpoints: Array<{ endpoint: string; capacity: number }> };
-    assert.deepEqual(
-      body.endpoints.map((e) => [e.endpoint, e.capacity] as const).sort((a, b) => a[0].localeCompare(b[0])),
-      [['local', 1], ['local/omni', 1]],
-    );
-  } finally {
-    svc.stop();
-  }
+  const body = (await call('GET', '/endpoints')).json as { endpoints: Array<{ endpoint: string; capacity: number }> };
+  assert.deepEqual(
+    body.endpoints.map((e) => [e.endpoint, e.capacity] as const).sort((a, b) => a[0].localeCompare(b[0])),
+    [['local', 1], ['local/omni', 1]],
+  );
 });
 
 test('CapacityGate resolves provider/modelId to canonical buckets so shared rides across peer models reuse the session lease without deadlocking', async () => {
-  const limits = { local: 1, 'local/omni': 1, 'local/clef': 0 };
-  const svc = createCapacityService({ dbPath: ':memory:', capacity: limits, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  const { fetch } = served({ local: 1, 'local/omni': 1, 'local/clef': 0 });
+  const g = new CapacityGate({ client: httpClient('http://cap', 'tok', fetch), holder: 's', clock });
+
+  g.end(await g.begin('local/chat'));
+
+  const shared = await g.begin('local/judge', undefined, true);
+  assert.deepEqual([shared.ride, shared.lease?.endpoint], [true, 'local']);
+
+  const omni = await g.begin('local/omni');
+  assert.equal(omni.lease?.endpoint, 'local/omni');
+
+  assert.equal((await g.begin('local/clef', undefined, true)).lease, undefined);
+
+  const seen: string[] = [];
+  const off = gateGenerations({
+    before: async (provider, _sig, _shared, modelId) => { seen.push(modelId ? `${provider}/${modelId}` : provider); return undefined; },
+    after: () => {},
+  });
   try {
-    const client = httpClient('http://cap', 'tok', inProcessFetch(svc.handle));
-    const g = new CapacityGate({ client, holder: 's', clock });
-
-    // Session holds a kept lease on `local/chat` (canonical bucket `local`).
-    const first = await g.begin('local/chat');
-    g.end(first);
-
-    // Shared judge call on a different model (`local/judge`) sharing the same `local` bucket reuses `s` immediately (no deadlock as `s#1`).
-    const ride = await g.begin('local/judge', undefined, true);
-    assert.equal(ride.ride, true);
-    assert.equal(ride.lease?.endpoint, 'local');
-
-    // A model with its own override (`local/omni`) takes its own bucket independently while `local` is busy.
-    const omni = await g.begin('local/omni');
-    assert.equal(omni.lease?.endpoint, 'local/omni');
-
-    // A model with `0` opt-out runs ungated (no lease acquired).
-    const freeCall = await g.begin('local/clef', undefined, true);
-    assert.equal(freeCall.lease, undefined);
-
-    // withGenerationGate forwards modelId through capacitySessionExtensions to the canonical bucket.
-    const seen: string[] = [];
-    const off = gateGenerations({
-      before: async (provider, _sig, _shared, modelId) => { seen.push(modelId ? `${provider}/${modelId}` : provider); return undefined; },
-      after: () => {},
-    });
-    try {
-      await withGenerationGate('local', 'omni', undefined, async () => 'ok');
-    } finally {
-      off();
-    }
-    assert.deepEqual(seen, ['local/omni']);
-
-    g.end(omni);
-    g.end(ride);
-    await g.release();
+    await withGenerationGate('local', 'omni', undefined, async () => 'ok');
   } finally {
-    svc.stop();
+    off();
   }
+  assert.deepEqual(seen, ['local/omni']);
+
+  g.end(omni);
+  g.end(shared);
+  await g.release();
 });
 
 test('CapacityGate re-resolves limits on queue so removing a per-model override mid-run does not deadlock behind a kept provider lease', async () => {
-  // Start with a dedicated `local/judge` override; swap the backing service to remove it within the 30s limits cache window.
-  let svc = createCapacityService({ dbPath: ':memory:', capacity: { local: 1, 'local/judge': 1 }, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  const reloaded = createCapacityService({ dbPath: ':memory:', capacity: { local: 1 }, leaseTtlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  try {
-    const client = httpClient('http://cap', 'tok', (input, init) => inProcessFetch(svc.handle)(input, init));
-    const g = new CapacityGate({ client, holder: 's', clock });
+  let active = served({ local: 1, 'local/judge': 1 });
+  const reloaded = served({ local: 1 });
+  const client = httpClient('http://cap', 'tok', (input, init) => active.fetch(input, init));
+  const g = new CapacityGate({ client, holder: 's', clock });
 
-    // Session holds a kept lease on `local` and caches `{ local: 1, 'local/judge': 1 }`.
-    const first = await g.begin('local/chat');
-    g.end(first);
+  g.end(await g.begin('local/chat'));
+  active.stop();
+  active = reloaded;
+  await client.acquire('local', 's');
 
-    // Simulate a live reload removing `local/judge`'s override while `s` still holds `local` on the server.
-    svc.stop();
-    svc = reloaded;
-    await client.acquire('local', 's');
-
-    // Within the 30s TTL window, shared `local/judge` initially tries `local/judge` as `s#1`, queues behind `s`,
-    // refreshes `/limits`, sees `local/judge` now maps to `local`, drops `s#1`, and immediately rides the kept `local` lease.
-    const ride = await g.begin('local/judge', undefined, true);
-    assert.equal(ride.ride, true);
-    assert.equal(ride.lease?.endpoint, 'local');
-    g.end(ride);
-    await g.release();
-  } finally {
-    svc.stop();
-  }
+  const shared = await g.begin('local/judge', undefined, true);
+  assert.deepEqual([shared.ride, shared.lease?.endpoint], [true, 'local']);
+  g.end(shared);
+  await g.release();
 });
 
 test('the wait history keeps the newest 100 grants per endpoint, so it does not grow with every grant', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-capacity-'));
-  const dbPath = join(dir, 'capacity.db');
+  const dbPath = join(dirs.make('quack-capacity-'), 'capacity.db');
   const ledger = new LeaseLedger({ dbPath, capacity: { swap: 1, other: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-  try {
-    for (let i = 0; i < 250; i++) {
-      for (const endpoint of ['swap', 'other']) {
-        ledger.acquire(endpoint, `h${i}`);
-        ledger.release(endpoint, `h${i}`);
-      }
+  cleanups.push(() => ledger.close());
+  for (let i = 0; i < 250; i++) {
+    for (const endpoint of ['swap', 'other']) {
+      ledger.acquire(endpoint, `h${i}`);
+      ledger.release(endpoint, `h${i}`);
     }
-    const db = new DatabaseSync(dbPath, { readOnly: true });
-    const rows = db.prepare('SELECT endpoint, COUNT(*) AS n, MAX(holder = ?) AS newest FROM waits GROUP BY endpoint ORDER BY endpoint').all('h249');
-    db.close();
-    assert.deepEqual(rows.map((r) => ({ ...r })), [{ endpoint: 'other', n: 100, newest: 1 }, { endpoint: 'swap', n: 100, newest: 1 }]);
-    assert.equal(ledger.endpoints()[0].waits.length, 100);
-  } finally {
-    ledger.close();
-    await rm(dir, { recursive: true, force: true });
   }
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  const rows = db.prepare('SELECT endpoint, COUNT(*) AS n, MAX(holder = ?) AS newest FROM waits GROUP BY endpoint ORDER BY endpoint').all('h249');
+  db.close();
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ endpoint: 'other', n: 100, newest: 1 }, { endpoint: 'swap', n: 100, newest: 1 }]);
+  assert.equal(ledger.endpoints()[0].waits.length, 100);
 });
 
 test('GET /resolve authoritatively resolves provider, model override, model opt-out, and ungated endpoints', async () => {
-  const { call, stop } = served({ local: 4, 'local/omni': 1, 'local/clef': 0 });
-  try {
-    assert.deepEqual(
-      (await call('GET', '/resolve?provider=local&model=muse')).json,
-      { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' },
-    );
-    assert.deepEqual(
-      (await call('GET', '/resolve?provider=local')).json,
-      { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' },
-    );
-    assert.deepEqual(
-      (await call('GET', '/resolve?provider=local&model=omni')).json,
-      { gated: true, endpoint: 'local/omni', maxConcurrent: 1, source: 'model', pool: 'local/omni' },
-    );
-    assert.deepEqual(
-      (await call('GET', '/resolve?provider=local&model=clef')).json,
-      { gated: false, endpoint: null, maxConcurrent: 0, source: 'model_opt_out', pool: null },
-    );
-    assert.deepEqual(
-      (await call('GET', '/resolve?provider=openrouter&model=claude')).json,
-      { gated: false, endpoint: null, maxConcurrent: null, source: 'default', pool: null },
-    );
-    for (const path of ['/resolve', '/resolve?model=omni', '/resolve?provider=%20']) {
-      const r = await call('GET', path);
-      assert.deepEqual([r.status, r.type], [422, 'application/problem+json'], path);
-    }
-    const badMethod = await call('POST', '/resolve?provider=local');
-    assert.deepEqual([badMethod.status, badMethod.allow, badMethod.type], [405, 'GET', 'application/problem+json']);
-  } finally {
-    stop();
+  const { call } = served({ local: 4, 'local/omni': 1, 'local/clef': 0 });
+  for (const [query, want] of [
+    ['provider=local&model=muse', { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' }],
+    ['provider=local', { gated: true, endpoint: 'local', maxConcurrent: 4, source: 'provider', pool: 'local' }],
+    ['provider=local&model=omni', { gated: true, endpoint: 'local/omni', maxConcurrent: 1, source: 'model', pool: 'local/omni' }],
+    ['provider=local&model=clef', { gated: false, endpoint: null, maxConcurrent: 0, source: 'model_opt_out', pool: null }],
+    ['provider=openrouter&model=claude', { gated: false, endpoint: null, maxConcurrent: null, source: 'default', pool: null }],
+  ] as const) {
+    assert.deepEqual((await call('GET', `/resolve?${query}`)).json, want, query);
   }
+  for (const path of ['/resolve', '/resolve?model=omni', '/resolve?provider=%20']) {
+    const r = await call('GET', path);
+    assert.deepEqual([r.status, r.type], [422, 'application/problem+json'], path);
+  }
+  const badMethod = await call('POST', '/resolve?provider=local');
+  assert.deepEqual([badMethod.status, badMethod.allow, badMethod.type], [405, 'GET', 'application/problem+json']);
 });
 
 test('X-Lease-Token guards heartbeat and release against stale callers while staying backwards-compatible when omitted', async () => {
-  const { call, fetch, stop } = served({ swap: 1 });
-  try {
-    const first = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
-    assert.equal(first.state, 'granted');
-    assert.ok(first.leaseToken);
-    // Idempotent re-acquire keeps the same leaseToken; GET omits it.
-    assert.equal((await call('PUT', '/endpoints/swap/leases/a')).json.leaseToken, first.leaseToken);
-    assert.equal('leaseToken' in (await call('GET', '/endpoints/swap/leases/a')).json, false);
+  const { call, fetch } = served({ swap: 1 });
+  const first = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
+  assert.equal(first.state, 'granted');
+  assert.ok(first.leaseToken);
+  assert.equal((await call('PUT', '/endpoints/swap/leases/a')).json.leaseToken, first.leaseToken);
+  assert.equal('leaseToken' in (await call('GET', '/endpoints/swap/leases/a')).json, false);
 
-    // Matching token succeeds on heartbeat; wrong or empty token answers 403 lease_token_mismatch.
-    assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 200);
-    for (const bad of ['wrong-token', '']) {
-      const beat = await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': bad });
-      assert.deepEqual([beat.status, beat.type, beat.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
-      const del = await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': bad });
-      assert.deepEqual([del.status, del.type, del.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
-    }
-    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['a'], 'mismatched DELETE leaves the lease held');
-
-    // Expiry followed by re-acquire mints a fresh token, fencing out the stale holder.
-    await clock.advance(TTL + 1);
-    const second = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
-    assert.notEqual(second.leaseToken, first.leaseToken);
-    assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 403);
-    assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': first.leaseToken })).status, 403);
-    assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': second.leaseToken })).status, 204);
-
-    // httpClient treats a 403 on heartbeat as a lost lease and ignores 403 on stale release.
-    const client = httpClient('http://capacity', 't', fetch);
-    const granted = await client.acquire('swap', 'c1');
-    assert.ok(granted.leaseToken);
-    assert.equal((await client.heartbeat('swap', 'c1', granted.leaseToken))?.state, 'granted');
-    assert.equal(await client.heartbeat('swap', 'c1', 'stale-token'), undefined);
-    await client.release('swap', 'c1', 'stale-token');
-    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['c1']);
-    await client.release('swap', 'c1', granted.leaseToken);
-    assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, []);
-  } finally {
-    stop();
+  assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 200);
+  for (const bad of ['wrong-token', '']) {
+    const beat = await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': bad });
+    assert.deepEqual([beat.status, beat.type, beat.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
+    const del = await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': bad });
+    assert.deepEqual([del.status, del.type, del.json.code], [403, 'application/problem+json', 'lease_token_mismatch']);
   }
+  assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['a']);
+
+  await clock.advance(TTL + 1);
+  const second = (await call('PUT', '/endpoints/swap/leases/a')).json as { state: string; leaseToken: string };
+  assert.notEqual(second.leaseToken, first.leaseToken);
+  assert.equal((await call('POST', '/endpoints/swap/leases/a:heartbeat', { 'x-lease-token': first.leaseToken })).status, 403);
+  assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': first.leaseToken })).status, 403);
+  assert.equal((await call('DELETE', '/endpoints/swap/leases/a', { 'x-lease-token': second.leaseToken })).status, 204);
+
+  const client = httpClient('http://capacity', 't', fetch);
+  const granted = await client.acquire('swap', 'c1');
+  assert.ok(granted.leaseToken);
+  assert.equal((await client.heartbeat('swap', 'c1', granted.leaseToken))?.state, 'granted');
+  assert.equal(await client.heartbeat('swap', 'c1', 'stale-token'), undefined);
+  await client.release('swap', 'c1', 'stale-token');
+  assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, ['c1']);
+  await client.release('swap', 'c1', granted.leaseToken);
+  assert.deepEqual((await call('GET', '/endpoints/swap')).json.held, []);
 });
 
 test('LeaseLedger migrates legacy SQLite tables without a token column and persists lease tokens across reopen', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-capacity-tok-'));
-  const dbPath = join(dir, 'capacity.db');
-  try {
-    const raw = new DatabaseSync(dbPath);
-    raw.exec('CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE (endpoint, holder));');
-    raw.exec('CREATE TABLE waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);');
-    raw.close();
+  const dbPath = join(dirs.make('quack-capacity-tok-'), 'capacity.db');
+  const raw = new DatabaseSync(dbPath);
+  raw.exec('CREATE TABLE entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, UNIQUE (endpoint, holder));');
+  raw.exec('CREATE TABLE waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);');
+  raw.close();
 
-    const first = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-    const lease = first.acquire('swap', 'a');
-    assert.ok(lease.leaseToken);
-    first.close();
+  const first = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  const lease = first.acquire('swap', 'a');
+  assert.ok(lease.leaseToken);
+  first.close();
 
-    const reopened = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
-    try {
-      assert.equal(reopened.heartbeat('swap', 'a', lease.leaseToken)?.state, 'granted');
-      assert.throws(() => reopened.release('swap', 'a', 'wrong'), /lease token/);
-      reopened.release('swap', 'a', lease.leaseToken);
-    } finally {
-      reopened.close();
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
+  const reopened = new LeaseLedger({ dbPath, capacity: { swap: 1 }, ttlMs: TTL, now: clock.now, setTimer: clock.setTimer });
+  cleanups.push(() => reopened.close());
+  assert.equal(reopened.heartbeat('swap', 'a', lease.leaseToken)?.state, 'granted');
+  assert.throws(() => reopened.release('swap', 'a', 'wrong'), /lease token/);
+  reopened.release('swap', 'a', lease.leaseToken);
 });
 
 test('GET /endpoints supports optional cursor pagination when limit or cursor is provided and preserves full list when omitted', async () => {
-  const { call, stop } = served({ delta: 1, alpha: 2, charlie: 3, bravo: 4, free: 0 });
-  try {
-    // Without limit or cursor, full list is returned without nextCursor in config order.
-    const full = await call('GET', '/endpoints');
-    assert.equal(full.status, 200);
-    assert.equal(full.json.nextCursor, undefined);
-    assert.deepEqual(full.json.endpoints.map((e: { endpoint: string }) => e.endpoint), ['delta', 'alpha', 'charlie', 'bravo']);
+  const { call } = served({ delta: 1, alpha: 2, charlie: 3, bravo: 4, free: 0 });
+  const full = await call('GET', '/endpoints');
+  const fullBody = full.json as { nextCursor?: string; endpoints: Array<{ endpoint: string }> };
+  assert.deepEqual([full.status, fullBody.nextCursor], [200, undefined]);
+  assert.deepEqual(fullBody.endpoints.map((e) => e.endpoint), ['delta', 'alpha', 'charlie', 'bravo']);
 
-    // With limit/cursor, walks deterministic sorted pages and omits nextCursor on the final page.
-    const seen: string[] = [];
-    let cur: string | undefined;
-    let pages = 0;
-    do {
-      const q = cur ? `?limit=2&cursor=${encodeURIComponent(cur)}` : '?limit=2';
-      const page = await call('GET', `/endpoints${q}`);
-      assert.equal(page.status, 200);
-      seen.push(...page.json.endpoints.map((e: { endpoint: string }) => e.endpoint));
-      cur = page.json.nextCursor;
-      pages++;
-    } while (cur);
-    assert.equal(pages, 2);
-    assert.deepEqual(seen, ['alpha', 'bravo', 'charlie', 'delta']);
+  const seen: string[] = [];
+  let cur: string | undefined;
+  let pages = 0;
+  do {
+    const page = await call('GET', `/endpoints${cur ? `?limit=2&cursor=${encodeURIComponent(cur)}` : '?limit=2'}`);
+    const pageBody = page.json as { nextCursor?: string; endpoints: Array<{ endpoint: string }> };
+    assert.equal(page.status, 200);
+    seen.push(...pageBody.endpoints.map((e) => e.endpoint));
+    cur = pageBody.nextCursor;
+    pages++;
+  } while (cur);
+  assert.deepEqual([pages, seen], [2, ['alpha', 'bravo', 'charlie', 'delta']]);
 
-    // cursor alone uses default limit.
-    const p1 = await call('GET', '/endpoints?limit=1');
-    const rest = await call('GET', `/endpoints?cursor=${encodeURIComponent(p1.json.nextCursor)}`);
-    assert.equal(rest.status, 200);
-    assert.equal(rest.json.nextCursor, undefined);
-    assert.deepEqual(rest.json.endpoints.map((e: { endpoint: string }) => e.endpoint), ['bravo', 'charlie', 'delta']);
+  const p1 = await call('GET', '/endpoints?limit=1');
+  const rest = await call('GET', `/endpoints?cursor=${encodeURIComponent(String(p1.json.nextCursor))}`);
+  const restBody = rest.json as { nextCursor?: string; endpoints: Array<{ endpoint: string }> };
+  assert.deepEqual([rest.status, restBody.nextCursor, restBody.endpoints.map((e) => e.endpoint)], [200, undefined, ['bravo', 'charlie', 'delta']]);
 
-    // Invalid limit or cursor returns 400 problem+json.
-    for (const q of ['limit=0', 'limit=-1', 'limit=201', 'limit=abc', 'cursor=bad', 'cursor=']) {
-      const bad = await call('GET', `/endpoints?${q}`);
-      assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], q);
-    }
-  } finally {
-    stop();
+  for (const q of ['limit=0', 'limit=-1', 'limit=201', 'limit=abc', 'cursor=bad', 'cursor=']) {
+    const bad = await call('GET', `/endpoints?${q}`);
+    assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], q);
   }
 });

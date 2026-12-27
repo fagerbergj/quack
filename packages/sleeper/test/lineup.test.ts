@@ -1,40 +1,27 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createServer, type Server } from 'node:http';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { buildEvidence } from '@quack/judge';
-import { createAutomationsService } from '@quack/automations';
-import { Artifacts, serveApp } from '@quack/sdk';
+import { Artifacts } from '@quack/sdk';
+import { listenServer } from '@quack/sdk/testing';
 import { readSession } from '@quack/eval';
-import { replayed } from './replayed.ts';
-import { openSession } from '@quack/session';
-import { runWorkflow, workflowExtension } from '@quack/workflows';
+import { runWorkflow } from '@quack/workflows';
 import {
-  buildCard, buildFacts, createSleeperClient, liveLeague, createSleeperService, exaNews, lineupDeclaration, lineupInputsOf, lineupKey, lineupRubric, lineupRuns, lineupWorkflow, newsLink, registerLineupSchedules,
+  buildCard, buildFacts, liveLeague, exaNews, lineupDeclaration, lineupInputsOf, lineupKey, lineupRubric, lineupRuns, lineupWorkflow, newsLink, registerLineupSchedules,
   type Facts, type LineupCard, type LineupDeps,
 } from '../src/index.ts';
 import { closeCalls } from '../src/lineup/facts.ts';
 import { clefSubject, subjectNews } from '../src/news.ts';
 import { bestLineup, numberSlots } from '../src/lineup/slots.ts';
-import { sleeperJudge } from './judge.ts';
+import { checkRubricGate, fixtureClient, loadFixture, withCardSession, withSchedules, withSleeperApp, type CardVerdict } from './helpers.ts';
+import { replayed } from './replayed.ts';
 
-const fixtures = JSON.parse(readFileSync(new URL('./fixtures/lineup.json', import.meta.url), 'utf8')) as Record<string, unknown>;
-// Friday after the Thursday game has started and before Sunday's kickoffs.
+const fixtures = loadFixture('lineup.json');
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = { league: 'L1', week: 9, owner: 'mallard' };
 
-const fetchOf = (world: () => Record<string, unknown>) => (async (input: string) => {
-  const path = new URL(input).pathname;
-  const fx = world();
-  return path in fx ? new Response(JSON.stringify(fx[path])) : new Response('null');
-}) as unknown as typeof fetch;
-const client = (fx = fixtures) => createSleeperClient({ fetch: fetchOf(() => fx), now: () => AT });
+const client = (fx = fixtures) => fixtureClient(fx, AT);
 const snapshot = (league: string, fx = fixtures) => liveLeague(client(fx), league);
 const facts = async (fx = fixtures) => buildFacts({ client: client(fx) }, await snapshot('L1', fx), INPUT, AT);
 // The same week after a projection update: a second run in one session decides from different facts.
@@ -59,11 +46,7 @@ async function goodCard(): Promise<{ f: Facts; card: LineupCard }> {
   return { f, card: buildCard(f, decision) };
 }
 
-const gate = async (id: string, f: Facts, card: unknown) => {
-  const check = lineupRubric.criteria.flatMap((c) => c.checks).find((c) => c.id === id)!;
-  const content = JSON.stringify(card);
-  return check.code!(content, buildEvidence(lineupDeclaration, lineupInputsOf(f, content)).evidence);
-};
+const gate = (id: string, f: Facts, card: unknown) => checkRubricGate(lineupRubric, lineupDeclaration, lineupInputsOf, id, f, card);
 const GATES = ['every_slot_decided', 'no_locked_swap', 'no_bare_ids'];
 
 test('slots are numbered and the flex is solved with the strict slots filled first', () => {
@@ -178,7 +161,6 @@ test('lineup card attaches optional posture, market_rank, weather and snap_trend
   assert.deepEqual([rb2.market_rank, rb2.weather, rb2.snap_trend], ['RB12', 'wind 20mph rain', '45%→78%']);
 });
 
-// One run per world, in one session; the model decides when asked for the lineup and answers the judge's questions otherwise.
 async function runLineup(news?: LineupDeps['news'], worlds = [fixtures]) {
   const judged: string[] = [];
   const responses: FauxResponseStep[] = Array.from({ length: 40 * worlds.length }, () => (c: { messages: Array<{ content: unknown }> }) => {
@@ -187,18 +169,10 @@ async function runLineup(news?: LineupDeps['news'], worlds = [fixtures]) {
     judged.push(asked);
     return fauxAssistantMessage(JSON.stringify({ choice: /bench a clearly better/.test(asked) ? 'no' : 'yes', confidence: 1, reason: 'ok' }));
   });
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-lineup-'));
-  // The client's cache clock moves a day between runs, so a later run reads its own world.
   let world = worlds[0];
   let cacheClock = AT;
-  const workflow = lineupWorkflow({ client: createSleeperClient({ fetch: fetchOf(() => world), now: () => cacheClock }), now: () => AT, news });
-  const m = faux.getModel();
-  const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the lineup analyst.', extensions: [...(await sleeperJudge()), workflowExtension([workflow])] } });
-  try {
+  const workflow = lineupWorkflow({ client: fixtureClient(() => world, () => cacheClock), now: () => AT, news });
+  return withCardSession({ workflow, responses, instructions: 'You are the lineup analyst.', prefix: 'quack-lineup-' }, async (s, dir) => {
     for (world of worlds) {
       const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify(INPUT));
       assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
@@ -207,11 +181,8 @@ async function runLineup(news?: LineupDeps['news'], worlds = [fixtures]) {
     const versions = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['sleeper.cards'].versions;
     const sealed = versions[0];
     await s.close();
-    return { record: await readSession(dir), sealed, versions, judged, verdict: sealed.verdict as { passed: boolean; rubric: string; gatesFailed: string[]; checks: Array<{ id: string; units: number; met: unknown }> } };
-  } finally {
-    await s.close();
-    await rm(dir, { recursive: true, force: true });
-  }
+    return { record: await readSession(dir), sealed, versions, judged, verdict: sealed.verdict as CardVerdict };
+  });
 }
 
 test('the workflow seals a lineup card from the recorded week and the judge passes it, with no news to score close calls on', async () => {
@@ -265,80 +236,54 @@ test('the lineup runs are after Wednesday and Sunday morning, each ending an hou
 });
 
 test('the schedules service lists the week with the lineup session key and deadlines, once however often it registers', async () => {
-  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  try {
+  await withSchedules(async ({ url, list }) => {
     await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
     const ids = await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
     assert.deepEqual(ids, ['sleeper/lineup/L1/9/wed', 'sleeper/lineup/L1/9/sun']);
-    const { automations: listed } = await (await fetch(url)).json();
+    const listed = await list();
     assert.equal(listed.length, 2);
     assert.equal(lineupKey('L1', 9), 'sleeper:L1:9:lineup');
     assert.partialDeepStrictEqual(listed[1], {
       id: 'sleeper/lineup/L1/9/wed', workflow: 'sleeper.lineup', times: ['2026-11-04T22:00:00.000Z'], deadline: '2026-11-06T00:15:00.000Z', sessionKey: 'sleeper:L1:9:lineup', input: JSON.stringify(INPUT),
     });
     assert.partialDeepStrictEqual(listed[0], { id: 'sleeper/lineup/L1/9/sun', times: ['2026-11-08T14:00:00.000Z'], deadline: '2026-11-08T17:00:00.000Z', sessionKey: 'sleeper:L1:9:lineup' });
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
+  });
 });
 
 test('a lineup registered after its Wednesday run time but before the deadline still fires, once', async () => {
-  const fired: string[] = [];
-  let at = Date.parse('2026-11-05T12:00:00Z');
-  const fake = (async (u: string) => (fired.push(decodeURIComponent(u)), new Response('{}'))) as unknown as typeof fetch;
-  const schedules = createAutomationsService({ distributorUrl: 'http://d', dbPath: ':memory:', now: () => new Date(at), fetch: fake });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  try {
+  await withSchedules(async ({ url, fired, tick }) => {
     await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
-    await schedules.tick();
+    await tick();
     await registerLineupSchedules({ url }, client(), 'L1', 'mallard');
-    await schedules.tick();
+    await tick();
     assert.deepEqual(fired, ['http://d/sessions/sleeper:L1:9:lineup/invocations?workflow=sleeper.lineup']);
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
+  }, { at: Date.parse('2026-11-05T12:00:00Z') });
 });
 
 test('the lineup job starts on demand under the week session key, each click its own submission', async () => {
-  const calls: Array<{ url: string; body: { input: string; requestId: string } }> = [];
-  const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
   let tick = 0;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: client(), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', fetch: fake, now: () => new Date(AT + tick++) }));
-  const bare = serveApp(createSleeperService({ dbPath: ':memory:', client: client(), league: 'L1' }));
-  await Promise.all([service, bare].map((x) => new Promise<void>((r) => x.listen(0, r))));
-  const post = (x: typeof service, path: string) => fetch(`http://127.0.0.1:${(x.address() as AddressInfo).port}${path}`, { method: 'POST', headers: { authorization: 'Bearer t' } });
-  try {
-    const first = await post(service, '/jobs/lineup/runs');
-    assert.equal(first.status, 202);
-    assert.deepEqual(await first.json(), { sessionKey: 'sleeper:L1:9:lineup' });
-    await post(service, '/jobs/lineup/runs?week=9');
+  await withSleeperApp({ client: client(), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT + tick++) }, async ({ client: c, calls }) => {
+    const first = await c.post('/jobs/lineup/runs');
+    assert.deepEqual([first.status, first.json], [202, { sessionKey: 'sleeper:L1:9:lineup' }]);
+    await c.post('/jobs/lineup/runs?week=9');
     assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Alineup/invocations?workflow=sleeper.lineup');
-    assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
+    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
     assert.notEqual(calls[0].body.requestId, calls[1].body.requestId);
-    assert.equal((await post(service, '/jobs/lineup/runs?week=x')).status, 400);
-    assert.equal((await post(bare, '/jobs/lineup/runs')).status, 501);
-  } finally {
-    await service.stop();
-    await bare.stop();
-  }
+    assert.equal((await c.post('/jobs/lineup/runs?week=x')).status, 400);
+  });
+  await withSleeperApp({ client: client(), league: 'L1' }, async ({ client: bare }) => {
+    assert.equal((await bare.post('/jobs/lineup/runs')).status, 501);
+  });
 });
 
 const hoursAgo = (h: number) => new Date(AT - h * 3_600_000).toISOString();
-const servers: Server[] = [];
-after(() => servers.forEach((s) => s.close()));
+const closers: Array<() => Promise<void>> = [];
+after(() => Promise.all(closers.map((c) => c())));
 
-async function serve(handler: Parameters<typeof createServer>[1]) {
-  const server = createServer(handler).listen(0);
-  servers.push(server);
-  await new Promise((r) => server.once('listening', r));
-  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+async function serve(handler: Parameters<typeof listenServer>[0]) {
+  const srv = await listenServer(handler);
+  closers.push(srv.close);
+  return srv.url;
 }
 
 // A fake Exa: records each request and answers every query with a fresh item, a stale one and an undated one.

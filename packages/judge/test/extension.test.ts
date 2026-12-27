@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { defineExtension, defineTool, type Extension, type ToolRegistration } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { obj } from '@earendil-works/pi-schema';
 import { Approvals, Artifacts, artifactsExtension, gated, onWaiting, resolveApproval, type Approval, type ArtifactKind } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
 import { openSession, readExport } from '@quack/session';
 import { subagentExtension } from '@quack/subagent';
 import { judged, manifest, type JudgeConfig, type Judged } from '../src/index.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-judge-ext-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+const dir = dirs.make('quack-judge-ext-');
+after(() => dirs.cleanup());
 
 // What the note is written against, as a review's head commit; undefined leaves the note without a basis.
 let head: string | undefined;
@@ -31,18 +31,21 @@ type Session = Awaited<ReturnType<typeof openSession>>;
 // A step may act on the session before it answers, as a person steering mid-run does.
 type Step = Reply | ((s: Session) => Promise<Reply>);
 
-// One run of an agent that enables the judge with `config` and registers test.note, the way a feature's session setup does.
-async function run(name: string, config: JudgeConfig, script: Step[], refuse?: Judged['refuse'], inputs = ['Write and submit the note.'], judging = how(refuse), extra: Extension[] = []) {
-  const seen: string[] = [];
+async function openJudged(name: string, config: JudgeConfig, responses: FauxResponseStep[], judging: Judged = how(), extra: Extension[] = []) {
   const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  let session: Session;
-  faux.setResponses(script.map((step) => async (c: { messages: unknown[] }) => (seen.push(JSON.stringify(c.messages.at(-1))), typeof step === 'function' ? step(session) : step)));
+  faux.setResponses(responses);
   const models = createModels();
   models.setProvider(faux.provider);
   const m = faux.getModel();
   const judge = await manifest.session!(config, {}, []);
   judged(note.kind, judging);
-  session = await openSession({ dir: join(dir, name), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, artifactsExtension([note]), ...extra] } });
+  return openSession({ dir: join(dir, name), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, artifactsExtension([note]), ...extra] } });
+}
+
+async function run(name: string, config: JudgeConfig, script: Step[], refuse?: Judged['refuse'], inputs = ['Write and submit the note.'], judging = how(refuse), extra: Extension[] = []) {
+  const seen: string[] = [];
+  let session!: Session;
+  session = await openJudged(name, config, script.map((step) => async (c: { messages: unknown[] }) => (seen.push(JSON.stringify(c.messages.at(-1))), typeof step === 'function' ? step(session) : step)), judging, extra);
   let result!: Awaited<ReturnType<Session['submit']>>;
   for (const [i, text] of inputs.entries()) result = await session.submit(text, `${name}-${i + 1}`, true);
   const versions = (await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT))?.kinds[note.kind]?.versions ?? [];
@@ -232,31 +235,13 @@ test('a subagent child conversation can yield without sealing while the root con
   const seen: string[] = [];
   let childCalls = 0;
   let rootStep = 0;
-  const rootSteps = [
-    fauxAssistantMessage(fauxToolCall('subagent', { task: 'gather facts' }), { stopReason: 'toolUse' }),
-    done,
-    done,
-    write('ok'),
-    submit,
-    done,
-  ];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(Array.from({ length: 12 }, () => (c: { messages: Array<{ role: string; content: unknown }> }) => {
+  const rootSteps = [fauxAssistantMessage(fauxToolCall('subagent', { task: 'gather facts' }), { stopReason: 'toolUse' }), done, done, write('ok'), submit, done];
+  const session = await openJudged('subagent-yield', { maxRevisions: 1 }, Array.from({ length: 12 }, () => (c: { messages: Array<{ role: string; content: unknown }> }) => {
     const all = JSON.stringify(c.messages);
-    const last = JSON.stringify(c.messages.at(-1));
-    seen.push(last);
-    if (all.includes('gather facts') && !all.includes('Write and submit the note.')) {
-      childCalls++;
-      return fauxAssistantMessage('gathered facts');
-    }
+    seen.push(JSON.stringify(c.messages.at(-1)));
+    if (all.includes('gather facts') && !all.includes('Write and submit the note.')) { childCalls++; return fauxAssistantMessage('gathered facts'); }
     return rootSteps[rootStep++] ?? done;
-  }));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const judge = await manifest.session!({ maxRevisions: 1 }, {}, []);
-  judged(note.kind, how());
-  const session = await openSession({ dir: join(dir, 'subagent-yield'), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, artifactsExtension([note]), subagentExtension()] } });
+  }), how(), [subagentExtension()]);
   const result = await session.submit('Write and submit the note.', 'subagent-yield-1', true);
   const versions = (await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT))?.kinds[note.kind]?.versions ?? [];
   await session.close();
@@ -272,31 +257,17 @@ test('judge yieldHook defers while a background subagent is still running, even 
   const off = onWaiting((w) => { if (w >= 1) { off(); releaseChild(); } });
   const seenPrompts: string[] = [];
   let rootTurn = 0;
-
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(Array.from({ length: 12 }, () => async (c: { messages: Array<{ role: string; content: unknown }> }) => {
+  const session = await openJudged('judge-defers-subagent', { maxRevisions: 1 }, Array.from({ length: 12 }, () => async (c: { messages: Array<{ role: string; content: unknown }> }) => {
     const all = JSON.stringify(c.messages);
-    if (all.includes('background check') && !all.includes('Review and submit.')) {
-      await childHold;
-      return fauxAssistantMessage('child verified');
-    }
+    if (all.includes('background check') && !all.includes('Review and submit.')) { await childHold; return fauxAssistantMessage('child verified'); }
     rootTurn += 1;
     seenPrompts.push(JSON.stringify(c.messages.at(-1)));
     if (rootTurn === 1) return fauxAssistantMessage(fauxToolCall('subagent', { task: 'background check' }), { stopReason: 'toolUse' });
     if (rootTurn === 2) return fauxAssistantMessage('waiting on child');
-    if (rootTurn === 3) {
-      assert.ok(all.includes('child verified'), 'root received child result before judge yieldHook intervened');
-      return write('ok');
-    }
+    if (rootTurn === 3) { assert.ok(all.includes('child verified'), 'root received child result before judge yieldHook intervened'); return write('ok'); }
     if (rootTurn === 4) return submit;
     return done;
-  }));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const judge = await manifest.session!({ maxRevisions: 1 }, {}, []);
-  judged(note.kind, how());
-  const session = await openSession({ dir: join(dir, 'judge-defers-subagent'), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...judge, artifactsExtension([note]), subagentExtension()] } });
+  }), how(), [subagentExtension()]);
   const result = await session.submit('Review and submit.', 'judge-defers-1', true);
   await session.close();
   assert.equal(result.status === 'done' && result.answer, 'Done.');

@@ -1,33 +1,23 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { attachVerdict, seal, type ArtifactKind } from '@quack/sdk';
-import { createSessionServer, openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { fauxSession, serveSession } from './helpers.ts';
 import { nextFrame, runEnded } from './ws-helpers.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-ui-routes-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const note: ArtifactKind = { kind: 'test.note', path: 'note.md' };
 
-async function serve(extension: ReturnType<typeof defineExtension>, ...responses: Parameters<ReturnType<typeof fauxProvider>['setResponses']>[0]) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir: await mkdtemp(join(dir, 's-')), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, extension] } });
-  const server = createSessionServer(session).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { session, base, stop: async () => { await server.shutdown(); await session.close(); } };
+async function serve(extension: ReturnType<typeof defineExtension>, ...responses: FauxResponseStep[]) {
+  const { session } = await fauxSession({ dir: dirs.make('quack-ui-routes-'), responses, extensions: [CodingTools, extension] });
+  const srv = await serveSession(session);
+  return { session, base: srv.base, openWs: srv.openWs, stop: async () => { await srv.stop(); await session.close(); } };
 }
 
 test('POST /abort ends a run that is waiting on a tool', async () => {

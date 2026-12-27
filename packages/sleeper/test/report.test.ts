@@ -1,45 +1,32 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, type FauxResponseStep } from '@earendil-works/pi-ai';
 import type { SetTimer } from '@earendil-works/pi-durable';
-import { createAutomationsService } from '@quack/automations';
-import { Artifacts, serveApp } from '@quack/sdk';
-import { readSession } from '@quack/eval';
+import { Artifacts } from '@quack/sdk';
 import { buildEvidence } from '@quack/judge';
-import { replayed } from './replayed.ts';
 import { openSession } from '@quack/session';
-import { outcomeOf, runWorkflow, startWorkflow, workflowExtension, type Workflow } from '@quack/workflows';
+import { outcomeOf, runWorkflow, startWorkflow, type Workflow } from '@quack/workflows';
 import {
-  buildDigestCard, buildDigestFacts, buildRetroCard, buildRetroFacts, liveLeague, createSleeperClient, createSleeperService, digestDeclaration, digestInputsOf, digestKey, digestWorkflow, registerReportSchedules,
+  buildDigestCard, buildDigestFacts, buildRetroCard, buildRetroFacts, liveLeague, digestDeclaration, digestInputsOf, digestKey, digestWorkflow, registerReportSchedules,
   reportRuns, retroDeclaration, retroInputsOf, retroKey, retroWorkflow, type DigestCard, type DigestFacts, type RetroCard,
 } from '../src/index.ts';
 import type { DigestDecision } from '../src/report/digest.ts';
 import type { RetroDecision } from '../src/report/retro.ts';
 import { round2 } from '../src/lineup/facts.ts';
 import { retroPrompt } from '../src/report/workflow.ts';
-import { sleeperJudge } from './judge.ts';
+import { fixtureClient, loadFixture, runCardWorkflow, withCardSession, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { replayed } from './replayed.ts';
 
-type Fixtures = Record<string, unknown>;
 type GameFixture = { game_id: string; week: number; status?: string };
-const fixtures = JSON.parse(readFileSync(new URL('./fixtures/report.json', import.meta.url), 'utf8')) as Fixtures;
+const fixtures = loadFixture('report.json');
 const stateFixture = fixtures['/v1/state/nfl'] as Record<string, unknown>;
 const scheduleFixtures = fixtures['/schedule/nfl/regular/2026'] as GameFixture[];
 const AT = Date.parse('2026-11-10T09:00:00Z');
 const RECAP = { league: 'L1', week: 9, owner: 'mallard' };
 const PREVIEW = { league: 'L1', week: 10, owner: 'mallard' };
 
-const fetchOf = (fx: Fixtures, seen: string[] = []) => (async (input: string) => {
-  const path = new URL(input).pathname;
-  seen.push(path);
-  return path in fx ? new Response(JSON.stringify(fx[path])) : new Response('null');
-}) as unknown as typeof fetch;
-const clientOf = (fx: Fixtures, seen: string[] = []) => createSleeperClient({ fetch: fetchOf(fx, seen), now: () => AT });
+const clientOf = (fx: Fixtures, seen?: string[]) => fixtureClient(fx, AT, { seen });
 const snapshotOf = (fx: Fixtures) => (league: string) => liveLeague(clientOf(fx), league);
 type News = NonNullable<Parameters<typeof buildDigestFacts>[0]['news']>;
 // Dated six hours before the cutoff asked for, so it always precedes the row it is attached to.
@@ -166,47 +153,27 @@ test('the preview news check reads each game\'s news and designations, and a rec
 
 type Sim = { fx?: Fixtures; now?: () => number; setTimer?: SetTimer };
 type Make = (deps: Parameters<typeof digestWorkflow>[0]) => Workflow;
+const PITFALL = /lucky without its point margin|comeback, a collapse|blame the manager/;
 
-// Opens a faux-model session on the workflow and hands `drive` the harness to start and watch it.
-async function withSession<T>(make: Make, decision: object, news: News | undefined, sim: Sim, drive: (s: Awaited<ReturnType<typeof openSession>>, workflow: Workflow, judged: string[]) => Promise<T>): Promise<T> {
-  const judged: string[] = [];
+function withSession<T>(make: Make, decision: object, news: News | undefined, sim: Sim, drive: (s: Awaited<ReturnType<typeof openSession>>, workflow: Workflow) => Promise<T>): Promise<T> {
   const responses: FauxResponseStep[] = [
     () => fauxAssistantMessage(JSON.stringify(decision)),
     ...Array.from({ length: 40 }, () => (c: { messages: Array<{ content: unknown }> }) => {
       const asked = String(c.messages.at(-1)!.content);
       if (/failed its checks/.test(asked)) return fauxAssistantMessage(JSON.stringify(decision));
-      judged.push(asked);
-      const pitfall = /lucky without its point margin|comeback, a collapse|blame the manager/.test(asked);
-      return fauxAssistantMessage(JSON.stringify({ choice: pitfall ? 'no' : 'yes', confidence: 1, reason: 'ok' }));
+      return fauxAssistantMessage(JSON.stringify({ choice: PITFALL.test(asked) ? 'no' : 'yes', confidence: 1, reason: 'ok' }));
     }),
   ];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-report-'));
-  const fx = sim.fx ?? fixtures;
   const clock = sim.now ?? (() => AT);
-  const workflow = make({ client: createSleeperClient({ fetch: fetchOf(fx), now: clock }), now: clock, news });
-  const m = faux.getModel();
-  const s = await openSession({ dir, models, now: sim.now && (() => new Date(sim.now!())), setTimer: sim.setTimer, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the league reporter.', extensions: [...(await sleeperJudge()), workflowExtension([workflow])] } });
-  try {
-    return await drive(s, workflow, judged);
-  } finally {
-    await s.close();
-    await rm(dir, { recursive: true, force: true });
-  }
+  const workflow = make({ client: fixtureClient(sim.fx ?? fixtures, clock), now: clock, news });
+  return withCardSession(
+    { workflow, responses, instructions: 'You are the league reporter.', prefix: 'quack-report-', now: sim.now && (() => new Date(sim.now!())), setTimer: sim.setTimer },
+    (s) => drive(s, workflow),
+  );
 }
 
-async function run(make: Make, input: object, decision: object, news?: News) {
-  return withSession(make, decision, news, {}, async (s, workflow, judged) => {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify(input));
-    assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
-    const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['sleeper.cards'].versions[0];
-    await s.close();
-    return { record: await readSession(join(s.workspace, '..')), sealed, judged, verdict: sealed.verdict as { passed: boolean; rubric: string; gatesFailed: string[]; checks: Array<{ id: string; units: number; met: unknown }> } };
-  });
-}
+const run = (make: Make, input: object, decision: object, news?: News) =>
+  runCardWorkflow({ workflow: make({ client: clientOf(fixtures), now: () => AT, news }), input, decision, instructions: 'You are the league reporter.', prefix: 'quack-report-', pitfall: PITFALL });
 
 test('the digest workflow seals a recap and a preview card and the judge passes them, saying what was not checked', async () => {
   const recap = await run(digestWorkflow, RECAP, digestDecision);
@@ -246,42 +213,26 @@ test('the report runs are a preview an hour before the first kickoff and a recap
 });
 
 test('the schedules service lists the two digest runs with their session keys and deadlines, once however often they register', async () => {
-  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
   const week9 = { ...fixtures, '/v1/state/nfl': { ...stateFixture, week: 9 } };
-  try {
-    // Seed a pre-existing retired retro schedule to confirm re-registration cleans it up.
+  await withSchedules(async ({ url, list }) => {
     await fetch(`${url}/sleeper/retro/L1/9`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ agent: 'sleeper-retro', times: ['2026-11-10T06:15:00.000Z'], sessionKey: 'sleeper:L1:9:retro', input: JSON.stringify(RECAP) }) });
     await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     const ids = await registerReportSchedules({ url }, clientOf(week9), 'L1', 'mallard');
     assert.deepEqual(ids, ['sleeper/digest/L1/9/preview', 'sleeper/digest/L1/9/recap']);
-    const { automations: listed } = await (await fetch(url)).json();
+    const listed = await list();
     assert.equal(listed.length, 2);
-    assert.partialDeepStrictEqual(listed.find((s: { id: string }) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
-    const off = { ...week9, '/v1/state/nfl': { ...stateFixture, week: 9, season_type: 'post' } };
-    assert.deepEqual(await registerReportSchedules({ url }, clientOf(off), 'L1', 'mallard'), []);
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
+    assert.partialDeepStrictEqual(listed.find((s) => s.id === 'sleeper/digest/L1/9/recap'), { workflow: 'sleeper.digest', times: ['2026-11-10T06:15:00.000Z'], deadline: '2026-11-13T06:15:00.000Z', sessionKey: 'sleeper:L1:9:digest', input: JSON.stringify(RECAP) });
+    assert.deepEqual(await registerReportSchedules({ url }, clientOf({ ...week9, '/v1/state/nfl': { ...stateFixture, week: 9, season_type: 'post' } }), 'L1', 'mallard'), []);
+  });
 });
 
 test('the digest starts on demand under its week session key and retired retro returns 404', async () => {
-  const calls: Array<{ url: string; body: { input: string } }> = [];
-  const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixtures), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', fetch: fake, now: () => new Date(AT) }));
-  await new Promise<void>((r) => service.listen(0, r));
-  const post = (path: string) => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method: 'POST', headers: { authorization: 'Bearer t' } });
-  try {
-    assert.deepEqual(await (await post('/jobs/digest/runs?week=9')).json(), { sessionKey: 'sleeper:L1:9:digest' });
-    assert.equal((await post('/jobs/retro/runs')).status, 404);
+  await withSleeperApp({ client: clientOf(fixtures), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT) }, async ({ client, calls }) => {
+    assert.deepEqual((await client.post('/jobs/digest/runs?week=9')).json, { sessionKey: 'sleeper:L1:9:digest' });
+    assert.equal((await client.post('/jobs/retro/runs')).status, 404);
     assert.deepEqual(calls.map((c) => c.url), ['http://d/sessions/sleeper%3AL1%3A9%3Adigest/invocations?workflow=sleeper.digest']);
-    assert.deepEqual(JSON.parse(calls[0].body.input), RECAP);
-  } finally {
-    await service.stop();
-  }
+    assert.deepEqual(JSON.parse(String(calls[0].body.input)), RECAP);
+  });
 });
 
 // A fake clock: the harness arms its sleeps through `setTimer`, and `advance` fires the ones that come due.

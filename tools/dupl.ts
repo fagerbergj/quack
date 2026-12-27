@@ -3,6 +3,7 @@ import ts from 'typescript-compiler';
 import { parseSource } from './ast-cache.ts';
 
 export const MIN_TOKENS = 80;
+export const TEST_MIN_TOKENS = 120;
 
 type Range = [number, number];
 type Tok = { id: number; line: number };
@@ -17,11 +18,14 @@ const LITERAL = new Set([
 ]);
 const B1 = 1315423911 | 1;
 const B2 = 2654435761 | 1;
-let POW1 = 1;
-let POW2 = 1;
-for (let i = 1; i < MIN_TOKENS; i++) {
-  POW1 = Math.imul(POW1, B1);
-  POW2 = Math.imul(POW2, B2);
+
+function powFor(win: number): [number, number] {
+  let [p1, p2] = [1, 1];
+  for (let i = 1; i < win; i++) {
+    p1 = Math.imul(p1, B1);
+    p2 = Math.imul(p2, B2);
+  }
+  return [p1, p2];
 }
 
 function skippedSpans(sf: ts.SourceFile): Range[] {
@@ -93,12 +97,12 @@ function tokens(path: string, text: string, vocab: Map<string, number>): Tok[] {
   return out;
 }
 
-function windowHashes(toks: Tok[]): Float64Array {
-  const n = toks.length - MIN_TOKENS + 1;
+function windowHashes(toks: Tok[], win: number, pow1: number, pow2: number): Float64Array {
+  const n = toks.length - win + 1;
   if (n <= 0) return new Float64Array(0);
   const out = new Float64Array(n);
   let [h1, h2] = [0, 0];
-  for (let i = 0; i < MIN_TOKENS; i++) {
+  for (let i = 0; i < win; i++) {
     const id = toks[i]!.id;
     h1 = (Math.imul(h1, B1) + id) | 0;
     h2 = (Math.imul(h2, B2) + id + 17) | 0;
@@ -106,39 +110,39 @@ function windowHashes(toks: Tok[]): Float64Array {
   out[0] = ((h1 & 0x3ffffff) * 0x4000000) + (h2 & 0x3ffffff);
   for (let at = 1; at < n; at++) {
     const drop = toks[at - 1]!.id;
-    const add = toks[at + MIN_TOKENS - 1]!.id;
-    h1 = (Math.imul((h1 - Math.imul(drop, POW1)) | 0, B1) + add) | 0;
-    h2 = (Math.imul((h2 - Math.imul(drop + 17, POW2)) | 0, B2) + add + 17) | 0;
+    const add = toks[at + win - 1]!.id;
+    h1 = (Math.imul((h1 - Math.imul(drop, pow1)) | 0, B1) + add) | 0;
+    h2 = (Math.imul((h2 - Math.imul(drop + 17, pow2)) | 0, B2) + add + 17) | 0;
     out[at] = ((h1 & 0x3ffffff) * 0x4000000) + (h2 & 0x3ffffff);
   }
   return out;
 }
 
-function windowsEqual(a: Tok[], atA: number, b: Tok[], atB: number): boolean {
-  for (let i = 0; i < MIN_TOKENS; i++) if (a[atA + i]!.id !== b[atB + i]!.id) return false;
+function windowsEqual(a: Tok[], atA: number, b: Tok[], atB: number, win: number): boolean {
+  for (let i = 0; i < win; i++) if (a[atA + i]!.id !== b[atB + i]!.id) return false;
   return true;
 }
 
 const touches = (s: number, e: number, rs: Range[] | 'all') => rs === 'all' || rs.some(([a, b]) => s <= b && e >= a);
 
 /** The window's smallest period: the least p with toks[i] === toks[i + p] across it, from the KMP failure function. */
-function period(toks: Tok[], at: number): number {
-  const fail = new Int32Array(MIN_TOKENS);
-  for (let i = 1; i < MIN_TOKENS; i++) {
+function period(toks: Tok[], at: number, win: number): number {
+  const fail = new Int32Array(win);
+  for (let i = 1; i < win; i++) {
     let k = fail[i - 1]!;
     while (k > 0 && toks[at + i]!.id !== toks[at + k]!.id) k = fail[k - 1]!;
     fail[i] = toks[at + i]!.id === toks[at + k]!.id ? k + 1 : k;
   }
-  return MIN_TOKENS - fail[MIN_TOKENS - 1]!;
+  return win - fail[win - 1]!;
 }
 
 type Run = { p: number; start: number; end: number };
 
 /** The maximal stretch [start, end) around the window that repeats with the window's period; reuses `prev` while inside it. */
-function runAt(toks: Tok[], at: number, prev: Run | undefined): Run {
-  const p = period(toks, at);
-  if (prev && prev.p === p && at >= prev.start && at + MIN_TOKENS <= prev.end) return prev;
-  let [start, end] = [at, at + MIN_TOKENS];
+function runAt(toks: Tok[], at: number, prev: Run | undefined, win: number): Run {
+  const p = period(toks, at, win);
+  if (prev && prev.p === p && at >= prev.start && at + win <= prev.end) return prev;
+  let [start, end] = [at, at + win];
   while (start > 0 && toks[start - 1]!.id === toks[start - 1 + p]!.id) start--;
   while (end < toks.length && toks[end]!.id === toks[end - p]!.id) end++;
   return { p, start, end };
@@ -151,20 +155,22 @@ function pickMatch(
   hits: Hit[],
   toks: Map<string, Tok[]>,
   run: Run | undefined,
+  win: number,
 ): { other: Hit | undefined; run: Run | undefined } {
   let nextRun = run;
-  const matched = hits.filter((o) => (o.file !== file || o.at !== at) && windowsEqual(mine, at, toks.get(o.file)!, o.at));
+  const matched = hits.filter((o) => (o.file !== file || o.at !== at) && windowsEqual(mine, at, toks.get(o.file)!, o.at, win));
   const external = matched.find((o) => o.file !== file);
   if (external) return { other: external, run: nextRun };
   if (!matched.length) return { other: undefined, run: nextRun };
-  nextRun = runAt(mine, at, nextRun);
-  const self = (o: Hit) => Math.abs(o.at - at) < MIN_TOKENS
-    || (nextRun!.p < MIN_TOKENS && Math.min(o.at, at) >= nextRun!.start && Math.max(o.at, at) + MIN_TOKENS <= nextRun!.end);
+  nextRun = runAt(mine, at, nextRun, win);
+  const self = (o: Hit) => Math.abs(o.at - at) < win
+    || (nextRun!.p < win && Math.min(o.at, at) >= nextRun!.start && Math.max(o.at, at) + win <= nextRun!.end);
   return { other: matched.find((o) => !self(o)), run: nextRun };
 }
 
-/** Runs of at least MIN_TOKENS tokens on changed lines that also occur elsewhere in `sources`, one finding per run. */
-export function clones(sources: Map<string, string>, changed: Map<string, Range[] | 'all'>): Clone[] {
+/** Runs of at least `win` tokens on changed lines that also occur elsewhere in `sources`, one finding per run. */
+export function clones(sources: Map<string, string>, changed: Map<string, Range[] | 'all'>, win = MIN_TOKENS): Clone[] {
+  const [pow1, pow2] = powFor(win);
   const vocab = new Map<string, number>();
   const toks = new Map<string, Tok[]>();
   const hashes = new Map<string, Float64Array>();
@@ -172,7 +178,7 @@ export function clones(sources: Map<string, string>, changed: Map<string, Range[
   for (const [file, text] of sources) {
     const list = tokens(file, text, vocab);
     toks.set(file, list);
-    const hs = windowHashes(list);
+    const hs = windowHashes(list, win, pow1, pow2);
     hashes.set(file, hs);
     for (let at = 0; at < hs.length; at++) {
       const key = hs[at]!;
@@ -190,9 +196,9 @@ export function clones(sources: Map<string, string>, changed: Map<string, Range[
     let open: Clone | undefined;
     let run: Run | undefined;
     for (let at = 0; at < hs.length; at++) {
-      const [start, end] = [mine[at]!.line, mine[at + MIN_TOKENS - 1]!.line];
+      const [start, end] = [mine[at]!.line, mine[at + win - 1]!.line];
       const bucket = touches(start, end, rs) ? seen.get(hs[at]!) : undefined;
-      const picked = Array.isArray(bucket) ? pickMatch(file, at, mine, bucket, toks, run) : { other: undefined, run };
+      const picked = Array.isArray(bucket) ? pickMatch(file, at, mine, bucket, toks, run, win) : { other: undefined, run };
       run = picked.run;
       if (!picked.other) open = undefined;
       else if (open && end >= open.endLine) open.endLine = end;

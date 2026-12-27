@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
@@ -10,34 +7,54 @@ import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { num, obj, str } from '@earendil-works/pi-schema';
 import { createCatalog, eventsRoute, fileJournal, sqliteCatalog, type CatalogEvent } from '@quack/catalog';
-import { gated, inProcessFetch, pendingApprovals, raiseAlert, resolveApproval, setDefaultSessionTitle } from '@quack/sdk';
-import { openSession, sessionFacts, startLifecycleSender } from '@quack/session';
 import { manifests } from '@quack/runtime/catalog';
+import { gated, inProcessFetch, pendingApprovals, raiseAlert, resolveApproval, setDefaultSessionTitle } from '@quack/sdk';
+import { createFakeClock, createJsonClient, tempDirs } from '@quack/sdk/testing';
+import { openSession, sessionFacts, startLifecycleSender } from '@quack/session';
 import { artifactLabelFrom, openNotifications as openPush } from '../src/notifications.ts';
 
-const dirs: string[] = [];
-after(async () => { for (const d of dirs) await rm(d, { recursive: true, force: true }); });
+const dirs = tempDirs();
+const cleanups: Array<() => unknown> = [];
+after(async () => {
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+  dirs.cleanup();
+});
+
 const NOW = 1_000_000_000;
 const sub = (n: number) => ({ endpoint: `https://push.example/${n}`, keys: { p256dh: 'p', auth: 'a' } });
 
-async function setup(failWith?: (endpoint: string) => number | undefined) {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-'));
-  dirs.push(dir);
-  const sent: Array<{ endpoint: string; payload: { title: string; body: string; url: string; tag?: string; session?: string; ask?: { id: string; type: 'approval' | 'question' } } }> = [];
+type SentPayload = { title: string; body: string; url: string; tag?: string; session?: string; ask?: { id: string; type: 'approval' | 'question' } };
+type PushOpts = Parameters<typeof openPush>[0];
+
+function pushClient(push: ReturnType<typeof openPush>) {
+  return createJsonClient('http://push.test', { fetch: inProcessFetch((req, res) => void push.routes(req, res)) });
+}
+
+async function setup(opts: {
+  failWith?: (endpoint: string) => number | undefined;
+  subscribe?: number[];
+  pushOpts?: Partial<PushOpts>;
+} = {}) {
+  const dir = opts.pushOpts?.dataDir ?? dirs.make('quack-push-');
+  const clock = createFakeClock(NOW);
+  const sent: Array<{ endpoint: string; payload: SentPayload }> = [];
   const push = openPush({
-    dataDir: dir, now: () => NOW, title: async () => 'Review #2095',
+    dataDir: dir,
+    now: clock.now,
+    title: async () => 'Review #2095',
     send: async (s, payload) => {
-      const statusCode = failWith?.(s.endpoint);
+      const statusCode = opts.failWith?.(s.endpoint);
       if (statusCode) throw Object.assign(new Error('push service said no'), { statusCode });
       sent.push({ endpoint: s.endpoint, payload: JSON.parse(payload) });
     },
+    ...opts.pushOpts,
   });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const post = (path: string, body: unknown) => fetch(url + path, { method: 'POST', body: JSON.stringify(body) });
-  after(() => { server.close(); });
-  return { dir, push, sent, post, url };
+  let closed = false;
+  const close = () => { if (!closed) { closed = true; push.close(); } };
+  cleanups.push(close);
+  const api = pushClient(push);
+  for (const n of opts.subscribe ?? []) await api.post('/push/subscribe', { subscription: sub(n) });
+  return { dir, push, sent, api, clock, close };
 }
 
 let seq = 0;
@@ -47,9 +64,7 @@ const resolved = (id: string) => ev('ask.resolved', { id, choice: 'approve', by:
 const ended = (outcome: string, run = 1) => ev('run.ended', { run, outcome, failedSteps: [] });
 
 test('a new pending approval sends one plain-words push to each subscription, and a replay sends none', async () => {
-  const { push, sent, post } = await setup();
-  await post('/push/subscribe', { subscription: sub(1) });
-  await post('/push/subscribe', { subscription: sub(2) });
+  const { push, sent } = await setup({ subscribe: [1, 2] });
   await push.notify('github:o/r#1', [approval('a1')]);
   await push.notify('github:o/r#1', [approval('a1')]);
   assert.deepEqual(sent.map((s) => s.endpoint).sort(), ['https://push.example/1', 'https://push.example/2']);
@@ -60,55 +75,40 @@ test('a new pending approval sends one plain-words push to each subscription, an
 });
 
 test('an ask opened and resolved or cancelled in the same batch (e.g. auto-approved) sends no push', async () => {
-  const { push, sent, post } = await setup();
-  await post('/push/subscribe', { subscription: sub(1) });
+  const { push, sent } = await setup({ subscribe: [1] });
   const cancelled = ev('ask.cancelled', { id: 'a2', run: 1 });
   await push.notify('s', [approval('a1'), resolved('a1'), approval('a2'), cancelled, approval('a3')]);
   assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a3']);
 });
 
 test('sent rows older than 7 days are pruned and zero subscriptions skips title lookup', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-prune-'));
-  dirs.push(dir);
-  let clock = NOW;
   let titleCalls = 0;
-  const sent: string[] = [];
-  const push = openPush({
-    dataDir: dir,
-    now: () => clock,
-    title: async () => { titleCalls += 1; return 'Job'; },
-    send: async (_s, p) => void sent.push(JSON.parse(p).tag),
+  const { push, sent, api, clock } = await setup({
+    pushOpts: { title: async () => { titleCalls += 1; return 'Job'; } },
   });
   // With zero subscriptions, notify does not query titles or send.
-  await push.notify('s', [approval('a0', clock)]);
+  await push.notify('s', [approval('a0', clock.now())]);
   assert.deepEqual([titleCalls, sent.length], [0, 0]);
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-  await push.notify('s', [approval('a1', clock)]);
-  assert.deepEqual(sent, ['ask:s:a1']);
+  await api.post('/push/subscribe', { subscription: sub(1) });
+  await push.notify('s', [approval('a1', clock.now())]);
+  assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a1']);
   // Advance past the 7-day sent TTL so a1's sent row is pruned.
-  clock += 8 * 24 * 3600_000;
-  await push.notify('s', [approval('a1', clock)]);
-  assert.deepEqual(sent, ['ask:s:a1', 'ask:s:a1']);
-  push.close();
+  clock.advance(8 * 24 * 3600_000);
+  await push.notify('s', [approval('a1', clock.now())]);
+  assert.deepEqual(sent.map((s) => s.payload.tag), ['ask:s:a1', 'ask:s:a1']);
 });
 
 test('what was sent survives a restart, and resolved or stale events send nothing', async () => {
-  const { dir, push, sent, post } = await setup();
-  await post('/push/subscribe', { subscription: sub(1) });
+  const { dir, push, sent, close } = await setup({ subscribe: [1] });
   await push.notify('s', [approval('a1')]);
-  push.close();
-  const again = openPush({ dataDir: dir, now: () => NOW, send: async (_s, p) => void sent.push({ endpoint: '', payload: JSON.parse(p) }) });
-  await again.notify('s', [approval('a1'), resolved('a2'), approval('a3', NOW - 7 * 3600_000), ev('judge.cleared', {}) as CatalogEvent]);
-  again.close();
+  close();
+  const again = await setup({ pushOpts: { dataDir: dir, send: async (_s, p) => void sent.push({ endpoint: '', payload: JSON.parse(p) }) } });
+  await again.push.notify('s', [approval('a1'), resolved('a2'), approval('a3', NOW - 7 * 3600_000), ev('judge.cleared', {})]);
   assert.equal(sent.length, 1);
 });
 
 test('questions and failed runs each push once; a later failed run pushes again', async () => {
-  const { push, sent, post } = await setup();
-  await post('/push/subscribe', { subscription: sub(1) });
+  const { push, sent } = await setup({ subscribe: [1] });
   const question = ev('ask.opened', { id: 'q1', type: 'question', createdAt: NOW, prompt: { question: 'Ship  it?\nnow', options: ['y'], freeText: false } });
   await push.notify('s', [question, ended('failed', 1), ended('failed', 1), ended('failed', 2)]);
   assert.deepEqual(sent.map((s) => [s.payload.title, s.payload.body]), [
@@ -117,37 +117,26 @@ test('questions and failed runs each push once; a later failed run pushes again'
 });
 
 test('an approval shows its summary', async () => {
-  const { push, sent, post } = await setup();
-  await post('/push/subscribe', { subscription: sub(1) });
+  const { push, sent } = await setup({ subscribe: [1] });
   await push.notify('s', [ev('ask.opened', { id: 'a9', type: 'approval', createdAt: NOW, toolCall: { tool: 'post', args: { summary: 'Post the  review' } } })]);
   assert.equal(sent[0]!.payload.body, 'Post the review');
 });
 
 test("a run's end pushes the newest version of each kind as a report, once per version; a failed run's does not", async () => {
   const stored = [{ kind: 'cards', version: 1 }, { kind: 'cards', version: 2 }, { kind: 'review', version: 1 }];
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-'));
-  dirs.push(dir);
-  const sent: string[] = [];
-  const push = openPush({ dataDir: dir, now: () => NOW, artifacts: async () => stored, send: async (_s, p) => void sent.push(JSON.parse(p).title) });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
+  const { push, sent } = await setup({ subscribe: [1], pushOpts: { title: undefined, artifacts: async () => stored } });
   await push.notify('s', [ev('artifact.sealed', { kind: 'cards', version: 2, hash: 'h', content: 'c' })]);
-  assert.deepEqual(sent, [], 'a seal alone is not a report');
+  assert.equal(sent.length, 0, 'a seal alone is not a report');
   await push.notify('s', [ended('failed', 1)]);
-  assert.deepEqual(sent, ['Session failed']);
+  assert.deepEqual(sent.map((s) => s.payload.title), ['Session failed']);
   await push.notify('s', [ended('succeeded', 2)]);
   await push.notify('s', [ended('succeeded', 3)]);
   stored.push({ kind: 'cards', version: 3 });
   await push.notify('s', [ended('succeeded', 4)]);
-  assert.deepEqual(sent, ['Session failed', 'Finished', 'Finished', 'Finished']);
-  push.close();
+  assert.deepEqual(sent.map((s) => s.payload.title), ['Session failed', 'Finished', 'Finished', 'Finished']);
 });
 
 test('finished-run pushes use manifest-contributed kind labels and include the artifact summary in the body', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-labels-'));
-  dirs.push(dir);
   const bySession: Record<string, Array<{ kind: string; version: number; summary?: string }>> = {
     'github:o/r#42': [{ kind: 'github.review', version: 1, summary: 'Approve · no findings' }],
     'github:o/r#43': [{ kind: 'github.pr', version: 1, summary: 'Fix push labels' }],
@@ -159,30 +148,16 @@ test('finished-run pushes use manifest-contributed kind labels and include the a
     'unknown:x': [{ kind: 'custom.thing', version: 1, summary: 'Done details' }],
   };
   const titles: Record<string, string> = {
-    'github:o/r#42': 'Add eval leaderboard',
-    'github:o/r#43': 'Draft PR',
-    'research:abc': 'Hospital guidance',
-    'contracts:c1': 'Report contract',
-    'remarkable:n1': 'Weekly notes',
-    'sleeper:lg1:13:lineup': 'Week 13 lineup',
-    'sleeper:lg1:13:waivers': 'Week 13 waivers',
-    'unknown:x': 'Custom job',
+    'github:o/r#42': 'Add eval leaderboard', 'github:o/r#43': 'Draft PR', 'research:abc': 'Hospital guidance',
+    'contracts:c1': 'Report contract', 'remarkable:n1': 'Weekly notes',
+    'sleeper:lg1:13:lineup': 'Week 13 lineup', 'sleeper:lg1:13:waivers': 'Week 13 waivers', 'unknown:x': 'Custom job',
   };
-  const sent: Array<{ title: string; body: string }> = [];
-  const push = openPush({
-    dataDir: dir, now: () => NOW,
-    title: async (s) => titles[s],
-    artifacts: async (s) => bySession[s] ?? [],
-    artifactLabel: artifactLabelFrom(manifests),
-    send: async (_s, p) => { const { title, body } = JSON.parse(p); sent.push({ title, body }); },
+  const { push, sent } = await setup({
+    subscribe: [1],
+    pushOpts: { title: async (s) => titles[s], artifacts: async (s) => bySession[s] ?? [], artifactLabel: artifactLabelFrom(manifests) },
   });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-
   for (const s of Object.keys(bySession)) await push.notify(s, [ended('succeeded', 1)]);
-  assert.deepEqual(sent, [
+  assert.deepEqual(sent.map(({ payload: { title, body } }) => ({ title, body })), [
     { title: 'Review ready: Add eval leaderboard', body: 'Approve · no findings' },
     { title: 'Pull request ready: Draft PR', body: 'Fix push labels' },
     { title: 'Research done: Hospital guidance', body: 'South Shore recommends arriving early.' },
@@ -192,33 +167,26 @@ test('finished-run pushes use manifest-contributed kind labels and include the a
     { title: 'Waivers ready: Week 13 waivers', body: 'Top add: RB1' },
     { title: 'Finished: Custom job', body: 'Done details' },
   ]);
-  push.close();
 });
 
 test('a throwing artifactLabel callback falls back to Finished without dropping the push', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-throw-'));
-  dirs.push(dir);
-  const sent: Array<{ title: string; body: string }> = [];
-  const push = openPush({
-    dataDir: dir, now: () => NOW,
-    title: async () => 'Job',
-    artifacts: async () => [{ kind: 'x', version: 1, summary: 'Summary line' }],
-    artifactLabel: () => { throw new Error('boom'); },
-    send: async (_s, p) => { const { title, body } = JSON.parse(p); sent.push({ title, body }); },
+  const { push, sent } = await setup({
+    subscribe: [1],
+    pushOpts: {
+      title: async () => 'Job',
+      artifacts: async () => [{ kind: 'x', version: 1, summary: 'Summary line' }],
+      artifactLabel: () => { throw new Error('boom'); },
+    },
   });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-
   await push.notify('s', [ended('succeeded', 1)]);
-  assert.deepEqual(sent, [{ title: 'Finished: Job', body: 'Summary line' }]);
-  push.close();
+  assert.deepEqual(sent.map(({ payload: { title, body } }) => ({ title, body })), [{ title: 'Finished: Job', body: 'Summary line' }]);
 });
 
 test('a 410 or 404 from the push service removes the subscription, other errors keep it', async () => {
-  const { push, sent, post } = await setup((e) => (e.endsWith('/1') ? 410 : e.endsWith('/2') ? 404 : e.endsWith('/3') ? 500 : undefined));
-  for (const n of [1, 2, 3, 4]) await post('/push/subscribe', { subscription: sub(n) });
+  const { push, sent } = await setup({
+    subscribe: [1, 2, 3, 4],
+    failWith: (e) => (e.endsWith('/1') ? 410 : e.endsWith('/2') ? 404 : e.endsWith('/3') ? 500 : undefined),
+  });
   const quiet = console.error;
   console.error = () => {};
   try {
@@ -231,49 +199,74 @@ test('a 410 or 404 from the push service removes the subscription, other errors 
 });
 
 test('subscribe validates, unsubscribe removes, test pushes to the asking device only, and the keys persist', async () => {
-  const { dir, push, sent, post, url } = await setup();
-  assert.equal((await post('/push/subscribe', { subscription: { endpoint: 'http://insecure/1', keys: { p256dh: 'p', auth: 'a' } } })).status, 400);
-  assert.equal((await post('/push/test', { endpoint: sub(1).endpoint })).status, 404);
-  await post('/push/subscribe', { subscription: sub(1) });
-  await post('/push/subscribe', { subscription: sub(2) });
-  assert.equal((await post('/push/test', { endpoint: sub(1).endpoint })).status, 200);
+  const { dir, push, sent, api } = await setup();
+  assert.equal((await api.post('/push/subscribe', { subscription: { endpoint: 'http://insecure/1', keys: { p256dh: 'p', auth: 'a' } } })).status, 400);
+  assert.equal((await api.post('/push/test', { endpoint: sub(1).endpoint })).status, 404);
+  await api.post('/push/subscribe', { subscription: sub(1) });
+  await api.post('/push/subscribe', { subscription: sub(2) });
+  assert.equal((await api.post('/push/test', { endpoint: sub(1).endpoint })).status, 200);
   assert.deepEqual(sent.map((s) => s.endpoint), ['https://push.example/1']);
-  await post('/push/unsubscribe', { endpoint: sub(1).endpoint });
+  await api.post('/push/unsubscribe', { endpoint: sub(1).endpoint });
   await push.notify('s', [approval('a1')]);
   assert.deepEqual(sent.map((s) => s.endpoint), ['https://push.example/1', 'https://push.example/2']);
-  const { publicKey } = (await (await fetch(`${url}/push/key`)).json()) as { publicKey: string };
+  const { publicKey } = (await api.get<{ publicKey: string }>('/push/key')).json;
   assert.ok(publicKey.length > 40);
   assert.equal((await stat(join(dir, 'vapid.json'))).mode & 0o077, 0);
   const reopened = openPush({ dataDir: dir });
-  const again = createServer((req, res) => void reopened.routes(req, res));
-  await new Promise<void>((r) => again.listen(0, '127.0.0.1', r));
-  const key2 = (await (await fetch(`http://127.0.0.1:${(again.address() as AddressInfo).port}/push/key`)).json()) as { publicKey: string };
-  again.close();
-  reopened.close();
+  cleanups.push(() => reopened.close());
+  const key2 = (await pushClient(reopened).get<{ publicKey: string }>('/push/key')).json;
   assert.equal(key2.publicKey, publicKey);
 });
 
 test('errors are problem+json: an unknown push route is 404, a missing endpoint 400, an oversized body 413', async () => {
-  const { post, url } = await setup();
-  const unknown = await post('/push/nope', {});
+  const { api } = await setup();
+  const unknown = await api.post<{ detail: string }>('/push/nope', {});
   assert.equal(unknown.status, 404);
   assert.equal(unknown.headers.get('content-type'), 'application/problem+json');
-  assert.equal((await unknown.json()).detail, 'not found');
-  assert.equal((await fetch(`${url}/push/subscribe`)).status, 404, 'a GET on a POST route is not a route');
-  assert.equal((await post('/push/unsubscribe', {})).status, 400);
-  assert.equal((await post('/push/test', { endpoint: 7 })).status, 400);
-  assert.equal((await post('/push/test', { endpoint: sub(9).endpoint })).status, 404);
-  assert.equal((await post('/push/subscribe', { subscription: 'x'.repeat(32 * 1024) })).status, 413);
+  assert.equal(unknown.json.detail, 'not found');
+  assert.equal((await api.get('/push/subscribe')).status, 404, 'a GET on a POST route is not a route');
+  assert.equal((await api.post('/push/unsubscribe', {})).status, 400);
+  assert.equal((await api.post('/push/test', { endpoint: 7 })).status, 400);
+  assert.equal((await api.post('/push/test', { endpoint: sub(9).endpoint })).status, 404);
+  assert.equal((await api.post('/push/subscribe', { subscription: 'x'.repeat(32 * 1024) })).status, 413);
 });
 
-// End to end: a session names itself and asks the way the contracts gate does, its lifecycle stream is applied to a real
-// catalog, and each applied batch is pushed with the catalog's title.
-async function namingSession() {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-title-'));
-  dirs.push(dir);
-  const key = 'contracts:push';
-  await writeFile(join(dir, 'session-key'), key);
+// End-to-end harness wiring a real session, catalog, lifecycle sender, and notifications router.
+async function lifecyclePushHarness(opts: {
+  key: string;
+  extensionName: string;
+  tool: ReturnType<typeof defineTool>;
+  responses: ReturnType<typeof fauxAssistantMessage>[];
+  withCatalogTitle?: boolean;
+}) {
+  const dir = dirs.make('quack-push-e2e-');
+  await writeFile(join(dir, 'session-key'), opts.key);
   await writeFile(join(dir, 'created'), String(NOW));
+  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+  faux.setResponses(opts.responses);
+  const models = createModels();
+  models.setProvider(faux.provider);
+  const m = faux.getModel();
+  const session = await openSession({
+    dir, models, now: () => new Date(NOW),
+    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: opts.extensionName, tools: [opts.tool] })] },
+  });
+  const catalog = createCatalog({ store: sqliteCatalog(join(dir, 'catalog.sqlite'), { currency: 'USD' }), journal: fileJournal(join(dir, 'journal')), now: () => NOW, log: () => {} });
+  const { push, sent } = await setup({
+    subscribe: [1],
+    pushOpts: { dataDir: dir, title: opts.withCatalogTitle ? async (k) => (await catalog.getSession(k))?.title : undefined },
+  });
+  const route = eventsRoute(catalog, (k, events) => push.notify(k, events));
+  const fetcher = inProcessFetch(async (req, res) => { if (!(await route(req, res, opts.key))) res.writeHead(404).end(); });
+  const sender = await startLifecycleSender(session, { url: 'http://d', token: 't', key: opts.key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {}, now: () => NOW });
+  cleanups.push(async () => { await sender.stop(); await session.close(); await catalog.close(); });
+  const until = async (done: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 200 && !(await done()); i++) { await sender.flush(); await new Promise((r) => setImmediate(r)); }
+  };
+  return { key: opts.key, session, catalog, sent, until, pending: async () => (await pendingApprovals(session.root, ctx)).map((a) => a.id) };
+}
+
+test("a contract's approval push names the contract; after a person's rename, a later version's push and the list keep the person's title", async () => {
   const propose = gated(defineTool({ name: 'propose_contract', description: 'put a version up', parameters: obj({ version: num() }, { open: true }), execute: async () => ({ output: [{ type: 'text', text: 'approved' }] }) }));
   const submit = defineTool({
     name: 'submit_contract', description: 'seal and propose', parameters: obj({ title: str(), version: num() }, { open: true }), replay: 'safe',
@@ -283,40 +276,19 @@ async function namingSession() {
       return propose.execute({ version } as never, api, c);
     },
   });
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
   const proposeV = (title: string, version: number) => fauxAssistantMessage(fauxToolCall('submit_contract', { title, version }), { stopReason: 'toolUse' });
-  faux.setResponses([proposeV('research.report artifact', 1), proposeV('research.report artifact, parsed', 2), fauxAssistantMessage('Done.')]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir, models, now: () => new Date(NOW), agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'contracts', tools: [submit] })] } });
-  const catalog = createCatalog({ store: sqliteCatalog(join(dir, 'catalog.sqlite'), { currency: 'USD' }), journal: fileJournal(join(dir, 'journal')), now: () => NOW, log: () => {} });
-  const sent: string[] = [];
-  const push = openPush({ dataDir: dir, now: () => NOW, title: async (k) => (await catalog.getSession(k))?.title, send: async (_s, p) => void sent.push(JSON.parse(p).title) });
-  const route = eventsRoute(catalog, (k, events) => push.notify(k, events));
-  const fetcher = inProcessFetch(async (req, res) => { if (!(await route(req, res, key))) res.writeHead(404).end(); });
-  const sender = await startLifecycleSender(session, { url: 'http://d', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {}, now: () => NOW });
-  after(async () => { await sender.stop(); await session.close(); await catalog.close(); push.close(); });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-  // Flushes until `done` holds; the sender's own watches race these, which only ever sends sooner.
-  const until = async (done: () => boolean | Promise<boolean>) => { for (let i = 0; i < 200 && !(await done()); i++) { await sender.flush(); await new Promise((r) => setImmediate(r)); } };
-  const pending = async () => (await pendingApprovals(session.root, ctx)).map((a) => a.id);
-  return { key, session, catalog, sent, until, pending };
-}
-
-test("a contract's approval push names the contract; after a person's rename, a later version's push and the list keep the person's title", async () => {
-  const s = await namingSession();
+  const s = await lifecyclePushHarness({
+    key: 'contracts:push', extensionName: 'contracts', tool: submit, withCatalogTitle: true,
+    responses: [proposeV('research.report artifact', 1), proposeV('research.report artifact, parsed', 2), fauxAssistantMessage('Done.')],
+  });
   const run = s.session.submit('Design the JSON Schema contract (kind json-schema) for the research.report artifact, in its parsed form', undefined, true);
   await s.until(() => s.sent.length > 0);
-  assert.deepEqual(s.sent, ['Approval waiting: research.report artifact']);
+  assert.deepEqual(s.sent.map((x) => x.payload.title), ['Approval waiting: research.report artifact']);
   await s.catalog.rename(s.key, 'Report contract');
   const [first] = await s.pending();
   await resolveApproval(s.session.root, first!, { decision: 'reject', reason: 'parse it first', by: { kind: 'person', name: 'jf' } }, ctx);
   await s.until(() => s.sent.length > 1);
-  assert.deepEqual(s.sent, ['Approval waiting: research.report artifact', 'Approval waiting: Report contract']);
+  assert.deepEqual(s.sent.map((x) => x.payload.title), ['Approval waiting: research.report artifact', 'Approval waiting: Report contract']);
   const [second] = await s.pending();
   await resolveApproval(s.session.root, second!, { decision: 'approve', by: { kind: 'person', name: 'jf' } }, ctx);
   await run;
@@ -328,29 +300,17 @@ test("a contract's approval push names the contract; after a person's rename, a 
 });
 
 test('extension alerts push once per dedupeKey cooldown window across sessions and sanitize unsafe URLs', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-alert-'));
-  dirs.push(dir);
-  let clock = NOW;
-  const sent: Array<{ title: string; body: string; url: string; tag: string }> = [];
-  const push = openPush({
-    dataDir: dir, now: () => clock,
-    send: async (_s, p) => void sent.push(JSON.parse(p)),
-  });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-
+  const { push, sent, clock } = await setup({ subscribe: [1], pushOpts: { title: undefined } });
   const alertEv = (at: number, extra: Record<string, unknown> = {}) => ({
     seq: ++seq, id: `alert:exa:${seq}`, at, type: 'research.alert', extension: true as const,
     data: { title: 'Exa API credits exhausted', body: 'web_search returned HTTP 402', dedupeKey: 'research:exa-402', url: 'https://dashboard.exa.ai/billing', ...extra },
   }) as CatalogEvent;
 
-  await push.notify('sess-1', [alertEv(clock)]);
+  await push.notify('sess-1', [alertEv(clock.now())]);
   // A second session hitting the same dedupeKey within 6h does not spam another push.
-  await push.notify('sess-2', [alertEv(clock + 60_000)]);
+  await push.notify('sess-2', [alertEv(clock.now() + 60_000)]);
   assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0], {
+  assert.deepEqual(sent[0]!.payload, {
     title: 'Exa API credits exhausted',
     body: 'web_search returned HTTP 402',
     url: 'https://dashboard.exa.ai/billing',
@@ -359,19 +319,13 @@ test('extension alerts push once per dedupeKey cooldown window across sessions a
   });
 
   // Past the 6h cooldown window, a fresh alert pushes again; an unsafe URL falls back to the session route.
-  clock += 6 * 3600_000 + 1;
-  await push.notify('sess-3', [alertEv(clock, { url: 'javascript:alert(1)' })]);
+  clock.advance(6 * 3600_000 + 1);
+  await push.notify('sess-3', [alertEv(clock.now(), { url: 'javascript:alert(1)' })]);
   assert.equal(sent.length, 2);
-  assert.equal(sent[1]!.url, '#/s/sess-3');
-  push.close();
+  assert.equal(sent[1]!.payload.url, '#/s/sess-3');
 });
 
 test('a session raising an alert via raiseAlert delivers a push through the lifecycle channel', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-push-alert-e2e-'));
-  dirs.push(dir);
-  const key = 'research:exa-e2e';
-  await writeFile(join(dir, 'session-key'), key);
-  await writeFile(join(dir, 'created'), String(NOW));
   const trigger = defineTool({
     name: 'trigger_alert', description: 'raises an operator alert', parameters: obj({}, { open: true }), replay: 'safe',
     async execute(_args, api, c) {
@@ -379,30 +333,14 @@ test('a session raising an alert via raiseAlert delivers a push through the life
       return { output: [{ type: 'text', text: 'alerted' }], isError: true };
     },
   });
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses([fauxAssistantMessage(fauxToolCall('trigger_alert', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('Done.')]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir, models, now: () => new Date(NOW), agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'research', tools: [trigger] })] } });
-  const catalog = createCatalog({ store: sqliteCatalog(join(dir, 'catalog.sqlite'), { currency: 'USD' }), journal: fileJournal(join(dir, 'journal')), now: () => NOW, log: () => {} });
-  const sent: Array<{ title: string; body: string; url: string; tag: string }> = [];
-  const push = openPush({ dataDir: dir, now: () => NOW, send: async (_s, p) => void sent.push(JSON.parse(p)) });
-  const route = eventsRoute(catalog, (k, events) => push.notify(k, events));
-  const fetcher = inProcessFetch(async (req, res) => { if (!(await route(req, res, key))) res.writeHead(404).end(); });
-  const sender = await startLifecycleSender(session, { url: 'http://d', token: 't', key, facts: () => sessionFacts(dir), fetch: fetcher, setTimer: () => () => {}, now: () => NOW });
-  const server = createServer((req, res) => void push.routes(req, res));
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/push/subscribe`, { method: 'POST', body: JSON.stringify({ subscription: sub(1) }) });
-  server.close();
-  try {
-    await session.submit('Run search', undefined, true);
-    for (let i = 0; i < 50 && sent.length === 0; i++) { await sender.flush(); await new Promise((r) => setImmediate(r)); }
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0]!.title, 'Exa API credits exhausted');
-    assert.equal(sent[0]!.url, 'https://dashboard.exa.ai/billing');
-    assert.equal(sent[0]!.tag, 'alert:research:exa-402');
-  } finally {
-    await sender.stop(); await session.close(); await catalog.close(); push.close();
-  }
+  const s = await lifecyclePushHarness({
+    key: 'research:exa-e2e', extensionName: 'research', tool: trigger,
+    responses: [fauxAssistantMessage(fauxToolCall('trigger_alert', {}), { stopReason: 'toolUse' }), fauxAssistantMessage('Done.')],
+  });
+  await s.session.submit('Run search', undefined, true);
+  await s.until(() => s.sent.length > 0);
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0]!.payload.title, 'Exa API credits exhausted');
+  assert.equal(s.sent[0]!.payload.url, 'https://dashboard.exa.ai/billing');
+  assert.equal(s.sent[0]!.payload.tag, 'alert:research:exa-402');
 });

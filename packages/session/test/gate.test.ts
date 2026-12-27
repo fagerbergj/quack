@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { obj, str } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { Approvals, gated, resolveApproval, withdrawApprovals, type Approval } from '@quack/sdk';
-import { childPort, createSessionServer, currentEvents, openSession, PRINCIPAL_HEADER, principalHeader } from '../src/index.ts';
+import { createJsonClient, tempDirs } from '@quack/sdk/testing';
+import { childPort, currentEvents, openSession, PRINCIPAL_HEADER, principalHeader } from '../src/index.ts';
+import { fauxAgent, serveSession } from './helpers.ts';
 import { nextFrame } from './ws-helpers.ts';
 
-const dirs: string[] = [];
-after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const posted: string[] = [];
 const post = gated(defineTool({
@@ -40,28 +40,25 @@ const extension = defineExtension({
   })],
 });
 
-function agentWith(...responses: Parameters<ReturnType<typeof fauxProvider>['setResponses']>[0]) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  return { models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [extension] } };
-}
+const agentWith = (...responses: FauxResponseStep[]) => {
+  const { models, agent } = fauxAgent({ responses, extensions: [extension] });
+  return { models, agent };
+};
 
 const callPost = () => fauxAssistantMessage(fauxToolCall('post_comment', { body: 'LGTM' }), { stopReason: 'toolUse' });
 
 const TOKEN = 'launch-token';
 const BEARER = { authorization: `Bearer ${TOKEN}` };
 
-// Serves with a launch token, as every launch does; `json` presents it unless a test passes its own headers.
 async function serve(session: Awaited<ReturnType<typeof openSession>>) {
-  const server = createSessionServer(session, { token: TOKEN }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const json = (path: string, body?: unknown, headers: Record<string, string> = { ...BEARER, [PRINCIPAL_HEADER]: principalHeader({ kind: 'person', name: 'jf' }) }) =>
-    fetch(base + path, body === undefined ? { headers } : { method: 'POST', body: JSON.stringify(body), headers }).then(async (r) => ({ status: r.status, body: await r.json() }));
-  return { json, base, stop: () => new Promise((r) => server.close(r)) };
+  const srv = await serveSession(session, { token: TOKEN });
+  const defaultHeaders = { ...BEARER, [PRINCIPAL_HEADER]: principalHeader({ kind: 'person', name: 'jf' }) };
+  const client = createJsonClient(srv.base);
+  const json = async (path: string, body?: unknown, headers: Record<string, string> = defaultHeaders) => {
+    const r = await client.req<Record<string, unknown>>(body === undefined ? 'GET' : 'POST', path, body, headers);
+    return { status: r.status, body: r.json };
+  };
+  return { json, base: srv.base, stop: srv.stop };
 }
 
 const ctx = BACKGROUND_CONTEXT;
@@ -88,8 +85,7 @@ async function firstAsk(s: Open, seen: string[] = []): Promise<Approval & { id: 
 
 test('a gated call waits across a restart, then runs once when approved', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
 
   const first = await openSession({ dir, ...agentWith(callPost()) });
   await first.submit('Approve this PR', 'run-1');
@@ -101,8 +97,8 @@ test('a gated call waits across a restart, then runs once when approved', async 
 
   const second = await openSession({ dir, ...agentWith(fauxAssistantMessage('Posted the review.')) });
   const http = await serve(second);
-  const kept = (await http.json('/approvals')).body.approvals;
-  assert.deepEqual(kept.map((a: { id: string }) => a.id), [pending.id], 'the rerun reached the gate with the same arguments, so it keeps its approval');
+  const kept = (await http.json('/approvals')).body.approvals as Array<{ id: string }>;
+  assert.deepEqual(kept.map((a) => a.id), [pending.id], 'the rerun reached the gate with the same arguments, so it keeps its approval');
   assert.equal((await second.harness.snapshot(Approvals, second.root.id, BACKGROUND_CONTEXT))!.items[pending.id]!.withdrawn, undefined);
 
   const bad = await http.json(`/approvals/${pending.id}`, { decision: 'maybe', by: 'jf' });
@@ -123,8 +119,7 @@ test('a gated call waits across a restart, then runs once when approved', async 
 for (const [label, who, decider] of [['the distributor names a person as', { kind: 'person', name: 'jason' }, 'jason'], ['the distributor names the tailnet as', { kind: 'tailnet' }, 'tailnet']] as const) {
 test(`a rejection reaches the model and the tool never runs; ${label} the decider, never a body by`, async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   let sawRejection = '';
   const session = await openSession({
     dir,
@@ -149,8 +144,7 @@ test(`a rejection reaches the model and the tool never runs; ${label} the decide
 
 test('an approved action killed mid-execution is reported on restart, never re-run', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const effects = join(dir, 'side-effects');
   // No inherited stdio: a child holding the runner's pipes keeps the file from ending. The fixture reports its port and its side effect over IPC.
   const child = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/gated-session.ts', import.meta.url))], { env: { ...process.env, QUACK_SESSION_DIR: dir, SIDE_EFFECTS: effects }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
@@ -183,8 +177,7 @@ test('an approved action killed mid-execution is reported on restart, never re-r
 });
 
 test('the session server answers only its launch token, and a decision only with the principal the distributor names', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const session = await openSession({ dir, ...agentWith(callPost(), fauxAssistantMessage('Done.')) });
   await session.submit('Approve this PR', 'run-auth');
   const http = await serve(session);
@@ -195,7 +188,7 @@ test('the session server answers only its launch token, and a decision only with
   for (const headers of [{ 'x-authentik-username': 'jason', [PRINCIPAL_HEADER]: principalHeader({ kind: 'tailnet' }) }, BEARER, { ...BEARER, [PRINCIPAL_HEADER]: 'forged' }] as Array<Record<string, string>>) {
     assert.notEqual((await http.json(`/approvals/${item.id}`, { decision: 'approve' }, headers)).status, 200);
   }
-  assert.equal((await http.json('/approvals')).body.approvals.length, 1, 'still pending');
+  assert.equal(((await http.json('/approvals')).body.approvals as unknown[]).length, 1, 'still pending');
   await http.stop();
   await session.close();
 });
@@ -203,8 +196,7 @@ test('the session server answers only its launch token, and a decision only with
 // The incident in #2374: the session restarts under code that refuses the call before its gate, so nothing will ever act on the ask.
 test('a rerun that fails before its gate withdraws the approval, and a late answer is refused with why', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const first = await openSession({ dir, ...agentWith(callPost()) });
   await first.submit('Approve this PR', 'run-5');
   const { id } = await firstAsk(first);
@@ -234,8 +226,7 @@ test('a rerun that fails before its gate withdraws the approval, and a late answ
 
 test('a rerun that reaches the gate with other arguments withdraws its approval, and the next call asks about the new ones', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const first = await openSession({ dir, ...agentWith(callPost()) });
   await first.submit('Approve this PR', 'run-6');
   const old = await firstAsk(first);
@@ -250,7 +241,7 @@ test('a rerun that reaches the gate with other arguments withdraws its approval,
     assert.match(told, /post_comment was not run: the request was withdrawn: the call's arguments changed\. Call post_comment again/);
     assert.equal((await rowOf(second, old.id)).withdrawn?.reason, 'arguments_changed');
     const http = await serve(second);
-    assert.equal((await http.json(`/approvals/${old.id}`, { decision: 'approve' })).body.withdrawn.reason, 'arguments_changed');
+    assert.equal(((await http.json(`/approvals/${old.id}`, { decision: 'approve' })).body.withdrawn as { reason?: string }).reason, 'arguments_changed');
     assert.equal((await http.json(`/approvals/${asked.id}`, { decision: 'approve' })).status, 200);
     assert.equal((await second.submit('Approve this PR', 'run-6', true)).status, 'done');
     assert.deepEqual(posted, ['LGTM (edited)'], 'only the arguments the person saw ran');
@@ -263,13 +254,11 @@ test('a rerun that reaches the gate with other arguments withdraws its approval,
 
 test('a waiting gate an extension withdraws returns at once without running, and leaves the standing frame', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   let told = '';
   const session = await openSession({ dir, ...agentWith(callPost(), (context) => ((told = JSON.stringify(context.messages.at(-1))), fauxAssistantMessage('Superseded.'))) });
-  const server = createSessionServer(session).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`);
+  const srv = await serveSession(session);
+  const ws = srv.openWs();
   const shown = nextFrame(ws, (f) => f.type === 'standing' && f.approvals.length === 1);
   await session.submit('Approve this PR', 'run-7');
   const [{ id }] = (await shown).approvals;
@@ -283,14 +272,13 @@ test('a waiting gate an extension withdraws returns at once without running, and
   assert.deepEqual(posted, []);
   ws.close();
   await http.stop();
-  await new Promise((r) => server.close(r));
+  await srv.stop();
   await session.close();
 });
 
 // Rows written before withdrawal existed lack the field; a decided row whose call ended keeps its verdict as a record that never acts.
 test('the sweep leaves old and consumed rows alone, and a verdict on an ended call stays recorded but is withdrawn', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const session = await openSession({ dir, ...agentWith() });
   const verdict = (decision: 'approve' | 'reject') => ({ decision, reason: null, by: 'jf', at: 2 });
   const old = {
@@ -317,8 +305,7 @@ const messageOf = (http: Awaited<ReturnType<typeof serve>>, input: string, whenB
 
 for (const whenBusy of ['steer', 'followUp'] as const) test(`a message (${whenBusy}) withdraws a waiting approval before it is accepted, the agent answers it, and its next call asks afresh`, async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   let told = '';
   const session = await openSession({ dir, ...agentWith(callPost(), (context) => ((told = JSON.stringify(context.messages.slice(-2))), callPost()), fauxAssistantMessage('Posted.')) });
   const http = await serve(session);
@@ -343,8 +330,7 @@ for (const whenBusy of ['steer', 'followUp'] as const) test(`a message (${whenBu
 const EARLY: Array<[WhenBusy, boolean]> = [['steer', false], ['followUp', false], ['followUp', true]];
 for (const [whenBusy, racing] of EARLY) test(`a message (${whenBusy}) ${racing ? 'racing the gate' : 'queued while the run is still producing the gated call'} withdraws its approval the moment it opens`, async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   let release!: () => void;
   const held = new Promise<void>((r) => (release = r));
   let started!: () => void;
@@ -378,8 +364,7 @@ for (const [whenBusy, racing] of EARLY) test(`a message (${whenBusy}) ${racing ?
 // A service (a schedule, GitHub's queue, a home notice) reaches the session with the launch token and no principal.
 test('a service\'s follow-up queues behind a waiting approval and leaves it pending; a service\'s steer, as GitHub sends a /fix, withdraws it and the follow-up stays queued', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   const turns: string[] = [];
   const answer = (context: { messages: unknown[] }) => (turns.push(JSON.stringify(context.messages.slice(-2))), fauxAssistantMessage('Done.'));
   const session = await openSession({ dir, ...agentWith(callPost(), answer, answer) });
@@ -391,7 +376,7 @@ test('a service\'s follow-up queues behind a waiting approval and leaves it pend
   assert.deepEqual([(await rowOf(session, id)).verdict, (await rowOf(session, id)).withdrawn], [null, undefined], 'still waiting on the person');
   assert.equal((await http.json('/invocations', { input: 'jf sent /fix: cover the cache', whenBusy: 'steer' }, BEARER)).status, 202);
   assert.equal((await rowOf(session, id)).withdrawn?.reason, 'steered');
-  assert.equal((await (await session.harness.submission(scheduled.body.submissionId, ctx))!.wait(ctx)).status, 'done');
+  assert.equal((await (await session.harness.submission(scheduled.body.submissionId as never, ctx))!.wait(ctx)).status, 'done');
   assert.match(turns[0]!, STEERED);
   assert.match(turns[0]!, /cover the cache/);
   assert.doesNotMatch(turns[0]!, /nightly digest/, 'the service\'s follow-up was not turned into a steer');
@@ -402,8 +387,7 @@ test('a service\'s follow-up queues behind a waiting approval and leaves it pend
 
 test('in one tool round, a verdict committed before a steer wins and its call runs, while the call still waiting is withdrawn', async () => {
   posted.length = 0;
-  const dir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-gate-');
   let told = '';
   const both = fauxAssistantMessage([fauxToolCall('post_comment', { body: 'A' }), fauxToolCall('post_comment', { body: 'B' })], { stopReason: 'toolUse' });
   const session = await openSession({ dir, ...agentWith(both, (context) => ((told = JSON.stringify(context.messages.slice(-3))), fauxAssistantMessage('Done.'))) });

@@ -143,35 +143,54 @@ test('units that share context pack in order up to the cap; one without it goes 
   assert.ok(decisionModelTokens([items[0].unit, items[1].unit], checks) < one * 1.5, 'the shared context is counted once');
 });
 
+const JUDGE_MODEL = { provider: 'local', modelId: 'j' };
+const judgeSettings = (maxEsc = 1, extra: Record<string, unknown> = {}) =>
+  ({ ref, judgeModel: JUDGE_MODEL, memo: 'm', clef: limiter(1), escalations: limiter(maxEsc), ...extra });
+
+function withJudgeModel(
+  classify: () => Promise<unknown>,
+  completeSimple: (prompt: string) => unknown,
+  opts: { modelExtra?: Record<string, unknown> } = {},
+) {
+  const api = callApi(classify);
+  const sent: Array<{ state: unknown; questions: Record<string, { instructions: string }> }> = [];
+  const prompts: string[] = [];
+  const origClassify = api.models.classify;
+  api.models.classify = ((_m: unknown, req: never) => (sent.push(req), origClassify())) as never;
+  Object.assign(api, { now: () => 0, agent: async () => ({}) });
+  Object.assign(api.models, {
+    getModel: (provider: string, id: string) => ({ provider, id, ...opts.modelExtra }),
+    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
+      const prompt = r.messages[0].content;
+      prompts.push(prompt);
+      const out = await completeSimple(prompt);
+      return typeof out === 'string' ? { stopReason: 'stop', content: [{ type: 'text', text: out }] } : out;
+    },
+  });
+  return { api, sent, prompts };
+}
+
+function trackPeak(n = 1) {
+  let active = 0;
+  let peak = 0;
+  const one = limiter(n);
+  const limit: typeof one = (task) => one(async () => {
+    peak = Math.max(peak, ++active);
+    try { return await task(); } finally { active--; }
+  });
+  return { limit, peak: () => peak };
+}
+
 test('a packed request sends the context once and one question per unit; its unsure units escalate together in one judge-model request', async () => {
   const shared = { intent: 'serve the page' };
   const units = ['u0', 'u1', 'u2', 'u3'].map((id) => ({ id, shared, state: { text: id } }));
-  const sent: Array<{ state: unknown; questions: Record<string, { instructions: string }> }> = [];
   const probabilities = [0.95, 0.5, 0.6, 0.05];
-  const api = callApi(async () => ({ stopReason: 'stop', answers: Object.fromEntries(probabilities.map((p, i) => [`q${i}`, { type: 'bool', probability: p }])) }));
-  const classify = api.models.classify;
-  api.models.classify = ((_m: unknown, req: never) => (sent.push(req), classify())) as never;
-  const prompts: string[] = [];
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      prompts.push(r.messages[0].content);
-      return { stopReason: 'stop', content: [{ type: 'text', text: '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "says so"}, "q1": {"choice": "no", "confidence": 0.8, "reason": "only asserts"}}' }] };
-    },
-  });
-  let active = 0;
-  let peak = 0;
-  const one = limiter(1);
-  const escalations: typeof one = (task) => one(async () => {
-    peak = Math.max(peak, ++active);
-    try {
-      return await task();
-    } finally {
-      active--;
-    }
-  });
-  const answered = await answerItems(api as never, { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations }, units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
+  const { api, sent, prompts } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: Object.fromEntries(probabilities.map((p, i) => [`q${i}`, { type: 'bool', probability: p }])) }),
+    () => '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "says so"}, "q1": {"choice": "no", "confidence": 0.8, "reason": "only asserts"}}',
+  );
+  const esc = trackPeak(1);
+  const answered = await answerItems(api as never, judgeSettings(1, { escalations: esc.limit }), units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
   assert.equal(sent.length, 1);
   assert.deepEqual(sent[0].state, { context: shared, asks: ['Does it say why?'], items: units.map((u) => ({ id: u.id, text: u.id })) });
   assert.equal(sent[0].questions.q2.instructions, 'About items[2]: answer asks[0].');
@@ -180,25 +199,23 @@ test('a packed request sends the context once and one question per unit; its uns
   assert.equal(prompts.length, 1, 'one judge-model request for both unsure units');
   assert.equal(prompts[0].split('serve the page').length, 2, 'the shared context is sent once');
   assert.match(prompts[0], /- q0: About items\[0\] \(u1\): Does it say why\?\n  Options: yes, no\n- q1: About items\[1\] \(u2\)/);
-  assert.equal(peak, 1, 'the escalation limit holds');
+  assert.equal(esc.peak(), 1, 'the escalation limit holds');
   assert.ok(api.memos.has('m:u0+4:classifier'), 'a packed request is memoized under its first unit and size');
 });
 
 test('a question the packed reply leaves unanswered escalates on its own; a rerun reuses the packed reply', async () => {
   const shared = { diff: 'd' };
   const units = ['p0', 'p1'].map((id) => ({ id, shared, state: { promise: id } }));
-  const api = callApi(async () => ({ stopReason: 'stop', answers: {} }));
   let packedCalls = 0;
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      const alone = r.messages[0].content.startsWith('Decision:');
+  const { api } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: {} }),
+    (prompt) => {
+      const alone = prompt.startsWith('Decision:');
       packedCalls += alone ? 0 : 1;
-      return { stopReason: 'stop', content: [{ type: 'text', text: alone ? '{"choice": "no", "confidence": 0.9, "reason": "missing"}' : '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "in the diff"}}' }] };
+      return alone ? '{"choice": "no", "confidence": 0.9, "reason": "missing"}' : '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "in the diff"}}';
     },
-  });
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
+  );
+  const settings = judgeSettings();
   for (let run = 0; run < 2; run++) {
     const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
     assert.deepEqual(answered.map((a) => [a.unit.id, a.answer!.met, a.answer!.note]), [['p0', true, 'in the diff'], ['p1', false, 'missing']]);
@@ -209,23 +226,18 @@ test('a question the packed reply leaves unanswered escalates on its own; a reru
 test('eight unsure questions of one group go to the judge model as two requests of four, side by side', async () => {
   const shared = { diff: 'd' };
   const units = Array.from({ length: 8 }, (_, n) => ({ id: `p${n}`, shared, state: { part: `p${n}` } }));
-  const api = callApi(async () => ({ stopReason: 'stop', answers: {} }));
-  const prompts: string[] = [];
   let [active, peak] = [0, 0];
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      prompts.push(r.messages[0].content);
+  const { api, prompts } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: {} }),
+    async (prompt) => {
       peak = Math.max(peak, ++active);
       await new Promise((done) => setImmediate(done));
       active--;
-      const ids = [...r.messages[0].content.matchAll(/^- (q\d+):/gm)].map((m) => m[1]);
-      return { stopReason: 'stop', content: [{ type: 'text', text: JSON.stringify(Object.fromEntries(ids.map((q) => [q, { choice: 'yes', confidence: 0.9, reason: 'kept' }]))) }] };
+      const ids = [...prompt.matchAll(/^- (q\d+):/gm)].map((m) => m[1]);
+      return JSON.stringify(Object.fromEntries(ids.map((q) => [q, { choice: 'yes', confidence: 0.9, reason: 'kept' }])));
     },
-  });
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(2) };
-  const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
+  );
+  const answered = await answerItems(api as never, judgeSettings(2), units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
   assert.deepEqual(prompts.map((p) => (p.match(/^- q\d+:/gm) ?? []).length), [MAX_BATCH_QUESTIONS, MAX_BATCH_QUESTIONS]);
   assert.equal(peak, 2, 'the two sub-batches run in parallel within the escalation limit');
   assert.ok(answered.every((a) => a.answer!.met === true && a.answer!.resolver === 'j'));
@@ -234,34 +246,21 @@ test('eight unsure questions of one group go to the judge model as two requests 
 test('a batch over the judge model window splits into sub-batches that each fit; a question a reply leaves out escalates alone', async () => {
   const shared = { intent: 'serve the page' };
   const units = ['u0', 'u1', 'u2', 'u3'].map((id) => ({ id, shared, state: { text: id + 'x'.repeat(1000) } }));
-  const api = callApi(async () => ({ stopReason: 'stop', answers: Object.fromEntries(units.map((_, i) => [`c.says_why#${i}`, { type: 'bool', probability: 0.5 }])) }));
-  const prompts: string[] = [];
+  const batchPrompts: string[] = [];
   const window = 1400 - 400;
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id, contextWindow: 1400, maxTokens: 400 }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      const text = r.messages[0].content;
-      if (text.startsWith('Decision:')) return { stopReason: 'stop', content: [{ type: 'text', text: '{"choice": "no", "confidence": 0.9, "reason": "alone"}' }] };
-      prompts.push(text);
-      // The second sub-batch's reply leaves out its second question.
-      const reply = prompts.length === 1 ? '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "a"}, "q1": {"choice": "yes", "confidence": 0.9, "reason": "b"}}' : '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "c"}}';
-      return { stopReason: 'stop', content: [{ type: 'text', text: reply }] };
+  const { api } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: Object.fromEntries(units.map((_, i) => [`c.says_why#${i}`, { type: 'bool', probability: 0.5 }])) }),
+    (text) => {
+      if (text.startsWith('Decision:')) return '{"choice": "no", "confidence": 0.9, "reason": "alone"}';
+      batchPrompts.push(text);
+      return batchPrompts.length === 1 ? '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "a"}, "q1": {"choice": "yes", "confidence": 0.9, "reason": "b"}}' : '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "c"}}';
     },
-  });
-  let [active, peak] = [0, 0];
-  const one = limiter(1);
-  const escalations: typeof one = (task) => one(async () => {
-    peak = Math.max(peak, ++active);
-    try {
-      return await task();
-    } finally {
-      active--;
-    }
-  });
-  const answered = await answerItems(api as never, { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations }, units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
-  assert.equal(prompts.length, 2, 'two sub-batches, each its own request');
-  for (const p of prompts) {
+    { modelExtra: { contextWindow: 1400, maxTokens: 400 } },
+  );
+  const esc = trackPeak(1);
+  const answered = await answerItems(api as never, judgeSettings(1, { escalations: esc.limit }), units.map((u) => ({ unit: u, checks })), BACKGROUND_CONTEXT);
+  assert.equal(batchPrompts.length, 2, 'two sub-batches, each its own request');
+  for (const p of batchPrompts) {
     assert.ok(p.length / 3 <= window, 'each sub-batch fits the window');
     assert.equal(p.split('serve the page').length, 2, 'the shared context is sent once per sub-batch');
   }
@@ -269,78 +268,58 @@ test('a batch over the judge model window splits into sub-batches that each fit;
   const key = (ids: string[]) => `m:escalation:${createHash('sha256').update(ids.map((id) => `${id}:c.says_why`).join('\n')).digest('hex').slice(0, 16)}`;
   assert.ok(api.memos.has(key(['u0', 'u1'])) && api.memos.has(key(['u2', 'u3'])), 'each sub-batch is memoized under its own questions');
   assert.deepEqual([...api.memos.keys()].filter((k) => k.startsWith('decision:m:')), ['decision:m:u3:c.says_why'], 'only the left-out question is asked alone');
-  assert.equal(peak, 1, 'a left-out question waits for its own slot');
+  assert.equal(esc.peak(), 1, 'a left-out question waits for its own slot');
 });
 
 test('a check with decisionModel false never reaches the decision model and is escalated with the group\'s other unsure questions', async () => {
   const shared = { ci: 'ci=success' };
   const units = ['f0', 'f1'].map((id) => ({ id, shared, state: { finding: id } }));
   const contra = { id: 'c.contradicted', question: { type: 'bool' as const, instructions: 'Does the code contradict it?', pass: ['no' as const] }, decisionModel: false as const };
-  const sent: Array<{ questions: Record<string, { instructions: string }> }> = [];
-  // Clef is sure about f0's says_why and unsure about f1's.
-  const api = callApi(async () => ({ stopReason: 'stop', answers: { q0: { type: 'bool', probability: 0.95 }, q1: { type: 'bool', probability: 0.5 } } }));
-  const classify = api.models.classify;
-  api.models.classify = ((_m: unknown, req: never) => (sent.push(req), classify())) as never;
-  const prompts: string[] = [];
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      prompts.push(r.messages[0].content);
-      const reply = { q0: { choice: 'no', confidence: 0.9, reason: 'consistent' }, q1: { choice: 'yes', confidence: 0.9, reason: 'says so' }, q2: { choice: 'yes', confidence: 0.9, reason: 'line 47 gives 0' } };
-      return { stopReason: 'stop', content: [{ type: 'text', text: JSON.stringify(reply) }] };
-    },
-  });
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
+  const { api, sent, prompts } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: { q0: { type: 'bool', probability: 0.95 }, q1: { type: 'bool', probability: 0.5 } } }),
+    () => JSON.stringify({ q0: { choice: 'no', confidence: 0.9, reason: 'consistent' }, q1: { choice: 'yes', confidence: 0.9, reason: 'says so' }, q2: { choice: 'yes', confidence: 0.9, reason: 'line 47 gives 0' } }),
+  );
+  const settings = judgeSettings();
   const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks: [...checks, contra] })), BACKGROUND_CONTEXT);
   assert.deepEqual(sent.map((r) => Object.values(r.questions).map((q) => q.instructions)), [['About items[0]: answer asks[0].', 'About items[1]: answer asks[0].']]);
   assert.equal(prompts.length, 1, 'both contradicted questions and the unsure says_why go in one judge-model request');
   assert.deepEqual(answered.map((a) => [a.unit.id, a.check.id, a.answer!.met, a.answer!.resolver]), [
     ['f0', 'c.says_why', true, 'clef'], ['f0', 'c.contradicted', true, 'j'], ['f1', 'c.says_why', true, 'j'], ['f1', 'c.contradicted', false, 'j'],
   ]);
-  const only = callApi(async () => assert.fail('a group of decisionModel-false checks sends the decision model nothing'));
-  Object.assign(only, { now: () => 0, agent: async () => ({}) });
-  Object.assign(only.models, { getModel: (provider: string, id: string) => ({ provider, id }), completeSimple: async () => ({ stopReason: 'stop', content: [{ type: 'text', text: '{"choice": "no", "confidence": 0.9, "reason": "fine"}' }] }) });
+  const { api: only } = withJudgeModel(
+    async () => assert.fail('a group of decisionModel-false checks sends the decision model nothing'),
+    () => '{"choice": "no", "confidence": 0.9, "reason": "fine"}',
+  );
   await answerItems(only as never, settings, [{ unit: { id: 'lone', state: { finding: 'x' } }, checks: [contra] }], BACKGROUND_CONTEXT);
   assert.equal(only.calls(), 0);
 });
 
-// A pass-only pitfall: the item holds on "no", and only a confident "no" from the decision model stands.
 const contradicts = { id: 'c.self', question: { type: 'choice' as const, instructions: 'Does any figure conflict?', options: { yes: 'Two passages differ.', no: 'They agree.' } }, pass: ['no'], decisionModel: PASS_ONLY };
 
-// An api whose decision model answers each packed question with `noMass` (the probability of "no") and whose judge model answers
-// every question it is sent with `choice`, counting requests and the most in flight at once.
 function passOnlyApi(noMass: number[], choice: string) {
-  const api = callApi(async () => ({ stopReason: 'stop', answers: Object.fromEntries(noMass.map((p, i) => [`q${i}`, { type: 'choice', probabilities: { yes: 1 - p, no: p } }])) }));
   const seen = { prompts: [] as string[], active: 0, peak: 0 };
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      const prompt = r.messages[0].content;
+  const { api } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: Object.fromEntries(noMass.map((p, i) => [`q${i}`, { type: 'choice', probabilities: { yes: 1 - p, no: p } }])) }),
+    async (prompt) => {
       seen.prompts.push(prompt);
       seen.peak = Math.max(seen.peak, ++seen.active);
       await new Promise((res) => setImmediate(res));
       seen.active--;
       const n = (prompt.match(/^- q\d+:/gm) ?? []).length;
       const one = { choice, confidence: 0.9, reason: `the judge says ${choice}` };
-      const text = n ? JSON.stringify(Object.fromEntries(Array.from({ length: n }, (_, i) => [`q${i}`, one]))) : JSON.stringify(one);
-      return { stopReason: 'stop', content: [{ type: 'text', text }] };
+      return n ? JSON.stringify(Object.fromEntries(Array.from({ length: n }, (_, i) => [`q${i}`, one]))) : JSON.stringify(one);
     },
-  });
+  );
   return { api, seen };
 }
 
+const reportUnits = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `u${i}`, shared: { request: 'r' }, state: { report: `u${i}` } }));
+
 test('a pass-only check keeps a confident pass from the decision model; a confident fail and an unsure answer go to the judge model, whose answer and reason stand', async () => {
-  const shared = { request: 'r' };
-  const units = ['u0', 'u1', 'u2'].map((id) => ({ id, shared, state: { report: id } }));
   const { api, seen } = passOnlyApi([0.95, 0.03, 0.5], 'no');
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
-  const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks: [contradicts] })), BACKGROUND_CONTEXT);
+  const answered = await answerItems(api as never, judgeSettings(), reportUnits(3).map((u) => ({ unit: u, checks: [contradicts] })), BACKGROUND_CONTEXT);
   assert.deepEqual(answered.map((a) => [a.unit.id, a.answer!.met, a.answer!.resolver, a.answer!.note]), [
-    ['u0', true, 'clef', undefined],
-    ['u1', true, 'j', 'the judge says no'],
-    ['u2', true, 'j', 'the judge says no'],
+    ['u0', true, 'clef', undefined], ['u1', true, 'j', 'the judge says no'], ['u2', true, 'j', 'the judge says no'],
   ]);
   assert.equal(seen.prompts.length, 1, 'the two escalations go in one judge-model request');
 });
@@ -348,35 +327,27 @@ test('a pass-only check keeps a confident pass from the decision model; a confid
 test('a confident fail stands on a check without the option and escalates on a pass-only one, asked of the same unit', async () => {
   const plain = { ...contradicts, id: 'c.plain', decisionModel: undefined };
   const { api, seen } = passOnlyApi([0.02, 0.02], 'yes');
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
-  const answered = await answerItems(api as never, settings, [{ unit: { id: 'r', state: { report: 'x' } }, checks: [plain, contradicts] }], BACKGROUND_CONTEXT);
+  const answered = await answerItems(api as never, judgeSettings(), [{ unit: { id: 'r', state: { report: 'x' } }, checks: [plain, contradicts] }], BACKGROUND_CONTEXT);
   assert.deepEqual(answered.map((a) => [a.check.id, a.answer!.met, a.answer!.resolver, a.answer!.note]), [
-    ['c.plain', false, 'clef', undefined],
-    ['c.self', false, 'j', 'the judge says yes'],
+    ['c.plain', false, 'clef', undefined], ['c.self', false, 'j', 'the judge says yes'],
   ]);
   assert.equal(seen.prompts.length, 1);
 });
 
 test('a confident-only check keeps the decision model\'s confident pass and fail, and an unsure item holds without a judge-model call', async () => {
   const style = { ...contradicts, id: 'c.style', decisionModel: CONFIDENT_ONLY };
-  const units = ['u0', 'u1', 'u2'].map((id) => ({ id, shared: { request: 'r' }, state: { report: id } }));
   const { api, seen } = passOnlyApi([0.95, 0.03, 0.5], 'yes');
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
-  const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks: [style] })), BACKGROUND_CONTEXT);
+  const answered = await answerItems(api as never, judgeSettings(), reportUnits(3).map((u) => ({ unit: u, checks: [style] })), BACKGROUND_CONTEXT);
   assert.deepEqual(answered.map((a) => [a.unit.id, a.answer!.met, a.answer!.resolver, a.answer!.cause]), [
-    ['u0', true, 'clef', undefined],
-    ['u1', false, 'clef', undefined],
-    ['u2', true, 'clef', undefined],
+    ['u0', true, 'clef', undefined], ['u1', false, 'clef', undefined], ['u2', true, 'clef', undefined],
   ]);
   assert.equal(seen.prompts.length, 0);
 });
 
 test('many confident fails on a pass-only check escalate in sub-batches within the escalation limit', async () => {
-  const shared = { request: 'r' };
-  const units = Array.from({ length: 9 }, (_, i) => ({ id: `u${i}`, shared, state: { report: `u${i}` } }));
+  const units = reportUnits(9);
   const { api, seen } = passOnlyApi(units.map(() => 0.01), 'yes');
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(2) };
-  const answered = await answerItems(api as never, settings, units.map((u) => ({ unit: u, checks: [contradicts] })), BACKGROUND_CONTEXT);
+  const answered = await answerItems(api as never, judgeSettings(2), units.map((u) => ({ unit: u, checks: [contradicts] })), BACKGROUND_CONTEXT);
   assert.ok(answered.every((a) => a.answer!.resolver === 'j' && a.answer!.met === false));
   assert.equal(seen.prompts.length, Math.ceil(units.length / MAX_BATCH_QUESTIONS));
   assert.ok(seen.peak <= 2, `at most two judge-model requests at once, saw ${seen.peak}`);
@@ -385,8 +356,7 @@ test('many confident fails on a pass-only check escalate in sub-batches within t
 test('a pass-only item is never failed on the decision model alone: with no judge model answer it stays undecided', async () => {
   const { api } = passOnlyApi([0.01], 'yes');
   Object.assign(api.models, { getModel: () => undefined });
-  const settings = { ref, judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1) };
-  const [a] = await answerItems(api as never, settings, [{ unit: { id: 'r', state: { report: 'x' } }, checks: [contradicts] }], BACKGROUND_CONTEXT);
+  const [a] = await answerItems(api as never, judgeSettings(), [{ unit: { id: 'r', state: { report: 'x' } }, checks: [contradicts] }], BACKGROUND_CONTEXT);
   assert.deepEqual([a.answer!.met, a.answer!.resolver], [null, 'none']);
 });
 
@@ -410,21 +380,18 @@ test('a limiter runs at most n tasks at once and starts the next as one ends', a
 test('a transient askBatch error is not memoized: a retry calls the judge model again', async () => {
   const shared = { diff: 'd' };
   const units = ['p0', 'p1'].map((id) => ({ id, shared, state: { promise: id } }));
-  const api = callApi(async () => ({ stopReason: 'stop', answers: {} }));
   let batchCalls = 0;
   let fail = true;
-  Object.assign(api, { now: () => 0, agent: async () => ({}) });
-  Object.assign(api.models, {
-    getModel: (provider: string, id: string) => ({ provider, id }),
-    completeSimple: async (_m: unknown, r: { messages: Array<{ content: string }> }) => {
-      const alone = r.messages[0].content.startsWith('Decision:');
-      if (!alone) batchCalls++;
+  const { api } = withJudgeModel(
+    async () => ({ stopReason: 'stop', answers: {} }),
+    (prompt) => {
+      if (!prompt.startsWith('Decision:')) batchCalls++;
       if (fail) return { stopReason: 'error', errorMessage: '503 busy', content: [] };
-      return { stopReason: 'stop', content: [{ type: 'text', text: '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "ok"}, "q1": {"choice": "yes", "confidence": 0.9, "reason": "ok"}}' }] };
+      return '{"q0": {"choice": "yes", "confidence": 0.9, "reason": "ok"}, "q1": {"choice": "yes", "confidence": 0.9, "reason": "ok"}}';
     },
-  });
+  );
   const retry = { sleep: async () => {}, random: () => 0, log: () => {} };
-  const settings = { judgeModel: { provider: 'local', modelId: 'j' }, memo: 'm', clef: limiter(1), escalations: limiter(1), retry };
+  const settings = { judgeModel: JUDGE_MODEL, memo: 'm', clef: limiter(1), escalations: limiter(1), retry };
   const pending = units.map((unit, i) => ({ i, unit, check: checks[0] }));
   const key = batchKey('m', pending);
 

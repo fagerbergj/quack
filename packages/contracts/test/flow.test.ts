@@ -1,36 +1,27 @@
 import assert from 'node:assert/strict';
 import { manifest as judgeManifest } from '@quack/judge';
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { fileURLToPath } from 'node:url';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { answerQuestion, Approvals, Artifacts, pendingApprovals, pendingQuestions, Questions, resolveApproval, SessionTitle } from '@quack/sdk';
-import { buildModels, openSession, parseDeployment } from '@quack/session';
+import { tempDirs } from '@quack/sdk/testing';
 import { readSession } from '@quack/eval';
 import type { Inputs } from '@quack/judge';
 import { contractRecordOf, contractsSessionExtensions, manifest, specInputs, type ContractSpec } from '../src/index.ts';
 import { lastReviewBlock, reviewReason } from '../src/reason.ts';
 import { scheduleSpecV1, scheduleSpecV2, settingsSpec, SLEEPER_PAGE } from './fixtures.ts';
+import { copyRepoFiles, msgText as text, openStubSession, toolCall as call, watchFirst as first, type Msgs, type Step, type StubSession as Open } from './helpers.ts';
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), '../../..');
-const dirs: string[] = [];
-after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
-type Msgs = { messages: Array<{ content: unknown }> };
-type Step = (c: Msgs) => ReturnType<typeof fauxAssistantMessage>;
-const call = (name: string, args: Record<string, unknown>): Step => () => fauxAssistantMessage(fauxToolCall(name, args as never), { stopReason: 'toolUse' });
-const text = (c: Msgs) => { const m = c.messages.at(-1)!.content; return typeof m === 'string' ? m : (m as Array<{ text?: string }>).map((p) => p.text ?? '').join(''); };
 const refIn = (c: Msgs) => /ref "([^"]+)"/.exec(text(c))?.[1] ?? assert.fail(`no ref in: ${text(c)}`);
 const write = (spec: () => ContractSpec): Step => (c) => call('write', { path: 'artifacts/spec.json', content: JSON.stringify(spec(), null, 2) })(c);
 const jf = { kind: 'person', name: 'jf' } as const;
 
-// A stub model: judge questions ("Decision: ..." or batched "Evidence: ...") get `judge.says` ("yes" unless a test sets it), except the pitfall
-// questions, and are counted in `judge.asked`; everything else follows the script in order. With `held` set, a judge answer waits for it,
-// and `asking` hears the first question that waits.
 const judge = { says: 'yes', asked: 0, held: undefined as Promise<void> | undefined, asking: undefined as (() => void) | undefined };
 const held = (reply: ReturnType<typeof judgeReply>) => (reply && judge.held ? (judge.asking?.(), judge.held.then(() => reply)) : reply);
 const judgeReply = (p: string) => {
@@ -41,36 +32,14 @@ const judgeReply = (p: string) => {
   return undefined;
 };
 async function open(script: Step[], maxRevisions = 2, inputs?: ReturnType<typeof specInputs>, reopen?: string) {
-  const faux = fauxProvider({ models: [{ id: 'stub' }] });
   const queue = [...script];
-  faux.setResponses(Array.from({ length: 80 }, () => (c: Msgs) => held(judgeReply(text(c))) ?? queue.shift()!(c)));
-  const models = buildModels(parseDeployment({ defaultModel: 'unused/m', providers: { unused: { baseUrl: 'http://127.0.0.1:1/v1', models: { m: { contextWindow: 8192, maxTokens: 1024 } } } } }));
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const dir = reopen ?? (await mkdtemp(join(tmpdir(), 'quack-contracts-')));
-  dirs.push(dir);
-  // Before the open: a reopened session resumes its run at once, and a judge reading a file mid-copy finds no line to cite.
-  for (const f of ['packages/sleeper/src/service.ts', 'packages/web/src/extensions/sleeper/api.ts']) {
-    await mkdir(dirname(join(dir, 'workspace', f)), { recursive: true });
-    await cp(join(repo, f), join(dir, 'workspace', f));
-  }
-  return openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, ...(await judgeManifest.session!({ maxRevisions }, {}, [])), ...contractsSessionExtensions(inputs)] } });
-}
-type Open = Awaited<ReturnType<typeof open>>;
-
-// Resolves with the first value `pick` finds in the document; touching it first lets it be watched before anything has written it.
-async function first<D extends typeof Questions | typeof Approvals, T>(s: Open, def: D, pick: (v: unknown) => T | undefined): Promise<T> {
-  await s.root.commit(async (tx) => { await tx.doc(def as never, s.root.id); }, ctx);
-  const watch = (await s.harness.watchDoc(def as never, s.root.id, ctx))!;
-  try {
-    return await new Promise<T>((resolve) => {
-      const hit = () => pick(watch.value);
-      if (hit() !== undefined) return resolve(hit()!);
-      watch.start(async () => { if (hit() !== undefined) resolve(hit()!); });
-    });
-  } finally {
-    await watch.stop();
-  }
+  const dir = reopen ?? dirs.make('quack-contracts-');
+  await copyRepoFiles(join(dir, 'workspace'), ['packages/sleeper/src/service.ts', 'packages/web/src/extensions/sleeper/api.ts']);
+  return openStubSession({
+    dir,
+    replies: Array.from({ length: 80 }, () => (c: Msgs) => held(judgeReply(text(c))) ?? queue.shift()!(c)),
+    extensions: [CodingTools, ...(await judgeManifest.session!({ maxRevisions }, {}, [])), ...contractsSessionExtensions(inputs)],
+  });
 }
 const nextQuestion = (s: Open, seen: string[] = []) => first(s, Questions, (v) => {
   const fresh = pendingQuestions(v as never).filter((q) => !seen.includes(q.id));

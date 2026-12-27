@@ -1,31 +1,32 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { escapeTerm } from '@quack/sdk';
+import { createJsonClient, listenServer, tempDirs } from '@quack/sdk/testing';
 import { createCatalog, fileJournal, sessionsApi, sqliteCatalog, type Caller, type CatalogEvent, type SessionsApiDeps } from '../src/index.ts';
 
 const T0 = Date.parse('2026-11-01T00:00:00Z');
+const dirs = tempDirs();
 const cleanups: Array<() => Promise<unknown>> = [];
-afterEach(async () => { for (const c of cleanups.splice(0).reverse()) await c(); });
+afterEach(async () => {
+  for (const c of cleanups.splice(0).reverse()) await c();
+  dirs.cleanup();
+});
 
 const deps = { waits: {} as Record<string, { since: number; ahead: number; provider: string; error?: string }>, refuse: undefined as string | undefined, answered: [] as unknown[], sessionSays: true as Awaited<ReturnType<SessionsApiDeps['answer']>> };
 let base = '';
+let http: ReturnType<typeof createJsonClient>;
 let catalog: ReturnType<typeof createCatalog>;
 let route: ReturnType<typeof sessionsApi>;
-// A fake clock for the change stream: a timer runs only when a test fires it.
 const timers = new Set<{ fn: () => void; ms: number }>();
 const fire = (ms: number) => [...timers].filter((t) => t.ms === ms).forEach((t) => (timers.delete(t), t.fn()));
 
 const ev = (seq: number, type: string, data: unknown, id = `${type}:${seq}`) => ({ seq, id, at: T0 + seq * 1000, type, data }) as CatalogEvent;
+const k = (key: string) => encodeURIComponent(key);
 
-// Each test gets its own catalog: several write to it (rename, resolve, delete).
 beforeEach(async () => {
   Object.assign(deps, { waits: {}, refuse: undefined, answered: [], sessionSays: true });
-  const dir = await mkdtemp(join(tmpdir(), 'quack-sessions-api-'));
+  const dir = dirs.make('quack-sessions-api-');
   const store = sqliteCatalog(join(dir, 'c.sqlite'), { currency: 'USD' });
   let n = 0;
   catalog = createCatalog({ store, journal: fileJournal(join(dir, 'journal')), now: () => T0 + 99_000, newId: () => `r${++n}`, log: () => {} });
@@ -38,14 +39,13 @@ beforeEach(async () => {
   };
   timers.clear();
   route = sessionsApi(catalog, api);
-  // The listener in front names the caller; tests pass it in a header.
-  const server = createServer((req, res) => {
+  const srv = await listenServer((req, res) => {
     const caller = JSON.parse(String(req.headers['x-caller'] ?? '{"kind":"person","id":"jason"}')) as Caller;
     void route(req, res, caller).then((hit) => { if (!hit) res.writeHead(418).end(); });
   });
-  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  cleanups.push(async () => { route.stop(); await new Promise((r) => server.close(r)); await store.close(); await rm(dir, { recursive: true, force: true }); });
+  base = srv.url;
+  http = createJsonClient(base);
+  cleanups.push(async () => { route.stop(); await srv.close(); await store.close(); });
   for (const [i, key] of ['sleeper:platinum:1', 'sleeper:platinum:2', 'review:monorepo'].entries()) {
     await catalog.publish(key, [
       ev(1, 'session.created', { agent: 'quack', createdAt: T0 + i }), ev(2, 'title.set', { title: `Title ${i}` }),
@@ -58,25 +58,21 @@ beforeEach(async () => {
 });
 
 const call = async (method: string, path: string, opts: { body?: unknown; caller?: Caller; type?: string; headers?: Record<string, string> } = {}) => {
-  const res = await fetch(base + path, {
-    method,
-    headers: {
-      ...(opts.caller && { 'x-caller': JSON.stringify(opts.caller) }),
-      ...(opts.body !== undefined && { 'content-type': opts.type ?? 'application/json' }),
-      ...opts.headers,
-    },
-    ...(opts.body !== undefined && { body: typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body) }),
-  });
+  const hdrs: Record<string, string> = {
+    ...(opts.caller && { 'x-caller': JSON.stringify(opts.caller) }),
+    ...(opts.type && { 'content-type': opts.type }),
+    ...opts.headers,
+  };
+  const r = await http.req<Record<string, unknown> & { detail?: string; code?: string }>(method, path, opts.body, hdrs);
   return {
-    status: res.status,
-    type: res.headers.get('content-type'),
-    wwwAuthenticate: res.headers.get('www-authenticate'),
-    etag: res.headers.get('etag'),
-    idempotencyReplayed: res.headers.get('idempotency-replayed'),
-    body: (await res.json()) as Record<string, unknown> & { detail?: string; code?: string },
+    status: r.status,
+    type: r.headers.get('content-type'),
+    wwwAuthenticate: r.headers.get('www-authenticate'),
+    etag: r.headers.get('etag'),
+    idempotencyReplayed: r.headers.get('idempotency-replayed'),
+    body: r.json,
   };
 };
-const k = (key: string) => encodeURIComponent(key);
 
 test('the session list is one keyset page of v8 rows: Money as a decimal string, RFC 3339 dates', async () => {
   const first = await call('GET', '/sessions?pageSize=2&orderBy=createdAt');
@@ -101,13 +97,13 @@ test('a stopped session waiting to retry its model endpoint carries that wait; a
   await catalog.stopped('review:monorepo');
   await catalog.stopped('sleeper:platinum:1');
   const list = (await call('GET', '/sessions')).body.sessions as Array<{ key: string; state: string; waiting?: unknown }>;
-  assert.deepEqual([...list].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((r) => [r.key, r.state, r.waiting]), [['review:monorepo', 'stopped', retrying], ['sleeper:platinum:1', 'stopped', undefined], ['sleeper:platinum:2', 'idle', undefined]]);
+  assert.deepEqual([...list].sort((a, b) => a.key.localeCompare(b.key)).map((r) => [r.key, r.state, r.waiting]), [['review:monorepo', 'stopped', retrying], ['sleeper:platinum:1', 'stopped', undefined], ['sleeper:platinum:2', 'idle', undefined]]);
 });
 
 test('a running session queued for a model slot carries its wait; an idle one never does', async () => {
   deps.waits = { 'review:monorepo': { since: 5, ahead: 1, provider: 'local' }, 'sleeper:platinum:1': { since: 5, ahead: 0, provider: 'local' } };
   const list = (await call('GET', '/sessions')).body.sessions as Array<{ key: string; waiting?: unknown }>;
-  assert.deepEqual([...list].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((r) => [r.key, r.waiting]), [['review:monorepo', { since: 5, ahead: 1, provider: 'local' }], ['sleeper:platinum:1', undefined], ['sleeper:platinum:2', undefined]]);
+  assert.deepEqual([...list].sort((a, b) => a.key.localeCompare(b.key)).map((r) => [r.key, r.waiting]), [['review:monorepo', { since: 5, ahead: 1, provider: 'local' }], ['sleeper:platinum:1', undefined], ['sleeper:platinum:2', undefined]]);
   assert.deepEqual((await call('GET', '/sessions/review:monorepo')).body.waiting, { since: 5, ahead: 1, provider: 'local' });
 });
 
@@ -128,8 +124,7 @@ test('a session credential reaches its own key, and a cross-session list only wi
   for (const path of ['/sessions', '/asks', '/artifacts']) assert.equal((await call('GET', path, { caller: own })).status, 404, path);
   assert.equal((await call('GET', '/asks', { caller: { ...own, crossSession: true } })).status, 200);
   const deniedWrite = await call('PATCH', `/sessions/${k('review:monorepo')}`, { caller: own, body: { title: 'x' } });
-  assert.equal(deniedWrite.status, 401, 'never a write');
-  assert.equal(deniedWrite.wwwAuthenticate, 'Bearer');
+  assert.deepEqual([deniedWrite.status, deniedWrite.wwwAuthenticate], [401, 'Bearer']);
   assert.equal((await call('GET', '/sessions/bad%20key')).status, 400);
   assert.equal((await call('GET', `/sessions/${k('nope:1')}`)).status, 404);
 });
@@ -145,8 +140,7 @@ test('PATCH renames, archives and unarchives, and refuses exactly as the contrac
   const restored = await call('PATCH', path, { body: { title: ' ', state: 'stopped' } });
   assert.deepEqual([restored.body.title, restored.body.state], ['Title 0', 'stopped']);
   const running = `/sessions/${k('review:monorepo')}`;
-  const refused = await call('PATCH', running, { body: { title: 'Never', state: 'archived' } });
-  assert.equal(refused.status, 409);
+  assert.equal((await call('PATCH', running, { body: { title: 'Never', state: 'archived' } })).status, 409);
   assert.equal((await call('GET', running)).body.title, 'Title 2', 'a refused archive changes nothing');
   assert.equal((await call('PATCH', `/sessions/${k('nope:1')}`, { body: { title: 'x' } })).status, 404);
 });
@@ -160,14 +154,13 @@ test('asks: the needs-you list, one ask, and a nested resolution filled from the
   assert.equal((await call('PATCH', path, { body: { resolution: { choice: 'approve', by: { kind: 'person', id: 'mallory' } } } })).status, 400, 'by comes from the credential');
   deps.sessionSays = false;
   const answered = await call('PATCH', path, { body: { resolution: { choice: 'approve' } } });
-  assert.deepEqual([answered.status, answered.body.detail], [409, 'the ask is already answered'], 'the session holds it answered');
+  assert.deepEqual([answered.status, answered.body.detail], [409, 'the ask is already answered']);
   deps.sessionSays = true;
   const done = await call('PATCH', path, { body: { resolution: { choice: 'approve', reason: 'fine' } } });
-  assert.equal(done.status, 200);
-  assert.deepEqual([done.body.state, done.body.resolution, done.body.toolCall], ['resolved', { by: { kind: 'person', id: 'jason' }, choice: 'approve', reason: 'fine' }, { tool: 'merge', args: { pr: 1 } }]);
+  assert.deepEqual([done.status, done.body.state, done.body.resolution, done.body.toolCall], [200, 'resolved', { by: { kind: 'person', id: 'jason' }, choice: 'approve', reason: 'fine' }, { tool: 'merge', args: { pr: 1 } }]);
   assert.deepEqual(deps.answered.at(-1), { by: { kind: 'person', id: 'jason' }, choice: 'approve', reason: 'fine' });
   const late = await call('PATCH', path, { body: { resolution: { choice: 'reject' } } });
-  assert.deepEqual([late.status, late.body.detail], [409, 'the ask is resolved'], 'not pending any more');
+  assert.deepEqual([late.status, late.body.detail], [409, 'the ask is resolved']);
   assert.equal((await call('GET', `/sessions/${k('review:monorepo')}/asks/nope`)).status, 404);
 });
 
@@ -193,8 +186,7 @@ test('a late answer to an ask the session withdrew, or the catalog cancelled, sa
   await catalog.publish('review:monorepo', [ev(8, 'ask.cancelled', { id: 'a-1', run: 1 })]);
   const asked = deps.answered.length;
   const cancelled = await call('PATCH', path, { body: { resolution: { choice: 'approve' } } });
-  assert.deepEqual([cancelled.status, cancelled.body.detail], [409, 'the request was withdrawn: the session is no longer waiting for it']);
-  assert.equal(deps.answered.length, asked, 'a cancelled ask is not handed to the session');
+  assert.deepEqual([cancelled.status, cancelled.body.detail, deps.answered.length], [409, 'the request was withdrawn: the session is no longer waiting for it', asked]);
 });
 
 test('artifacts: the per-session list carries content and deliveries, the cross-session list metadata; ordered by sealedAt', async () => {
@@ -207,18 +199,16 @@ test('artifacts: the per-session list carries content and deliveries, the cross-
   assert.equal((all.body.artifacts as unknown[]).length, 3);
   assert.ok((all.body.artifacts as Array<Record<string, unknown>>).every((a) => !('content' in a)));
   for (const order of ['createdAt', 'lastActivity', 'oldestAskAt']) {
-    assert.equal((await call('GET', `/artifacts?orderBy=${order}`)).status, 400, `artifacts order only by sealedAt, not ${order}`);
-    assert.equal((await call('GET', `/sessions/${k('sleeper:platinum:1')}/artifacts?orderBy=${order}`)).status, 400, `per session too, not ${order}`);
+    assert.equal((await call('GET', `/artifacts?orderBy=${order}`)).status, 400);
+    assert.equal((await call('GET', `/sessions/${k('sleeper:platinum:1')}/artifacts?orderBy=${order}`)).status, 400);
   }
-  assert.equal((await call('GET', '/asks?orderBy=sealedAt')).status, 400, 'asks order only by createdAt');
+  assert.equal((await call('GET', '/asks?orderBy=sealedAt')).status, 400);
 });
 
 test('artifacts summary mode omits content and reports UTF-8 bytes; single-artifact routes return latest or specific version', async () => {
   const key = 'sleeper:platinum:1';
   const body2 = 'héllo world';
-  await catalog.publish(key, [
-    ev(6, 'artifact.sealed', { kind: 'sleeper.cards', version: 2, hash: 'h2', content: body2, summary: 'Updated lineup' }),
-  ]);
+  await catalog.publish(key, [ev(6, 'artifact.sealed', { kind: 'sleeper.cards', version: 2, hash: 'h2', content: body2, summary: 'Updated lineup' })]);
 
   const bySummary = await call('GET', `/sessions/${k(key)}/artifacts?summary=true`);
   const byInclude = await call('GET', `/sessions/${k(key)}/artifacts?includeContent=false`);
@@ -227,13 +217,8 @@ test('artifacts summary mode omits content and reports UTF-8 bytes; single-artif
   const rows = bySummary.body.artifacts as Array<Record<string, unknown>>;
   assert.equal(rows.length, 2);
   assert.ok(rows.every((a) => !('content' in a)));
-  const v2 = rows.find((a) => a.version === 2)!;
-  assert.deepEqual(v2, {
-    session: key, kind: 'sleeper.cards', version: 2, hash: 'h2', bytes: Buffer.byteLength(body2, 'utf8'),
-    sealedAt: '2026-11-01T00:00:06.000Z', summary: 'Updated lineup',
-  });
+  assert.deepEqual(rows.find((a) => a.version === 2), { session: key, kind: 'sleeper.cards', version: 2, hash: 'h2', bytes: Buffer.byteLength(body2, 'utf8'), sealedAt: '2026-11-01T00:00:06.000Z', summary: 'Updated lineup' });
 
-  // Explicit opt-in returns content again, and invalid or contradictory booleans answer 400.
   const full = await call('GET', `/sessions/${k(key)}/artifacts?includeContent=true`);
   assert.ok((full.body.artifacts as Array<Record<string, unknown>>).every((a) => typeof a.content === 'string'));
   for (const q of ['summary=maybe', 'includeContent=nope', 'summary=true&includeContent=true']) {
@@ -241,13 +226,11 @@ test('artifacts summary mode omits content and reports UTF-8 bytes; single-artif
     assert.deepEqual([bad.status, bad.type], [400, 'application/problem+json'], q);
   }
 
-  // Latest and version-pinned single-artifact GET routes return full content.
   const latest = await call('GET', `/sessions/${k(key)}/artifacts/sleeper.cards`);
   assert.deepEqual([latest.status, latest.body.version, latest.body.content], [200, 2, body2]);
   const v1 = await call('GET', `/sessions/${k(key)}/artifacts/sleeper.cards/1`);
   assert.deepEqual([v1.status, v1.body.version, v1.body.content], [200, 1, 'body 0']);
 
-  // Missing artifacts, sessions, bad versions, and cross-session reads answer 404 or 400 problem+json.
   for (const missing of [`/sessions/${k(key)}/artifacts/no.such`, `/sessions/${k(key)}/artifacts/sleeper.cards/99`, `/sessions/${k('nope:1')}/artifacts/sleeper.cards`]) {
     const r = await call('GET', missing);
     assert.deepEqual([r.status, r.type], [404, 'application/problem+json'], missing);
@@ -264,9 +247,10 @@ test('artifacts summary mode omits content and reports UTF-8 bytes; single-artif
 test('DELETE removes the session once its directory is gone, and is refused while it works', async () => {
   const path = `/sessions/${k('sleeper:platinum:2')}`;
   deps.refuse = 'is running';
-  assert.deepEqual([(await call('DELETE', path)).status], [409]);
+  assert.equal((await call('DELETE', path)).status, 409);
   deps.refuse = undefined;
-  assert.deepEqual(await call('DELETE', path).then((r) => [r.status, r.body]), [200, { key: 'sleeper:platinum:2' }]);
+  const del = await call('DELETE', path);
+  assert.deepEqual([del.status, del.body], [200, { key: 'sleeper:platinum:2' }]);
   assert.equal((await call('GET', path)).status, 404);
   assert.equal((await call('DELETE', path)).status, 404);
 });
@@ -289,10 +273,9 @@ test('the change stream says hello with the build, then sends a burst of writes 
   fire(250);
   assert.equal(await readUntil(reader, /\n\n$/), `event: changed\ndata: ${JSON.stringify({ keys: ['sleeper:platinum:1', 'review:monorepo'] })}\n\n`);
   fire(15_000);
-  assert.equal(await readUntil(reader, /\n\n$/), ': keepalive\n\n', 'nothing more was sent for the burst');
+  assert.equal(await readUntil(reader, /\n\n$/), ': keepalive\n\n');
   route.stop();
-  assert.equal((await reader.read()).done, true);
-  assert.equal(timers.size, 0, 'a stopped stream leaves no timer');
+  assert.deepEqual([(await reader.read()).done, timers.size], [true, 0]);
 });
 
 test('the change stream reads as the session list: a session credential needs the cross-session grant', async () => {
@@ -309,59 +292,26 @@ test('GET /sessions/:key emits ETag and PATCH /sessions/:key enforces optional I
   assert.equal(get1.status, 200);
   assert.ok(get1.etag && get1.etag.startsWith('W/"'));
 
-  // Stale If-Match returns 412 problem+json without modifying the session.
-  const stale = await call('PATCH', path, {
-    body: { title: 'Should Not Apply' },
-    headers: { 'if-match': 'W/"outdated"' },
-  });
-  assert.equal(stale.status, 412);
-  assert.equal(stale.type, 'application/problem+json');
-  assert.equal(stale.body.code, 'precondition_failed');
-  assert.equal((await call('GET', path)).body.title, 'Title 0');
+  const stale = await call('PATCH', path, { body: { title: 'Should Not Apply' }, headers: { 'if-match': 'W/"outdated"' } });
+  assert.deepEqual([stale.status, stale.type, stale.body.code, (await call('GET', path)).body.title], [412, 'application/problem+json', 'precondition_failed', 'Title 0']);
 
-  // Matching If-Match succeeds and returns an updated ETag.
-  const ok = await call('PATCH', path, {
-    body: { title: 'Updated' },
-    headers: { 'if-match': get1.etag },
-  });
-  assert.equal(ok.status, 200);
-  assert.equal(ok.body.title, 'Updated');
+  const ok = await call('PATCH', path, { body: { title: 'Updated' }, headers: { 'if-match': get1.etag } });
+  assert.deepEqual([ok.status, ok.body.title], [200, 'Updated']);
   assert.ok(ok.etag && ok.etag !== get1.etag);
 
-  // Previous ETag is now stale (412), while wildcard * succeeds.
   assert.equal((await call('PATCH', path, { body: { title: 'Stale Again' }, headers: { 'if-match': get1.etag } })).status, 412);
   const wild = await call('PATCH', path, { body: { title: 'Wildcard' }, headers: { 'if-match': '*' } });
-  assert.equal(wild.status, 200);
-  assert.equal(wild.body.title, 'Wildcard');
+  assert.deepEqual([wild.status, wild.body.title], [200, 'Wildcard']);
 });
 
 test('PATCH /sessions/:key/asks/:id supports Idempotency-Key replay and 409 conflict on payload mismatch', async () => {
   const path = `/sessions/${k('review:monorepo')}/asks/a-1`;
-  const first = await call('PATCH', path, {
-    body: { resolution: { choice: 'approve', reason: 'ship it' } },
-    headers: { 'idempotency-key': 'ask-retry-1' },
-  });
-  assert.equal(first.status, 200);
-  assert.equal(first.idempotencyReplayed, null);
-  assert.equal(first.body.state, 'resolved');
-  assert.equal(deps.answered.length, 1);
+  const first = await call('PATCH', path, { body: { resolution: { choice: 'approve', reason: 'ship it' } }, headers: { 'idempotency-key': 'ask-retry-1' } });
+  assert.deepEqual([first.status, first.idempotencyReplayed, first.body.state, deps.answered.length], [200, null, 'resolved', 1]);
 
-  // Retrying the same ask resolution replays 200 with Idempotency-Replayed: true instead of 409 already resolved.
-  const replay = await call('PATCH', path, {
-    body: { resolution: { reason: 'ship it', choice: 'approve' } },
-    headers: { 'idempotency-key': 'ask-retry-1' },
-  });
-  assert.equal(replay.status, 200);
-  assert.equal(replay.idempotencyReplayed, 'true');
-  assert.deepEqual(replay.body, first.body);
-  assert.equal(deps.answered.length, 1, 'replayed ask must not call deps.answer again');
+  const replay = await call('PATCH', path, { body: { resolution: { reason: 'ship it', choice: 'approve' } }, headers: { 'idempotency-key': 'ask-retry-1' } });
+  assert.deepEqual([replay.status, replay.idempotencyReplayed, replay.body, deps.answered.length], [200, 'true', first.body, 1]);
 
-  // Reusing the same Idempotency-Key with a different resolution returns 409 idempotency_conflict.
-  const conflict = await call('PATCH', path, {
-    body: { resolution: { choice: 'reject' } },
-    headers: { 'idempotency-key': 'ask-retry-1' },
-  });
-  assert.equal(conflict.status, 409);
-  assert.equal(conflict.type, 'application/problem+json');
-  assert.equal(conflict.body.code, 'idempotency_conflict');
+  const conflict = await call('PATCH', path, { body: { resolution: { choice: 'reject' } }, headers: { 'idempotency-key': 'ask-retry-1' } });
+  assert.deepEqual([conflict.status, conflict.type, conflict.body.code], [409, 'application/problem+json', 'idempotency_conflict']);
 });

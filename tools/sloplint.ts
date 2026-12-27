@@ -7,7 +7,7 @@ import ts from 'typescript-compiler';
 import { parseSource } from './ast-cache.ts';
 import { baseSources, cycleFindings } from './cycles.ts';
 import { designLintFindings } from './design-lint.ts';
-import { clones, MIN_TOKENS } from './dupl.ts';
+import { clones, MIN_TOKENS, TEST_MIN_TOKENS } from './dupl.ts';
 import { perfLintFindings } from './perf-lint.ts';
 import { tangleFindings } from './tangles.ts';
 
@@ -147,18 +147,22 @@ export function lintSource(path: string, text: string, rs: Range[] | 'all'): Fin
 }
 
 const linted = (rel: string) => /\.tsx?$/.test(rel) && !/\.test\.tsx?$|\/test\/|\/fixtures\/|\.d\.ts$|node_modules\//.test(rel);
+const testLinted = (rel: string) => /\.tsx?$/.test(rel) && /(\.test\.tsx?$|\/test\/)/.test(rel) && !/\/fixtures\/|\.d\.ts$|node_modules\//.test(rel);
 
 export function runSloplint(mode: string, ref: string | undefined, cwd = process.cwd()): { status: number; lines: string[] } {
   const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
+  const tracked = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter((f) => f && existsSync(join(root, f)));
   // A file the diff names but the working tree no longer has (moved or deleted) has nothing left to lint.
-  const tree = new Map(execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n')
-    .filter((f) => linted(f) && existsSync(join(root, f))).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
+  const tree = new Map(tracked.filter(linted).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
+  const testTree = new Map(tracked.filter(testLinted).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
   const touched: Map<string, Range[] | 'all'> = mode === 'repo'
-    ? new Map([...tree.keys()].map((f) => [f, 'all' as const]))
+    ? new Map([...tree.keys(), ...testTree.keys()].map((f) => [f, 'all' as const]))
     : changedSince(root, ref!);
   const files = new Map([...touched].filter(([f]) => tree.has(f)));
+  const testFiles = new Map([...touched].filter(([f]) => testTree.has(f)));
   const findings = [...files].flatMap(([rel, rs]) => lintSource(rel, tree.get(rel)!, rs).map((f) => ({ rel, ...f })));
   for (const c of clones(tree, files)) findings.push({ rel: c.file, line: c.line, message: `lines ${c.line}-${c.endLine} duplicate ${relative(cwd, join(root, c.other))}:${c.otherLine} (${MIN_TOKENS}+ tokens)` });
+  for (const c of clones(testTree, testFiles, TEST_MIN_TOKENS)) findings.push({ rel: c.file, line: c.line, message: `lines ${c.line}-${c.endLine} duplicate ${relative(cwd, join(root, c.other))}:${c.otherLine} (${TEST_MIN_TOKENS}+ tokens)` });
   const base = mode === 'repo' ? { sources: new Map<string, string>(), moved: new Map<string, string>() } : baseSources(root, ref!, tree, linted);
   for (const c of [...cycleFindings(base, tree), ...tangleFindings(base, tree)]) findings.push({ rel: c.file, line: c.line, message: c.message });
   const checkedFiles = new Map([...files.keys()].map((rel) => [rel, tree.get(rel)!]));
