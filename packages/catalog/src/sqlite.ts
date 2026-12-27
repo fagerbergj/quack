@@ -1,4 +1,5 @@
-import { DatabaseSync, type StatementSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+import { prepareCache } from '@quack/sdk';
 import type { Param } from './compile.ts';
 import { CHECKING_ASKS, FTS_TABLES, SESSION_FILTER_INDEXES, sqlStore, tablesDdl, type Driver, type Sql } from './sql-store.ts';
 import type { SessionCatalogStore } from './port.ts';
@@ -34,8 +35,7 @@ export function sqliteCatalog(path: string, opts: { currency: string }): Session
     }
     return re.test(value) ? 1 : 0;
   });
-  const statements = new Map<string, StatementSync>();
-  const prepared = (text: string) => statements.get(text) ?? statements.set(text, db.prepare(text)).get(text)!;
+  const prepared = prepareCache(db);
   const sql: Sql = {
     all: async (text, params = []) => prepared(text).all(...(params as Array<Exclude<Param, undefined>>)) as Record<string, unknown>[],
     run: async (text, params = []) => void prepared(text).run(...(params as Array<Exclude<Param, undefined>>)),

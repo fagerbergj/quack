@@ -1,4 +1,4 @@
-import { createMcpHandler, HttpError, PageError, pageCursor, safeDecode as decodeUri, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
+import { badRequest, createMcpHandler, HttpError, notFound, PageError, pageCursor, safeDecode as decodeUri, sendError, sendProblem, serviceHttp, type App, type AppContext } from '@quack/sdk';
 import type { SleeperClient } from './client.ts';
 import type { LineupInput } from './lineup/facts.ts';
 import type { StartConfig } from './jobs.ts';
@@ -34,25 +34,19 @@ const { send } = serviceHttp();
 
 const safeDecode = (s: string): string => {
   const out = decodeUri(s);
-  if (out === undefined) throw new HttpError(400, 'bad league id');
+  if (out === undefined) throw badRequest('bad league id');
   return out;
 };
-
 const allow = (method: string, ...ok: string[]) => {
   if (!ok.includes(method)) throw new HttpError(405, 'method not allowed', undefined, { allow: ok.join(', ') });
 };
-
 const PAGE_JOBS = { lineup: startLineup, waivers: startWaivers, trends: startTrends, digest: startDigest, 'trade-finder': startFinder, history: startHistory };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
 const cursor = pageCursor('snapshots');
 
 function pageArgs(params: URLSearchParams): { limit: number; after: string | undefined } {
-  try {
-    return { limit: cursor.pageSize(params.get('pageSize')), after: cursor.decode(params.get('pageToken')) };
-  } catch (err) {
-    throw err instanceof PageError ? new HttpError(400, err.message) : err;
-  }
+  try { return { limit: cursor.pageSize(params.get('pageSize')), after: cursor.decode(params.get('pageToken')) }; }
+  catch (err) { throw err instanceof PageError ? badRequest(err.message) : err; }
 }
 
 export function createSleeperService(config: ServiceConfig): App & { sync(): Promise<SleeperSyncResult>; stop(): void } {
@@ -79,7 +73,7 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
     const run = /^\/jobs\/([^/]+)\/runs$/.exec(path);
     if (run) return allow(method, 'POST'), startOnDemand(safeDecode(run[1]!), url.searchParams);
     const m = /^\/leagues\/([^/]+)\/snapshots(?:\/([^/]+))?$/.exec(path);
-    if (!m) throw new HttpError(404, 'not found');
+    if (!m) throw notFound('not found');
     return snapshots(method, url.searchParams, safeDecode(m[1]!), m[2] === undefined ? undefined : safeDecode(m[2]));
   }
 
@@ -88,7 +82,7 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
     if (date !== undefined) {
       allow(method, 'GET');
       const found = DATE.test(date) && store.snapshot(league, date);
-      if (!found) throw new HttpError(404, 'no snapshot yet');
+      if (!found) throw notFound('no snapshot yet');
       return [200, found];
     }
     allow(method, 'GET', 'POST');
@@ -122,13 +116,13 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
 
   // POST /jobs/<job>/runs[?week=N][&requestId=R] starts a job on demand in the configured league; the week defaults to Sleeper's current one.
   async function startOnDemand(job: string, query: URLSearchParams): Promise<[number, unknown]> {
-    if (!Object.hasOwn(PAGE_JOBS, job)) throw new HttpError(404, `no job named ${job}`);
+    if (!Object.hasOwn(PAGE_JOBS, job)) throw notFound(`no job named ${job}`);
     if (!config.league) throw new HttpError(501, 'no league configured');
     if (!config.distributorUrl || !config.owner) throw new HttpError(501, 'on-demand jobs are not configured');
     const week = query.get('week');
-    if (week !== null && !(/^\d+$/.test(week) && Number(week) >= 1)) throw new HttpError(400, 'bad week');
+    if (week !== null && !(/^\d+$/.test(week) && Number(week) >= 1)) throw badRequest('bad week');
     const requestId = query.get('requestId') ?? undefined;
-    if (requestId === '') throw new HttpError(400, 'requestId must not be empty');
+    if (requestId === '') throw badRequest('requestId must not be empty');
     const n = week === null ? (await config.client.state()).week : Number(week);
     const start = PAGE_JOBS[job as keyof typeof PAGE_JOBS] as (c: StartConfig, input: LineupInput) => ReturnType<typeof startLineup>;
     const r = await start({ distributorUrl: config.distributorUrl, fetch: config.fetch, now, requestId }, { league: config.league, week: n, owner: config.owner });
@@ -158,8 +152,8 @@ export function createSleeperService(config: ServiceConfig): App & { sync(): Pro
         const [status, body] = await route(req.method ?? 'GET', url);
         send(res, status, body);
       } catch (err) {
-        if (err instanceof HttpError && err.headers) for (const [k, v] of Object.entries(err.headers)) res.setHeader(k, v);
-        sendProblem(res, err instanceof HttpError ? err.status : 502, (err as Error).message);
+        if (err instanceof HttpError) sendError(res, err);
+        else sendProblem(res, 502, (err as Error).message);
       }
     },
   };

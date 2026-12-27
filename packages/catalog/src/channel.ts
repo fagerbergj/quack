@@ -1,6 +1,6 @@
 // The lifecycle channel's HTTP adapter: POST /sessions/{key}/events on the credentialed session listener.
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { safeDecode, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
+import { isPlainObject, safeDecode, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
 import { BatchError, type Catalog, type CatalogEvent, type CoreEvent } from './core.ts';
 import { SESSION_KEY } from './http.ts';
 
@@ -11,7 +11,7 @@ const { send, json } = serviceHttp({ maxBody: 1024 * 1024 });
 
 type Obj = Record<string, unknown>;
 class Bad extends Error {}
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isObj = isPlainObject;
 const need = (ok: boolean, what: string) => { if (!ok) throw new Bad(what); };
 const str = (o: Obj, k: string, what: string, optional = false) => {
   if (o[k] === undefined && optional) return undefined;

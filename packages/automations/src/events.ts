@@ -1,4 +1,4 @@
-import { matchesEventPattern } from '@quack/sdk';
+import { isPlainObject, matchesEventPattern } from '@quack/sdk';
 import type { EventTrigger } from './automation.ts';
 
 const TEMPLATE_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
@@ -7,8 +7,8 @@ const TEMPLATE_RE = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
 export function lookupPath(source: unknown, path: string): unknown {
   let cur: unknown = source;
   for (const seg of path.split('.')) {
-    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) return undefined;
-    cur = (cur as Record<string, unknown>)[seg];
+    if (!isPlainObject(cur)) return undefined;
+    cur = cur[seg];
   }
   return cur;
 }
@@ -52,9 +52,7 @@ export function eventVars(
   session: string,
   linkedSession?: string,
 ): Record<string, unknown> {
-  const dataObj = event.data && typeof event.data === 'object' && !Array.isArray(event.data)
-    ? (event.data as Record<string, unknown>)
-    : {};
+  const dataObj = isPlainObject(event.data) ? event.data : {};
   return {
     ...dataObj,
     data: dataObj,

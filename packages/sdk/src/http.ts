@@ -60,6 +60,24 @@ export class HttpError extends Error {
   }
 }
 
+export const badRequest = (detail: string, code?: string) => new HttpError(400, detail, code ? { code } : undefined);
+export const notFound = (detail: string, code?: string) => new HttpError(404, detail, code ? { code } : undefined);
+export const conflict = (detail: string, code?: string) => new HttpError(409, detail, code ? { code } : undefined);
+export const gone = (detail: string, code?: string) => new HttpError(410, detail, code ? { code } : undefined);
+export const unprocessable = (detail: string, code?: string) => new HttpError(422, detail, code ? { code } : undefined);
+
+/** Opens a proxy-safe Server-Sent Events stream, registers it in `streams`, and sends periodic keepalives until closed. */
+export function openSseStream(res: ServerResponse, streams: Set<ServerResponse>, keepaliveMs = 15_000): () => void {
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  res.write(': ok\n\n');
+  streams.add(res);
+  const timer = setInterval(() => { if (!res.writableEnded) res.write(': keepalive\n\n'); }, keepaliveMs);
+  timer.unref?.();
+  const done = () => { clearInterval(timer); streams.delete(res); };
+  res.on('close', done);
+  return done;
+}
+
 /** Writes an RFC 9457 problem for an HttpError, body-too-large (413), JSON SyntaxError (400), or fallback 500. */
 export function sendError(res: ServerResponse, err: unknown): void {
   if (err instanceof HttpError) {
@@ -105,8 +123,34 @@ export function serviceHttp(opts: { token?: string; maxBody?: number } = {}) {
     throw new Error('body too large');
   }
   const json = async (req: IncomingMessage): Promise<unknown> => JSON.parse((await readBody(req)).toString('utf8'));
+  async function jsonObject(
+    req: IncomingMessage,
+    o: { optional?: boolean; allowedKeys?: ReadonlySet<string>; invalidStatus?: number } = {},
+  ): Promise<Record<string, unknown>> {
+    const raw = (await readBody(req)).toString('utf8').trim();
+    if (!raw) {
+      if (o.optional) return {};
+      throw badRequest('request body is required');
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw badRequest('request body must be valid JSON');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new HttpError(o.invalidStatus ?? 400, 'request body must be a JSON object');
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (o.allowedKeys) {
+      for (const k of Object.keys(obj)) {
+        if (!o.allowedKeys.has(k)) throw unprocessable(`unknown field "${k}"`, 'unknown_field');
+      }
+    }
+    return obj;
+  }
   const authorized = (req: IncomingMessage, token = opts.token ?? '') => safeEqual(req.headers.authorization ?? '', `Bearer ${token}`);
-  return { send, problem, readBody, json, authorized };
+  return { send, problem, readBody, json, jsonObject, authorized };
 }
 
 /** A `fetch` that hands the request to an HTTP handler in this process: no socket, no credential. Only what the sdk's apps and the distributor use of the response API is supported. */

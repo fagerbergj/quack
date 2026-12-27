@@ -6,87 +6,48 @@ import { join, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { loadExternalManifest } from '@quack/runtime/catalog';
 import {
-  extensionDbPath,
-  IdempotencyCache,
-  idempotencyKeyOf,
-  isDeniedEnvVar,
-  methodNotAllowed,
-  replayIdempotent,
-  resolvePluginGraph,
-  safeDecode,
-  sendIdempotencyConflict,
-  sendProblem,
-  serviceHttp,
-  tooLarge,
-  transitiveDependents,
-  transitiveRequirements,
-  wantsAsync,
-  type App,
-  type DeploymentFile,
-  type ExtensionGraphView,
-  type ExtensionManifest,
-  type ExtensionNodeView,
+  createAsyncJobManager, extensionDbPath, HttpError, IdempotencyCache, idempotencyKeyOf,
+  isDeniedEnvVar, isPlainObject, methodNotAllowed, replayIdempotent, resolvePluginGraph,
+  safeDecode, sendIdempotencyConflict, sendProblem, serviceHttp, tooLarge, transitiveDependents,
+  transitiveRequirements, wantsAsync,
+  type App, type DeploymentFile, type ExtensionGraphView, type ExtensionManifest, type ExtensionNodeView,
 } from '@quack/sdk';
 import { createAppBridge, type appStream } from './apps.ts';
-import { rejectMutationCsrf } from './http-utils.ts';
+import { readJsonBody, rejectMutationCsrf } from './http-utils.ts';
 
 const execFileAsync = promisify(execFile);
 const http = serviceHttp();
 const NPM_SPEC_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:@[~^]?[0-9A-Za-z][0-9A-Za-z._+-]*)?$/;
 const GITHUB_SPEC_RE = /^github:[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9][A-Za-z0-9._-]*(?:#[A-Za-z0-9][A-Za-z0-9._/-]*)?$/;
-
-function isSafeHttpsSpec(s: string): boolean {
-  const raw = s.startsWith('git+') ? s.slice(4) : s;
-  if (!raw.startsWith('https://') || !URL.canParse(raw)) return false;
-  const parsed = new URL(raw);
-  return parsed.protocol === 'https:' && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
-}
+const SAFE_NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;
+const RESERVED_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
+const CONDITION_PRIORITY = ['import', 'node', 'default'] as const;
+const EXT_MUTATING = new Set(['POST', 'DELETE']);
+const EXT_BODY_METHODS = new Set(['POST']);
+const MAX_OPERATIONS = 100;
 
 function isSafeSpec(s: string): boolean {
   if (!s || s.length > 256 || s.startsWith('-') || !/^[!-~]+$/.test(s)) return false;
-  if (s.startsWith('https://') || s.startsWith('git+https://')) return isSafeHttpsSpec(s);
-  if (s.startsWith('github:')) return !s.includes('..') && GITHUB_SPEC_RE.test(s);
-  return !s.includes('..') && NPM_SPEC_RE.test(s);
+  if (s.startsWith('https://') || s.startsWith('git+https://')) {
+    const raw = s.startsWith('git+') ? s.slice(4) : s;
+    if (!raw.startsWith('https://') || !URL.canParse(raw)) return false;
+    const p = new URL(raw);
+    return p.protocol === 'https:' && Boolean(p.hostname) && !p.username && !p.password;
+  }
+  return !s.includes('..') && (s.startsWith('github:') ? GITHUB_SPEC_RE.test(s) : NPM_SPEC_RE.test(s));
 }
-const SAFE_NAME_RE = /^[a-z][a-z0-9-]{0,40}$/;
-const RESERVED_SCHEMA_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']);
 
-export class ExtensionError extends Error {
-  readonly status: number;
+export class ExtensionError extends HttpError {
   readonly blockedBy?: string[];
   constructor(status: number, message: string, blockedBy?: string[]) {
-    super(message);
-    this.status = status;
+    super(status, message, blockedBy ? { blockedBy } : undefined);
     this.blockedBy = blockedBy;
   }
 }
 
-export type DownloadedExtensionRecord = {
-  name: string;
-  spec: string;
-  packageName: string;
-  version?: string;
-  installedAt: string;
-};
-
-export type ExtensionInstallOperation = {
-  id: string;
-  status: 'running' | 'succeeded' | 'failed';
-  spec: string;
-  startedAt: string;
-  finishedAt?: string;
-  result?: { installed: string } & ExtensionGraphView;
-  error?: string;
-};
-
-const MAX_OPERATIONS = 100;
-
-type PersistedState = {
-  loaded: string[];
-  unloaded: string[];
-  downloaded: Record<string, DownloadedExtensionRecord>;
-};
-
+export type DownloadedExtensionRecord = { name: string; spec: string; packageName: string; version?: string; installedAt: string };
+export type ExtensionInstallOperation = { id: string; status: 'running' | 'succeeded' | 'failed'; spec: string; startedAt: string; finishedAt?: string; result?: { installed: string } & ExtensionGraphView; error?: string };
+type PersistedState = { loaded: string[]; unloaded: string[]; downloaded: Record<string, DownloadedExtensionRecord> };
 export type { ExtensionGraphView };
 
 export type PackageInstaller = {
@@ -114,43 +75,19 @@ export type ExtensionManagerOptions = {
 
 function readDepsMap(pkgPath: string): Record<string, string> {
   if (!existsSync(pkgPath)) return {};
-  try {
-    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> };
-    return parsed.dependencies ?? {};
-  } catch {
-    return {};
-  }
+  try { return (JSON.parse(readFileSync(pkgPath, 'utf8')) as { dependencies?: Record<string, string> }).dependencies ?? {}; } catch { return {}; }
 }
-
-const CONDITION_PRIORITY = ['import', 'node', 'default'] as const;
 
 function firstExportLeaf(value: unknown): string | undefined {
   if (typeof value === 'string') return value;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const obj = value as Record<string, unknown>;
-  for (const key of CONDITION_PRIORITY) {
-    const found = firstExportLeaf(obj[key]);
-    if (found) return found;
-  }
-  for (const val of Object.values(obj)) {
-    const found = firstExportLeaf(val);
-    if (found) return found;
-  }
+  if (!isPlainObject(value)) return undefined;
+  for (const key of CONDITION_PRIORITY) { const found = firstExportLeaf(value[key]); if (found) return found; }
+  for (const val of Object.values(value)) { const found = firstExportLeaf(val); if (found) return found; }
   return undefined;
 }
 
-function extractPackageEntryRelative(pkg: { main?: string; exports?: unknown }): string {
-  const dot = pkg.exports && typeof pkg.exports === 'object' && !Array.isArray(pkg.exports)
-    ? (pkg.exports as Record<string, unknown>)['.'] ?? pkg.exports
-    : pkg.exports;
-  const exp = typeof pkg.exports === 'string' ? pkg.exports : firstExportLeaf(dot);
-  return exp ?? pkg.main ?? 'index.js';
-}
-
 function assertWithinDir(root: string, candidate: string): void {
-  if (!candidate.startsWith(root + sep)) {
-    throw new ExtensionError(400, 'package entry escapes package directory');
-  }
+  if (!candidate.startsWith(root + sep)) throw new ExtensionError(400, 'package entry escapes package directory');
 }
 
 /** Resolves an installed package's entry file, honoring string and conditional `exports['.']` before falling back to `main`. */
@@ -161,7 +98,8 @@ export function resolvePackageEntry(extDir: string, pkgName: string): { entryPat
   const pkgJsonPath = join(pkgDir, 'package.json');
   if (!existsSync(pkgJsonPath)) throw new ExtensionError(400, `installed package ${pkgName} has no package.json`);
   const pkg = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as { main?: string; exports?: unknown; version?: string };
-  const rel = extractPackageEntryRelative(pkg);
+  const dot = isPlainObject(pkg.exports) ? pkg.exports['.'] ?? pkg.exports : pkg.exports;
+  const rel = (typeof pkg.exports === 'string' ? pkg.exports : firstExportLeaf(dot)) ?? pkg.main ?? 'index.js';
   const pkgRoot = realpathSync(pkgDir);
   const rawEntry = resolve(pkgRoot, rel);
   assertWithinDir(pkgRoot, rawEntry);
@@ -177,13 +115,10 @@ export function detectInstalledPackageName(
   spec: string,
 ): string | undefined {
   const keys = Object.keys(afterDeps);
-  const added = keys.find((k) => !Object.hasOwn(beforeDeps, k));
-  if (added) return added;
-  const updated = keys.find((k) => beforeDeps[k] !== afterDeps[k]);
-  if (updated) return updated;
-  const byValue = keys.find((k) => afterDeps[k] === spec || afterDeps[k]?.endsWith(spec) || (spec.startsWith('github:') && afterDeps[k]?.includes(spec.slice('github:'.length))));
-  if (byValue) return byValue;
-  return keys.find((k) => spec === k || spec.startsWith(`${k}@`));
+  return keys.find((k) => !Object.hasOwn(beforeDeps, k))
+    ?? keys.find((k) => beforeDeps[k] !== afterDeps[k])
+    ?? keys.find((k) => afterDeps[k] === spec || afterDeps[k]?.endsWith(spec) || (spec.startsWith('github:') && afterDeps[k]?.includes(spec.slice('github:'.length))))
+    ?? keys.find((k) => spec === k || spec.startsWith(`${k}@`));
 }
 
 function defaultInstaller(): PackageInstaller {
@@ -194,11 +129,9 @@ function defaultInstaller(): PackageInstaller {
       if (!existsSync(pkgPath)) writeFileSync(pkgPath, '{"name":"quack-installed-extensions","private":true,"type":"module"}\n');
       const before = readDepsMap(pkgPath);
       await execFileAsync('npm', ['install', '--prefix', extDir, '--no-audit', '--no-fund', '--omit=dev', '--ignore-scripts', spec], { timeout: 120_000 });
-      const after = readDepsMap(pkgPath);
-      const added = detectInstalledPackageName(before, after, spec);
+      const added = detectInstalledPackageName(before, readDepsMap(pkgPath), spec);
       if (!added) throw new ExtensionError(400, `could not determine installed package name from "${spec}"`);
-      const { entryPath, version } = resolvePackageEntry(extDir, added);
-      return { packageName: added, version, entryPath };
+      return { packageName: added, ...resolvePackageEntry(extDir, added) };
     },
     async uninstall(extDir, packageName) {
       if (!existsSync(join(extDir, 'package.json'))) return;
@@ -206,10 +139,10 @@ function defaultInstaller(): PackageInstaller {
     },
     async loadManifest(entryPath) {
       const m = (await loadExternalManifest(entryPath)) as ExtensionManifest | undefined;
-      if (!m || typeof m !== 'object' || typeof m.name !== 'string' || !SAFE_NAME_RE.test(m.name)) {
+      if (!isPlainObject(m) || typeof m.name !== 'string' || !SAFE_NAME_RE.test(m.name)) {
         throw new ExtensionError(400, 'package does not export a valid `manifest` with a lowercase name');
       }
-      return m;
+      return m as ExtensionManifest;
     },
   };
 }
@@ -221,24 +154,18 @@ function readState(statePath: string): PersistedState {
     return {
       loaded: Array.isArray(raw.loaded) ? raw.loaded : [],
       unloaded: Array.isArray(raw.unloaded) ? raw.unloaded : [],
-      downloaded: raw.downloaded && typeof raw.downloaded === 'object' ? raw.downloaded : {},
+      downloaded: isPlainObject(raw.downloaded) ? (raw.downloaded as Record<string, DownloadedExtensionRecord>) : {},
     };
   } catch {
     return { loaded: [], unloaded: [], downloaded: {} };
   }
 }
 
-function isValidSchemaKey(key: unknown): key is string {
-  return typeof key === 'string' && key.trim().length > 0 && !RESERVED_SCHEMA_KEYS.has(key.trim());
-}
-
 function collectClaimedEnvVars(allManifests: readonly ExtensionManifest[], excludeName: string): Set<string> {
   const claimed = new Set<string>();
   for (const m of allManifests) {
     if (m.name === excludeName) continue;
-    for (const f of m.configSchema ?? []) {
-      if (typeof f.envVar === 'string' && f.envVar.trim()) claimed.add(f.envVar.trim().toUpperCase());
-    }
+    for (const f of m.configSchema ?? []) if (typeof f.envVar === 'string' && f.envVar.trim()) claimed.add(f.envVar.trim().toUpperCase());
   }
   return claimed;
 }
@@ -250,13 +177,12 @@ function validateManifestConfigSchema(loaded: ExtensionManifest, allManifests: r
   const claimed = collectClaimedEnvVars(allManifests, loaded.name);
   const seen = new Set<string>();
   for (const field of schema) {
-    if (!field || typeof field !== 'object' || !isValidSchemaKey(field.key)) {
-      throw new ExtensionError(400, `invalid config schema field key "${String((field as { key?: unknown } | undefined)?.key)}"`);
+    const key = isPlainObject(field) ? field.key : undefined;
+    if (typeof key !== 'string' || !key.trim() || RESERVED_SCHEMA_KEYS.has(key.trim())) {
+      throw new ExtensionError(400, `invalid config schema field key "${String(key)}"`);
     }
     if (field.envVar === undefined) continue;
-    if (typeof field.envVar !== 'string' || !field.envVar.trim()) {
-      throw new ExtensionError(400, `invalid config schema envVar for "${field.key}"`);
-    }
+    if (typeof field.envVar !== 'string' || !field.envVar.trim()) throw new ExtensionError(400, `invalid config schema envVar for "${field.key}"`);
     if (isDeniedEnvVar(field.envVar)) throw new ExtensionError(400, `config schema envVar "${field.envVar}" is reserved`);
     const norm = field.envVar.trim().toUpperCase();
     if (claimed.has(norm) || seen.has(norm)) throw new ExtensionError(409, `config schema envVar "${field.envVar}" is already claimed`);
@@ -264,38 +190,12 @@ function validateManifestConfigSchema(loaded: ExtensionManifest, allManifests: r
   }
 }
 
-function headerStr(v: string | string[] | undefined): string | undefined {
-  return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
-}
-
-const EXT_MUTATING = new Set(['POST', 'DELETE']);
-const EXT_BODY_METHODS = new Set(['POST']);
-
-function checkExtensionCsrf(req: IncomingMessage, res: ServerResponse, method: string): boolean {
-  return rejectMutationCsrf(req, res, method, { mutating: EXT_MUTATING, bodyMethods: EXT_BODY_METHODS });
-}
-
-async function parseOptionalJson(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = await http.readBody(req).catch((err) => { throw new ExtensionError(tooLarge(err) ? 413 : 400, tooLarge(err) ? 'body too large' : 'invalid body'); });
-  if (!raw.length) return {};
-  const ct = headerStr(req.headers['content-type'])?.trim().toLowerCase();
-  if (!ct?.startsWith('application/json')) throw new ExtensionError(415, 'Content-Type must be application/json');
-  try {
-    const parsed = JSON.parse(raw.toString('utf8')) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ExtensionError(400, 'body must be a JSON object');
-    return parsed as Record<string, unknown>;
-  } catch (err) {
-    if (err instanceof ExtensionError) throw err;
-    throw new ExtensionError(400, 'invalid JSON body');
-  }
-}
+const parseOptionalJson = (req: IncomingMessage) =>
+  readJsonBody(req, http.readBody, { allowEmpty: true, objectOnly: true }) as Promise<Record<string, unknown>>;
 
 /** Returns the names of every manifest that mounts a distributor HTTP app, excluding session-only extensions. */
-export function appManifestNames(list: readonly ExtensionManifest[]): Set<string> {
-  const names = new Set<string>();
-  for (const m of list) if (m.app) names.add(m.name);
-  return names;
-}
+export const appManifestNames = (list: readonly ExtensionManifest[]): Set<string> =>
+  new Set(list.filter((m) => Boolean(m.app)).map((m) => m.name));
 
 /** Manages the live plugin dependency graph, topological mount/unmount, and dynamic download/removal of extensions. */
 export async function createExtensionManager(opts: ExtensionManagerOptions) {
@@ -305,7 +205,7 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     return opts.sanitizeError ? opts.sanitizeError(msg) : msg;
   };
   const envFor = (name: string): NodeJS.ProcessEnv => {
-    const base = opts.getExtensionEnv ? opts.getExtensionEnv(name) : (opts.getEnv ? opts.getEnv() : (opts.env ?? process.env));
+    const base = opts.getExtensionEnv?.(name) ?? opts.getEnv?.() ?? opts.env ?? process.env;
     return { ...base, QUACK_DATA_DIR: base.QUACK_DATA_DIR ?? opts.dataDir };
   };
   const now = opts.now ?? (() => new Date());
@@ -318,13 +218,9 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
   const apps: Record<string, App> = {};
   const errors = new Map<string, string>();
   const mountOrder: string[] = [];
-  const operations = new Map<string, ExtensionInstallOperation>();
+  const opJobs = createAsyncJobManager<ExtensionInstallOperation>({ maxJobs: MAX_OPERATIONS, isRunning: (op) => op.status === 'running' });
   const idempotency = new IdempotencyCache({ now: () => now().getTime() });
-
-  const saveState = () => {
-    mkdirSync(extDir, { recursive: true });
-    writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-  };
+  const saveState = () => { mkdirSync(extDir, { recursive: true }); writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`); };
 
   let lock: Promise<void> = Promise.resolve();
   const exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -334,7 +230,6 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
   };
 
   const { fetch: distFetch, peerFetch, invokeAction } = createAppBridge(apps, opts.distributor);
-
   const manifestOf = (name: string) => manifests.find((m) => m.name === name);
   const loadedAppSet = () => new Set(Object.keys(apps));
 
@@ -347,17 +242,9 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     const entry = dep.extensions?.[name];
     const dbPath = entry ? extensionDbPath(dep, name, liveEnv) : join(opts.dataDir, `${name}.db`);
     const app = await m.app({
-      settings: entry?.settings,
-      dbPath,
-      distributorUrl: opts.distributorUrl,
-      fetch: distFetch,
-      peerFetch,
-      deployment: dep,
-      env: liveEnv,
-      subscribe: opts.stream.subscriber(name, m.listen),
-      emit: (ev) => opts.stream.emit(ev),
-      invokeAction,
-      manifests,
+      settings: entry?.settings, dbPath, distributorUrl: opts.distributorUrl, fetch: distFetch, peerFetch,
+      deployment: dep, env: liveEnv, subscribe: opts.stream.subscriber(name, m.listen),
+      emit: (ev) => opts.stream.emit(ev), invokeAction, manifests,
     });
     apps[name] = Object.assign(app, { pages: m.pages });
     if (!mountOrder.includes(name)) mountOrder.push(name);
@@ -375,45 +262,38 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
   }
 
   // Restore previously downloaded external manifests from disk without failing boot on one broken package.
-  async function restoreDownloaded() {
-    for (const [name, rec] of Object.entries(state.downloaded)) {
-      if (builtinNames.has(name)) continue;
-      try {
-        const { entryPath } = resolvePackageEntry(extDir, rec.packageName);
-        const loaded = await installer.loadManifest(entryPath);
-        validateManifestConfigSchema(loaded, manifests);
-        manifests.push(loaded);
-      } catch (err) {
-        errors.set(name, safeErr(err));
-      }
+  for (const [name, rec] of Object.entries(state.downloaded)) {
+    if (builtinNames.has(name)) continue;
+    try {
+      const loaded = await installer.loadManifest(resolvePackageEntry(extDir, rec.packageName).entryPath);
+      validateManifestConfigSchema(loaded, manifests);
+      manifests.push(loaded);
+    } catch (err) {
+      errors.set(name, safeErr(err));
     }
   }
 
   const deploymentApps = Object.keys(opts.deployment.extensions ?? {});
-  async function bootInitialApps() {
-    const initialSet = new Set([...deploymentApps, ...state.loaded].filter((n) => !state.unloaded.includes(n)));
-    for (const name of initialSet) {
-      if (!manifestOf(name)?.app) {
-        if (deploymentApps.includes(name)) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
-        initialSet.delete(name);
-      }
+  const initialSet = new Set([...deploymentApps, ...state.loaded].filter((n) => !state.unloaded.includes(n)));
+  for (const name of initialSet) {
+    if (!manifestOf(name)?.app) {
+      if (deploymentApps.includes(name)) throw new Error(`extensions.${name}: no extension named ${name} mounts an app`);
+      initialSet.delete(name);
     }
-    const bootGraph = resolvePluginGraph(manifests, [...initialSet]);
-    const bootErr = bootGraph.problems.find((p) => p.includes('cycle') || p.includes('requires'));
-    if (bootErr) throw new Error(bootErr);
-    for (const name of bootGraph.loadOrder) {
-      try {
-        await mountOne(name, false);
-      } catch (err) {
-        const msg = safeErr(err);
-        errors.set(name, msg);
-        console.warn(`extension ${name} deferred until configured: ${msg}`);
-      }
+  }
+  const bootGraph = resolvePluginGraph(manifests, [...initialSet]);
+  const bootErr = bootGraph.problems.find((p) => p.includes('cycle') || p.includes('requires'));
+  if (bootErr) throw new Error(bootErr);
+  for (const name of bootGraph.loadOrder) {
+    try { await mountOne(name, false); } catch (err) {
+      const msg = safeErr(err);
+      errors.set(name, msg);
+      console.warn(`extension ${name} deferred until configured: ${msg}`);
     }
   }
 
-  await restoreDownloaded();
-  await bootInitialApps();
+  const missingDepsOf = (name: string, loadedSet: ReadonlySet<string>) =>
+    transitiveRequirements(manifests, name).filter((d) => Boolean(manifestOf(d)?.app) && !loadedSet.has(d));
 
   function snapshot(): ExtensionGraphView {
     const graph = resolvePluginGraph(manifests);
@@ -422,41 +302,34 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       const rec = state.downloaded[n.name];
       const err = errors.get(n.name);
       const isLoaded = n.hasApp ? loadedSet.has(n.name) : true;
-      const blockedBy = n.hasApp && isLoaded ? transitiveDependents(manifests, n.name, loadedSet) : [];
-      const missingDeps = transitiveRequirements(manifests, n.name).filter((d) => {
-        const dm = manifestOf(d);
-        return Boolean(dm?.app) && !loadedSet.has(d);
-      });
       return {
         ...n,
         source: rec ? 'downloaded' : 'builtin',
         state: err ? 'error' : isLoaded ? 'loaded' : 'unloaded',
         ...(rec && { spec: rec.spec, version: rec.version }),
         ...(err && { error: err }),
-        blockedBy,
-        missingDeps,
+        blockedBy: n.hasApp && isLoaded ? transitiveDependents(manifests, n.name, loadedSet) : [],
+        missingDeps: missingDepsOf(n.name, loadedSet),
       };
     });
     return { nodes, edges: graph.edges, loadOrder: graph.loadOrder, problems: graph.problems };
   }
 
+  const requireAppManifest = (name: string, verb: string) => {
+    const m = manifestOf(name);
+    if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
+    if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to ${verb}`);
+  };
+
   async function load(name: string, loadOpts: { includeDeps?: boolean } = {}): Promise<ExtensionGraphView> {
     return exclusive(async () => {
-      const m = manifestOf(name);
-      if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
-      if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to load`);
-      const loadedSet = loadedAppSet();
-      const missing = transitiveRequirements(manifests, name).filter((d) => {
-        const dm = manifestOf(d);
-        return Boolean(dm?.app) && !loadedSet.has(d);
-      });
+      requireAppManifest(name, 'load');
+      const missing = missingDepsOf(name, loadedAppSet());
       if (missing.length && loadOpts.includeDeps === false) {
         throw new ExtensionError(409, `extension ${name} requires ${missing.join(', ')} to be loaded first`, missing);
       }
       for (const target of [...missing, name]) {
-        try {
-          await mountOne(target, true);
-        } catch (err) {
+        try { await mountOne(target, true); } catch (err) {
           const msg = safeErr(err);
           errors.set(target, msg);
           throw new ExtensionError(500, `failed to load ${target}: ${msg}`);
@@ -469,25 +342,18 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     });
   }
 
-  async function unloadLocked(name: string, unloadOpts: { cascade?: boolean } = {}): Promise<void> {
-    const m = manifestOf(name);
-    if (!m) throw new ExtensionError(404, `unknown extension: ${name}`);
-    if (!m.app) throw new ExtensionError(400, `extension ${name} has no runtime app to unload`);
-    const loadedSet = loadedAppSet();
-    const blockedBy = transitiveDependents(manifests, name, loadedSet);
-    if (blockedBy.length && !unloadOpts.cascade) {
-      throw new ExtensionError(409, `cannot unload ${name} while required by ${blockedBy.join(', ')}`, blockedBy);
-    }
-    for (const target of [...blockedBy, name]) {
-      await unmountOne(target);
-      state.loaded = state.loaded.filter((x) => x !== target);
-      if (!state.unloaded.includes(target)) state.unloaded.push(target);
-    }
-  }
-
   async function unload(name: string, unloadOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
     return exclusive(async () => {
-      await unloadLocked(name, unloadOpts);
+      requireAppManifest(name, 'unload');
+      const blockedBy = transitiveDependents(manifests, name, loadedAppSet());
+      if (blockedBy.length && !unloadOpts.cascade) {
+        throw new ExtensionError(409, `cannot unload ${name} while required by ${blockedBy.join(', ')}`, blockedBy);
+      }
+      for (const target of [...blockedBy, name]) {
+        await unmountOne(target);
+        state.loaded = state.loaded.filter((x) => x !== target);
+        if (!state.unloaded.includes(target)) state.unloaded.push(target);
+      }
       saveState();
       return snapshot();
     });
@@ -498,21 +364,13 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       const m = manifestOf(name);
       if (!m) return;
       const remount = async () => {
-        if (!m.app) return;
-        if (!apps[name] && state.unloaded.includes(name)) return;
+        if (!m.app || (!apps[name] && state.unloaded.includes(name))) return;
         if (apps[name]) await unmountOne(name);
-        try {
-          await mountOne(name, true);
-        } catch (err) {
-          errors.set(name, safeErr(err));
-          throw err;
-        }
+        try { await mountOne(name, true); } catch (err) { errors.set(name, safeErr(err)); throw err; }
       };
       if (m.onConfigChange) {
-        const dep = currentDeployment();
-        const fallbackSettings = (dep.extensions?.[name]?.settings as Record<string, unknown> | undefined) ?? {};
-        const resolved = opts.getResolvedExtensionConfig?.(name) ?? { settings: fallbackSettings, secrets: {} };
-        await m.onConfigChange({ ...resolved, reload: remount });
+        const fallbackSettings = (currentDeployment().extensions?.[name]?.settings as Record<string, unknown> | undefined) ?? {};
+        await m.onConfigChange({ ...(opts.getResolvedExtensionConfig?.(name) ?? { settings: fallbackSettings, secrets: {} }), reload: remount });
         return;
       }
       await remount();
@@ -531,8 +389,7 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
         throw new ExtensionError(409, `extension name "${loaded.name}" is already owned by package "${existing.packageName}"`);
       }
       validateManifestConfigSchema(loaded, manifests);
-      const nextList = [...manifests.filter((m) => m.name !== loaded.name), loaded];
-      const check = resolvePluginGraph(nextList);
+      const check = resolvePluginGraph([...manifests.filter((m) => m.name !== loaded.name), loaded]);
       if (check.problems.length) throw new ExtensionError(400, `invalid extension graph: ${check.problems.join('; ')}`);
       const idx = manifests.findIndex((m) => m.name === loaded.name);
       if (idx >= 0) manifests[idx] = loaded;
@@ -542,85 +399,39 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       saveState();
       return loaded.name;
     });
-    const graph = installOpts.load && manifestOf(name)?.app ? await load(name, { includeDeps: true }) : snapshot();
-    return { installed: name, graph };
-  }
-
-  async function purgeExtensionLocked(target: string): Promise<void> {
-    if (apps[target]) await unmountOne(target);
-    const rec = state.downloaded[target];
-    if (rec) await installer.uninstall(extDir, rec.packageName);
-    delete state.downloaded[target];
-    state.loaded = state.loaded.filter((x) => x !== target);
-    state.unloaded = state.unloaded.filter((x) => x !== target);
-    errors.delete(target);
-    const idx = manifests.findIndex((m) => m.name === target);
-    if (idx >= 0) manifests.splice(idx, 1);
+    return { installed: name, graph: installOpts.load && manifestOf(name)?.app ? await load(name, { includeDeps: true }) : snapshot() };
   }
 
   async function remove(name: string, removeOpts: { cascade?: boolean } = {}): Promise<ExtensionGraphView> {
     return exclusive(async () => {
       if (builtinNames.has(name)) throw new ExtensionError(403, `cannot remove built-in extension ${name}`);
       if (!state.downloaded[name]) throw new ExtensionError(404, `downloaded extension not found: ${name}`);
-      const allInstalled = new Set(manifests.map((m) => m.name));
-      const dependents = transitiveDependents(manifests, name, allInstalled);
-      if (dependents.length && !removeOpts.cascade) {
-        throw new ExtensionError(409, `cannot remove ${name} while required by ${dependents.join(', ')}`, dependents);
-      }
+      const dependents = transitiveDependents(manifests, name, new Set(manifests.map((m) => m.name)));
+      if (dependents.length && !removeOpts.cascade) throw new ExtensionError(409, `cannot remove ${name} while required by ${dependents.join(', ')}`, dependents);
       const builtinDeps = dependents.filter((d) => builtinNames.has(d));
-      if (builtinDeps.length) {
-        throw new ExtensionError(403, `cannot cascade remove ${name}: required by built-in extension ${builtinDeps.join(', ')}`, builtinDeps);
-      }
+      if (builtinDeps.length) throw new ExtensionError(403, `cannot cascade remove ${name}: required by built-in extension ${builtinDeps.join(', ')}`, builtinDeps);
       for (const target of [...dependents, name]) {
-        await purgeExtensionLocked(target);
+        if (apps[target]) await unmountOne(target);
+        const rec = state.downloaded[target];
+        if (rec) await installer.uninstall(extDir, rec.packageName);
+        delete state.downloaded[target];
+        state.loaded = state.loaded.filter((x) => x !== target);
+        state.unloaded = state.unloaded.filter((x) => x !== target);
+        errors.delete(target);
+        const idx = manifests.findIndex((m) => m.name === target);
+        if (idx >= 0) manifests.splice(idx, 1);
         saveState();
       }
       return snapshot();
     });
   }
 
-  async function startAll() {
-    for (const name of mountOrder) {
-      await apps[name]?.start?.();
-    }
-  }
-
-  async function stopAll() {
-    for (const name of [...mountOrder].reverse()) {
-      await Promise.resolve(apps[name]?.stop?.()).catch((err) => console.error(`app ${name} failed to stop:`, safeErr(err)));
-    }
-  }
-
-  function recordOperation(op: ExtensionInstallOperation): void {
-    if (operations.size >= MAX_OPERATIONS) {
-      const evictKey = [...operations.entries()].find(([, v]) => v.status !== 'running')?.[0]
-        ?? operations.keys().next().value;
-      if (evictKey !== undefined) operations.delete(evictKey);
-    }
-    operations.set(op.id, op);
-  }
-
   function startAsyncInstall(spec: string, shouldLoad: boolean): ExtensionInstallOperation {
-    const op: ExtensionInstallOperation = {
-      id: randomUUID(),
-      status: 'running',
-      spec,
-      startedAt: now().toISOString(),
-    };
-    recordOperation(op);
-    void install(spec, { load: shouldLoad }).then(
-      (out) => {
-        op.status = 'succeeded';
-        op.finishedAt = now().toISOString();
-        op.result = { installed: out.installed, ...out.graph };
-      },
-      (err) => {
-        op.status = 'failed';
-        op.finishedAt = now().toISOString();
-        op.error = safeErr(err);
-      },
-    );
-    return op;
+    const op: ExtensionInstallOperation = { id: randomUUID(), status: 'running', spec, startedAt: now().toISOString() };
+    return opJobs.track(op, () => install(spec, { load: shouldLoad }).then(
+      (out) => { op.status = 'succeeded'; op.finishedAt = now().toISOString(); op.result = { installed: out.installed, ...out.graph }; },
+      (err) => { op.status = 'failed'; op.finishedAt = now().toISOString(); op.error = safeErr(err); },
+    ));
   }
 
   async function handleInstallRoute(url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -654,21 +465,14 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
     const id = safeDecode(opMatch[1]!);
     if (!id) throw new ExtensionError(400, 'invalid operation id');
-    const op = operations.get(id);
-    if (!op) return sendProblem(res, 404, `operation ${id} not found`), true;
-    return http.send(res, 200, op), true;
+    const op = opJobs.get(id);
+    return op ? (http.send(res, 200, op), true) : (sendProblem(res, 404, `operation ${id} not found`), true);
   }
 
   async function handleActionRoute(url: URL, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const { pathname } = url;
-    if (pathname === '/extensions') {
-      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return http.send(res, 200, snapshot()), true;
-    }
-    if (pathname === '/extensions/install') {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-      return handleInstallRoute(url, req, res);
-    }
+    if (pathname === '/extensions') return method !== 'GET' ? (methodNotAllowed(res, 'GET'), true) : (http.send(res, 200, snapshot()), true);
+    if (pathname === '/extensions/install') return method !== 'POST' ? (methodNotAllowed(res, 'POST'), true) : handleInstallRoute(url, req, res);
     if (handleOperationRoute(pathname, method, res)) return true;
     const toggleMatch = /^\/extensions\/([^/]+)\/(load|unload)$/.exec(pathname);
     if (toggleMatch) {
@@ -676,20 +480,15 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
       const name = safeDecode(toggleMatch[1]!);
       if (!name) throw new ExtensionError(400, 'invalid extension name');
       const body = await parseOptionalJson(req);
-      const next = toggleMatch[2] === 'load'
-        ? await load(name, { includeDeps: body.includeDeps !== false })
-        : await unload(name, { cascade: body.cascade === true });
+      const next = toggleMatch[2] === 'load' ? await load(name, { includeDeps: body.includeDeps !== false }) : await unload(name, { cascade: body.cascade === true });
       return http.send(res, 200, next), true;
     }
     const delMatch = /^\/extensions\/([^/]+)$/.exec(pathname);
-    if (delMatch) {
-      if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
-      const name = safeDecode(delMatch[1]!);
-      if (!name) throw new ExtensionError(400, 'invalid extension name');
-      const cascade = url.searchParams.get('cascade') === 'true';
-      return http.send(res, 200, await remove(name, { cascade })), true;
-    }
-    return false;
+    if (!delMatch) return false;
+    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
+    const name = safeDecode(delMatch[1]!);
+    if (!name) throw new ExtensionError(400, 'invalid extension name');
+    return http.send(res, 200, await remove(name, { cascade: url.searchParams.get('cascade') === 'true' })), true;
   }
 
   async function routes(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -698,28 +497,28 @@ export async function createExtensionManager(opts: ExtensionManagerOptions) {
     const url = new URL(rawUrl, 'http://x');
     if (url.pathname !== '/extensions' && !url.pathname.startsWith('/extensions/')) return false;
     const method = req.method ?? 'GET';
-    if (checkExtensionCsrf(req, res, method)) return true;
+    if (rejectMutationCsrf(req, res, method, { mutating: EXT_MUTATING, bodyMethods: EXT_BODY_METHODS })) return true;
     try {
-      if (await handleActionRoute(url, method, req, res)) return true;
-      return sendProblem(res, 404, 'not found'), true;
+      return (await handleActionRoute(url, method, req, res)) || (sendProblem(res, 404, 'not found'), true);
     } catch (err) {
-      if (err instanceof ExtensionError) {
-        const msg = safeErr(err);
-        return sendProblem(res, err.status, msg, err.blockedBy ? { blockedBy: err.blockedBy } : undefined), true;
-      }
+      if (err instanceof HttpError) return sendProblem(res, err.status, safeErr(err), err.extra), true;
+      if (tooLarge(err)) return sendProblem(res, 413, 'body too large'), true;
       console.error(`extension route error (${method} ${url.pathname}):`, safeErr(err));
       return sendProblem(res, 500, 'internal server error'), true;
     }
   }
 
-  function loadedExtensionSet(): Set<string> {
-    const mounted = loadedAppSet();
-    const out = new Set<string>();
-    for (const m of manifests) {
-      if (m.app ? mounted.has(m.name) : !errors.has(m.name)) out.add(m.name);
-    }
-    return out;
-  }
-
-  return { apps, manifests, snapshot, load, unload, reload, loadedNames: loadedExtensionSet, install, remove, startAll, stopAll, routes };
+  return {
+    apps, manifests, snapshot, load, unload, reload, install, remove, routes,
+    loadedNames: () => {
+      const mounted = loadedAppSet();
+      return new Set(manifests.filter((m) => (m.app ? mounted.has(m.name) : !errors.has(m.name))).map((m) => m.name));
+    },
+    startAll: async () => { for (const name of mountOrder) await apps[name]?.start?.(); },
+    stopAll: async () => {
+      for (const name of [...mountOrder].reverse()) {
+        await Promise.resolve(apps[name]?.stop?.()).catch((err) => console.error(`app ${name} failed to stop:`, safeErr(err)));
+      }
+    },
+  };
 }

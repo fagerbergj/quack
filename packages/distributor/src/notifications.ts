@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
-import { openSqlite, serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
+import { openSqlite, prepareCache, sendError, serviceHttp, type ArtifactNotification, type ExtensionManifest } from '@quack/sdk';
 import * as webpush from 'web-push';
 import type { CatalogEvent } from '@quack/catalog';
 
@@ -104,15 +104,11 @@ export function openNotifications(opts: PushOptions) {
     join(opts.dataDir, 'push.sqlite'),
     'create table if not exists subscriptions (endpoint text primary key, data text not null); create table if not exists sent (key text primary key, at integer not null)',
   );
-  const selectSubs = db.prepare('select data from subscriptions');
-  const upsertSub = db.prepare('insert into subscriptions (endpoint, data) values (?, ?) on conflict (endpoint) do update set data = excluded.data');
-  const deleteSub = db.prepare('delete from subscriptions where endpoint = ?');
-  const insertSent = db.prepare('insert or ignore into sent (key, at) values (?, ?)');
-  const pruneSent = db.prepare('delete from sent where at < ?');
-  pruneSent.run(now() - SENT_TTL_MS);
+  const q = prepareCache(db);
+  q('delete from sent where at < ?').run(now() - SENT_TTL_MS);
 
-  const subscriptions = () => (selectSubs.all() as Array<{ data: string }>).map((r) => JSON.parse(r.data) as Subscription);
-  const forget = (endpoint: string) => deleteSub.run(endpoint);
+  const subscriptions = () => (q('select data from subscriptions').all() as Array<{ data: string }>).map((r) => JSON.parse(r.data) as Subscription);
+  const forget = (endpoint: string) => q('delete from subscriptions where endpoint = ?').run(endpoint);
 
   async function deliver(sub: Subscription, payload: object) {
     try {
@@ -151,7 +147,7 @@ export function openNotifications(opts: PushOptions) {
     const subs = subscriptions();
     if (!subs.length) return;
     const at = now();
-    pruneSent.run(at - SENT_TTL_MS);
+    q('delete from sent where at < ?').run(at - SENT_TTL_MS);
     const recent = events.filter((e) => at - e.at <= RECENT_MS);
     const closed = new Set(recent.flatMap((e) => (!('extension' in e) && (e.type === 'ask.resolved' || e.type === 'ask.cancelled') ? [e.data.id] : [])));
     const asks = recent.flatMap((e): PushItem[] => {
@@ -160,7 +156,7 @@ export function openNotifications(opts: PushOptions) {
       return [{ what: what.what, tag: what.tag, ...(what.body && { body: what.body }), ...(what.ask && { ask: what.ask }), key: `${session}\n${what.id}` }];
     });
     const alerts = recent.flatMap((e) => { const a = extensionAlert(session, e); return a ? [a] : []; });
-    const pending = [...asks, ...alerts, ...(await reports(session, recent))].filter((it) => insertSent.run(it.key, at).changes > 0);
+    const pending = [...asks, ...alerts, ...(await reports(session, recent))].filter((it) => q('insert or ignore into sent (key, at) values (?, ?)').run(it.key, at).changes > 0);
     if (!pending.length) return;
     const name = pending.some((it) => !it.standaloneTitle) ? await opts.title?.(session).catch(() => undefined) : undefined;
     for (const it of pending) {
@@ -181,7 +177,7 @@ export function openNotifications(opts: PushOptions) {
     const body = (await readJson(req)) as { subscription?: unknown; endpoint?: unknown };
     if (path === '/push/subscribe') {
       if (!isSubscription(body.subscription)) return problem(res, 400, 'subscription must have an https endpoint and keys');
-      upsertSub.run(body.subscription.endpoint, JSON.stringify(body.subscription));
+      q('insert into subscriptions (endpoint, data) values (?, ?) on conflict (endpoint) do update set data = excluded.data').run(body.subscription.endpoint, JSON.stringify(body.subscription));
       return reply(res, 200, { ok: true });
     }
     if (typeof body.endpoint !== 'string') return problem(res, 400, 'endpoint must be a string');
@@ -202,8 +198,7 @@ export function openNotifications(opts: PushOptions) {
     try {
       await handle(req, res, path);
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      problem(res, message === 'body too large' ? 413 : err instanceof SyntaxError ? 400 : 500, message);
+      sendError(res, err);
     }
     return true;
   };

@@ -1,5 +1,5 @@
 import { CronExpressionParser } from 'cron-parser';
-import type { TrustLevel } from '@quack/sdk';
+import { isPlainObject, type TrustLevel } from '@quack/sdk';
 
 export type EventCondition = {
   /** Only fire when the resolved target session already exists. */
@@ -74,19 +74,19 @@ function validateMatchValue(prefix: string, key: string, v: unknown) {
 }
 
 function validateMatchMap(prefix: string, map: unknown) {
-  if (typeof map !== 'object' || map === null || Array.isArray(map)) throw new Error(`${prefix} must be an object`);
+  if (!isPlainObject(map)) throw new Error(`${prefix} must be an object`);
   for (const [k, v] of Object.entries(map)) validateMatchValue(prefix, k, v);
 }
 
 function validateEventWhen(when: EventCondition) {
-  if (typeof when !== 'object' || when === null || Array.isArray(when)) throw new Error('on.when must be an object');
+  if (!isPlainObject(when)) throw new Error('on.when must be an object');
   if (when.sessionExists !== undefined && typeof when.sessionExists !== 'boolean') throw new Error('on.when.sessionExists must be boolean');
   if (when.maxRounds !== undefined && (!Number.isInteger(when.maxRounds) || when.maxRounds < 1)) throw new Error('on.when.maxRounds must be a positive integer');
   if (when.roundKey !== undefined && (typeof when.roundKey !== 'string' || !when.roundKey.trim())) throw new Error('on.when.roundKey must be a non-empty string');
 }
 
 function validateEventTrigger(on: EventTrigger) {
-  if (typeof on !== 'object' || on === null || Array.isArray(on)) throw new Error('on must be an object');
+  if (!isPlainObject(on)) throw new Error('on must be an object');
   if (typeof on.event !== 'string' || !on.event.trim()) throw new Error('on.event must be a non-empty string');
   if (on.match !== undefined) validateMatchMap('on.match', on.match);
   if (on.notMatch !== undefined) validateMatchMap('on.notMatch', on.notMatch);
@@ -110,7 +110,7 @@ const ACTION_RE = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/;
 
 function validateParams(params: unknown, allowTemplates: boolean) {
   if (params === undefined) return;
-  if (typeof params !== 'object' || params === null || Array.isArray(params)) throw new Error('params must be an object');
+  if (!isPlainObject(params)) throw new Error('params must be an object');
   for (const [k, v] of Object.entries(params)) {
     if (typeof v !== 'string' && typeof v !== 'number' && typeof v !== 'boolean') throw new Error(`params.${k} must be a string, number, or boolean`);
     if (!allowTemplates && typeof v === 'string' && v.includes('{{')) throw new Error(`params.${k} cannot use {{...}} templates without an event trigger`);

@@ -5,7 +5,7 @@ import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { isModelRef, SESSION_KEY, type Caller } from '@quack/catalog';
-import { safeDecode, safeEqual, sendProblem, type Principal, type TrustLevel } from '@quack/sdk';
+import { HttpError, isPlainObject, safeDecode, safeEqual, sendProblem, type Principal, type TrustLevel } from '@quack/sdk';
 import { PRINCIPAL_HEADER } from '@quack/session';
 import { AgentError } from './process-driver.ts';
 
@@ -177,8 +177,60 @@ export function announced<V>(announce: (key: string) => void): Map<string, V> {
   });
 }
 
-function firstHeader(v: string | string[] | undefined): string | undefined {
+export function firstHeader(v: string | string[] | undefined): string | undefined {
   return typeof v === 'string' ? v : Array.isArray(v) ? v[0] : undefined;
+}
+
+/** Reads a Fetch Response body as UTF-8 while enforcing a strict byte limit. */
+export async function readBoundedText(res: Response, maxBytes: number, errMsg = 'response body exceeds size limit'): Promise<string> {
+  const declared = Number(res.headers.get('content-length') ?? 0);
+  if (Number.isFinite(declared) && declared > maxBytes) throw new Error(errMsg);
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) throw new Error(errMsg);
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      if ((total += value.byteLength) > maxBytes) {
+        await reader.cancel();
+        throw new Error(errMsg);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
+
+/** Reads a JSON request body enforcing application/json Content-Type when non-empty. */
+export async function readJsonBody(
+  req: IncomingMessage,
+  readBody: (r: IncomingMessage) => Promise<Buffer>,
+  opts: { allowEmpty?: boolean; objectOnly?: boolean } = {},
+): Promise<unknown> {
+  const raw = await readBody(req);
+  if (!raw.length) {
+    if (opts.allowEmpty) return {};
+    throw new HttpError(400, opts.objectOnly ? 'request body must be a JSON object' : 'request body is required');
+  }
+  const ct = firstHeader(req.headers['content-type'])?.trim().toLowerCase();
+  if (!ct?.startsWith('application/json')) throw new HttpError(415, 'Content-Type must be application/json');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.toString('utf8')) as unknown;
+  } catch {
+    throw new HttpError(400, 'invalid JSON body');
+  }
+  if (opts.objectOnly && !isPlainObject(parsed)) throw new HttpError(400, 'request body must be a JSON object');
+  return parsed;
 }
 
 /** Rejects cross-site or non-JSON mutating requests; returns true if a 403/415 response was sent. */

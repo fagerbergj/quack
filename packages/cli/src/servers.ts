@@ -2,6 +2,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isPlainObject } from '@quack/sdk';
 
 type Env = Record<string, string | undefined>;
 export type Saved = { url: string; token?: string };
@@ -16,16 +17,10 @@ export const DEFAULT_URL = 'http://localhost:8080';
 export const configPath = (env: Env) => join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'quack', 'config.json');
 
 const isSaved = (s: unknown): s is Saved =>
-  typeof s === 'object' && s !== null && typeof (s as Record<string, unknown>).url === 'string' &&
-  ((s as Record<string, unknown>).token === undefined || typeof (s as Record<string, unknown>).token === 'string');
+  isPlainObject(s) && typeof s.url === 'string' && (s.token === undefined || typeof s.token === 'string');
 
-const valid = (c: unknown): c is Config => {
-  if (typeof c !== 'object' || c === null) return false;
-  const { servers, current } = c as Record<string, unknown>;
-  return typeof servers === 'object' && servers !== null && !Array.isArray(servers) &&
-    (current === undefined || typeof current === 'string') &&
-    Object.values(servers).every(isSaved);
-};
+const valid = (c: unknown): c is Config =>
+  isPlainObject(c) && isPlainObject(c.servers) && (c.current === undefined || typeof c.current === 'string') && Object.values(c.servers).every(isSaved);
 
 /** A missing file reads as no servers; one that cannot be read or parsed is a ConfigError naming the file. */
 export async function readConfig(path: string): Promise<Config> {

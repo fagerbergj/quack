@@ -1,15 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createMcpHandler, methodNotAllowed, PageError, pageCursor, safeDecode, sendProblem, serviceHttp, tooLarge, type DomainEvent, type ExtensionManifest, type LoopEvent } from '@quack/sdk';
-import { nextAfter, AUTOMATION_FIELDS, validate, type Automation, type EventTrigger } from './automation.ts';
+import {
+  badRequest, createMcpHandler, isPlainObject, methodNotAllowed, PageError, pageCursor, safeDecode,
+  sendError, sendProblem, serviceHttp, unprocessable, type DomainEvent, type ExtensionManifest, type LoopEvent,
+} from '@quack/sdk';
+import { AUTOMATION_FIELDS, nextAfter, validate, type Automation, type EventTrigger } from './automation.ts';
 import type { AutomationRow, AutomationsStore, PauseState, RunsCursor } from './store.ts';
 import { automationsMcpTools } from './tools.ts';
 
 const DAY_MS = 86_400_000;
 const RUNS_DEFAULT_LIMIT = 50;
 const RUNS_MAX_LIMIT = 200;
-class BadRequest extends Error {}
-class Unprocessable extends Error {}
-class TooLarge extends Error {}
 
 const http = serviceHttp();
 const { send } = http;
@@ -18,10 +18,8 @@ const runsCursor = pageCursor('automation-runs');
 const linksCursor = pageCursor('automation-links');
 const roundsCursor = pageCursor('automation-rounds');
 
-const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-function mergeShallow(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...base };
+function mergePatch(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...base };
   for (const [k, v] of Object.entries(patch)) {
     if (v === null) delete out[k];
     else out[k] = v;
@@ -30,24 +28,19 @@ function mergeShallow(base: Record<string, unknown>, patch: Record<string, unkno
 }
 
 function mergeEventTrigger(base: EventTrigger, patch: Record<string, unknown>): EventTrigger {
-  const next: Record<string, unknown> = { ...base };
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) delete next[k];
-    else if (k === 'when' && isPlainObject(v)) {
-      const when = mergeShallow(isPlainObject(base.when) ? (base.when as Record<string, unknown>) : {}, v);
-      if (Object.keys(when).length) next.when = when;
-      else delete next.when;
-    } else next[k] = v;
+  const next = mergePatch(base, patch);
+  if (isPlainObject(patch.when)) {
+    const when = mergePatch(isPlainObject(base.when) ? (base.when as Record<string, unknown>) : {}, patch.when);
+    if (Object.keys(when).length) next.when = when;
+    else delete next.when;
   }
   return next as EventTrigger;
 }
 
 function applyMaxRounds(merged: Record<string, unknown>, value: unknown) {
-  if (!isPlainObject(merged.on)) throw new Unprocessable('maxRounds is only valid on event triggers');
+  if (!isPlainObject(merged.on)) throw unprocessable('maxRounds is only valid on event triggers');
   const on = { ...(merged.on as Record<string, unknown>) };
-  const when = isPlainObject(on.when) ? { ...(on.when as Record<string, unknown>) } : {};
-  if (value === null) delete when.maxRounds;
-  else when.maxRounds = value;
+  const when = mergePatch(isPlainObject(on.when) ? (on.when as Record<string, unknown>) : {}, { maxRounds: value });
   if (Object.keys(when).length) on.when = when;
   else delete on.when;
   merged.on = on;
@@ -55,82 +48,64 @@ function applyMaxRounds(merged: Record<string, unknown>, value: unknown) {
 
 function applyAutomationPatch(existing: Automation, raw: Record<string, unknown>): Automation {
   const unknown = Object.keys(raw).filter((k) => !AUTOMATION_FIELDS.has(k) && k !== 'maxRounds');
-  if (unknown.length) throw new Unprocessable(`unknown field: ${unknown.join(', ')}`);
-  const merged: Record<string, unknown> = { ...existing };
-  for (const [k, v] of Object.entries(raw)) {
-    if (k === 'maxRounds') continue;
-    if (v === null) delete merged[k];
-    else if (k === 'on' && isPlainObject(v) && isPlainObject(existing.on)) merged.on = mergeEventTrigger(existing.on, v);
-    else merged[k] = v;
-  }
+  if (unknown.length) throw unprocessable(`unknown field: ${unknown.join(', ')}`);
+  const merged = mergePatch(existing, raw);
+  delete merged.maxRounds;
+  if (isPlainObject(raw.on) && isPlainObject(existing.on)) merged.on = mergeEventTrigger(existing.on, raw.on);
   if ('maxRounds' in raw) applyMaxRounds(merged, raw.maxRounds);
   try {
     return validate({ ...(merged as Omit<Automation, 'id'>), id: existing.id });
   } catch (err) {
-    throw new Unprocessable((err as Error).message);
+    throw unprocessable((err as Error).message);
   }
 }
 
 function parseRunsLimit(raw: string | null): number {
   if (raw === null) return RUNS_DEFAULT_LIMIT;
   const n = /^\d+$/.test(raw) ? Number(raw) : 0;
-  if (n < 1 || n > RUNS_MAX_LIMIT) throw new BadRequest(`limit must be an integer from 1 to ${RUNS_MAX_LIMIT}`);
+  if (n < 1 || n > RUNS_MAX_LIMIT) throw badRequest(`limit must be an integer from 1 to ${RUNS_MAX_LIMIT}`);
   return n;
-}
-
-function parseRunsCursor(raw: string | null): RunsCursor | undefined {
-  const parsed = decodeStringTuple(runsCursor, raw, 3, 'invalid runs cursor');
-  return parsed ? { at: parsed[0]!, automationId: parsed[1]!, occurrence: parsed[2]! } : undefined;
 }
 
 function decodeStringTuple(codec: ReturnType<typeof pageCursor>, raw: string | null, len: number, label = 'invalid cursor'): string[] | undefined {
   if (raw === null) return undefined;
-  if (!raw) throw new BadRequest(label);
+  if (!raw) throw badRequest(label);
   let decoded: string | undefined;
-  try {
-    decoded = codec.decode(raw);
-  } catch (err) {
-    throw err instanceof PageError ? new BadRequest(err.message) : err;
-  }
-  if (!decoded) throw new BadRequest(label);
+  try { decoded = codec.decode(raw); } catch (err) { throw err instanceof PageError ? badRequest(err.message) : err; }
+  if (!decoded) throw badRequest(label);
   try {
     const parsed = JSON.parse(decoded) as unknown;
     if (Array.isArray(parsed) && parsed.length === len && parsed.every((x) => typeof x === 'string')) return parsed as string[];
   } catch { /* falls through */ }
-  throw new BadRequest(label);
+  throw badRequest(label);
 }
 
-const cmpAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const cmpDesc = (a: string, b: string) => cmpAsc(b, a);
+const cmpTuple = (a: readonly string[], b: readonly string[]) => {
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] === b[i]) continue;
+    return (i === 0 ? a[i]! > b[i]! : a[i]! < b[i]!) ? -1 : 1;
+  }
+  return 0;
+};
+
+function paginateTuples<T>(items: T[], url: URL, codec: ReturnType<typeof pageCursor>, keyOf: (item: T) => string[]) {
+  const p = url.searchParams;
+  if (!p.has('limit') && !p.has('cursor')) return { items };
+  const limit = parseRunsLimit(p.get('limit'));
+  const sorted = [...items].sort((a, b) => cmpTuple(keyOf(a), keyOf(b)));
+  const after = decodeStringTuple(codec, p.get('cursor'), keyOf(sorted[0] ?? ({} as T)).length || (codec === linksCursor ? 2 : 3));
+  const remaining = after ? sorted.filter((item) => cmpTuple(keyOf(item), after) > 0) : sorted;
+  const page = remaining.slice(0, limit);
+  const tail = page.at(-1);
+  return { items: page, ...(remaining.length > limit && tail && { nextCursor: codec.encode(JSON.stringify(keyOf(tail))) }) };
+}
 
 function pageArgs(params: URLSearchParams): { limit: number; after: string } {
   try {
     return { limit: cursor.pageSize(params.get('pageSize')), after: cursor.decode(params.get('pageToken')) ?? '' };
   } catch (err) {
-    throw err instanceof PageError ? new BadRequest(err.message) : err;
+    throw err instanceof PageError ? badRequest(err.message) : err;
   }
-}
-
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
-  const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
-  try {
-    return JSON.parse(raw.toString('utf8'));
-  } catch {
-    throw new BadRequest('body is not JSON');
-  }
-}
-
-async function readOptionalJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const raw = await http.readBody(req).catch((err) => { throw tooLarge(err) ? new TooLarge() : new BadRequest((err as Error).message); });
-  if (!raw.toString('utf8').trim()) return {};
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw.toString('utf8'));
-  } catch {
-    throw new BadRequest('body is not JSON');
-  }
-  if (!isPlainObject(parsed)) throw new BadRequest('body must be a JSON object');
-  return parsed;
 }
 
 const CORE_EVENTS: ReadonlyArray<{ type: string; source: string; description: string; fields: readonly string[] }> = [
@@ -165,20 +140,17 @@ export async function sweepIdleRetention(opts: { distributorUrl: string; distrib
     if (!page.nextPageToken) break;
     token = page.nextPageToken;
   }
-  const found = await Promise.all([...new Set(sessions.map((s) => s.agent))].map(async (name) => {
+  const days = new Map(await Promise.all([...new Set(sessions.map((s) => s.agent))].map(async (name) => {
     const r = await doFetch(`${distributorUrl}/agents/${encodeURIComponent(name)}`);
-    const view = r.ok ? ((await r.json()) as { definition?: { retention?: { idleDays?: unknown } } }) : undefined;
-    const days = view?.definition?.retention?.idleDays;
-    return [name, typeof days === 'number' ? days : undefined] as const;
-  }));
-  const days = new Map(found);
-  const idleDays = (s: (typeof sessions)[number]) => days.get(s.agent);
+    const d = r.ok ? ((await r.json()) as { definition?: { retention?: { idleDays?: unknown } } }).definition?.retention?.idleDays : undefined;
+    return [name, typeof d === 'number' ? d : undefined] as const;
+  })));
   // home:main is the standing Home conversation and must outlive any idle stretch.
-  const due = sessions.filter((s) => s.key !== 'home:main' && idleDays(s) !== undefined && +now() - Date.parse(s.lastActivity) > idleDays(s)! * DAY_MS).map((s) => s.key);
+  const due = sessions.filter((s) => s.key !== 'home:main' && days.get(s.agent) !== undefined && +now() - Date.parse(s.lastActivity) > days.get(s.agent)! * DAY_MS).map((s) => s.key);
   const deleted: string[] = [];
   const refused: Array<{ key: string; status: number }> = [];
+  const headers = distributorToken ? { authorization: `Bearer ${distributorToken}` } : undefined;
   for (const key of due) {
-    const headers = distributorToken ? { authorization: `Bearer ${distributorToken}` } : undefined;
     const r = await doFetch(`${distributorUrl}/sessions/${encodeURIComponent(key)}`, { method: 'DELETE', ...(headers && { headers }) });
     if (r.ok) deleted.push(key);
     else refused.push({ key, status: r.status });
@@ -196,7 +168,7 @@ export function createAutomationsRouter(deps: {
 }) {
   const { store, manifests, now, dispatchEvent, pause, resume } = deps;
 
-  function view(r: AutomationRow) {
+  const view = (r: AutomationRow) => {
     const s = JSON.parse(r.def) as Automation;
     return {
       ...s,
@@ -205,7 +177,7 @@ export function createAutomationsRouter(deps: {
       missedRuns: store.runsOf(r.id, 'missed'),
       ...(s.on && { rounds: store.listRounds(r.id) }),
     };
-  }
+  };
 
   function list(url: URL) {
     const { limit, after } = pageArgs(url.searchParams);
@@ -217,94 +189,47 @@ export function createAutomationsRouter(deps: {
   function listRuns(url: URL) {
     const p = url.searchParams;
     const limit = parseRunsLimit(p.get('limit') ?? p.get('pageSize'));
-    const after = parseRunsCursor(p.get('pageToken') ?? p.get('cursor'));
-    const automationId = p.get('automationId')?.trim() || undefined;
-    const status = p.get('status')?.trim() || undefined;
-    const found = store.listRuns({ automationId, status, limit: limit + 1, after });
+    const tuple = decodeStringTuple(runsCursor, p.get('pageToken') ?? p.get('cursor'), 3, 'invalid runs cursor');
+    const after: RunsCursor | undefined = tuple ? { at: tuple[0]!, automationId: tuple[1]!, occurrence: tuple[2]! } : undefined;
+    const found = store.listRuns({ automationId: p.get('automationId')?.trim() || undefined, status: p.get('status')?.trim() || undefined, limit: limit + 1, after });
     const runs = found.slice(0, limit);
     const tail = runs.at(-1);
-    const nextPageToken = found.length > limit && tail ? runsCursor.encode(JSON.stringify([tail.at, tail.automationId, tail.occurrence])) : undefined;
-    return { runs, ...(nextPageToken && { nextPageToken }) };
-  }
-
-  function patch(id: string, raw: unknown): ReturnType<typeof view> | undefined {
-    const row = store.rowOf(id);
-    if (!row) return undefined;
-    if (!isPlainObject(raw)) throw new BadRequest('body must be a JSON object');
-    const updated = applyAutomationPatch(JSON.parse(row.def) as Automation, raw);
-    store.upsert(id, 'api', updated, row.created);
-    return view(store.rowOf(id)!);
+    return { runs, ...(found.length > limit && tail && { nextPageToken: runsCursor.encode(JSON.stringify([tail.at, tail.automationId, tail.occurrence])) }) };
   }
 
   function register(id: string, raw: unknown): { status: number; body: unknown } {
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new BadRequest('body must be a JSON object');
+    if (!isPlainObject(raw)) throw badRequest('body must be a JSON object');
     const unknown = Object.keys(raw).filter((k) => !AUTOMATION_FIELDS.has(k));
-    if (unknown.length) throw new BadRequest(`unknown field: ${unknown.join(', ')}`);
+    if (unknown.length) throw badRequest(`unknown field: ${unknown.join(', ')}`);
     let s: Automation;
-    try {
-      s = validate({ ...(raw as Omit<Automation, 'id'>), id });
-    } catch (err) {
-      throw new BadRequest((err as Error).message);
-    }
+    try { s = validate({ ...(raw as Omit<Automation, 'id'>), id }); } catch (err) { throw badRequest((err as Error).message); }
     const existed = store.rowOf(id) !== undefined;
     store.upsert(id, 'api', s, now().toISOString());
     return { status: existed ? 200 : 201, body: view(store.rowOf(id)!) };
   }
 
   const mcpHandler = createMcpHandler({
-    name: 'quack-automations',
-    version: '1.0.0',
+    name: 'quack-automations', version: '1.0.0',
     tools: automationsMcpTools({
-      list: () => store.rows().map(view),
-      register: (id, raw) => register(id, raw),
-      remove: (id) => store.remove(id),
-      getPauseState: () => store.getPauseState(),
-      pause,
-      resume,
+      list: () => store.rows().map(view), register, remove: (id) => store.remove(id),
+      getPauseState: () => store.getPauseState(), pause, resume,
     }),
   });
-
-  function listLinksPage(url: URL) {
-    const p = url.searchParams;
-    if (!p.has('limit') && !p.has('cursor')) return { links: store.listLinks() };
-    const limit = parseRunsLimit(p.get('limit'));
-    const after = decodeStringTuple(linksCursor, p.get('cursor'), 2);
-    const sorted = store.listLinks().sort((a, b) => cmpDesc(a.updated, b.updated) || cmpAsc(a.linkKey, b.linkKey));
-    const remaining = after ? sorted.filter((l) => l.updated < after[0]! || (l.updated === after[0]! && l.linkKey > after[1]!)) : sorted;
-    const links = remaining.slice(0, limit);
-    const tail = links.at(-1);
-    const nextCursor = remaining.length > limit && tail ? linksCursor.encode(JSON.stringify([tail.updated, tail.linkKey])) : undefined;
-    return { links, ...(nextCursor && { nextCursor }) };
-  }
-
-  function listRoundsPage(url: URL) {
-    const p = url.searchParams;
-    if (!p.has('limit') && !p.has('cursor')) return { rounds: store.listRounds() };
-    const limit = parseRunsLimit(p.get('limit'));
-    const after = decodeStringTuple(roundsCursor, p.get('cursor'), 3);
-    const sorted = store.listRounds().sort((a, b) => cmpDesc(a.updated, b.updated) || cmpAsc(a.triggerId, b.triggerId) || cmpAsc(a.roundKey, b.roundKey));
-    const remaining = after
-      ? sorted.filter((r) => r.updated < after[0]! || (r.updated === after[0]! && (r.triggerId > after[1]! || (r.triggerId === after[1]! && r.roundKey > after[2]!))))
-      : sorted;
-    const rounds = remaining.slice(0, limit);
-    const tail = rounds.at(-1);
-    const nextCursor = remaining.length > limit && tail ? roundsCursor.encode(JSON.stringify([tail.updated, tail.triggerId, tail.roundKey])) : undefined;
-    return { rounds, ...(nextCursor && { nextCursor }) };
-  }
 
   async function handleLinkRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (url.pathname === '/links') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return send(res, 200, listLinksPage(url)), true;
+      const { items: links, nextCursor } = paginateTuples(store.listLinks(), url, linksCursor, (l) => [l.updated, l.linkKey]);
+      return send(res, 200, { links, ...(nextCursor && { nextCursor }) }), true;
     }
     const match = /^\/links\/([^/]+)$/.exec(url.pathname);
     if (!match) return false;
     const linkKey = safeDecode(match[1]!);
-    if (!linkKey) throw new BadRequest('invalid linkKey');
+    if (!linkKey) throw badRequest('invalid linkKey');
     if (method === 'PUT') {
-      const b = (await readJsonBody(req)) as { sessionKey?: unknown; meta?: Record<string, unknown> } | null;
-      if (typeof b?.sessionKey !== 'string' || !b.sessionKey) throw new BadRequest('sessionKey is required');
-      store.setLink(linkKey, b.sessionKey, now().toISOString(), b.meta);
+      const b = await http.jsonObject(req);
+      if (typeof b.sessionKey !== 'string' || !b.sessionKey) throw badRequest('sessionKey is required');
+      store.setLink(linkKey, b.sessionKey, now().toISOString(), b.meta as Record<string, unknown> | undefined);
       return send(res, 200, store.getLink(linkKey)), true;
     }
     if (method !== 'DELETE') return methodNotAllowed(res, 'PUT, DELETE'), true;
@@ -315,49 +240,45 @@ export function createAutomationsRouter(deps: {
   function handleRoundRoute(method: string, url: URL, res: ServerResponse): boolean {
     if (url.pathname === '/rounds') {
       if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
-      return send(res, 200, listRoundsPage(url)), true;
+      const { items: rounds, nextCursor } = paginateTuples(store.listRounds(), url, roundsCursor, (r) => [r.updated, r.triggerId, r.roundKey]);
+      return send(res, 200, { rounds, ...(nextCursor && { nextCursor }) }), true;
     }
-    const roundMatch = /^\/rounds\/([^/]+)\/([^/]+)$/.exec(url.pathname);
-    if (!roundMatch) return false;
+    const m = /^\/rounds\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+    if (!m) return false;
     if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE'), true;
-    const [tid, rkey] = [safeDecode(roundMatch[1]!), safeDecode(roundMatch[2]!)];
-    if (!tid || !rkey) throw new BadRequest('invalid round identifier');
+    const [tid, rkey] = [safeDecode(m[1]!), safeDecode(m[2]!)];
+    if (!tid || !rkey) throw badRequest('invalid round identifier');
     if (!store.resetRound(tid, rkey)) return sendProblem(res, 404, 'no such round counter'), true;
     return res.writeHead(204).end(), true;
   }
 
-  async function handleEventRoute(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  async function handlePause(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-    const b = (await readJsonBody(req)) as Partial<DomainEvent>;
-    if (typeof b?.id !== 'string' || !b.id || typeof b?.type !== 'string' || !b.type) throw new BadRequest('event id and type are required');
+    const body = await http.jsonObject(req, { optional: true });
+    if (body.reason != null && typeof body.reason !== 'string') throw badRequest('reason must be a string');
+    return send(res, 200, pause(typeof body.reason === 'string' ? body.reason : undefined)), true;
+  }
+
+  async function handleEventPost(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+    const b = (await http.jsonObject(req)) as Partial<DomainEvent>;
+    if (typeof b.id !== 'string' || !b.id || typeof b.type !== 'string' || !b.type) throw badRequest('event id and type are required');
     const result = await dispatchEvent(b.session ?? '', { seq: 0, id: b.id, at: b.at ?? +now(), type: b.type, ...(b.trust && { trust: b.trust }), data: b.data ?? {} });
     return send(res, 200, result), true;
   }
 
-  async function handlePauseRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    if (url.pathname === '/state') {
-      return method === 'GET' ? (send(res, 200, store.getPauseState()), true) : (methodNotAllowed(res, 'GET'), true);
-    }
-    if (url.pathname === '/pause') {
-      if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
-      const body = await readOptionalJsonObject(req);
-      if (body.reason !== undefined && body.reason !== null && typeof body.reason !== 'string') throw new BadRequest('reason must be a string');
-      return send(res, 200, pause(typeof body.reason === 'string' ? body.reason : undefined)), true;
-    }
-    if (url.pathname === '/resume') {
-      return method === 'POST' ? (send(res, 200, resume()), true) : (methodNotAllowed(res, 'POST'), true);
-    }
-    return false;
-  }
-
   async function handleAuxRoute(method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    const { pathname } = url;
-    if (await handlePauseRoute(method, url, req, res)) return true;
-    if (pathname === '/catalog') return method === 'GET' ? (send(res, 200, buildCatalog(manifests)), true) : (methodNotAllowed(res, 'GET'), true);
-    if (pathname === '/runs') return method === 'GET' ? (send(res, 200, listRuns(url)), true) : (methodNotAllowed(res, 'GET'), true);
-    if (await handleLinkRoute(method, url, req, res)) return true;
-    if (handleRoundRoute(method, url, res)) return true;
-    return pathname === '/events' ? handleEventRoute(method, req, res) : false;
+    const simple: Record<string, [string, () => unknown]> = {
+      '/state': ['GET', () => store.getPauseState()],
+      '/resume': ['POST', () => resume()],
+      '/catalog': ['GET', () => buildCatalog(manifests)],
+      '/runs': ['GET', () => listRuns(url)],
+    };
+    const hit = simple[url.pathname];
+    if (hit) return method === hit[0] ? (send(res, 200, hit[1]()), true) : (methodNotAllowed(res, hit[0]), true);
+    if (url.pathname === '/pause') return handlePause(method, req, res);
+    if (url.pathname === '/events') return handleEventPost(method, req, res);
+    return (await handleLinkRoute(method, url, req, res)) || handleRoundRoute(method, url, res);
   }
 
   async function handleItemRoute(method: string, id: string, req: IncomingMessage, res: ServerResponse) {
@@ -366,12 +287,15 @@ export function createAutomationsRouter(deps: {
       return row ? send(res, 200, view(row)) : sendProblem(res, 404, 'no such automation');
     }
     if (method === 'PUT') {
-      const { status, body: out } = register(id, await readJsonBody(req));
+      const { status, body: out } = register(id, await http.jsonObject(req));
       return send(res, status, out);
     }
     if (method === 'PATCH') {
-      const updated = patch(id, await readJsonBody(req));
-      return updated ? send(res, 200, updated) : sendProblem(res, 404, 'no such automation');
+      const raw = await http.jsonObject(req);
+      const row = store.rowOf(id);
+      if (!row) return sendProblem(res, 404, 'no such automation');
+      store.upsert(id, 'api', applyAutomationPatch(JSON.parse(row.def) as Automation, raw), row.created);
+      return send(res, 200, view(store.rowOf(id)!));
     }
     if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, GET, PATCH, PUT');
     if (!store.remove(id)) return sendProblem(res, 404, 'no such automation');
@@ -388,12 +312,10 @@ export function createAutomationsRouter(deps: {
       const one = /^\/([^/]+)$/.exec(url.pathname);
       if (!one) return sendProblem(res, 404, 'not found');
       const id = safeDecode(one[1]!);
-      if (id === undefined) throw new BadRequest('automationId is not valid percent-encoding');
+      if (id === undefined) throw badRequest('automationId is not valid percent-encoding');
       await handleItemRoute(method, id, req, res);
     } catch (err) {
-      if (err instanceof TooLarge) return sendProblem(res, 413, 'body too large');
-      if (err instanceof Unprocessable) return sendProblem(res, 422, err.message);
-      sendProblem(res, err instanceof BadRequest ? 400 : 500, (err as Error).message);
+      sendError(res, err);
     }
   };
 }
