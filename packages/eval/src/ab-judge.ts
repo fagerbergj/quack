@@ -7,7 +7,7 @@ import { inferModality } from './modality.ts';
 import { abWinRateOf, modelKey, round } from './rates.ts';
 import { readSession } from './record.ts';
 import type { EvalStore } from './store.ts';
-import { compileTasteGuidance, type CompiledTasteGuidance } from './taste-profile.ts';
+import { compileTasteGuidance, filterTasteForModality, type CompiledTasteGuidance } from './taste-profile.ts';
 import type {
   AbAgreement,
   AbJobProgress,
@@ -276,11 +276,11 @@ function topChoice(probs: Record<string, number> | undefined, act: number) {
 
 function buildClassifierRequest(task: string, outA: string, outB: string, taste?: CompiledTasteGuidance) {
   const instructions = taste?.guidanceText
-    ? `Which anonymous candidate better matches the user's Taste Profile and completes the task? Taste Profile:\n${taste.guidanceText}\nIgnore presentation order.`
+    ? `Which anonymous candidate better matches the user's Taste Constitution and completes the task?\n\nTaste Constitution:\n${taste.guidanceText}\n\nIgnore presentation order.`
     : 'Which anonymous candidate better completes the task on correctness, completeness, grounding, adherence to instructions, and clarity? Ignore presentation order and verbosity.';
   const state: Record<string, unknown> = {
     task, candidateA: outA, candidateB: outB,
-    ...(taste && { tasteProfile: { version: taste.version, scope: taste.scope, guidance: taste.guidanceText, traits: taste.traits.map((t) => ({ id: t.id, text: t.text, pinned: t.pinned, modalities: t.modalities })) } }),
+    ...(taste && { tasteProfile: { version: taste.version, scope: taste.scope } }),
   };
   return {
     state: state as never,
@@ -306,7 +306,7 @@ async function classifyPairPass(models: MutableModels, classifier: ResolvedClass
 function buildSystemPrompt(taste?: CompiledTasteGuidance, visualMode = false): string {
   const parts = [BASE_SYSTEM_PROMPT];
   if (visualMode) parts.push('Evaluate the rendered UI screenshots (desktop/mobile, light/dark) as a user sees them — do not assume raw HTML.');
-  if (taste?.guidanceText) parts.push(`Prioritize the user's Taste Profile (v${taste.version}, ${taste.scope}):\n${taste.guidanceText}`);
+  if (taste?.guidanceText) parts.push(`Evaluate against the user's Taste Constitution (v${taste.version}, ${taste.scope}):\n${taste.guidanceText}`);
   return parts.join('\n\n');
 }
 
@@ -474,6 +474,16 @@ async function runActiveJudge(plan: CaseJudgePlan, outL: string, outR: string, i
   return runLlmEvaluation(plan, plan.primaryLlm!, outL, outR, 'text', 'as-requested', 'llm-prompt', null, false);
 }
 
+function resolveCaseOutputsModality(evalCase: EvalCase | undefined, loadedL: { text?: string; artifactKey?: string }, loadedR: { text?: string; artifactKey?: string }) {
+  const [infoL, infoR] = [inferModality(evalCase, loadedL.artifactKey, loadedL.text), inferModality(evalCase, loadedR.artifactKey, loadedR.text)];
+  const isUi = infoL.modality === 'ui' || infoR.modality === 'ui';
+  return {
+    isUi,
+    modality: (isUi ? 'ui' : infoL.modality) as Modality,
+    artifactKind: (isUi ? (infoL.modality === 'ui' ? infoL.kind : infoR.kind) : infoL.kind) as ArtifactKind,
+  };
+}
+
 async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult> {
   if (!plan.leftSessionKey && !plan.rightSessionKey) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved session key' };
   const [loadedL, loadedR] = await Promise.all([
@@ -482,10 +492,7 @@ async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult>
   ]);
   const [outL, outR] = [loadedL.text, loadedR.text];
   if (!outL && !outR) return { caseId: plan.caseId, title: plan.title, status: 'skipped', reason: 'missing preserved output artifact' };
-  const [infoL, infoR] = [inferModality(plan.evalCase, loadedL.artifactKey, outL), inferModality(plan.evalCase, loadedR.artifactKey, outR)];
-  const isUi = infoL.modality === 'ui' || infoR.modality === 'ui';
-  const modality: Modality = isUi ? 'ui' : infoL.modality;
-  const artifactKind: ArtifactKind = isUi ? (infoL.modality === 'ui' ? infoL.kind : infoR.kind) : infoL.kind;
+  const { isUi, modality, artifactKind } = resolveCaseOutputsModality(plan.evalCase, loadedL, loadedR);
   if (!outL || !outR) {
     const winner: AbWinner = outL ? 'left' : 'right';
     return persistVerdict(plan, {
@@ -495,7 +502,8 @@ async function evaluateCasePlan(plan: CaseJudgePlan): Promise<AbJudgeCaseResult>
       evaluationMode: 'text', decisionConfidence: null, escalatedFromDecisionModel: false,
     }, modality, artifactKind);
   }
-  return persistVerdict(plan, await runActiveJudge(plan, outL, outR, isUi), modality, artifactKind);
+  const casePlan = plan.taste ? { ...plan, taste: filterTasteForModality(plan.taste, modality) } : plan;
+  return persistVerdict(casePlan, await runActiveJudge(casePlan, outL, outR, isUi), modality, artifactKind);
 }
 
 function resolveJudgeSetup(req: BlindAbRequest, deps: BlindAbDeps) {

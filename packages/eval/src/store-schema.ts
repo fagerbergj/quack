@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS arena_skips (session_key TEXT NOT NULL, pair_key TEXT
 CREATE TABLE IF NOT EXISTS taste_profiles (
   id TEXT PRIMARY KEY, scope_type TEXT NOT NULL, suite_id TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL,
   based_on_vote_count INTEGER NOT NULL DEFAULT 0, last_synthesized_at TEXT, guidance TEXT NOT NULL DEFAULT '',
-  traits_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(scope_type, suite_id, version)
+  traits_json TEXT NOT NULL DEFAULT '[]', dismissed_json TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(scope_type, suite_id, version)
 );
 CREATE INDEX IF NOT EXISTS idx_taste_profiles_scope ON taste_profiles(scope_type, suite_id, version DESC);
 `;
@@ -118,6 +118,7 @@ export function initEvalDb(db: DatabaseSync): void {
   db.exec(SCHEMA);
   ensureColumns(db, 'ab_preferences', AB_PREF_MIGRATIONS);
   ensureColumns(db, 'ab_blind_pairs', BLIND_PAIR_MIGRATIONS);
+  ensureColumns(db, 'taste_profiles', [['dismissed_json', "TEXT NOT NULL DEFAULT '[]'"]]);
   ensureColumns(db, 'runs', [['matrix_id', 'TEXT']]);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_runs_matrix ON runs(matrix_id);

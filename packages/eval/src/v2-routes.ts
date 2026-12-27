@@ -1,14 +1,15 @@
 import { escapeHtml, methodNotAllowed, notFound, unprocessable } from '@quack/sdk';
 import { decodeParam, readJson, send, type JsonBody, type Route } from './app-validation.ts';
+import { collectHumanVotedBatches, parseBatchJudgeOptions, type createAbJobManager } from './ab-jobs.ts';
 import {
-  ARENA_PREVIEW_CSP, getArenaProgress, getArenaStats, loadBlindSideAsset,
+  ARENA_PREVIEW_CSP, getArenaProgress, getArenaStats, listUnvotedArenaBatches, loadBlindSideAsset,
   nextArenaPair, skipArenaPair, submitArenaVote, validateArenaFilter, type ArenaContext, type ArenaFilter,
 } from './arena.ts';
 import { createBaselineRefreshManager, parseBaselineRefreshRequest } from './baseline.ts';
 import type { createIdempotencyGuard } from './idempotency.ts';
 import { renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 import { parsePageQuery } from './pagination.ts';
-import { createTasteProfileManager, parseScopeObject, parseScopeQuery } from './taste-profile.ts';
+import { compileTasteGuidance, createTasteProfileManager, parseScopeObject, parseScopeQuery } from './taste-profile.ts';
 
 function queryArenaFilter(url: URL): ArenaFilter {
   const raw: JsonBody = {};
@@ -28,10 +29,39 @@ export function buildV2Routes(deps: {
   taste: ReturnType<typeof createTasteProfileManager>;
   baseline: ReturnType<typeof createBaselineRefreshManager>;
   idempotency: ReturnType<typeof createIdempotencyGuard>;
+  abJobs?: ReturnType<typeof createAbJobManager>;
+  defaultConcurrency?: number;
 }): Route[] {
-  const { arenaCtx, taste, baseline, idempotency } = deps;
+  const { arenaCtx, taste, baseline, idempotency, abJobs, defaultConcurrency } = deps;
 
   return [
+    [/^\/agreement\/check$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      if (!abJobs) throw notFound('judge job manager unavailable');
+      const body = await readJson(req);
+      const opts = parseBatchJudgeOptions(body, defaultConcurrency);
+      const batches = collectHumanVotedBatches(arenaCtx.store, { suiteId: opts.suiteId, datasetId: opts.datasetId, maxCases: opts.maxCases ?? 48 });
+      if (!batches.length) throw unprocessable('No human Arena votes found to test alignment against.', 'no-human-votes');
+      const job = abJobs.startMultiPairJob(batches, opts);
+      res.setHeader('location', `/ab/jobs/${job.id}`);
+      res.setHeader('retry-after', '2');
+      send(res, 202, job);
+    }],
+    [/^\/arena\/automate$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      if (!abJobs) throw notFound('judge job manager unavailable');
+      const body = await readJson(req);
+      const opts = parseBatchJudgeOptions(body, defaultConcurrency);
+      taste.getProfile({ type: 'global', suiteId: null });
+      const tasteRef = opts.tasteProfile ?? (opts.suiteId ? { scope: 'suite' as const, suiteId: opts.suiteId } : { scope: 'global' as const, suiteId: null });
+      const compiled = compileTasteGuidance(arenaCtx.store, tasteRef);
+      const batches = await listUnvotedArenaBatches(arenaCtx, { suiteId: opts.suiteId, datasetId: opts.datasetId }, opts.maxCases ?? 48, compiled.version);
+      if (!batches.length) throw unprocessable('No unvoted Arena pairs left to judge with this Constitution.', 'no-unvoted-pairs');
+      const job = abJobs.startMultiPairJob(batches, { ...opts, tasteProfile: { ...tasteRef, scope: compiled.scope, version: compiled.version }, includeBaseline: false });
+      res.setHeader('location', `/ab/jobs/${job.id}`);
+      res.setHeader('retry-after', '2');
+      send(res, 202, job);
+    }],
     [/^\/arena\/next$/, async ({ method, req, res }) => (method === 'POST' ? send(res, 200, await nextArenaPair(arenaCtx, validateArenaFilter(await readJson(req)))) : methodNotAllowed(res, 'POST'))],
     [/^\/arena\/progress$/, async ({ method, url, res }) => (method === 'GET' ? send(res, 200, await getArenaProgress(arenaCtx, queryArenaFilter(url))) : methodNotAllowed(res, 'GET'))],
     [/^\/arena\/stats$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, getArenaStats(arenaCtx, queryArenaFilter(url))) : methodNotAllowed(res, 'GET'))],
@@ -83,6 +113,11 @@ export function buildV2Routes(deps: {
       if (method === 'GET') return send(res, 200, taste.getProfile(parseScopeQuery(url.searchParams.get('scope'), url.searchParams.get('suiteId'))));
       if (method !== 'PATCH') return methodNotAllowed(res, 'GET, PATCH');
       send(res, 200, taste.updateGuidance(await readJson(req)));
+    }],
+    [/^\/taste-profile\/seed-config$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await readJson(req);
+      send(res, 200, taste.seedFromConfig(parseScopeObject(body.scope, true), Boolean(body.includeDismissed)));
     }],
     [/^\/taste-profile\/versions$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, taste.listVersions(parseScopeQuery(url.searchParams.get('scope'), url.searchParams.get('suiteId')), parsePageQuery(url))) : methodNotAllowed(res, 'GET'))],
     [/^\/taste-profile\/refresh\/jobs\/([^/]+)$/, ({ method, match, res }) => {

@@ -4,6 +4,7 @@ import type { MutableModels, ThinkingLevel } from '@earendil-works/pi-ai';
 import { badRequest, createAsyncJobManager, isPlainObject, notFound, unprocessable, wantsAsync } from '@quack/sdk';
 import { runBlindAbJudge, type BlindAbRequest, type DecisionModelConfig } from './ab-judge.ts';
 import { isModelRef, requireString, type JsonBody } from './app-validation.ts';
+import type { RunPairBatch } from './arena.ts';
 import { modelKey, round } from './rates.ts';
 import type { EvalStore } from './store.ts';
 import { compileTasteGuidance } from './taste-profile.ts';
@@ -133,7 +134,57 @@ export function parseAbRequest(store: EvalStore, b: JsonBody, fallbackConcurrenc
   };
 }
 
-function judgeLabel(req: BlindAbRequest): string {
+export type BatchJudgeOptions = Omit<BlindAbRequest, 'leftRunId' | 'rightRunId' | 'caseId' | 'caseIds'> & {
+  suiteId?: string; datasetId?: string; includeBaseline?: boolean;
+};
+
+/** Parses judge, classifier, Constitution, and scope options for alignment checks and Arena automation. */
+export function parseBatchJudgeOptions(b: JsonBody, fallbackConcurrency?: number): BatchJudgeOptions {
+  const v2Contract = Boolean(b.judge);
+  if (!v2Contract && !isModelRef(b.judgeModel)) throw badRequest('judgeModel must have provider and modelId, or specify judge');
+  if (v2Contract && !isJudgeRef(b.judge)) throw unprocessable('judge must have kind ("llm" | "classifier") and non-empty modelId', 'validation');
+  const { evaluationMode, maxCases, decisionConfidenceThreshold, maxInputTokens } = parseAbThresholds({ ...b, maxCases: b.maxCases ?? 48 });
+  const { reasoning, concurrency } = parseAbExecution(b, fallbackConcurrency, true);
+  return {
+    judgeModel: isModelRef(b.judgeModel) ? (b.judgeModel as ModelRef) : undefined,
+    judge: v2Contract ? (b.judge as JudgeRef) : undefined,
+    decisionModel: parseDecisionModel(b.decisionModel),
+    decisionConfidenceThreshold, reasoning, concurrency, maxCases,
+    positionSwap: b.positionSwap === undefined ? true : Boolean(b.positionSwap),
+    tasteProfile: parseTasteProfileRef(b.tasteProfile),
+    evaluationMode, visual: parseVisual(b.visual), maxInputTokens, v2Contract: true,
+    suiteId: typeof b.suiteId === 'string' && b.suiteId.trim() ? b.suiteId.trim() : undefined,
+    datasetId: typeof b.datasetId === 'string' && b.datasetId.trim() ? b.datasetId.trim() : undefined,
+    includeBaseline: Boolean(b.includeBaseline),
+  };
+}
+
+/** Groups the user's most recent human Arena votes into run-pair batches for alignment testing. */
+export function collectHumanVotedBatches(store: EvalStore, opts: { suiteId?: string; datasetId?: string; maxCases: number }): RunPairBatch[] {
+  const suite = opts.suiteId ? (store.getSuite(opts.suiteId) ?? store.getSuiteByName(opts.suiteId)) : undefined;
+  const datasetId = opts.datasetId ?? suite?.datasetId;
+  const seen = new Set<string>();
+  const validRuns = new Map<string, boolean>();
+  const hasRun = (id: string) => validRuns.get(id) ?? (validRuns.set(id, Boolean(store.getRun(id))), validRuns.get(id)!);
+  const byPair = new Map<string, RunPairBatch>();
+  let count = 0;
+  for (const p of store.listPreferences({ datasetId, source: 'human' })) {
+    if (count >= opts.maxCases) break;
+    if (!hasRun(p.leftRunId) || !hasRun(p.rightRunId)) continue;
+    const [leftRunId, rightRunId] = p.leftRunId < p.rightRunId ? [p.leftRunId, p.rightRunId] : [p.rightRunId, p.leftRunId];
+    const canon = `${p.datasetId}\0${p.caseId}\0${leftRunId}\0${rightRunId}`;
+    if (seen.has(canon)) continue;
+    seen.add(canon);
+    const key = `${leftRunId}\0${rightRunId}`;
+    const batch = byPair.get(key) ?? { leftRunId, rightRunId, caseIds: [] };
+    batch.caseIds.push(p.caseId);
+    byPair.set(key, batch);
+    count++;
+  }
+  return [...byPair.values()];
+}
+
+function judgeLabel(req: Pick<BlindAbRequest, 'judge' | 'judgeModel' | 'decisionModel'>): string {
   const jm = req.judge ? req.judge.modelId : modelKey(req.judgeModel!.provider, req.judgeModel!.modelId);
   if (!req.decisionModel) return jm;
   const dm = 'provider' in req.decisionModel ? modelKey(req.decisionModel.provider, req.decisionModel.modelId) : req.decisionModel.modelId;
@@ -215,8 +266,72 @@ export function createAbJobManager(deps: AbJobManagerDeps) {
     return cloneJob(job);
   }
 
+  function startMultiPairJob(batches: RunPairBatch[], opts: BatchJudgeOptions): AbJudgeJob {
+    const first = batches[0];
+    if (!first) throw unprocessable('no eligible pairs to judge', 'no-pairs');
+    let pinned: AbJudgeJob['tasteProfilePinned'] = null;
+    let tasteRef = opts.tasteProfile;
+    if (tasteRef) {
+      const compiled = compileTasteGuidance(deps.store, tasteRef);
+      pinned = { version: compiled.version, scope: compiled.scope, resolver: compiled.resolver };
+      tasteRef = { ...tasteRef, scope: compiled.scope, version: compiled.version };
+    }
+    const passes: Array<TasteProfileRef | undefined> = opts.includeBaseline && tasteRef ? [undefined, tasteRef] : [tasteRef];
+    const totalCases = batches.reduce((s, b) => s + b.caseIds.length, 0) * passes.length;
+    const id = `abjob_${randomUUID().slice(0, 12)}`;
+    const at = deps.now().toISOString();
+    const job: AbJudgeJob = {
+      id, jobId: id, status: 'running', leftRunId: first.leftRunId, rightRunId: first.rightRunId,
+      judgeModel: judgeLabel(opts),
+      progress: { total: totalCases, completed: 0, evaluated: 0, skipped: 0, errors: 0 },
+      verdict: null, verdicts: [], report: null, tasteProfilePinned: pinned, error: null,
+      createdAt: at, updatedAt: at,
+    };
+    mgr.track(job, async (signal) => {
+      try {
+        const models = await deps.modelsOf();
+        const verdicts: ABVerdict[] = [];
+        let [doneBase, evalBase, skipBase, errBase] = [0, 0, 0, 0];
+        let singleReport: AbJudgeRunReport | null = null;
+        for (const tasteProfile of passes) {
+          for (const batch of batches) {
+            if (signal.aborted) break;
+            const report = await runBlindAbJudge({
+              ...opts, leftRunId: batch.leftRunId, rightRunId: batch.rightRunId, caseIds: batch.caseIds, tasteProfile,
+            }, {
+              store: deps.store, models, sessionsDir: deps.sessionsDir, readOutput: deps.readAbOutput, renderVisual: deps.renderVisual, now: deps.now, signal,
+              onProgress: (p) => {
+                job.progress = { total: totalCases, completed: doneBase + p.completed, evaluated: evalBase + p.evaluated, skipped: skipBase + p.skipped, errors: errBase + p.errors };
+                job.updatedAt = deps.now().toISOString();
+              },
+            });
+            singleReport = report;
+            doneBase += report.evaluated + report.skipped + report.errors;
+            evalBase += report.evaluated;
+            skipBase += report.skipped;
+            errBase += report.errors;
+            verdicts.push(...report.cases.map((c) => c.verdict).filter((v): v is ABVerdict => Boolean(v)));
+          }
+        }
+        Object.assign(job, {
+          progress: { total: totalCases, completed: doneBase, evaluated: evalBase, skipped: skipBase, errors: errBase },
+          status: 'completed', verdicts,
+          report: batches.length === 1 && passes.length === 1 && singleReport ? batchReportOf(singleReport, verdicts) : null,
+        });
+      } catch (err) {
+        job.status = 'failed';
+        job.error = err instanceof Error ? err.message : String(err);
+      } finally {
+        job.finishedAt = deps.now().toISOString();
+        job.updatedAt = job.finishedAt;
+      }
+    });
+    return cloneJob(job);
+  }
+
   return {
     startAsync,
+    startMultiPairJob,
     get: (id: string) => { const j = mgr.get(id); return j ? cloneJob(j) : undefined; },
     waitIdle: mgr.waitIdle,
     stop: mgr.stop,

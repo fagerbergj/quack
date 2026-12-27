@@ -309,6 +309,37 @@ export async function getArenaProgress(ctx: ArenaContext, filter: ArenaFilter = 
   return progressFromPairs(ctx, filter, allPairs, votedKeys, humanPrefs);
 }
 
+export type RunPairBatch = { leftRunId: string; rightRunId: string; caseIds: string[] };
+
+/** Groups unvoted eligible Arena pairs (excluding pairs already judged with the given Constitution version) into run-pair batches. */
+export async function listUnvotedArenaBatches(
+  ctx: ArenaContext,
+  filter: ArenaFilter = {},
+  maxPairs = 48,
+  skipJudgedTasteVersion?: number | null,
+): Promise<RunPairBatch[]> {
+  const { allPairs, votedKeys } = buildEligiblePairs(ctx.store, filter, await resolveActiveModels(ctx, filter));
+  const judgedKeys = new Set<string>();
+  if (skipJudgedTasteVersion != null) {
+    for (const p of ctx.store.listPreferences({ datasetId: filter.datasetId, source: 'llm', tasteProfileVersion: skipJudgedTasteVersion })) {
+      judgedKeys.add(unorderedPairKey(p.datasetId, p.caseId, p.leftRunId, p.rightRunId));
+    }
+  }
+  const byPair = new Map<string, RunPairBatch>();
+  let count = 0;
+  for (const p of allPairs) {
+    if (count >= maxPairs) break;
+    if (votedKeys.has(p.pairKey) || judgedKeys.has(p.pairKey)) continue;
+    const [leftRunId, rightRunId] = p.run1.id < p.run2.id ? [p.run1.id, p.run2.id] : [p.run2.id, p.run1.id];
+    const key = `${leftRunId}\0${rightRunId}`;
+    const batch = byPair.get(key) ?? { leftRunId, rightRunId, caseIds: [] };
+    batch.caseIds.push(p.caseId);
+    byPair.set(key, batch);
+    count++;
+  }
+  return [...byPair.values()];
+}
+
 function metadataTastePriority(p: CandidatePair): number {
   const [out1, out2] = [p.trial1.metrics.tokens.output, p.trial2.metrics.tokens.output];
   if ((out1 === 0) !== (out2 === 0)) return -1;

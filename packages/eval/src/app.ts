@@ -265,7 +265,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   }
 
   const idempotency = createIdempotencyGuard(store);
-  const taste = createTasteProfileManager({ store, now, synthesize: deps.synthesizeTasteProfile, autoRefreshThreshold: deps.tasteAutoRefreshThreshold });
+  const taste = createTasteProfileManager({ store, now, synthesize: deps.synthesizeTasteProfile, autoRefreshThreshold: deps.tasteAutoRefreshThreshold, defaults: settings.constitution });
   const arenaCtx = {
     store, sessionsDir, readAbOutput: deps.readAbOutput, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     coinFlip: deps.blindCoinFlip, now, onHumanVote: (_p: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),
@@ -575,7 +575,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, { ...result.matrix, cancelledRunIds: result.cancelledRunIds });
     }],
     [/^\/matrices\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needMatrix(match[1])) : methodNotAllowed(res, 'GET'))],
-    ...buildV2Routes({ arenaCtx, taste, baseline, idempotency }),
+    ...buildV2Routes({ arenaCtx, taste, baseline, idempotency, abJobs, defaultConcurrency: settings.maxConcurrency }),
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') return handlePreferencesGet(url, res);
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
