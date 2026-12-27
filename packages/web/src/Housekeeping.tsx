@@ -1,16 +1,15 @@
 import { useId, useState, type ReactNode, type SubmitEvent } from 'react';
 import { Dialog } from './Dialog.tsx';
+import { errMsg } from './format.ts';
 import { Button } from './ui/index.ts';
 
-export function Modal({ title, onClose, onSubmit, children, action, danger, busy, error }: { title: string; onClose: () => void; onSubmit: () => void; children: ReactNode; action: string; danger?: boolean; busy: boolean; error: string }) {
+export function Modal({ title, onClose, onSubmit, children, action, danger, busy, error }: {
+  title: string; onClose: () => void; onSubmit: () => void; children: ReactNode; action: string; danger?: boolean; busy: boolean; error: string;
+}) {
   const id = useId();
-  const submit = (e: SubmitEvent) => {
-    e.preventDefault();
-    onSubmit();
-  };
   return (
     <Dialog labelledBy={id} onClose={onClose} className="fixed inset-x-3 top-1/2 z-50 mx-auto max-w-md -translate-y-1/2 rounded-xl border border-line bg-surface p-4 shadow-float">
-      <form onSubmit={submit} className="flex flex-col gap-3">
+      <form onSubmit={(e: SubmitEvent) => { e.preventDefault(); onSubmit(); }} className="flex flex-col gap-3">
         <h2 id={id} className="m-0 font-sans text-base font-semibold text-ink">{title}</h2>
         {children}
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
@@ -29,7 +28,7 @@ export function useAction(run: () => Promise<unknown>, done: () => void) {
   const [error, setError] = useState('');
   const go = () => {
     setBusy(true);
-    run().then(done, (e: Error) => (setError(e.message), setBusy(false)));
+    run().then(done, (e) => { setError(errMsg(e)); setBusy(false); });
   };
   return { busy, error, go };
 }

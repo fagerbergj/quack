@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { resumeRun, type Failure } from './api.ts';
+import { errMsg } from './format.ts';
 import { Duck } from './Pond.tsx';
 
 const btn = 'h-11 flex-1 cursor-pointer rounded-xl text-sm disabled:cursor-not-allowed disabled:opacity-50';
@@ -11,7 +12,7 @@ export function useRunAgain(sessionKey: string, done?: () => void) {
   const run = () => {
     setBusy(true);
     setError('');
-    resumeRun(sessionKey).then(done, (e: Error) => setError(e.message)).finally(() => setBusy(false));
+    resumeRun(sessionKey).then(done, (e) => setError(errMsg(e))).finally(() => setBusy(false));
   };
   return { run, busy, error, setError };
 }

@@ -1,68 +1,28 @@
 import { useEffect, useState } from 'react';
+import { plural } from '../../format.ts';
 import { Badge, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, IconTile, Segmented, Select, StatusStrip, ToggleChip } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import {
-  getLeaderboard,
-  type EvalTrack,
-  type LeaderboardCell,
-  type LeaderboardEntry,
-  type LeaderboardMode,
-  type LeaderboardRow,
-  type LeaderboardSummary,
-} from './api.ts';
+import { getLeaderboard, type EvalTrack, type LeaderboardCell, type LeaderboardEntry, type LeaderboardMode, type LeaderboardRow, type LeaderboardSummary } from './api.ts';
 import { fmtCost, fmtDuration, fmtPct } from './format.ts';
 import { ScatterCurve } from './ui.tsx';
 
 type SortKey = 'rank' | 'passRate' | 'meanScore' | 'speed' | 'cost' | 'taste';
+type PairItem = { row: LeaderboardRow; entry: LeaderboardEntry };
 
 const EMPTY: LeaderboardSummary = { track: 'agent', mode: 'latest', suites: [], models: [], entries: [] };
-
 const SORT_LABELS: Record<SortKey, string> = {
-  rank: 'Overall rank',
-  passRate: 'Pass rate',
-  meanScore: 'Mean score',
-  speed: 'Fastest',
-  cost: 'Lowest $/task',
-  taste: 'Taste rating (BT)',
+  rank: 'Overall rank', passRate: 'Pass rate', meanScore: 'Mean score', speed: 'Fastest', cost: 'Lowest $/task', taste: 'Taste rating (BT)',
 };
-
-function passTone(rate: number): 'success' | 'warning' | 'danger' {
-  if (rate >= 0.9) return 'success';
-  if (rate >= 0.7) return 'warning';
-  return 'danger';
-}
+const PASS_TEXT = { success: 'text-success', warning: 'text-warning', danger: 'text-danger' } as const;
+const passTone = (rate: number) => (rate >= 0.9 ? 'success' : rate >= 0.7 ? 'warning' : 'danger');
 
 function entryFromLegacyRow(m: LeaderboardRow): LeaderboardEntry {
   const votes = m.humanWins + m.humanTies + m.humanLosses;
   return {
-    modelId: m.modelKey,
-    displayName: m.modelLabel,
-    correctness: {
-      passRate: m.passRate,
-      meanScore: m.meanScore,
-      suiteCoverage: { coveredSuites: m.suitesCovered, totalSuites: m.totalSuites, coverageRate: m.totalSuites ? m.suitesCovered / m.totalSuites : 0 },
-      trials: m.totalTrials,
-    },
-    systems: {
-      medianActiveLatencyMs: m.medianActiveMs || null,
-      tokensPerActiveSec: m.tokensPerActiveSec,
-      cacheHitRate: m.cacheHitRate,
-      timeoutTrials: m.timeoutTrials,
-      timeoutRate: m.totalTrials ? m.timeoutTrials / m.totalTrials : 0,
-      costPerTaskUsd: m.costPerTaskUsd,
-    },
-    preference: {
-      rating: null,
-      ratingCi: null,
-      voteCount: votes,
-      provisional: votes < 5,
-      wins: m.humanWins,
-      ties: m.humanTies,
-      losses: m.humanLosses,
-      winRate: m.abWinRate,
-      meanMargin: null,
-      ratingMethod: 'bradley-terry',
-    },
+    modelId: m.modelKey, displayName: m.modelLabel,
+    correctness: { passRate: m.passRate, meanScore: m.meanScore, suiteCoverage: { coveredSuites: m.suitesCovered, totalSuites: m.totalSuites, coverageRate: m.totalSuites ? m.suitesCovered / m.totalSuites : 0 }, trials: m.totalTrials },
+    systems: { medianActiveLatencyMs: m.medianActiveMs || null, tokensPerActiveSec: m.tokensPerActiveSec, cacheHitRate: m.cacheHitRate, timeoutTrials: m.timeoutTrials, timeoutRate: m.totalTrials ? m.timeoutTrials / m.totalTrials : 0, costPerTaskUsd: m.costPerTaskUsd },
+    preference: { rating: null, ratingCi: null, voteCount: votes, provisional: votes < 5, wins: m.humanWins, ties: m.humanTies, losses: m.humanLosses, winRate: m.abWinRate, meanMargin: null, ratingMethod: 'bradley-terry' },
     tasteAlignedJudge: null,
     pareto: { isParetoOptimal: m.paretoSpeed || m.paretoCost, dominatedBy: [] },
     freshnessSummary: { current: m.suitesCovered, stale: 0, missing: Math.max(0, m.totalSuites - m.suitesCovered), total: m.totalSuites },
@@ -70,28 +30,28 @@ function entryFromLegacyRow(m: LeaderboardRow): LeaderboardEntry {
   };
 }
 
-function formatRating(p: LeaderboardEntry['preference']): { text: string; ci: string | null } {
+function formatRating(p: LeaderboardEntry['preference']) {
   if (p.rating == null) return { text: '—', ci: null };
   const half = p.ratingCi ? Math.round((p.ratingCi.high - p.ratingCi.low) / 2) : null;
   return { text: String(Math.round(p.rating)), ci: half != null ? `± ${half}` : null };
 }
 
-function formatWinRate(p: LeaderboardEntry['preference']): { text: string; title?: string } {
-  if (p.voteCount === 0) return { text: '—' };
-  const votes = `${p.voteCount} vote${p.voteCount === 1 ? '' : 's'}`;
-  return { text: fmtPct(p.winRate), title: `${votes} (${p.wins}W/${p.ties}T/${p.losses}L)` };
-}
+const formatWinRate = (p: LeaderboardEntry['preference']) =>
+  p.voteCount === 0 ? { text: '—' } : { text: fmtPct(p.winRate), title: `${plural(p.voteCount, 'vote')} (${p.wins}W/${p.ties}T/${p.losses}L)` };
 
-function sortEntries(list: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>, sortBy: SortKey) {
-  if (sortBy === 'rank') return list;
-  return [...list].sort((a, b) => {
-    if (sortBy === 'passRate') return b.entry.correctness.passRate - a.entry.correctness.passRate;
-    if (sortBy === 'meanScore') return (b.entry.correctness.meanScore ?? -1) - (a.entry.correctness.meanScore ?? -1);
-    if (sortBy === 'speed') return (a.entry.systems.medianActiveLatencyMs ?? Infinity) - (b.entry.systems.medianActiveLatencyMs ?? Infinity);
-    if (sortBy === 'cost') return (a.entry.systems.costPerTaskUsd ?? Infinity) - (b.entry.systems.costPerTaskUsd ?? Infinity);
-    return (b.entry.preference.rating ?? -Infinity) - (a.entry.preference.rating ?? -Infinity);
-  });
-}
+const formatArenaSummary = (p: LeaderboardEntry['preference']) =>
+  p.voteCount === 0 ? '—' : p.provisional ? `<5 votes (${p.voteCount})` : `${fmtPct(p.winRate)} (${p.voteCount})`;
+
+const SORT_VALUE: Record<Exclude<SortKey, 'rank'>, (x: PairItem) => number> = {
+  passRate: (x) => -x.entry.correctness.passRate,
+  meanScore: (x) => -(x.entry.correctness.meanScore ?? -1),
+  speed: (x) => x.entry.systems.medianActiveLatencyMs ?? Infinity,
+  cost: (x) => x.entry.systems.costPerTaskUsd ?? Infinity,
+  taste: (x) => -(x.entry.preference.rating ?? -Infinity),
+};
+
+const sortEntries = (list: PairItem[], sortBy: SortKey) =>
+  sortBy === 'rank' ? list : [...list].sort((a, b) => SORT_VALUE[sortBy](a) - SORT_VALUE[sortBy](b));
 
 function ModelTags({ m, e, fastestKey }: { m: LeaderboardRow; e: LeaderboardEntry; fastestKey: string | null }) {
   const stale = e.freshnessSummary.stale + e.freshnessSummary.missing;
@@ -106,75 +66,84 @@ function ModelTags({ m, e, fastestKey }: { m: LeaderboardRow; e: LeaderboardEntr
   );
 }
 
-const PASS_TEXT: Record<'success' | 'warning' | 'danger', string> = {
-  success: 'text-success',
-  warning: 'text-warning',
-  danger: 'text-danger',
-};
-
-function formatArenaSummary(p: LeaderboardEntry['preference']): string {
-  if (p.voteCount === 0) return '—';
-  if (p.provisional) return `<5 votes (${p.voteCount})`;
-  return `${fmtPct(p.winRate)} (${p.voteCount})`;
-}
-
-function LeaderboardMobileCards({ items, fastestKey }: { items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>; fastestKey: string | null }) {
+function LeaderboardMobileCards({ items, fastestKey }: { items: PairItem[]; fastestKey: string | null }) {
   return (
     <ul aria-label="Model rankings" className="m-0 flex list-none flex-col divide-y divide-line p-0 sm:hidden">
-      {items.map(({ row: m, entry: e }) => {
-        const tone = passTone(e.correctness.passRate);
-        return (
-          <li key={m.modelKey} className="flex flex-col gap-2.5 py-3.5 first:pt-0 last:pb-0 tabular-nums">
-            <div className="flex items-center gap-3">
-              <IconTile tone={m.rank === 1 ? 'accent' : 'neutral'} className="text-xs font-semibold">
-                #{m.rank}
-              </IconTile>
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-[14.5px] font-semibold text-ink">{m.modelLabel}</div>
-                <ModelTags m={m} e={e} fastestKey={fastestKey} />
-              </div>
-              <div className="flex flex-none flex-col items-end leading-tight">
-                <span className={`text-[15px] font-bold ${PASS_TEXT[tone]}`}>{fmtPct(e.correctness.passRate)}</span>
-                <span className="text-[11px] text-muted">{m.passedTrials}/{m.totalTrials}</span>
-              </div>
+      {items.map(({ row: m, entry: e }) => (
+        <li key={m.modelKey} className="flex flex-col gap-2.5 py-3.5 first:pt-0 last:pb-0 tabular-nums">
+          <div className="flex items-center gap-3">
+            <IconTile tone={m.rank === 1 ? 'accent' : 'neutral'} className="text-xs font-semibold">#{m.rank}</IconTile>
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[14.5px] font-semibold text-ink">{m.modelLabel}</div>
+              <ModelTags m={m} e={e} fastestKey={fastestKey} />
             </div>
-            <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-1.5 pl-11 text-xs">
-              <div><dt className="text-[10.5px] text-muted">Score</dt><dd className="m-0 font-medium text-ink">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</dd></div>
-              <div><dt className="text-[10.5px] text-muted">Latency</dt><dd className="m-0 font-medium text-ink">{fmtDuration(e.systems.medianActiveLatencyMs ?? 0)}</dd></div>
-              <div><dt className="text-[10.5px] text-muted">tok/s</dt><dd className="m-0 font-medium text-ink">{e.systems.tokensPerActiveSec ?? '—'}</dd></div>
-              <div><dt className="text-[10.5px] text-muted">Cache</dt><dd className="m-0 font-medium text-ink">{fmtPct(e.systems.cacheHitRate)}</dd></div>
-              <div className="col-span-2">
-                <dt className="text-[10.5px] text-muted">Arena win rate</dt>
-                <dd className="m-0 font-medium text-ink">{formatArenaSummary(e.preference)}</dd>
-              </div>
-            </dl>
-          </li>
-        );
-      })}
+            <div className="flex flex-none flex-col items-end leading-tight">
+              <span className={`text-[15px] font-bold ${PASS_TEXT[passTone(e.correctness.passRate)]}`}>{fmtPct(e.correctness.passRate)}</span>
+              <span className="text-[11px] text-muted">{m.passedTrials}/{m.totalTrials}</span>
+            </div>
+          </div>
+          <dl className="m-0 grid grid-cols-3 gap-x-3 gap-y-1.5 pl-11 text-xs">
+            <div><dt className="text-[10.5px] text-muted">Score</dt><dd className="m-0 font-medium text-ink">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</dd></div>
+            <div><dt className="text-[10.5px] text-muted">Latency</dt><dd className="m-0 font-medium text-ink">{fmtDuration(e.systems.medianActiveLatencyMs ?? 0)}</dd></div>
+            <div><dt className="text-[10.5px] text-muted">tok/s</dt><dd className="m-0 font-medium text-ink">{e.systems.tokensPerActiveSec ?? '—'}</dd></div>
+            <div><dt className="text-[10.5px] text-muted">Cache</dt><dd className="m-0 font-medium text-ink">{fmtPct(e.systems.cacheHitRate)}</dd></div>
+            <div className="col-span-2"><dt className="text-[10.5px] text-muted">Arena win rate</dt><dd className="m-0 font-medium text-ink">{formatArenaSummary(e.preference)}</dd></div>
+          </dl>
+        </li>
+      ))}
     </ul>
   );
 }
 
-function TasteJudgeCell({ judge }: { judge: LeaderboardEntry['tasteAlignedJudge'] }) {
-  if (!judge) return <span className="text-muted">—</span>;
+function RowDetailTr({ e, onOpenArena }: { e: LeaderboardEntry; onOpenArena?: () => void }) {
+  const detailParts = [
+    e.systems.timeoutTrials > 0 && `${e.systems.timeoutTrials} timeout(s)`,
+    e.freshnessSummary.stale > 0 && `${e.freshnessSummary.stale} stale suite(s)`,
+    e.freshnessSummary.missing > 0 && `${e.freshnessSummary.missing} missing suite(s)`,
+  ].filter(Boolean) as string[];
   return (
-    <span title="Automated taste-aligned judge signal — separate from your votes" className="inline-block rounded-lg border border-dashed border-line-strong px-2 py-0.5 italic text-muted">
-      {judge.judgeRating != null ? judge.judgeRating : fmtPct(judge.judgeWinRate)}
-    </span>
+    <tr className="bg-soft/60 text-xs text-ink-2">
+      <td colSpan={12} className="px-3 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span>W/T/L: <strong>{e.preference.wins}/{e.preference.ties}/{e.preference.losses}</strong></span>
+            {detailParts.map((part) => <Badge key={part} tone="warning">{part}</Badge>)}
+          </div>
+          {onOpenArena && <Button size="sm" onClick={onOpenArena}>Vote on it in Arena →</Button>}
+        </div>
+      </td>
+    </tr>
+  );
+}
+
+function PreferenceCells({ preference, judge }: { preference: LeaderboardEntry['preference']; judge: LeaderboardEntry['tasteAlignedJudge'] }) {
+  const bt = formatRating(preference);
+  const wr = formatWinRate(preference);
+  return (
+    <>
+      <td className="py-2.5 pr-3 whitespace-nowrap">
+        {preference.rating != null ? (
+          <span><strong className="text-ink">{bt.text}</strong> {bt.ci && <span className="text-muted">{bt.ci}</span>}</span>
+        ) : (
+          <Badge tone="warning" title="Fewer than 5 human Arena votes">Provisional (&lt;5 votes)</Badge>
+        )}
+      </td>
+      <td title={wr.title} className="py-2.5 pr-3 whitespace-nowrap">{wr.text}</td>
+      <td className="py-2.5 pr-3 whitespace-nowrap">
+        {judge ? (
+          <span title="Automated taste-aligned judge signal — separate from your votes" className="inline-block rounded-lg border border-dashed border-line-strong px-2 py-0.5 italic text-muted">
+            {judge.judgeRating != null ? judge.judgeRating : fmtPct(judge.judgeWinRate)}
+          </span>
+        ) : <span className="text-muted">—</span>}
+      </td>
+    </>
   );
 }
 
 function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena }: {
   m: LeaderboardRow; e: LeaderboardEntry; fastestKey: string | null; expanded: boolean; onToggle: () => void; onOpenArena?: () => void;
 }) {
-  const bt = formatRating(e.preference);
   const staleCount = e.freshnessSummary.stale + e.freshnessSummary.missing;
-  const detailParts = [
-    e.systems.timeoutTrials > 0 ? `${e.systems.timeoutTrials} timeout(s)` : '',
-    e.freshnessSummary.stale > 0 ? `${e.freshnessSummary.stale} stale suite(s)` : '',
-    e.freshnessSummary.missing > 0 ? `${e.freshnessSummary.missing} missing suite(s)` : '',
-  ].filter(Boolean);
-
   return (
     <>
       <tr>
@@ -192,27 +161,14 @@ function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena
           </div>
         </td>
         <td className="py-2.5 pr-3">{e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'}</td>
-        <td
-          title={staleCount > 0 ? `${staleCount} stale or missing` : undefined}
-          className={`py-2.5 pr-3 whitespace-nowrap ${staleCount > 0 ? 'font-medium text-warning' : ''}`}
-        >
+        <td title={staleCount > 0 ? `${staleCount} stale or missing` : undefined} className={`py-2.5 pr-3 whitespace-nowrap ${staleCount > 0 ? 'font-medium text-warning' : ''}`}>
           {e.correctness.suiteCoverage.coveredSuites}/{e.correctness.suiteCoverage.totalSuites}
         </td>
         <td className="py-2.5 pr-3 whitespace-nowrap">{fmtDuration(e.systems.medianActiveLatencyMs ?? 0)}</td>
         <td className="py-2.5 pr-3">{e.systems.tokensPerActiveSec ?? '—'}</td>
         <td className="py-2.5 pr-3">{fmtPct(e.systems.cacheHitRate)}</td>
         <td className="py-2.5 pr-3 whitespace-nowrap">{fmtCost(e.systems.costPerTaskUsd)}</td>
-        <td className="py-2.5 pr-3 whitespace-nowrap">
-          {e.preference.rating != null ? (
-            <span><strong className="text-ink">{bt.text}</strong> {bt.ci && <span className="text-muted">{bt.ci}</span>}</span>
-          ) : (
-            <Badge tone="warning" title="Fewer than 5 human Arena votes">Provisional (&lt;5 votes)</Badge>
-          )}
-        </td>
-        <td title={formatWinRate(e.preference).title} className="py-2.5 pr-3 whitespace-nowrap">
-          {formatWinRate(e.preference).text}
-        </td>
-        <td className="py-2.5 pr-3 whitespace-nowrap"><TasteJudgeCell judge={e.tasteAlignedJudge} /></td>
+        <PreferenceCells preference={e.preference} judge={e.tasteAlignedJudge} />
         <td className="py-2.5 pl-2 text-right whitespace-nowrap">
           <div className="inline-flex items-center gap-0.5">
             {onOpenArena && <IconButton label={`Compare ${m.modelLabel} in Arena`} size="sm" onClick={onOpenArena}>⇄</IconButton>}
@@ -220,28 +176,12 @@ function ThreePillarRowGroup({ m, e, fastestKey, expanded, onToggle, onOpenArena
           </div>
         </td>
       </tr>
-      {expanded && (
-        <tr className="bg-soft/60 text-xs text-ink-2">
-          <td colSpan={12} className="px-3 py-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span>
-                  W/T/L: <strong>{e.preference.wins}/{e.preference.ties}/{e.preference.losses}</strong>
-                </span>
-                {detailParts.map((part) => (
-                  <Badge key={part} tone="warning">{part}</Badge>
-                ))}
-              </div>
-              {onOpenArena && <Button size="sm" onClick={onOpenArena}>Vote on it in Arena →</Button>}
-            </div>
-          </td>
-        </tr>
-      )}
+      {expanded && <RowDetailTr e={e} onOpenArena={onOpenArena} />}
     </>
   );
 }
 
-function fastestModelKey(items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>): string | null {
+function fastestModelKey(items: PairItem[]): string | null {
   let best: { key: string; ms: number } | null = null;
   for (const { row, entry } of items) {
     const ms = entry.systems.medianActiveLatencyMs;
@@ -250,7 +190,7 @@ function fastestModelKey(items: Array<{ row: LeaderboardRow; entry: LeaderboardE
   return best?.key ?? null;
 }
 
-function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: LeaderboardRow; entry: LeaderboardEntry }>; onOpenArena?: () => void }) {
+function ThreePillarTable({ items, onOpenArena }: { items: PairItem[]; onOpenArena?: () => void }) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const fastestKey = items.length > 1 ? fastestModelKey(items) : null;
   return (
@@ -268,13 +208,9 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
               <th rowSpan={2} className="py-2 pl-2 text-right font-medium">Actions</th>
             </tr>
             <tr className="border-b border-line text-muted">
-              <th className="py-2 pr-3 font-medium">Pass Rate</th>
-              <th className="py-2 pr-3 font-medium">Score</th>
-              <th className="py-2 pr-3 font-medium">Coverage</th>
-              <th className="py-2 pr-3 font-medium">Latency</th>
-              <th className="py-2 pr-3 font-medium">tok/s</th>
-              <th className="py-2 pr-3 font-medium">Cache</th>
-              <th className="py-2 pr-3 font-medium">$/Task</th>
+              {['Pass Rate', 'Score', 'Coverage', 'Latency', 'tok/s', 'Cache', '$/Task'].map((h) => (
+                <th key={h} className="py-2 pr-3 font-medium">{h}</th>
+              ))}
               <th className="py-2 pr-3 font-medium" title="Bradley-Terry Elo centered at 1500 (<5 votes = Provisional)">Taste (BT)</th>
               <th className="py-2 pr-3 font-medium" title="From your blind Arena votes">Win rate</th>
               <th className="py-2 pr-3 font-medium" title="Automated judge signal — separate from human votes">Judge (auto)</th>
@@ -282,15 +218,7 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
           </thead>
           <tbody className="divide-y divide-line tabular-nums">
             {items.map(({ row: m, entry: e }) => (
-              <ThreePillarRowGroup
-                key={m.modelKey}
-                m={m}
-                e={e}
-                fastestKey={fastestKey}
-                expanded={expandedKey === m.modelKey}
-                onToggle={() => setExpandedKey(expandedKey === m.modelKey ? null : m.modelKey)}
-                onOpenArena={onOpenArena}
-              />
+              <ThreePillarRowGroup key={m.modelKey} m={m} e={e} fastestKey={fastestKey} expanded={expandedKey === m.modelKey} onToggle={() => setExpandedKey(expandedKey === m.modelKey ? null : m.modelKey)} onOpenArena={onOpenArena} />
             ))}
           </tbody>
         </table>
@@ -300,28 +228,15 @@ function ThreePillarTable({ items, onOpenArena }: { items: Array<{ row: Leaderbo
 }
 
 function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => void }) {
-  const rate = cell.passRate ?? 0;
-  const title = [
-    cell.runName,
-    cell.meanScore != null ? `score ${cell.meanScore.toFixed(2)}` : '',
-  ].filter(Boolean).join(' — ');
+  const title = [cell.runName, cell.meanScore != null && `score ${cell.meanScore.toFixed(2)}`].filter(Boolean).join(' — ');
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      title={title}
-      className="focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center rounded-[10px] border-0 bg-transparent px-2 py-1 text-left transition hover:bg-soft sm:min-h-[34px]"
-    >
+    <button type="button" onClick={onOpen} title={title} className="focus-ring flex min-h-11 w-full cursor-pointer flex-col items-start justify-center rounded-[10px] border-0 bg-transparent px-2 py-1 text-left transition hover:bg-soft sm:min-h-[34px]">
       <div className="flex items-center gap-1.5 whitespace-nowrap">
-        <span className={`font-semibold ${passTone(rate) === 'success' ? 'text-success' : passTone(rate) === 'warning' ? 'text-warning' : 'text-danger'}`}>
-          {fmtPct(cell.passRate)}
-        </span>
+        <span className={`font-semibold ${PASS_TEXT[passTone(cell.passRate ?? 0)]}`}>{fmtPct(cell.passRate)}</span>
         <span className="text-[11px] text-muted">{cell.passedTrials}/{cell.totalTrials}</span>
         {cell.freshness === 'stale' && <Badge tone="warning">v{cell.evaluatedDatasetVersion}</Badge>}
       </div>
-      <div className="mt-0.5 text-[11px] text-muted whitespace-nowrap">
-        {fmtDuration(cell.medianActiveMs)}
-      </div>
+      <div className="mt-0.5 text-[11px] text-muted whitespace-nowrap">{fmtDuration(cell.medianActiveMs)}</div>
     </button>
   );
 }
@@ -349,14 +264,11 @@ function CrossSuiteMatrix({ models, suites, onOpenSuite }: {
           {models.map((m) => (
             <tr key={m.modelKey}>
               <td className="py-2 pr-3 font-semibold text-ink whitespace-nowrap">{m.modelLabel}</td>
-              {suites.map((s) => {
-                const cell = m.suites[s.suiteId];
-                return (
-                  <td key={s.suiteId} className="py-1.5 pr-2">
-                    {cell ? <SuiteCellView cell={cell} onOpen={() => onOpenSuite(s.suiteId)} /> : <span className="px-2 text-muted">—</span>}
-                  </td>
-                );
-              })}
+              {suites.map((s) => (
+                <td key={s.suiteId} className="py-1.5 pr-2">
+                  {m.suites[s.suiteId] ? <SuiteCellView cell={m.suites[s.suiteId]!} onOpen={() => onOpenSuite(s.suiteId)} /> : <span className="px-2 text-muted">—</span>}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>
@@ -371,6 +283,11 @@ function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, i
   onFreshOnly: (v: boolean) => void; onMinVotesOnly: (v: boolean) => void; onIncludeRetired: (v: boolean) => void;
 }) {
   if (open) {
+    const checks: Array<[string, boolean, (v: boolean) => void]> = [
+      ['Latest suite versions only', freshOnly, onFreshOnly],
+      ['Only rated models (5+ votes)', minVotesOnly, onMinVotesOnly],
+      ['Include retired models', includeRetired, onIncludeRetired],
+    ];
     return (
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card">
         <div role="group" aria-label="Run selection" className="flex flex-wrap items-center gap-1.5">
@@ -381,48 +298,32 @@ function LeaderboardFilterPanel({ open, mode, sortBy, freshOnly, minVotesOnly, i
         <div className="flex items-center gap-2">
           <span className="text-[11px] font-medium tracking-wider text-muted uppercase">Sort</span>
           <Select aria-label="Sort leaderboard" value={sortBy} onChange={(e) => onSortBy(e.target.value as SortKey)} className="bg-surface">
-            <option value="rank">Overall rank</option>
-            <option value="passRate">Pass rate</option>
-            <option value="meanScore">Mean score</option>
-            <option value="speed">Fastest</option>
-            <option value="cost">Lowest $/task</option>
-            <option value="taste">Taste rating (BT)</option>
+            {(Object.entries(SORT_LABELS) as Array<[SortKey, string]>).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
           </Select>
         </div>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-          <input type="checkbox" checked={freshOnly} onChange={(e) => onFreshOnly(e.target.checked)} />
-          <span>Latest suite versions only</span>
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-          <input type="checkbox" checked={minVotesOnly} onChange={(e) => onMinVotesOnly(e.target.checked)} />
-          <span>Only rated models (5+ votes)</span>
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
-          <input type="checkbox" checked={includeRetired} onChange={(e) => onIncludeRetired(e.target.checked)} />
-          <span>Include retired models</span>
-        </label>
+        {checks.map(([label, checked, onChange]) => (
+          <label key={label} className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-ink-2">
+            <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+            <span>{label}</span>
+          </label>
+        ))}
       </div>
     );
   }
-  const chips: Array<{ label: string; clear: () => void }> = [];
-  if (mode !== 'latest') chips.push({ label: 'Best run', clear: () => onMode('latest') });
-  if (sortBy !== 'rank') chips.push({ label: `Sort: ${SORT_LABELS[sortBy]}`, clear: () => onSortBy('rank') });
-  if (freshOnly) chips.push({ label: 'Latest suite versions only', clear: () => onFreshOnly(false) });
-  if (minVotesOnly) chips.push({ label: '5+ votes only', clear: () => onMinVotesOnly(false) });
-  if (includeRetired) chips.push({ label: 'Including retired', clear: () => onIncludeRetired(false) });
-  if (chips.length === 0) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {chips.map((c) => <FilterChip key={c.label} label={c.label} onRemove={c.clear} />)}
-    </div>
-  );
+  const chips = [
+    mode !== 'latest' && { label: 'Best run', clear: () => onMode('latest') },
+    sortBy !== 'rank' && { label: `Sort: ${SORT_LABELS[sortBy]}`, clear: () => onSortBy('rank') },
+    freshOnly && { label: 'Latest suite versions only', clear: () => onFreshOnly(false) },
+    minVotesOnly && { label: '5+ votes only', clear: () => onMinVotesOnly(false) },
+    includeRetired && { label: 'Including retired', clear: () => onIncludeRetired(false) },
+  ].filter(Boolean) as Array<{ label: string; clear: () => void }>;
+  return chips.length ? (
+    <div className="flex flex-wrap items-center gap-1.5">{chips.map((c) => <FilterChip key={c.label} label={c.label} onRemove={c.clear} />)}</div>
+  ) : null;
 }
 
 export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBaseline }: {
-  setError: (m: string) => void;
-  onOpenSuite: (suiteId: string) => void;
-  onOpenArena?: () => void;
-  onOpenBaseline?: () => void;
+  setError: (m: string) => void; onOpenSuite: (suiteId: string) => void; onOpenArena?: () => void; onOpenBaseline?: () => void;
 }) {
   const [track, setTrack] = useState<EvalTrack>('agent');
   const [mode, setMode] = useState<LeaderboardMode>('latest');
@@ -437,18 +338,14 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
     [track, mode, freshOnly, minVotesOnly, includeRetired],
     EMPTY,
   );
-
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
   const entryMap = new Map((data.entries ?? []).map((e) => [e.modelId, e]));
-  const combined = data.models
-    .map((row) => ({ row, entry: entryMap.get(row.modelKey) ?? entryFromLegacyRow(row) }));
+  const combined = data.models.map((row) => ({ row, entry: entryMap.get(row.modelKey) ?? entryFromLegacyRow(row) }));
   const sorted = sortEntries(combined, sortBy);
   const activeFilterCount = Number(mode !== 'latest') + Number(sortBy !== 'rank') + Number(freshOnly) + Number(minVotesOnly) + Number(includeRetired);
-
   const staleCells = (data.freshnessSummary?.stale ?? 0) + (data.freshnessSummary?.missing ?? 0);
   const staleModelCount = combined.filter(({ entry }) => entry.configured !== false && entry.freshnessSummary.stale + entry.freshnessSummary.missing > 0).length;
-
   const speedPoints = sorted.flatMap(({ row: m }) => (m.medianActiveMs > 0 ? [{ id: m.modelKey, label: m.modelLabel, x: m.medianActiveMs, y: m.passRate, pareto: m.paretoSpeed }] : []));
   const costPoints = sorted.flatMap(({ row: m }) => (m.costPerTaskUsd != null ? [{ id: m.modelKey, label: m.modelLabel, x: m.costPerTaskUsd, y: m.passRate, pareto: m.paretoCost }] : []));
 
@@ -456,29 +353,14 @@ export function LeaderboardTab({ setError, onOpenSuite, onOpenArena, onOpenBasel
     <div className="flex flex-col gap-3">
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <Segmented
-            label="Leaderboard track"
-            value={track}
-            options={[['agent', 'Agent'], ['judge', 'Judge']]}
-            onChange={setTrack}
-          />
+          <Segmented label="Leaderboard track" value={track} options={[['agent', 'Agent'], ['judge', 'Judge']]} onChange={setTrack} />
           <FilterButton open={filtersOpen} activeCount={activeFilterCount} onToggle={() => setFiltersOpen((v) => !v)} label="Filter leaderboard" />
         </div>
-        <LeaderboardFilterPanel
-          open={filtersOpen} mode={mode} sortBy={sortBy} freshOnly={freshOnly} minVotesOnly={minVotesOnly} includeRetired={includeRetired}
-          onMode={setMode} onSortBy={setSortBy} onFreshOnly={setFreshOnly} onMinVotesOnly={setMinVotesOnly} onIncludeRetired={setIncludeRetired}
-        />
+        <LeaderboardFilterPanel open={filtersOpen} mode={mode} sortBy={sortBy} freshOnly={freshOnly} minVotesOnly={minVotesOnly} includeRetired={includeRetired} onMode={setMode} onSortBy={setSortBy} onFreshOnly={setFreshOnly} onMinVotesOnly={setMinVotesOnly} onIncludeRetired={setIncludeRetired} />
       </div>
-
       {staleCells > 0 && staleModelCount > 0 && onOpenBaseline && (
-        <StatusStrip
-          tone="warning"
-          message={`${staleModelCount} ${staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs`}
-          actionLabel="Re-run baseline"
-          onAction={onOpenBaseline}
-        />
+        <StatusStrip tone="warning" message={`${staleModelCount} ${staleModelCount === 1 ? 'model has' : 'models have'} stale or missing suite runs`} actionLabel="Re-run baseline" onAction={onOpenBaseline} />
       )}
-
       {sorted.length === 0 ? (
         <EmptyState title={`No completed ${track} suite runs yet.`} />
       ) : (

@@ -1,4 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
+import { errMsg } from '../../format.ts';
 import { Button, Card, EmptyState, Field, ListCard, PageHeader, Section, Select } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { captureCase, createDataset, getDatasetVersions, patchCase, pinDatasetVersion, type Dataset, type DatasetVersion, type EvalCase, type EvalTrack } from './api.ts';
@@ -7,51 +8,34 @@ import { plural, trackLabel } from './format.ts';
 const EMPTY_DETAIL: { versions: DatasetVersion[]; drafts: EvalCase[] } = { versions: [], drafts: [] };
 
 export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset; reload: () => void; setError: (m: string) => void; embedded?: boolean }) {
-  const { data: detail, error: loadError, reload: reloadDetail } = useLoad(() => getDatasetVersions(ds.id), [ds.id], EMPTY_DETAIL);
+  const { data: { versions, drafts }, error: loadError, reload: reloadDetail } = useLoad(() => getDatasetVersions(ds.id), [ds.id], EMPTY_DETAIL);
   const [sessionKey, setSessionKey] = useState('');
   const [artifactKind, setArtifactKind] = useState('');
   const [note, setNote] = useState('');
 
   useEffect(() => { if (loadError) setError(loadError); }, [loadError, setError]);
 
-  const { versions, drafts } = detail;
+  const run = async (fn: () => Promise<void>, refreshAll = true) => {
+    try { await fn(); reloadDetail(); if (refreshAll) reload(); } catch (err) { setError(errMsg(err)); }
+  };
 
-  const onCapture = async (e: SubmitEvent) => {
+  const onCapture = (e: SubmitEvent) => {
     e.preventDefault();
     if (!sessionKey.trim()) return;
-    try {
+    void run(async () => {
       await captureCase({ datasetId: ds.id, sessionKey: sessionKey.trim(), ...(artifactKind.trim() && { artifactKind: artifactKind.trim() }) });
-      setSessionKey('');
-      setArtifactKind('');
-      reloadDetail();
-      reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+      setSessionKey(''); setArtifactKind('');
+    });
   };
 
-  const onPin = async () => {
-    try {
-      await pinDatasetVersion(ds.id, note);
-      setNote('');
-      reloadDetail();
-      reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
+  const onPin = () => void run(async () => { await pinDatasetVersion(ds.id, note); setNote(''); });
 
-  const setQuality = async (c: EvalCase, value: string) => {
-    try {
-      const labels = ds.track === 'agent'
-        ? { ...c.labels, quality: value || undefined }
-        : { ...c.labels, expectedPassed: value === '' ? undefined : value === 'pass' };
-      await patchCase(c.hash, { labels });
-      reloadDetail();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
+  const setQuality = (c: EvalCase, value: string) => void run(async () => {
+    const labels = ds.track === 'agent'
+      ? { ...c.labels, quality: value || undefined }
+      : { ...c.labels, expectedPassed: value === '' ? undefined : value === 'pass' };
+    await patchCase(c.hash, { labels });
+  }, false);
 
   const body = (
     <>
@@ -60,16 +44,9 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h3 className="m-0 text-[15px] font-semibold text-ink">{ds.name}</h3>
-              <span className="font-mono text-[11px] text-muted tabular-nums">
-                {ds.latestVersion > 0 ? `v${ds.latestVersion}` : 'No versions'}
-              </span>
+              <span className="font-mono text-[11px] text-muted tabular-nums">{ds.latestVersion > 0 ? `v${ds.latestVersion}` : 'No versions'}</span>
             </div>
-            <p
-              title={drafts.length > 0 ? plural(drafts.length, 'draft') : undefined}
-              className="m-0 mt-0.5 text-xs text-muted"
-            >
-              {trackLabel(ds.track)}
-            </p>
+            <p title={drafts.length > 0 ? plural(drafts.length, 'draft') : undefined} className="m-0 mt-0.5 text-xs text-muted">{trackLabel(ds.track)}</p>
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
@@ -91,8 +68,7 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
               <li key={c.hash} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
                 <span title={c.title} className="min-w-0 flex-1 truncate font-medium text-ink">{c.title}</span>
                 <Select
-                  compact
-                  aria-label={`Label for ${c.title}`}
+                  compact aria-label={`Label for ${c.title}`}
                   value={ds.track === 'agent' ? (typeof c.labels.quality === 'string' ? c.labels.quality : '') : c.labels.expectedPassed === undefined ? '' : c.labels.expectedPassed ? 'pass' : 'fail'}
                   onChange={(e) => setQuality(c, e.target.value)}
                 >
@@ -122,9 +98,7 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
       )}
     </>
   );
-
-  if (embedded) return <section aria-label={ds.name} className="flex flex-col gap-4">{body}</section>;
-  return <Card as="section" aria-label={ds.name} className="flex flex-col gap-4">{body}</Card>;
+  return embedded ? <section aria-label={ds.name} className="flex flex-col gap-4">{body}</section> : <Card as="section" aria-label={ds.name} className="flex flex-col gap-4">{body}</Card>;
 }
 
 export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBack }: {
@@ -135,7 +109,6 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
   const [track, setTrack] = useState<EvalTrack>('judge');
   const [description, setDescription] = useState('');
   const [selectedId, setSelectedId] = useState<string | undefined>(initialDatasetId);
-
   const selected = datasets.find((d) => d.id === selectedId) ?? datasets[0];
 
   const onCreate = async (e: SubmitEvent) => {
@@ -143,69 +116,38 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
     if (!name.trim()) return;
     try {
       const created = await createDataset({ name: name.trim(), track, description });
-      setName('');
-      setDescription('');
-      setCreating(false);
-      setSelectedId(created.id);
-      reload();
-    } catch (err) {
-      setError((err as Error).message);
-    }
+      setName(''); setDescription(''); setCreating(false); setSelectedId(created.id); reload();
+    } catch (err) { setError(errMsg(err)); }
   };
 
   return (
     <div className="flex flex-col gap-4">
-      <PageHeader
-        title="Datasets"
-        back={{ label: 'Evals', onClick: onBack }}
-        actions={
-          <Button variant={creating ? 'secondary' : 'primary'} onClick={() => setCreating((v) => !v)}>
-            {creating ? 'Close' : 'New dataset'}
-          </Button>
-        }
-      />
-
+      <PageHeader title="Datasets" back={{ label: 'Evals', onClick: onBack }} actions={<Button variant={creating ? 'secondary' : 'primary'} onClick={() => setCreating((v) => !v)}>{creating ? 'Close' : 'New dataset'}</Button>} />
       {creating && (
         <Card>
           <form onSubmit={onCreate} className="grid gap-3 sm:grid-cols-2">
             <Field label="Dataset name" value={name} onChange={(e) => setName(e.target.value)} placeholder="New dataset name" required />
-            <Select label="Track" value={track} onChange={(e) => setTrack(e.target.value as EvalTrack)}>
-              <option value="judge">Judge</option>
-              <option value="agent">Agent</option>
-            </Select>
+            <Select label="Track" value={track} onChange={(e) => setTrack(e.target.value as EvalTrack)}><option value="judge">Judge</option><option value="agent">Agent</option></Select>
             <Field label="Description" wrapperClassName="sm:col-span-2" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description" />
-            <div className="flex justify-end gap-2 sm:col-span-2">
-              <Button onClick={() => setCreating(false)}>Cancel</Button>
-              <Button type="submit" variant="primary">Create dataset</Button>
-            </div>
+            <div className="flex justify-end gap-2 sm:col-span-2"><Button onClick={() => setCreating(false)}>Cancel</Button><Button type="submit" variant="primary">Create dataset</Button></div>
           </form>
         </Card>
       )}
-
-      {datasets.length === 0 ? (
-        <EmptyState title="No datasets yet." />
-      ) : (
+      {datasets.length === 0 ? <EmptyState title="No datasets yet." /> : (
         <>
           <ListCard>
             {datasets.map((d) => {
               const isSelected = selected?.id === d.id;
               const version = d.latestVersion > 0 ? `v${d.latestVersion}` : 'No versions';
-              const metaTitle = [trackLabel(d.track), version, d.draftCount > 0 ? plural(d.draftCount, 'draft') : ''].filter(Boolean).join(', ');
+              const metaTitle = [trackLabel(d.track), version, d.draftCount > 0 && plural(d.draftCount, 'draft')].filter(Boolean).join(', ');
               return (
                 <li key={d.id}>
-                  <button
-                    type="button"
-                    aria-current={isSelected ? 'true' : undefined}
-                    onClick={() => setSelectedId(d.id)}
-                    className={`flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}
-                  >
+                  <button type="button" aria-current={isSelected ? 'true' : undefined} onClick={() => setSelectedId(d.id)} className={`flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
                       <span title={d.description || trackLabel(d.track)} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description || trackLabel(d.track)}</span>
                     </span>
-                    <span title={metaTitle} className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>
-                      {version}
-                    </span>
+                    <span title={metaTitle} className={`flex-none text-xs tabular-nums ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{version}</span>
                   </button>
                 </li>
               );

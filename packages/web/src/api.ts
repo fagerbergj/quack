@@ -47,12 +47,58 @@ export type ArtifactLink = { label: string; url: string };
 /** A sealed version as the session socket sends it; `verdict` is null while the judge works and absent when read over REST, which carries none. */
 export type SealedArtifact = { kind: string; version: number; hash: string; /** Only the newest version of a kind carries it on the live socket; see useContent. */ content?: string; sealedAt: number; verdict?: Verdict | null; /** The kind's own reading of the version, stored at seal (a spec's "v3", a review's verdict). */ outcome?: string; links?: ArtifactLink[]; summary?: string; /** What the version was written against (a review's head commit). */ basis?: string };
 
+/** HTTP error thrown by `json()` carrying status and optional RFC 9457 `code`. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code?: string;
+  constructor(status: number, message: string, code?: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
 export async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
-    const p = (await res.json().catch(() => null)) as { detail?: string; error?: string } | null;
-    throw new Error(p?.detail ?? p?.error ?? `HTTP ${res.status}`);
+    const p = (await res.json().catch(() => null)) as { detail?: string; error?: string; code?: string } | null;
+    throw new ApiError(res.status, p?.detail ?? p?.error ?? `HTTP ${res.status}`, p?.code);
   }
-  return (await res.json()) as T;
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
+}
+
+/** Builds a `?k=v` query string omitting undefined, null, and empty-string entries. */
+export function toQuery(params?: Record<string, string | number | boolean | null | undefined>): string {
+  if (!params) return '';
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : '';
+}
+
+const JSON_HEADER = { 'content-type': 'application/json' };
+
+/** Scoped REST client for extension apps (`createClient('apps/eval')`), handling JSON encoding and error extraction. */
+export function createClient(prefix: string) {
+  const clean = prefix.replace(/\/+$/, '');
+  const full = (path: string) => (path ? `${clean}${path.startsWith('/') || path.startsWith('?') ? path : `/${path}`}` : clean);
+  const send = <T>(method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
+    apiFetch(full(path), {
+      method,
+      ...(body !== undefined ? { headers: { ...JSON_HEADER, ...headers }, body: JSON.stringify(body) } : headers ? { headers } : {}),
+    }).then((r) => json<T>(r));
+  return {
+    raw: (path: string, init?: RequestInit) => apiFetch(full(path), init),
+    get: <T>(path: string, params?: Record<string, string | number | boolean | null | undefined>, init?: RequestInit) =>
+      apiFetch(`${full(path)}${toQuery(params)}`, init).then((r) => json<T>(r)),
+    post: <T>(path: string, body?: unknown, headers?: Record<string, string>) => send<T>('POST', path, body, headers),
+    patch: <T>(path: string, body?: unknown, headers?: Record<string, string>) => send<T>('PATCH', path, body, headers),
+    put: <T>(path: string, body?: unknown, headers?: Record<string, string>) => send<T>('PUT', path, body, headers),
+    del: <T = void>(path: string, body?: unknown) => send<T>('DELETE', path, body),
+  };
 }
 
 // Paths are relative to the page so the bundle works under any prefix (/ locally, /v1/ behind the proxy).

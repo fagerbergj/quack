@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { sentence } from '../../extension.ts';
+import { plural } from '../../format.ts';
 import { Blurb } from '../../Markdown.tsx';
 import { DecisionToggle, tradeItemKey, waiverItemKey, type DecisionTracker } from './decisions.tsx';
 import { weekday, type News } from './parts.tsx';
@@ -53,7 +54,6 @@ export const record = (s: RecordRow) => `${s.wins}-${s.losses}${s.ties ? `-${s.t
 // Trend text carries Sleeper player ids ("4881 Lamar Jackson: ..."), which mean nothing to a reader.
 export const unid = (t: string) => t.replace(/\b(?!(?:19|20)\d{2}(?!\d))\d{4,5}(?:\/\d{4,5})*:?\s+(?=[A-Z])/g, '').replace(/\b\d{4,5}(?:\/\d{4,5})+:?\s*/g, '');
 export const KINDS: Record<string, string> = { injury: 'Injuries & practice', waiver: 'Wire & breakouts', news: 'Role shifts', note: 'Notes' };
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const same = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && a.trim() === b.trim();
 
 const Label = ({ children }: { children: ReactNode }) => <p className="m-0 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-muted">{children}</p>;

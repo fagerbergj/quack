@@ -1,30 +1,15 @@
 import { useState } from 'react';
 import { isDecisionApi, PROVIDER_APIS } from '@quack/sdk/config-schema';
-import { Dialog } from '../Dialog.tsx';
-import { Badge, Button, Card, EmptyState, Field, Section, ToggleChip } from '../ui/index.ts';
+import { ConfirmDialog } from '../Dialog.tsx';
+import { errMsg, plural } from '../format.ts';
+import { Alert, Badge, Button, Card, EmptyState, Field, Section, ToggleChip } from '../ui/index.ts';
 import {
-  deleteProvider,
-  errMsg,
-  testProvider,
-  upsertProvider,
-  type ConfigSnapshot,
-  type ProviderApi,
-  type ProviderConfigView,
-  type ProviderModelDef,
-  type ProviderTestResult,
-  type SecretRef,
-  type SecretWrite,
+  deleteProvider, testProvider, upsertProvider,
+  type ConfigSnapshot, type ProviderApi, type ProviderConfigView, type ProviderModelDef, type ProviderTestResult, type SecretWrite,
 } from './api.ts';
-import { SecretInput } from './SecretInput.tsx';
+import { SecretInput, secretRefBadge } from './SecretInput.tsx';
 
-export type ProviderPreset = {
-  key: string;
-  label: string;
-  id: string;
-  name: string;
-  baseUrl: string;
-  api: ProviderApi;
-};
+export type ProviderPreset = { key: string; label: string; id: string; name: string; baseUrl: string; api: ProviderApi };
 
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { key: 'local', label: 'Local OpenAI-compatible', id: 'local', name: 'Local', baseUrl: 'http://localhost:11434/v1', api: 'openai-completions' },
@@ -33,15 +18,54 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { key: 'custom', label: 'Custom', id: '', name: '', baseUrl: '', api: 'openai-completions' },
 ];
 
-export function ProviderPresetChips({
-  baseUrl,
-  api,
-  onSelect,
-}: {
-  baseUrl: string;
-  api: string;
-  onSelect: (p: ProviderPreset) => void;
-}) {
+export const API_LABELS: Record<ProviderApi, string> = {
+  'openai-completions': 'OpenAI completions',
+  systemone: 'System One',
+  'openai-decisions': 'OpenAI Decisions',
+  'llama-cpp-classify': 'llama.cpp Classify',
+  'pi-decision': 'Pi Decision',
+};
+
+export function resolvedApis(p?: Pick<ProviderConfigView, 'api' | 'apis'>): ProviderApi[] {
+  if (p?.apis?.length) return [...p.apis];
+  if (p?.api && (PROVIDER_APIS as readonly string[]).includes(p.api)) return [p.api as ProviderApi];
+  return ['openai-completions'];
+}
+
+export function toggleProtocolList(apis: readonly ProviderApi[], proto: ProviderApi): ProviderApi[] {
+  const has = apis.includes(proto);
+  if (has && apis.length === 1) return [...apis];
+  return has ? apis.filter((a) => a !== proto) : [...apis, proto];
+}
+
+export function mergeDiscoveredModels(
+  result: ProviderTestResult,
+  apis: readonly ProviderApi[],
+  base: Record<string, ProviderModelDef> = {},
+): Record<string, ProviderModelDef> {
+  const next = { ...base };
+  const decisionProto = apis.find((a) => isDecisionApi(a));
+  for (const m of result.models) {
+    next[m.id] = {
+      ...next[m.id],
+      ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
+      ...(m.decision && decisionProto ? { api: decisionProto } : {}),
+    };
+  }
+  return next;
+}
+
+const sameOrigin = (a: string, b: string) => { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } };
+
+/** Builds a provider test payload, omitting the stored id when the edited origin differs from saved. */
+export function buildProviderTestPayload(
+  baseUrl: string, api: string, apiKeyDraft: SecretWrite | undefined, saved?: Pick<ProviderConfigView, 'id' | 'baseUrl'>,
+): { id?: string; baseUrl: string; api: string; apiKey?: SecretWrite } {
+  const includeId = Boolean(saved && sameOrigin(baseUrl, saved.baseUrl));
+  return { ...(includeId && saved ? { id: saved.id } : {}), baseUrl, api, ...(apiKeyDraft !== undefined ? { apiKey: apiKeyDraft } : {}) };
+}
+
+export function ProviderPresetChips({ baseUrl, api, onSelect }: { baseUrl: string; api: string; onSelect: (p: ProviderPreset) => void }) {
   return (
     <div className="flex flex-wrap gap-1.5" role="group" aria-label="Provider presets">
       {PROVIDER_PRESETS.map((p) => (
@@ -53,33 +77,33 @@ export function ProviderPresetChips({
   );
 }
 
-function sameOrigin(a: string, b: string): boolean {
-  try {
-    return new URL(a).origin === new URL(b).origin;
-  } catch {
-    return false;
-  }
+export function ProtocolChips({ apis, hint, onToggle }: { apis: readonly ProviderApi[]; hint?: string; onToggle: (proto: ProviderApi) => void }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-ink-2">Protocols</span>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="API protocols">
+        {PROVIDER_APIS.map((proto) => (
+          <ToggleChip key={proto} active={apis.includes(proto)} onToggle={() => onToggle(proto)}>{API_LABELS[proto]}</ToggleChip>
+        ))}
+      </div>
+      {hint && <span className="text-xs text-muted">{hint}</span>}
+    </div>
+  );
 }
 
-export const API_LABELS: Record<ProviderApi, string> = {
-  'openai-completions': 'OpenAI completions',
-  systemone: 'System One',
-  'openai-decisions': 'OpenAI Decisions',
-  'llama-cpp-classify': 'llama.cpp Classify',
-  'pi-decision': 'Pi Decision',
-};
-
-function resolvedApis(p?: ProviderConfigView): ProviderApi[] {
-  if (p?.apis?.length) return [...p.apis];
-  if (p?.api && (PROVIDER_APIS as readonly string[]).includes(p.api)) return [p.api as ProviderApi];
-  return ['openai-completions'];
-}
-
-function keyStatusLabel(ref?: SecretRef): { text: string; tone: 'neutral' | 'success' | 'warning' } {
-  if (!ref) return { text: 'No API key', tone: 'neutral' };
-  if (ref.source === 'stored') return { text: `Stored ${ref.hint}`, tone: 'success' };
-  if (ref.source === 'env') return { text: `Env: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
-  return { text: `File: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
+export function ProviderIdentityFields({ id, name, baseUrl, idDisabled = false, idPlaceholder = 'my-provider', onChange }: {
+  id: string; name: string; baseUrl: string; idDisabled?: boolean; idPlaceholder?: string;
+  onChange: (patch: { id?: string; name?: string; baseUrl?: string }) => void;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <Field label="Provider ID" value={id} disabled={idDisabled} placeholder={idPlaceholder} onChange={(e) => onChange({ id: e.target.value })} className="w-full font-mono" />
+        <Field label="Display name" value={name} placeholder="Local" onChange={(e) => onChange({ name: e.target.value })} className="w-full" />
+      </div>
+      <Field label="Base URL" type="url" value={baseUrl} placeholder="http://localhost:11434/v1" onChange={(e) => onChange({ baseUrl: e.target.value })} className="w-full font-mono" />
+    </>
+  );
 }
 
 /** Shared connection test result panel showing latency, model count, and capability warnings. */
@@ -87,100 +111,49 @@ export function ProviderTestBanner({ result, onImportModels }: { result: Provide
   const noTools = result.models.filter((m) => m.toolsSupported === false);
   const missingCtx = result.models.filter((m) => !m.contextWindow);
   return (
-    <div
-      role="status"
-      className={`flex flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-xs ${result.ok ? 'border-line bg-success-bg text-success' : 'border-danger-line bg-danger-bg text-danger'}`}
-    >
+    <div role="status" className={`flex flex-col gap-1.5 rounded-xl border px-3 py-2.5 text-xs ${result.ok ? 'border-line bg-success-bg text-success' : 'border-danger-line bg-danger-bg text-danger'}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="font-semibold" title={`${result.latencyMs} ms`}>
-          {result.ok ? 'Connected' : 'Connection failed'}
-        </span>
-        {result.ok && result.models.length > 0 && (
-          <span className="tabular-nums">{result.models.length} models discovered</span>
-        )}
+        <span className="font-semibold" title={`${result.latencyMs} ms`}>{result.ok ? 'Connected' : 'Connection failed'}</span>
+        {result.ok && result.models.length > 0 && <span className="tabular-nums">{plural(result.models.length, 'model')} discovered</span>}
       </div>
       {result.detail && <p className="m-0 text-ink-2">{result.detail}</p>}
       {result.ok && noTools.length > 0 && (
-        <p className="m-0 text-warning">
-          Warning: {noTools.length} discovered {noTools.length === 1 ? 'model does' : 'models do'} not report tool calling support.
-        </p>
+        <p className="m-0 text-warning">Warning: {noTools.length} discovered {noTools.length === 1 ? 'model does' : 'models do'} not report tool calling support.</p>
       )}
       {result.ok && missingCtx.length > 0 && (
-        <p className="m-0 text-warning">
-          Note: {missingCtx.length} discovered {missingCtx.length === 1 ? 'model did' : 'models did'} not report a context window size.
-        </p>
+        <p className="m-0 text-warning">Note: {missingCtx.length} discovered {missingCtx.length === 1 ? 'model did' : 'models did'} not report a context window size.</p>
       )}
       {result.ok && result.models.length > 0 && onImportModels && (
         <div className="pt-0.5">
-          <Button size="sm" variant="secondary" onClick={onImportModels}>
-            Import {result.models.length} discovered models
-          </Button>
+          <Button size="sm" variant="secondary" onClick={onImportModels}>Import {result.models.length} discovered models</Button>
         </div>
       )}
     </div>
   );
 }
 
-type Draft = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  apis: ProviderApi[];
-  capacity: string;
-  models: Record<string, ProviderModelDef>;
-  hide: string[];
-  apiKeyDraft?: SecretWrite;
-};
+type Draft = { id: string; name: string; baseUrl: string; apis: ProviderApi[]; capacity: string; models: Record<string, ProviderModelDef>; hide: string[]; apiKeyDraft?: SecretWrite };
 
-function draftFromProvider(p?: ProviderConfigView): Draft {
-  return {
-    id: p?.id ?? '',
-    name: p?.name ?? '',
-    baseUrl: p?.baseUrl ?? '',
-    apis: resolvedApis(p),
-    capacity: p?.capacity !== undefined ? String(p.capacity) : '',
-    models: p ? { ...p.models } : {},
-    hide: p ? [...p.hide] : [],
-  };
-}
+const draftFromProvider = (p?: ProviderConfigView): Draft => ({
+  id: p?.id ?? '', name: p?.name ?? '', baseUrl: p?.baseUrl ?? '', apis: resolvedApis(p),
+  capacity: p?.capacity !== undefined ? String(p.capacity) : '', models: p ? { ...p.models } : {}, hide: p ? [...p.hide] : [],
+});
 
 function isProviderDirty(draft: Draft, original?: ProviderConfigView): boolean {
   if (!original) return Boolean(draft.id.trim() || draft.baseUrl.trim());
   const origCap = original.capacity !== undefined ? String(original.capacity) : '';
-  return (
-    draft.name !== original.name ||
-    draft.baseUrl !== original.baseUrl ||
-    draft.apis.join(',') !== resolvedApis(original).join(',') ||
-    draft.capacity !== origCap ||
-    JSON.stringify(draft.models) !== JSON.stringify(original.models) ||
-    JSON.stringify(draft.hide) !== JSON.stringify(original.hide)
-  );
+  return draft.name !== original.name || draft.baseUrl !== original.baseUrl || draft.apis.join(',') !== resolvedApis(original).join(',')
+    || draft.capacity !== origCap || JSON.stringify(draft.models) !== JSON.stringify(original.models) || JSON.stringify(draft.hide) !== JSON.stringify(original.hide);
 }
 
-function ProviderModelsEditor({
-  models,
-  hide,
-  onToggleHide,
-  onSetCapacity,
-  onRemoveModel,
-  onAddModel,
-}: {
-  models: Record<string, ProviderModelDef>;
-  hide: readonly string[];
-  onToggleHide: (id: string) => void;
-  onSetCapacity: (id: string, capacity: number | undefined) => void;
-  onRemoveModel: (id: string) => void;
-  onAddModel: (id: string) => void;
+function ProviderModelsEditor({ models, hide, onToggleHide, onSetCapacity, onRemoveModel, onAddModel }: {
+  models: Record<string, ProviderModelDef>; hide: readonly string[];
+  onToggleHide: (id: string) => void; onSetCapacity: (id: string, capacity: number | undefined) => void;
+  onRemoveModel: (id: string) => void; onAddModel: (id: string) => void;
 }) {
   const [newModelId, setNewModelId] = useState('');
   const modelIds = Object.keys(models);
-
-  const submitAdd = () => {
-    const trimmed = newModelId.trim();
-    if (!trimmed) return;
-    onAddModel(trimmed);
-    setNewModelId('');
-  };
+  const submitAdd = () => { const t = newModelId.trim(); if (t) { onAddModel(t); setNewModelId(''); } };
 
   return (
     <div className="flex flex-col gap-2">
@@ -198,13 +171,9 @@ function ProviderModelsEditor({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <input
-                    type="number"
-                    min={0}
-                    step={1}
-                    aria-label={`Capacity override for ${mId}`}
+                    type="number" min={0} step={1} aria-label={`Capacity override for ${mId}`}
                     title="Optional per-model capacity override (0 = ungated, empty = inherit provider)"
-                    value={def?.capacity ?? ''}
-                    placeholder="Cap"
+                    value={def?.capacity ?? ''} placeholder="Cap"
                     onChange={(e) => {
                       const raw = e.target.value.trim();
                       if (!raw) return onSetCapacity(mId, undefined);
@@ -213,9 +182,7 @@ function ProviderModelsEditor({
                     }}
                     className="focus-ring h-7 w-16 rounded-lg border border-line bg-surface px-2 text-xs text-ink tabular-nums"
                   />
-                  <Button size="sm" variant="ghost" onClick={() => onToggleHide(mId)}>
-                    {hidden ? 'Show' : 'Hide'}
-                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => onToggleHide(mId)}>{hidden ? 'Show' : 'Hide'}</Button>
                   <Button size="sm" variant="ghost" onClick={() => onRemoveModel(mId)}>Remove</Button>
                 </div>
               </li>
@@ -224,56 +191,16 @@ function ProviderModelsEditor({
         </ul>
       )}
       <div className="flex items-center gap-2">
-        <Field
-          aria-label="Add model ID"
-          value={newModelId}
-          placeholder="model-id"
-          onChange={(e) => setNewModelId(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              submitAdd();
-            }
-          }}
-          wrapperClassName="min-w-0 flex-1"
-          className="w-full font-mono"
-        />
-        <Button size="sm" variant="secondary" disabled={!newModelId.trim()} onClick={submitAdd}>
-          Add model
-        </Button>
+        <Field aria-label="Add model ID" value={newModelId} placeholder="model-id" onChange={(e) => setNewModelId(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); submitAdd(); } }} wrapperClassName="min-w-0 flex-1" className="w-full font-mono" />
+        <Button size="sm" variant="secondary" disabled={!newModelId.trim()} onClick={submitAdd}>Add model</Button>
       </div>
     </div>
   );
 }
 
-/** Builds a provider test payload, omitting the stored id when the edited origin differs from saved. */
-export function buildProviderTestPayload(
-  baseUrl: string,
-  api: string,
-  apiKeyDraft: SecretWrite | undefined,
-  saved?: Pick<ProviderConfigView, 'id' | 'baseUrl'>,
-): { id?: string; baseUrl: string; api: string; apiKey?: SecretWrite } {
-  const includeId = Boolean(saved && sameOrigin(baseUrl, saved.baseUrl));
-  return {
-    ...(includeId && saved ? { id: saved.id } : {}),
-    baseUrl,
-    api,
-    ...(apiKeyDraft !== undefined ? { apiKey: apiKeyDraft } : {}),
-  };
-}
-
-function ProviderEditor({
-  provider,
-  isNew,
-  highlightField,
-  onCancel,
-  onSaved,
-}: {
-  provider?: ProviderConfigView;
-  isNew: boolean;
-  highlightField?: string;
-  onCancel: () => void;
-  onSaved: (next: ConfigSnapshot, savedId: string) => void;
+function ProviderEditor({ provider, isNew, highlightField, onCancel, onSaved }: {
+  provider?: ProviderConfigView; isNew: boolean; highlightField?: string;
+  onCancel: () => void; onSaved: (next: ConfigSnapshot, savedId: string) => void;
 }) {
   const [draft, setDraft] = useState<Draft>(() => draftFromProvider(provider));
   const [testing, setTesting] = useState(false);
@@ -284,28 +211,13 @@ function ProviderEditor({
   const dirty = isProviderDirty(draft, provider);
   const openAdvanced = Boolean(highlightField && /\.(capacity|api|hide)$/.test(highlightField));
 
-  const applyPreset = (preset: ProviderPreset) => {
-    setDraft((d) => ({ ...d, id: preset.id, name: preset.name, baseUrl: preset.baseUrl, apis: [preset.api] }));
-    setTestResult(null);
-    setError('');
-  };
-
-  const toggleProtocol = (proto: ProviderApi) => {
-    setDraft((d) => {
-      const has = d.apis.includes(proto);
-      if (has && d.apis.length === 1) return d;
-      return { ...d, apis: has ? d.apis.filter((a) => a !== proto) : [...d.apis, proto] };
-    });
-  };
-
   const runTest = async () => {
     const baseUrl = draft.baseUrl.trim();
     if (!baseUrl) return setError('Enter a base URL before testing.');
     setTesting(true);
     setError('');
     try {
-      const res = await testProvider(buildProviderTestPayload(baseUrl, draft.apis[0] ?? 'openai-completions', draft.apiKeyDraft, provider));
-      setTestResult(res);
+      setTestResult(await testProvider(buildProviderTestPayload(baseUrl, draft.apis[0] ?? 'openai-completions', draft.apiKeyDraft, provider)));
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -313,25 +225,8 @@ function ProviderEditor({
     }
   };
 
-  const importDiscovered = () => {
-    if (!testResult?.models.length) return;
-    setDraft((d) => {
-      const nextModels = { ...d.models };
-      const decisionProto = d.apis.find((a) => isDecisionApi(a));
-      for (const m of testResult.models) {
-        nextModels[m.id] = {
-          ...nextModels[m.id],
-          ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-          ...(m.decision && decisionProto ? { api: decisionProto } : {}),
-        };
-      }
-      return { ...d, models: nextModels };
-    });
-  };
-
   const handleSave = async () => {
-    const id = draft.id.trim();
-    const baseUrl = draft.baseUrl.trim();
+    const id = draft.id.trim(), baseUrl = draft.baseUrl.trim();
     if (!id) return setError('Provider ID is required.');
     if (!baseUrl) return setError('Base URL is required.');
     const cap = draft.capacity.trim() ? Number(draft.capacity.trim()) : null;
@@ -340,12 +235,7 @@ function ProviderEditor({
     setError('');
     try {
       const next = await upsertProvider(id, {
-        name: draft.name.trim() || id,
-        baseUrl,
-        apis: draft.apis,
-        capacity: cap,
-        models: draft.models,
-        hide: draft.hide,
+        name: draft.name.trim() || id, baseUrl, apis: draft.apis, capacity: cap, models: draft.models, hide: draft.hide,
         ...(isNew && draft.apiKeyDraft !== undefined ? { apiKey: draft.apiKeyDraft } : {}),
       });
       setDraft((d) => ({ ...d, apiKeyDraft: undefined }));
@@ -359,117 +249,69 @@ function ProviderEditor({
 
   const saveApiKeyStandalone = async (write: SecretWrite) => {
     if (!provider) return;
-    const next = await upsertProvider(provider.id, {
-      name: provider.name,
-      baseUrl: provider.baseUrl,
-      apis: resolvedApis(provider),
-      capacity: provider.capacity ?? null,
-      models: provider.models,
-      hide: provider.hide,
-      apiKey: write,
-    });
-    onSaved(next, provider.id);
+    onSaved(await upsertProvider(provider.id, {
+      name: provider.name, baseUrl: provider.baseUrl, apis: resolvedApis(provider),
+      capacity: provider.capacity ?? null, models: provider.models, hide: provider.hide, apiKey: write,
+    }), provider.id);
   };
-
-  const saveLabel = saving ? 'Saving…' : isNew ? 'Add provider' : 'Save provider';
 
   return (
     <div className="flex min-w-0 flex-col gap-3.5">
-      {isNew && <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.apis[0] ?? 'openai-completions'} onSelect={applyPreset} />}
-
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <Field label="Provider ID" value={draft.id} disabled={!isNew} placeholder="my-provider" onChange={(e) => setDraft((d) => ({ ...d, id: e.target.value }))} className="w-full font-mono" />
-        <Field label="Display name" value={draft.name} placeholder="Local" onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))} className="w-full" />
-      </div>
-
-      <Field label="Base URL" type="url" value={draft.baseUrl} placeholder="http://localhost:11434/v1" onChange={(e) => setDraft((d) => ({ ...d, baseUrl: e.target.value }))} className="w-full font-mono" />
-
-      {isNew ? (
-        <SecretInput label="API key" description="Optional for local endpoints." onChange={(write) => setDraft((d) => ({ ...d, apiKeyDraft: write }))} />
-      ) : (
-        <SecretInput label="API key" current={provider?.apiKey} onSave={saveApiKeyStandalone} />
+      {isNew && (
+        <ProviderPresetChips baseUrl={draft.baseUrl} api={draft.apis[0] ?? 'openai-completions'} onSelect={(p) => { setDraft((d) => ({ ...d, id: p.id, name: p.name, baseUrl: p.baseUrl, apis: [p.api] })); setTestResult(null); setError(''); }} />
       )}
+      <ProviderIdentityFields id={draft.id} name={draft.name} baseUrl={draft.baseUrl} idDisabled={!isNew} onChange={(patch) => setDraft((d) => ({ ...d, ...patch }))} />
+      {isNew
+        ? <SecretInput label="API key" description="Optional for local endpoints." onChange={(write) => setDraft((d) => ({ ...d, apiKeyDraft: write }))} />
+        : <SecretInput label="API key" current={provider?.apiKey} onSave={saveApiKeyStandalone} />}
 
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="secondary" disabled={testing || !draft.baseUrl.trim()} onClick={() => void runTest()}>
           {testing ? 'Testing…' : 'Test connection'}
         </Button>
       </div>
-
-      {testResult && <ProviderTestBanner result={testResult} onImportModels={importDiscovered} />}
+      {testResult && <ProviderTestBanner result={testResult} onImportModels={() => setDraft((d) => ({ ...d, models: mergeDiscoveredModels(testResult, d.apis, d.models) }))} />}
 
       <ProviderModelsEditor
-        models={draft.models}
-        hide={draft.hide}
+        models={draft.models} hide={draft.hide}
         onAddModel={(id) => setDraft((d) => ({ ...d, models: { ...d.models, [id]: d.models[id] ?? {} } }))}
-        onSetCapacity={(id, cap) =>
-          setDraft((d) => {
-            const cur = { ...d.models[id] };
-            if (cap === undefined) delete cur.capacity;
-            else cur.capacity = cap;
-            return { ...d, models: { ...d.models, [id]: cur } };
-          })
-        }
+        onSetCapacity={(id, cap) => setDraft((d) => { const cur = { ...d.models[id] }; if (cap === undefined) delete cur.capacity; else cur.capacity = cap; return { ...d, models: { ...d.models, [id]: cur } }; })}
         onToggleHide={(id) => setDraft((d) => ({ ...d, hide: d.hide.includes(id) ? d.hide.filter((x) => x !== id) : [...d.hide, id] }))}
-        onRemoveModel={(id) =>
-          setDraft((d) => {
-            const next = { ...d.models };
-            delete next[id];
-            return { ...d, models: next, hide: d.hide.filter((x) => x !== id) };
-          })
-        }
+        onRemoveModel={(id) => setDraft((d) => { const next = { ...d.models }; delete next[id]; return { ...d, models: next, hide: d.hide.filter((x) => x !== id) }; })}
       />
 
       <details open={openAdvanced} className="rounded-xl border border-line bg-soft/30 px-3 py-2">
         <summary className="flex cursor-pointer list-none items-center gap-1.5 text-xs font-semibold text-ink-2 [&::-webkit-details-marker]:hidden">
-          <span className="chev inline-block transition-transform" aria-hidden="true">▸</span>
-          Advanced
+          <span className="chev inline-block transition-transform" aria-hidden="true">▸</span>Advanced
         </summary>
         <div className="mt-3 flex flex-col gap-3">
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-ink-2">Protocols</span>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label="API protocols">
-              {PROVIDER_APIS.map((proto) => (
-                <ToggleChip key={proto} active={draft.apis.includes(proto)} onToggle={() => toggleProtocol(proto)}>
-                  {API_LABELS[proto]}
-                </ToggleChip>
-              ))}
-            </div>
-            <span className="text-xs text-muted">
-              Select all wire protocols this endpoint serves (chat completions and/or decision models).
-            </span>
-          </div>
+          <ProtocolChips apis={draft.apis} hint="Select all wire protocols this endpoint serves (chat completions and/or decision models)." onToggle={(proto) => setDraft((d) => ({ ...d, apis: toggleProtocolList(d.apis, proto) }))} />
           <Field label="Concurrency capacity" type="number" min={1} value={draft.capacity} placeholder="Unlimited" onChange={(e) => setDraft((d) => ({ ...d, capacity: e.target.value }))} className="w-full sm:max-w-[220px]" />
         </div>
       </details>
 
-      {error && <p role="alert" className="m-0 text-xs text-danger">{error}</p>}
-
+      {error && <Alert>{error}</Alert>}
       <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
         <Button size="sm" variant="ghost" disabled={saving} onClick={onCancel}>{isNew ? 'Cancel' : 'Close'}</Button>
         {(isNew || dirty) && (
-          <Button size="sm" variant="primary" disabled={saving} onClick={() => void handleSave()}>{saveLabel}</Button>
+          <Button size="sm" variant="primary" disabled={saving} onClick={() => void handleSave()}>
+            {saving ? 'Saving…' : isNew ? 'Add provider' : 'Save provider'}
+          </Button>
         )}
       </div>
     </div>
   );
 }
 
-type Props = {
-  snapshot: ConfigSnapshot;
-  focusedProvider?: string;
-  highlightField?: string;
-  onSnapshot: (next: ConfigSnapshot) => void;
-};
-
-export function ProvidersSection({ snapshot, focusedProvider, highlightField, onSnapshot }: Props) {
+export function ProvidersSection({ snapshot, focusedProvider, highlightField, onSnapshot }: {
+  snapshot: ConfigSnapshot; focusedProvider?: string; highlightField?: string; onSnapshot: (next: ConfigSnapshot) => void;
+}) {
   const [adding, setAdding] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(focusedProvider ?? null);
   const [confirmDelete, setConfirmDelete] = useState<ProviderConfigView | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
-
   const activeExpanded = expandedId ?? focusedProvider ?? null;
 
   const handleDelete = async () => {
@@ -477,8 +319,7 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
     setDeleting(true);
     setError('');
     try {
-      const next = await deleteProvider(confirmDelete.id);
-      onSnapshot(next);
+      onSnapshot(await deleteProvider(confirmDelete.id));
       setNotice(`Removed provider ${confirmDelete.name}.`);
       setConfirmDelete(null);
       if (expandedId === confirmDelete.id) setExpandedId(null);
@@ -491,86 +332,45 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-sm text-danger">{error}</p>}
+      {error && <Alert>{error}</Alert>}
       {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
 
-      <Section
-        title="Model providers"
-        label="Model providers"
-        action={
-          <Button size="sm" variant="primary" onClick={() => { setAdding((v) => !v); setExpandedId(null); }}>
-            {adding ? 'Close' : 'Add provider'}
-          </Button>
-        }
-      >
+      <Section title="Model providers" label="Model providers" action={<Button size="sm" variant="primary" onClick={() => { setAdding((v) => !v); setExpandedId(null); }}>{adding ? 'Close' : 'Add provider'}</Button>}>
         {adding && (
           <Card className="mb-3">
             <h3 className="m-0 mb-3 text-[14.5px] font-semibold text-ink">New provider</h3>
-            <ProviderEditor
-              isNew
-              onCancel={() => setAdding(false)}
-              onSaved={(next, savedId) => {
-                onSnapshot(next);
-                setAdding(false);
-                setExpandedId(savedId);
-                setNotice(`Saved provider ${savedId}.`);
-              }}
-            />
+            <ProviderEditor isNew onCancel={() => setAdding(false)} onSaved={(next, savedId) => { onSnapshot(next); setAdding(false); setExpandedId(savedId); setNotice(`Saved provider ${savedId}.`); }} />
           </Card>
         )}
-
         {snapshot.providers.length === 0 && !adding ? (
-          <EmptyState
-            title="No model providers configured"
-            detail="Add a local or hosted provider to discover models and start sessions."
-            action={<Button size="sm" variant="primary" onClick={() => setAdding(true)}>Add provider</Button>}
-          />
+          <EmptyState title="No model providers configured" detail="Add a local or hosted provider to discover models and start sessions." action={<Button size="sm" variant="primary" onClick={() => setAdding(true)}>Add provider</Button>} />
         ) : (
           <div className="flex flex-col gap-2.5">
             {snapshot.providers.map((p) => {
               const isOpen = activeExpanded === p.id;
-              const keyInfo = keyStatusLabel(p.apiKey);
-              const modelCount = Object.keys(p.models).length;
+              const keyInfo = secretRefBadge(p.apiKey, 'No API key');
               const fieldPrefix = `providers.${p.id}`;
-              const highlighted = Boolean(highlightField?.startsWith(fieldPrefix));
               return (
-                <Card key={p.id} data-field-key={fieldPrefix} className={`flex flex-col gap-3 ${highlighted ? 'ring-2 ring-accent/60' : ''}`}>
+                <Card key={p.id} data-field-key={fieldPrefix} className={`flex flex-col gap-3 ${highlightField?.startsWith(fieldPrefix) ? 'ring-2 ring-accent/60' : ''}`}>
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-[14.5px] font-semibold text-ink">{p.name}</span>
                         <Badge tone="neutral" className="font-mono text-[11px]">{p.id}</Badge>
-                        {resolvedApis(p).map((proto) => (
-                          <Badge key={proto} tone="neutral" className="text-[11px]">{API_LABELS[proto]}</Badge>
-                        ))}
-                        <Badge tone={keyInfo.tone} className="text-[11px]">{keyInfo.text}</Badge>
-                        <span className="text-xs text-muted tabular-nums">
-                          {modelCount} {modelCount === 1 ? 'model' : 'models'}
-                        </span>
+                        {resolvedApis(p).map((proto) => <Badge key={proto} tone="neutral" className="text-[11px]">{API_LABELS[proto]}</Badge>)}
+                        <Badge tone={p.apiKey?.source === 'stored' ? 'success' : keyInfo.tone} className="text-[11px]">{keyInfo.text}</Badge>
+                        <span className="text-xs text-muted tabular-nums">{plural(Object.keys(p.models).length, 'model')}</span>
                       </div>
                       <p className="m-0 mt-0.5 truncate font-mono text-xs text-muted">{p.baseUrl}</p>
                     </div>
                     <div className="flex flex-none items-center gap-1">
-                      <Button size="sm" variant="secondary" onClick={() => setExpandedId(isOpen ? null : p.id)}>
-                        {isOpen ? 'Close' : 'Configure'}
-                      </Button>
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(p)} className="text-muted hover:text-danger">
-                        Remove
-                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setExpandedId(isOpen ? null : p.id)}>{isOpen ? 'Close' : 'Configure'}</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(p)} className="text-muted hover:text-danger">Remove</Button>
                     </div>
                   </div>
                   {isOpen && (
                     <div className="border-t border-line pt-3">
-                      <ProviderEditor
-                        provider={p}
-                        isNew={false}
-                        highlightField={highlightField}
-                        onCancel={() => setExpandedId(null)}
-                        onSaved={(next) => {
-                          onSnapshot(next);
-                          setNotice(`Saved provider ${p.name}.`);
-                        }}
-                      />
+                      <ProviderEditor provider={p} isNew={false} highlightField={highlightField} onCancel={() => setExpandedId(null)} onSaved={(next) => { onSnapshot(next); setNotice(`Saved provider ${p.name}.`); }} />
                     </div>
                   )}
                 </Card>
@@ -581,24 +381,14 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
       </Section>
 
       {confirmDelete && (
-        <Dialog
-          labelledBy="delete-provider-title"
-          onClose={() => { if (!deleting) setConfirmDelete(null); }}
-          className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
-        >
-          <h3 id="delete-provider-title" className="m-0 text-[15px] font-semibold text-ink">
-            Remove provider “{confirmDelete.name}”?
-          </h3>
-          <p className="m-0 text-[13px] leading-relaxed text-ink-2">
-            Its stored API key and model definitions will be deleted. Existing sessions keep their history.
-          </p>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button size="sm" data-autofocus disabled={deleting} onClick={() => setConfirmDelete(null)}>Cancel</Button>
-            <Button size="sm" variant="danger" disabled={deleting} onClick={() => void handleDelete()}>
-              {deleting ? 'Removing…' : 'Remove provider'}
-            </Button>
-          </div>
-        </Dialog>
+        <ConfirmDialog
+          title={`Remove provider “${confirmDelete.name}”?`}
+          message="Its stored API key and model definitions will be deleted. Existing sessions keep their history."
+          confirmLabel={deleting ? 'Removing…' : 'Remove provider'}
+          danger busy={deleting}
+          onCancel={() => { if (!deleting) setConfirmDelete(null); }}
+          onConfirm={() => void handleDelete()}
+        />
       )}
     </div>
   );

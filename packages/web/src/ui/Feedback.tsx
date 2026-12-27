@@ -1,5 +1,33 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 
+const ALERT_TONE = {
+  danger: 'border-danger-line bg-danger-bg text-danger',
+  warning: 'border-warning/30 bg-warning-bg text-warning',
+  info: 'border-info/25 bg-info-bg text-info',
+  success: 'border-success/25 bg-success-bg text-success',
+} as const;
+
+/** Inline status/error banner with Mallard tone tokens and optional trailing action or dismiss control. */
+export function Alert({ tone = 'danger', action, onDismiss, className = '', children }: {
+  tone?: keyof typeof ALERT_TONE; action?: ReactNode; onDismiss?: () => void; className?: string; children: ReactNode;
+}) {
+  return (
+    <div role="alert" className={`flex items-start justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-[13px] ${ALERT_TONE[tone]} ${className}`.trim()}>
+      <div className="min-w-0 flex-1">{children}</div>
+      {(action || onDismiss) && (
+        <div className="flex flex-none items-center gap-1.5">
+          {action}
+          {onDismiss && (
+            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="focus-ring grid size-7 cursor-pointer place-items-center rounded-lg border-0 bg-transparent text-current opacity-80 hover:opacity-100">
+              ×
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Calm empty-state message; upgrades to a bordered card when detail copy or an action is provided. */
 export function EmptyState({ title, detail, action, className = '' }: {
   title: string; detail?: string; action?: ReactNode; className?: string;

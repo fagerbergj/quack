@@ -1,7 +1,8 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { lazyPick } from '../extension.ts';
-import { Badge, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
-import { errMsg, getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
+import { errMsg } from '../format.ts';
+import { Alert, Badge, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
+import { getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
 import { GeneralSection } from './GeneralSection.tsx';
 
 const ExtensionsSection = lazyPick(() => import('./ExtensionsSection.tsx'), 'ExtensionsSection');
@@ -11,9 +12,7 @@ const ProvidersSection = lazyPick(() => import('./ProvidersSection.tsx'), 'Provi
 const SecretsSection = lazyPick(() => import('./SecretsSection.tsx'), 'SecretsSection');
 const SystemSection = lazyPick(() => import('./SystemSection.tsx'), 'SystemSection');
 
-type CategoryMeta = { id: ConfigCategory; label: string };
-
-const CATEGORIES: readonly CategoryMeta[] = [
+const CATEGORIES: ReadonlyArray<{ id: ConfigCategory; label: string }> = [
   { id: 'general', label: 'General' },
   { id: 'models', label: 'Models & Providers' },
   { id: 'extensions', label: 'Extensions' },
@@ -21,77 +20,16 @@ const CATEGORIES: readonly CategoryMeta[] = [
   { id: 'secrets', label: 'Secrets & Security' },
   { id: 'system', label: 'System' },
 ];
-
-const CATEGORY_LABELS: Record<ConfigCategory, string> = {
-  general: 'General',
-  models: 'Models & Providers',
-  extensions: 'Extensions',
-  permissions: 'Permissions & Safety',
-  secrets: 'Secrets & Security',
-  system: 'System',
+const CATEGORY_LABELS = Object.fromEntries(CATEGORIES.map((c) => [c.id, c.label])) as Record<ConfigCategory, string>;
+const BUCKET_ALIASES: Record<string, ConfigCategory> = {
+  general: 'general', models: 'models', providers: 'models', extensions: 'extensions',
+  permissions: 'permissions', secrets: 'secrets', system: 'system',
 };
 
 type ParsedRoute = { category: ConfigCategory; extension?: string; provider?: string; field?: string };
-
-const BUCKET_ALIASES: Record<string, ConfigCategory> = {
-  general: 'general',
-  models: 'models',
-  providers: 'models',
-  extensions: 'extensions',
-  permissions: 'permissions',
-  secrets: 'secrets',
-  system: 'system',
-};
-
-function safeDecode(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return undefined;
-  }
-}
-
-function parseSettingsHash(rawHash: string): ParsedRoute {
-  const clean = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
-  const [pathAndQuery, fieldAnchor] = clean.split('#');
-  const [rawPath = '', rawQuery = ''] = (pathAndQuery ?? '').split('?');
-  const field = new URLSearchParams(rawQuery).get('field') ?? (fieldAnchor || undefined);
-  const parts = rawPath.split('/').filter(Boolean);
-
-  if (parts[0] === 'extensions') {
-    return { category: 'extensions', extension: safeDecode(parts[1]), field };
-  }
-  if (parts[0] === 'settings') {
-    const rawBucket = parts[1];
-    const bucket: ConfigCategory = rawBucket && Object.hasOwn(BUCKET_ALIASES, rawBucket) ? BUCKET_ALIASES[rawBucket]! : 'general';
-    const sub = safeDecode(parts[2]);
-    return {
-      category: bucket,
-      ...(bucket === 'extensions' && sub ? { extension: sub } : {}),
-      ...(bucket === 'models' && sub ? { provider: sub } : {}),
-      field,
-    };
-  }
-  return { category: 'general', field };
-}
-
-function buildSettingsHash(category: ConfigCategory, sub?: string, field?: string): string {
-  const base = category === 'general' && !sub ? '#/settings' : `#/settings/${category}${sub ? `/${encodeURIComponent(sub)}` : ''}`;
-  return field ? `${base}?field=${encodeURIComponent(field)}` : base;
-}
-
 type SearchItem = {
-  id: string;
-  title: string;
-  detail: string;
-  category: ConfigCategory;
-  extension?: string;
-  provider?: string;
-  field?: string;
-  envVar?: string;
-  advanced?: boolean;
-  terms: string;
+  id: string; title: string; detail: string; category: ConfigCategory;
+  extension?: string; provider?: string; field?: string; envVar?: string; advanced?: boolean; terms: string;
 };
 
 const STATIC_SEARCH_ITEMS: readonly SearchItem[] = [
@@ -106,106 +44,71 @@ const STATIC_SEARCH_ITEMS: readonly SearchItem[] = [
   { id: 'sys-about', title: 'About Quack', detail: 'Build version and configuration storage info', category: 'system', field: 'system.about', terms: 'about version build commit' },
 ];
 
-function normalizeSnapshot(raw: Partial<ConfigSnapshot> | undefined): ConfigSnapshot {
-  return {
-    onboardingNeeded: Boolean(raw?.onboardingNeeded),
-    general: {
-      defaultPermissions: raw?.general?.defaultPermissions === 'ask' ? 'ask' : 'auto',
-      ...(raw?.general?.defaultModel ? { defaultModel: raw.general.defaultModel } : {}),
-      ...(raw?.general?.fallbackModel ? { fallbackModel: raw.general.fallbackModel } : {}),
-    },
-    providers: Array.isArray(raw?.providers) ? raw.providers : [],
-    extensions: Array.isArray(raw?.extensions) ? raw.extensions : [],
-    secrets: Array.isArray(raw?.secrets) ? raw.secrets : [],
-    masterKey: raw?.masterKey ?? { source: 'auto', keyVersion: 1 },
-  };
+const safeDecode = (raw: string | undefined) => { if (!raw) return undefined; try { return decodeURIComponent(raw); } catch { return undefined; } };
+
+function parseSettingsHash(rawHash: string): ParsedRoute {
+  const clean = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  const [pathAndQuery, fieldAnchor] = clean.split('#');
+  const [rawPath = '', rawQuery = ''] = (pathAndQuery ?? '').split('?');
+  const field = new URLSearchParams(rawQuery).get('field') ?? (fieldAnchor || undefined);
+  const parts = rawPath.split('/').filter(Boolean);
+  if (parts[0] === 'extensions') return { category: 'extensions', extension: safeDecode(parts[1]), field };
+  if (parts[0] === 'settings') {
+    const rawBucket = parts[1];
+    const bucket: ConfigCategory = rawBucket && Object.hasOwn(BUCKET_ALIASES, rawBucket) ? BUCKET_ALIASES[rawBucket]! : 'general';
+    const sub = safeDecode(parts[2]);
+    return { category: bucket, ...(bucket === 'extensions' && sub ? { extension: sub } : {}), ...(bucket === 'models' && sub ? { provider: sub } : {}), field };
+  }
+  return { category: 'general', field };
 }
+
+const buildSettingsHash = (category: ConfigCategory, sub?: string, field?: string) => {
+  const base = category === 'general' && !sub ? '#/settings' : `#/settings/${category}${sub ? `/${encodeURIComponent(sub)}` : ''}`;
+  return field ? `${base}?field=${encodeURIComponent(field)}` : base;
+};
+
+const normalizeSnapshot = (raw: Partial<ConfigSnapshot> | undefined): ConfigSnapshot => ({
+  onboardingNeeded: Boolean(raw?.onboardingNeeded),
+  general: {
+    defaultPermissions: raw?.general?.defaultPermissions === 'ask' ? 'ask' : 'auto',
+    ...(raw?.general?.defaultModel ? { defaultModel: raw.general.defaultModel } : {}),
+    ...(raw?.general?.fallbackModel ? { fallbackModel: raw.general.fallbackModel } : {}),
+  },
+  providers: Array.isArray(raw?.providers) ? raw.providers : [],
+  extensions: Array.isArray(raw?.extensions) ? raw.extensions : [],
+  secrets: Array.isArray(raw?.secrets) ? raw.secrets : [],
+  masterKey: raw?.masterKey ?? { source: 'auto', keyVersion: 1 },
+});
 
 function buildSearchIndex(snapshot: ConfigSnapshot): SearchItem[] {
   const items: SearchItem[] = [...STATIC_SEARCH_ITEMS];
   for (const p of snapshot.providers) {
     const envName = p.apiKey?.source === 'env' ? p.apiKey.key : undefined;
-    items.push({
-      id: `prov-${p.id}`,
-      title: p.name,
-      detail: p.baseUrl,
-      category: 'models',
-      provider: p.id,
-      field: `providers.${p.id}`,
-      envVar: envName,
-      terms: [p.name, p.id, p.baseUrl, p.api ?? '', envName ?? '', ...Object.keys(p.models)].join(' ').toLowerCase(),
-    });
-    items.push({
-      id: `prov-cap-${p.id}`,
-      title: `${p.name} — Concurrency capacity`,
-      detail: 'Maximum concurrent model requests',
-      category: 'models',
-      provider: p.id,
-      field: `providers.${p.id}.capacity`,
-      advanced: true,
-      terms: `${p.name} ${p.id} capacity concurrency limit advanced`.toLowerCase(),
-    });
+    items.push(
+      { id: `prov-${p.id}`, title: p.name, detail: p.baseUrl, category: 'models', provider: p.id, field: `providers.${p.id}`, envVar: envName, terms: [p.name, p.id, p.baseUrl, p.api ?? '', envName ?? '', ...Object.keys(p.models)].join(' ').toLowerCase() },
+      { id: `prov-cap-${p.id}`, title: `${p.name} — Concurrency capacity`, detail: 'Maximum concurrent model requests', category: 'models', provider: p.id, field: `providers.${p.id}.capacity`, advanced: true, terms: `${p.name} ${p.id} capacity concurrency limit advanced`.toLowerCase() },
+    );
   }
   for (const ext of snapshot.extensions) {
-    items.push({
-      id: `ext-${ext.name}`,
-      title: ext.name,
-      detail: ext.description || 'Extension',
-      category: 'extensions',
-      extension: ext.name,
-      field: `extensions.${ext.name}`,
-      terms: `${ext.name} ${ext.description}`.toLowerCase(),
-    });
+    items.push({ id: `ext-${ext.name}`, title: ext.name, detail: ext.description || 'Extension', category: 'extensions', extension: ext.name, field: `extensions.${ext.name}`, terms: `${ext.name} ${ext.description}`.toLowerCase() });
     for (const def of ext.schema) {
-      items.push({
-        id: `ext-${ext.name}-${def.key}`,
-        title: `${ext.name} — ${def.label}`,
-        detail: def.description || def.key,
-        category: 'extensions',
-        extension: ext.name,
-        field: `extensions.${ext.name}.${def.key}`,
-        envVar: def.envVar,
-        advanced: def.section === 'advanced',
-        terms: [ext.name, def.label, def.key, def.description ?? '', def.envVar ?? '', ...(def.aliases ?? [])].join(' ').toLowerCase(),
-      });
+      items.push({ id: `ext-${ext.name}-${def.key}`, title: `${ext.name} — ${def.label}`, detail: def.description || def.key, category: 'extensions', extension: ext.name, field: `extensions.${ext.name}.${def.key}`, envVar: def.envVar, advanced: def.section === 'advanced', terms: [ext.name, def.label, def.key, def.description ?? '', def.envVar ?? '', ...(def.aliases ?? [])].join(' ').toLowerCase() });
     }
   }
   for (const s of snapshot.secrets) {
     const refKey = s.ref.source !== 'stored' ? s.ref.key : '';
-    items.push({
-      id: `sec-${s.scope}-${s.key}`,
-      title: s.label,
-      detail: `Used by ${s.usedBy}`,
-      category: 'secrets',
-      field: `secrets.${s.scope}.${s.key}`,
-      envVar: s.ref.source === 'env' ? s.ref.key : undefined,
-      terms: `${s.label} ${s.usedBy} ${s.scope} ${s.key} ${refKey}`.toLowerCase(),
-    });
+    items.push({ id: `sec-${s.scope}-${s.key}`, title: s.label, detail: `Used by ${s.usedBy}`, category: 'secrets', field: `secrets.${s.scope}.${s.key}`, envVar: s.ref.source === 'env' ? s.ref.key : undefined, terms: `${s.label} ${s.usedBy} ${s.scope} ${s.key} ${refKey}`.toLowerCase() });
   }
   return items;
 }
 
-function SettingsSearchBar({
-  search,
-  matches,
-  onSearch,
-  onPick,
-}: {
-  search: string;
-  matches: readonly SearchItem[];
-  onSearch: (q: string) => void;
-  onPick: (item: SearchItem) => void;
+function SettingsSearchBar({ search, matches, onSearch, onPick }: {
+  search: string; matches: readonly SearchItem[]; onSearch: (q: string) => void; onPick: (item: SearchItem) => void;
 }) {
   const trimmed = search.trim();
   return (
     <div className="relative min-w-0">
-      <SearchBar
-        label="Search settings"
-        value={search}
-        onChange={onSearch}
-        onClear={() => onSearch('')}
-        placeholder="Search settings, extensions, providers, or env vars…"
-      />
+      <SearchBar label="Search settings" value={search} onChange={onSearch} onClear={() => onSearch('')} placeholder="Search settings, extensions, providers, or env vars…" />
       {trimmed && (
         <Card padding="none" className="mt-1.5 overflow-hidden">
           {matches.length === 0 ? (
@@ -214,11 +117,7 @@ function SettingsSearchBar({
             <ul role="listbox" aria-label="Matching settings" className="m-0 flex list-none flex-col divide-y divide-line p-0">
               {matches.map((m) => (
                 <li key={m.id}>
-                  <button
-                    type="button"
-                    onClick={() => onPick(m)}
-                    className="focus-ring flex w-full cursor-pointer items-start justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition hover:bg-soft"
-                  >
+                  <button type="button" onClick={() => onPick(m)} className="focus-ring flex w-full cursor-pointer items-start justify-between gap-3 border-0 bg-transparent px-3.5 py-2.5 text-left transition hover:bg-soft">
                     <span className="min-w-0 flex-1">
                       <span className="flex flex-wrap items-center gap-1.5 text-[13.5px] font-medium text-ink">
                         <span>{m.title}</span>
@@ -239,64 +138,13 @@ function SettingsSearchBar({
   );
 }
 
-function SettingsContent({
-  category,
-  snapshot,
-  focusedExt,
-  focusedProvider,
-  highlightField,
-  refreshing,
-  onSnapshot,
-  onFocusExt,
-  onRefresh,
-  onOpenWizard,
-}: {
-  category: ConfigCategory;
-  snapshot: ConfigSnapshot;
-  focusedExt?: string;
-  focusedProvider?: string;
-  highlightField?: string;
-  refreshing: boolean;
-  onSnapshot: (next: ConfigSnapshot) => void;
-  onFocusExt: (name: string | undefined) => void;
-  onRefresh: () => void;
-  onOpenWizard: () => void;
-}) {
-  if (category === 'general') return <GeneralSection snapshot={snapshot} highlightField={highlightField} onSnapshot={onSnapshot} />;
-  if (category === 'models') return <ProvidersSection snapshot={snapshot} focusedProvider={focusedProvider} highlightField={highlightField} onSnapshot={onSnapshot} />;
-  if (category === 'extensions') {
-    return (
-      <ExtensionsSection
-        snapshot={snapshot}
-        focusedExtension={focusedExt}
-        highlightField={highlightField}
-        onFocusExtension={onFocusExt}
-        onSnapshot={onSnapshot}
-      />
-    );
-  }
-  if (category === 'permissions') return <PermissionsSection snapshot={snapshot} highlightField={highlightField} onSnapshot={onSnapshot} />;
-  if (category === 'secrets') return <SecretsSection snapshot={snapshot} highlightField={highlightField} onSnapshot={onSnapshot} />;
-  return <SystemSection snapshot={snapshot} highlightField={highlightField} refreshing={refreshing} onRefresh={onRefresh} onOpenWizard={onOpenWizard} />;
-}
-
-type Props = {
-  initialHash?: string;
-  onOnboardingComplete?: () => void;
-};
-
-export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
+export function SettingsPage({ initialHash, onOnboardingComplete }: { initialHash?: string; onOnboardingComplete?: () => void }) {
   const [snapshot, setSnapshot] = useState<ConfigSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [manualWizard, setManualWizard] = useState(false);
-
-  const initialRoute = parseSettingsHash(initialHash ?? window.location.hash);
-  const [category, setCategory] = useState<ConfigCategory>(initialRoute.category);
-  const [focusedExt, setFocusedExt] = useState<string | undefined>(initialRoute.extension);
-  const [focusedProvider, setFocusedProvider] = useState<string | undefined>(initialRoute.provider);
-  const [highlightField, setHighlightField] = useState<string | undefined>(initialRoute.field);
+  const [route, setRoute] = useState<ParsedRoute>(() => parseSettingsHash(initialHash ?? window.location.hash));
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -311,34 +159,22 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
   const refreshConfig = useCallback(async () => {
     setRefreshing(true);
     setLoadError('');
-    try {
-      setSnapshot(normalizeSnapshot(await getConfig()));
-    } catch (err) {
-      setLoadError(errMsg(err));
-    } finally {
-      setRefreshing(false);
-    }
+    try { setSnapshot(normalizeSnapshot(await getConfig())); }
+    catch (err) { setLoadError(errMsg(err)); }
+    finally { setRefreshing(false); }
   }, []);
 
   useEffect(() => {
     const onHash = () => {
       const h = window.location.hash;
-      if (!h.startsWith('#/settings') && !h.startsWith('#/extensions')) return;
-      const parsed = parseSettingsHash(h);
-      setCategory(parsed.category);
-      setFocusedExt(parsed.extension);
-      setFocusedProvider(parsed.provider);
-      setHighlightField(parsed.field);
+      if (h.startsWith('#/settings') || h.startsWith('#/extensions')) setRoute(parseSettingsHash(h));
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
   const navigate = (nextCat: ConfigCategory, opts?: { extension?: string; provider?: string; field?: string }) => {
-    setCategory(nextCat);
-    setFocusedExt(opts?.extension);
-    setFocusedProvider(opts?.provider);
-    setHighlightField(opts?.field);
+    setRoute({ category: nextCat, extension: opts?.extension, provider: opts?.provider, field: opts?.field });
     const nextHash = buildSettingsHash(nextCat, opts?.extension ?? opts?.provider, opts?.field);
     if (window.location.hash !== nextHash) window.location.hash = nextHash;
   };
@@ -353,13 +189,10 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
     return (
       <div className="mx-auto flex w-full max-w-[1040px] flex-col gap-4 px-4 py-6 lg:py-8">
         <PageHeader title="Settings" desktopOnlyTitle />
-        {loading ? (
-          <p className="m-0 text-sm text-muted">Loading settings…</p>
-        ) : (
-          <Card className="flex flex-col items-start gap-3">
-            <p role="alert" className="m-0 text-sm text-danger">{loadError || 'Unable to load settings.'}</p>
-            <Button size="sm" variant="secondary" onClick={() => void refreshConfig()}>Retry</Button>
-          </Card>
+        {loading ? <p className="m-0 text-sm text-muted">Loading settings…</p> : (
+          <Alert action={<Button size="sm" variant="secondary" onClick={() => void refreshConfig()}>Retry</Button>}>
+            {loadError || 'Unable to load settings.'}
+          </Alert>
         )}
       </div>
     );
@@ -369,57 +202,30 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
     return (
       <Suspense fallback={null}>
         <OnboardingWizard
-          snapshot={snapshot}
-          onSnapshot={setSnapshot}
+          snapshot={snapshot} onSnapshot={setSnapshot}
           onCancel={manualWizard && !snapshot.onboardingNeeded ? () => setManualWizard(false) : undefined}
-          onComplete={() => {
-            setManualWizard(false);
-            onOnboardingComplete?.();
-          }}
+          onComplete={() => { setManualWizard(false); onOnboardingComplete?.(); }}
         />
       </Suspense>
     );
   }
 
+  const { category, extension: focusedExt, provider: focusedProvider, field: highlightField } = route;
   return (
     <div className="mx-auto flex w-full max-w-[1040px] min-w-0 flex-col gap-4 px-3 py-4 sm:px-6 lg:py-8">
       <PageHeader title="Settings" desktopOnlyTitle />
+      <SettingsSearchBar search={search} matches={matches} onSearch={setSearch} onPick={(m) => { navigate(m.category, { extension: m.extension, provider: m.provider, field: m.field }); setSearch(''); }} />
 
-      <SettingsSearchBar
-        search={search}
-        matches={matches}
-        onSearch={setSearch}
-        onPick={(m) => {
-          navigate(m.category, { extension: m.extension, provider: m.provider, field: m.field });
-          setSearch('');
-        }}
-      />
-
-      {/* Mobile (<768px): full-width section picker with zero horizontal scrolling. */}
       <div className="md:hidden">
-        <Select
-          aria-label="Settings section"
-          value={category}
-          onChange={(e) => navigate(e.target.value as ConfigCategory)}
-          className="w-full bg-surface font-medium shadow-card"
-        >
-          {CATEGORIES.map((c) => (
-            <option key={c.id} value={c.id}>{c.label}</option>
-          ))}
+        <Select aria-label="Settings section" value={category} onChange={(e) => navigate(e.target.value as ConfigCategory)} className="w-full bg-surface font-medium shadow-card">
+          {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
         </Select>
       </div>
 
-      {/* Desktop (>=768px): persistent 220px left rail + right content panel. */}
       <div className="min-w-0 md:grid md:grid-cols-[220px_minmax(0,1fr)] md:items-start md:gap-6">
         <nav aria-label="Settings categories" className="hidden md:flex md:flex-col md:gap-0.5">
           {CATEGORIES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              aria-current={category === c.id ? 'page' : undefined}
-              onClick={() => navigate(c.id)}
-              className={`focus-ring flex min-h-9 w-full cursor-pointer items-center justify-between rounded-lg border-0 px-3 py-1.5 text-left text-[13.5px] transition ${category === c.id ? 'bg-soft font-semibold text-ink' : 'bg-transparent font-medium text-ink-2 hover:bg-soft/70 hover:text-ink'}`}
-            >
+            <button key={c.id} type="button" aria-current={category === c.id ? 'page' : undefined} onClick={() => navigate(c.id)} className={`focus-ring flex min-h-9 w-full cursor-pointer items-center justify-between rounded-lg border-0 px-3 py-1.5 text-left text-[13.5px] transition ${category === c.id ? 'bg-soft font-semibold text-ink' : 'bg-transparent font-medium text-ink-2 hover:bg-soft/70 hover:text-ink'}`}>
               <span>{c.label}</span>
             </button>
           ))}
@@ -427,18 +233,12 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
 
         <div className="min-w-0">
           <Suspense fallback={null}>
-            <SettingsContent
-              category={category}
-              snapshot={snapshot}
-              focusedExt={focusedExt}
-              focusedProvider={focusedProvider}
-              highlightField={highlightField}
-              refreshing={refreshing}
-              onSnapshot={setSnapshot}
-              onFocusExt={(name) => navigate('extensions', { extension: name })}
-              onRefresh={() => void refreshConfig()}
-              onOpenWizard={() => setManualWizard(true)}
-            />
+            {category === 'general' && <GeneralSection snapshot={snapshot} highlightField={highlightField} onSnapshot={setSnapshot} />}
+            {category === 'models' && <ProvidersSection snapshot={snapshot} focusedProvider={focusedProvider} highlightField={highlightField} onSnapshot={setSnapshot} />}
+            {category === 'extensions' && <ExtensionsSection snapshot={snapshot} focusedExtension={focusedExt} highlightField={highlightField} onFocusExtension={(name) => navigate('extensions', { extension: name })} onSnapshot={setSnapshot} />}
+            {category === 'permissions' && <PermissionsSection snapshot={snapshot} highlightField={highlightField} onSnapshot={setSnapshot} />}
+            {category === 'secrets' && <SecretsSection snapshot={snapshot} highlightField={highlightField} onSnapshot={setSnapshot} />}
+            {category === 'system' && <SystemSection snapshot={snapshot} highlightField={highlightField} refreshing={refreshing} onRefresh={() => void refreshConfig()} onOpenWizard={() => setManualWizard(true)} />}
           </Suspense>
         </div>
       </div>

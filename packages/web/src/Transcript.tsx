@@ -5,6 +5,7 @@ import { EXTENSIONS } from './extensions/index.ts';
 import { ledger, ledgerId, LedgerItem } from './Artifacts.tsx';
 import type { AutoApproved, SealedArtifact } from './api.ts';
 import type { MarkOf } from './delivered.ts';
+import { plural } from './format.ts';
 import { Args } from './JsonView.tsx';
 import { Markdown } from './Markdown.tsx';
 import { Duck } from './Pond.tsx';
@@ -13,9 +14,6 @@ import { duration as formatDuration } from './sessions.ts';
 import { ToolCallExtra } from './slots.tsx';
 import { Badge } from './ui/index.ts';
 import type { View } from './view.ts';
-
-// Session view: user bubble, plain assistant prose, ONE collapsed activity line per run of work (thinking, tools),
-// thin muted status lines (compacted); cards only for attention. 20px between turns, 8px inside; 14.5/13/12 type.
 
 type Call = Extract<AssistantMessage['content'][number], { type: 'toolCall' }>;
 type Step =
@@ -35,11 +33,9 @@ type Item =
 
 const text = (content: string | readonly { type: string; text?: string }[], marks = true) =>
   typeof content === 'string' ? content : content.map((c) => (c.type === 'text' ? c.text : marks ? `[${c.type}]` : '')).join('');
-
 const LIMIT = 2000;
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}...` : s);
 
-// The first string or string-list argument is usually the query, URL or command.
 function hint(args: Record<string, unknown>) {
   const v = Object.values(args).find((a) => typeof a === 'string' || (Array.isArray(a) && a.every((x) => typeof x === 'string')));
   return v === undefined ? '' : clip([v].flat().join(', '), 80);
@@ -49,13 +45,9 @@ const meta = 'text-[13px] text-muted';
 const chars = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)} k chars` : `${n} chars`);
 const quiet = 'cursor-pointer text-[13px] text-muted hover:text-ink';
 const sum = 'group flex min-h-11 cursor-pointer list-none items-center gap-1.5 lg:min-h-7 [&::-webkit-details-marker]:hidden';
-
-// Output that opens like a markdown document (heading, list) renders as one; anything else stays monospace.
 const MD_START = /^\s*(#{1,6} |[-*] |\d+\. )/;
-
-function Chevron() {
-  return <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="chev flex-none transition-transform"><path d="M9 6l6 6-6 6" /></svg>;
-}
+const SUBAGENT_PREFIX = /^\[Subagent [^\]]+\]\n?/;
+const CHEVRON = <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="chev flex-none transition-transform"><path d="M9 6l6 6-6 6" /></svg>;
 
 function Body({ body, markdown }: { body: string; markdown?: boolean }) {
   const [all, setAll] = useState(false);
@@ -80,18 +72,14 @@ function CallRow({ call, result, autoApproved }: { call: Call; result?: ToolResu
   return (
     <details className="text-[13px]">
       <summary className={sum}>
-        <Chevron />
+        {CHEVRON}
         <span className="font-mono text-[12px] text-ink">{call.name}</span>
         <span className="min-w-0 flex-1 truncate text-ink-2">{hint(call.arguments)}</span>
         {autoApproved && <Badge tone="accent" className="whitespace-nowrap" title={reason || 'Auto-approved'}>Auto-approved</Badge>}
         <span className={`whitespace-nowrap ${result?.isError ? 'text-danger' : meta}`}>{note}</span>
       </summary>
       <div className="mb-2 ml-[18px] flex flex-col gap-2">
-        {reason && (
-          <p className="m-0 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-[12px] leading-relaxed text-ink-2">
-            <span className="font-medium text-accent-ink">Rationale:</span> {reason}
-          </p>
-        )}
+        {reason && <p className="m-0 rounded-lg border border-line bg-soft px-2.5 py-1.5 text-[12px] leading-relaxed text-ink-2"><span className="font-medium text-accent-ink">Rationale:</span> {reason}</p>}
         {call.argumentsError === undefined ? <Args value={call.arguments} /> : <Body body={call.argumentsError} />}
         {out !== undefined && <Body body={out} markdown={!result!.isError && MD_START.test(out)} />}
         <ToolCallExtra name={call.name} details={result?.details} />
@@ -108,7 +96,6 @@ function duration(start: number, steps: Step[]) {
   return ms >= 1000 ? ` ${formatDuration(ms / 1000)}` : '';
 }
 
-// Everything between two prose blocks, as one line that opens into a timeline.
 const SHOWN = 5;
 
 function Activity({ start, steps }: { start: number; steps: Step[] }) {
@@ -116,13 +103,12 @@ function Activity({ start, steps }: { start: number; steps: Step[] }) {
   const shown = all ? steps : steps.slice(0, SHOWN);
   const names = steps.flatMap((s) => (s.t === 'call' ? [s.call.name] : s.t === 'orphan' ? [s.result.toolName] : []));
   const autoCount = steps.filter((s) => s.t !== 'think' && s.autoApproved).length;
-  const toolList = countBy(names);
-  const label = names.length ? `Worked${duration(start, steps)} (${names.length} ${names.length === 1 ? 'tool' : 'tools'})` : 'Thought';
+  const label = names.length ? `Worked${duration(start, steps)} (${plural(names.length, 'tool')})` : 'Thought';
   return (
     <details>
       <summary className={`${sum} ${meta} hover:text-ink`}>
-        <Chevron />
-        <span className="min-w-0 truncate" title={toolList || undefined}>{label}</span>
+        {CHEVRON}
+        <span className="min-w-0 truncate" title={countBy(names) || undefined}>{label}</span>
         {autoCount > 0 && <Badge tone="accent" className="whitespace-nowrap">{`${autoCount} auto-approved`}</Badge>}
       </summary>
       <div className="mt-1.5 ml-1.5 flex flex-col gap-1 border-l-2 border-line pl-4">
@@ -137,31 +123,13 @@ function Activity({ start, steps }: { start: number; steps: Step[] }) {
   );
 }
 
-// pi-durable writes a compaction as a user-role entry; it is context for the model, not something the user said.
-function Compacted({ m }: { m: Message }) {
-  const at = new Date(m.timestamp);
+function MutedEntry({ timestamp, label, tone, body }: { timestamp: number; label: string; tone?: string; body: string }) {
+  const at = new Date(timestamp);
   return (
     <details className={meta}>
       <summary className={sum}>
-        <Chevron />
-        <span>Earlier conversation summarized</span>
-        <time dateTime={at.toISOString()} className="ml-auto">{at.toLocaleString()}</time>
-      </summary>
-      <div className="ml-[18px] text-ink-2"><Markdown text={m.role === 'user' ? text(m.content) : ''} /></div>
-    </details>
-  );
-}
-
-// Async background subagent results are written as user-role entries for the model, not messages from the person.
-const SUBAGENT_PREFIX = /^\[Subagent [^\]]+\]\n?/;
-function SubagentResult({ m, ok }: { m: Message; ok: boolean }) {
-  const at = new Date(m.timestamp);
-  const body = (m.role === 'user' ? text(m.content) : '').replace(SUBAGENT_PREFIX, '');
-  return (
-    <details className={meta}>
-      <summary className={sum}>
-        <Chevron />
-        <span className={ok ? undefined : 'text-danger'}>{ok ? 'Subagent finished' : 'Subagent failed'}</span>
+        {CHEVRON}
+        <span className={tone}>{label}</span>
         <time dateTime={at.toISOString()} className="ml-auto">{at.toLocaleString()}</time>
       </summary>
       <div className="ml-[18px] text-ink-2"><Markdown text={body} /></div>
@@ -171,12 +139,7 @@ function SubagentResult({ m, ok }: { m: Message; ok: boolean }) {
 
 // The duck paddles while a run is active or waits on the user; reduced-motion stops it.
 export function Working({ label }: { label: string }) {
-  return (
-    <p aria-label={label} className="ducklings m-0 flex items-center gap-2 text-[13px] text-muted">
-      <Duck width="26" height="18" />
-      {label}
-    </p>
-  );
+  return <p aria-label={label} className="ducklings m-0 flex items-center gap-2 text-[13px] text-muted"><Duck width="26" height="18" />{label}</p>;
 }
 
 type Meta = readonly Record<string, unknown>[];
@@ -201,8 +164,8 @@ function RowView({ item, meta, load, running, viewing, onOpen, markOf }: RowProp
   switch (item.k) {
     case 'user': return <UserRow m={item.m} meta={meta} />;
     case 'artifact': return <LedgerItem a={item.a} round={item.round} draft={item.draft} running={running} viewing={viewing} onOpen={onOpen} markOf={markOf} />;
-    case 'compact': return <Compacted m={item.m} />;
-    case 'subagent': return <SubagentResult m={item.m} ok={item.ok} />;
+    case 'compact': return <MutedEntry timestamp={item.m.timestamp} label="Earlier conversation summarized" body={item.m.role === 'user' ? text(item.m.content) : ''} />;
+    case 'subagent': return <MutedEntry timestamp={item.m.timestamp} label={item.ok ? 'Subagent finished' : 'Subagent failed'} tone={item.ok ? undefined : 'text-danger'} body={(item.m.role === 'user' ? text(item.m.content) : '').replace(SUBAGENT_PREFIX, '')} />;
     case 'prose': return <article aria-label="Assistant" className="min-w-0 text-[14.5px] leading-relaxed text-ink"><Markdown text={item.text} /></article>;
     case 'error': return <p className="m-0 text-[13px] text-danger">{`Error: ${item.text}`}</p>;
     case 'work': return <Activity start={item.start} steps={item.steps} />;
@@ -225,10 +188,7 @@ function blocks(m: AssistantMessage, key: string, results: Map<string, ToolResul
   return m.errorMessage ? [{ k: 'error', key: `${key}:err`, text: m.errorMessage }, ...out] : out;
 }
 
-// Consecutive steps fold into one work item; prose, user lines, subagent results and compactions end it.
 type Msg = { key: string; m: Message; userKind: 'user' | 'compact' | 'subagent'; subagentOk: boolean };
-
-// Each sealed version goes in before the first message that came after it, ending any run of work it interrupts.
 const NONE: Meta = [];
 const NO_ARTIFACTS: SealedArtifact[] = [];
 const NO_AUTO_APPROVED: AutoApproved[] = [];
@@ -239,7 +199,6 @@ function autoApprovedByCall(items: View['items'], autoApproved: readonly AutoApp
   if (!autoApproved.length) return byCall;
   const byTask = new Map(autoApproved.map((a) => [a.id, a] as const));
   for (const a of autoApproved) if (a.callId) byCall.set(a.callId, a);
-  // Sessions recorded before `callId` was stored on Approvals still match via the tool-result entry's `byTaskId`.
   for (const it of items) {
     if (it.kind !== 'entry' || it.entry.byTaskId === undefined) continue;
     const hit = byTask.get(String(it.entry.byTaskId));
@@ -267,7 +226,6 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
   const results = new Map(messages.flatMap(({ m }) => (m.role === 'toolResult' ? [[m.toolCallId, m] as const] : [])));
   const called = new Set(messages.flatMap(({ m }) => (m.role === 'assistant' ? m.content.flatMap((b) => (b.type === 'toolCall' ? [b.id] : [])) : [])));
   const items: Item[] = [];
-  // A work fold is keyed by its first message's timestamp, which a streamed message keeps on commit, so an open fold stays open.
   const add = (start: number, x: Item | Step) => {
     if ('k' in x) return void items.push(x);
     const last = items.at(-1);
@@ -282,14 +240,11 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
     }
   };
   for (const x of seq) {
-    if (!('userKind' in x)) {
-      items.push(x);
-      continue;
-    }
+    if (!('userKind' in x)) { items.push(x); continue; }
     const { key, m, userKind, subagentOk } = x;
     seal(m.timestamp);
     if (m.role === 'user') items.push(userKind === 'subagent' ? { k: 'subagent', key, m, ok: subagentOk } : { k: userKind, key, m });
-    else if (m.role === 'assistant') blocks(m, key, results, autoByCall).forEach((x) => add(m.timestamp, x));
+    else if (m.role === 'assistant') blocks(m, key, results, autoByCall).forEach((b) => add(m.timestamp, b));
     else if (m.role === 'toolResult' && !called.has(m.toolCallId)) {
       const hit = autoByCall.get(m.toolCallId);
       add(m.timestamp, { t: 'orphan', result: m, ...(hit && { autoApproved: hit }) });
@@ -321,7 +276,6 @@ export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, 
     () => (partial ? (artifacts.some((a) => a.sealedAt >= partial.timestamp) ? build({ items: viewItems, partial }, artifacts, autoApproved) : appendPartial(committed, partial, autoByCall)) : committed),
     [committed, viewItems, partial, artifacts, autoApproved, autoByCall],
   );
-  // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.
   return (
     <div role="log" aria-label="Transcript" aria-busy={view.partial !== undefined} className="flex min-w-0 flex-col gap-5">
       {items.map((item) => <Row key={item.key} item={item} meta={meta} load={load} running={item.k === 'artifact' && running} viewing={item.k === 'artifact' && viewingId === ledgerId(item.a)} onOpen={onOpen} markOf={markOf} />)}

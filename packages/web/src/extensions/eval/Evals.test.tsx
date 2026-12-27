@@ -1,72 +1,36 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { Fail, fetchMock, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
+import { Fail, fetchMock, jsonRes, routes, streamsOf, stubViewport, useHarness } from '../../test-harness.ts';
 import { Evals } from './Evals.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, runDayLabel, subjectModel } from './format.ts';
 import { MatrixLauncher } from './SuitesTab.tsx';
+import { mkAgreement, mkDataset, mkLbRow, mkPair, mkRun, mkSuite, mkSummary, openMenuItem, sentBody } from './test-fixtures.ts';
 
 const RUNS = [
-  {
-    id: 'r1', track: 'judge', suiteId: 's1', name: 'base-v1', status: 'completed', gitSha: 'aaaa1111',
-    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: { provider: 'clef', modelId: 'clef' } },
-    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true, baselineTag: 'gold',
-    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.95, medianActiveMs: 120, p90ActiveMs: 150, medianJudgeMs: 120, totalCostUsd: 0.01, totalRequests: 2, f1: 1, escalationRate: 0 },
-    createdAt: '2026-11-28T00:00:00Z',
-  },
-  {
-    id: 'r2', track: 'judge', suiteId: 's1', name: 'cand-v2', status: 'completed', gitSha: 'bbbb2222',
-    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
-    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
-    // Intentionally stale persisted passRate (1) to verify UI recomputes from passedTrials / totalTrials (1/4 = 25%).
-    summary: { totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 1, meanScore: 0.7, medianActiveMs: 735_952, p90ActiveMs: 900_000, medianJudgeMs: 140, totalCostUsd: 0.6539, totalRequests: 2, f1: 0.67, escalationRate: 0.25 },
-    createdAt: '2026-11-28T01:00:00Z',
-  },
-  {
-    id: 'r0', track: 'judge', suiteId: 's1', name: 'base-v0', status: 'completed', gitSha: '00001111',
-    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } },
-    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
-    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 2, passRate: 1, meanScore: 0.9, medianActiveMs: 110, p90ActiveMs: 130, medianJudgeMs: 110, totalCostUsd: 0.009, totalRequests: 2, f1: 1, escalationRate: 0 },
-    createdAt: '2026-11-27T00:00:00Z',
-  },
-  {
-    id: 'r-other-suite', track: 'judge', suiteId: 's1b', name: 'other-suite-run', status: 'completed', gitSha: 'dddd4444',
-    subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen-27b' } },
-    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: true,
-    summary: { totalTrials: 2, completedTrials: 2, failedTrials: 0, passedTrials: 1, passRate: 0.5, meanScore: 0.6, medianActiveMs: 250, p90ActiveMs: 300, medianJudgeMs: 250, totalCostUsd: 0.02, totalRequests: 2, f1: 0.5, escalationRate: 0 },
-    createdAt: '2026-11-26T00:00:00Z',
-  },
-  {
-    id: 'r-adhoc-base', track: 'agent', name: 'adhoc-agent-baseline', status: 'completed', gitSha: 'eeee5555',
-    subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'hy4-flash' } },
-    datasetId: 'ds2', datasetVersion: 1, repeat: 1, isBaseline: true,
-    summary: { totalTrials: 5, completedTrials: 5, failedTrials: 0, passedTrials: 4, passRate: 0.8, meanScore: 0.85, medianActiveMs: 30_000, p90ActiveMs: 40_000, medianJudgeMs: 2_000, totalCostUsd: 0.12, totalRequests: 5 },
-    createdAt: '2026-11-25T00:00:00Z',
-  },
-  {
-    id: 'r-cancelled', track: 'judge', suiteId: 's1', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', subject: {},
-    datasetId: 'ds1', datasetVersion: 1, repeat: 1, isBaseline: false,
-    createdAt: '2026-11-28T02:00:00Z',
-  },
+  mkRun('r1', { suiteId: 's1', name: 'base-v1', isBaseline: true, baselineTag: 'gold', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' }, decisionModel: { provider: 'clef', modelId: 'clef' } }, summary: mkSummary({ f1: 1, escalationRate: 0 }) }),
+  // Intentionally stale persisted passRate (1) to verify UI recomputes from passedTrials / totalTrials (1/4 = 25%).
+  mkRun('r2', { suiteId: 's1', name: 'cand-v2', gitSha: 'bbbb2222', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } }, summary: mkSummary({ totalTrials: 4, completedTrials: 2, failedTrials: 2, passedTrials: 1, passRate: 1, meanScore: 0.7, medianActiveMs: 735_952, p90ActiveMs: 900_000, medianJudgeMs: 140, totalCostUsd: 0.6539, f1: 0.67, escalationRate: 0.25 }), createdAt: '2026-11-28T01:00:00Z' }),
+  mkRun('r0', { suiteId: 's1', name: 'base-v0', gitSha: '00001111', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } }, summary: mkSummary({ meanScore: 0.9, medianActiveMs: 110, p90ActiveMs: 130, medianJudgeMs: 110, totalCostUsd: 0.009, f1: 1, escalationRate: 0 }), createdAt: '2026-11-27T00:00:00Z' }),
+  mkRun('r-other-suite', { suiteId: 's1b', name: 'other-suite-run', gitSha: 'dddd4444', isBaseline: true, subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen-27b' } }, summary: mkSummary({ passedTrials: 1, passRate: 0.5, meanScore: 0.6, medianActiveMs: 250, p90ActiveMs: 300, medianJudgeMs: 250, totalCostUsd: 0.02, f1: 0.5, escalationRate: 0 }), createdAt: '2026-11-26T00:00:00Z' }),
+  mkRun('r-adhoc-base', { track: 'agent', name: 'adhoc-agent-baseline', gitSha: 'eeee5555', datasetId: 'ds2', isBaseline: true, subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'hy4-flash' } }, summary: mkSummary({ totalTrials: 5, completedTrials: 5, passedTrials: 4, passRate: 0.8, meanScore: 0.85, medianActiveMs: 30_000, p90ActiveMs: 40_000, medianJudgeMs: 2_000, totalCostUsd: 0.12, totalRequests: 5 }), createdAt: '2026-11-25T00:00:00Z' }),
+  mkRun('r-cancelled', { suiteId: 's1', name: 'aborted-draft', status: 'cancelled', gitSha: 'cccc3333', createdAt: '2026-11-28T02:00:00Z' }),
 ];
 
 const DATASETS = [
-  { id: 'ds1', name: 'judge-core', track: 'judge', description: 'core', latestVersion: 1, draftCount: 1, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
-  { id: 'ds2', name: 'agent-pinned', track: 'agent', description: 'pinned', latestVersion: 1, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
-  { id: 'ds3', name: 'empty-draft', track: 'agent', description: '', latestVersion: 0, draftCount: 0, createdAt: '2026-11-28T00:00:00Z', updatedAt: '2026-11-28T00:00:00Z' },
+  mkDataset('ds1', 'judge-core', { track: 'judge', description: 'core', draftCount: 1 }),
+  mkDataset('ds2', 'agent-pinned', { description: 'pinned' }),
+  mkDataset('ds3', 'empty-draft', { latestVersion: 0 }),
 ];
 
-const MODELS = [
-  {
-    provider: 'local', modelId: 'qwen', contextWindow: 262144,
-    rate: { provider: 'local', modelId: 'qwen', inputPerMillion: 1, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25, outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true },
-  },
-];
+const MODELS = [{
+  provider: 'local', modelId: 'qwen', contextWindow: 262144,
+  rate: { provider: 'local', modelId: 'qwen', inputPerMillion: 1, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25, outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true },
+}];
 
 const SUITES = [
-  { id: 's1', name: 'judge-suite', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, baselineRunId: 'r1', createdAt: '2026-11-28T00:00:00Z' },
-  { id: 's1b', name: 'judge-suite-alt', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest' as const, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
-  { id: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, defaultRepeat: 1, baselineRunId: 'r-adhoc-base', createdAt: '2026-11-28T00:00:00Z' },
+  mkSuite('s1', 'judge-suite', { track: 'judge', datasetId: 'ds1', baselineRunId: 'r1' }),
+  mkSuite('s1b', 'judge-suite-alt', { track: 'judge', datasetId: 'ds1' }),
+  mkSuite('s2', 'agent-suite', { datasetId: 'ds2', datasetVersion: 1, environment: { networkMode: 'live', timeoutMs: 3_600_000 }, baselineRunId: 'r-adhoc-base' }),
 ];
 
 const VERSIONS = {
@@ -91,20 +55,15 @@ const REPORT = {
   checks: [{ check: 'quality.valid', baselineMetRate: 1, candidateMetRate: 0.5, deltaMetRate: -0.5, candidateEscalationRate: 0.1 }],
 };
 
-const sentBody = (method: string, path: string) => {
-  const hit = fetchMock.mock.calls.find(([u, init]) => String(u) === path && (init?.method ?? 'GET') === method);
-  expect(hit, `expected ${method} ${path}`).toBeDefined();
-  return typeof hit?.[1]?.body === 'string' ? JSON.parse(hit[1].body) : undefined;
-};
-
-function openMenuItem(menuLabel: string, itemLabel: string) {
-  fireEvent.click(screen.getByRole('button', { name: menuLabel }));
-  fireEvent.click(screen.getByRole('menuitem', { name: itemLabel }));
+async function openComparisonReport() {
+  render(<Evals rows={undefined} />);
+  fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
+  await screen.findByText('agent-suite');
+  fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
+  return screen.findByRole('region', { name: 'Comparison report' });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+afterEach(() => { vi.useRealTimers(); });
 
 describe('eval formatting helpers', () => {
   test('formats durations, costs, percentages, subject models, day labels, and pass rates', () => {
@@ -158,48 +117,19 @@ describe('Evals', () => {
     'PATCH /apps/eval/cases/h2': { ...VERSIONS.drafts[0], labels: { expectedPassed: true } },
     'PUT /apps/eval/rates/local/qwen': MODELS[0]!.rate,
     'GET /apps/eval/leaderboard': {
-      track: 'agent',
-      mode: 'latest',
+      track: 'agent', mode: 'latest',
       suites: [{ suiteId: 's2', name: 'agent-suite', track: 'agent', datasetId: 'ds2', baselineRunId: 'r-adhoc-base' }],
-      models: [
-        {
-          rank: 1, modelKey: 'local/qwen4-35b', modelLabel: 'local/qwen4-35b', suitesCovered: 1, totalSuites: 1,
-          passedTrials: 44, totalTrials: 49, passRate: 0.898, meanScore: 0.94,
-          medianActiveMs: 185_000, costPerTaskUsd: 0.02, tokensPerActiveSec: 171.6,
-          cacheHitRate: 0.964, timeoutTrials: 0, humanWins: 32, humanTies: 0, humanLosses: 8, abWinRate: 0.8,
-          paretoCost: true, paretoSpeed: true,
-          suites: {
-            s2: {
-              runId: 'r-q4', runName: 'agent-suite · qwen4', passRate: 0.898, meanScore: 0.94,
-              passedTrials: 44, totalTrials: 49, medianActiveMs: 185_000,
-            },
-          },
-        },
-      ],
+      models: [mkLbRow('local/qwen4-35b', {
+        passedTrials: 44, totalTrials: 49, passRate: 0.898, meanScore: 0.94, medianActiveMs: 185_000,
+        costPerTaskUsd: 0.02, tokensPerActiveSec: 171.6, cacheHitRate: 0.964, humanWins: 32, humanTies: 0, humanLosses: 8, abWinRate: 0.8,
+        suites: { s2: { runId: 'r-q4', runName: 'agent-suite / qwen4', passRate: 0.898, meanScore: 0.94, passedTrials: 44, totalTrials: 49, medianActiveMs: 185_000 } },
+      })],
     },
     'GET /apps/eval/dashboard': {
       warnings: [],
       arms: [
-        {
-          runId: 'r1', name: 'base-v1', modelLabel: 'qwen', isBaseline: true,
-          passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2,
-          costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005,
-          medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200,
-          totalWallMs: 2600, medianWallMs: 1300, p90WallMs: 1600, meanTurns: 4,
-          tokens: { input: 1000, output: 500, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, totalTokens: 2500,
-          cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0, abWinRate: 1,
-          paretoCost: true, paretoSpeed: true,
-        },
-        {
-          runId: 'r2', name: 'cand-v2', modelLabel: 'qwen-27b', isBaseline: false,
-          passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2,
-          costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012,
-          medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800,
-          totalWallMs: 3200, medianWallMs: 1600, p90WallMs: 2000, meanTurns: 6,
-          tokens: { input: 200, output: 300, cacheRead: 1800, cacheWrite: 0, reasoning: 0 }, totalTokens: 2300,
-          cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0, abWinRate: 0,
-          paretoCost: false, paretoSpeed: false,
-        },
+        { runId: 'r1', name: 'base-v1', modelLabel: 'qwen', isBaseline: true, passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2, costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005, medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200, totalWallMs: 2600, medianWallMs: 1300, p90WallMs: 1600, meanTurns: 4, tokens: { input: 1000, output: 500, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, totalTokens: 2500, cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0, abWinRate: 1, paretoCost: true, paretoSpeed: true },
+        { runId: 'r2', name: 'cand-v2', modelLabel: 'qwen-27b', isBaseline: false, passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2, costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012, medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800, totalWallMs: 3200, medianWallMs: 1600, p90WallMs: 2000, meanTurns: 6, tokens: { input: 200, output: 300, cacheRead: 1800, cacheWrite: 0, reasoning: 0 }, totalTokens: 2300, cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0, abWinRate: 0, paretoCost: false, paretoSpeed: false },
       ],
       cases: [{ caseId: 'c1', title: 'Case 1', cells: { r1: { passed: true, activeMs: 1200, costUsd: 0.005 } } }],
       preferencesCount: 1,
@@ -209,16 +139,8 @@ describe('Evals', () => {
     'POST /apps/eval/ab': { judgeModel: 'local/qwen', evaluated: 2, skipped: 0, errors: 0, winsLeft: 0, winsRight: 1, ties: 1, positionSplits: 1, winRateRight: 0.75 },
     'GET /apps/eval/arena/progress': { eligiblePairs: 0, votedPairs: 0, skippedThisSession: 0, remainingPairs: 0, exhausted: true },
     'GET /apps/eval/taste-profile': { id: 'tp1', scope: { type: 'global', suiteId: null }, version: 1, status: 'fresh', basedOnVoteCount: 0, pendingVoteCount: 0, lastSynthesizedAt: null, guidance: '', traits: [] },
-    'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': {
-      sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' },
-      usage: { input: 400, cacheRead: 100, output: 90 },
-      artifacts: { 'github.review': [{ version: 1, content: 'Base review body', verdict: { passed: true, score: 0.95 } }] },
-    },
-    'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': {
-      sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' },
-      usage: { input: 500, cacheRead: 200, output: 120 },
-      artifacts: { 'github.review': [{ version: 1, content: 'LGTM review body', verdict: { passed: true, score: 0.9 } }] },
-    },
+    'GET /apps/eval/sessions/eval%3Ar1%3Ac1%3A0': { sessionKey: 'eval:r1:c1:0', turns: 3, outcome: { status: 'done' }, usage: { input: 400, cacheRead: 100, output: 90 }, artifacts: { 'github.review': [{ version: 1, content: 'Base review body', verdict: { passed: true, score: 0.95 } }] } },
+    'GET /apps/eval/sessions/eval%3Ar2%3Ac1%3A0': { sessionKey: 'eval:r2:c1:0', turns: 4, outcome: { status: 'done' }, usage: { input: 500, cacheRead: 200, output: 120 }, artifacts: { 'github.review': [{ version: 1, content: 'LGTM review body', verdict: { passed: true, score: 0.9 } }] } },
   }));
 
   test('opens on Suites tab when selected, compares recent runs, inspects sessions, and toggles baseline', async () => {
@@ -226,45 +148,31 @@ describe('Evals', () => {
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
-    expect(screen.getByText('clef + qwen')).toBeInTheDocument();
-    expect(screen.getByText('1/1 models')).toBeInTheDocument();
-    expect(screen.getByText('25%')).toBeInTheDocument();
-    expect(screen.getByText('1/4')).toBeInTheDocument();
-    expect(screen.getByText('12m median')).toBeInTheDocument();
-    expect(screen.getByText('2 errors')).toBeInTheDocument();
+    for (const t of ['clef + qwen', '1/1 models', '25%', '1/4', '12m median', '2 errors']) expect(screen.getByText(t)).toBeInTheDocument();
     expect(screen.queryByText('aborted-draft')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
     expect(sentBody('POST', 'apps/eval/comparisons')).toEqual({ baselineRunId: 'r1', candidateRunId: 'r2' });
-    expect(screen.getByText('regression')).toBeInTheDocument();
-    expect(screen.getByText('F1')).toBeInTheDocument();
-    expect(screen.getByText('120ms → 140ms')).toBeInTheDocument();
-    expect(screen.getByText('McNemar p=0.031 (significant)')).toBeInTheDocument();
-    expect(screen.getByText('code gate ×2')).toBeInTheDocument();
-    expect(screen.getByText('Human 100% (1/0/0)')).toBeInTheDocument();
-    expect(screen.getByText('LLM 88% (3/1/0)')).toBeInTheDocument();
-    expect(screen.getByText('Agree 100% (n=1)')).toBeInTheDocument();
+    for (const t of ['regression', 'F1', '120ms → 140ms', 'McNemar p=0.031 (significant)', 'code gate ×2', 'Human 100% (1/0/0)', 'LLM 88% (3/1/0)', 'Agree 100% (n=1)']) {
+      expect(screen.getByText(t)).toBeInTheDocument();
+    }
 
     fireEvent.click(screen.getByRole('button', { name: 'Run blind A/B' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/ab')).toEqual({
-      leftRunId: 'r1', rightRunId: 'r2', judgeModel: { provider: 'local', modelId: 'qwen' },
-    }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/ab')).toEqual({ leftRunId: 'r1', rightRunId: 'r2', judgeModel: { provider: 'local', modelId: 'qwen' } }));
     expect(await screen.findByRole('status')).toHaveTextContent('Ran local/qwen: 1W/1T/0L (1 splits)');
 
-    const candBtn = screen.getByRole('button', { name: 'cand' });
-    const baseBtn = screen.getByRole('button', { name: 'base' });
-    const diffBtn = screen.getByRole('button', { name: 'A/B diff' });
-    for (const btn of [baseBtn, candBtn, diffBtn]) {
+    const [baseBtn, candBtn, diffBtn] = ['base', 'cand', 'A/B diff'].map((name) => screen.getByRole('button', { name }));
+    for (const btn of [baseBtn!, candBtn!, diffBtn!]) {
       expect(btn.className).toContain('min-h-7');
       expect(btn.className).toContain('px-1.5');
     }
-    fireEvent.click(candBtn);
+    fireEvent.click(candBtn!);
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
     expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
     const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1);
-    fireEvent.click(diffBtn);
+    fireEvent.click(diffBtn!);
     expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
     expect(screen.getByText('Case 1 of 1')).toBeInTheDocument();
     expect(screen.getByText('Response A')).toBeInTheDocument();
@@ -274,7 +182,6 @@ describe('Evals', () => {
     expect(screen.getByRole('button', { name: 'Prefer A' })).toBeDisabled();
     randSpy.mockRestore();
 
-    // Switching baseline resets stale A/B diff and inspected session state via ComparisonView key={report.id}.
     routes['POST /apps/eval/comparisons'] = { ...REPORT, id: 'cmp2', baselineRunId: 'r0', baseline: { id: 'r0', name: 'base-v0', gitSha: '00001111', summary: RUNS[2]!.summary } };
     fireEvent.change(screen.getByLabelText('Compare against'), { target: { value: 'r0' } });
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Side-by-side A/B diff' })).not.toBeInTheDocument());
@@ -286,11 +193,9 @@ describe('Evals', () => {
   test('drills into a suite scoped by suiteId (isolating sibling suites on the same dataset), shows Pareto curves, runs suite, and launches A/B matrix', async () => {
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    // Agent tab shows agent-suite with retired hy4-flash filtered out.
     expect(await screen.findByText('agent-suite')).toBeInTheDocument();
     expect(screen.getByText('No runs yet')).toBeInTheDocument();
 
-    // Judge tab shows judge-suite (hosted qwen) and hides retired qwen-27b on judge-suite-alt.
     fireEvent.click(screen.getByRole('button', { name: 'Judge (2)' }));
     expect(await screen.findByText('judge-suite')).toBeInTheDocument();
     expect(screen.getByText('No runs yet')).toBeInTheDocument();
@@ -319,8 +224,7 @@ describe('Evals', () => {
     expect(await screen.findByText('Model / Prompt A/B Matrix')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
-      suiteId: 's1',
-      arms: [{ label: 'qwen', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }],
+      suiteId: 's1', arms: [{ label: 'qwen', subject: { track: 'judge', judgeModel: { provider: 'local', modelId: 'qwen' } } }],
     }));
   });
 
@@ -344,7 +248,9 @@ describe('Evals', () => {
     fireEvent.change(screen.getByPlaceholderText('New suite name'), { target: { value: 'long-agent' } });
     fireEvent.change(screen.getByLabelText('Timeout (min)'), { target: { value: '60' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create suite' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({ name: 'long-agent', track: 'agent', datasetId: 'ds2', environment: { networkMode: 'strict-offline', timeoutMs: 3_600_000 } }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/suites')).toMatchObject({
+      name: 'long-agent', track: 'agent', datasetId: 'ds2', environment: { networkMode: 'strict-offline', timeoutMs: 3_600_000 },
+    }));
   });
 
   test('streams live run updates, reopens after drop, and cancels active run from home', async () => {
@@ -401,9 +307,7 @@ describe('Evals', () => {
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '1.5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sentBody('PUT', 'apps/eval/rates/local/qwen')).toEqual({
-      provider: 'local', modelId: 'qwen',
-      inputPerMillion: 1.5, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25,
-      outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true,
+      provider: 'local', modelId: 'qwen', inputPerMillion: 1.5, cacheReadPerMillion: 0.1, cacheWritePerMillion: 0.25, outputPerMillion: 2, reasoningPerMillion: 3.5, localEquivalent: true,
     }));
     expect(await screen.findByRole('status')).toHaveTextContent('Saved');
   });
@@ -413,24 +317,21 @@ describe('Evals', () => {
     expect(await screen.findByText('Model Rankings')).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: 'Leaderboard' })).toHaveAttribute('aria-selected', 'true');
 
-    const leaderboardSection = screen.getByRole('region', { name: 'Model leaderboard' });
-    const desktopTable = within(leaderboardSection).getByRole('table');
-    expect(within(desktopTable).getByText('local/qwen4-35b')).toBeInTheDocument();
-    expect(within(desktopTable).getByText('Leader')).toBeInTheDocument();
-    expect(within(desktopTable).getByText('80%')).toHaveAttribute('title', expect.stringContaining('40 votes'));
+    const lb = screen.getByRole('region', { name: 'Model leaderboard' });
+    const table = within(lb).getByRole('table');
+    expect(within(table).getByText('local/qwen4-35b')).toBeInTheDocument();
+    expect(within(table).getByText('Leader')).toBeInTheDocument();
+    expect(within(table).getByText('80%')).toHaveAttribute('title', expect.stringContaining('40 votes'));
 
-    const mobileCards = within(leaderboardSection).getByRole('list', { name: 'Model rankings' });
-    expect(within(mobileCards).getByText('local/qwen4-35b')).toBeInTheDocument();
-    expect(within(mobileCards).getByText('Leader')).toBeInTheDocument();
-
+    const mobile = within(lb).getByRole('list', { name: 'Model rankings' });
+    expect(within(mobile).getByText('local/qwen4-35b')).toBeInTheDocument();
+    expect(within(mobile).getByText('Leader')).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Model Speed Frontier' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Model Cost Frontier' })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
     fireEvent.click(screen.getByRole('button', { name: 'Best run' }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/leaderboard?track=agent&mode=best')).toBe(true));
-
-    // Collapsing filter panel shows removable chip for non-default mode.
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard (1 active)' }));
     expect(screen.getByRole('button', { name: 'Remove filter: Best run' })).toBeInTheDocument();
 
@@ -452,116 +353,85 @@ describe('Evals', () => {
 
   test('shows a calm message when the eval extension is not mounted', async () => {
     const missing = new Fail(404, { detail: 'no such app' });
-    routes['GET /apps/eval/runs'] = missing;
-    routes['GET /apps/eval/suites'] = missing;
-    routes['GET /apps/eval/datasets'] = missing;
-    routes['GET /apps/eval/models'] = missing;
+    for (const k of ['GET /apps/eval/runs', 'GET /apps/eval/suites', 'GET /apps/eval/datasets', 'GET /apps/eval/models']) routes[k] = missing;
     render(<Evals rows={undefined} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Eval extension is not mounted.');
   });
 
   test('MatrixLauncher lets users override agent and judge artifactKind instead of hardcoding reviewer/research.report', async () => {
-    const user = userEvent.setup();
     render(
       <MatrixLauncher
-        suites={[
-          { id: 's-sl', name: 'my-custom-suite', track: 'agent', datasetId: 'ds2', datasetVersion: 1, defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
-          { id: 's-j', name: 'review-judge', track: 'judge', datasetId: 'ds1', datasetVersion: 'latest', defaultRepeat: 1, createdAt: '2026-11-28T00:00:00Z' },
-        ]}
-        runs={[{ ...RUNS[4]!, id: 'r-sl', suiteId: 's-sl', track: 'agent' as const, status: 'completed' as const, subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'qwen' } } }]}
-        models={MODELS}
-        onLaunched={() => undefined}
-        onCancel={() => undefined}
-        setError={() => undefined}
+        suites={[mkSuite('s-sl', 'my-custom-suite', { datasetId: 'ds2', datasetVersion: 1 }), mkSuite('s-j', 'review-judge', { track: 'judge' })]}
+        runs={[{ ...RUNS[4]!, id: 'r-sl', suiteId: 's-sl', subject: { track: 'agent', agent: 'sleeper-lineup', model: { provider: 'local', modelId: 'qwen' } } }]}
+        models={MODELS} onLaunched={() => undefined} onCancel={() => undefined} setError={() => undefined}
       />,
     );
-    const agentField = screen.getByLabelText('Agent') as HTMLInputElement;
-    expect(agentField.value).toBe('sleeper-lineup');
-    await user.click(screen.getByRole('button', { name: /Run matrix/ }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
-      suiteId: 's-sl',
-      arms: [{ subject: { track: 'agent', agent: 'sleeper-lineup' } }],
-    }));
+    expect((screen.getByLabelText('Agent') as HTMLInputElement).value).toBe('sleeper-lineup');
+    fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({ suiteId: 's-sl', arms: [{ subject: { track: 'agent', agent: 'sleeper-lineup' } }] }));
 
     fetchMock.mockClear();
-    await user.selectOptions(screen.getByLabelText('Matrix suite'), 's-j');
-    const kindField = screen.getByLabelText('Judge kind');
-    await user.clear(kindField);
-    await user.type(kindField, 'github.review');
-    await user.click(screen.getByRole('button', { name: /Run matrix/ }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({
-      suiteId: 's-j',
-      arms: [{ subject: { track: 'judge', artifactKind: 'github.review' } }],
-    }));
+    fireEvent.change(screen.getByLabelText('Matrix suite'), { target: { value: 's-j' } });
+    fireEvent.change(screen.getByLabelText('Judge kind'), { target: { value: 'github.review' } });
+    fireEvent.click(screen.getByRole('button', { name: /Run matrix/ }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/matrix')).toMatchObject({ suiteId: 's-j', arms: [{ subject: { track: 'judge', artifactKind: 'github.review' } }] }));
   });
 
   test('inspects single-run trials/errors, regrades judge runs, and sends judge flags and agent environment options', async () => {
-    const user = userEvent.setup();
     render(<Evals rows={undefined} />);
-    await user.click(await screen.findByRole('tab', { name: 'Suites' }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     expect(await screen.findByText('agent-suite')).toBeInTheDocument();
 
-    // Open All runs to test single-run inspection (r-adhoc-base has no baseline to compare) and regrade on judge run r2.
-    await user.click(screen.getByRole('button', { name: 'All runs ›' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All runs ›' }));
     expect(await screen.findByText('adhoc-agent-baseline')).toBeInTheDocument();
-
-    await user.click(screen.getByRole('button', { name: 'adhoc-agent-baseline' }));
+    fireEvent.click(screen.getByRole('button', { name: 'adhoc-agent-baseline' }));
     expect(await screen.findByText('case-alpha')).toBeInTheDocument();
     expect(screen.getByText('trial exceeded 30m limit')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Close' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
 
     openMenuItem('More for cand-v2', 'Regrade');
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs/r2/regrade')).toEqual({}));
 
-    // LaunchForm: judge track flags (rubricName, reuse, decisionOnly)
     fetchMock.mockClear();
-    await user.click(screen.getByRole('button', { name: 'New run' }));
-    await user.type(screen.getByLabelText('Judge model (provider/model)'), 'local/qwen');
-    await user.type(screen.getByLabelText('Rubric name (optional)'), 'research.v16');
-    await user.click(screen.getByLabelText('Reuse across versions'));
-    await user.click(screen.getByLabelText('Decision model only'));
-    await user.click(screen.getByRole('button', { name: 'Start run' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
-      track: 'judge',
-      subject: { track: 'judge', rubricName: 'research.v16', reuse: true, decisionOnly: true },
-    }));
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }));
+    fireEvent.change(screen.getByLabelText('Judge model (provider/model)'), { target: { value: 'local/qwen' } });
+    fireEvent.change(screen.getByLabelText('Rubric name (optional)'), { target: { value: 'research.v16' } });
+    fireEvent.click(screen.getByLabelText('Reuse across versions'));
+    fireEvent.click(screen.getByLabelText('Decision model only'));
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({ track: 'judge', subject: { track: 'judge', rubricName: 'research.v16', reuse: true, decisionOnly: true } }));
 
-    // LaunchForm: agent track environment (networkMode + sleeperMode)
     fetchMock.mockClear();
-    await user.click(screen.getByRole('button', { name: 'New run' }));
-    await user.selectOptions(screen.getByLabelText('Track'), 'agent');
-    await user.selectOptions(screen.getByLabelText('Network mode'), 'record');
-    await user.selectOptions(screen.getByLabelText('Sleeper mode'), 'pinned-facts');
-    await user.click(screen.getByRole('button', { name: 'Start run' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({
-      track: 'agent',
-      environment: { networkMode: 'record', sleeperMode: 'pinned-facts' },
-    }));
+    fireEvent.click(screen.getByRole('button', { name: 'New run' }));
+    fireEvent.change(screen.getByLabelText('Track'), { target: { value: 'agent' } });
+    fireEvent.change(screen.getByLabelText('Network mode'), { target: { value: 'record' } });
+    fireEvent.change(screen.getByLabelText('Sleeper mode'), { target: { value: 'pinned-facts' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({ track: 'agent', environment: { networkMode: 'record', sleeperMode: 'pinned-facts' } }));
   });
 
   test('populates eval-target-list datalist with agents and workflows', async () => {
     const baseFetch = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
-      if (url === 'workflows') return Response.json({ workflows: [{ name: 'sleeper.lineup' }] });
+      if (url === 'agents') return jsonRes({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+      if (url === 'workflows') return jsonRes({ workflows: [{ name: 'sleeper.lineup' }] });
       return baseFetch(url, init);
     });
-    const user = userEvent.setup();
-    render(<Evals rows={undefined} />);
-    expect(await screen.findByRole('tab', { name: 'Leaderboard' })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Eval actions' }));
-    await user.click(screen.getByRole('menuitem', { name: 'New run' }));
-    await user.selectOptions(screen.getByLabelText('Track'), 'agent');
-    const agentInput = screen.getByLabelText('Agent');
-    expect(agentInput).toHaveAttribute('list', 'eval-target-list');
-    const options = Array.from(document.querySelectorAll('#eval-target-list option')).map((o) => o.getAttribute('value'));
-    expect(options).toEqual(['quack', 'sleeper.lineup']);
+    try {
+      render(<Evals rows={undefined} />);
+      expect(await screen.findByRole('tab', { name: 'Leaderboard' })).toBeInTheDocument();
+      openMenuItem('Eval actions', 'New run');
+      fireEvent.change(screen.getByLabelText('Track'), { target: { value: 'agent' } });
+      expect(screen.getByLabelText('Agent')).toHaveAttribute('list', 'eval-target-list');
+      expect(Array.from(document.querySelectorAll('#eval-target-list option')).map((o) => o.getAttribute('value'))).toEqual(['quack', 'sleeper.lineup']);
+    } finally {
+      fetchMock.mockImplementation(baseFetch);
+    }
   });
 
   test('ComparisonView filters cases by status bucket including Flaky / other and pairs delta colors with directional arrows', async () => {
     routes['POST /apps/eval/comparisons'] = {
-      ...REPORT,
-      verdict: 'mixed',
+      ...REPORT, verdict: 'mixed',
       deltas: { passRate: -0.25, meanScore: 0.15, costUsd: -0.002, medianActiveMs: 20, p90ActiveMs: 30, f1: 0.1, escalationRate: -0.05 },
       cases: [
         { caseId: 'c1', title: 'Case Regressed', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineActiveMs: 120, candidateActiveMs: 140 },
@@ -571,35 +441,18 @@ describe('Evals', () => {
         { caseId: 'c5', title: 'Case New', status: 'only-candidate', baselinePassRate: null, candidatePassRate: 1, baselineActiveMs: 0, candidateActiveMs: 90 },
       ],
     };
-    render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('agent-suite');
-    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
-    const region = await screen.findByRole('region', { name: 'Comparison report' });
+    const region = await openComparisonReport();
 
-    // Directional arrows pair with semantic colors for higher-is-better and lower-is-better metrics.
-    const passDelta = screen.getByText('-25.0%');
-    expect(passDelta.className).toContain('text-danger');
-    expect(passDelta.textContent).toContain('▼');
-    const scoreDelta = screen.getByText('+0.15');
-    expect(scoreDelta.className).toContain('text-success');
-    expect(scoreDelta.textContent).toContain('▲');
-    const costDelta = screen.getByText('-$0.002');
-    expect(costDelta.className).toContain('text-success');
-    expect(costDelta.textContent).toContain('▼');
-    const timeDelta = screen.getByText('+20ms');
-    expect(timeDelta.className).toContain('text-danger');
-    expect(timeDelta.textContent).toContain('▲');
-
+    for (const [text, cls, arrow] of [['-25.0%', 'text-danger', '▼'], ['+0.15', 'text-success', '▲'], ['-$0.002', 'text-success', '▼'], ['+20ms', 'text-danger', '▲']] as const) {
+      const el = screen.getByText(text);
+      expect(el.className).toContain(cls);
+      expect(el.textContent).toContain(arrow);
+    }
     expect(region).toHaveTextContent('▼ regressed');
     expect(region).toHaveTextContent('▲ improved');
 
     const group = screen.getByRole('group', { name: 'Filter cases' });
-    expect(group).toHaveTextContent('All (5)');
-    expect(group).toHaveTextContent('Regressions (1)');
-    expect(group).toHaveTextContent('Improvements (1)');
-    expect(group).toHaveTextContent('Unchanged (1)');
-    expect(group).toHaveTextContent('Flaky / other (2)');
+    for (const label of ['All (5)', 'Regressions (1)', 'Improvements (1)', 'Unchanged (1)', 'Flaky / other (2)']) expect(group).toHaveTextContent(label);
 
     fireEvent.click(screen.getByRole('button', { name: 'Regressions (1)' }));
     expect(screen.getByText('Case Regressed')).toBeInTheDocument();
@@ -621,7 +474,6 @@ describe('Evals', () => {
   });
 
   test('RatesTab shows live sample cost preview on desktop table and reflows to stacked cards on mobile', async () => {
-    // Desktop viewport: compact table + live cost preview (100k in * $1 + 100k cache * $0.1 + 20k out * $2 = $0.15).
     render(<Evals rows={undefined} />);
     await screen.findByRole('tab', { name: 'Leaderboard' });
     openMenuItem('Eval actions', 'Model rates');
@@ -630,8 +482,6 @@ describe('Evals', () => {
     expect(table.className).toContain('hidden');
     expect(table.className).toContain('sm:table');
     expect(screen.getByText('$0.15')).toBeInTheDocument();
-
-    // Editing In $/1M updates the live estimate immediately so decimal typos are obvious before saving.
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '100' } });
     expect(screen.getByText('$10.05')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Cache $/1M'), { target: { value: '10' } });
@@ -661,10 +511,7 @@ describe('Evals', () => {
       addEventListener: (_: string, fn: () => void) => { listeners.add(fn); },
       removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn); },
     }));
-    const resizeTo = (wide: boolean) => act(() => {
-      isWide = wide;
-      listeners.forEach((fn) => fn());
-    });
+    const resizeTo = (wide: boolean) => act(() => { isWide = wide; listeners.forEach((fn) => fn()); });
 
     render(<Evals rows={undefined} />);
     await screen.findByRole('tab', { name: 'Leaderboard' });
@@ -675,14 +522,12 @@ describe('Evals', () => {
     fireEvent.change(screen.getByLabelText('Out $/1M'), { target: { value: '12' } });
     expect(screen.getByText('$0.70')).toBeInTheDocument();
 
-    // Cross below 640px into mobile cards: unsaved edits and live preview survive.
     resizeTo(false);
     expect(screen.queryByRole('table')).toBeNull();
     expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
     expect(screen.getByLabelText('Out $/1M')).toHaveValue(12);
     expect(screen.getByText('$0.70')).toBeInTheDocument();
 
-    // Cross back above 640px into desktop table and save the preserved edits.
     resizeTo(true);
     expect(screen.getByRole('table')).toBeInTheDocument();
     expect(screen.getByLabelText('In $/1M')).toHaveValue(4.5);
@@ -700,25 +545,9 @@ describe('Evals', () => {
       ],
     };
     let nextCalls = 0;
-    routes['POST /apps/eval/arena/next'] = () => {
-      nextCalls++;
-      if (nextCalls === 1) {
-        return {
-          pairToken: 'ap_tok_1', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c1', prompt: 'Case One',
-          exhausted: false,
-          sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Final v2 review' } },
-          sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Alternative review' } },
-          progress: { eligiblePairs: 2, votedPairs: 0, remainingPairs: 2, exhausted: false },
-        };
-      }
-      return {
-        pairToken: 'ap_tok_2', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c2', prompt: 'Case Two',
-        exhausted: false,
-        sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Case 2 side A' } },
-        sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Case 2 side B' } },
-        progress: { eligiblePairs: 2, votedPairs: 1, remainingPairs: 1, exhausted: false },
-      };
-    };
+    routes['POST /apps/eval/arena/next'] = () => ++nextCalls === 1
+      ? mkPair('ap_tok_1', 'Final v2 review', 'Alternative review')
+      : mkPair('ap_tok_2', 'Case 2 side A', 'Case 2 side B', { caseId: 'c2', prompt: 'Case Two', progress: { eligiblePairs: 2, votedPairs: 1, remainingPairs: 1, exhausted: false } });
     routes['POST /apps/eval/arena/ap_tok_1/vote'] = {
       preferenceId: 'pref_b1', score: -1, derivedWinner: 'a',
       sideA: { position: 'a', modelId: 'local/qwen-cand', runId: 'r2', trialId: 't2', stats: { passed: true, rubricScore: 0.9, latencyMs: 140, tokensPerActiveSec: 80, cacheHitRate: 0.7 } },
@@ -726,12 +555,7 @@ describe('Evals', () => {
       progress: { eligiblePairs: 2, votedPairs: 1, remainingPairs: 1, exhausted: false },
     };
 
-    render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('agent-suite');
-    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
-    await screen.findByRole('region', { name: 'Comparison report' });
-
+    await openComparisonReport();
     fireEvent.click(screen.getByRole('button', { name: 'Start blind review' }));
     const panel = await screen.findByRole('region', { name: 'Side-by-side A/B diff' });
     expect(within(panel).getByText('Case 1 of 2')).toBeInTheDocument();
@@ -741,9 +565,7 @@ describe('Evals', () => {
     expect(within(panel).getByText('Final v2 review')).toBeInTheDocument();
 
     fireEvent.click(within(panel).getByRole('button', { name: 'Prefer A' }));
-    await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual(
-      expect.objectContaining({ score: -1, why: null, sessionKey: expect.stringMatching(/^cmp_/) }),
-    ));
+    await waitFor(() => expect(sentBody('POST', 'apps/eval/arena/ap_tok_1/vote')).toEqual(expect.objectContaining({ score: -1, why: null, sessionKey: expect.stringMatching(/^cmp_/) })));
     expect(await within(panel).findByText('Response A — cand-v2')).toBeInTheDocument();
     expect(within(panel).getByText('Response B — base-v1')).toBeInTheDocument();
     expect(within(panel).getByText('local/qwen-cand')).toBeInTheDocument();
@@ -754,12 +576,7 @@ describe('Evals', () => {
 
   test('Start blind review falls back cleanly to client queue when Arena returns exhausted and supports blind-mode toggle', async () => {
     routes['POST /apps/eval/arena/next'] = { exhausted: true, progress: { eligiblePairs: 0, votedPairs: 0, remainingPairs: 0, exhausted: true } };
-    render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('agent-suite');
-    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
-    await screen.findByRole('region', { name: 'Comparison report' });
-
+    await openComparisonReport();
     fireEvent.click(screen.getByRole('button', { name: 'Start blind review' }));
     const panel = await screen.findByRole('region', { name: 'Side-by-side A/B diff' });
     expect(await within(panel).findByText('Base review body')).toBeInTheDocument();
@@ -771,26 +588,10 @@ describe('Evals', () => {
   });
 
   test('unblinding a server-swapped Arena item before voting keeps Response A aligned with client base content', async () => {
-    routes['POST /apps/eval/comparisons'] = {
-      ...REPORT,
-      cases: [
-        { caseId: 'c1', title: 'Case One', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 },
-      ],
-    };
-    routes['POST /apps/eval/arena/next'] = {
-      pairToken: 'ap_swapped_1', expiresAt: '2026-12-24T10:00:00Z', datasetId: 'ds1', caseId: 'c1', prompt: 'Case One',
-      exhausted: false,
-      sideA: { position: 'a', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Server-swapped cand content' } },
-      sideB: { position: 'b', artifact: { kind: 'text', renderModality: 'text', previewUrl: null, sourceUrl: null, content: 'Server-swapped base content' } },
-      progress: { eligiblePairs: 1, votedPairs: 0, remainingPairs: 1, exhausted: false },
-    };
+    routes['POST /apps/eval/comparisons'] = { ...REPORT, cases: [{ caseId: 'c1', title: 'Case One', status: 'regressed', baselinePassRate: 1, candidatePassRate: 0, baselineSessionKey: 'eval:r1:c1:0', candidateSessionKey: 'eval:r2:c1:0', baselineActiveMs: 120, candidateActiveMs: 140 }] };
+    routes['POST /apps/eval/arena/next'] = mkPair('ap_swapped_1', 'Server-swapped cand content', 'Server-swapped base content', { progress: { eligiblePairs: 1, votedPairs: 0, remainingPairs: 1, exhausted: false } });
 
-    render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('agent-suite');
-    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
-    await screen.findByRole('region', { name: 'Comparison report' });
-
+    await openComparisonReport();
     fireEvent.click(screen.getByRole('button', { name: 'Start blind review' }));
     const panel = await screen.findByRole('region', { name: 'Side-by-side A/B diff' });
     expect(within(panel).getByText('Server-swapped cand content')).toBeInTheDocument();
@@ -809,58 +610,32 @@ describe('Evals', () => {
   test('RunList renders Mallard Meter progress bars with trial counts and pass-so-far for running and queued arms', async () => {
     routes['GET /apps/eval/runs'] = {
       runs: [
-        {
-          ...RUNS[1],
-          id: 'r-arm-1',
-          name: 'matrix · qwen4',
-          status: 'running',
-          summary: undefined,
-          progress: { totalTrials: 10, completedTrials: 6, failedTrials: 0, passedTrials: 5, runningTrials: 1 },
-        },
-        {
-          ...RUNS[1],
-          id: 'r-arm-2',
-          name: 'matrix · flash',
-          status: 'queued',
-          summary: undefined,
-          progress: { totalTrials: 10, completedTrials: 0, failedTrials: 0, passedTrials: 0, runningTrials: 0 },
-        },
+        { ...RUNS[1], id: 'r-arm-1', name: 'matrix / qwen4', status: 'running', summary: undefined, progress: { totalTrials: 10, completedTrials: 6, failedTrials: 0, passedTrials: 5, runningTrials: 1 } },
+        { ...RUNS[1], id: 'r-arm-2', name: 'matrix / flash', status: 'queued', summary: undefined, progress: { totalTrials: 10, completedTrials: 0, failedTrials: 0, passedTrials: 0, runningTrials: 0 } },
       ],
     };
     render(<Evals rows={undefined} />);
-    expect(await screen.findByText('matrix · qwen4')).toBeInTheDocument();
-    expect(screen.getByText('matrix · flash')).toBeInTheDocument();
+    expect(await screen.findByText('matrix / qwen4')).toBeInTheDocument();
+    expect(screen.getByText('matrix / flash')).toBeInTheDocument();
 
-    const runningSection = screen.getByRole('region', { name: 'Running' });
-    const bars = within(runningSection).getAllByRole('progressbar');
+    const sec = screen.getByRole('region', { name: 'Running' });
+    const bars = within(sec).getAllByRole('progressbar');
     expect(bars).toHaveLength(2);
     expect(bars[0]).toHaveAttribute('aria-valuenow', '6');
     expect(bars[0]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(runningSection).getByText('6/10 trials (60%)')).toBeInTheDocument();
-    expect(within(runningSection).getByText('5/6 passed')).toBeInTheDocument();
+    expect(within(sec).getByText('6/10 trials (60%)')).toBeInTheDocument();
+    expect(within(sec).getByText('5/6 passed')).toBeInTheDocument();
     expect(bars[1]).toHaveAttribute('aria-valuenow', '0');
     expect(bars[1]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(runningSection).getByText('0/10 trials (0%)')).toBeInTheDocument();
+    expect(within(sec).getByText('0/10 trials (0%)')).toBeInTheDocument();
   });
 
   test('ComparisonView renders Human-LLM Agreement strip with observed %, Cohen kappa, and paired count when pairedCount > 0 and hides it at 0', async () => {
-    routes['GET /apps/eval/comparisons/cmp1/agreement'] = {
-      comparisonId: 'cmp1',
-      leftRunId: 'r1',
-      rightRunId: 'r2',
-      pairedCount: 5,
-      humanCount: 6,
-      llmCount: 5,
-      observedAgreement: 0.8,
-      expectedAgreement: 0.36,
-      kappa: 0.6875,
-      confusionMatrix: {
-        left: { left: 2, right: 0, tie: 0 },
-        right: { left: 0, right: 2, tie: 1 },
-        tie: { left: 0, right: 0, tie: 0 },
-      },
-      byJudge: {},
-    };
+    routes['GET /apps/eval/comparisons/cmp1/agreement'] = mkAgreement({
+      comparisonId: 'cmp1', leftRunId: 'r1', rightRunId: 'r2', pairedCount: 5, humanCount: 6, llmCount: 5,
+      observedAgreement: 0.8, expectedAgreement: 0.36, kappa: 0.6875,
+      confusionMatrix: { left: { left: 2, right: 0, tie: 0 }, right: { left: 0, right: 2, tie: 1 }, tie: { left: 0, right: 0, tie: 0 } },
+    });
     const { unmount } = render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
     await screen.findByText('agent-suite');
@@ -868,34 +643,11 @@ describe('Evals', () => {
     await screen.findByRole('region', { name: 'Comparison report' });
 
     const strip = await screen.findByRole('region', { name: 'Human-LLM agreement' });
-    expect(strip).toHaveTextContent('Human–LLM agreement');
-    expect(strip).toHaveTextContent('Observed 80%');
-    expect(strip).toHaveTextContent('κ 0.69');
-    expect(strip).toHaveTextContent('5 paired');
+    for (const t of ['Human–LLM agreement', 'Observed 80%', 'κ 0.69', '5 paired']) expect(strip).toHaveTextContent(t);
     unmount();
 
-    routes['GET /apps/eval/comparisons/cmp1/agreement'] = {
-      comparisonId: 'cmp1',
-      leftRunId: 'r1',
-      rightRunId: 'r2',
-      pairedCount: 0,
-      humanCount: 2,
-      llmCount: 0,
-      observedAgreement: null,
-      expectedAgreement: null,
-      kappa: null,
-      confusionMatrix: {
-        left: { left: 0, right: 0, tie: 0 },
-        right: { left: 0, right: 0, tie: 0 },
-        tie: { left: 0, right: 0, tie: 0 },
-      },
-      byJudge: {},
-    };
-    render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: 'Suites' }));
-    await screen.findByText('agent-suite');
-    fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
-    await screen.findByRole('region', { name: 'Comparison report' });
+    routes['GET /apps/eval/comparisons/cmp1/agreement'] = mkAgreement({ comparisonId: 'cmp1', leftRunId: 'r1', rightRunId: 'r2', humanCount: 2 });
+    await openComparisonReport();
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/comparisons/cmp1/agreement')).toBe(true));
     expect(screen.queryByRole('region', { name: 'Human-LLM agreement' })).toBeNull();
   });

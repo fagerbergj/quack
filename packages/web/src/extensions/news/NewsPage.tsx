@@ -1,38 +1,13 @@
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyPick } from '../../extension.ts';
-import { Badge, Button, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
+import { errMsg, plural, usePoll } from '../../format.ts';
+import { Alert, Badge, Button, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
 import {
-  batchUpdateNewsItems,
-  createNewsMute,
-  createNewsSource,
-  deleteNewsMute,
-  deleteNewsSource,
-  getInterestProfile,
-  getNewsRun,
-  getNewsSummary,
-  listFilteredNewsItems,
-  listNewsItems,
-  listNewsMutes,
-  listNewsReports,
-  listNewsRuns,
-  listNewsSources,
-  pauseNewsSource,
-  pollNewsSource,
-  replaceInterestProfile,
-  restoreNewsItem,
-  resumeNewsSource,
-  startNewsRun,
-  updateNewsItem,
-  updateNewsSource,
-  type InterestProfile,
-  type ItemFeedback,
-  type Mute,
-  type NewsItem,
-  type NewsSummary,
-  type Report,
-  type Run,
-  type Source,
-  type SourceKind,
+  batchUpdateNewsItems, createNewsMute, createNewsSource, deleteNewsMute, deleteNewsSource,
+  getInterestProfile, getNewsRun, getNewsSummary, listFilteredNewsItems, listNewsItems,
+  listNewsMutes, listNewsReports, listNewsRuns, listNewsSources, pauseNewsSource, pollNewsSource,
+  replaceInterestProfile, restoreNewsItem, resumeNewsSource, startNewsRun, updateNewsItem, updateNewsSource,
+  type InterestProfile, type ItemFeedback, type Mute, type NewsItem, type NewsSummary, type Report, type Run, type Source, type SourceKind,
 } from './api.ts';
 import { FeedTab } from './FeedTab.tsx';
 import { formatShortDate, formatShortTime, RefreshIcon } from './icons.tsx';
@@ -43,18 +18,30 @@ const SourcesTab = lazyPick(() => import('./SourcesTab.tsx'), 'SourcesTab');
 
 type TabKey = 'feed' | 'sources' | 'interests' | 'runs';
 type ToastState = { message: string; undo?: () => void };
+type ItemPatch = { state?: NewsItem['state']; saved?: boolean; feedback?: ItemFeedback };
 
 const EMPTY_PROFILE: InterestProfile = { id: '', interests: [], exclusions: [], categories: [], updatedAt: '' };
-const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 function buildLead(summary: NewsSummary | undefined, unreadCount: number): { text: string; tip?: string } {
-  const text = unreadCount > 0 ? `${unreadCount} unread` : 'All caught up';
-  const tipParts: string[] = [];
-  if (summary?.lastReportGeneratedAt) tipParts.push(`Last report ${formatShortTime(summary.lastReportGeneratedAt)}`);
-  if (summary?.nextScheduledRunAt) {
-    tipParts.push(`Next run ${formatShortDate(summary.nextScheduledRunAt)} at ${formatShortTime(summary.nextScheduledRunAt)}`);
+  const tipParts = [
+    summary?.lastReportGeneratedAt && `Last report ${formatShortTime(summary.lastReportGeneratedAt)}`,
+    summary?.nextScheduledRunAt && `Next run ${formatShortDate(summary.nextScheduledRunAt)} at ${formatShortTime(summary.nextScheduledRunAt)}`,
+  ].filter(Boolean);
+  return { text: unreadCount > 0 ? `${unreadCount} unread` : 'All caught up', tip: tipParts.join(', ') || undefined };
+}
+
+function runDoneMessage(run: Run): string {
+  if (run.status === 'failed') return 'Run failed — check source errors in Runs.';
+  return run.keptCount > 0 ? `Report updated — ${plural(run.keptCount, 'item')} kept.` : 'Run completed — no new items.';
+}
+
+function itemToast(patch: ItemPatch, undoDismiss: () => void): ToastState | null {
+  if (patch.state === 'dismissed') return { message: 'Dismissed.', undo: undoDismiss };
+  if (patch.saved !== undefined) return { message: patch.saved ? 'Saved — find it under Saved.' : 'Removed from Saved.' };
+  if (patch.feedback && patch.feedback !== 'none') {
+    return { message: patch.feedback === 'thumbs_up' ? 'Thanks — we’ll show more like this.' : 'Got it — we’ll show less like this.' };
   }
-  return { text, tip: tipParts.join(', ') || undefined };
+  return null;
 }
 
 export function NewsPage() {
@@ -72,225 +59,158 @@ export function NewsPage() {
   const [pollingSourceId, setPollingSourceId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [toast, setToast] = useState<ToastState | null>(null);
+  const mounted = useRef(true);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const safe = useCallback((fn: () => Promise<void>) => {
+    void fn().catch((err) => { if (mounted.current) setError(errMsg(err)); });
+  }, []);
 
   const loadReportItems = useCallback(async (reportId: string | null) => {
     const [curated, filtered] = await Promise.all([
       listNewsItems(reportId ? { reportId } : {}),
       listFilteredNewsItems(reportId ?? undefined),
     ]);
+    if (!mounted.current) return;
     setItems(curated.items);
     setFilteredItems(filtered.items);
   }, []);
 
-  const refreshAll = useCallback(async (preferReportId?: string | null) => {
-    try {
-      const [sum, srcPage, prof, runPage, repPage, mutePage] = await Promise.all([
-        getNewsSummary(),
-        listNewsSources(),
-        getInterestProfile(),
-        listNewsRuns(),
-        listNewsReports(),
-        listNewsMutes(),
-      ]);
-      setSummary(sum);
-      setSources(srcPage.items);
-      setProfile(prof);
-      setRuns(runPage.items);
-      setReports(repPage.items);
-      setMutes(mutePage.items);
-      const nextRepId = preferReportId ?? repPage.items[0]?.id ?? null;
-      setSelectedReportId(nextRepId);
-      await loadReportItems(nextRepId);
-      setError('');
-    } catch (err) {
-      setError(errMsg(err));
-    }
+  const applyBootstrap = useCallback(async (
+    [sum, srcPage, prof, runPage, repPage, mutePage]: [NewsSummary, { items: Source[] }, InterestProfile, { items: Run[] }, { items: Report[] }, { items: Mute[] }],
+    preferReportId?: string | null,
+  ) => {
+    if (!mounted.current) return;
+    setSummary(sum);
+    setSources(srcPage.items);
+    setProfile(prof);
+    setRuns(runPage.items);
+    setReports(repPage.items);
+    setMutes(mutePage.items);
+    const nextRepId = preferReportId ?? repPage.items[0]?.id ?? null;
+    setSelectedReportId(nextRepId);
+    await loadReportItems(nextRepId);
+    if (mounted.current) setError('');
   }, [loadReportItems]);
+
+  const fetchBootstrap = () => Promise.all([
+    getNewsSummary(), listNewsSources(), getInterestProfile(), listNewsRuns(), listNewsReports(), listNewsMutes(),
+  ] as const);
+
+  const refreshAll = useCallback(async (preferReportId?: string | null) => {
+    try { await applyBootstrap(await fetchBootstrap() as Parameters<typeof applyBootstrap>[0], preferReportId); }
+    catch (err) { if (mounted.current) setError(errMsg(err)); }
+  }, [applyBootstrap]);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([
-      getNewsSummary(),
-      listNewsSources(),
-      getInterestProfile(),
-      listNewsRuns(),
-      listNewsReports(),
-      listNewsMutes(),
-    ]).then(
-      async ([sum, srcPage, prof, runPage, repPage, mutePage]) => {
-        if (!active) return;
-        setSummary(sum);
-        setSources(srcPage.items);
-        setProfile(prof);
-        setRuns(runPage.items);
-        setReports(repPage.items);
-        setMutes(mutePage.items);
-        const nextRepId = repPage.items[0]?.id ?? null;
-        setSelectedReportId(nextRepId);
-        const [curated, filtered] = await Promise.all([
-          listNewsItems(nextRepId ? { reportId: nextRepId } : {}),
-          listFilteredNewsItems(nextRepId ?? undefined),
-        ]);
-        if (!active) return;
-        setItems(curated.items);
-        setFilteredItems(filtered.items);
-        setError('');
-      },
+    void fetchBootstrap().then(
+      (data) => active && void applyBootstrap(data as Parameters<typeof applyBootstrap>[0]),
       (err) => { if (active) setError(errMsg(err)); },
     );
     return () => { active = false; };
-  }, []);
+  }, [applyBootstrap]);
 
   const activeRunId = activeRun?.id ?? null;
-  useEffect(() => {
+  usePoll(Boolean(activeRunId), async () => {
     if (!activeRunId) return;
-    let alive = true;
-    const id = setInterval(() => {
-      void getNewsRun(activeRunId).then(
-        (run) => {
-          if (!alive) return;
-          if (run.status === 'queued' || run.status === 'running') {
-            setActiveRun(run);
-            return;
-          }
-          setActiveRun(null);
-          void refreshAll(run.reportId);
-          setToast({
-            message: run.status === 'failed'
-              ? 'Run failed — check source errors in Runs.'
-              : run.keptCount > 0
-                ? `Report updated — ${run.keptCount} item${run.keptCount === 1 ? '' : 's'} kept.`
-                : 'Run completed — no new items.',
-          });
-        },
-        () => { if (alive) setActiveRun(null); },
-      );
-    }, 1000);
-    return () => { alive = false; clearInterval(id); };
-  }, [activeRunId, refreshAll]);
-
-  const unreadCount = useMemo(
-    () => items.filter((i) => i.state === 'unread').length,
-    [items],
-  );
-  const feedbackItems = useMemo(
-    () => items.filter((i) => i.feedback !== 'none'),
-    [items],
-  );
-
-  async function handleSelectReport(id: string) {
-    setSelectedReportId(id);
     try {
-      await loadReportItems(id);
-    } catch (err) {
-      setError(errMsg(err));
+      const run = await getNewsRun(activeRunId);
+      if (!mounted.current) return;
+      if (run.status === 'queued' || run.status === 'running') return setActiveRun(run);
+      setActiveRun(null);
+      void refreshAll(run.reportId);
+      setToast({ message: runDoneMessage(run) });
+    } catch {
+      if (mounted.current) setActiveRun(null);
     }
-  }
+  }, 1000);
 
-  async function handleRunNow() {
+  const unreadCount = useMemo(() => items.filter((i) => i.state === 'unread').length, [items]);
+  const feedbackItems = useMemo(() => items.filter((i) => i.feedback !== 'none'), [items]);
+
+  const handleSelectReport = (id: string) => {
+    setSelectedReportId(id);
+    safe(() => loadReportItems(id));
+  };
+
+  const handleRunNow = () => {
     if (activeRun) return;
     setError('');
-    try {
-      const run = await startNewsRun({ forceAllSources: true });
-      setActiveRun(run);
+    safe(async () => {
+      setActiveRun(await startNewsRun({ forceAllSources: true }));
       setTab('feed');
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+    });
+  };
 
-  async function handleUpdateItem(item: NewsItem, patch: { state?: NewsItem['state']; saved?: boolean; feedback?: ItemFeedback }) {
-    try {
-      const updated = await updateNewsItem(item.id, patch);
-      setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
-      if (patch.state === 'dismissed') {
-        setToast({
-          message: 'Dismissed.',
-          undo: () => { void handleUpdateItem(updated, { state: item.state }); },
-        });
-      } else if (patch.saved !== undefined) {
-        setToast({ message: patch.saved ? 'Saved — find it under Saved.' : 'Removed from Saved.' });
-      } else if (patch.feedback && patch.feedback !== 'none') {
-        setToast({ message: patch.feedback === 'thumbs_up' ? 'Thanks — we’ll show more like this.' : 'Got it — we’ll show less like this.' });
-      }
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleUpdateItem = (item: NewsItem, patch: ItemPatch) => safe(async () => {
+    const updated = await updateNewsItem(item.id, patch);
+    setItems((prev) => prev.map((it) => (it.id === updated.id ? updated : it)));
+    const t = itemToast(patch, () => handleUpdateItem(updated, { state: item.state }));
+    if (t) setToast(t);
+  });
 
-  async function handleMarkAllRead(unreadList: NewsItem[]) {
+  const handleMarkAllRead = (unreadList: NewsItem[]) => {
     if (!unreadList.length) return;
     const ids = unreadList.map((i) => i.id);
-    try {
-      const res = await batchUpdateNewsItems({ itemIds: ids, state: 'read' });
-      const byId = new Map(res.updated.map((u) => [u.id, u]));
+    const applyBatch = (updated: NewsItem[]) => {
+      const byId = new Map(updated.map((u) => [u.id, u]));
       setItems((prev) => prev.map((it) => byId.get(it.id) ?? it));
+    };
+    safe(async () => {
+      applyBatch((await batchUpdateNewsItems({ itemIds: ids, state: 'read' })).updated);
       setToast({
         message: 'Marked all as read.',
-        undo: () => {
-          void batchUpdateNewsItems({ itemIds: ids, state: 'unread' }).then((r) => {
-            const back = new Map(r.updated.map((u) => [u.id, u]));
-            setItems((prev) => prev.map((it) => back.get(it.id) ?? it));
-          });
-        },
+        undo: () => { void batchUpdateNewsItems({ itemIds: ids, state: 'unread' }).then((r) => applyBatch(r.updated)); },
       });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+    });
+  };
 
-  async function handleRestoreFiltered(item: NewsItem) {
-    try {
-      const restored = await restoreNewsItem(item.id);
-      setFilteredItems((prev) => prev.filter((f) => f.id !== item.id));
-      setItems((prev) => [restored, ...prev]);
-      setToast({ message: `Restored “${item.title}” to your feed.` });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleRestoreFiltered = (item: NewsItem) => safe(async () => {
+    const restored = await restoreNewsItem(item.id);
+    setFilteredItems((prev) => prev.filter((f) => f.id !== item.id));
+    setItems((prev) => [restored, ...prev]);
+    setToast({ message: `Restored “${item.title}” to your feed.` });
+  });
 
-  async function handleMuteSource(item: NewsItem) {
-    try {
-      const created = await createNewsMute({ scope: 'source', sourceId: item.sourceId, reason: 'Muted from feed' });
-      setMutes((prev) => [created, ...prev]);
-      setToast({
-        message: `Muted ${item.sourceName || 'source'}.`,
-        undo: () => { void handleDeleteMute(created); },
-      });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleDeleteMute = (mute: Mute) => safe(async () => {
+    await deleteNewsMute(mute.id);
+    setMutes((prev) => prev.filter((m) => m.id !== mute.id));
+    setToast({ message: 'Mute rule removed.' });
+  });
 
-  async function handlePollSource(s: Source) {
+  const handleMuteSource = (item: NewsItem) => safe(async () => {
+    const created = await createNewsMute({ scope: 'source', sourceId: item.sourceId, reason: 'Muted from feed' });
+    setMutes((prev) => [created, ...prev]);
+    setToast({ message: `Muted ${item.sourceName || 'source'}.`, undo: () => handleDeleteMute(created) });
+  });
+
+  const handlePollSource = (s: Source) => {
     setPollingSourceId(s.id);
-    try {
-      const res = await pollNewsSource(s.id);
-      await refreshAll(selectedReportId);
-      setToast({
-        message: res.error
-          ? `Poll failed for “${s.name}”: ${res.error.message}`
-          : res.newCandidateCount > 0
-            ? `Polled “${s.name}” — staged ${res.newCandidateCount} new item${res.newCandidateCount === 1 ? '' : 's'}.`
-            : `Checked “${s.name}” — no new items.`,
-      });
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setPollingSourceId(null);
-    }
-  }
+    void pollNewsSource(s.id)
+      .then(async (res) => {
+        await refreshAll(selectedReportId);
+        setToast({
+          message: res.error
+            ? `Poll failed for “${s.name}”: ${res.error.message}`
+            : res.newCandidateCount > 0
+              ? `Polled “${s.name}” — staged ${plural(res.newCandidateCount, 'new item')}.`
+              : `Checked “${s.name}” — no new items.`,
+        });
+      })
+      .catch((err) => setError(errMsg(err)))
+      .finally(() => setPollingSourceId(null));
+  };
 
-  async function handleTogglePause(s: Source) {
-    try {
-      const updated = s.status === 'paused' ? await resumeNewsSource(s.id) : await pauseNewsSource(s.id);
-      setSources((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-      setToast({ message: updated.status === 'paused' ? `Paused “${updated.name}”.` : `Resumed “${updated.name}”.` });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleTogglePause = (s: Source) => safe(async () => {
+    const updated = await (s.status === 'paused' ? resumeNewsSource(s.id) : pauseNewsSource(s.id));
+    setSources((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+    setToast({ message: `${updated.status === 'paused' ? 'Paused' : 'Resumed'} “${updated.name}”.` });
+  });
 
   async function handleSaveSource(payload: { id?: string; kind: SourceKind; name: string; config: Record<string, unknown> }) {
     if (payload.id) {
@@ -304,35 +224,16 @@ export function NewsPage() {
     }
   }
 
-  async function handleDeleteSource(s: Source) {
-    try {
-      await deleteNewsSource(s.id);
-      setSources((prev) => prev.filter((x) => x.id !== s.id));
-      setToast({ message: `Removed “${s.name}”.` });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleDeleteSource = (s: Source) => safe(async () => {
+    await deleteNewsSource(s.id);
+    setSources((prev) => prev.filter((x) => x.id !== s.id));
+    setToast({ message: `Removed “${s.name}”.` });
+  });
 
-  async function handleSaveProfile(next: Pick<InterestProfile, 'interests' | 'exclusions' | 'categories'>, toastMsg: string) {
-    try {
-      const saved = await replaceInterestProfile(next);
-      setProfile(saved);
-      setToast({ message: toastMsg });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
-
-  async function handleDeleteMute(mute: Mute) {
-    try {
-      await deleteNewsMute(mute.id);
-      setMutes((prev) => prev.filter((m) => m.id !== mute.id));
-      setToast({ message: 'Mute rule removed.' });
-    } catch (err) {
-      setError(errMsg(err));
-    }
-  }
+  const handleSaveProfile = (next: Pick<InterestProfile, 'interests' | 'exclusions' | 'categories'>, toastMsg: string) => safe(async () => {
+    setProfile(await replaceInterestProfile(next));
+    setToast({ message: toastMsg });
+  });
 
   const lead = buildLead(summary, unreadCount);
   return (
@@ -342,18 +243,14 @@ export function NewsPage() {
         desktopOnlyTitle
         lead={<span title={lead.tip}>{lead.text}</span>}
         actions={(
-          <Button size="sm" variant="primary" disabled={Boolean(activeRun)} onClick={() => void handleRunNow()}>
+          <Button size="sm" variant="primary" disabled={Boolean(activeRun)} onClick={handleRunNow}>
             <RefreshIcon size={15} className={activeRun ? 'animate-spin' : ''} />
             {activeRun ? 'Running…' : 'Run now'}
           </Button>
         )}
       />
 
-      {error && (
-        <div role="alert" className="rounded-xl border border-danger-line bg-danger-bg px-3.5 py-2.5 text-xs text-danger">
-          {error}
-        </div>
-      )}
+      {error && <Alert tone="danger">{error}</Alert>}
 
       <TabBar<TabKey>
         label="News Report sections"
@@ -371,16 +268,16 @@ export function NewsPage() {
         <FeedTab
           reports={reports}
           selectedReportId={selectedReportId}
-          onSelectReport={(id) => void handleSelectReport(id)}
+          onSelectReport={handleSelectReport}
           items={items}
           filteredItems={filteredItems}
           categories={profile.categories}
           activeRun={activeRun}
-          onRunNow={() => void handleRunNow()}
-          onUpdateItem={(item, patch) => void handleUpdateItem(item, patch)}
-          onMarkAllRead={(list) => void handleMarkAllRead(list)}
-          onRestoreFiltered={(item) => void handleRestoreFiltered(item)}
-          onMuteSource={(item) => void handleMuteSource(item)}
+          onRunNow={handleRunNow}
+          onUpdateItem={handleUpdateItem}
+          onMarkAllRead={handleMarkAllRead}
+          onRestoreFiltered={handleRestoreFiltered}
+          onMuteSource={handleMuteSource}
         />
       )}
 
@@ -389,10 +286,10 @@ export function NewsPage() {
           <SourcesTab
             sources={sources}
             pollingId={pollingSourceId}
-            onPoll={(s) => void handlePollSource(s)}
-            onTogglePause={(s) => void handleTogglePause(s)}
+            onPoll={handlePollSource}
+            onTogglePause={handleTogglePause}
             onSaveSource={handleSaveSource}
-            onDeleteSource={(s) => void handleDeleteSource(s)}
+            onDeleteSource={handleDeleteSource}
           />
         </Suspense>
       )}
@@ -404,9 +301,9 @@ export function NewsPage() {
             mutes={mutes}
             sources={sources}
             feedbackItems={feedbackItems}
-            onSaveProfile={(next, msg) => void handleSaveProfile(next, msg)}
-            onDeleteMute={(m) => void handleDeleteMute(m)}
-            onClearFeedback={(it) => void handleUpdateItem(it, { feedback: 'none' })}
+            onSaveProfile={handleSaveProfile}
+            onDeleteMute={handleDeleteMute}
+            onClearFeedback={(it) => handleUpdateItem(it, { feedback: 'none' })}
           />
         </Suspense>
       )}
@@ -417,11 +314,8 @@ export function NewsPage() {
             summary={summary}
             runs={runs}
             running={Boolean(activeRun)}
-            onRunNow={() => void handleRunNow()}
-            onOpenReport={(reportId) => {
-              setTab('feed');
-              void handleSelectReport(reportId);
-            }}
+            onRunNow={handleRunNow}
+            onOpenReport={(reportId) => { setTab('feed'); handleSelectReport(reportId); }}
           />
         </Suspense>
       )}

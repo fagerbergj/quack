@@ -48,9 +48,24 @@ export const byVersion = <T extends { version: number }>(rows: T[]) => (url: str
   return { artifacts: n ? rows.filter((r) => r.version === Number(n)) : rows };
 };
 
+/** Builds a JSON Response (with problem+json content-type on error statuses). */
+export const jsonRes = (body: unknown, status = 200, headers: Record<string, string> = {}): Response =>
+  new Response(status === 204 ? null : JSON.stringify(body), {
+    status,
+    headers: { 'content-type': status >= 400 ? 'application/problem+json' : 'application/json', ...headers },
+  });
+
+/** Parses the JSON request body sent to a `vi.fn` fetch spy at `callIndex` (default: last call). */
+export function sentJson<T = Record<string, unknown>>(mock: ReturnType<typeof vi.fn>, callIndex?: number): T {
+  const calls = mock.mock.calls;
+  const call = callIndex === undefined ? calls.at(-1) : calls[callIndex];
+  const init = call?.[1] as RequestInit | undefined;
+  return JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as T;
+}
+
 const reply = (hit: unknown) => {
   const fail = hit instanceof Fail ? hit : undefined;
-  return new Response(JSON.stringify(fail ? fail.body : hit), { status: fail?.status ?? 200, headers: { 'content-type': fail ? 'application/problem+json' : 'application/json' } });
+  return jsonRes(fail ? fail.body : hit, fail?.status ?? 200);
 };
 
 // A request no test routed is a failure, not a silent 404: an extra fetch is a defect the test should see.
