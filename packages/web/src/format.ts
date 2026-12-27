@@ -24,22 +24,24 @@ export function relativeTime(ts: string | number | Date | null | undefined, nowM
   if (ts === null || ts === undefined || ts === '') return 'never';
   const ms = ts instanceof Date ? ts.getTime() : typeof ts === 'number' ? ts : Date.parse(ts);
   if (!Number.isFinite(ms)) return '—';
-  const diffSec = Math.round((nowMs - ms) / 1000);
-  if (Math.abs(diffSec) < 45) return 'just now';
-  const future = diffSec < 0;
+  const diffSec = Math.trunc((nowMs - ms) / 1000);
   const abs = Math.abs(diffSec);
-  const unit = abs < 3600 ? `${Math.round(abs / 60)}m` : abs < 86_400 ? `${Math.round(abs / 3600)}h` : `${Math.round(abs / 86_400)}d`;
-  return future ? `in ${unit}` : `${unit} ago`;
+  if (abs < 60) return 'just now';
+  const unit = abs < 3600 ? `${Math.floor(abs / 60)}m` : abs < 86_400 ? `${Math.floor(abs / 3600)}h` : `${Math.floor(abs / 86_400)}d`;
+  return diffSec < 0 ? `in ${unit}` : `${unit} ago`;
 }
 
-/** Formats a millisecond duration (`420ms`, `12.4s`, `3m 15s`). */
+/** Formats a millisecond duration (`420ms`, `2.4s`, `12s`, `3m 15s`). */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '—';
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const roundedMs = Math.round(ms);
+  if (roundedMs < 1000) return `${roundedMs}ms`;
   const sec = ms / 1000;
-  if (sec < 60) return `${sec.toFixed(sec < 10 ? 1 : 0)}s`;
-  const mins = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+  if (sec < 9.95) return `${sec.toFixed(1)}s`;
+  const totalSec = Math.round(sec);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
   return rem ? `${mins}m ${rem}s` : `${mins}m`;
 }
 
