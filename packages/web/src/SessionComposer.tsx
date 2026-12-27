@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, type SubmitEvent } from 'react';
 import { AttachButton, Pending, useAttachments } from './Attach.tsx';
 import { composerKeyDown } from './composer.ts';
+import { errMsg } from './format.ts';
 import { ModelPicker } from './ModelPicker.tsx';
 import { PermissionsPicker } from './PermissionsPicker.tsx';
 import { composeDraft, usePaste } from './paste.ts';
@@ -71,7 +72,7 @@ export const Composer = memo(function Composer({ sessionKey, state, busy, send, 
   const stop = async () => {
     setStopping(true);
     setStopError('');
-    try { await onStop(); } catch (e) { setStopError((e as Error).message); } finally { setStopping(false); }
+    try { await onStop(); } catch (e) { setStopError(errMsg(e)); } finally { setStopping(false); }
   };
   const btn = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 disabled:cursor-not-allowed disabled:opacity-50';
   return (

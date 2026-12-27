@@ -1,21 +1,18 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { answerQuestion, type Question, type Resolution } from './api.ts';
+import { errMsg, useNow } from './format.ts';
 import { Markdown } from './Markdown.tsx';
 import { age, needId } from './sessions.ts';
 
 const YOU_DECIDE = 'You decide';
+const rowClass = 'flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-xl border border-line-strong bg-surface px-3 py-2 text-left text-ink hover:bg-soft';
+const linkBtn = 'min-h-11 cursor-pointer self-start bg-transparent px-1 text-left text-[13px] text-muted underline-offset-2 hover:text-ink hover:underline';
+const field = 'field-grow focus-ring w-full min-h-[2lh] max-h-[12lh] rounded-lg border border-line-strong bg-surface p-2 text-sm text-ink';
 
-// Titles allow inline `code` only; anything richer is the detail's job.
 function Headline({ text }: { text: string }) {
   return <>{text.split(/(`[^`]+`)/).map((p, i) => (p.length > 2 && p.startsWith('`') && p.endsWith('`') ? <code key={i} className="rounded bg-soft px-1 font-mono text-[0.92em]">{p.slice(1, -1)}</code> : p))}</>;
 }
 
-const rowClass = 'flex min-h-11 w-full cursor-pointer flex-col items-start justify-center gap-0.5 rounded-xl border border-line-strong bg-surface px-3 py-2 text-left text-ink hover:bg-soft';
-
-const linkBtn = 'min-h-11 cursor-pointer self-start bg-transparent px-1 text-left text-[13px] text-muted underline-offset-2 hover:text-ink hover:underline';
-const field = 'field-grow focus-ring w-full min-h-[2lh] max-h-[12lh] rounded-lg border border-line-strong bg-surface p-2 text-sm text-ink';
-
-// A note rides along with the option tapped, so every answer stays one tap.
 function Options({ d, busy, send }: { d: Question; busy: boolean; send: (a: Resolution) => void }) {
   const [mode, setMode] = useState<'' | 'note' | 'text'>('');
   const [value, setValue] = useState('');
@@ -47,12 +44,15 @@ function Options({ d, busy, send }: { d: Question; busy: boolean; send: (a: Reso
   );
 }
 
-function EvidenceFold({ d, rich }: { d: Question; rich: boolean }) {
-  if (!d.evidence) return null;
+const isRichQuestion = (d: Question) =>
+  Boolean(d.header || d.title || d.detail || d.suggested != null || d.freeText || Object.keys(d.optionDescriptions ?? {}).length);
+
+function EvidenceFold({ evidence, rich }: { evidence: string | null; rich: boolean }) {
+  if (!evidence) return null;
   return (
     <details className="text-[13px] text-ink-2">
       <summary className="cursor-pointer">{rich ? 'Why this matters' : 'Evidence'}</summary>
-      <pre className="m-0 mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-soft p-2.5 font-mono text-[12px] [overflow-wrap:anywhere]">{d.evidence}</pre>
+      <pre className="m-0 mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg bg-soft p-2.5 font-mono text-[12px] [overflow-wrap:anywhere]">{evidence}</pre>
     </details>
   );
 }
@@ -66,10 +66,10 @@ export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: 
     if (busy) return;
     setBusy(true);
     setError('');
-    void answerQuestion(sessionKey, d.id, answer).then(() => { setAnswered(d.askedAt); done?.(answer); }, (e: Error) => setError(e.message)).finally(() => setBusy(false));
+    void answerQuestion(sessionKey, d.id, answer).then(() => { setAnswered(d.askedAt); done?.(answer); }, (e) => setError(errMsg(e))).finally(() => setBusy(false));
   };
-  const rich = !!(d.header || d.title || d.detail || d.suggested != null || d.freeText || Object.keys(d.optionDescriptions ?? {}).length);
-  if (answered === d.askedAt) return null; // a re-ask has a newer askedAt
+  const rich = isRichQuestion(d);
+  if (answered === d.askedAt) return null;
   return (
     <section id={needId(d.id)} aria-label="Question" className="flex flex-col gap-2.5 rounded-2xl border border-warning/40 bg-warm/60 p-3.5">
       <div className="flex items-center gap-2">
@@ -80,13 +80,11 @@ export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: 
       <p className="m-0 text-[14.5px] font-semibold [overflow-wrap:anywhere]">{d.title ? <Headline text={d.title} /> : d.question}</p>
       {d.detail && <div className="text-[13.5px] text-ink-2"><Markdown text={d.detail} /></div>}
       {title && <a href={`#/s/${encodeURIComponent(sessionKey)}`} className="line-clamp-2 text-[13px] text-link max-lg:-my-2 max-lg:py-3 [overflow-wrap:anywhere]">{title}</a>}
-      <EvidenceFold d={d} rich={rich} />
+      <EvidenceFold evidence={d.evidence} rich={rich} />
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       {rich ? <Options d={d} busy={busy} send={choose} /> : (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(7.5rem,1fr))] gap-2">
-          {d.options.map((o) => (
-            <button key={o} type="button" disabled={busy} onClick={() => choose({ choice: o })} className="min-h-11 cursor-pointer rounded-xl border border-line-strong bg-surface px-3 text-sm font-medium text-ink [overflow-wrap:anywhere] hover:bg-soft">{o}</button>
-          ))}
+          {d.options.map((o) => <button key={o} type="button" disabled={busy} onClick={() => choose({ choice: o })} className="min-h-11 cursor-pointer rounded-xl border border-line-strong bg-surface px-3 text-sm font-medium text-ink [overflow-wrap:anywhere] hover:bg-soft">{o}</button>)}
         </div>
       )}
     </section>
@@ -94,12 +92,7 @@ export function QuestionCard({ sessionKey, d, now, title, done }: { sessionKey: 
 }
 
 function ActiveQuestions({ sessionKey, items }: { sessionKey: string; items: Question[] }) {
-  // A waiting session emits no frames, so the age label needs its own tick.
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const t = setInterval(() => setNow(Date.now()), 15_000);
-    return () => clearInterval(t);
-  }, []);
+  const now = useNow(15_000);
   return <>{items.map((q) => <QuestionCard key={q.id} sessionKey={sessionKey} d={q} now={now} />)}</>;
 }
 

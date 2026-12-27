@@ -1,12 +1,9 @@
+import { isAppMissing } from '../../format.ts';
 import type { BackfillStatus, MemoryStats } from './api.ts';
 
 const KIND_WORDS: Record<string, string> = {
-  'research.report': 'report',
-  'remarkable.transcript': 'note',
-  'sleeper.cards': 'card',
-  'github.review': 'review',
-  'contract.spec': 'spec',
-  'mockup.html': 'mockup',
+  'research.report': 'report', 'remarkable.transcript': 'note', 'sleeper.cards': 'card',
+  'github.review': 'review', 'contract.spec': 'spec', 'mockup.html': 'mockup',
 };
 
 export const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
@@ -16,23 +13,13 @@ export function formatBytes(bytes: number): string {
   const units = ['KB', 'MB', 'GB', 'TB'];
   let val = bytes / 1024;
   let i = 0;
-  while (val >= 1024 && i < units.length - 1) {
-    val /= 1024;
-    i += 1;
-  }
+  while (val >= 1024 && i < units.length - 1) { val /= 1024; i += 1; }
   return `${val >= 100 ? Math.round(val) : Number(val.toFixed(1))} ${units[i]}`;
-}
-
-function kindWord(kind: string): string {
-  const mapped = KIND_WORDS[kind];
-  if (mapped) return mapped;
-  const tail = kind.split('.').pop()?.replace(/s$/, '') || 'artifact';
-  return tail;
 }
 
 export function kindLabel(kind: string | null): string {
   if (!kind) return 'Session';
-  const word = kindWord(kind);
+  const word = KIND_WORDS[kind] ?? (kind.split('.').pop()?.replace(/s$/, '') || 'artifact');
   return `${word[0]!.toUpperCase()}${word.slice(1)}`;
 }
 
@@ -42,38 +29,30 @@ export function statsLeadParts(stats: MemoryStats): string[] {
       ? ['No indexed chunks', `${stats.excludedSessions.toLocaleString('en-US')} excluded`]
       : ['No indexed chunks yet'];
   }
-  const parts: string[] = [plural(stats.totalChunks, 'chunk')];
-  if (stats.totalSessions > 0) parts.push(plural(stats.totalSessions, 'session'));
-  if (stats.excludedSessions > 0) parts.push(`${stats.excludedSessions.toLocaleString('en-US')} excluded`);
-  if (stats.dbBytes > 0) parts.push(formatBytes(stats.dbBytes));
-  return parts;
+  return [
+    plural(stats.totalChunks, 'chunk'),
+    stats.totalSessions > 0 && plural(stats.totalSessions, 'session'),
+    stats.excludedSessions > 0 && `${stats.excludedSessions.toLocaleString('en-US')} excluded`,
+    stats.dbBytes > 0 && formatBytes(stats.dbBytes),
+  ].filter(Boolean) as string[];
 }
 
-export function backfillSummary(status: BackfillStatus): string {
-  const base = `Backfilling archive: scanned ${status.scanned}, indexed ${status.indexed}, skipped ${status.skipped}`;
-  return status.errors > 0 ? `${base}, errors ${status.errors}…` : `${base}…`;
-}
+export const backfillSummary = (s: BackfillStatus) =>
+  `Backfilling archive: scanned ${s.scanned}, indexed ${s.indexed}, skipped ${s.skipped}${s.errors > 0 ? `, errors ${s.errors}` : ''}…`;
 
-export function isNotMountedError(message: string): boolean {
-  return message === 'no such app' || message === 'HTTP 404';
-}
+export const isNotMountedError = (message: string) => isAppMissing(message) || message === 'HTTP 404';
 
 export function safeExternalUrl(raw: string): string | undefined {
   try {
     const parsed = new URL(raw);
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : undefined;
-  } catch {
-    return undefined;
-  }
+  } catch { return undefined; }
 }
 
 export function formatUrlLabel(raw: string): string {
   try {
     const u = new URL(raw);
-    const path = u.pathname === '/' ? '' : u.pathname;
-    const text = `${u.hostname}${path}`;
+    const text = `${u.hostname}${u.pathname === '/' ? '' : u.pathname}`;
     return text.length > 48 ? `${text.slice(0, 45)}…` : text;
-  } catch {
-    return raw;
-  }
+  } catch { return raw; }
 }

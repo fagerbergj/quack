@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type KeyboardEvent } from 'react';
 import { getSessionModel, listModels, onSessionModelChange, setSessionModel, type ModelInfo, type SessionModel } from './api.ts';
+import { errMsg } from './format.ts';
 import { useLoad } from './useLoad.ts';
 
 const NONE: { models: ModelInfo[]; defaultModel?: string } = { models: [] };
@@ -50,7 +51,7 @@ export function useSessionPick(sessionKey: string) {
         setSaved((prev) => ({ key: sessionKey, value: prev?.key === sessionKey ? mergeSessionModel(prev.value, value) : value }));
         setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: '' } : b));
       },
-      (e: Error) => setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: e.message } : b)),
+      (e) => setBusy((b) => (b?.key === sessionKey ? { key: sessionKey, saving: false, error: errMsg(e) } : b)),
     );
   };
   const same = busy?.key === sessionKey;

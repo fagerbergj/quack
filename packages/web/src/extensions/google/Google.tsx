@@ -1,24 +1,25 @@
 import { Suspense, useCallback, useEffect, useRef, useState, type RefObject, type SubmitEvent } from 'react';
-import { Dialog } from '../../Dialog.tsx';
+import { ConfirmDialog } from '../../Dialog.tsx';
 import { lazyPick } from '../../extension.ts';
+import { errMsg, plural, usePoll } from '../../format.ts';
 import { installed } from '../../push.ts';
 import { ActionMenu, Badge, Button, Card, EmptyState, Field, ListCard, MenuItem, PageHeader, Section } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
-  BRIEFING_SESSION_KEY,
-  connectGoogleUrl,
-  disconnectGoogleAccount,
-  getGoogleStatus,
-  getLatestBriefingDashboard,
-  getLatestBriefingVersion,
-  refreshBriefingDashboard,
-  updateGoogleAccount,
+  BRIEFING_SESSION_KEY, connectGoogleUrl, disconnectGoogleAccount, getGoogleStatus,
+  getLatestBriefingDashboard, getLatestBriefingVersion, refreshBriefingDashboard, updateGoogleAccount,
   type GoogleAccount,
 } from './api.ts';
 
 const A2uiSurfaceCard = lazyPick(() => import('./A2uiSurfaceCard.tsx'), 'A2uiSurfaceCard');
 
 type OAuthNotice = { connected?: string; error?: string };
+
+const GOOGLE_AUTH_PREFIX = 'https://www.googleapis.com/auth/';
+const IDENTITY_SCOPES = new Set(['userinfo.email', 'userinfo.profile', 'openid', 'email', 'profile']);
+const CONNECTED_DATE_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const DASHBOARD_POLL_MS = 3000;
+const DASHBOARD_POLL_MAX = 40;
 
 function readCallbackNotice(): OAuthNotice {
   const hash = typeof location === 'undefined' ? '' : location.hash;
@@ -30,13 +31,11 @@ function useGoogleOAuthPopup(awaitingRef: RefObject<boolean>, onResult: (notice:
   useEffect(() => {
     const apply = (data: unknown) => {
       if (!data || typeof data !== 'object' || (data as { type?: unknown }).type !== 'quack-google-oauth') return;
-      const { connected, error } = data as OAuthNotice;
       awaitingRef.current = false;
+      const { connected, error } = data as OAuthNotice;
       onResult({ connected, error });
     };
-    const onMessage = (e: MessageEvent) => {
-      if (e.origin === location.origin) apply(e.data);
-    };
+    const onMessage = (e: MessageEvent) => { if (e.origin === location.origin) apply(e.data); };
     const handleResume = () => {
       if (document.visibilityState === 'hidden' || !awaitingRef.current) return;
       awaitingRef.current = false;
@@ -56,28 +55,16 @@ function useGoogleOAuthPopup(awaitingRef: RefObject<boolean>, onResult: (notice:
   }, [awaitingRef, onResult, onResume]);
 }
 
-const GOOGLE_AUTH_PREFIX = 'https://www.googleapis.com/auth/';
-const IDENTITY_SCOPES = new Set(['userinfo.email', 'userinfo.profile', 'openid', 'email', 'profile']);
-const CONNECTED_DATE_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-
 function summarizeService(tokens: string[], service: 'gmail' | 'calendar', label: string): string {
   const hits = tokens.filter((t) => t === service || t.startsWith(`${service}.`));
-  if (!hits.length) return '';
-  return hits.every((t) => t.endsWith('.readonly')) ? `${label} (read-only)` : label;
+  return !hits.length ? '' : hits.every((t) => t.endsWith('.readonly')) ? `${label} (read-only)` : label;
 }
 
 function formatScopes(scopes: string[] | undefined): string {
-  const tokens = (scopes ?? [])
-    .map((s) => s.trim().replace(GOOGLE_AUTH_PREFIX, '').toLowerCase())
-    .filter((s) => s && !IDENTITY_SCOPES.has(s));
+  const tokens = (scopes ?? []).map((s) => s.trim().replace(GOOGLE_AUTH_PREFIX, '').toLowerCase()).filter((s) => s && !IDENTITY_SCOPES.has(s));
   if (!tokens.length) return '';
-  const parts: string[] = [];
-  const gmail = summarizeService(tokens, 'gmail', 'Gmail');
-  const calendar = summarizeService(tokens, 'calendar', 'Calendar');
-  if (gmail) parts.push(gmail);
-  if (calendar) parts.push(calendar);
-  const others = tokens.filter((t) => t !== 'gmail' && !t.startsWith('gmail.') && t !== 'calendar' && !t.startsWith('calendar.'));
-  for (const o of new Set(others)) parts.push(o);
+  const parts = [summarizeService(tokens, 'gmail', 'Gmail'), summarizeService(tokens, 'calendar', 'Calendar')].filter(Boolean);
+  for (const o of new Set(tokens.filter((t) => t !== 'gmail' && !t.startsWith('gmail.') && t !== 'calendar' && !t.startsWith('calendar.')))) parts.push(o);
   return parts.length === 2 ? `${parts[0]} & ${parts[1]}` : parts.join(', ');
 }
 
@@ -86,14 +73,10 @@ function formatConnectedAt(value: number | string | undefined): string {
   return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? CONNECTED_DATE_FMT.format(new Date(ms)) : '';
 }
 
-function accountDisplayName(account: GoogleAccount): string {
-  const nickname = (account.label ?? '').trim();
-  return nickname ? `${nickname} (${account.email})` : account.email;
-}
+const accountDisplayName = (a: GoogleAccount) => ((a.label ?? '').trim() ? `${(a.label ?? '').trim()} (${a.email})` : a.email);
 
 function pageLead(accounts: GoogleAccount[]) {
-  const count = accounts.length;
-  const base = `${count} connected ${count === 1 ? 'account' : 'accounts'}`;
+  const base = plural(accounts.length, 'connected account');
   const errored = accounts.filter((a) => a.lastError).length;
   if (!errored) return base;
   return (
@@ -107,10 +90,7 @@ function pageLead(accounts: GoogleAccount[]) {
 function AccountErrorBanner({ accounts, onReconnect }: { accounts: GoogleAccount[]; onReconnect: (email: string) => void }) {
   const single = accounts.length === 1 ? accounts[0] : undefined;
   return (
-    <section
-      aria-label="Account connection issues"
-      className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger-line bg-danger-bg px-3.5 py-2.5 text-danger"
-    >
+    <section aria-label="Account connection issues" className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger-line bg-danger-bg px-3.5 py-2.5 text-danger">
       <p className="m-0 min-w-0 flex-1 text-sm">
         {single
           ? `${accountDisplayName(single)} needs reconnection — daily briefings may be incomplete or stale.`
@@ -127,34 +107,7 @@ function AccountErrorBanner({ accounts, onReconnect }: { accounts: GoogleAccount
   );
 }
 
-function DisconnectDialog({ email, busy, onClose, onConfirm }: {
-  email: string; busy: boolean; onClose: () => void; onConfirm: () => void;
-}) {
-  return (
-    <Dialog
-      labelledBy={`disconnect-${email}`}
-      onClose={() => { if (!busy) onClose(); }}
-      className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
-    >
-      <h3 id={`disconnect-${email}`} className="m-0 text-[15px] font-semibold text-ink">
-        Disconnect {email}?
-      </h3>
-      <p className="m-0 text-[13px] text-ink-2">
-        Quack will stop accessing Gmail and Calendar for this account until you reconnect it.
-      </p>
-      <div className="flex justify-end gap-2 pt-1">
-        <Button size="sm" data-autofocus disabled={busy} onClick={onClose}>Cancel</Button>
-        <Button size="sm" variant="danger" disabled={busy} onClick={onConfirm}>
-          {busy ? 'Disconnecting…' : 'Disconnect'}
-        </Button>
-      </div>
-    </Dialog>
-  );
-}
-
-function AccountSummary({ account, nickname, detailText, detailTitle }: {
-  account: GoogleAccount; nickname: string; detailText: string; detailTitle: string;
-}) {
+function AccountSummary({ account, nickname, detailText, detailTitle }: { account: GoogleAccount; nickname: string; detailText: string; detailTitle: string }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -177,45 +130,18 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   const [label, setLabel] = useState(account.label ?? '');
   const [busy, setBusy] = useState(false);
   const nickname = (account.label ?? '').trim();
-  const scopes = formatScopes(account.scopes);
   const connected = formatConnectedAt(account.connectedAt);
-  const detailText = scopes || 'Writes require approval';
+  const detailText = formatScopes(account.scopes) || 'Writes require approval';
   const detailTitle = [connected && `Connected ${connected}`, 'Writes require approval'].filter(Boolean).join(', ');
 
-  const saveLabel = async (e: SubmitEvent) => {
+  const runBusy = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try { await fn(); onUpdated(); } catch (err) { onError(errMsg(err)); } finally { setBusy(false); }
+  };
+
+  const saveLabel = (e: SubmitEvent) => {
     e.preventDefault();
-    setBusy(true);
-    try {
-      await updateGoogleAccount(account.email, { label });
-      setEditing(false);
-      onUpdated();
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const setDefault = async () => {
-    try {
-      await updateGoogleAccount(account.email, { isDefault: true });
-      onUpdated();
-    } catch (err) {
-      onError((err as Error).message);
-    }
-  };
-
-  const disconnect = async () => {
-    setBusy(true);
-    try {
-      await disconnectGoogleAccount(account.email);
-      setConfirmDisconnect(false);
-      onUpdated();
-    } catch (err) {
-      onError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    void runBusy(async () => { await updateGoogleAccount(account.email, { label }); setEditing(false); });
   };
 
   return (
@@ -225,24 +151,25 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
         <div className="flex flex-none items-center gap-2">
           {connected && <span className="hidden text-xs tabular-nums text-muted sm:inline">{`Connected ${connected}`}</span>}
           {account.lastError && (
-            <Button size="sm" variant="danger" aria-label={`Reconnect ${account.email}`} onClick={onReconnect}>
-              Reconnect
-            </Button>
+            <Button size="sm" variant="danger" aria-label={`Reconnect ${account.email}`} onClick={onReconnect}>Reconnect</Button>
           )}
           <ActionMenu label={`Actions for ${account.email}`}>
-            <MenuItem onSelect={() => (setLabel(account.label), setEditing((v) => !v))}>Edit label</MenuItem>
-            {!account.isDefault && <MenuItem onSelect={() => void setDefault()}>Set as default</MenuItem>}
+            <MenuItem onSelect={() => { setLabel(account.label); setEditing((v) => !v); }}>Edit label</MenuItem>
+            {!account.isDefault && <MenuItem onSelect={() => void updateGoogleAccount(account.email, { isDefault: true }).then(onUpdated, (e) => onError(errMsg(e)))}>Set as default</MenuItem>}
             <MenuItem onSelect={onReconnect}>Reconnect</MenuItem>
             <MenuItem tone="danger" onSelect={() => setConfirmDisconnect(true)}>Disconnect</MenuItem>
           </ActionMenu>
         </div>
       </div>
       {confirmDisconnect && (
-        <DisconnectDialog
-          email={account.email}
+        <ConfirmDialog
+          title={`Disconnect ${account.email}?`}
+          message="Quack will stop accessing Gmail and Calendar for this account until you reconnect it."
+          confirmLabel={busy ? 'Disconnecting…' : 'Disconnect'}
+          danger
           busy={busy}
-          onClose={() => setConfirmDisconnect(false)}
-          onConfirm={() => void disconnect()}
+          onCancel={() => { if (!busy) setConfirmDisconnect(false); }}
+          onConfirm={() => void runBusy(async () => { await disconnectGoogleAccount(account.email); setConfirmDisconnect(false); })}
         />
       )}
       {editing && (
@@ -256,69 +183,41 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
   );
 }
 
-function SetupCard({ missingEnv, redirectUri }: { missingEnv: string[]; redirectUri: string }) {
-  return (
-    <Card className="flex flex-col gap-2.5">
-      <h2 className="m-0 text-[15px] font-semibold text-ink">Google OAuth setup required</h2>
-      <p className="m-0 text-[13px] text-ink-2">
-        Set <code className="font-mono text-xs">{missingEnv.join(', ')}</code> in the server environment, then register this Authorized Redirect URI in Google Cloud Console:
-      </p>
-      <code className="block overflow-x-auto rounded-lg bg-soft px-3 py-2 font-mono text-xs text-ink">{redirectUri}</code>
-      <p className="m-0 text-xs text-muted">
-        Enable the Gmail API and Google Calendar API, and set the OAuth consent screen publishing status to In production (unverified) so refresh tokens do not expire after 7 days.
-      </p>
-    </Card>
-  );
-}
-
-const DASHBOARD_POLL_MS = 3000;
-const DASHBOARD_POLL_MAX = 40;
-
 function BriefingDashboardSection({ onError }: { onError: (m: string) => void }) {
   const { data: artifact, error: loadError, reload } = useLoad(getLatestBriefingDashboard, [], undefined);
   const [refreshing, setRefreshing] = useState(false);
   const prevHashRef = useRef<string | undefined>(undefined);
+  const attemptsRef = useRef(0);
 
-  useEffect(() => {
-    if (!refreshing) return;
-    let cancelled = false;
-    let attempts = 0;
-    const poll = async () => {
-      attempts += 1;
-      try {
-        const latest = await getLatestBriefingVersion();
-        if (cancelled) return;
-        if (latest?.hash && latest.hash !== prevHashRef.current) {
-          setRefreshing(false);
-          reload();
-          return;
-        }
-        if (attempts >= DASHBOARD_POLL_MAX) {
-          setRefreshing(false);
-          onError('The briefing did not seal a new dashboard.');
-        }
-      } catch (err) {
-        if (cancelled) return;
+  usePoll(refreshing, async () => {
+    attemptsRef.current += 1;
+    try {
+      const latest = await getLatestBriefingVersion();
+      if (latest?.hash && latest.hash !== prevHashRef.current) {
         setRefreshing(false);
-        onError(err instanceof Error ? err.message : String(err));
+        reload();
+        return;
       }
-    };
-    const id = setInterval(() => void poll(), DASHBOARD_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
-  }, [refreshing, reload, onError]);
+      if (attemptsRef.current >= DASHBOARD_POLL_MAX) {
+        setRefreshing(false);
+        onError('The briefing did not seal a new dashboard.');
+      }
+    } catch (err) {
+      setRefreshing(false);
+      onError(errMsg(err));
+    }
+  }, DASHBOARD_POLL_MS);
 
   const triggerRefresh = async () => {
     onError('');
     prevHashRef.current = artifact?.hash;
+    attemptsRef.current = 0;
     setRefreshing(true);
     try {
       await refreshBriefingDashboard();
     } catch (err) {
       setRefreshing(false);
-      onError((err as Error).message);
+      onError(errMsg(err));
     }
   };
 
@@ -327,14 +226,8 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
       title="Daily dashboard"
       action={
         <div className="flex items-center gap-2">
-          <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="text-xs font-medium text-link no-underline hover:underline">
-            Briefing session
-          </a>
-          {artifact && (
-            <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>
-              {refreshing ? 'Refreshing…' : 'Refresh'}
-            </Button>
-          )}
+          <a href={`#/s/${encodeURIComponent(BRIEFING_SESSION_KEY)}`} className="text-xs font-medium text-link no-underline hover:underline">Briefing session</a>
+          {artifact && <Button size="sm" disabled={refreshing} onClick={() => void triggerRefresh()}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>}
         </div>
       }
     >
@@ -343,9 +236,7 @@ function BriefingDashboardSection({ onError }: { onError: (m: string) => void })
         <Suspense fallback={null}><A2uiSurfaceCard artifact={artifact} bare /></Suspense>
       ) : (
         <Card className="flex flex-col items-start gap-2.5">
-          <p className="m-0 text-sm text-ink-2">
-            No email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.
-          </p>
+          <p className="m-0 text-sm text-ink-2">No email &amp; calendar dashboard yet. Generate one now or wait for the 7:00 AM daily briefing.</p>
           <Button size="sm" variant="primary" disabled={refreshing} onClick={() => void triggerRefresh()}>
             {refreshing ? 'Generating…' : 'Generate dashboard'}
           </Button>
@@ -361,10 +252,7 @@ function ConnectedAccountsSection({ accounts, onUpdated, onReconnect, onError }:
   return (
     <Section title="Connected accounts">
       {accounts.length === 0 ? (
-        <EmptyState
-          title="No Google accounts connected yet."
-          detail="Connect one or more Google accounts so Quack can read your email and calendar. Every modification requires your approval."
-        />
+        <EmptyState title="No Google accounts connected yet." detail="Connect one or more Google accounts so Quack can read your email and calendar. Every modification requires your approval." />
       ) : (
         <ListCard>
           {accounts.map((a) => (
@@ -396,20 +284,14 @@ export function Google() {
   useGoogleOAuthPopup(awaitingOAuthRef, handlePopupResult, reload);
 
   const startConnect = (account?: string) => {
-    if (installed()) {
-      const popup = window.open(connectGoogleUrl(account, { popup: true }), '_blank');
-      if (popup) {
-        awaitingOAuthRef.current = true;
-        return;
-      }
+    if (installed() && window.open(connectGoogleUrl(account, { popup: true }), '_blank')) {
+      awaitingOAuthRef.current = true;
+      return;
     }
     location.assign(connectGoogleUrl(account));
   };
 
-  const handleUpdated = () => {
-    setActionError('');
-    reload();
-  };
+  const handleUpdated = () => { setActionError(''); reload(); };
   const displayError = actionError || notice.error || (loadError === 'no such app' ? 'Google is not enabled on this server.' : loadError);
   const erroredAccounts = status?.configured ? status.accounts.filter((a) => a.lastError) : [];
 
@@ -418,24 +300,27 @@ export function Google() {
       <PageHeader
         title="Google"
         lead={status ? pageLead(status.accounts) : 'Gmail & Calendar'}
-        actions={
-          status?.configured ? (
-            <Button variant="primary" onClick={() => startConnect()}>Connect account</Button>
-          ) : undefined
-        }
+        actions={status?.configured ? <Button variant="primary" onClick={() => startConnect()}>Connect account</Button> : undefined}
       />
       {notice.connected && (
-        <p role="status" className="m-0 rounded-xl border border-line bg-success-bg/50 px-3.5 py-2.5 text-sm text-success">
-          Connected {notice.connected}.
-        </p>
+        <p role="status" className="m-0 rounded-xl border border-line bg-success-bg/50 px-3.5 py-2.5 text-sm text-success">Connected {notice.connected}.</p>
       )}
       {displayError && <p role="alert" className="m-0 text-sm text-danger">{displayError}</p>}
-      {status && !status.configured && <SetupCard missingEnv={status.missingEnv} redirectUri={status.redirectUri} />}
+      {status && !status.configured && (
+        <Card className="flex flex-col gap-2.5">
+          <h2 className="m-0 text-[15px] font-semibold text-ink">Google OAuth setup required</h2>
+          <p className="m-0 text-[13px] text-ink-2">
+            Set <code className="font-mono text-xs">{status.missingEnv.join(', ')}</code> in the server environment, then register this Authorized Redirect URI in Google Cloud Console:
+          </p>
+          <code className="block overflow-x-auto rounded-lg bg-soft px-3 py-2 font-mono text-xs text-ink">{status.redirectUri}</code>
+          <p className="m-0 text-xs text-muted">
+            Enable the Gmail API and Google Calendar API, and set the OAuth consent screen publishing status to In production (unverified) so refresh tokens do not expire after 7 days.
+          </p>
+        </Card>
+      )}
       {erroredAccounts.length > 0 && <AccountErrorBanner accounts={erroredAccounts} onReconnect={startConnect} />}
       {status?.configured && status.accounts.length > 0 && <BriefingDashboardSection onError={setActionError} />}
-      {status?.configured && (
-        <ConnectedAccountsSection accounts={status.accounts} onUpdated={handleUpdated} onReconnect={startConnect} onError={setActionError} />
-      )}
+      {status?.configured && <ConnectedAccountsSection accounts={status.accounts} onUpdated={handleUpdated} onReconnect={startConnect} onError={setActionError} />}
     </div>
   );
 }

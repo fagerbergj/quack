@@ -1,10 +1,9 @@
-import { render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { agentGroups, commonModel } from './Agents.tsx';
 import { App } from './App.tsx';
 import { lineDiff } from './lineDiff.ts';
-import { FakeEventSource } from './test-harness.ts';
+import { FakeEventSource, jsonRes } from './test-harness.ts';
 
 const detail = (version: number, over: object = {}) => ({
   name: 'reviewer', version, status: 'draft',
@@ -18,13 +17,12 @@ const detail = (version: number, over: object = {}) => ({
 let promoted: unknown[];
 let agentsOverride: unknown[] | undefined;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  if (url === 'agents') return json({ agents: agentsOverride ?? [{ name: 'reviewer', version: 2, status: 'draft', model: 'local/m', description: 'Reviews PRs.' }, { name: 'quack', version: 1, status: 'promoted' }] });
-  if (url === 'models') return json({ models: [] });
-  if (url === 'agents/reviewer/promote') return promoted.push(JSON.parse(typeof init?.body === 'string' ? init.body : '')), json({});
+  if (url === 'agents') return jsonRes({ agents: agentsOverride ?? [{ name: 'reviewer', version: 2, status: 'draft', model: 'local/m', description: 'Reviews PRs.' }, { name: 'quack', version: 1, status: 'promoted' }] });
+  if (url === 'models') return jsonRes({ models: [] });
+  if (url === 'agents/reviewer/promote') { promoted.push(JSON.parse(typeof init?.body === 'string' ? init.body : '')); return jsonRes({}); }
   const v = /^agents\/reviewer(?:\?version=(\d+))?$/.exec(url);
-  if (v) return json(detail(Number(v[1] ?? 2)));
-  return json({ sessions: [] });
+  if (v) return jsonRes(detail(Number(v[1] ?? 2)));
+  return jsonRes({ sessions: [] });
 });
 
 beforeEach(() => {
@@ -38,10 +36,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const main = () => within(screen.getByRole('main'));
-const open = (hash: string) => {
-  location.hash = hash;
-  render(<App />);
-};
+const open = (hash: string) => { location.hash = hash; render(<App />); };
 
 test('the list shows each agent with its description and one version whose mark names its status', async () => {
   open('#/agents');
@@ -59,7 +54,6 @@ test('promoted agents lead, and with no majority model the lead names none and e
   open('#/agents');
   await main().findByRole('link', { name: /reviewer/ });
   expect(main().getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['#/agents/quack', '#/agents/reviewer']);
-  // One agent each is a tie, not a majority, so the lead claims no model and each row says its own.
   expect(main().getByRole('link', { name: /reviewer/ })).toHaveTextContent('local/m');
   expect(main().getByRole('link', { name: /quack/ })).toHaveTextContent('Default model');
   expect(main().queryByText(/ on /)).toBeNull();
@@ -68,7 +62,7 @@ test('promoted agents lead, and with no majority model the lead names none and e
 
 test('the detail renders the prompt as markdown, the rubric as a list and settings as labelled fields', async () => {
   open('#/agents/reviewer');
-  await userEvent.click(await main().findByText('Prompt'));
+  fireEvent.click(await main().findByText('Prompt'));
   expect(main().getByRole('heading', { name: 'Reviewer', level: 1 })).toBeInTheDocument();
   expect(main().getByText('Flags a real defect (gate)')).toBeInTheDocument();
   expect(main().getByText('Max revisions')).toBeInTheDocument();
@@ -78,21 +72,21 @@ test('the detail renders the prompt as markdown, the rubric as a list and settin
 
 test('the diff reads the prompt change against the version picked', async () => {
   open('#/agents/reviewer');
-  await userEvent.click(await main().findByText('Prompt changes'));
+  fireEvent.click(await main().findByText('Prompt changes'));
   expect(await main().findByText('Run tests.')).toBeInTheDocument();
   expect(main().getByText('Added:', { exact: false })).toBeInTheDocument();
-  await userEvent.click(main().getByText('Rubric changes'));
+  fireEvent.click(main().getByText('Rubric changes'));
   expect(main().getByText('No changes.')).toBeInTheDocument();
 });
 
 test('promoting asks first, then posts the shown version', async () => {
   open('#/agents/reviewer');
-  await userEvent.click(await main().findByRole('button', { name: 'Promote' }));
+  fireEvent.click(await main().findByRole('button', { name: 'Promote' }));
   const dialog = screen.getByRole('dialog', { name: 'Promote reviewer?' });
-  await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
   expect(promoted).toEqual([]);
-  await userEvent.click(main().getByRole('button', { name: 'Promote' }));
-  await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Promote' }));
+  fireEvent.click(main().getByRole('button', { name: 'Promote' }));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Promote' }));
   await vi.waitFor(() => expect(promoted).toEqual([{ version: 2 }]));
 });
 
@@ -105,14 +99,12 @@ test('Agents is a bottom-bar choice, not a default', async () => {
 test('lineDiff marks changes, trims distant context and reports no change as empty', () => {
   expect(lineDiff('a\nb', 'a\nb')).toEqual([]);
   const long = Array.from({ length: 12 }, (_, i) => `l${i}`).join('\n');
-  const lines = lineDiff(long, long.replace('l6', 'x'));
-  expect(lines.map((l) => l.kind)).toEqual(['gap', 'same', 'same', 'del', 'add', 'same', 'same', 'gap']);
+  expect(lineDiff(long, long.replace('l6', 'x')).map((l) => l.kind)).toEqual(['gap', 'same', 'same', 'del', 'add', 'same', 'same', 'gap']);
 });
 
 test('agents sharing a name prefix group under it, and the groups sort by prefix', () => {
   const agent = (name: string, status: 'draft' | 'promoted' = 'draft') => ({ name, version: 1, status, model: 'local/m' });
   const groups = agentGroups([agent('sleeper-retro'), agent('reviewer', 'promoted'), agent('zeta-b', 'promoted'), agent('sleeper-digest'), agent('zeta-a'), agent('remarkable-ingest'), agent('contracts')]);
-  // zeta holds a promoted agent, yet its heading still follows sleeper: promoting one agent never moves a heading.
   expect(groups.map((g) => [g.prefix, g.agents.map((a) => a.name)])).toEqual([
     ['', ['reviewer', 'contracts', 'remarkable-ingest']],
     ['sleeper', ['sleeper-digest', 'sleeper-retro']],
@@ -155,52 +147,40 @@ test('commonModel names a model only when more than half run it: none on a tie o
 
 test('the list displays grouped workflows alongside the top-level agent', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
-    if (url === 'agents') return json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
-    if (url === 'workflows') return json({ workflows: [
+    if (url === 'agents') return jsonRes({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+    if (url === 'workflows') return jsonRes({ workflows: [
       { name: 'sleeper.lineup', description: 'Weekly start/sit lineup.', retention: { idleDays: 30 }, aliases: ['sleeper-lineup'] },
       { name: 'sleeper.waivers', description: 'Waiver wire rankings.', retention: { idleDays: 30 } },
       { name: 'remarkable.ingest', description: 'Transcribes notebooks.' },
     ] });
-    return json({ sessions: [] });
+    return jsonRes({ sessions: [] });
   }));
   open('#/agents');
   expect(await main().findByRole('link', { name: /quack/ })).toHaveAttribute('href', '#/agents/quack');
   expect(main().getByText('1 agent, 3 workflows')).toBeInTheDocument();
-
-  const sleeperRegion = main().getByRole('region', { name: 'sleeper workflows' });
-  const lineupLink = within(sleeperRegion).getByRole('link', { name: /sleeper\.lineup/ });
+  const lineupLink = within(main().getByRole('region', { name: 'sleeper workflows' })).getByRole('link', { name: /sleeper\.lineup/ });
   expect(lineupLink).toHaveAttribute('href', '#/agents/sleeper.lineup');
   expect(lineupLink).toHaveAttribute('title', 'Retained for 30 idle days');
-  const workflowsRegion = main().getByRole('region', { name: 'Workflows' });
-  expect(within(workflowsRegion).getByRole('link', { name: /remarkable\.ingest/ })).toHaveAttribute('href', '#/agents/remarkable.ingest');
+  expect(within(main().getByRole('region', { name: 'Workflows' })).getByRole('link', { name: /remarkable\.ingest/ })).toHaveAttribute('href', '#/agents/remarkable.ingest');
   expect(main().queryByText('30d retention')).toBeNull();
 });
 
 test('a failing GET /workflows surfaces an error instead of silently hiding workflows', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url === 'agents') return Response.json({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
-    if (url === 'workflows') return new Response(JSON.stringify({ detail: 'workflows failed' }), { status: 500 });
-    return Response.json({ sessions: [] });
+    if (url === 'agents') return jsonRes({ agents: [{ name: 'quack', version: 20, status: 'promoted' }] });
+    if (url === 'workflows') return jsonRes({ detail: 'workflows failed' }, 500);
+    return jsonRes({ sessions: [] });
   }));
   open('#/agents');
   expect(await main().findByRole('alert')).toHaveTextContent(/workflows failed/);
 });
 
 test('AgentView renders arrays of objects in settings without [object Object]', async () => {
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-    if (url === 'agents/quack') {
-      return Response.json({
-        name: 'quack',
-        version: 2,
-        status: 'promoted',
-        versions: [{ version: 2, status: 'promoted' }],
-        prompt: 'Be helpful.',
-        definition: { name: 'quack', rules: [{ path: 'src/', action: 'allow' }] },
-      });
-    }
-    return Response.json({ sessions: [] });
-  }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => jsonRes(
+    url === 'agents/quack'
+      ? { name: 'quack', version: 2, status: 'promoted', versions: [{ version: 2, status: 'promoted' }], prompt: 'Be helpful.', definition: { name: 'quack', rules: [{ path: 'src/', action: 'allow' }] } }
+      : { sessions: [] },
+  )));
   open('#/agents/quack');
   expect(await main().findByText('src/')).toBeInTheDocument();
   expect(main().getByText('allow')).toBeInTheDocument();

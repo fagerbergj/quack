@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { listSessions, probeSignIn, type Version } from './api.ts';
+import { errMsg } from './format.ts';
 import { Home } from './Home.tsx';
 import { sessionTitle } from './kinds.ts';
 import { multiScope, rowOf, type Row } from './sessions.ts';
@@ -37,7 +38,7 @@ export function useWorkspaceData() {
       reading = true;
       do {
         again = false;
-        await loadRows().then((r) => live && (setRows(r), setNow(Date.now()), setError('')), (e: Error) => live && setError(e.message));
+        await loadRows().then((r) => live && (setRows(r), setNow(Date.now()), setError('')), (e) => live && setError(errMsg(e)));
       } while (again && live);
       reading = false;
     };

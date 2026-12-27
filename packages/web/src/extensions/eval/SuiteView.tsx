@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { errMsg } from '../../format.ts';
 import { ActionMenu, Button, Card, EmptyState, Field, MenuItem, PageHeader, Section, Select } from '../../ui/index.ts';
 import { runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
@@ -12,19 +13,10 @@ function suiteMeta(suite: EvalSuite, dataset?: Dataset): ReactNode {
   const version = suite.datasetVersion === 'latest' ? (dataset?.latestVersion ? `v${dataset.latestVersion}` : 'latest') : `v${suite.datasetVersion}`;
   const details = [
     dataset && dataset.name !== suite.name ? `${dataset.name} ${version}` : version,
-    suite.defaultRepeat > 1 ? `×${suite.defaultRepeat}` : '',
-    suite.track === 'agent' && suite.environment?.timeoutMs ? `${fmtDuration(suite.environment.timeoutMs)} limit` : '',
+    suite.defaultRepeat > 1 && `×${suite.defaultRepeat}`,
+    suite.track === 'agent' && suite.environment?.timeoutMs && `${fmtDuration(suite.environment.timeoutMs)} limit`,
   ].filter(Boolean).join(', ');
   return <span title={details}>{trackLabel(suite.track)} suite ({version})</span>;
-}
-
-function SuiteActionsMenu({ onMatrix, onOpenDataset }: { onMatrix: () => void; onOpenDataset?: () => void }) {
-  return (
-    <ActionMenu label="Suite actions">
-      <MenuItem onSelect={onMatrix}>A/B matrix</MenuItem>
-      {onOpenDataset && <MenuItem onSelect={onOpenDataset}>Open dataset</MenuItem>}
-    </ActionMenu>
-  );
 }
 
 function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifactKind, onLaunched, setError }: {
@@ -52,11 +44,7 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
         : { track: 'agent', agent, model };
       await runSuite(suite.id, { name: `${suite.name} (${model.modelId})`, subject });
       onLaunched();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
 
   return (
@@ -85,25 +73,17 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
   );
 }
 
-function SuiteRunsSection({ own, allRuns, actions }: { own: EvalRun[]; allRuns: EvalRun[]; actions: ReturnType<typeof useRunActions> }) {
-  const [showCancelled, setShowCancelled] = useState(false);
-  const cancelledCount = own.filter((r) => r.status === 'cancelled').length;
-  const visible = showCancelled ? own : own.filter((r) => r.status !== 'cancelled');
+function SuiteDatasetCard({ dataset, reload, setError }: { dataset: Dataset; reload: () => void; setError: (m: string) => void }) {
   return (
-    <Section title="Runs" label="Suite runs">
-      {visible.length === 0 ? (
-        <EmptyState title={cancelledCount > 0 ? 'All runs for this suite were cancelled.' : 'No runs for this suite yet.'} />
-      ) : (
-        <RunListCard items={visible} allRuns={allRuns} actions={actions} />
-      )}
-      {cancelledCount > 0 && (
-        <div className="mt-2 flex justify-center">
-          <Button variant="ghost" size="sm" onClick={() => setShowCancelled((v) => !v)} className="text-muted">
-            {showCancelled ? 'Hide cancelled runs' : `Show ${plural(cancelledCount, 'cancelled run')}`}
-          </Button>
-        </div>
-      )}
-    </Section>
+    <Card>
+      <details>
+        <summary className="flex min-h-8 cursor-pointer items-center justify-between text-[14.5px] font-semibold text-ink">
+          <span>Dataset: {dataset.name}</span>
+          <span className="text-xs font-normal text-muted tabular-nums">{dataset.latestVersion > 0 ? `v${dataset.latestVersion}` : 'No versions'}</span>
+        </summary>
+        <div className="mt-3"><DatasetDetail ds={dataset} reload={reload} setError={setError} embedded /></div>
+      </details>
+    </Card>
   );
 }
 
@@ -114,10 +94,13 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
   const [panel, setPanel] = useState<'none' | 'run' | 'matrix'>('none');
   const [agent, setAgent] = useState(() => defaultSuiteAgent(suite, runs));
   const [artifactKind, setArtifactKind] = useState('research.report');
+  const [showCancelled, setShowCancelled] = useState(false);
 
   const own = runsForSuite(runs, suite);
   const actions = useRunActions(own, reload, setError);
   const togglePanel = (next: 'run' | 'matrix') => setPanel((p) => (p === next ? 'none' : next));
+  const cancelledCount = own.filter((r) => r.status === 'cancelled').length;
+  const visible = showCancelled ? own : own.filter((r) => r.status !== 'cancelled');
 
   return (
     <div className="flex flex-col gap-5">
@@ -127,42 +110,32 @@ export function SuiteView({ suite, dataset, runs, models, reload, setError, onBa
         back={{ label: 'Evals', onClick: onBack }}
         actions={
           <>
-            <Button variant={panel === 'run' ? 'secondary' : 'primary'} onClick={() => togglePanel('run')}>
-              {panel === 'run' ? 'Close' : 'Run suite'}
-            </Button>
-            <SuiteActionsMenu onMatrix={() => togglePanel('matrix')} onOpenDataset={dataset && onOpenDataset ? () => onOpenDataset(dataset.id) : undefined} />
+            <Button variant={panel === 'run' ? 'secondary' : 'primary'} onClick={() => togglePanel('run')}>{panel === 'run' ? 'Close' : 'Run suite'}</Button>
+            <ActionMenu label="Suite actions">
+              <MenuItem onSelect={() => togglePanel('matrix')}>A/B matrix</MenuItem>
+              {dataset && onOpenDataset && <MenuItem onSelect={() => onOpenDataset(dataset.id)}>Open dataset</MenuItem>}
+            </ActionMenu>
           </>
         }
       />
 
-      {panel === 'run' && (
-        <SuiteRunPanel suite={suite} models={models} agent={agent} onAgent={setAgent} artifactKind={artifactKind} onArtifactKind={setArtifactKind} onLaunched={() => (setPanel('none'), reload())} setError={setError} />
-      )}
-      {panel === 'matrix' && (
-        <MatrixLauncher suites={[suite]} defaultSuiteId={suite.id} models={models} agent={agent} artifactKind={artifactKind} onLaunched={() => (setPanel('none'), reload())} onCancel={() => setPanel('none')} setError={setError} />
-      )}
+      {panel === 'run' && <SuiteRunPanel suite={suite} models={models} agent={agent} onAgent={setAgent} artifactKind={artifactKind} onArtifactKind={setArtifactKind} onLaunched={() => { setPanel('none'); reload(); }} setError={setError} />}
+      {panel === 'matrix' && <MatrixLauncher suites={[suite]} defaultSuiteId={suite.id} models={models} agent={agent} artifactKind={artifactKind} onLaunched={() => { setPanel('none'); reload(); }} onCancel={() => setPanel('none')} setError={setError} />}
       <ActiveComparison actions={actions} datasetId={suite.datasetId} models={models} onError={setError} />
-      <SuiteRunsSection own={own} allRuns={own} actions={actions} />
 
-      {dataset && dataset.latestVersion > 0 && (
-        <Section title="Efficiency">
-          <DashboardTab datasets={[dataset]} fixedDatasetId={dataset.id} fixedSuiteId={suite.id} setError={setError} />
-        </Section>
-      )}
+      <Section title="Runs" label="Suite runs">
+        {visible.length === 0 ? <EmptyState title={cancelledCount > 0 ? 'All runs for this suite were cancelled.' : 'No runs for this suite yet.'} /> : <RunListCard items={visible} allRuns={own} actions={actions} />}
+        {cancelledCount > 0 && (
+          <div className="mt-2 flex justify-center">
+            <Button variant="ghost" size="sm" onClick={() => setShowCancelled((v) => !v)} className="text-muted">
+              {showCancelled ? 'Hide cancelled runs' : `Show ${plural(cancelledCount, 'cancelled run')}`}
+            </Button>
+          </div>
+        )}
+      </Section>
 
-      {dataset && (
-        <Card>
-          <details>
-            <summary className="flex min-h-8 cursor-pointer items-center justify-between text-[14.5px] font-semibold text-ink">
-              <span>Dataset: {dataset.name}</span>
-              <span className="text-xs font-normal text-muted tabular-nums">{dataset.latestVersion > 0 ? `v${dataset.latestVersion}` : 'No versions'}</span>
-            </summary>
-            <div className="mt-3">
-              <DatasetDetail ds={dataset} reload={reload} setError={setError} embedded />
-            </div>
-          </details>
-        </Card>
-      )}
+      {dataset && dataset.latestVersion > 0 && <Section title="Efficiency"><DashboardTab datasets={[dataset]} fixedDatasetId={dataset.id} fixedSuiteId={suite.id} setError={setError} /></Section>}
+      {dataset && <SuiteDatasetCard dataset={dataset} reload={reload} setError={setError} />}
     </div>
   );
 }

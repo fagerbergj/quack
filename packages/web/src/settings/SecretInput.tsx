@@ -1,48 +1,35 @@
 import { useId, useState } from 'react';
 import { validateSecretWrite, type SecretRef, type SecretSource, type SecretWrite } from '@quack/sdk/config-schema';
+import { errMsg } from '../format.ts';
 import { Button } from '../ui/index.ts';
-import { errMsg } from './api.ts';
 
 type Props = {
-  label: string;
-  description?: string;
-  required?: boolean;
-  current?: SecretRef;
-  disabled?: boolean;
-  hideLabel?: boolean;
-  /** Standalone save callback: shows an explicit Save button only when edited. */
+  label: string; description?: string; required?: boolean; current?: SecretRef;
+  disabled?: boolean; hideLabel?: boolean;
   onSave?: (write: SecretWrite) => Promise<void>;
-  /** Controlled draft callback used inside creation forms before persistence. */
   onChange?: (write: SecretWrite | undefined) => void;
 };
 
-const SOURCE_OPTIONS: ReadonlyArray<readonly [SecretSource, string]> = [
-  ['stored', 'Stored'],
-  ['env', 'Env var'],
-  ['file', 'File'],
-];
-
-function initialText(current?: SecretRef): string {
-  if (!current || current.source === 'stored') return '';
-  return current.key;
-}
-
-function buildWrite(source: SecretSource, text: string): SecretWrite | undefined {
+const SOURCE_OPTIONS: ReadonlyArray<readonly [SecretSource, string]> = [['stored', 'Stored'], ['env', 'Env var'], ['file', 'File']];
+const initialText = (current?: SecretRef) => (!current || current.source === 'stored' ? '' : current.key);
+const buildWrite = (source: SecretSource, text: string): SecretWrite | undefined => {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
   return source === 'stored' ? { source: 'stored', value: text } : { source, key: trimmed };
-}
+};
+const placeholderFor = (source: SecretSource, current?: SecretRef) =>
+  source === 'env' ? 'ENV_VAR_NAME'
+    : source === 'file' ? '/run/secrets/key'
+      : current?.source === 'stored' ? `${current.hint} (enter new value to replace)` : 'Enter secret';
+const isSecretDirty = (source: SecretSource, text: string, current?: SecretRef) =>
+  (!current || source !== current.source || current.source === 'stored') ? text.trim().length > 0 : text.trim() !== current.key;
 
-function placeholderFor(source: SecretSource, current?: SecretRef): string {
-  if (source === 'env') return 'ENV_VAR_NAME';
-  if (source === 'file') return '/run/secrets/key';
-  if (current?.source === 'stored') return `${current.hint} (enter new value to replace)`;
-  return 'Enter secret';
-}
-
-function isSecretDirty(source: SecretSource, text: string, current?: SecretRef): boolean {
-  if (!current || source !== current.source || current.source === 'stored') return text.trim().length > 0;
-  return text.trim() !== current.key;
+/** Formats a SecretRef badge label and tone (shared by SecretsSection and ProvidersSection). */
+export function secretRefBadge(ref?: SecretRef, emptyLabel = 'No secret'): { text: string; tone: 'neutral' | 'success' | 'warning' } {
+  if (!ref) return { text: emptyLabel, tone: 'neutral' };
+  if (ref.source === 'stored') return { text: `Stored ${ref.hint}`, tone: 'neutral' };
+  const prefix = ref.source === 'env' ? 'Env' : 'File';
+  return { text: `${prefix}: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
 }
 
 function SavedStatusDot({ current }: { current: SecretRef }) {
@@ -57,77 +44,29 @@ function SavedStatusDot({ current }: { current: SecretRef }) {
   );
 }
 
-function SecretPairedRow({
-  id,
-  label,
-  hideLabel,
-  source,
-  text,
-  current,
-  disabled,
-  busy,
-  isDirty,
-  onSourceChange,
-  onTextChange,
-  onClear,
-}: {
-  id: string;
-  label: string;
-  hideLabel: boolean;
-  source: SecretSource;
-  text: string;
-  current?: SecretRef;
-  disabled: boolean;
-  busy: boolean;
-  isDirty: boolean;
-  onSourceChange: (next: SecretSource) => void;
-  onTextChange: (next: string) => void;
-  onClear: () => void;
+function SecretPairedBox({ id, label, hideLabel, source, text, current, disabled, busy, isDirty, onSourceChange, onTextChange, onClear }: {
+  id: string; label: string; hideLabel: boolean; source: SecretSource; text: string; current?: SecretRef;
+  disabled: boolean; busy: boolean; isDirty: boolean;
+  onSourceChange: (next: SecretSource) => void; onTextChange: (next: string) => void; onClear: () => void;
 }) {
   const isStored = source === 'stored';
   const showDot = Boolean(current && !isDirty && source === current.source && current.source !== 'stored');
   const locked = disabled || busy;
   return (
     <div className="flex min-w-0 flex-1 items-center overflow-hidden rounded-[10px] border border-line bg-soft transition focus-within:border-accent focus-within:bg-surface">
-      <select
-        aria-label={`${label} source`}
-        value={source}
-        disabled={locked}
-        onChange={(e) => onSourceChange(e.target.value as SecretSource)}
-        className="min-h-10 shrink-0 cursor-pointer border-0 border-r border-line bg-transparent px-2.5 text-xs font-medium text-ink-2 focus:outline-none disabled:cursor-default disabled:opacity-50 sm:min-h-[34px]"
-      >
-        {SOURCE_OPTIONS.map(([val, textLabel]) => (
-          <option key={val} value={val}>{textLabel}</option>
-        ))}
+      <select aria-label={`${label} source`} value={source} disabled={locked} onChange={(e) => onSourceChange(e.target.value as SecretSource)} className="min-h-10 shrink-0 cursor-pointer border-0 border-r border-line bg-transparent px-2.5 text-xs font-medium text-ink-2 focus:outline-none disabled:cursor-default disabled:opacity-50 sm:min-h-[34px]">
+        {SOURCE_OPTIONS.map(([val, textLabel]) => <option key={val} value={val}>{textLabel}</option>)}
       </select>
       <input
-        key={source}
-        id={id}
-        type={isStored ? 'password' : 'text'}
-        aria-label={hideLabel ? label : undefined}
-        autoComplete={isStored ? 'new-password' : 'off'}
-        autoCorrect="off"
-        autoCapitalize="off"
-        spellCheck={false}
-        data-1p-ignore
-        data-lpignore="true"
-        data-bwignore="true"
-        value={text}
-        disabled={locked}
-        placeholder={placeholderFor(source, current)}
-        onChange={(e) => onTextChange(e.target.value)}
+        key={source} id={id} type={isStored ? 'password' : 'text'} aria-label={hideLabel ? label : undefined}
+        autoComplete={isStored ? 'new-password' : 'off'} autoCorrect="off" autoCapitalize="off" spellCheck={false}
+        data-1p-ignore data-lpignore="true" data-bwignore="true" value={text} disabled={locked}
+        placeholder={placeholderFor(source, current)} onChange={(e) => onTextChange(e.target.value)}
         className={`min-h-10 min-w-0 flex-1 border-0 bg-transparent px-2.5 text-[14px] text-ink placeholder:text-muted focus:outline-none disabled:opacity-50 sm:min-h-[34px] sm:text-[13px] ${isStored ? '' : 'font-mono'}`}
       />
       {showDot && current && <SavedStatusDot current={current} />}
       {current && !disabled && (
-        <button
-          type="button"
-          aria-label={`Clear ${label}`}
-          title={`Clear ${label}`}
-          disabled={busy}
-          onClick={onClear}
-          className="focus-ring grid size-8 flex-none cursor-pointer place-items-center border-0 bg-transparent text-sm text-muted hover:text-ink disabled:opacity-40"
-        >
+        <button type="button" aria-label={`Clear ${label}`} title={`Clear ${label}`} disabled={busy} onClick={onClear} className="focus-ring grid size-8 flex-none cursor-pointer place-items-center border-0 bg-transparent text-sm text-muted hover:text-ink disabled:opacity-40">
           ×
         </button>
       )}
@@ -153,30 +92,20 @@ export function SecretInput({ label, description, required, current, disabled = 
 
   const isDirty = isSecretDirty(source, text, current);
 
-  const handleSourceChange = (next: SecretSource) => {
-    const nextText = next === current?.source ? initialText(current) : '';
-    setSource(next);
+  const setField = (nextSource: SecretSource, nextText: string) => {
+    setSource(nextSource);
     setText(nextText);
     setError('');
-    onChange?.(buildWrite(next, nextText));
+    onChange?.(buildWrite(nextSource, nextText));
   };
 
-  const handleTextChange = (nextText: string) => {
-    setText(nextText);
-    setError('');
-    onChange?.(buildWrite(source, nextText));
-  };
-
-  const handleSave = async () => {
-    const payload = buildWrite(source, text);
-    if (!onSave || !payload) return;
-    const validationErr = validateSecretWrite(payload);
-    if (validationErr) return setError(validationErr);
+  const runPersist = async (payload: SecretWrite, clearAfter: boolean) => {
+    if (!onSave) return;
     setBusy(true);
     setError('');
     try {
       await onSave(payload);
-      if (source === 'stored') setText('');
+      if (clearAfter) setText('');
     } catch (err) {
       setError(errMsg(err));
     } finally {
@@ -184,22 +113,18 @@ export function SecretInput({ label, description, required, current, disabled = 
     }
   };
 
-  const handleClear = async () => {
+  const handleSave = () => {
+    const payload = buildWrite(source, text);
+    if (!onSave || !payload) return;
+    const validationErr = validateSecretWrite(payload);
+    if (validationErr) return setError(validationErr);
+    void runPersist(payload, source === 'stored');
+  };
+
+  const handleClear = () => {
     setError('');
-    if (!onSave) {
-      setText('');
-      onChange?.(null);
-      return;
-    }
-    setBusy(true);
-    try {
-      await onSave(null);
-      setText('');
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setBusy(false);
-    }
+    if (!onSave) { setText(''); onChange?.(null); return; }
+    void runPersist(null, true);
   };
 
   return (
@@ -211,22 +136,14 @@ export function SecretInput({ label, description, required, current, disabled = 
         </label>
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-2 sm:flex-nowrap">
-        <SecretPairedRow
-          id={id}
-          label={label}
-          hideLabel={hideLabel}
-          source={source}
-          text={text}
-          current={current}
-          disabled={disabled}
-          busy={busy}
-          isDirty={isDirty}
-          onSourceChange={handleSourceChange}
-          onTextChange={handleTextChange}
-          onClear={() => void handleClear()}
+        <SecretPairedBox
+          id={id} label={label} hideLabel={hideLabel} source={source} text={text} current={current}
+          disabled={disabled} busy={busy} isDirty={isDirty}
+          onSourceChange={(next) => setField(next, next === current?.source ? initialText(current) : '')}
+          onTextChange={(next) => setField(source, next)} onClear={handleClear}
         />
         {onSave && isDirty && (
-          <Button size="sm" variant="primary" disabled={busy || disabled} onClick={() => void handleSave()}>
+          <Button size="sm" variant="primary" disabled={disabled || busy} onClick={handleSave}>
             {busy ? 'Saving…' : 'Save'}
           </Button>
         )}

@@ -1,6 +1,7 @@
 import { useContext, useMemo, useState } from 'react';
 import { decideApproval, type Approval } from '../../api.ts';
 import { SessionKeyContext, type StudioProps } from '../../extension.ts';
+import { errMsg, plural } from '../../format.ts';
 import { VersionMark } from '../../StatusIcon.tsx';
 import { ActionMenu, Badge, Button, Card, MenuItem } from '../../ui/index.ts';
 import { ContentState, useContent } from '../../useContent.tsx';
@@ -10,84 +11,46 @@ import { formatMockupReview, loadDraftComments, parseMockupReview, saveDraftComm
 
 const MOCKUP_KIND = 'mockup.html';
 const TITLE_RE = /<title[^>]*>([\s\S]*?)<\/title>/i;
-
 const VIEWPORT_ICONS: ReadonlyArray<readonly [ViewportMode, string, string]> = [
   ['desktop', 'Desktop', 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5zM8 20h8M12 16v4'],
   ['tablet', 'Tablet', 'M6 3h12a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 17h.01'],
   ['mobile', 'Mobile', 'M8 3h8a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zM12 17h.01'],
 ];
-
 const STANDING_LABELS: Record<string, string> = {
-  draft: 'Draft',
-  proposed: 'Waiting on you',
-  changes_requested: 'Changes requested',
-  approved: 'Approved',
+  draft: 'Draft', proposed: 'Waiting on you', changes_requested: 'Changes requested', approved: 'Approved',
 };
-
-const titleOf = (html: string | undefined, fallback = 'UI mockup') => {
-  const m = html ? TITLE_RE.exec(html) : null;
-  return m?.[1]?.replace(/\s+/g, ' ').trim() || fallback;
-};
-
-const defaultViewport = (): ViewportMode =>
-  typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 640 ? 'mobile' : 'desktop';
-
-const defaultTheme = (): ThemeMode => {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') return 'dark';
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark';
-  return 'light';
-};
-
 const TOOL_BTN = 'focus-ring inline-flex h-9 w-9 flex-none cursor-pointer items-center justify-center rounded-[8px] border transition sm:h-8 sm:w-8';
+const SUN_PATH = 'M12 3v2M12 19v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M3 12h2M19 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z';
+const MOON_PATH = 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z';
 
-function ToolIcon({ d }: { d: string }) {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d={d} />
-    </svg>
-  );
-}
+const titleOf = (html: string | undefined, fallback = 'UI mockup') => (html && TITLE_RE.exec(html)?.[1]?.replace(/\s+/g, ' ').trim()) || fallback;
+const defaultViewport = (): ViewportMode => (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 640 ? 'mobile' : 'desktop');
+const defaultTheme = (): ThemeMode =>
+  (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') || (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches)
+    ? 'dark' : 'light';
 
-function ViewportThemeControls({
-  viewport,
-  theme,
-  onViewport,
-  onTheme,
-}: {
-  viewport: ViewportMode;
-  theme: ThemeMode;
-  onViewport: (v: ViewportMode) => void;
-  onTheme: (t: ThemeMode) => void;
+const ToolIcon = ({ d }: { d: string }) => (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+);
+
+function ViewportThemeControls({ viewport, theme, onViewport, onTheme }: {
+  viewport: ViewportMode; theme: ThemeMode; onViewport: (v: ViewportMode) => void; onTheme: (t: ThemeMode) => void;
 }) {
   const nextTheme: ThemeMode = theme === 'dark' ? 'light' : 'dark';
   return (
     <>
       <div role="group" aria-label="Viewport" className="inline-flex flex-none items-center gap-0.5 rounded-[10px] border border-line bg-soft p-[2px]">
-        {VIEWPORT_ICONS.map(([v, label, d]) => {
-          const active = viewport === v;
-          return (
-            <button
-              key={v}
-              type="button"
-              aria-label={label}
-              aria-pressed={active}
-              title={label}
-              onClick={() => onViewport(v)}
-              className={`focus-ring inline-flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-[7px] border-0 transition sm:h-7 sm:w-7 ${active ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted hover:text-ink'}`}
-            >
-              <ToolIcon d={d} />
-            </button>
-          );
-        })}
+        {VIEWPORT_ICONS.map(([v, label, d]) => (
+          <button
+            key={v} type="button" aria-label={label} aria-pressed={viewport === v} title={label} onClick={() => onViewport(v)}
+            className={`focus-ring inline-flex h-8 w-8 flex-none cursor-pointer items-center justify-center rounded-[7px] border-0 transition sm:h-7 sm:w-7 ${viewport === v ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted hover:text-ink'}`}
+          >
+            <ToolIcon d={d} />
+          </button>
+        ))}
       </div>
-      <button
-        type="button"
-        aria-label={`Switch to ${nextTheme} theme`}
-        title={`Switch to ${nextTheme} theme`}
-        onClick={() => onTheme(nextTheme)}
-        className={`${TOOL_BTN} border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink`}
-      >
-        <ToolIcon d={theme === 'dark' ? 'M12 3v2M12 19v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M3 12h2M19 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z' : 'M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z'} />
+      <button type="button" aria-label={`Switch to ${nextTheme} theme`} title={`Switch to ${nextTheme} theme`} onClick={() => onTheme(nextTheme)} className={`${TOOL_BTN} border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink`}>
+        <ToolIcon d={theme === 'dark' ? SUN_PATH : MOON_PATH} />
       </button>
     </>
   );
@@ -122,15 +85,13 @@ export function ApprovedMockup({ approval }: { approval: { version: number; hash
 
 /** Renders a mockup.changes artifact showing the reviewer note and pinned element comments. */
 export function ChangesRequestedCard({ content }: { content: string }) {
-  let note: string;
+  let note = content;
   let version: number | undefined;
   try {
     const parsed = JSON.parse(content) as { note?: string; version?: number };
     note = parsed.note ?? '';
     version = parsed.version;
-  } catch {
-    note = content;
-  }
+  } catch { /* raw text note */ }
   const { note: prose, comments } = parseMockupReview(note);
   return (
     <Card className="flex flex-col gap-2.5">
@@ -155,49 +116,16 @@ export function ChangesRequestedCard({ content }: { content: string }) {
 
 function CommentComposer({ picked, onAdd, onCancel }: { picked: PickedElement; onAdd: (body: string) => void; onCancel: () => void }) {
   const [body, setBody] = useState('');
-  const submit = () => {
-    if (!body.trim()) return;
-    onAdd(body.trim());
-    setBody('');
-  };
+  const submit = () => { if (body.trim()) { onAdd(body.trim()); setBody(''); } };
   return (
     <div className="flex flex-col gap-2 rounded-[22px] border border-accent/40 bg-surface p-3.5 shadow-card">
       <span className="truncate font-mono text-xs font-semibold text-accent-ink">Pin on {picked.label}</span>
       {picked.snippet && <p className="m-0 truncate text-xs text-muted">“{picked.snippet}”</p>}
-      <textarea
-        autoFocus
-        rows={2}
-        value={body}
-        onChange={(e) => setBody(e.target.value)}
-        placeholder="What should change here?"
-        className="focus-ring rounded-lg border border-line bg-soft px-2.5 py-1.5 text-sm text-ink"
-      />
+      <textarea autoFocus rows={2} value={body} onChange={(e) => setBody(e.target.value)} placeholder="What should change here?" className="focus-ring rounded-lg border border-line bg-soft px-2.5 py-1.5 text-sm text-ink" />
       <div className="flex justify-end gap-1.5">
         <Button size="sm" onClick={onCancel}>Cancel</Button>
         <Button size="sm" variant="primary" disabled={!body.trim()} onClick={submit}>Add comment</Button>
       </div>
-    </div>
-  );
-}
-
-function DraftCommentPills({ comments, onRemove }: { comments: ReviewComment[]; onRemove: (id: string) => void }) {
-  if (!comments.length) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {comments.map((c) => (
-        <span key={c.id} className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-ink shadow-card">
-          <strong className="font-mono font-semibold text-accent-ink">{c.label}</strong>
-          <span className="max-w-52 truncate text-ink-2" title={c.body}>{c.body}</span>
-          <button
-            type="button"
-            aria-label={`Remove comment on ${c.label}`}
-            onClick={() => onRemove(c.id)}
-            className="cursor-pointer border-0 bg-transparent p-0 text-muted hover:text-ink"
-          >
-            ×
-          </button>
-        </span>
-      ))}
     </div>
   );
 }
@@ -209,24 +137,9 @@ function approvalCopy(proposal: Approval | undefined, versionLabel: string, stan
   return { headline: `${versionLabel} — ${STANDING_LABELS[standing] ?? standing}`, detail: 'Send a message in chat to iterate.' };
 }
 
-function ApprovalBar({
-  proposal,
-  versionLabel,
-  standing,
-  running,
-  comments,
-  sessionKey,
-  decided,
-  onClearComments,
-}: {
-  proposal: Approval | undefined;
-  versionLabel: string;
-  standing: string;
-  running: boolean;
-  comments: ReviewComment[];
-  sessionKey: string;
-  decided: (id: string) => void;
-  onClearComments: () => void;
+function ApprovalBar({ proposal, versionLabel, standing, running, comments, sessionKey, decided, onClearComments }: {
+  proposal: Approval | undefined; versionLabel: string; standing: string; running: boolean;
+  comments: ReviewComment[]; sessionKey: string; decided: (id: string) => void; onClearComments: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const [note, setNote] = useState('');
@@ -239,26 +152,21 @@ function ApprovalBar({
     setBusy(decision);
     try {
       const reason = decision === 'reject' ? formatMockupReview(note, comments) : undefined;
-      const ok = await decideApproval(sessionKey, proposal.id, decision, reason);
-      if (!ok) {
+      if (!(await decideApproval(sessionKey, proposal.id, decision, reason))) {
         setErr('This proposal is no longer waiting on you.');
         return;
       }
-      if (decision === 'reject') {
-        onClearComments();
-        setNote('');
-        setAsking(false);
-      }
+      if (decision === 'reject') { onClearComments(); setNote(''); setAsking(false); }
       decided(proposal.id);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      setErr(errMsg(e));
     } finally {
       setBusy(null);
     }
   };
 
   const copy = approvalCopy(proposal, versionLabel, standing, running);
-  const sendLabel = comments.length ? `Send ${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}` : 'Send request';
+  const sendLabel = comments.length ? `Send ${plural(comments.length, 'comment')}` : 'Send request';
 
   return (
     <div className="flex flex-none flex-col gap-2 rounded-2xl border border-line bg-surface px-3 py-2 shadow-card sm:px-3.5 sm:py-2.5">
@@ -281,9 +189,7 @@ function ApprovalBar({
       {asking && proposal && (
         <div className="flex flex-col gap-2 border-t border-line pt-2.5">
           <textarea
-            rows={2}
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
+            rows={2} value={note} onChange={(e) => setNote(e.target.value)}
             placeholder={comments.length ? 'Optional overall note to send with your pinned comments…' : 'Describe what should change in the next revision…'}
             className="focus-ring rounded-lg border border-line bg-soft px-2.5 py-1.5 text-sm text-ink"
           />
@@ -301,135 +207,19 @@ function ApprovalBar({
 }
 
 function downloadHtmlFile(html: string, version: number): void {
-  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${titleOf(html, 'mockup').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-v${version}.html`;
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), {
+    href: url,
+    download: `${titleOf(html, 'mockup').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-v${version}.html`,
+  });
   a.click();
   URL.revokeObjectURL(url);
-}
-
-function StudioToolbar({
-  items,
-  activeVersion,
-  newestVersion,
-  viewport,
-  theme,
-  commentMode,
-  showSource,
-  copied,
-  onPickVersion,
-  onFollowNewest,
-  onViewport,
-  onTheme,
-  onToggleComment,
-  onToggleSource,
-  onCopy,
-  onDownload,
-}: {
-  items: VersionItem[];
-  activeVersion: number;
-  newestVersion: number;
-  viewport: ViewportMode;
-  theme: ThemeMode;
-  commentMode: boolean;
-  showSource: boolean;
-  copied: boolean;
-  onPickVersion: (n: number) => void;
-  onFollowNewest: () => void;
-  onViewport: (v: ViewportMode) => void;
-  onTheme: (t: ThemeMode) => void;
-  onToggleComment: () => void;
-  onToggleSource: () => void;
-  onCopy: () => void;
-  onDownload: () => void;
-}) {
-  const toggleCls = (active: boolean) =>
-    `${TOOL_BTN} ${active ? 'border-accent bg-soft text-accent-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink'}`;
-
-  return (
-    <div className="flex flex-none flex-wrap items-center justify-between gap-1.5 sm:gap-2">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <VersionMenu name="Version" items={items} value={activeVersion} onPick={onPickVersion} />
-        {activeVersion !== newestVersion && <FollowNewest onClick={onFollowNewest} />}
-      </div>
-      <div className="flex flex-none items-center gap-1.5">
-        <ViewportThemeControls viewport={viewport} theme={theme} onViewport={onViewport} onTheme={onTheme} />
-        <button
-          type="button"
-          aria-label={commentMode ? 'Commenting' : 'Comment'}
-          aria-pressed={commentMode}
-          title={commentMode ? 'Exit comment mode' : 'Pin comments on elements'}
-          onClick={onToggleComment}
-          className={toggleCls(commentMode)}
-        >
-          <ToolIcon d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8zM9 12h6M12 9v6" />
-        </button>
-        {copied && <span role="status" className="text-[11px] font-medium text-accent-ink">Copied</span>}
-        <ActionMenu label="Mockup actions" widthClass="min-w-40">
-          <MenuItem onSelect={onToggleSource}>{showSource ? 'Show preview' : 'View HTML'}</MenuItem>
-          <MenuItem onSelect={onCopy}>{copied ? 'Copied HTML' : 'Copy HTML'}</MenuItem>
-          <MenuItem onSelect={onDownload}>Download HTML</MenuItem>
-        </ActionMenu>
-      </div>
-    </div>
-  );
-}
-
-function StudioCanvas({
-  html,
-  version,
-  loaded,
-  showSource,
-  viewport,
-  theme,
-  commentMode,
-  onPick,
-}: {
-  html: string | undefined;
-  version: number;
-  loaded: ReturnType<typeof useContent>;
-  showSource: boolean;
-  viewport: ViewportMode;
-  theme: ThemeMode;
-  commentMode: boolean;
-  onPick: (el: PickedElement) => void;
-}) {
-  if (html === undefined) return <ContentState what={`v${version}`} {...loaded} />;
-  if (showSource) {
-    return <pre className="m-0 overflow-x-auto rounded-[22px] border border-line bg-surface p-4 font-mono text-xs leading-relaxed text-ink shadow-card">{html}</pre>;
-  }
-  return <MockupFrame html={html} title={titleOf(html, `Mockup v${version}`)} viewport={viewport} theme={theme} commentMode={commentMode} onPick={onPick} minHeight={320} />;
-}
-
-function EmptyStudio({ running, activity }: { running: boolean; activity: string }) {
-  return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <p className="m-0 text-sm font-medium text-ink">{running ? (activity || 'Designing your mockup…') : 'No mockup version yet'}</p>
-      <p className="m-0 max-w-sm text-xs text-muted">
-        Once the agent writes <code className="font-mono">artifacts/mockup.html</code> and submits it, the live interactive preview appears here.
-      </p>
-    </div>
-  );
-}
-
-function CommentHintBar({ onGeneralNote }: { onGeneralNote: () => void }) {
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-soft px-3 py-1.5 text-xs text-ink-2">
-      <span>Click any element in the mockup to pin a comment.</span>
-      <button type="button" onClick={onGeneralNote} className="cursor-pointer border-0 bg-transparent font-medium text-accent-ink hover:underline">
-        Add general note
-      </button>
-    </div>
-  );
 }
 
 function useDraftComments(sessionKey: string, version: number): [ReviewComment[], (next: ReviewComment[]) => void] {
   const key = `${sessionKey}:${version}`;
   const [state, setState] = useState<{ key: string; items: ReviewComment[] }>(() => ({
-    key,
-    items: version ? loadDraftComments(sessionKey, version) : [],
+    key, items: version ? loadDraftComments(sessionKey, version) : [],
   }));
   let items = state.items;
   if (state.key !== key) {
@@ -447,6 +237,73 @@ function useDraftComments(sessionKey: string, version: number): [ReviewComment[]
 const findProposal = (approvals: Approval[], version: number) =>
   approvals.find((a) => a.tool === 'propose_mockup' && Number((a.args as { version?: unknown })?.version) === version);
 
+function StudioToolbar({ items, activeVersion, newestVersion, viewport, theme, commentMode, showSource, copied, onPickVersion, onFollowNewest, onViewport, onTheme, onToggleComment, onToggleSource, onCopy, onDownload }: {
+  items: VersionItem[]; activeVersion: number; newestVersion: number; viewport: ViewportMode; theme: ThemeMode;
+  commentMode: boolean; showSource: boolean; copied: boolean;
+  onPickVersion: (n: number) => void; onFollowNewest: () => void; onViewport: (v: ViewportMode) => void; onTheme: (t: ThemeMode) => void;
+  onToggleComment: () => void; onToggleSource: () => void; onCopy: () => void; onDownload: () => void;
+}) {
+  return (
+    <div className="flex flex-none flex-wrap items-center justify-between gap-1.5 sm:gap-2">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <VersionMenu name="Version" items={items} value={activeVersion} onPick={onPickVersion} />
+        {activeVersion !== newestVersion && <FollowNewest onClick={onFollowNewest} />}
+      </div>
+      <div className="flex flex-none items-center gap-1.5">
+        <ViewportThemeControls viewport={viewport} theme={theme} onViewport={onViewport} onTheme={onTheme} />
+        <button
+          type="button" aria-label={commentMode ? 'Commenting' : 'Comment'} aria-pressed={commentMode}
+          title={commentMode ? 'Exit comment mode' : 'Pin comments on elements'} onClick={onToggleComment}
+          className={`${TOOL_BTN} ${commentMode ? 'border-accent bg-soft text-accent-ink' : 'border-line bg-surface text-ink-2 hover:bg-soft hover:text-ink'}`}
+        >
+          <ToolIcon d="M21 12a8 8 0 0 1-8 8H5l-2 2V12a8 8 0 0 1 8-8h2a8 8 0 0 1 8 8zM9 12h6M12 9v6" />
+        </button>
+        {copied && <span role="status" className="text-[11px] font-medium text-accent-ink">Copied</span>}
+        <ActionMenu label="Mockup actions" widthClass="min-w-40">
+          <MenuItem onSelect={onToggleSource}>{showSource ? 'Show preview' : 'View HTML'}</MenuItem>
+          <MenuItem onSelect={onCopy}>{copied ? 'Copied HTML' : 'Copy HTML'}</MenuItem>
+          <MenuItem onSelect={onDownload}>Download HTML</MenuItem>
+        </ActionMenu>
+      </div>
+    </div>
+  );
+}
+
+function StudioCanvas({ html, version, loaded, showSource, viewport, theme, commentMode, onPick }: {
+  html: string | undefined; version: number; loaded: ReturnType<typeof useContent>; showSource: boolean;
+  viewport: ViewportMode; theme: ThemeMode; commentMode: boolean; onPick: (el: PickedElement) => void;
+}) {
+  if (html === undefined) return <ContentState what={`v${version}`} {...loaded} />;
+  if (showSource) return <pre className="m-0 overflow-x-auto rounded-[22px] border border-line bg-surface p-4 font-mono text-xs leading-relaxed text-ink shadow-card">{html}</pre>;
+  return <MockupFrame html={html} title={titleOf(html, `Mockup v${version}`)} viewport={viewport} theme={theme} commentMode={commentMode} onPick={onPick} minHeight={320} />;
+}
+
+function EmptyStudio({ running, activity }: { running: boolean; activity: string }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
+      <p className="m-0 text-sm font-medium text-ink">{running ? (activity || 'Designing your mockup…') : 'No mockup version yet'}</p>
+      <p className="m-0 max-w-sm text-xs text-muted">
+        Once the agent writes <code className="font-mono">artifacts/mockup.html</code> and submits it, the live interactive preview appears here.
+      </p>
+    </div>
+  );
+}
+
+function DraftCommentPills({ comments, onRemove }: { comments: ReviewComment[]; onRemove: (id: string) => void }) {
+  if (!comments.length) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {comments.map((c) => (
+        <span key={c.id} className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-1 text-xs text-ink shadow-card">
+          <strong className="font-mono font-semibold text-accent-ink">{c.label}</strong>
+          <span className="max-w-52 truncate text-ink-2" title={c.body}>{c.body}</span>
+          <button type="button" aria-label={`Remove comment on ${c.label}`} onClick={() => onRemove(c.id)} className="cursor-pointer border-0 bg-transparent p-0 text-muted hover:text-ink">×</button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 /** Interactive split-pane Mockup Studio rendered beside the chat transcript for mockups:* sessions. */
 export function MockupStudio({ sessionKey, artifacts, approvals, running, decided, activity, stand }: StudioProps) {
   const versions = useMemo(() => artifacts.filter((a) => a.kind === MOCKUP_KIND).sort((a, b) => a.version - b.version), [artifacts]);
@@ -463,7 +320,6 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
 
   const viewingNewest = active !== undefined && active.version === newest?.version;
   const [comments, updateComments] = useDraftComments(sessionKey, newest?.version ?? 0);
-
   const ownContent = viewingNewest ? active.content : undefined;
   const loaded = useContent(sessionKey, ownContent !== undefined ? undefined : active);
   const html = ownContent ?? loaded.content;
@@ -471,12 +327,10 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
   if (!active || !newest) return <EmptyStudio running={running} activity={activity} />;
 
   const activeCommentMode = viewingNewest && commentMode;
-  const proposal = findProposal(approvals, newest.version);
   const items: VersionItem[] = versions.map((v) => {
     const s = stand(v);
     return { id: v.version, short: `v${v.version}`, mark: s?.mark ?? 'draft', status: s?.status ?? 'Draft' };
   });
-
   const handleCopy = async () => {
     if (!html) return;
     await navigator.clipboard?.writeText(html).catch(() => undefined);
@@ -487,44 +341,28 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5 sm:gap-3 sm:p-4">
       <StudioToolbar
-        items={items}
-        activeVersion={active.version}
-        newestVersion={newest.version}
-        viewport={viewport}
-        theme={theme}
-        commentMode={activeCommentMode}
-        showSource={showSource}
-        copied={copied}
-        onPickVersion={(n) => {
-          setPicked(null);
-          setSelectedVer(n === newest.version ? undefined : n);
-        }}
-        onFollowNewest={() => {
-          setPicked(null);
-          setSelectedVer(undefined);
-        }}
-        onViewport={setViewport}
-        onTheme={setTheme}
-        onToggleComment={() => {
-          if (!viewingNewest) setSelectedVer(undefined);
-          setShowSource(false);
-          setCommentMode(!activeCommentMode);
-        }}
+        items={items} activeVersion={active.version} newestVersion={newest.version}
+        viewport={viewport} theme={theme} commentMode={activeCommentMode} showSource={showSource} copied={copied}
+        onPickVersion={(n) => { setPicked(null); setSelectedVer(n === newest.version ? undefined : n); }}
+        onFollowNewest={() => { setPicked(null); setSelectedVer(undefined); }}
+        onViewport={setViewport} onTheme={setTheme}
+        onToggleComment={() => { if (!viewingNewest) setSelectedVer(undefined); setShowSource(false); setCommentMode(!activeCommentMode); }}
         onToggleSource={() => { setCommentMode(false); setShowSource((v) => !v); }}
         onCopy={() => void handleCopy()}
         onDownload={() => html && downloadHtmlFile(html, active.version)}
       />
 
-      {activeCommentMode && !picked && <CommentHintBar onGeneralNote={() => setPicked({ anchor: 'page', label: 'Whole page' })} />}
+      {activeCommentMode && !picked && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/30 bg-soft px-3 py-1.5 text-xs text-ink-2">
+          <span>Click any element in the mockup to pin a comment.</span>
+          <button type="button" onClick={() => setPicked({ anchor: 'page', label: 'Whole page' })} className="cursor-pointer border-0 bg-transparent font-medium text-accent-ink hover:underline">Add general note</button>
+        </div>
+      )}
 
       {viewingNewest && picked && (
         <CommentComposer
-          picked={picked}
-          onCancel={() => setPicked(null)}
-          onAdd={(body) => {
-            updateComments([...comments, { id: `${Date.now()}-${comments.length}`, anchor: picked.anchor, label: picked.label, snippet: picked.snippet, body }]);
-            setPicked(null);
-          }}
+          picked={picked} onCancel={() => setPicked(null)}
+          onAdd={(body) => { updateComments([...comments, { id: `${Date.now()}-${comments.length}`, anchor: picked.anchor, label: picked.label, snippet: picked.snippet, body }]); setPicked(null); }}
         />
       )}
 
@@ -535,14 +373,8 @@ export function MockupStudio({ sessionKey, artifacts, approvals, running, decide
       </div>
 
       <ApprovalBar
-        proposal={proposal}
-        versionLabel={`v${newest.version}`}
-        standing={stand(newest)?.state ?? 'draft'}
-        running={running}
-        comments={comments}
-        sessionKey={sessionKey}
-        decided={decided}
-        onClearComments={() => updateComments([])}
+        proposal={findProposal(approvals, newest.version)} versionLabel={`v${newest.version}`} standing={stand(newest)?.state ?? 'draft'}
+        running={running} comments={comments} sessionKey={sessionKey} decided={decided} onClearComments={() => updateComments([])}
       />
     </div>
   );

@@ -1,33 +1,14 @@
-import { apiFetch, json, listAll, startSession, type Approval, type SealedArtifact } from '../../api.ts';
+import { createClient, listAll, startSession, type Approval, type SealedArtifact } from '../../api.ts';
 import type { Marking, StandOf } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
 import type { Mark as RowMark } from '../../StatusIcon.tsx';
 
+const api = createClient('apps/mockups');
+
 export type MockupVersionStatus = 'draft' | 'proposed' | 'approved' | 'changes_requested';
-
-export type MockupVersion = {
-  version: number;
-  status: MockupVersionStatus;
-};
-
-export type MockupRecord = {
-  key: string;
-  title: string;
-  draft?: number;
-  proposed?: number;
-  approved?: number;
-  changesRequested?: number;
-  pendingApproval: boolean;
-};
-
-export type MockupRowItem = {
-  key: string;
-  name: string;
-  version?: number;
-  mark: RowMark;
-  status: string;
-  approved: boolean;
-};
+export type MockupVersion = { version: number; status: MockupVersionStatus };
+export type MockupRecord = { key: string; title: string; draft?: number; proposed?: number; approved?: number; changesRequested?: number; pendingApproval: boolean };
+export type MockupRowItem = { key: string; name: string; version?: number; mark: RowMark; status: string; approved: boolean };
 
 const MARKS: Record<MockupVersionStatus, Marking & { state: string }> = {
   approved: { mark: 'ok', status: 'Approved', state: 'approved' },
@@ -39,8 +20,7 @@ const MARKS: Record<MockupVersionStatus, Marking & { state: string }> = {
 /** Fetches all active Mockup Studio session summaries from the mockups app. */
 export async function mockupRecords(): Promise<ReadonlyMap<string, MockupRecord>> {
   try {
-    const items = await listAll<MockupRecord>('apps/mockups/mockups', 'mockups');
-    return new Map(items.map((m) => [m.key, m]));
+    return new Map((await listAll<MockupRecord>('apps/mockups/mockups', 'mockups')).map((m) => [m.key, m]));
   } catch {
     return new Map();
   }
@@ -49,7 +29,7 @@ export async function mockupRecords(): Promise<ReadonlyMap<string, MockupRecord>
 /** Fetches per-version standing for one Mockup Studio session. */
 export async function mockupVersions(sessionKey: string): Promise<ReadonlyMap<number, MockupVersionStatus> | undefined> {
   try {
-    const res = await json<{ versions?: MockupVersion[] }>(await apiFetch(`apps/mockups/mockups/${encodeURIComponent(sessionKey)}`));
+    const res = await api.get<{ versions?: MockupVersion[] }>(`/mockups/${encodeURIComponent(sessionKey)}`);
     return new Map((res.versions ?? []).map((v) => [v.version, v.status]));
   } catch {
     return undefined;
@@ -60,8 +40,7 @@ export async function mockupVersions(sessionKey: string): Promise<ReadonlyMap<nu
 export function standOf(versions: ReadonlyMap<number, MockupVersionStatus>): StandOf {
   return (a: SealedArtifact, approvals: Approval[]) => {
     const pending = approvals.some((p) => p.tool === 'propose_mockup' && Number((p.args as { version?: unknown })?.version) === a.version);
-    const status: MockupVersionStatus = pending ? 'proposed' : (versions.get(a.version) ?? 'draft');
-    return MARKS[status];
+    return MARKS[pending ? 'proposed' : (versions.get(a.version) ?? 'draft')];
   };
 }
 
@@ -83,6 +62,5 @@ export function mockupRowOf(row: Row, rec: MockupRecord | undefined): MockupRowI
   return { key: row.key, name, version, mark: 'draft', status: row.state === 'running' ? 'Drafting' : 'Draft', approved: false };
 }
 
-export function mockupRows(rows: Row[], records: ReadonlyMap<string, MockupRecord>): MockupRowItem[] {
-  return rows.filter((r) => r.state !== 'archived' && (r.key.startsWith('mockups:') || records.has(r.key))).map((r) => mockupRowOf(r, records.get(r.key)));
-}
+export const mockupRows = (rows: Row[], records: ReadonlyMap<string, MockupRecord>): MockupRowItem[] =>
+  rows.filter((r) => r.state !== 'archived' && (r.key.startsWith('mockups:') || records.has(r.key))).map((r) => mockupRowOf(r, records.get(r.key)));

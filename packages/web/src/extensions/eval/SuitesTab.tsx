@@ -1,4 +1,5 @@
 import { useState, type SubmitEvent } from 'react';
+import { errMsg } from '../../format.ts';
 import { Button, Card, EmptyState, Field, ListCard, Segmented, Select, StatusStrip, Textarea } from '../../ui/index.ts';
 import { createSuite, splitModel, startMatrix, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite, type EvalTrack } from './api.ts';
 import { passRateOf, runsForSuite, subjectModel, trackLabel } from './format.ts';
@@ -8,11 +9,8 @@ import { AgentEnvFields, pickPinnedDataset, TrackDatasetFields } from './ui.tsx'
 /** Authoritative default agent for a suite: newest run's `subject.agent` when present, else suite name with `-core` stripped. */
 export function defaultSuiteAgent(suite?: EvalSuite, runs?: EvalRun[], override?: string): string {
   if (override) return override;
-  if (suite && runs?.length) {
-    const recent = runsForSuite(runs, suite).find((r) => typeof r.subject.agent === 'string' && r.subject.agent.trim());
-    if (recent && typeof recent.subject.agent === 'string') return recent.subject.agent;
-  }
-  return suite?.name.replace(/-core$/, '') ?? 'quack';
+  const recent = suite && runs?.length ? runsForSuite(runs, suite).find((r) => typeof r.subject.agent === 'string' && r.subject.agent.trim()) : undefined;
+  return (typeof recent?.subject.agent === 'string' ? recent.subject.agent : undefined) ?? suite?.name.replace(/-core$/, '') ?? 'quack';
 }
 
 export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: initialAgent, artifactKind: initialKind, onLaunched, onCancel, setError }: {
@@ -29,40 +27,26 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
   const [busy, setBusy] = useState(false);
 
   if (!suite) return null;
-
-  const pickSuite = (nextId: string) => {
-    setSuiteId(nextId);
-    if (!agentEdited) setAgent(defaultSuiteAgent(suites.find((s) => s.id === nextId), runs, initialAgent));
-  };
   const toggle = (key: string) => setPicked((cur) => (cur.includes(key) ? cur.filter((x) => x !== key) : [...cur, key]));
   const armCount = picked.length * (suite.track === 'agent' && promptB.trim() ? 2 : 1);
 
   const launch = async (e: SubmitEvent) => {
     e.preventDefault();
     if (!picked.length) return setError('Select at least one model for the matrix run.');
-    const targetAgent = agent.trim();
-    const targetKind = artifactKind.trim();
+    const [targetAgent, targetKind] = [agent.trim(), artifactKind.trim()];
     if (suite.track === 'agent' && !targetAgent) return setError('Agent name is required.');
     if (suite.track === 'judge' && !targetKind) return setError('Judge kind is required.');
     setBusy(true);
     try {
-      const arms = picked.flatMap((key): Array<{ label: string; subject: Record<string, unknown> }> => {
+      const arms = picked.flatMap<{ label: string; subject: Record<string, unknown> }>((key) => {
         const m = splitModel(key)!;
-        if (suite.track === 'judge') {
-          return [{ label: m.modelId, subject: { track: 'judge', artifactKind: targetKind, judgeModel: m, decisionModel: null } }];
-        }
+        if (suite.track === 'judge') return [{ label: m.modelId, subject: { track: 'judge', artifactKind: targetKind, judgeModel: m, decisionModel: null } }];
         const base = { label: m.modelId, subject: { track: 'agent', agent: targetAgent, model: m } };
-        return promptB.trim()
-          ? [base, { label: `${m.modelId} (prompt B)`, subject: { track: 'agent', agent: targetAgent, model: m, promptOverride: promptB } }]
-          : [base];
+        return promptB.trim() ? [base, { label: `${m.modelId} (prompt B)`, subject: { track: 'agent', agent: targetAgent, model: m, promptOverride: promptB } }] : [base];
       });
       await startMatrix({ suiteId: suite.id, namePrefix: suite.name, arms });
       onLaunched();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+    } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
 
   return (
@@ -71,7 +55,7 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[14.5px] font-semibold text-ink">Model / Prompt A/B Matrix</span>
           {!defaultSuiteId && (
-            <Select value={suite.id} onChange={(e) => pickSuite(e.target.value)} aria-label="Matrix suite">
+            <Select value={suite.id} onChange={(e) => { setSuiteId(e.target.value); if (!agentEdited) setAgent(defaultSuiteAgent(suites.find((s) => s.id === e.target.value), runs, initialAgent)); }} aria-label="Matrix suite">
               {suites.map((s) => <option key={s.id} value={s.id}>{s.name} ({trackLabel(s.track)})</option>)}
             </Select>
           )}
@@ -96,22 +80,12 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
             );
           })}
         </div>
-        {suite.track === 'agent' && (
-          <Textarea
-            rows={2}
-            value={promptB}
-            onChange={(e) => setPromptB(e.target.value)}
-            placeholder="Optional Prompt B override (queues default + Prompt B per model)"
-            className="w-full font-mono text-xs"
-          />
-        )}
+        {suite.track === 'agent' && <Textarea rows={2} value={promptB} onChange={(e) => setPromptB(e.target.value)} placeholder="Optional Prompt B override (queues default + Prompt B per model)" className="w-full font-mono text-xs" />}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-muted">Drains one model before swapping to the next.</span>
           <div className="flex items-center gap-2">
             <Button onClick={onCancel}>Close</Button>
-            <Button type="submit" variant="primary" disabled={busy}>
-              {busy ? 'Queueing…' : `Run matrix (${armCount})`}
-            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Queueing…' : `Run matrix (${armCount})`}</Button>
           </div>
         </div>
       </form>
@@ -144,13 +118,8 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
         name: name.trim(), track, datasetId: chosenDs, defaultRepeat: Number(repeat) || 1,
         ...(track === 'agent' && { environment: { networkMode, ...(sleeperMode && { sleeperMode }), ...(timeoutMs && { timeoutMs }) } }),
       });
-      setName('');
-      onCreated();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
+      setName(''); onCreated();
+    } catch (err) { setError(errMsg(err)); } finally { setBusy(false); }
   };
 
   return (
@@ -160,13 +129,9 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
         <TrackDatasetFields track={track} onTrack={setTrack} datasetId={chosenDs} onDataset={setDatasetId} matching={matching} />
         <div className="grid grid-cols-2 gap-2.5">
           <Field label="Repeats" type="number" min={1} value={repeat} onChange={(e) => setRepeat(e.target.value)} aria-label="Default repeats" />
-          {track === 'agent' && (
-            <Field label="Timeout (min)" type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" />
-          )}
+          {track === 'agent' && <Field label="Timeout (min)" type="number" min={1} max={240} value={timeoutMin} onChange={(e) => setTimeoutMin(e.target.value)} aria-label="Timeout (min)" />}
         </div>
-        {track === 'agent' && (
-          <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />
-        )}
+        {track === 'agent' && <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />}
         <div className="flex justify-end gap-2 sm:col-span-2">
           <Button onClick={onCancel}>Cancel</Button>
           <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Creating…' : 'Create suite'}</Button>
@@ -179,73 +144,51 @@ export function CreateSuiteForm({ datasets, onCreated, onCancel, setError }: {
 const NON_EVAL_MODEL_RE = /(embed|asr|diariz|whisper|transcrib)/i;
 
 function activeModelIdsForTrack(models: DeploymentModelRow[], track: EvalTrack): Set<string> | undefined {
-  if (!models.length) return undefined;
   const ids = models
-    .filter((m) => {
-      if (NON_EVAL_MODEL_RE.test(m.modelId)) return false;
-      if (track === 'agent' && (m.provider === 'clef' || m.api === 'systemone' || /^clef\b/i.test(m.modelId))) return false;
-      return true;
-    })
+    .filter((m) => !NON_EVAL_MODEL_RE.test(m.modelId) && !(track === 'agent' && (m.provider === 'clef' || m.api === 'systemone' || /^clef\b/i.test(m.modelId))))
     .map((m) => m.modelId);
   return ids.length > 0 ? new Set(ids) : undefined;
 }
 
-function runModelId(subject: Record<string, unknown> | undefined): string | undefined {
-  if (!subject) return undefined;
+const runModelId = (subject?: Record<string, unknown>) => {
   const pick = (v: unknown) => (v && typeof v === 'object' && typeof (v as { modelId?: unknown }).modelId === 'string' ? (v as { modelId: string }).modelId : undefined);
-  return pick(subject.model) ?? pick(subject.judgeModel);
-}
+  return subject ? (pick(subject.model) ?? pick(subject.judgeModel)) : undefined;
+};
 
-/** Picks the best current completed run among active hosted models (falling back to newest). */
 function standingRun(runs: EvalRun[], latestVer: number): EvalRun | undefined {
   const completed = runs.filter((r) => r.status === 'completed');
   if (!completed.length) return undefined;
   const current = completed.filter((r) => r.datasetVersion >= latestVer);
-  const pool = current.length > 0 ? current : completed;
-  return [...pool].sort((a, b) => {
-    const rateDiff = (b.summary ? passRateOf(b.summary) : -1) - (a.summary ? passRateOf(a.summary) : -1);
-    if (rateDiff !== 0) return rateDiff;
-    const scoreDiff = (b.summary?.meanScore ?? -1) - (a.summary?.meanScore ?? -1);
-    if (scoreDiff !== 0) return scoreDiff;
-    return Number(Boolean(b.isBaseline)) - Number(Boolean(a.isBaseline));
-  })[0];
-}
-
-function suiteCoverage(modelsCurrent: number, expectedModels: number): string {
-  return expectedModels > 0 ? `${modelsCurrent}/${expectedModels} models` : `${modelsCurrent} models`;
+  return [...(current.length > 0 ? current : completed)].sort((a, b) =>
+    ((b.summary ? passRateOf(b.summary) : -1) - (a.summary ? passRateOf(a.summary) : -1))
+    || ((b.summary?.meanScore ?? -1) - (a.summary?.meanScore ?? -1))
+    || (Number(Boolean(b.isBaseline)) - Number(Boolean(a.isBaseline))),
+  )[0];
 }
 
 export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpen, onRerunStale }: {
-  suites: EvalSuite[];
-  runs: EvalRun[];
-  datasets?: Dataset[];
-  models?: DeploymentModelRow[];
-  onOpen: (suiteId: string) => void;
-  onRerunStale?: () => void;
+  suites: EvalSuite[]; runs: EvalRun[]; datasets?: Dataset[]; models?: DeploymentModelRow[]; onOpen: (suiteId: string) => void; onRerunStale?: () => void;
 }) {
   const [track, setTrack] = useState<EvalTrack>('agent');
   if (suites.length === 0) return <EmptyState title="No suites yet." />;
 
   const agentCount = suites.filter((s) => s.track === 'agent').length;
   const judgeCount = suites.filter((s) => s.track === 'judge').length;
-  const visible = agentCount > 0 && judgeCount > 0 ? suites.filter((s) => s.track === track) : suites;
-  const activeTrack: EvalTrack = agentCount > 0 && judgeCount > 0 ? track : (suites[0]?.track ?? 'agent');
-  const activeIds = activeModelIdsForTrack(models, activeTrack);
+  const split = agentCount > 0 && judgeCount > 0;
+  const visible = split ? suites.filter((s) => s.track === track) : suites;
+  const activeIds = activeModelIdsForTrack(models, split ? track : (suites[0]?.track ?? 'agent'));
 
   const rows = visible.map((s) => {
     const latestVer = Math.max(1, datasets.find((d) => d.id === s.datasetId)?.latestVersion ?? (typeof s.datasetVersion === 'number' ? s.datasetVersion : 1));
     const allSuiteRuns = runsForSuite(runs, s).filter((r) => r.status === 'completed');
-    const hostedRuns = activeIds ? allSuiteRuns.filter((r) => activeIds.has(runModelId(r.subject) ?? '')) : allSuiteRuns;
-    const run = standingRun(hostedRuns, latestVer);
-    const currentModelIds = new Set(hostedRuns.filter((r) => r.datasetVersion >= latestVer).map((r) => runModelId(r.subject) ?? r.id));
-    const staleModelIds = new Set(hostedRuns.filter((r) => r.datasetVersion < latestVer && !currentModelIds.has(runModelId(r.subject) ?? r.id)).map((r) => runModelId(r.subject) ?? r.id));
-    const modelsCurrent = currentModelIds.size;
-    const expectedModels = activeIds ? activeIds.size : new Set(hostedRuns.map((r) => runModelId(r.subject) ?? r.id)).size;
-    const staleCount = staleModelIds.size;
-    const missingCount = Math.max(0, expectedModels - modelsCurrent - staleCount);
-    const needsRefresh = staleCount + missingCount > 0;
+    const hosted = activeIds ? allSuiteRuns.filter((r) => activeIds.has(runModelId(r.subject) ?? '')) : allSuiteRuns;
+    const run = standingRun(hosted, latestVer);
+    const idOf = (r: EvalRun) => runModelId(r.subject) ?? r.id;
+    const currentModels = new Set(hosted.filter((r) => r.datasetVersion >= latestVer).map(idOf));
+    const expected = activeIds ? activeIds.size : new Set(hosted.map(idOf)).size;
+    const needsRefresh = currentModels.size < expected;
     const who = run?.summary ? (subjectModel(run.subject) ?? '') : '';
-    const cov = suiteCoverage(modelsCurrent, expectedModels);
+    const cov = expected > 0 ? `${currentModels.size}/${expected} models` : `${currentModels.size} models`;
     return { suite: s, latestVer, run, needsRefresh, who, cov };
   });
 
@@ -253,28 +196,18 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
 
   return (
     <div className="flex flex-col gap-3">
-      {agentCount > 0 && judgeCount > 0 && (
+      {split && (
         <div className="flex items-center justify-between gap-2">
-          <Segmented
-            label="Suite track"
-            value={track}
-            options={[['agent', `Agent (${agentCount})`], ['judge', `Judge (${judgeCount})`]]}
-            onChange={setTrack}
-          />
+          <Segmented label="Suite track" value={track} options={[['agent', `Agent (${agentCount})`], ['judge', `Judge (${judgeCount})`]]} onChange={setTrack} />
         </div>
       )}
       {suitesNeedingRefresh > 0 && onRerunStale && (
-        <StatusStrip
-          tone="warning"
-          message={`${suitesNeedingRefresh} ${suitesNeedingRefresh === 1 ? 'suite has' : 'suites have'} stale or missing runs`}
-          actionLabel="Refresh"
-          onAction={onRerunStale}
-        />
+        <StatusStrip tone="warning" message={`${suitesNeedingRefresh} ${suitesNeedingRefresh === 1 ? 'suite has' : 'suites have'} stale or missing runs`} actionLabel="Refresh" onAction={onRerunStale} />
       )}
       <ListCard>
         {rows.map(({ suite: s, latestVer, run, needsRefresh, who, cov }) => {
           const subtitle = !run?.summary ? 'No runs yet' : (who || cov);
-          const showRightCoverage = Boolean(run?.summary && who);
+          const showRightCov = Boolean(run?.summary && who);
           return (
             <li key={s.id} className="overflow-hidden">
               <button type="button" onClick={() => onOpen(s.id)} className="flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 border-0 bg-transparent px-4 py-3 text-left transition hover:bg-soft/70">
@@ -284,16 +217,9 @@ export function SuiteScorecard({ suites, runs, datasets = [], models = [], onOpe
                     <span title={s.name} className="truncate text-[14.5px] font-semibold text-ink">{s.name}</span>
                     <span className="flex-none font-mono text-[11px] text-muted">v{latestVer}</span>
                   </span>
-                  <span title={subtitle} className={`truncate text-xs tabular-nums ${!showRightCoverage && needsRefresh && run ? 'text-warning' : 'text-muted'}`}>{subtitle}</span>
+                  <span title={subtitle} className={`truncate text-xs tabular-nums ${!showRightCov && needsRefresh && run ? 'text-warning' : 'text-muted'}`}>{subtitle}</span>
                 </span>
-                {showRightCoverage && (
-                  <span
-                    title={needsRefresh ? `${cov} current on v${latestVer}` : `${cov} current`}
-                    className={`flex-none text-xs tabular-nums ${needsRefresh ? 'text-warning' : 'text-muted'}`}
-                  >
-                    {cov}
-                  </span>
-                )}
+                {showRightCov && <span title={needsRefresh ? `${cov} current on v${latestVer}` : `${cov} current`} className={`flex-none text-xs tabular-nums ${needsRefresh ? 'text-warning' : 'text-muted'}`}>{cov}</span>}
                 <ScoreColumn run={run} />
                 <span aria-hidden="true" className="flex-none text-[18px] leading-none text-muted">›</span>
               </button>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { approvalOf, decideApproval, listAsks, questionOf, type Approval, type Ask, type Resolution } from './api.ts';
+import { approvalOf, decideApproval, listAsks, questionOf, type Approval, type Ask } from './api.ts';
 import { useRunAgain } from './Failures.tsx';
+import { errMsg, plural } from './format.ts';
 import { Args } from './JsonView.tsx';
 import { titleOf } from './kinds.ts';
 import { askTag, syncNotifications } from './notifications.ts';
@@ -14,9 +15,7 @@ export type ApprovalRisk = 'high' | 'routine';
 export type ApprovalOutcome = { decision: 'approve' | 'reject'; reason?: string };
 
 const card = 'flex flex-col gap-3 rounded-xl border p-4';
-const PREVIEW_LIMIT = 6;
-const MAX_HEADLINE = 120;
-const TOAST_MS = 6_000;
+const PREVIEW_LIMIT = 6, MAX_HEADLINE = 120, TOAST_MS = 6_000;
 const INLINE_LABEL_SPLIT = /(?:^|(?<=[.!?])\s+)(?=[A-Z][a-z]+(?:\s+[a-z]+){0,2}:\s)/;
 const LABELED_BLOCK = /^([A-Z][A-Za-z0-9 ]{1,24}):\s+([\s\S]+)$/;
 const HIGH_RISK_TOOL = /(?:^|[_:\-\s/])(delete|del|trash|remove|rm|drop|purge|destroy|wipe|discard|unsubscribe|forward|grant|merge|push|send|post|publish|deliver|bash|shell|exec|deploy|rotate|revoke|dismiss|transfer|pay|reset|kill|comment|reply)(?:$|[_:\-\s/])/i;
@@ -25,39 +24,21 @@ const HIGH_RISK_SUMMARY = /^(?:delete|trash|remove|drop|purge|destroy|merge|push
 
 const RISK_META: Record<ApprovalRisk, { border: string; kicker: string; badge: string; tone: BadgeTone; why: string; next: string }> = {
   high: {
-    border: 'border-l-danger',
-    kicker: 'text-danger',
-    badge: 'High risk',
-    tone: 'danger',
+    border: 'border-l-danger', kicker: 'text-danger', badge: 'High risk', tone: 'danger',
     why: 'This action can change external state or is hard to undo, so it paused for careful review.',
     next: 'Approve to run it and resume the session, or reject with guidance.',
   },
   routine: {
-    border: 'border-l-warning',
-    kicker: 'text-warning',
-    badge: 'Routine',
-    tone: 'neutral',
+    border: 'border-l-warning', kicker: 'text-warning', badge: 'Routine', tone: 'neutral',
     why: 'This non-destructive action paused for confirmation before continuing.',
     next: 'Approve to run it and continue the session, or reject to skip it.',
   },
 };
 
 type PreviewItem = { title: string; subtitle?: string };
-type BodyBlock = { label?: string; text: string };
-type ResolvedEntry = {
-  key: string;
-  sessionKey: string;
-  sessionTitle: string;
-  label: string;
-  decision: 'approved' | 'rejected' | 'answered';
-  note?: string;
-  resolvedAt: number;
-};
+type ResolvedEntry = { key: string; sessionKey: string; sessionTitle: string; label: string; decision: 'approved' | 'rejected' | 'answered'; note?: string; resolvedAt: number };
 
-const humanizeTool = (tool: string) => {
-  const words = tool.replace(/[_-]+/g, ' ').trim();
-  return words ? `${words[0]!.toUpperCase()}${words.slice(1)}` : 'Action';
-};
+const humanizeTool = (tool: string) => { const w = tool.replace(/[_-]+/g, ' ').trim(); return w ? `${w[0]!.toUpperCase()}${w.slice(1)}` : 'Action'; };
 
 // A one-line `approvalSummary` (or `summary`) in an approval's args is its human description.
 export function describe(args: unknown): string | undefined {
@@ -71,8 +52,7 @@ export function classifyApprovalRisk(tool: string, args?: unknown): ApprovalRisk
   if (HIGH_RISK_TOOL.test(tool)) return 'high';
   const summary = describe(args);
   if (summary && HIGH_RISK_SUMMARY.test(summary)) return 'high';
-  if (ROUTINE_TOOL.test(tool)) return 'routine';
-  return 'high';
+  return ROUTINE_TOOL.test(tool) ? 'routine' : 'high';
 }
 
 function approvalCopy(tool: string, args: unknown): { headline?: string; body?: string } {
@@ -87,30 +67,17 @@ function approvalCopy(tool: string, args: unknown): { headline?: string; body?: 
   return { headline: humanizeTool(tool), body: summary };
 }
 
-function bodyBlocks(body: string): BodyBlock[] {
-  const raw = body.includes('\n')
-    ? body.split(/\n+/).map((s) => s.trim()).filter(Boolean)
-    : (() => {
-        const split = body.split(INLINE_LABEL_SPLIT).map((s) => s.trim()).filter(Boolean);
-        return split.length > 1 ? split : [body];
-      })();
-  return raw.map((part) => {
+function ApprovalBody({ body }: { body?: string }) {
+  if (!body) return null;
+  const split = body.includes('\n') ? body.split(/\n+/) : body.split(INLINE_LABEL_SPLIT);
+  const parts = split.map((s) => s.trim()).filter(Boolean);
+  const blocks = (parts.length > 1 ? parts : [body]).map((part) => {
     const m = LABELED_BLOCK.exec(part);
     return m ? { label: m[1]!, text: m[2]! } : { text: part };
   });
-}
-
-function ApprovalBody({ body }: { body?: string }) {
-  if (!body) return null;
-  const blocks = bodyBlocks(body);
   return (
     <div className="flex flex-col gap-2 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
-      {blocks.map((b, i) => (
-        <p key={i} className="m-0">
-          {b.label && <span className="font-medium text-ink">{`${b.label}: `}</span>}
-          {b.text}
-        </p>
-      ))}
+      {blocks.map((b, i) => <p key={i} className="m-0">{b.label && <span className="font-medium text-ink">{`${b.label}: `}</span>}{b.text}</p>)}
     </div>
   );
 }
@@ -135,7 +102,6 @@ function ApprovalPreview({ items }: { items: PreviewItem[] }) {
   const [all, setAll] = useState(false);
   if (!items.length) return null;
   const shown = all ? items : items.slice(0, PREVIEW_LIMIT);
-  const more = items.length - shown.length;
   return (
     <div className="flex flex-col gap-1.5">
       <ul className={`m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line bg-soft/60 p-0 ${all ? 'max-h-64 overflow-y-auto' : ''}`}>
@@ -148,172 +114,76 @@ function ApprovalPreview({ items }: { items: PreviewItem[] }) {
       </ul>
       {items.length > PREVIEW_LIMIT && (
         <button type="button" onClick={() => setAll((v) => !v)} className="min-h-9 self-start cursor-pointer border-0 bg-transparent p-0 text-[12.5px] text-link hover:underline lg:min-h-0">
-          {all ? 'Show fewer' : `Show all ${items.length} items (+${more} more)`}
+          {all ? 'Show fewer' : `Show all ${items.length} items (+${items.length - shown.length} more)`}
         </button>
       )}
     </div>
   );
 }
 
-function ApprovalCues({ risk }: { risk: ApprovalRisk }) {
-  const meta = RISK_META[risk];
-  return (
-    <dl className="m-0 grid gap-1.5 rounded-xl border border-line bg-soft/50 px-3 py-2 text-[12.5px]">
-      <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
-        <dt className="flex-none font-medium text-ink">Why it paused</dt>
-        <dd className="m-0 text-ink-2">{meta.why}</dd>
-      </div>
-      <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2">
-        <dt className="flex-none font-medium text-ink">What happens next</dt>
-        <dd className="m-0 text-ink-2">{meta.next}</dd>
-      </div>
-    </dl>
-  );
-}
-
-function ApprovalActions({ title, rejecting, busy, onApprove, onStartReject, onConfirmReject, onCancelReject }: {
-  title: string;
-  rejecting: boolean;
-  busy?: 'approve' | 'reject';
-  onApprove: () => void;
-  onStartReject: () => void;
-  onConfirmReject: () => void;
-  onCancelReject: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
-      {rejecting ? (
-        <>
-          <Button size="sm" variant="danger" aria-label={`Confirm reject ${title}`} disabled={!!busy} onClick={onConfirmReject}>
-            {busy === 'reject' ? 'Rejecting…' : 'Confirm reject'}
-          </Button>
-          <Button size="sm" variant="ghost" disabled={!!busy} onClick={onCancelReject}>
-            Cancel
-          </Button>
-        </>
-      ) : (
-        <>
-          <Button size="sm" variant="primary" aria-label={`Approve ${title}`} disabled={!!busy} onClick={onApprove}>
-            {busy === 'approve' ? 'Approving…' : 'Approve'}
-          </Button>
-          <Button size="sm" variant="ghost" aria-label={`Reject ${title}`} disabled={!!busy} onClick={onStartReject} className="text-muted hover:text-ink">
-            Reject
-          </Button>
-        </>
-      )}
-    </div>
-  );
-}
-
-function ApprovalHeader({ risk, headline, title, href, inSession, requestedAt, now, selected, onToggleSelect }: {
-  risk: ApprovalRisk;
-  headline?: string;
-  title: string;
-  href: string;
-  inSession: boolean;
-  requestedAt: number;
-  now: number;
-  selected?: boolean;
-  onToggleSelect?: () => void;
-}) {
-  const meta = RISK_META[risk];
-  const canSelect = risk === 'routine' && Boolean(onToggleSelect);
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {canSelect && (
-            <input
-              type="checkbox"
-              checked={Boolean(selected)}
-              onChange={onToggleSelect}
-              aria-label={`Select approval ${headline ?? title}`}
-              className="size-4 flex-none cursor-pointer accent-accent"
-            />
-          )}
-          <span className={`text-[11px] font-semibold tracking-[.06em] uppercase ${meta.kicker}`}>Approval</span>
-          <Badge tone={meta.tone}>{meta.badge}</Badge>
-        </div>
-        <time className="whitespace-nowrap text-[12px] tabular-nums text-muted">{age(new Date(requestedAt).toISOString(), now)}</time>
-      </div>
-      {headline
-        ? <h3 className="m-0 text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink [overflow-wrap:anywhere]">{headline}</h3>
-        : <a href={href} className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
-      {headline && !inSession && <a href={href} className="line-clamp-1 text-[12.5px] text-link no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>}
-    </div>
-  );
-}
-
 /** One pending approval, answerable in place; `done` runs once the server has the decision or says it was already made. */
-export function ApprovalCard({
-  sessionKey,
-  title,
-  a,
-  now,
-  done,
-  inSession = false,
-  selected,
-  onToggleSelect,
-}: {
-  sessionKey: string;
-  title: string;
-  a: Approval;
-  now: number;
-  done: (outcome?: ApprovalOutcome) => void;
-  inSession?: boolean;
-  selected?: boolean;
-  onToggleSelect?: () => void;
+export function ApprovalCard({ sessionKey, title, a, now, done, inSession = false, selected, onToggleSelect }: {
+  sessionKey: string; title: string; a: Approval; now: number; done: (outcome?: ApprovalOutcome) => void;
+  inSession?: boolean; selected?: boolean; onToggleSelect?: () => void;
 }) {
   const [rejecting, setRejecting] = useState(false);
   const [reason, setReason] = useState('');
   const [error, setError] = useState('');
-  // Which decision is in flight: a stopped session boots before it records one, so the card says so at once.
   const [busy, setBusy] = useState<'approve' | 'reject'>();
+
   const decide = (decision: 'approve' | 'reject') => {
     if (busy) return;
     setBusy(decision);
     setError('');
     const note = decision === 'reject' ? reason.trim() : undefined;
     void decideApproval(sessionKey, a.id, decision, note)
-      .then(() => done({ decision, ...(note && { reason: note }) }), (e: Error) => setError(e.message))
+      .then(() => done({ decision, ...(note && { reason: note }) }), (e) => setError(errMsg(e)))
       .finally(() => setBusy(undefined));
   };
+
   const { headline, body } = approvalCopy(a.tool, a.args);
   const risk = classifyApprovalRisk(a.tool, a.args);
-  const preview = previewOf(a.args);
+  const meta = RISK_META[risk];
   const detailsArgs = rawArgs(a.args);
   const href = `#/s/${encodeURIComponent(sessionKey)}`;
+
   return (
-    <section
-      id={needId(a.id)}
-      aria-label="Approval"
-      aria-busy={!!busy}
-      className={`${card} border-line border-l-[3px] ${RISK_META[risk].border} ${selected ? 'bg-soft/40' : 'bg-surface'} shadow-card`}
-    >
-      <ApprovalHeader
-        risk={risk}
-        headline={headline}
-        title={title}
-        href={href}
-        inSession={inSession}
-        requestedAt={a.requestedAt}
-        now={now}
-        selected={selected}
-        onToggleSelect={onToggleSelect}
-      />
+    <section id={needId(a.id)} aria-label="Approval" aria-busy={!!busy} className={`${card} border-line border-l-[3px] ${meta.border} ${selected ? 'bg-soft/40' : 'bg-surface'} shadow-card`}>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            {risk === 'routine' && onToggleSelect && (
+              <input type="checkbox" checked={Boolean(selected)} onChange={onToggleSelect} aria-label={`Select approval ${headline ?? title}`} className="size-4 flex-none cursor-pointer accent-accent" />
+            )}
+            <span className={`text-[11px] font-semibold tracking-[.06em] uppercase ${meta.kicker}`}>Approval</span>
+            <Badge tone={meta.tone}>{meta.badge}</Badge>
+          </div>
+          <time className="whitespace-nowrap text-[12px] tabular-nums text-muted">{age(new Date(a.requestedAt).toISOString(), now)}</time>
+        </div>
+        {headline
+          ? <h3 className="m-0 text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink [overflow-wrap:anywhere]">{headline}</h3>
+          : <a href={href} className="text-[15px] leading-snug font-semibold tracking-[-0.01em] text-ink no-underline [overflow-wrap:anywhere]">{`${title} wants to continue`}</a>}
+        {headline && !inSession && <a href={href} className="line-clamp-1 text-[12.5px] text-link no-underline hover:underline [overflow-wrap:anywhere]">{title}</a>}
+      </div>
+
       <ApprovalBody body={body} />
-      <ApprovalPreview items={preview} />
-      <ApprovalCues risk={risk} />
+      <ApprovalPreview items={previewOf(a.args)} />
+
+      <dl className="m-0 grid gap-1.5 rounded-xl border border-line bg-soft/50 px-3 py-2 text-[12.5px]">
+        <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2"><dt className="flex-none font-medium text-ink">Why it paused</dt><dd className="m-0 text-ink-2">{meta.why}</dd></div>
+        <div className="flex flex-col gap-0.5 sm:flex-row sm:gap-2"><dt className="flex-none font-medium text-ink">What happens next</dt><dd className="m-0 text-ink-2">{meta.next}</dd></div>
+      </dl>
+
       <details className="text-[13px] text-ink-2">
         <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 text-[12.5px] text-link lg:min-h-7 [&::-webkit-details-marker]:hidden">
-          <span aria-hidden="true" className="text-[10px]">▸</span>
-          Raw parameters
+          <span aria-hidden="true" className="text-[10px]">▸</span>Raw parameters
         </summary>
         <div className="mt-1.5 flex flex-col gap-1.5 rounded-xl border border-line bg-soft/40 p-2.5">
           <p className="m-0 font-mono text-[12px] text-ink-2">{a.tool}</p>
           {detailsArgs !== undefined && <Args value={detailsArgs} />}
         </div>
       </details>
+
       {rejecting && (
         <label className="flex flex-col gap-1 text-[13px] text-ink-2">
           Reason
@@ -321,15 +191,20 @@ export function ApprovalCard({
         </label>
       )}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
-      <ApprovalActions
-        title={title}
-        rejecting={rejecting}
-        busy={busy}
-        onApprove={() => decide('approve')}
-        onStartReject={() => setRejecting(true)}
-        onConfirmReject={() => decide('reject')}
-        onCancelReject={() => { setRejecting(false); setReason(''); }}
-      />
+
+      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2.5">
+        {rejecting ? (
+          <>
+            <Button size="sm" variant="danger" aria-label={`Confirm reject ${title}`} disabled={!!busy} onClick={() => decide('reject')}>{busy === 'reject' ? 'Rejecting…' : 'Confirm reject'}</Button>
+            <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => { setRejecting(false); setReason(''); }}>Cancel</Button>
+          </>
+        ) : (
+          <>
+            <Button size="sm" variant="primary" aria-label={`Approve ${title}`} disabled={!!busy} onClick={() => decide('approve')}>{busy === 'approve' ? 'Approving…' : 'Approve'}</Button>
+            <Button size="sm" variant="ghost" aria-label={`Reject ${title}`} disabled={!!busy} onClick={() => setRejecting(true)} className="text-muted hover:text-ink">Reject</Button>
+          </>
+        )}
+      </div>
     </section>
   );
 }
@@ -354,28 +229,20 @@ const DECISION_META: Record<ResolvedEntry['decision'], { label: string; mark: Ma
 };
 
 function ResolvedAuditList({ entries, now }: { entries: ResolvedEntry[]; now: number }) {
-  if (!entries.length) {
-    return <EmptyState title="No resolved items yet" detail="Decisions made during this session appear here." />;
-  }
+  if (!entries.length) return <EmptyState title="No resolved items yet" detail="Decisions made during this session appear here." />;
   return (
     <ListCard>
       {entries.map((entry) => {
         const meta = DECISION_META[entry.decision];
         return (
           <li key={entry.key}>
-            <a
-              href={`#/s/${encodeURIComponent(entry.sessionKey)}`}
-              title={entry.note || entry.sessionTitle}
-              className="focus-ring flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4"
-            >
+            <a href={`#/s/${encodeURIComponent(entry.sessionKey)}`} title={entry.note || entry.sessionTitle} className="focus-ring flex min-h-14 items-center gap-3 px-3.5 py-2.5 text-ink no-underline transition hover:bg-soft sm:px-4">
               <StatusMark mark={meta.mark} label={meta.label} />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate text-[14px] font-medium text-ink">{entry.label}</span>
                 <span className="truncate text-xs text-muted">{entry.note || entry.sessionTitle}</span>
               </span>
-              <time className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">
-                {age(new Date(entry.resolvedAt).toISOString(), now)}
-              </time>
+              <time className="flex-none whitespace-nowrap text-xs tabular-nums text-muted">{age(new Date(entry.resolvedAt).toISOString(), now)}</time>
             </a>
           </li>
         );
@@ -384,152 +251,12 @@ function ResolvedAuditList({ entries, now }: { entries: ResolvedEntry[]; now: nu
   );
 }
 
-function ActionToast({ message, showViewResolved, onViewResolved, onDismiss }: {
-  message: string;
-  showViewResolved: boolean;
-  onViewResolved: () => void;
-  onDismiss: () => void;
-}) {
-  return (
-    <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-line-strong bg-surface px-3.5 py-2 text-[13px] text-ink shadow-card">
-      <span className="min-w-0 truncate">{message}</span>
-      <div className="flex flex-none items-center gap-1">
-        {showViewResolved && (
-          <Button size="sm" variant="ghost" onClick={onViewResolved} className="text-accent-ink">
-            View resolved
-          </Button>
-        )}
-        <Button size="sm" variant="ghost" aria-label="Dismiss feedback" onClick={onDismiss}>
-          ×
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function RoutineGroup({ items, selectedKeys, busy, now, titled, onToggleSelect, onToggleAll, onApproveSelected, onResolved }: {
-  items: Ask[];
-  selectedKeys: ReadonlySet<string>;
-  busy: boolean;
-  now: number;
-  titled: (key: string) => string;
-  onToggleSelect: (key: string) => void;
-  onToggleAll: () => void;
-  onApproveSelected: () => void;
-  onResolved: (a: Ask, outcome?: ApprovalOutcome) => void;
-}) {
-  if (!items.length) return null;
-  const selectedCount = items.filter((a) => selectedKeys.has(askedKey(a))).length;
-  const allSelected = selectedCount === items.length;
-  return (
-    <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-ink-2 uppercase">
-          <span>Routine</span>{' '}<span className="font-normal tabular-nums">{items.length}</span>
-        </h3>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button size="sm" variant="ghost" disabled={busy} onClick={onToggleAll}>
-            {allSelected ? 'Clear routine selection' : 'Select all routine'}
-          </Button>
-          {selectedCount > 0 && (
-            <Button size="sm" variant="primary" disabled={busy} onClick={onApproveSelected}>
-              {busy ? 'Approving…' : `Approve ${selectedCount} selected`}
-            </Button>
-          )}
-        </div>
-      </div>
-      {items.map((a) => {
-        const key = askedKey(a);
-        return (
-          <ApprovalCard
-            key={askId(a)}
-            sessionKey={a.session}
-            title={titled(a.session)}
-            a={approvalOf(a)}
-            now={now}
-            selected={selectedKeys.has(key)}
-            onToggleSelect={() => onToggleSelect(key)}
-            done={(outcome) => onResolved(a, outcome)}
-          />
-        );
-      })}
-    </div>
-  );
-}
-
-function WaitingBody({ highRisk, routine, questions, failed, selectedKeys, bulkBusy, now, titled, onToggleSelect, onToggleAll, onApproveSelected, onApprovalDone, onQuestionDone, onReload }: {
-  highRisk: Ask[];
-  routine: Ask[];
-  questions: Ask[];
-  failed: Row[];
-  selectedKeys: ReadonlySet<string>;
-  bulkBusy: boolean;
-  now: number;
-  titled: (key: string) => string;
-  onToggleSelect: (key: string) => void;
-  onToggleAll: () => void;
-  onApproveSelected: () => void;
-  onApprovalDone: (a: Ask, outcome?: ApprovalOutcome) => void;
-  onQuestionDone: (a: Ask, answer?: Resolution) => void;
-  onReload: () => void;
-}) {
-  if (!highRisk.length && !routine.length && !questions.length && !failed.length) {
-    return <EmptyState title="All caught up" detail="Everything waiting on you has been resolved." />;
-  }
-  return (
-    <div className="flex flex-col gap-3">
-      {highRisk.length > 0 && (
-        <div className="flex flex-col gap-2">
-          <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-danger uppercase">
-            <span>Needs careful review</span>{' '}<span className="font-normal tabular-nums">{highRisk.length}</span>
-          </h3>
-          {highRisk.map((a) => (
-            <ApprovalCard
-              key={askId(a)}
-              sessionKey={a.session}
-              title={titled(a.session)}
-              a={approvalOf(a)}
-              now={now}
-              done={(o) => onApprovalDone(a, o)}
-            />
-          ))}
-        </div>
-      )}
-      <RoutineGroup
-        items={routine}
-        selectedKeys={selectedKeys}
-        busy={bulkBusy}
-        now={now}
-        titled={titled}
-        onToggleSelect={onToggleSelect}
-        onToggleAll={onToggleAll}
-        onApproveSelected={onApproveSelected}
-        onResolved={onApprovalDone}
-      />
-      {questions.map((a) => (
-        <QuestionCard
-          key={askId(a)}
-          sessionKey={a.session}
-          d={questionOf(a)}
-          now={now}
-          title={titled(a.session)}
-          done={(ans) => onQuestionDone(a, ans)}
-        />
-      ))}
-      {failed.map((row) => <FailedCard key={row.key} row={row} done={onReload} />)}
-    </div>
-  );
-}
-
 const NO_ASKS: Ask[] = [];
 const askId = (a: Ask) => `${a.session}:${a.id}`;
 const askedKey = (a: Ask) => `${askId(a)}@${a.createdAt}`;
 
 function askLabel(a: Ask, fallback: string): string {
-  if (a.type === 'question') {
-    const q = questionOf(a);
-    return q.title || q.question || fallback;
-  }
+  if (a.type === 'question') { const q = questionOf(a); return q.title || q.question || fallback; }
   const ap = approvalOf(a);
   return approvalCopy(ap.tool, ap.args).headline ?? fallback;
 }
@@ -540,22 +267,78 @@ async function runBulkApprovals(targets: Ask[]): Promise<{ succeeded: Ask[]; fir
   let firstError = '';
   for (const r of results) {
     if (r.status === 'fulfilled') succeeded.push(r.value);
-    else if (!firstError) firstError = r.reason instanceof Error ? r.reason.message : String(r.reason);
+    else if (!firstError) firstError = errMsg(r.reason);
   }
   return { succeeded, firstError };
 }
 
 // The rows say which sessions wait and since when, so the asks are read again only when that changes.
-// shortcut: an ask swapped for another between ticks, at the same count and oldest, shows at the next change; carry the newest ask's time on the row if that bites.
 function usePending(rows: Row[]) {
   const stamp = rows.filter((r) => r.pendingAsks).map((r) => `${r.key}:${r.pendingAsks}:${r.oldestAskAt}`).join(',');
   return useLoad(() => (stamp ? listAsks('state:pending') : Promise.resolve(NO_ASKS)), [stamp], NO_ASKS);
 }
 
+function ToastBanner({ message, showResolved, onViewResolved, onDismiss }: {
+  message: string; showResolved: boolean; onViewResolved: () => void; onDismiss: () => void;
+}) {
+  return (
+    <div role="status" className="flex items-center justify-between gap-2 rounded-2xl border border-line-strong bg-surface px-3.5 py-2 text-[13px] text-ink shadow-card">
+      <span className="min-w-0 truncate">{message}</span>
+      <div className="flex flex-none items-center gap-1">
+        {showResolved && <Button size="sm" variant="ghost" onClick={onViewResolved} className="text-accent-ink">View resolved</Button>}
+        <Button size="sm" variant="ghost" aria-label="Dismiss feedback" onClick={onDismiss}>×</Button>
+      </div>
+    </div>
+  );
+}
+
+function WaitingSection({ highRisk, routine, questions, failed, selected, bulkBusy, now, titled, onToggleSelect, onToggleAll, onApproveSelected, onApprovalDone, onQuestionDone, onReload }: {
+  highRisk: Ask[]; routine: Ask[]; questions: Ask[]; failed: Row[]; selected: ReadonlySet<string>; bulkBusy: boolean; now: number;
+  titled: (key: string) => string; onToggleSelect: (key: string) => void; onToggleAll: () => void; onApproveSelected: () => void;
+  onApprovalDone: (a: Ask, o?: ApprovalOutcome) => void; onQuestionDone: (a: Ask, choice?: string) => void; onReload: () => void;
+}) {
+  if (!highRisk.length && !routine.length && !questions.length && !failed.length) {
+    return <EmptyState title="All caught up" detail="Everything waiting on you has been resolved." />;
+  }
+  const selectedCount = routine.filter((a) => selected.has(askedKey(a))).length;
+  return (
+    <div className="flex flex-col gap-3">
+      {highRisk.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-danger uppercase">
+            <span>Needs careful review</span>{' '}<span className="font-normal tabular-nums">{highRisk.length}</span>
+          </h3>
+          {highRisk.map((a) => <ApprovalCard key={askId(a)} sessionKey={a.session} title={titled(a.session)} a={approvalOf(a)} now={now} done={(o) => onApprovalDone(a, o)} />)}
+        </div>
+      )}
+      {routine.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <h3 className="m-0 flex items-baseline gap-1.5 font-sans text-[11.5px] font-semibold tracking-[.05em] text-ink-2 uppercase">
+              <span>Routine</span>{' '}<span className="font-normal tabular-nums">{routine.length}</span>
+            </h3>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button size="sm" variant="ghost" disabled={bulkBusy} onClick={onToggleAll}>
+                {selectedCount === routine.length ? 'Clear routine selection' : 'Select all routine'}
+              </Button>
+              {selectedCount > 0 && <Button size="sm" variant="primary" disabled={bulkBusy} onClick={onApproveSelected}>{bulkBusy ? 'Approving…' : `Approve ${selectedCount} selected`}</Button>}
+            </div>
+          </div>
+          {routine.map((a) => {
+            const key = askedKey(a);
+            return <ApprovalCard key={askId(a)} sessionKey={a.session} title={titled(a.session)} a={approvalOf(a)} now={now} selected={selected.has(key)} onToggleSelect={() => onToggleSelect(key)} done={(o) => onApprovalDone(a, o)} />;
+          })}
+        </div>
+      )}
+      {questions.map((a) => <QuestionCard key={askId(a)} sessionKey={a.session} d={questionOf(a)} now={now} title={titled(a.session)} done={(ans) => onQuestionDone(a, ans?.choice)} />)}
+      {failed.map((row) => <FailedCard key={row.key} row={row} done={onReload} />)}
+    </div>
+  );
+}
+
 /** Everything waiting on the person, answerable in place. A running session's failure is already being retried, so it is not listed. */
 export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload: () => void }) {
   const { data: asks, error } = usePending(rows);
-  // A resolved card goes at once, before the next tick reads the rows again; a re-ask of the same id is newer, so it shows.
   const [history, setHistory] = useState<ResolvedEntry[]>([]);
   const [selectedRoutine, setSelectedRoutine] = useState<Set<string>>(() => new Set());
   const [tab, setTab] = useState<'waiting' | 'resolved'>('waiting');
@@ -580,11 +363,7 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
     return () => clearTimeout(id);
   }, [toast]);
 
-  const titled = (key: string) => {
-    const row = rows.find((r) => r.key === key);
-    return row ? titleOf(row) : key;
-  };
-
+  const titled = (key: string) => { const r = rows.find((x) => x.key === key); return r ? titleOf(r) : key; };
   const makeEntry = (a: Ask, decision: ResolvedEntry['decision'], note?: string): ResolvedEntry => {
     const sessionTitle = titled(a.session);
     return { key: askedKey(a), sessionKey: a.session, sessionTitle, label: askLabel(a, sessionTitle), decision, ...(note && { note }), resolvedAt: now };
@@ -593,27 +372,15 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
   const recordResolution = (a: Ask, decision: ResolvedEntry['decision'], note?: string) => {
     const entry = makeEntry(a, decision, note);
     setHistory((prev) => [entry, ...prev]);
-    setSelectedRoutine((prev) => {
-      if (!prev.has(entry.key)) return prev;
-      const next = new Set(prev);
-      next.delete(entry.key);
-      return next;
-    });
-    const verb = decision === 'approved' ? 'Approved' : decision === 'rejected' ? 'Rejected' : 'Answered';
-    setToast(`${verb} ${entry.label}`);
+    setSelectedRoutine((prev) => { if (!prev.has(entry.key)) return prev; const next = new Set(prev); next.delete(entry.key); return next; });
+    setToast(`${DECISION_META[decision].label} ${entry.label}`);
     reload();
   };
 
-  const toggleSelect = (key: string) => setSelectedRoutine((prev) => {
-    const next = new Set(prev);
-    if (!next.delete(key)) next.add(key);
-    return next;
-  });
-
+  const toggleSelect = (key: string) => setSelectedRoutine((prev) => { const next = new Set(prev); if (!next.delete(key)) next.add(key); return next; });
   const toggleAllRoutine = () => {
     const keys = routine.map(askedKey);
-    const allSelected = keys.every((k) => selectedRoutine.has(k));
-    setSelectedRoutine(allSelected ? new Set() : new Set(keys));
+    setSelectedRoutine(keys.every((k) => selectedRoutine.has(k)) ? new Set() : new Set(keys));
   };
 
   const approveSelectedRoutine = async () => {
@@ -627,7 +394,7 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
       const doneSet = new Set(entries.map((e) => e.key));
       setHistory((prev) => [...entries, ...prev]);
       setSelectedRoutine((prev) => new Set([...prev].filter((k) => !doneSet.has(k))));
-      setToast(`Approved ${succeeded.length} routine ${succeeded.length === 1 ? 'action' : 'actions'}`);
+      setToast(`Approved ${plural(succeeded.length, 'routine action')}`);
       reload();
     }
     if (firstError) setBulkError(firstError);
@@ -645,42 +412,21 @@ export function Needs({ rows, now, reload }: { rows: Row[]; now: number; reload:
       </h2>
       {history.length > 0 && (
         <TabBar
-          label="Needs you views"
-          value={tab}
-          onChange={setTab}
+          label="Needs you views" value={tab} onChange={setTab}
           options={[
             ['waiting', <><span>Waiting</span><Badge tone={count > 0 ? 'warning' : 'neutral'} className="tabular-nums">{count}</Badge></>],
             ['resolved', <><span>Resolved</span><Badge tone="neutral" className="tabular-nums">{history.length}</Badge></>],
           ]}
         />
       )}
-      {toast && (
-        <ActionToast
-          message={toast}
-          showViewResolved={tab === 'waiting' && history.length > 0}
-          onViewResolved={() => { setTab('resolved'); setToast(''); }}
-          onDismiss={() => setToast('')}
-        />
-      )}
+      {toast && <ToastBanner message={toast} showResolved={tab === 'waiting' && history.length > 0} onViewResolved={() => { setTab('resolved'); setToast(''); }} onDismiss={() => setToast('')} />}
       {(error || bulkError) && <p role="alert" className="m-0 text-[13px] text-danger">{error || bulkError}</p>}
-      {tab === 'resolved' ? (
-        <ResolvedAuditList entries={history} now={now} />
-      ) : (
-        <WaitingBody
-          highRisk={highRisk}
-          routine={routine}
-          questions={questions}
-          failed={failed}
-          selectedKeys={selectedRoutine}
-          bulkBusy={bulkBusy}
-          now={now}
-          titled={titled}
-          onToggleSelect={toggleSelect}
-          onToggleAll={toggleAllRoutine}
-          onApproveSelected={() => void approveSelectedRoutine()}
+      {tab === 'resolved' ? <ResolvedAuditList entries={history} now={now} /> : (
+        <WaitingSection
+          highRisk={highRisk} routine={routine} questions={questions} failed={failed} selected={selectedRoutine} bulkBusy={bulkBusy} now={now} titled={titled}
+          onToggleSelect={toggleSelect} onToggleAll={toggleAllRoutine} onApproveSelected={() => void approveSelectedRoutine()}
           onApprovalDone={(a, o) => recordResolution(a, o?.decision === 'reject' ? 'rejected' : 'approved', o?.reason)}
-          onQuestionDone={(a, ans) => recordResolution(a, 'answered', ans?.choice)}
-          onReload={reload}
+          onQuestionDone={(a, choice) => recordResolution(a, 'answered', choice)} onReload={reload}
         />
       )}
     </section>

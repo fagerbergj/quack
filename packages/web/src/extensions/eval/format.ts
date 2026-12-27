@@ -1,7 +1,8 @@
+import { formatDuration, plural } from '../../format.ts';
 import type { EvalRun, EvalSuite, EvalTrack } from './api.ts';
 
+export { plural };
 export const trackLabel = (t: EvalTrack) => (t === 'agent' ? 'Agent' : 'Judge');
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 export const runsForSuite = (runs: EvalRun[], suite: EvalSuite) => runs.filter((r) => r.suiteId === suite.id);
 
 /** Extracts a short model label from a run's subject payload (e.g. "model-a" or "clef + model-a"). */
@@ -39,15 +40,7 @@ export function fmtDuration(ms: number | null | undefined): string {
   const sign = ms < 0 ? '-' : '';
   const abs = Math.abs(ms);
   if (abs === 0) return '0s';
-  if (abs < 1_000) return `${sign}${Math.round(abs)}ms`;
-  if (abs < 10_000) return `${sign}${(abs / 1_000).toFixed(1)}s`;
-  if (abs < 60_000) return `${sign}${Math.round(abs / 1_000)}s`;
-  if (abs < 600_000) {
-    const totalSec = Math.round(abs / 1_000);
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return s > 0 ? `${sign}${m}m ${s}s` : `${sign}${m}m`;
-  }
+  if (abs < 600_000) return `${sign}${formatDuration(abs)}`;
   const totalMin = Math.round(abs / 60_000);
   if (totalMin < 60) return `${sign}${totalMin}m`;
   const h = Math.floor(totalMin / 60);

@@ -1,29 +1,33 @@
 import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { byVersion, Fail, fetchMock, routes, useHarness } from '../../test-harness.ts';
 import { Google } from './Google.tsx';
 
-const surfaceJson = (title: string) =>
-  JSON.stringify({
-    title,
-    surfaceId: 'dashboard',
-    messages: [
-      { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: basicCatalog.id } },
-      { version: '1.0', updateComponents: { surfaceId: 'dashboard', components: [{ id: 'root', component: 'Text', text: title }] } },
-    ],
-  });
-
+const REDIRECT_URI = 'https://quack.test/apps/google/auth/callback';
 const ACCOUNTS = [
   { email: 'me@gmail.com', label: 'personal', scopes: ['gmail', 'calendar'], connectedAt: 1_700_000_000_000, lastError: null, isDefault: true },
   { email: 'work@corp.com', label: '', scopes: ['gmail', 'calendar'], connectedAt: 1_700_000_001_000, lastError: 'Google session expired', isDefault: false },
 ];
 
+const surfaceJson = (title: string) => JSON.stringify({
+  title, surfaceId: 'dashboard',
+  messages: [
+    { version: '1.0', createSurface: { surfaceId: 'dashboard', catalogId: basicCatalog.id } },
+    { version: '1.0', updateComponents: { surfaceId: 'dashboard', components: [{ id: 'root', component: 'Text', text: title }] } },
+  ],
+});
+
 const sentBody = (method: string, path: string) => {
   const hit = fetchMock.mock.calls.find(([u, init]) => String(u) === path && (init?.method ?? 'GET') === method);
   expect(hit, `expected ${method} ${path}`).toBeDefined();
   return typeof hit?.[1]?.body === 'string' ? JSON.parse(hit[1].body) : undefined;
+};
+
+const stubLocationAssign = () => {
+  const assign = vi.fn();
+  vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign }));
+  return assign;
 };
 
 afterEach(() => {
@@ -34,7 +38,7 @@ afterEach(() => {
 
 describe('Google extension page', () => {
   useHarness(() => ({
-    'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: 'https://quack.test/apps/google/auth/callback', accounts: ACCOUNTS },
+    'GET /apps/google/status': { configured: true, missingEnv: [], redirectUri: REDIRECT_URI, accounts: ACCOUNTS },
     'GET /artifacts': { artifacts: [] },
     'GET /sessions/briefing%3Adaily/artifacts': { artifacts: [] },
     'POST /sessions/briefing%3Adaily/invocations?agent=quack': { status: 'accepted' },
@@ -43,21 +47,15 @@ describe('Google extension page', () => {
   }));
 
   test('renders setup instructions when OAuth env vars are missing', async () => {
-    routes['GET /apps/google/status'] = {
-      configured: false,
-      missingEnv: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'],
-      redirectUri: 'https://quack.test/apps/google/auth/callback',
-      accounts: [],
-    };
+    routes['GET /apps/google/status'] = { configured: false, missingEnv: ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET'], redirectUri: REDIRECT_URI, accounts: [] };
     render(<Google />);
     expect(await screen.findByText('Google OAuth setup required')).toBeInTheDocument();
     expect(screen.getByText('GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET')).toBeInTheDocument();
-    expect(screen.getByText('https://quack.test/apps/google/auth/callback')).toBeInTheDocument();
+    expect(screen.getByText(REDIRECT_URI)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Connect account' })).not.toBeInTheDocument();
   });
 
   test('lists multiple accounts, edits labels, sets default, and disconnects', async () => {
-    const user = userEvent.setup();
     location.hash = '#/google?connected=me%40gmail.com';
     render(<Google />);
     expect(await screen.findByText('me@gmail.com')).toBeInTheDocument();
@@ -65,10 +63,10 @@ describe('Google extension page', () => {
     expect(screen.getByText('Reconnect needed')).toBeInTheDocument();
     expect(screen.getByText('Google session expired')).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Actions for work@corp.com' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Edit label' }));
-    await user.type(screen.getByLabelText('Nickname'), 'Work');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for work@corp.com' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Edit label' }));
+    fireEvent.change(screen.getByLabelText('Nickname'), { target: { value: 'Work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(sentBody('PATCH', 'apps/google/accounts/work%40corp.com')).toEqual({ label: 'Work' }));
 
     fetchMock.mockClear();
@@ -86,13 +84,12 @@ describe('Google extension page', () => {
   });
 
   test('opens OAuth in a popup when running as a standalone PWA and refreshes on completion message', async () => {
-    const user = userEvent.setup();
     vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
     const openSpy = vi.spyOn(window, 'open').mockReturnValue({} as Window);
     render(<Google />);
     await screen.findByText('me@gmail.com');
 
-    await user.click(screen.getByRole('button', { name: 'Connect account' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Connect account' }));
     expect(openSpy).toHaveBeenCalledWith('apps/google/auth/start?popup=1', '_blank');
 
     fetchMock.mockClear();
@@ -102,11 +99,9 @@ describe('Google extension page', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Connected extra@gmail.com.');
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/google/status')).toBe(true));
 
-    // Falls back to top-level navigation when the popup is blocked.
     openSpy.mockReturnValueOnce(null);
-    const assignSpy = vi.fn();
-    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
-    await user.click(screen.getByRole('button', { name: 'Connect account' }));
+    const assignSpy = stubLocationAssign();
+    fireEvent.click(screen.getByRole('button', { name: 'Connect account' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start');
   });
 
@@ -124,15 +119,9 @@ describe('Google extension page', () => {
 
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
-      const refreshBtn = screen.getByRole('button', { name: 'Refresh' });
-      fireEvent.click(refreshBtn);
+      fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
       await waitFor(() => expect(screen.getByRole('button', { name: 'Refreshing…' })).toBeDisabled());
-      // Polling stops after the bounded attempt limit and surfaces a retryable error.
-      for (let i = 0; i < 40; i++) {
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(3000);
-        });
-      }
+      for (let i = 0; i < 40; i++) await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
       expect(await screen.findByRole('alert')).toHaveTextContent('The briefing did not seal a new dashboard.');
       expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled();
     } finally {
@@ -141,10 +130,9 @@ describe('Google extension page', () => {
   });
 
   test('triggers briefing dashboard generation from the Google page when none exists yet', async () => {
-    const user = userEvent.setup();
     render(<Google />);
     expect(await screen.findByText(/No email & calendar dashboard yet/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Generate dashboard' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate dashboard' }));
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([u, i]) => String(u).includes('sessions/briefing%3Adaily/invocations?agent=quack') && i?.method === 'POST')).toBe(true),
     );
@@ -157,10 +145,7 @@ describe('Google extension page', () => {
   });
 
   test('surfaces errored account count in PageHeader, renders an above-the-fold alert before the dashboard, and offers direct Reconnect buttons', async () => {
-    const user = userEvent.setup();
-    const assignSpy = vi.fn();
-    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
-
+    const assignSpy = stubLocationAssign();
     render(<Google />);
     await screen.findByText('me@gmail.com');
 
@@ -173,56 +158,26 @@ describe('Google extension page', () => {
     expect(banner).toHaveTextContent(/work@corp\.com needs reconnection/);
     expect(banner).toHaveTextContent(/briefings may be incomplete or stale/i);
 
-    await user.click(within(banner).getByRole('button', { name: 'Reconnect' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Reconnect' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
 
     assignSpy.mockClear();
-    const erroredRow = screen.getByText('work@corp.com').closest('li')!;
-    await user.click(within(erroredRow).getByRole('button', { name: 'Reconnect work@corp.com' }));
+    fireEvent.click(within(screen.getByText('work@corp.com').closest('li')!).getByRole('button', { name: 'Reconnect work@corp.com' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=work%40corp.com');
-
-    const healthyRow = screen.getByText('me@gmail.com').closest('li')!;
-    expect(within(healthyRow).queryByRole('button', { name: /Reconnect/ })).toBeNull();
+    expect(within(screen.getByText('me@gmail.com').closest('li')!).queryByRole('button', { name: /Reconnect/ })).toBeNull();
   });
 
   test('renders nickname-first display, human-readable Google OAuth scopes, and connectedAt date with graceful fallbacks', async () => {
     const connectedMs = Date.UTC(2026, 3, 15, 12);
     routes['GET /apps/google/status'] = {
-      configured: true,
-      missingEnv: [],
-      redirectUri: 'https://quack.test/apps/google/auth/callback',
+      configured: true, missingEnv: [], redirectUri: REDIRECT_URI,
       accounts: [
         {
-          email: 'me@gmail.com',
-          label: 'Personal',
-          scopes: [
-            'https://www.googleapis.com/auth/userinfo.email',
-            'https://www.googleapis.com/auth/gmail.modify',
-            'https://www.googleapis.com/auth/gmail.settings.basic',
-            'https://www.googleapis.com/auth/calendar.events',
-            'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
-            'https://www.googleapis.com/auth/calendar.freebusy',
-          ],
-          connectedAt: connectedMs,
-          lastError: null,
-          isDefault: true,
+          email: 'me@gmail.com', label: 'Personal', connectedAt: connectedMs, lastError: null, isDefault: true,
+          scopes: ['https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/gmail.modify', 'https://www.googleapis.com/auth/gmail.settings.basic', 'https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.calendarlist.readonly', 'https://www.googleapis.com/auth/calendar.freebusy'],
         },
-        {
-          email: 'reader@corp.com',
-          label: '',
-          scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
-          connectedAt: connectedMs,
-          lastError: null,
-          isDefault: false,
-        },
-        {
-          email: 'minimal@corp.com',
-          label: 'Minimal',
-          scopes: [],
-          connectedAt: 0,
-          lastError: null,
-          isDefault: false,
-        },
+        { email: 'reader@corp.com', label: '', scopes: ['https://www.googleapis.com/auth/gmail.readonly'], connectedAt: connectedMs, lastError: null, isDefault: false },
+        { email: 'minimal@corp.com', label: 'Minimal', scopes: [], connectedAt: 0, lastError: null, isDefault: false },
       ],
     };
 
@@ -247,17 +202,10 @@ describe('Google extension page', () => {
   });
 
   test('lists multiple errored accounts in header and above-the-fold banner with individual Reconnect buttons', async () => {
-    const user = userEvent.setup();
-    const assignSpy = vi.fn();
-    vi.stubGlobal('location', Object.assign(Object.create(Object.getPrototypeOf(location)), location, { assign: assignSpy }));
+    const assignSpy = stubLocationAssign();
     routes['GET /apps/google/status'] = {
-      configured: true,
-      missingEnv: [],
-      redirectUri: 'https://quack.test/apps/google/auth/callback',
-      accounts: [
-        { ...ACCOUNTS[0]!, lastError: 'Token revoked' },
-        { ...ACCOUNTS[1]!, lastError: 'Google session expired' },
-      ],
+      configured: true, missingEnv: [], redirectUri: REDIRECT_URI,
+      accounts: [{ ...ACCOUNTS[0]!, lastError: 'Token revoked' }, { ...ACCOUNTS[1]!, lastError: 'Google session expired' }],
     };
 
     render(<Google />);
@@ -268,7 +216,7 @@ describe('Google extension page', () => {
     const banner = screen.getByRole('region', { name: 'Account connection issues' });
     expect(banner).toHaveTextContent(/2 accounts need reconnection/);
     expect(banner).toHaveTextContent(/personal \(me@gmail\.com\), work@corp\.com/);
-    await user.click(within(banner).getByRole('button', { name: 'Reconnect personal' }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Reconnect personal' }));
     expect(assignSpy).toHaveBeenCalledWith('apps/google/auth/start?account=me%40gmail.com');
   });
 });

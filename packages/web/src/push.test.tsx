@@ -1,28 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import vm from 'node:vm';
-import { render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { decideApproval, answerQuestion } from './api.ts';
+import { answerQuestion, decideApproval } from './api.ts';
 import { navigation, signInStuck } from './auth.ts';
 import { askTag, syncNotifications } from './notifications.ts';
 import { NotificationsSetting } from './NotificationsSetting.tsx';
+import { jsonRes } from './test-harness.ts';
 
 const source = readFileSync(resolve(__dirname, '../public/sw.js'), 'utf8');
-
 type ShownNote = [string, { body: string; tag?: string; actions?: Array<{ action: string; title: string }>; data: { url: string; tag?: string; session?: string; ask?: { id: string; type: string } } }];
 type FakeFetch = (url: string, init?: RequestInit) => Promise<Partial<Response>>;
 
-// Runs the real worker file against a fake scope and returns what it asked the browser to do.
 function worker(
   windows: Array<{ focus(): Promise<void>; navigate(url: string): Promise<void> }>,
   opts: { fetch?: FakeFetch; rejectActions?: boolean; active?: Array<{ tag?: string; close: () => void }> } = {},
 ) {
   const handlers: Record<string, (e: unknown) => void> = {};
-  const shown: ShownNote[] = [];
-  const opened: string[] = [];
-  const fetched: Array<[string, RequestInit | undefined]> = [];
+  const shown: ShownNote[] = [], opened: string[] = [], fetched: Array<[string, RequestInit | undefined]> = [];
   const active = opts.active ?? [];
   const self = {
     addEventListener: (type: string, fn: (e: unknown) => void) => { handlers[type] = fn; },
@@ -34,7 +30,7 @@ function worker(
       },
       getNotifications: async (filter?: { tag?: string }) => (filter?.tag ? active.filter((n) => n.tag === filter.tag) : active),
     },
-    clients: { matchAll: async () => windows, openWindow: async (u: string) => void opened.push(u), claim: async () => {}, },
+    clients: { matchAll: async () => windows, openWindow: async (u: string) => void opened.push(u), claim: async () => {} },
     skipWaiting: () => {},
   };
   const fetchFn = async (url: string, init?: RequestInit) => {
@@ -57,12 +53,10 @@ test('a push shows its title, tag, and Approve/Reject actions for approvals, fal
   const w = worker([]);
   await w.fire('push', { data: { json: () => payload } });
   expect(w.shown).toEqual([['Approval waiting: Review #2095', expect.objectContaining({
-    body: 'Trash 2 emails',
-    tag: 'ask:a:7',
+    body: 'Trash 2 emails', tag: 'ask:a:7',
     actions: [{ action: 'approve', title: 'Approve' }, { action: 'reject', title: 'Reject' }],
     data: { url: '#/s/a', tag: 'ask:a:7', session: 'a', ask: { id: '7', type: 'approval' } },
   })]]);
-
   const fallback = worker([], { rejectActions: true });
   await fallback.fire('push', { data: { json: () => payload } });
   expect(fallback.shown).toHaveLength(1);
@@ -70,8 +64,7 @@ test('a push shows its title, tag, and Approve/Reject actions for approvals, fal
 });
 
 test('a click closes the notification (and tagged duplicates), focuses an open window, and sends it to the session hash', async () => {
-  const seen: string[] = [];
-  const closed: string[] = [];
+  const seen: string[] = [], closed: string[] = [];
   const w = worker(
     [{ focus: async () => void seen.push('focus'), navigate: async (u) => void seen.push(u) }],
     { active: [{ tag: 'ask:a:1', close: () => closed.push('dup') }, { tag: 'ask:a:2', close: () => closed.push('other') }] },
@@ -92,10 +85,7 @@ test('clicking Approve or Reject in a notification resolves the ask in place wit
     expect(w.opened).toEqual([]);
     expect(w.shown).toEqual([]);
     expect(w.fetched).toEqual([['https://q.example/v1/sessions/home%3Amain/asks/42', expect.objectContaining({
-      method: 'PATCH',
-      credentials: 'same-origin',
-      redirect: 'manual',
-      body: JSON.stringify({ resolution: { choice: action } }),
+      method: 'PATCH', credentials: 'same-origin', redirect: 'manual', body: JSON.stringify({ resolution: { choice: action } }),
     })]]);
   }
 });
@@ -139,7 +129,6 @@ test('Settings tells a Safari tab on iPhone to install instead of offering a tog
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 type Browser = { subscribe?: () => Promise<unknown>; register?: () => Promise<unknown>; subscribed?: boolean };
 
-// A browser that grants permission, with the given push API and server, on the Settings page; the push calls are returned as made.
 function settings(server: Fetch, browser: Browser = {}) {
   const subscription = { endpoint: 'https://push.example/1', toJSON: () => ({ endpoint: 'https://push.example/1', keys: { p256dh: 'p', auth: 'a' } }), unsubscribe: vi.fn(async () => true) };
   let subscribed: unknown = browser.subscribed ? subscription : null;
@@ -149,27 +138,23 @@ function settings(server: Fetch, browser: Browser = {}) {
   vi.stubGlobal('PushManager', class {});
   vi.stubGlobal('Notification', { permission: browser.subscribed ? 'granted' : 'default', requestPermission: async () => 'granted' });
   const reg = { pushManager };
-  // A browser.register stands for a page with no worker yet, so turning on registers one.
-  const getRegistration = async () => (browser.register ? undefined : reg);
-  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration, register: browser.register, ready: Promise.resolve(reg) } });
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => (browser.register ? undefined : reg), register: browser.register, ready: Promise.resolve(reg) } });
   const calls: Array<[string, RequestInit | undefined]> = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => (url.startsWith('push/') ? (calls.push([url, init]), server(url, init)) : new Response(JSON.stringify({ models: [] }))));
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => (url.startsWith('push/') ? (calls.push([url, init]), server(url, init)) : jsonRes({ models: [] })));
   render(<NotificationsSetting />);
   return { calls, subscription };
 }
 
-const press = async (name: string) => userEvent.click(await screen.findByRole('button', { name }));
-const key = async () => new Response(JSON.stringify({ publicKey: 'BAAA' }));
-const ok = async () => new Response('{}');
-const problem = (detail: string) => async () => new Response(JSON.stringify({ detail }), { status: 500 });
+const press = async (name: string) => fireEvent.click(await screen.findByRole('button', { name }));
+const key = async () => jsonRes({ publicKey: 'BAAA' });
+const ok = async () => jsonRes({});
+const problem = (detail: string) => async () => jsonRes({ detail }, 500);
 const offline = async () => { throw new TypeError('Failed to fetch'); };
-// Signed out, the proxy redirects to its login origin: opaque under manual redirect, a CORS failure when followed.
 const signedOut: Fetch = async (_url, init) => {
   if (init?.redirect === 'manual') return { type: 'opaqueredirect', ok: false, status: 0 } as Response;
   throw new TypeError('Failed to fetch');
 };
 const keyThen = (rest: Fetch): Fetch => async (url, init) => (url === 'push/key' ? key() : rest(url, init));
-
 const bodyOf = (init?: RequestInit) => (typeof init?.body === 'string' ? init.body : '');
 
 test('turning notifications on subscribes and stores the subscription on the server', async () => {
@@ -183,7 +168,6 @@ test('turning notifications on subscribes and stores the subscription on the ser
 });
 
 test('a same-origin redirect is followed, not taken for an expired sign-in', async () => {
-  // The followed request lands back on this origin, as a trailing-slash or https redirect does.
   settings(async (url, init) => (init?.redirect === 'manual' ? ({ type: 'opaqueredirect', ok: false, status: 0 } as Response) : url === 'push/key' ? key() : ok()));
   await press('Turn on');
   expect(await screen.findByRole('button', { name: 'Turn off' })).toBeInTheDocument();
@@ -213,10 +197,7 @@ test.each([
   expect(screen.getByRole('button', { name: 'Turn on' })).toBeEnabled();
 });
 
-test.each([
-  ['a server error', problem('database is locked')],
-  ['an expired sign-in', signedOut],
-])('turning off with %s still unsubscribes this browser', async (_, server) => {
+test.each([['a server error', problem('database is locked')], ['an expired sign-in', signedOut]])('turning off with %s still unsubscribes this browser', async (_, server) => {
   const { subscription, calls } = settings(server, { subscribed: true });
   await press('Turn off');
   expect(await screen.findByRole('button', { name: 'Turn on' })).toBeInTheDocument();
@@ -246,11 +227,8 @@ test('approving or answering in the app dismisses the matching OS notification, 
     { tag: askTag('s2', 'a2'), data: { session: 's2', ask: { id: 'a2', type: 'approval' } }, close: vi.fn() },
     { tag: 'report:s1:review:1', data: { session: 's1' }, close: vi.fn() },
   ];
-  Object.defineProperty(navigator, 'serviceWorker', {
-    configurable: true,
-    value: { getRegistration: async () => ({ getNotifications: async () => notes }) },
-  });
-  vi.stubGlobal('fetch', async () => new Response('{}', { status: 200 }));
+  Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => notes }) } });
+  vi.stubGlobal('fetch', ok);
 
   await decideApproval('s1', 'a1', 'approve');
   await waitFor(() => expect(notes[0]!.close).toHaveBeenCalledTimes(1));
@@ -259,7 +237,6 @@ test('approving or answering in the app dismisses the matching OS notification, 
   await answerQuestion('s1', 'q1', { choice: 'Yes' });
   await waitFor(() => expect(notes[1]!.close).toHaveBeenCalledTimes(1));
 
-  // Opening s1 clears non-ask notifications for s1; s2 having pendingAsks: 0 clears s2's ask notification.
   await syncNotifications({ openSession: 's1', rows: [{ key: 's1', pendingAsks: 0 }, { key: 's2', pendingAsks: 0 }] });
   expect(notes[2]!.close).toHaveBeenCalledTimes(1);
   expect(notes[3]!.close).toHaveBeenCalledTimes(1);

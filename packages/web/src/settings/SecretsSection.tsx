@@ -1,67 +1,19 @@
 import { useState } from 'react';
-import { Dialog } from '../Dialog.tsx';
-import { Badge, Button, Card, EmptyState, ListCard, Section } from '../ui/index.ts';
-import { errMsg, patchSecret, rotateMasterKey, type ConfigSnapshot, type SecretRef, type SecretRegistryEntry, type SecretWrite } from './api.ts';
-import { SecretInput } from './SecretInput.tsx';
+import { ConfirmDialog } from '../Dialog.tsx';
+import { errMsg } from '../format.ts';
+import { Alert, Badge, Button, Card, EmptyState, ListCard, Section } from '../ui/index.ts';
+import { patchSecret, rotateMasterKey, type ConfigSnapshot, type SecretRegistryEntry, type SecretWrite } from './api.ts';
+import { SecretInput, secretRefBadge } from './SecretInput.tsx';
 
-function formatSourceSummary(ref: SecretRef): { text: string; tone: 'neutral' | 'success' | 'warning' } {
-  if (ref.source === 'stored') return { text: `Stored ${ref.hint}`, tone: 'neutral' };
-  if (ref.source === 'env') return { text: `Env: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
-  return { text: `File: ${ref.key}`, tone: ref.resolved ? 'success' : 'warning' };
-}
-
-function sourceLabel(source: ConfigSnapshot['masterKey']['source']): string {
-  if (source === 'file') return 'Key file';
-  if (source === 'env') return 'Environment variable';
-  return 'Auto-generated';
-}
-
-function SecretRegistryRow({
-  entry,
-  expanded,
-  highlighted,
-  onToggle,
-  onSave,
-}: {
-  entry: SecretRegistryEntry;
-  expanded: boolean;
-  highlighted: boolean;
-  onToggle: () => void;
-  onSave: (write: SecretWrite) => Promise<void>;
-}) {
-  const summary = formatSourceSummary(entry.ref);
-  const fieldKey = `secrets.${entry.scope}.${entry.key}`;
-  return (
-    <li data-field-key={fieldKey} className={`flex flex-col gap-3 px-4 py-3 ${highlighted ? 'ring-2 ring-accent/60' : ''}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[14px] font-medium text-ink">{entry.label}</span>
-            <Badge tone="neutral">{entry.usedBy}</Badge>
-            <Badge tone={summary.tone} className="font-mono text-[11px]">{summary.text}</Badge>
-          </div>
-          <p className="m-0 mt-0.5 font-mono text-[11.5px] text-muted">{entry.scope}/{entry.key}</p>
-        </div>
-        <Button size="sm" variant="secondary" onClick={onToggle}>
-          {expanded ? 'Close' : 'Update'}
-        </Button>
-      </div>
-      {expanded && (
-        <div className="border-t border-line pt-3">
-          <SecretInput label={entry.label} current={entry.ref} onSave={onSave} />
-        </div>
-      )}
-    </li>
-  );
-}
-
-type Props = {
-  snapshot: ConfigSnapshot;
-  highlightField?: string;
-  onSnapshot: (next: ConfigSnapshot) => void;
+const MASTER_KEY_LABEL: Record<ConfigSnapshot['masterKey']['source'], string> = {
+  file: 'Key file',
+  env: 'Environment variable',
+  auto: 'Auto-generated',
 };
 
-export function SecretsSection({ snapshot, highlightField, onSnapshot }: Props) {
+export function SecretsSection({ snapshot, highlightField, onSnapshot }: {
+  snapshot: ConfigSnapshot; highlightField?: string; onSnapshot: (next: ConfigSnapshot) => void;
+}) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [confirmRotate, setConfirmRotate] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -87,8 +39,7 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: Props) 
   const handleSaveSecret = async (entry: SecretRegistryEntry, write: SecretWrite) => {
     setError('');
     setNotice('');
-    const next = await patchSecret(entry.scope, entry.key, write);
-    onSnapshot(next);
+    onSnapshot(await patchSecret(entry.scope, entry.key, write));
     setNotice(write === null ? `Cleared ${entry.label}.` : `Saved ${entry.label}.`);
   };
 
@@ -97,52 +48,54 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: Props) 
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      {error && <p role="alert" className="m-0 rounded-xl bg-danger-bg px-3.5 py-2.5 text-sm text-danger">{error}</p>}
+      {error && <Alert>{error}</Alert>}
       {notice && <p role="status" className="m-0 rounded-xl bg-success-bg px-3.5 py-2.5 text-sm text-success">{notice}</p>}
 
       <Section title="Encryption key" label="Master encryption key">
-        <Card
-          data-field-key="secrets.masterKey"
-          className={`flex flex-wrap items-center justify-between gap-3 ${highlightField === 'secrets.masterKey' ? 'ring-2 ring-accent/60' : ''}`}
-        >
+        <Card data-field-key="secrets.masterKey" className={`flex flex-wrap items-center justify-between gap-3 ${highlightField === 'secrets.masterKey' ? 'ring-2 ring-accent/60' : ''}`}>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[14px] font-medium text-ink">{sourceLabel(masterKey.source)}</span>
+              <span className="text-[14px] font-medium text-ink">{MASTER_KEY_LABEL[masterKey.source]}</span>
               <Badge tone="neutral" className="font-mono">v{masterKey.keyVersion}</Badge>
             </div>
-            {!canRotate && (
-              <p className="m-0 mt-1 text-xs text-muted">
-                Rotated externally (env or key file).
-              </p>
-            )}
+            {!canRotate && <p className="m-0 mt-1 text-xs text-muted">Rotated externally (env or key file).</p>}
           </div>
-          <Button size="sm" variant="secondary" disabled={rotating || !canRotate} onClick={() => setConfirmRotate(true)}>
-            Rotate key
-          </Button>
+          <Button size="sm" variant="secondary" disabled={rotating || !canRotate} onClick={() => setConfirmRotate(true)}>Rotate key</Button>
         </Card>
       </Section>
 
       <Section title="Configured secrets" label="Configured secrets">
         {secrets.length === 0 ? (
-          <EmptyState
-            title="No secrets configured"
-            detail="Add an API key on a model provider or configure an extension to manage its credentials here."
-          />
+          <EmptyState title="No secrets configured" detail="Add an API key on a model provider or configure an extension to manage its credentials here." />
         ) : (
           <ListCard>
             {secrets.map((entry) => {
               const id = `${entry.scope}:${entry.key}`;
               const fieldKey = `secrets.${entry.scope}.${entry.key}`;
               const highlighted = highlightField === fieldKey;
+              const expanded = expandedKey === id || highlighted;
+              const summary = secretRefBadge(entry.ref);
               return (
-                <SecretRegistryRow
-                  key={id}
-                  entry={entry}
-                  expanded={expandedKey === id || highlighted}
-                  highlighted={highlighted}
-                  onToggle={() => setExpandedKey((cur) => (cur === id ? null : id))}
-                  onSave={(write) => handleSaveSecret(entry, write)}
-                />
+                <li key={id} data-field-key={fieldKey} className={`flex flex-col gap-3 px-4 py-3 ${highlighted ? 'ring-2 ring-accent/60' : ''}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[14px] font-medium text-ink">{entry.label}</span>
+                        <Badge tone="neutral">{entry.usedBy}</Badge>
+                        <Badge tone={summary.tone} className="font-mono text-[11px]">{summary.text}</Badge>
+                      </div>
+                      <p className="m-0 mt-0.5 font-mono text-[11.5px] text-muted">{entry.scope}/{entry.key}</p>
+                    </div>
+                    <Button size="sm" variant="secondary" onClick={() => setExpandedKey((cur) => (cur === id ? null : id))}>
+                      {expanded ? 'Close' : 'Update'}
+                    </Button>
+                  </div>
+                  {expanded && (
+                    <div className="border-t border-line pt-3">
+                      <SecretInput label={entry.label} current={entry.ref} onSave={(w) => handleSaveSecret(entry, w)} />
+                    </div>
+                  )}
+                </li>
               );
             })}
           </ListCard>
@@ -150,22 +103,14 @@ export function SecretsSection({ snapshot, highlightField, onSnapshot }: Props) 
       </Section>
 
       {confirmRotate && (
-        <Dialog
-          labelledBy="rotate-key-title"
-          onClose={() => { if (!rotating) setConfirmRotate(false); }}
-          className="fixed top-1/2 left-1/2 z-50 flex w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-float"
-        >
-          <h3 id="rotate-key-title" className="m-0 text-[15px] font-semibold text-ink">Rotate master key?</h3>
-          <p className="m-0 text-[13px] leading-relaxed text-ink-2">
-            Generates a new master key and re-encrypts all stored secrets. Environment variable and file references are unchanged.
-          </p>
-          <div className="flex justify-end gap-2 pt-1">
-            <Button size="sm" data-autofocus disabled={rotating} onClick={() => setConfirmRotate(false)}>Cancel</Button>
-            <Button size="sm" variant="primary" disabled={rotating} onClick={() => void handleRotate()}>
-              {rotating ? 'Rotating…' : 'Rotate key'}
-            </Button>
-          </div>
-        </Dialog>
+        <ConfirmDialog
+          title="Rotate master key?"
+          message="Generates a new master key and re-encrypts all stored secrets. Environment variable and file references are unchanged."
+          confirmLabel={rotating ? 'Rotating…' : 'Rotate key'}
+          busy={rotating}
+          onCancel={() => { if (!rotating) setConfirmRotate(false); }}
+          onConfirm={() => void handleRotate()}
+        />
       )}
     </div>
   );
