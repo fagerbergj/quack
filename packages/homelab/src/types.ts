@@ -265,3 +265,33 @@ export type HomelabUpdatesResponse = {
 
 export type StackAction = 'deploy' | 'pull' | 'restart';
 export type ContainerAction = 'start' | 'stop' | 'restart';
+
+export type HomelabDigestEntry = {
+  stack: string;
+  service: string;
+  image: string;
+  fromVersion?: string;
+  toVersion?: string;
+  summary: string;
+  releaseUrl?: string;
+};
+
+export type HomelabDigestSkipped = {
+  stack: string;
+  service: string;
+  image: string;
+  fromVersion?: string;
+  toVersion?: string;
+  reason: string;
+  actionNeeded?: string;
+  releaseUrl?: string;
+};
+
+export type HomelabUpdateDigest = {
+  title: string;
+  summary: string;
+  checkedStacks: number;
+  highlights?: string[];
+  updated: HomelabDigestEntry[];
+  skipped: HomelabDigestSkipped[];
+};

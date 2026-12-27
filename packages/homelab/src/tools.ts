@@ -1,6 +1,7 @@
 import type { Extension } from '@earendil-works/pi-durable';
 import { arr, bool, int, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
-import { appMcpExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
+import { appMcpExtension, artifactsExtension, type McpToolDef, type McpToolInfo } from '@quack/sdk';
+import { homelabUpdateDigestKind } from './digest.ts';
 import type { HomelabService } from './service.ts';
 import type { ContainerAction, HomelabStackConfigPatch } from './types.ts';
 
@@ -28,8 +29,12 @@ const UPDATES_SCHEMA = obj({
   page: opt(int({ minimum: 0, description: 'Zero-based page index (default 0)' })),
 }, { open: true }) as unknown as Record<string, unknown>;
 const CHECK_UPDATES_SCHEMA = obj({
-  stack: opt(str({ minLength: 1, description: 'Optional stack ID or name; omit to check all stacks' })),
-  skip_auto_update: opt(bool({ description: 'Check without triggering Komodo auto-update redeploys (default true)' })),
+  stack: opt(str({ minLength: 1, description: 'Optional stack ID or name; omit to check all stacks (read-only dry check, never auto-deploys)' })),
+}, { open: true }) as unknown as Record<string, unknown>;
+const SAFE_UPDATE_SCHEMA = obj({
+  stack: str({ minLength: 1, description: 'Komodo stack ID or name with autoUpdate enabled' }),
+  services: arr(str({ minLength: 1 }), { description: 'Non-empty list of eligible services with pending updates to deploy' }),
+  reason: opt(str({ description: 'Concise release-note safety rationale for applying this update' })),
 }, { open: true }) as unknown as Record<string, unknown>;
 const CONTAINER_ACTION_SCHEMA = obj({
   container: str({ minLength: 1, description: 'Container name or ID' }),
@@ -51,7 +56,8 @@ export const HOMELAB_TOOL_INFOS: readonly McpToolInfo[] = [
   { name: 'homelab_containers', description: 'List Docker containers across Komodo servers with optional project, state, or server filters.', inputSchema: CONTAINERS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_container_logs', description: 'Fetch recent stdout/stderr logs for a Docker container on a Komodo server.', inputSchema: CONTAINER_LOGS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_updates', description: 'List recent Komodo operation and deployment history.', inputSchema: UPDATES_SCHEMA, annotations: READ_ONLY },
-  { name: 'homelab_check_updates', description: 'Check one stack or all Komodo stacks for available container image updates.', inputSchema: CHECK_UPDATES_SCHEMA, annotations: MUTATING },
+  { name: 'homelab_check_updates', description: 'Dry-check one stack or all Komodo stacks for available container image updates without deploying.', inputSchema: CHECK_UPDATES_SCHEMA, annotations: READ_ONLY },
+  { name: 'homelab_apply_safe_update', description: 'Deploy verified safe image updates for services explicitly opted into Komodo auto-update (refuses stacks with autoUpdate=false, skipped services, or services without a pending update).', inputSchema: SAFE_UPDATE_SCHEMA },
   { name: 'homelab_deploy_stack', description: 'Deploy a Komodo Docker Compose stack (optionally scoped to specific services).', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
   { name: 'homelab_pull_stack', description: 'Pull container images for a Komodo Docker Compose stack.', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
   { name: 'homelab_restart_stack', description: 'Restart a Komodo Docker Compose stack (optionally scoped to specific services).', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
@@ -174,15 +180,25 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       ...HOMELAB_TOOL_INFOS[5]!,
       execute: async (args) => {
         const stack = optString(args, 'stack');
-        const opts = { skipAutoUpdate: args.skip_auto_update !== false };
+        const opts = { skipAutoUpdate: true };
         return jsonText(stack ? await service.checkStackUpdates(stack, opts) : await service.checkAllUpdates(opts));
       },
     },
-    { ...HOMELAB_TOOL_INFOS[6]!, execute: execStackAction('deploy') },
-    { ...HOMELAB_TOOL_INFOS[7]!, execute: execStackAction('pull') },
-    { ...HOMELAB_TOOL_INFOS[8]!, execute: execStackAction('restart') },
     {
-      ...HOMELAB_TOOL_INFOS[9]!,
+      ...HOMELAB_TOOL_INFOS[6]!,
+      execute: async (args) => {
+        const stack = reqString(args, 'stack');
+        if (!stack) return errText('stack is required');
+        const services = parseServicesArg(args.services);
+        if (!services.ok || !services.value?.length) return errText(services.ok ? 'services must be a non-empty array' : services.error);
+        return jsonText(await service.applySafeUpdate(stack, services.value, optString(args, 'reason')));
+      },
+    },
+    { ...HOMELAB_TOOL_INFOS[7]!, execute: execStackAction('deploy') },
+    { ...HOMELAB_TOOL_INFOS[8]!, execute: execStackAction('pull') },
+    { ...HOMELAB_TOOL_INFOS[9]!, execute: execStackAction('restart') },
+    {
+      ...HOMELAB_TOOL_INFOS[10]!,
       execute: async (args) => {
         const container = reqString(args, 'container');
         if (!container) return errText('container is required');
@@ -192,7 +208,7 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       },
     },
     {
-      ...HOMELAB_TOOL_INFOS[10]!,
+      ...HOMELAB_TOOL_INFOS[11]!,
       execute: async (args) => {
         const stack = reqString(args, 'stack');
         if (!stack) return errText('stack is required');
@@ -204,14 +220,18 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
   ];
 }
 
-/** Session extension exposing homelab MCP tools with read-only tools ungated and mutations gated. */
+/** Session extension exposing homelab MCP tools (read-only + policy-enforced safe update ungated; manual mutations gated) and `homelab.update_digest` artifact support. */
 export function homelabSessionExtensions(
   opts: { deferred?: boolean; endpoint?: { url: string; token: string }; fetch?: typeof fetch } = {},
 ): Extension[] {
-  return appMcpExtension('homelab', HOMELAB_TOOL_INFOS, {
-    deferred: opts.deferred ?? true,
-    endpoint: opts.endpoint,
-    fetch: opts.fetch,
-    gate: (t) => !t.annotations?.readOnlyHint,
-  });
+  const deferred = opts.deferred ?? true;
+  return [
+    ...appMcpExtension('homelab', HOMELAB_TOOL_INFOS, {
+      deferred,
+      endpoint: opts.endpoint,
+      fetch: opts.fetch,
+      gate: (t) => Boolean(t.annotations?.destructiveHint),
+    }),
+    artifactsExtension([homelabUpdateDigestKind], { deferred }),
+  ];
 }
