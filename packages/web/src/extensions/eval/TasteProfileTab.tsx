@@ -17,6 +17,7 @@ const isAutoGuidance = (s: string) => !s.trim() || /^User preferences \(\d+ vote
 const STARTER_GUIDANCE = 'Short, accurate, to-the-point output. Lead with the answer. No flowery language, filler, hype, jargon, or hedging.';
 const STARTER_RULES: ReadonlyArray<{ text: string; modalities: TraitModality[]; importance: 'high' | 'medium' }> = [
   { text: 'Lead with the answer or takeaway; keep responses short, accurate, and to the point', modalities: ['all'], importance: 'high' },
+  { text: 'Do not leak process or investigation steps into the answer — present the result directly and use progressive disclosure for supporting details', modalities: ['all'], importance: 'high' },
   { text: 'Cut flowery language, filler, hedging, and wordy stock phrases ("in order to", "is able to")', modalities: ['prose'], importance: 'high' },
   { text: 'State what software actually does instead of anthropomorphizing it ("wants", "decides", "refuses")', modalities: ['prose'], importance: 'medium' },
   { text: 'Focus each paragraph on one topic; pull 3+ parallel items into a parallel list or table', modalities: ['prose'], importance: 'medium' },
