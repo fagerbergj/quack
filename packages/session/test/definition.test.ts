@@ -597,3 +597,19 @@ test('multi-protocol providers discover chat + decision models, skip embeddings,
   assert.equal(builtRev.getModel('mixed', 'chat-default')?.api, 'openai-completions');
   assert.equal(builtRev.getModelOfType('classifier', 'mixed', 'dec-1')?.api, 'openai-decisions');
 });
+
+test('buildModels resolves provider API keys from an explicit env map without reading process.env', async () => {
+  const dep = parseDeployment({
+    defaultModel: 'local/qwen',
+    providers: {
+      local: {
+        baseUrl: 'http://swap/v1',
+        apiKeyEnv: 'QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY',
+        models: { qwen: { contextWindow: 8192 }, clef: { api: 'systemone', contextWindow: 8192 } },
+      },
+    },
+  });
+  assert.equal(await buildModels(dep).getAuth('local'), undefined);
+  const resolved = await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: 'secret-val' }).getAuth('local');
+  assert.equal(resolved?.auth.apiKey, 'secret-val');
+});

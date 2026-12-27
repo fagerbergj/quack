@@ -91,14 +91,14 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   const adapters = deps.adapters ?? adaptersOf(manifestList);
   const workflows = workflowBundles(manifestList);
   let cachedModels = deps.models;
-  const modelsOf = async () => (cachedModels ??= buildModels(await resolveDeployment(parseDeployment(ctx.deployment))));
+  const modelsOf = async () => (cachedModels ??= buildModels(await resolveDeployment(parseDeployment(ctx.deployment), undefined, undefined, ctx.env), ctx.env));
   let resolvedProviders: { at: number; providers: ProviderMap } | undefined;
 
   async function listModels() {
     const fallback = (ctx.deployment.providers ?? {}) as ProviderMap;
     if (ctx.dbPath === ':memory:') return formatDeploymentModels(ctx, store, fallback);
     if (!resolvedProviders || +now() - resolvedProviders.at >= MODELS_CACHE_MS) {
-      try { resolvedProviders = { at: +now(), providers: (await resolveDeployment(parseDeployment(ctx.deployment))).providers as ProviderMap }; }
+      try { resolvedProviders = { at: +now(), providers: (await resolveDeployment(parseDeployment(ctx.deployment), undefined, undefined, ctx.env)).providers as ProviderMap }; }
       catch { resolvedProviders = { at: +now(), providers: resolvedProviders?.providers ?? fallback }; }
     }
     return formatDeploymentModels(ctx, store, resolvedProviders.providers);
