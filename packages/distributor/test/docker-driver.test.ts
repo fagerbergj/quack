@@ -7,7 +7,8 @@ import { tmpdir, type NetworkInterfaceInfo } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { credentialBroker, containerEnv, dockerApi, dockerLauncher, onSessionNetwork, parseDockerHost, parseHostConfig, reapSessions, sessionDirName, sessionHost, type DockerCall } from '../src/index.ts';
-import { assertServiceNames, proxyKeyedServices, proxyProviders } from '../src/keyed-services.ts';
+import { loadManifests } from '@quack/runtime/catalog';
+import { assertServiceNames, proxyKeyedServices, proxyProviders, servicesFromManifests } from '../src/keyed-services.ts';
 import { sessionDriver } from '../src/session-driver.ts';
 
 const cleanups: Array<() => void | Promise<void>> = [];
@@ -170,7 +171,11 @@ test('proxyKeyedServices proxies manifest-declared services including custom one
   const token = broker.mint('a');
   const p = { broker, distributorUrl: 'http://d', token };
   // Default manifest services: Exa and Langfuse; incomplete Basic auth is skipped.
-  const defaults = proxyKeyedServices({ QUACK_EXA_API_KEY: 'exa-k', LANGFUSE_BASE_URL: upstream, LANGFUSE_SECRET_KEY: 'sk-only' }, p);
+  const defaults = proxyKeyedServices(
+    { QUACK_EXA_API_KEY: 'exa-k', LANGFUSE_BASE_URL: upstream, LANGFUSE_SECRET_KEY: 'sk-only' },
+    p,
+    servicesFromManifests(await loadManifests()),
+  );
   assert.deepEqual(defaults, { QUACK_EXA_URL: 'http://d/proxy/QUACK_EXA', QUACK_EXA_API_KEY: token });
   assert.ok(broker.has('QUACK_EXA') && !broker.has('LANGFUSE'));
   // Custom services: both header and basic auth.

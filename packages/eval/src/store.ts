@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { openSqlite } from '@quack/sdk';
+import { openSqlite, prepareCache } from '@quack/sdk';
 import { blobRefsInBody } from './blobs.ts';
 import { modelKey } from './rates.ts';
 import { hashCase, initEvalDb, num, optStr, str, toCase, toRun, toSuite, toTrial, type DbRow, type NewCaseInput, type NewRunInput } from './store-schema.ts';
@@ -104,6 +104,7 @@ function pushKeyset(col: string, dir: 'ASC' | 'DESC', cursor: PageCursor | undef
 export function openEvalStore(dbPath: string, now: () => Date = () => new Date()) {
   const db = openSqlite(dbPath);
   initEvalDb(db);
+  const stmt = prepareCache(db);
   const iso = () => now().toISOString();
 
   function listRates(): ModelRate[] {
@@ -389,9 +390,30 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     return getRun(runId);
   }
 
-  const listTrials = (runId: string): EvalTrial[] => (db.prepare('SELECT * FROM trials WHERE run_id = ? ORDER BY repeat_index, case_id').all(runId) as DbRow[]).map(toTrial);
+  const listTrials = (runId: string): EvalTrial[] => (stmt('SELECT * FROM trials WHERE run_id = ? ORDER BY repeat_index, case_id').all(runId) as DbRow[]).map(toTrial);
+  // Batched projection omitting heavy delivered_json & assertions_json for leaderboard/dashboard aggregation.
+  function listTrialSummariesByRuns(runIds: readonly string[]): Map<string, EvalTrial[]> {
+    const out = new Map<string, EvalTrial[]>();
+    for (const id of runIds) out.set(id, []);
+    for (let i = 0; i < runIds.length; i += 400) {
+      const slice = runIds.slice(i, i + 400);
+      const rows = stmt(
+        `SELECT id, run_id, case_id, case_hash, repeat_index, status, session_key, verdict_json, passed, metrics_json, error, started_at, finished_at
+         FROM trials WHERE run_id IN (${slice.map(() => '?').join(', ')}) ORDER BY run_id, repeat_index, case_id`,
+      ).all(...slice) as DbRow[];
+      for (const r of rows) {
+        const trial = toTrial({ ...r, delivered_json: '[]', assertions_json: null });
+        out.get(trial.runId)!.push(trial);
+      }
+    }
+    return out;
+  }
+  function listDatasetLatestVersions(): Map<string, number> {
+    const rows = stmt('SELECT d.id, COALESCE(MAX(v.version), 0) AS v FROM datasets d LEFT JOIN dataset_versions v ON v.dataset_id = d.id GROUP BY d.id').all() as DbRow[];
+    return new Map(rows.map((r) => [str(r.id), num(r.v)]));
+  }
   const getTrial = (trialId: string): EvalTrial | undefined => {
-    const r = db.prepare('SELECT * FROM trials WHERE id = ?').get(trialId) as DbRow | undefined;
+    const r = stmt('SELECT * FROM trials WHERE id = ?').get(trialId) as DbRow | undefined;
     return r ? toTrial(r) : undefined;
   };
 
@@ -418,7 +440,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
 
   function listRunsByStatus(statuses: RunStatus[]): EvalRun[] {
     if (!statuses.length) return [];
-    const rows = db.prepare(`SELECT * FROM runs WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY created_at ASC`).all(...statuses) as DbRow[];
+    const rows = db.prepare(`SELECT * FROM runs WHERE status IN (${statuses.map(() => '?').join(', ')}) ORDER BY created_at ASC, rowid ASC`).all(...statuses) as DbRow[];
     return rows.map(toRun);
   }
 
@@ -428,11 +450,11 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
       const placeholders = runIds.map(() => '?').join(', ');
       const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
         WHERE t.status = 'queued' AND r.status IN ('queued', 'running') AND t.run_id IN (${placeholders})
-        ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(...runIds, limit) as DbRow[];
+        ORDER BY r.created_at ASC, r.rowid ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(...runIds, limit) as DbRow[];
       return rows.map(toTrial);
     }
-    const rows = db.prepare(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
-      WHERE t.status = 'queued' AND r.status IN ('queued', 'running') ORDER BY r.created_at ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(limit) as DbRow[];
+    const rows = stmt(`SELECT t.* FROM trials t JOIN runs r ON r.id = t.run_id
+      WHERE t.status = 'queued' AND r.status IN ('queued', 'running') ORDER BY r.created_at ASC, r.rowid ASC, t.repeat_index ASC, t.case_id ASC LIMIT ?`).all(limit) as DbRow[];
     return rows.map(toTrial);
   }
 
@@ -850,7 +872,7 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
     listRates, getRate, listRateHistory, getRateAt, putRate,
     listDatasets, getDataset, createDataset, addDraftCase, getCaseByHash, listDraftCases, patchDraftCase, listVersions, getVersionCases, pinVersion,
     putSuite, getSuite, getSuiteByName, listSuites, deleteSuite,
-    createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
+    createRun, getRun, listRuns, listRunsByStatus, updateRun, setBaseline, listTrials, listTrialSummariesByRuns, listDatasetLatestVersions, getTrial, updateTrial, resetInterrupted, nextQueuedTrials, cancelRun,
     createMatrix, getMatrix, listMatrices, cancelMatrix,
     createBlindPair, getBlindPair, markBlindPairVoted, addArenaSkip, listArenaSkips,
     getLatestTasteProfile, getTasteProfileVersion, listAllLatestTasteProfiles, listTasteProfileVersions, saveTasteProfileVersion,

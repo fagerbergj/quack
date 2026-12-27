@@ -38,7 +38,7 @@ async function stoppedSession() {
       assert.equal(res.status, 200);
       await driver.stop(KEY);
       return dir;
-    })();
+    })().catch((err) => { stoppedTemplate = undefined; throw err; });
   }
   const dataDir = await tempDir('quack-starting-');
   await cp(await stoppedTemplate, dataDir, { recursive: true });

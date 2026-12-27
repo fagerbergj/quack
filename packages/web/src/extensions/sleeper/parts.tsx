@@ -3,10 +3,13 @@ export { TitleTick, Verdict } from '../../CheckList.tsx';
 export type News = Array<{ title: string; url: string; date: string; player: string }>;
 
 const ET = 'America/New_York';
-export const when = (iso: string | number) => new Intl.DateTimeFormat('en-US', { timeZone: ET, weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(new Date(iso));
-export const weekday = (ms: number) => new Intl.DateTimeFormat('en-US', { timeZone: ET, weekday: 'short' }).format(ms);
+const WHEN_FMT = new Intl.DateTimeFormat('en-US', { timeZone: ET, weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+const WEEKDAY_FMT = new Intl.DateTimeFormat('en-US', { timeZone: ET, weekday: 'short' });
+const TIME_FMT = new Intl.DateTimeFormat('en-US', { timeZone: ET, hour: 'numeric', minute: '2-digit' });
+export const when = (iso: string | number) => WHEN_FMT.format(new Date(iso));
+export const weekday = (ms: number) => WEEKDAY_FMT.format(ms);
 
-export const slot = (ms: number) => `${weekday(ms)} ${new Intl.DateTimeFormat('en-US', { timeZone: ET, hour: 'numeric', minute: '2-digit' }).format(ms)}`;
+export const slot = (ms: number) => `${weekday(ms)} ${TIME_FMT.format(ms)}`;
 
 const host = (url: string) => new URL(url, 'http://x').hostname.replace(/^www\./, '');
 

@@ -1,5 +1,4 @@
 import type { ConfigFieldDef, ExtensionManifest, PageRoute } from '@quack/sdk';
-import { createEvalApp } from './app.ts';
 import { settingsProblems } from './settings.ts';
 
 const EVAL_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
@@ -87,5 +86,5 @@ export const manifest: ExtensionManifest = {
   emits: [
     { type: 'eval.run.completed', description: 'Evaluation run completed or failed', fields: ['runId', 'suiteId', 'name', 'track', 'status', 'total', 'completed', 'failed', 'passed', 'passRate'] },
   ],
-  app: (ctx) => createEvalApp(ctx),
+  app: async (ctx) => (await import('./app.ts')).createEvalApp(ctx),
 };

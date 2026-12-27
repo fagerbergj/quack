@@ -41,11 +41,21 @@ export function sessionModels(opts: { dataDir: string; deployment: DeploymentCon
   const settingsPath = join(opts.dataDir, SETTINGS_FILE);
   const settingsLocks = new Map<string, Promise<unknown>>();
   const sessionDir = (key: string) => join(opts.dataDir, sessionDirName(key));
-  const settings = (): Promise<Settings> => readFile(settingsPath, 'utf8').then((t) => JSON.parse(t) as Settings, () => ({}));
+  let cachedSettings: { mtimeMs: number; value: Settings } | undefined;
+  const settings = async (): Promise<Settings> => {
+    const info = await stat(settingsPath).catch(() => undefined);
+    if (!info) return (cachedSettings = undefined), {};
+    if (cachedSettings && cachedSettings.mtimeMs === info.mtimeMs) return { ...cachedSettings.value };
+    const parsed = await readFile(settingsPath, 'utf8').then((t) => JSON.parse(t) as Settings, () => ({}));
+    cachedSettings = { mtimeMs: info.mtimeMs, value: parsed };
+    return { ...parsed };
+  };
   const updateSettings = (patch: Partial<Settings>) =>
     inTurn(settingsLocks, 'settings', async () => {
       await mkdir(opts.dataDir, { recursive: true });
-      await writeAside(settingsPath, JSON.stringify({ ...(await settings()), ...patch }));
+      const next = { ...(await settings()), ...patch };
+      await writeAside(settingsPath, JSON.stringify(next));
+      cachedSettings = undefined;
     });
   // Callers within the TTL share one discovery, one in flight included; discovery never rejects, a failing provider falls back instead.
   let cached: { at: number; failed?: boolean; value: Promise<DeploymentConfig> } | undefined;

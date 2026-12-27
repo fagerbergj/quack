@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazyPick } from '../../extension.ts';
 import { Badge, Button, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
 import {
   batchUpdateNewsItems,
@@ -35,9 +36,10 @@ import {
 } from './api.ts';
 import { FeedTab } from './FeedTab.tsx';
 import { formatShortDate, formatShortTime, RefreshIcon } from './icons.tsx';
-import { InterestsTab } from './InterestsTab.tsx';
-import { RunsTab } from './RunsTab.tsx';
-import { SourcesTab } from './SourcesTab.tsx';
+
+const InterestsTab = lazyPick(() => import('./InterestsTab.tsx'), 'InterestsTab');
+const RunsTab = lazyPick(() => import('./RunsTab.tsx'), 'RunsTab');
+const SourcesTab = lazyPick(() => import('./SourcesTab.tsx'), 'SourcesTab');
 
 type TabKey = 'feed' | 'sources' | 'interests' | 'runs';
 type ToastState = { message: string; undo?: () => void };
@@ -383,39 +385,45 @@ export function NewsPage() {
       )}
 
       {tab === 'sources' && (
-        <SourcesTab
-          sources={sources}
-          pollingId={pollingSourceId}
-          onPoll={(s) => void handlePollSource(s)}
-          onTogglePause={(s) => void handleTogglePause(s)}
-          onSaveSource={handleSaveSource}
-          onDeleteSource={(s) => void handleDeleteSource(s)}
-        />
+        <Suspense fallback={null}>
+          <SourcesTab
+            sources={sources}
+            pollingId={pollingSourceId}
+            onPoll={(s) => void handlePollSource(s)}
+            onTogglePause={(s) => void handleTogglePause(s)}
+            onSaveSource={handleSaveSource}
+            onDeleteSource={(s) => void handleDeleteSource(s)}
+          />
+        </Suspense>
       )}
 
       {tab === 'interests' && (
-        <InterestsTab
-          profile={profile}
-          mutes={mutes}
-          sources={sources}
-          feedbackItems={feedbackItems}
-          onSaveProfile={(next, msg) => void handleSaveProfile(next, msg)}
-          onDeleteMute={(m) => void handleDeleteMute(m)}
-          onClearFeedback={(it) => void handleUpdateItem(it, { feedback: 'none' })}
-        />
+        <Suspense fallback={null}>
+          <InterestsTab
+            profile={profile}
+            mutes={mutes}
+            sources={sources}
+            feedbackItems={feedbackItems}
+            onSaveProfile={(next, msg) => void handleSaveProfile(next, msg)}
+            onDeleteMute={(m) => void handleDeleteMute(m)}
+            onClearFeedback={(it) => void handleUpdateItem(it, { feedback: 'none' })}
+          />
+        </Suspense>
       )}
 
       {tab === 'runs' && (
-        <RunsTab
-          summary={summary}
-          runs={runs}
-          running={Boolean(activeRun)}
-          onRunNow={() => void handleRunNow()}
-          onOpenReport={(reportId) => {
-            setTab('feed');
-            void handleSelectReport(reportId);
-          }}
-        />
+        <Suspense fallback={null}>
+          <RunsTab
+            summary={summary}
+            runs={runs}
+            running={Boolean(activeRun)}
+            onRunNow={() => void handleRunNow()}
+            onOpenReport={(reportId) => {
+              setTab('feed');
+              void handleSelectReport(reportId);
+            }}
+          />
+        </Suspense>
       )}
 
       {toast && (

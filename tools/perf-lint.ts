@@ -5,6 +5,8 @@ import { parseSource } from './ast-cache.ts';
 export type PerfFinding = { file: string; line: number; message: string };
 
 const SQLITE_ALLOW = new Set(['packages/sdk/src/sqlite.ts', 'packages/catalog/src/sqlite.ts']);
+const HEAVY_IMPORTS = new Set(['typescript-compiler', '@stoplight/spectral-core', '@stoplight/spectral-parsers', '@stoplight/spectral-rulesets', '@stoplight/spectral-functions']);
+const INTL_FORMATTERS = new Set(['DateTimeFormat', 'NumberFormat']);
 const LOOP_KINDS = new Set([
   ts.SyntaxKind.ForStatement, ts.SyntaxKind.ForInStatement, ts.SyntaxKind.ForOfStatement,
   ts.SyntaxKind.WhileStatement, ts.SyntaxKind.DoStatement,
@@ -25,35 +27,70 @@ function isStaticPrepareCall(node: ts.CallExpression): boolean {
   return !!arg && (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg));
 }
 
-function lineOf(sf: ts.SourceFile, pos: number): number {
-  return sf.getLineAndCharacterOfPosition(pos).line + 1;
+function isHotIntlNew(node: ts.NewExpression): boolean {
+  return ts.isPropertyAccessExpression(node.expression)
+    && ts.isIdentifier(node.expression.expression)
+    && node.expression.expression.text === 'Intl'
+    && INTL_FORMATTERS.has(node.expression.name.text);
 }
 
-/** Checks one production TS/TSX file for SQLite, web-render and bundle performance regressions. */
+function isRuntimeHeavyImport(node: ts.ImportDeclaration): string | undefined {
+  if (!ts.isStringLiteral(node.moduleSpecifier) || !HEAVY_IMPORTS.has(node.moduleSpecifier.text)) return undefined;
+  const c = node.importClause;
+  if (c?.phaseModifier === ts.SyntaxKind.TypeKeyword) return undefined;
+  const named = c?.namedBindings && ts.isNamedImports(c.namedBindings) ? c.namedBindings.elements : undefined;
+  if (c && !c.name && named?.length && named.every((e) => e.isTypeOnly)) return undefined;
+  return node.moduleSpecifier.text;
+}
+
+const lineOf = (sf: ts.SourceFile, pos: number) => sf.getLineAndCharacterOfPosition(pos).line + 1;
+
+function loopChildInLoop(node: ts.Node, child: ts.Node, inLoop: boolean): boolean {
+  if (ts.isForStatement(node)) return child === node.initializer ? inLoop : true;
+  if (ts.isForInStatement(node) || ts.isForOfStatement(node)) return child === node.statement ? true : inLoop;
+  return true;
+}
+
+function lintAst(file: string, text: string, out: PerfFinding[]): void {
+  const isWeb = file.startsWith('packages/web/src/');
+  const checkSqlite = !SQLITE_ALLOW.has(file) && text.includes('DatabaseSync');
+  const checkPrepare = text.includes('.prepare(');
+  const checkIntl = isWeb && text.includes('Intl.');
+  const checkHeavy = text.includes('typescript-compiler') || text.includes('@stoplight/spectral-');
+  if (!checkSqlite && !checkPrepare && !checkIntl && !checkHeavy) return;
+  const sf = parseSource(file, text);
+  if (checkHeavy) {
+    for (const s of sf.statements) {
+      const spec = ts.isImportDeclaration(s) ? isRuntimeHeavyImport(s) : undefined;
+      if (spec) out.push({ file, line: lineOf(sf, s.getStart(sf)), message: `eager runtime import of "${spec}" (use dynamic await import() to keep cold boot fast)` });
+    }
+  }
+  if (!checkSqlite && !checkPrepare && !checkIntl) return;
+  const visit = (node: ts.Node, inLoop: boolean, inFn: boolean): void => {
+    if (checkSqlite && ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'DatabaseSync' && !isReadOnlySqlite(node)) {
+      out.push({ file, line: lineOf(sf, node.getStart(sf)), message: 'direct writable new DatabaseSync (use openSqlite from @quack/sdk for WAL/PRAGMA hygiene)' });
+    }
+    if (checkPrepare && inLoop && ts.isCallExpression(node) && isStaticPrepareCall(node)) {
+      out.push({ file, line: lineOf(sf, node.getStart(sf)), message: 'db.prepare() inside a loop (hoist or cache prepared statement)' });
+    }
+    if (checkIntl && inFn && ts.isNewExpression(node) && isHotIntlNew(node)) {
+      out.push({ file, line: lineOf(sf, node.getStart(sf)), message: 'new Intl formatter inside function body (hoist to module constant)' });
+    }
+    if (LOOP_KINDS.has(node.kind)) {
+      ts.forEachChild(node, (child) => visit(child, loopChildInLoop(node, child, inLoop), inFn));
+      return;
+    }
+    const fn = ts.isFunctionLike(node);
+    ts.forEachChild(node, (child) => visit(child, fn ? false : inLoop, inFn || fn));
+  };
+  visit(sf, false, false);
+}
+
+/** Checks one production TS/TSX file for SQLite, cold-boot, web-render and bundle performance regressions. */
 export function lintPerfFile(file: string, text: string): PerfFinding[] {
   if (!file.startsWith('packages/')) return [];
   const out: PerfFinding[] = [];
-  const checkSqlite = !SQLITE_ALLOW.has(file) && text.includes('DatabaseSync');
-  const checkPrepare = text.includes('.prepare(');
-  if (checkSqlite || checkPrepare) {
-    const sf = parseSource(file, text);
-    const visit = (node: ts.Node, inLoop: boolean): void => {
-      if (checkSqlite && ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'DatabaseSync' && !isReadOnlySqlite(node)) {
-        out.push({ file, line: lineOf(sf, node.getStart(sf)), message: 'direct writable new DatabaseSync (use openSqlite from @quack/sdk for WAL/PRAGMA hygiene)' });
-      }
-      if (checkPrepare && inLoop && ts.isCallExpression(node) && isStaticPrepareCall(node)) {
-        out.push({ file, line: lineOf(sf, node.getStart(sf)), message: 'db.prepare() inside a loop (hoist or cache prepared statement)' });
-      }
-      if (LOOP_KINDS.has(node.kind)) {
-        const loop = node as ts.IterationStatement;
-        ts.forEachChild(node, (child) => visit(child, child === loop.statement ? true : inLoop));
-        return;
-      }
-      const nextLoop = inLoop && !ts.isFunctionLike(node);
-      ts.forEachChild(node, (child) => visit(child, nextLoop));
-    };
-    visit(sf, false);
-  }
+  lintAst(file, text, out);
   if (file.startsWith('packages/web/src/')) {
     const lines = text.split('\n');
     for (let i = 0; i < lines.length; i++) {

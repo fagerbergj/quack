@@ -329,13 +329,13 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('combobox', { name: /Default model/i })).toBeInTheDocument();
 
     fireEvent.change(mobilePicker, { target: { value: 'models' } });
-    expect(screen.getByText('Local Server')).toBeInTheDocument();
+    expect(await screen.findByText('Local Server')).toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Extensions' }));
-    expect(screen.getByText('Web search integration')).toBeInTheDocument();
+    expect(await screen.findByText('Web search integration')).toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Permissions & Safety' }));
-    const radios = screen.getAllByRole('radio') as HTMLInputElement[];
+    const radios = (await screen.findAllByRole('radio')) as HTMLInputElement[];
     expect(radios[0]!.value).toBe('auto');
     expect(radios[0]!.checked).toBe(true);
     expect(radios[1]!.value).toBe('ask');
@@ -345,14 +345,14 @@ describe('SettingsPage', () => {
     );
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Secrets & Security' }));
-    expect(screen.getByText('Key file')).toBeInTheDocument();
+    expect(await screen.findByText('Key file')).toBeInTheDocument();
     expect(screen.queryByText('/var/lib/quack/master.key')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Rotate key' })).toBeDisabled();
     expect(screen.getByText(/rotated externally/i)).toBeInTheDocument();
     expect(screen.getByText('Local Server API key')).toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'System' }));
-    expect(screen.getByRole('button', { name: 'Run setup wizard' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Run setup wizard' })).toBeInTheDocument();
   });
 
   it('adds, tests, imports models, and saves a provider in Models & Providers', async () => {

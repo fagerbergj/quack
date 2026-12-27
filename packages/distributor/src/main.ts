@@ -14,7 +14,7 @@ import { artifactLabelFrom, openNotifications } from './notifications.ts';
 import { pinnedAgentPath, readSessionTrust } from './process-driver.ts';
 import { credentialBroker } from './credentials.ts';
 import { sessionDriver } from './session-driver.ts';
-import { defaultServices } from './keyed-services.ts';
+import { servicesFromManifests } from './keyed-services.ts';
 import { crossSession, declaredApps, loadManifests } from '@quack/runtime/catalog';
 import { rubricFrom } from './rubrics.ts';
 import { appStream, appsGateway } from './apps.ts';
@@ -52,7 +52,7 @@ const models = sessionModels({ dataDir, deployment: parsedDeployment, getEnv: cu
 const stopped = (key: string) => void catalog.stopped(key).catch((err) => console.error(`catalog: ${key} stop not recorded:`, err.message));
 const publicExtensions = new Set(manifests.filter((m) => m.trust === 'public').map((m) => m.name));
 let liveDeployment = () => configStore.toDeploymentFile();
-const { driver, refuse, listenAddress, ready } = await sessionDriver(process.env, { dataDir, agentsDir: process.env.QUACK_AGENTS_DIR, workflows: workflowBundles(manifests), rubricFor: rubricFrom(manifests), defaultModel: async () => (await models.settings()).defaultModel ?? configStore.getSnapshot(new Set()).general.defaultModel, defaultPermissions: () => models.defaultPermissions(), publicExtensions, runtime, sessionPort, broker, proxiedServices: defaultServices, getDeployment: () => liveDeployment(), getEnv: currentEnv, onExit: stopped });
+const { driver, refuse, listenAddress, ready } = await sessionDriver(process.env, { dataDir, agentsDir: process.env.QUACK_AGENTS_DIR, workflows: workflowBundles(manifests), rubricFor: rubricFrom(manifests), defaultModel: async () => (await models.settings()).defaultModel ?? configStore.getSnapshot(new Set()).general.defaultModel, defaultPermissions: () => models.defaultPermissions(), publicExtensions, runtime, sessionPort, broker, proxiedServices: servicesFromManifests(manifests), getDeployment: () => liveDeployment(), getEnv: currentEnv, onExit: stopped });
 // Before any session starts, so each log has one owner while its stream is seeded.
 await ready;
 const backfilled = await backfillCatalog(catalog, dataDir, priceOf(parsedDeployment));

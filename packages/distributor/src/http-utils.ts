@@ -1,6 +1,6 @@
 import { request, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { connect } from 'node:net';
 import { extname, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
@@ -32,15 +32,29 @@ function accepts(header: string | undefined, coding: string): boolean {
   });
 }
 
-// The web build writes .br and .gz beside each text asset; the best one the client accepts wins, else the file itself.
-async function variant(file: string, acceptEncoding: string | undefined): Promise<{ data: Buffer; encoding?: string }> {
-  for (const [encoding, ext] of [['br', '.br'], ['gzip', '.gz']]) {
-    if (accepts(acceptEncoding, encoding)) {
-      const data = await readFile(file + ext).catch(() => undefined);
-      if (data) return { data, encoding };
-    }
+type CachedAsset = { mtimeMs: number; data: Buffer; etag: string; encoding?: string };
+const STATIC_CACHE_MAX = 256;
+const staticCache = new Map<string, CachedAsset>();
+
+// Reads a static file variant once per mtime (or forever for content-hashed assets/), avoiding per-request disk reads and SHA-1 hashing.
+async function cachedVariant(file: string, acceptEncoding: string | undefined, hashed: boolean): Promise<CachedAsset> {
+  const candidates: Array<[string | undefined, string]> = [];
+  if (accepts(acceptEncoding, 'br')) candidates.push(['br', `${file}.br`]);
+  if (accepts(acceptEncoding, 'gzip')) candidates.push(['gzip', `${file}.gz`]);
+  candidates.push([undefined, file]);
+  for (const [encoding, path] of candidates) {
+    const hit = staticCache.get(path);
+    if (hit && hashed) return hit;
+    const info = await stat(path).catch(() => undefined);
+    if (!info?.isFile()) continue;
+    if (hit && hit.mtimeMs === info.mtimeMs) return hit;
+    const data = await readFile(path);
+    const entry: CachedAsset = { mtimeMs: info.mtimeMs, data, etag: `"${createHash('sha1').update(data).digest('base64url')}"`, encoding };
+    if (staticCache.size >= STATIC_CACHE_MAX) staticCache.clear();
+    staticCache.set(path, entry);
+    return entry;
   }
-  return { data: await readFile(file) };
+  throw new Error('ENOENT');
 }
 
 // Serves a file under root for a GET path; false when the path escapes root or names no file.
@@ -50,10 +64,9 @@ async function serveStatic(root: string, pathname: string, req: IncomingMessage,
   const file = resolve(root, '.' + (rel.endsWith('/') ? rel + 'index.html' : rel));
   if (!file.startsWith(resolve(root) + sep)) return false;
   try {
-    const { data, encoding } = await variant(file, req.headers['accept-encoding']);
     // Only assets/ is content-hashed; everything else (index.html, manifest, icons) must revalidate.
     const hashed = file.startsWith(resolve(root, 'assets') + sep);
-    const etag = `"${createHash('sha1').update(data).digest('base64url')}"`;
+    const { data, encoding, etag } = await cachedVariant(file, req.headers['accept-encoding'], hashed);
     const type = TYPES[extname(file)] ?? 'application/octet-stream';
     const security = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', ...(extname(file) === '.html' && { 'content-security-policy-report-only': SHELL_CSP }) };
     const headers = { ...security, etag, vary: 'Accept-Encoding', 'cache-control': hashed ? 'public, max-age=31536000, immutable' : 'no-cache', ...(encoding && { 'content-encoding': encoding }) };

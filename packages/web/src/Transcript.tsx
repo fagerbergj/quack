@@ -299,9 +299,28 @@ function build(view: Pick<View, 'items' | 'partial'>, artifacts: SealedArtifact[
   return items;
 }
 
+// Splits committed history from streaming partial so historical Item refs stay identical during streaming and Row's memo short-circuits in O(1).
+function appendPartial(committed: Item[], partial: AssistantMessage, autoByCall: Map<string, AutoApproved>): Item[] {
+  const extra = blocks(partial, 'partial', new Map(), autoByCall);
+  if (!extra.length) return committed;
+  const out = committed.slice();
+  for (const x of extra) {
+    if ('k' in x) { out.push(x); continue; }
+    const last = out.at(-1);
+    if (last?.k === 'work') out[out.length - 1] = { ...last, steps: [...last.steps, x] };
+    else out.push({ k: 'work', key: `work:${partial.timestamp}`, start: partial.timestamp, steps: [x] });
+  }
+  return out;
+}
+
 export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, autoApproved = NO_AUTO_APPROVED, running = false, viewingId, onOpen = ignore, markOf }: { view: View; meta?: Meta; load: Load; artifacts?: SealedArtifact[]; autoApproved?: readonly AutoApproved[]; running?: boolean; viewingId?: string; onOpen?: (a: SealedArtifact) => void; markOf?: MarkOf }) {
   const { items: viewItems, partial } = view;
-  const items = useMemo(() => build({ items: viewItems, partial }, artifacts, autoApproved), [viewItems, partial, artifacts, autoApproved]);
+  const committed = useMemo(() => build({ items: viewItems, partial: undefined }, artifacts, autoApproved), [viewItems, artifacts, autoApproved]);
+  const autoByCall = useMemo(() => autoApprovedByCall(viewItems, autoApproved), [viewItems, autoApproved]);
+  const items = useMemo(
+    () => (partial ? (artifacts.length && partial.timestamp < artifacts.at(-1)!.sealedAt ? build({ items: viewItems, partial }, artifacts, autoApproved) : appendPartial(committed, partial, autoByCall)) : committed),
+    [committed, viewItems, partial, artifacts, autoApproved, autoByCall],
+  );
   // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.
   return (
     <div role="log" aria-label="Transcript" aria-busy={view.partial !== undefined} className="flex min-w-0 flex-col gap-5">

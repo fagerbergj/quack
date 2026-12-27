@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
-import { openSqlite } from '@quack/sdk';
-import { fromEmbeddingBlob } from './embed.ts';
+import { openSqlite, prepareCache } from '@quack/sdk';
+import { fromEmbeddingBlob, normalizeVector } from './embed.ts';
 
 export type SourceKind = 'session' | 'artifact' | 'tool_result';
 
@@ -134,6 +134,7 @@ const SCHEMA = `
     urls TEXT NOT NULL,
     embedding BLOB NOT NULL
   );
+  CREATE INDEX IF NOT EXISTS idx_indexed_sessions_updated ON indexed_sessions(updated_at DESC, session_key ASC);
   CREATE INDEX IF NOT EXISTS idx_chunks_session ON chunks(session_key, chunk_idx);
   CREATE INDEX IF NOT EXISTS idx_chunks_kind ON chunks(source_kind, artifact_kind);
   CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
@@ -145,7 +146,10 @@ const SCHEMA = `
   );
 `;
 
-const toChunk = (r: RawChunkRow): StoredChunk => ({
+const EMPTY_BLOB = new Uint8Array(0);
+const CHUNK_META_COLS = 'id, session_key, chunk_idx, source_kind, artifact_kind, title, heading, date, text, context, urls';
+
+const toChunk = (r: Omit<RawChunkRow, 'embedding'> & { embedding?: Uint8Array }): StoredChunk => ({
   id: r.id,
   sessionKey: r.session_key,
   chunkIdx: r.chunk_idx,
@@ -157,7 +161,7 @@ const toChunk = (r: RawChunkRow): StoredChunk => ({
   text: r.text,
   context: r.context ?? '',
   urls: JSON.parse(r.urls) as string[],
-  embedding: r.embedding,
+  embedding: r.embedding ?? EMPTY_BLOB,
 });
 
 const toEmbeddingEntry = (r: RawEmbeddingRow): EmbeddingEntry => ({
@@ -166,7 +170,7 @@ const toEmbeddingEntry = (r: RawEmbeddingRow): EmbeddingEntry => ({
   sourceKind: r.source_kind,
   artifactKind: r.artifact_kind,
   date: r.date,
-  vec: fromEmbeddingBlob(r.embedding),
+  vec: normalizeVector(fromEmbeddingBlob(r.embedding)),
 });
 
 const inputToEmbeddingEntry = (c: ChunkInput): EmbeddingEntry => ({
@@ -175,7 +179,7 @@ const inputToEmbeddingEntry = (c: ChunkInput): EmbeddingEntry => ({
   sourceKind: c.sourceKind,
   artifactKind: c.artifactKind,
   date: c.date,
-  vec: fromEmbeddingBlob(c.embedding),
+  vec: normalizeVector(fromEmbeddingBlob(c.embedding)),
 });
 
 const toSession = (r: RawSessionRow): IndexedSessionRow => ({
@@ -274,13 +278,14 @@ function loadEmbeddingMap(db: DatabaseSync): Map<string, EmbeddingEntry[]> {
   return bySession;
 }
 
-function fetchChunksByIds(db: DatabaseSync, ids: readonly string[]): StoredChunk[] {
+function fetchChunksByIds(db: DatabaseSync, ids: readonly string[], includeEmbedding = true): StoredChunk[] {
   if (!ids.length) return [];
+  const cols = includeEmbedding ? '*' : CHUNK_META_COLS;
   const byId = new Map<string, StoredChunk>();
   for (let i = 0; i < ids.length; i += 500) {
     const slice = ids.slice(i, i + 500);
     const placeholders = slice.map(() => '?').join(', ');
-    const rows = db.prepare(`SELECT * FROM chunks WHERE id IN (${placeholders})`).all(...slice) as RawChunkRow[];
+    const rows = db.prepare(`SELECT ${cols} FROM chunks WHERE id IN (${placeholders})`).all(...slice) as RawChunkRow[];
     for (const r of rows) byId.set(r.id, toChunk(r));
   }
   return ids.flatMap((id) => {
@@ -295,6 +300,7 @@ export type MemoryDb = ReturnType<typeof openMemoryDb>;
 export function openMemoryDb(dbPath = ':memory:') {
   const db = openSqlite(dbPath, SCHEMA);
   ensureChunksContextColumn(db);
+  const stmt = prepareCache(db);
   let embeddingCache: Map<string, EmbeddingEntry[]> | null = null;
 
   const tx = <T>(fn: () => T): T => {
@@ -310,12 +316,12 @@ export function openMemoryDb(dbPath = ':memory:') {
   };
 
   const purgeChunks = (sessionKey: string) => {
-    db.prepare('DELETE FROM chunks_fts WHERE id IN (SELECT id FROM chunks WHERE session_key = ?)').run(sessionKey);
-    db.prepare('DELETE FROM chunks WHERE session_key = ?').run(sessionKey);
+    stmt('DELETE FROM chunks_fts WHERE id IN (SELECT id FROM chunks WHERE session_key = ?)').run(sessionKey);
+    stmt('DELETE FROM chunks WHERE session_key = ?').run(sessionKey);
   };
 
   const getSession = (sessionKey: string): IndexedSessionRow | undefined => {
-    const row = db.prepare('SELECT * FROM indexed_sessions WHERE session_key = ?').get(sessionKey) as RawSessionRow | undefined;
+    const row = stmt('SELECT * FROM indexed_sessions WHERE session_key = ?').get(sessionKey) as RawSessionRow | undefined;
     return row ? toSession(row) : undefined;
   };
 
@@ -323,7 +329,7 @@ export function openMemoryDb(dbPath = ':memory:') {
     session: Omit<IndexedSessionRow, 'excluded'>,
     chunks: readonly ChunkInput[],
   ): void => {
-    const upsertSession = db.prepare(`
+    const upsertSession = stmt(`
       INSERT INTO indexed_sessions (session_key, agent, title, updated_at, content_hash, excluded, indexed_at)
       VALUES (?, ?, ?, ?, ?, 0, ?)
       ON CONFLICT(session_key) DO UPDATE SET
@@ -334,11 +340,11 @@ export function openMemoryDb(dbPath = ':memory:') {
         excluded = 0,
         indexed_at = excluded.indexed_at
     `);
-    const insChunk = db.prepare(`
+    const insChunk = stmt(`
       INSERT INTO chunks (id, session_key, chunk_idx, source_kind, artifact_kind, title, heading, date, text, context, urls, embedding)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const insFts = db.prepare('INSERT INTO chunks_fts (id, title, heading, text) VALUES (?, ?, ?, ?)');
+    const insFts = stmt('INSERT INTO chunks_fts (id, title, heading, text) VALUES (?, ?, ?, ?)');
     tx(() => {
       purgeChunks(session.sessionKey);
       upsertSession.run(session.sessionKey, session.agent, session.title, session.updatedAt, session.contentHash, session.indexedAt);
@@ -357,22 +363,34 @@ export function openMemoryDb(dbPath = ':memory:') {
     tx(() => {
       if (excluded) {
         purgeChunks(sessionKey);
-        db.prepare(`
+        stmt(`
           INSERT INTO indexed_sessions (session_key, agent, title, updated_at, content_hash, excluded, indexed_at)
           VALUES (?, '', '', 0, '', 1, ?)
           ON CONFLICT(session_key) DO UPDATE SET excluded = 1, content_hash = '', indexed_at = excluded.indexed_at
         `).run(sessionKey, nowMs);
       } else {
-        db.prepare(`UPDATE indexed_sessions SET excluded = 0, content_hash = '', indexed_at = ? WHERE session_key = ?`).run(nowMs, sessionKey);
+        stmt(`UPDATE indexed_sessions SET excluded = 0, content_hash = '', indexed_at = ? WHERE session_key = ?`).run(nowMs, sessionKey);
       }
     });
     if (excluded && embeddingCache) embeddingCache.delete(sessionKey);
   };
 
   const listSessionsPage = (opts: SessionListOpts = {}): { sessions: SessionListItem[]; nextCursor?: SessionListCursor } => {
-    const where = opts.after ? 'WHERE (s.updated_at < ? OR (s.updated_at = ? AND s.session_key > ?))' : '';
-    const params: Array<number | string> = opts.after ? [opts.after.updatedAt, opts.after.updatedAt, opts.after.sessionKey] : [];
-    const rows = db.prepare(`
+    const needle = opts.filter?.trim().toLowerCase() ?? '';
+    const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
+    const clauses: string[] = [];
+    const params: Array<number | string> = [];
+    if (!opts.includeExcluded) clauses.push('s.excluded = 0');
+    if (opts.after) {
+      clauses.push('(s.updated_at < ? OR (s.updated_at = ? AND s.session_key > ?))');
+      params.push(opts.after.updatedAt, opts.after.updatedAt, opts.after.sessionKey);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    const having = opts.includeExcluded ? 'HAVING (s.excluded = 1 OR COUNT(c.id) > 0)' : 'HAVING COUNT(c.id) > 0';
+    const pushLimit = !needle && !opts.sourceKind;
+    const limitSql = pushLimit ? ' LIMIT ?' : '';
+    if (pushLimit) params.push(limit + 1);
+    const rows = stmt(`
       SELECT
         s.session_key, s.agent, s.title, s.updated_at, s.excluded,
         COUNT(c.id) AS chunk_count,
@@ -383,11 +401,10 @@ export function openMemoryDb(dbPath = ':memory:') {
       LEFT JOIN chunks c ON c.session_key = s.session_key
       ${where}
       GROUP BY s.session_key
-      ORDER BY s.updated_at DESC, s.session_key ASC
+      ${having}
+      ORDER BY s.updated_at DESC, s.session_key ASC${limitSql}
     `).all(...params) as RawListRow[];
 
-    const needle = opts.filter?.trim().toLowerCase() ?? '';
-    const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
     const items: SessionListItem[] = [];
     for (const r of rows) {
       const item = toSessionListItem(r, { needle, sourceKind: opts.sourceKind, includeExcluded: opts.includeExcluded });
@@ -405,36 +422,47 @@ export function openMemoryDb(dbPath = ':memory:') {
   const listSessions = (opts: SessionListOpts = {}): SessionListItem[] => listSessionsPage(opts).sessions;
 
   const readChunks = (sessionKey: string, startIdx: number, endIdx: number): { total: number; chunks: StoredChunk[] } => {
-    const countRow = db.prepare('SELECT COUNT(*) AS n FROM chunks WHERE session_key = ?').get(sessionKey) as { n: number };
-    const rows = db.prepare('SELECT * FROM chunks WHERE session_key = ? AND chunk_idx >= ? AND chunk_idx <= ? ORDER BY chunk_idx ASC').all(sessionKey, startIdx, endIdx) as RawChunkRow[];
+    const countRow = stmt('SELECT COUNT(*) AS n FROM chunks WHERE session_key = ?').get(sessionKey) as { n: number };
+    const rows = stmt('SELECT * FROM chunks WHERE session_key = ? AND chunk_idx >= ? AND chunk_idx <= ? ORDER BY chunk_idx ASC').all(sessionKey, startIdx, endIdx) as RawChunkRow[];
     return { total: countRow.n, chunks: rows.map(toChunk) };
   };
 
   const searchFts = (ftsQuery: string, filter: ChunkFilter, limit: number): Array<{ chunk: StoredChunk; bm25: number }> => {
     const { sql, params } = filterWhere(filter, 'c.');
-    const rows = db.prepare(`
-      SELECT c.*, bm25(chunks_fts, 2.0, 1.5, 1.0) AS score
+    const rows = stmt(`
+      SELECT c.id, c.session_key, c.chunk_idx, c.source_kind, c.artifact_kind, c.title, c.heading, c.date, c.text, c.context, c.urls, bm25(chunks_fts, 2.0, 1.5, 1.0) AS score
       FROM chunks_fts
       JOIN chunks c ON c.id = chunks_fts.id
       WHERE chunks_fts MATCH ?${sql}
       ORDER BY score ASC
       LIMIT ?
-    `).all(ftsQuery, ...params, limit) as Array<RawChunkRow & { score: number }>;
+    `).all(ftsQuery, ...params, limit) as Array<Omit<RawChunkRow, 'embedding'> & { score: number }>;
     return rows.map((r) => ({ chunk: toChunk(r), bm25: -r.score }));
   };
 
-  const listEmbeddings = (filter: ChunkFilter = {}): EmbeddingEntry[] => {
+  const forEachEmbedding = (filter: ChunkFilter, visit: (entry: EmbeddingEntry) => void): void => {
     embeddingCache ??= loadEmbeddingMap(db);
-    const out: EmbeddingEntry[] = [];
+    if (filter.sessionKey) {
+      for (const entry of embeddingCache.get(filter.sessionKey) ?? []) {
+        if (matchesFilter(entry, filter)) visit(entry);
+      }
+      return;
+    }
     for (const entries of embeddingCache.values()) {
       for (const entry of entries) {
-        if (matchesFilter(entry, filter)) out.push(entry);
+        if (matchesFilter(entry, filter)) visit(entry);
       }
     }
+  };
+
+  const listEmbeddings = (filter: ChunkFilter = {}): EmbeddingEntry[] => {
+    const out: EmbeddingEntry[] = [];
+    forEachEmbedding(filter, (entry) => out.push(entry));
     return out;
   };
 
-  const getChunksByIds = (ids: readonly string[]): StoredChunk[] => fetchChunksByIds(db, ids);
+  const getChunksByIds = (ids: readonly string[]): StoredChunk[] => fetchChunksByIds(db, ids, true);
+  const getChunksMetaByIds = (ids: readonly string[]): StoredChunk[] => fetchChunksByIds(db, ids, false);
 
   const stats = (): ArchiveStats => {
     const counts = db.prepare(`
@@ -472,8 +500,10 @@ export function openMemoryDb(dbPath = ':memory:') {
     listSessionsPage,
     readChunks,
     searchFts,
+    forEachEmbedding,
     listEmbeddings,
     getChunksByIds,
+    getChunksMetaByIds,
     stats,
     close: () => {
       embeddingCache = null;
