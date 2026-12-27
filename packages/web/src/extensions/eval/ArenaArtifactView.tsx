@@ -4,6 +4,7 @@ import { Markdown } from '../../Markdown.tsx';
 import type { SealedArtifact } from '../../api.ts';
 import type { Extension } from '../../extension.ts';
 import { Badge } from '../../ui/index.ts';
+import { SchemaTree } from '../contracts/SchemaTree.tsx';
 import { contracts } from '../contracts/index.ts';
 import { doctorExtension } from '../doctor/index.ts';
 import { github } from '../github.ts';
@@ -11,7 +12,7 @@ import { newsExtension } from '../news/index.ts';
 import { remarkable } from '../remarkable/index.ts';
 import { sleeper } from '../sleeper/index.ts';
 import type { BlindArtifact } from './api.ts';
-import { toSealedArtifact, type FocusSide } from './arena-slices.ts';
+import { toSealedArtifact, type FocusSection, type FocusSide } from './arena-slices.ts';
 
 // Read-only cards safe for untrusted Arena outputs; omits google/mockups (sandboxed via iframe) and avoids an Artifacts.tsx cycle.
 const READONLY_CARD_EXTENSIONS: readonly Extension[] = [
@@ -28,10 +29,30 @@ function renderExtensionCard(artifact: SealedArtifact) {
   return card ? <ArtifactBoundary artifact={artifact}>{card}</ArtifactBoundary> : undefined;
 }
 
+const NO_CHOICES = () => [];
+const NO_TARGET = () => undefined;
+
+function FocusSectionCard({ section }: { section: FocusSection }) {
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl border border-line bg-soft/35 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="text-[11px] font-semibold tracking-wider text-muted uppercase">{section.title}</span>
+        {section.badge && <Badge tone={section.badge.tone ?? 'neutral'}>{section.badge.label}</Badge>}
+        {section.note && <span className="min-w-0 text-xs text-ink-2">{section.note}</span>}
+      </div>
+      {section.fields && section.fields.length > 0 && (
+        <div className="@container -mx-1">
+          <SchemaTree rows={section.fields} whyAt={NO_CHOICES} target={NO_TARGET} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FocusedDifferenceCard({ side }: { side?: FocusSide }) {
   if (!side) return <p className="m-0 text-xs text-muted">(no content)</p>;
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex max-h-[520px] flex-col gap-2.5 overflow-auto">
       {(side.heading || (side.badges && side.badges.length > 0)) && (
         <div className="flex flex-wrap items-center gap-1.5">
           {side.heading && (
@@ -48,6 +69,11 @@ function FocusedDifferenceCard({ side }: { side?: FocusSide }) {
       {side.markdown && (
         <div className="text-[13.5px] leading-relaxed text-ink">
           <Markdown text={side.markdown} />
+        </div>
+      )}
+      {side.sections && side.sections.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {side.sections.map((section, idx) => <FocusSectionCard key={`${section.title}-${idx}`} section={section} />)}
         </div>
       )}
       {side.bullets && side.bullets.length > 0 && (

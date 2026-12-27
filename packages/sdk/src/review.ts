@@ -59,3 +59,46 @@ export function parseReview(text: string): ParsedReview {
     unparsed: [...approach.unparsed, ...inline.unparsed],
   };
 }
+
+export type GitHubReviewDelivery = { event?: string; commitId?: string; body: string; comments?: unknown[] };
+
+/** Detects a serialized GitHub review delivery payload (`{ commitId, event, body, comments }`). */
+export function isGitHubReviewDelivery(d: unknown): d is GitHubReviewDelivery {
+  if (!d || typeof d !== 'object') return false;
+  const o = d as Record<string, unknown>;
+  return typeof o.body === 'string' && (typeof o.event === 'string' || typeof o.commitId === 'string');
+}
+
+function formatDeliveryComment(raw: unknown): string | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const c = raw as Record<string, unknown>;
+  const body = typeof c.body === 'string' ? c.body.trim() : '';
+  if (!body) return undefined;
+  const m = /^\*\*([a-z]+)(?:\s*\([^)]*\))?\*\*:\s*([\s\S]*)$/i.exec(body);
+  const sev = m ? m[1]!.toLowerCase() : 'suggestion';
+  const text = (m ? m[2]! : body).trim();
+  const path = typeof c.path === 'string' ? c.path.trim() : '';
+  const line = typeof c.line === 'number' && Number.isFinite(c.line) ? `:${c.line}` : '';
+  return path ? `- ${sev}: ${path}${line} — ${text}` : `- ${sev}: ${text}`;
+}
+
+/** Converts a GitHub review delivery payload into canonical `github.review` Markdown for cards and Arena slices. */
+export function formatGitHubReviewDelivery(d: GitHubReviewDelivery): string {
+  const verdict = typeof d.event === 'string' && d.event.trim() ? d.event.trim().toLowerCase() : 'comment';
+  const cleaned = d.body.replace(/<!--[\s\S]*?-->/g, '').replace(/<details>[\s\S]*?<\/details>/gi, '').trim();
+  const [headPart = '', unanchoredPart = ''] = cleaned.split(/\n+Not anchored to a diff line:\s*\n/i);
+  const takeaway = headPart
+    .split(/\n\s*\n/)
+    .map((p) => p.trim())
+    .filter((p) => p && !/^\d+\s+(?:blocking|suggestions?|nits?|questions?)\b[\s\S]*inline\.?$/i.test(p))
+    .join('\n\n');
+  const inlineFindings = (Array.isArray(d.comments) ? d.comments : [])
+    .map(formatDeliveryComment)
+    .filter((x): x is string => Boolean(x));
+  const unanchored = unanchoredPart.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('- '));
+  const findings = [...inlineFindings, ...unanchored];
+  const parts = [`## Verdict\n${verdict}`];
+  if (takeaway) parts.push(`## Takeaway\n${takeaway}`);
+  if (findings.length) parts.push(`## Findings\n${findings.join('\n')}`);
+  return parts.join('\n\n');
+}

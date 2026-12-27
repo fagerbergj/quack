@@ -759,3 +759,55 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
     await app.stop();
   }
 });
+
+test('Arena unwraps delivered artifact envelopes and formats GitHub review delivery JSON into canonical github.review markdown', async () => {
+  const app = createEvalApp(makeCtx({
+    deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never,
+  }), {
+    blindCoinFlip: () => false,
+    executeTrial: async (run, trial) => {
+      if (trial.caseId === 'case-review') {
+        const delivered = [{
+          commitId: '91a1f0683697d7aeca819e1387922b3e7096a10',
+          event: 'APPROVE',
+          body: run.name === 'run-a'
+            ? 'Looks solid: ENOENT only.\n\n1 nit inline.\n\n<details><summary>What I checked</summary>Verified</details>'
+            : 'Clean fix: only swallows ENOENT and rethrows the rest.\n\n<details><summary>What I checked</summary>Read diff</details>',
+          comments: [{ path: 'pr.cjs', line: 12, body: run.name === 'run-a' ? '**nit**: rename helper' : '**nit**: clarify helper name' }],
+        }];
+        return { sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, delivered, metrics: BASE_METRICS };
+      }
+      const delivered = [{
+        kind: 'mockup.html',
+        version: 1,
+        hash: 'h1',
+        content: run.name === 'run-a' ? '<!doctype html><html><body><h1>A</h1></body></html>' : '<!doctype html><html><body><h1>B</h1></body></html>',
+      }];
+      return { sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, delivered, metrics: BASE_METRICS };
+    },
+  });
+  try {
+    const ds = (await req(app, 'POST', '/datasets', { name: 'delivered-unwrap', track: 'agent', description: '' })).data as { id: string };
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'case-review', title: 'Review PR', tags: [], body: { agentKind: 'reviewer', inputs: ['Review PR'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/cases`, { id: 'case-mockup', title: 'Mockup UI', tags: ['mockups'], body: { agentKind: 'general', inputs: ['Design UI'], fixture: { docs: {} } } });
+    await req(app, 'POST', `/datasets/${ds.id}/versions`, { note: 'v1' });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-a', subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'm-a' } } });
+    await req(app, 'POST', '/runs', { track: 'agent', datasetId: ds.id, datasetVersion: 1, name: 'run-b', subject: { track: 'agent', agent: 'reviewer', model: { provider: 'local', modelId: 'm-b' } } });
+    await app.waitIdle();
+
+    const p1 = (await req(app, 'POST', '/arena/next', { datasetId: ds.id, modality: 'prose' })).data as BlindPair;
+    assert.equal(p1.caseId, 'case-review');
+    assert.equal(p1.sideA?.artifact.artifactKind, 'github.review');
+    assert.doesNotMatch(p1.sideA?.artifact.content ?? '', /commitId/);
+    assert.match(p1.sideA?.artifact.content ?? '', /## Verdict\napprove/);
+    assert.match(p1.sideA?.artifact.content ?? '', /- nit: pr\.cjs:12 —/);
+
+    const p2 = (await req(app, 'POST', '/arena/next', { datasetId: ds.id, modality: 'ui' })).data as BlindPair;
+    assert.equal(p2.caseId, 'case-mockup');
+    assert.equal(p2.sideA?.artifact.artifactKind, 'mockup.html');
+    assert.equal(p2.sideA?.artifact.renderModality, 'html');
+    assert.ok(p2.sideA?.artifact.previewUrl);
+  } finally {
+    await app.stop();
+  }
+});
