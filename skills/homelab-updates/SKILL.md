@@ -1,34 +1,31 @@
 ---
 name: homelab-updates
-description: Check Komodo stacks for container image updates, research release notes for safety and notable features, auto-deploy safe updates, and seal a homelab.update_digest artifact.
-tools: [homelab_check_updates, homelab_get_stack, homelab_containers, homelab_container_logs, homelab_apply_safe_update, web_search, web_fetch, artifact_schema, deliver_artifact]
+description: Review overnight Komodo auto-updates, triage pending major/stateful container updates against upstream release notes, and seal a homelab.update_digest artifact.
+tools: [homelab_overview, homelab_updates, homelab_check_updates, homelab_get_stack, homelab_containers, homelab_container_logs, homelab_apply_safe_update, web_search, web_fetch, artifact_schema, deliver_artifact]
 ---
 # Homelab Updates
 
-Audit available Docker container updates across Komodo stacks, read upstream release notes, safely auto-deploy non-breaking updates on opted-in services, and publish a concise `homelab.update_digest` artifact.
+Komodo's `Global Auto Update` handles routine low-risk / patch / minor container updates automatically. Quack handles the **major, stateful, breaking, and skip-listed updates** — researching release notes, verifying overnight auto-deploys stayed healthy, and publishing a concise `homelab.update_digest` artifact.
 
 ## Workflow
 
-1. **Dry-check all stacks**: Call `homelab_check_updates` with no arguments (this never deploys anything).
-2. **Exit quietly when up to date**: If `updatesAvailable === 0`, reply with a single line ("All checked stacks are up to date.") and **do not** call `deliver_artifact`.
-3. **Inspect affected stacks and running containers**:
-   - Call `homelab_get_stack` for each stack with updates to read its compose file, `autoUpdate` flag, and `autoUpdateSkipServices`.
-   - Call `homelab_containers` (filtered by `project`) to check current running image tags, health, and container names.
-4. **Research release notes**:
-   - For each updated service, use `web_search` and `web_fetch` to read upstream release notes or changelogs for the latest release(s).
-   - Check specifically for:
-     - Breaking changes, renamed environment variables, or config file syntax changes that affect the compose file you inspected.
-     - Database or storage schema migrations, manual upgrade steps, or version-jump restrictions.
-     - Security fixes or bug fixes relevant to this deployment.
-     - Notable new features that actually matter to how the service is used here (skip minor internal refactors and dependency churn).
-5. **Triage and apply safe updates**:
-   - A service is eligible for `homelab_apply_safe_update` **only if ALL hold**:
-     1. The stack has `autoUpdate: true` in Komodo.
-     2. The service is not listed in `autoUpdateSkipServices` or `ignoreServices`.
-     3. Release notes show **no breaking changes, no manual migration steps, and no risky major-version jump** affecting the active compose configuration.
-   - For eligible services, call `homelab_apply_safe_update` (grouped per stack) with a brief `reason`. Then call `homelab_containers` to verify the updated containers came back running/healthy; if any fail or restart-loop, inspect `homelab_container_logs` and note the issue prominently in the digest.
-   - For everything else (stateful/pinned stacks with `autoUpdate: false`, skipped services like `authentik`, `gluetun`, `immich`, `headscale`, `postgres`, or any service whose release notes show breaking changes or uncertain safety), **skip deploying** and record the concrete reason and next step needed to upgrade safely.
-6. **Seal the digest artifact**:
-   - Call `artifact_schema` for `"homelab.update_digest"` if needed, then call `deliver_artifact` with `type: "homelab.update_digest"` containing `title`, `summary`, `checkedStacks`, `highlights` (0–5 bullets of features/fixes that matter), `updated`, and `skipped`.
+1. **Review overnight Komodo activity and current state**:
+   - Call `homelab_updates` (page 0) to see what Komodo's `Global Auto Update` deployed in the last 24 hours and whether any `DeployStack` / `DeployStackService` failed.
+   - Call `homelab_overview` to see server health, unhealthy containers, and stacks with `updatesAvailable > 0`. If Komodo hasn't polled recently, call `homelab_check_updates` (dry-check, never deploys).
+2. **Exit quietly when nothing changed**:
+   - If Komodo deployed nothing in the last 24 hours, no deploys failed, no containers are unhealthy, and there are no new pending updates since the last digest in this session, reply in one line ("All stacks are up to date with no new updates.") and **do not** call `deliver_artifact`.
+3. **Verify overnight auto-updates**:
+   - For any stack Komodo auto-deployed overnight, check container health with `homelab_containers` (and `homelab_container_logs` if anything failed or is restarting).
+   - Briefly check upstream release notes for notable new features or security fixes worth highlighting.
+4. **Inspect and research held-back major / stateful updates**:
+   - For each stack with remaining `updatesAvailable > 0` (typically `autoUpdate: false` or services in `autoUpdateSkipServices` such as Immich, Authentik, Langfuse, Headscale, Postgres, Redis, Gluetun, Minecraft), call `homelab_get_stack` to inspect its compose config and pins.
+   - Use `web_search` and `web_fetch` to read upstream release notes for each pending update, checking specifically for:
+     - Breaking changes, renamed env vars, or compose/config changes affecting this stack.
+     - Database or storage migrations, version-jump constraints, or multi-service lockstep requirements.
+     - Security fixes and notable new features that actually matter for how the service is used here.
+   - **Do not** auto-deploy major, stateful, or skip-listed updates autonomously; record them in `skipped` with a clear `reason` and concrete `actionNeeded` (and when the user asks in chat to run one, plan the migration and use the approval-gated stack tools).
+   - Only call `homelab_apply_safe_update` if an opted-in low-risk service was missed by Komodo and release notes confirm it is strictly non-breaking.
+5. **Seal the digest artifact**:
+   - Call `artifact_schema` for `"homelab.update_digest"` if needed, then call `deliver_artifact` with `type: "homelab.update_digest"` containing `title`, `summary`, `checkedStacks`, `highlights` (0–5 bullets of features/fixes/warnings that matter), `updated` (services updated overnight by Komodo or Quack), and `skipped` (major/held-back updates with `reason` and `actionNeeded`).
    - Never include raw environment secret values in the digest.
    - Finish with a crisp 2–3 line plain-text summary.
