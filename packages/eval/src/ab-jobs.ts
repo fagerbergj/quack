@@ -291,7 +291,8 @@ export function createAbJobManager(deps: AbJobManagerDeps) {
       try {
         const models = await deps.modelsOf();
         const verdicts: ABVerdict[] = [];
-        let [doneBase, evalBase, skipBase, errBase, winsA, winsB, ties] = [0, 0, 0, 0, 0, 0, 0];
+        let [doneBase, evalBase, skipBase, errBase] = [0, 0, 0, 0];
+        let singleReport: AbJudgeRunReport | null = null;
         for (const tasteProfile of passes) {
           for (const batch of batches) {
             if (signal.aborted) break;
@@ -304,21 +305,18 @@ export function createAbJobManager(deps: AbJobManagerDeps) {
                 job.updatedAt = deps.now().toISOString();
               },
             });
+            singleReport = report;
             doneBase += report.evaluated + report.skipped + report.errors;
             evalBase += report.evaluated;
             skipBase += report.skipped;
             errBase += report.errors;
-            winsA += report.winsLeft;
-            winsB += report.winsRight;
-            ties += report.ties;
             verdicts.push(...report.cases.map((c) => c.verdict).filter((v): v is ABVerdict => Boolean(v)));
           }
         }
-        const meanScore = verdicts.length ? round(verdicts.reduce((s, v) => s + v.score, 0) / verdicts.length) : null;
         Object.assign(job, {
           progress: { total: totalCases, completed: doneBase, evaluated: evalBase, skipped: skipBase, errors: errBase },
           status: 'completed', verdicts,
-          report: { total: doneBase, evaluated: evalBase, skipped: skipBase, errors: errBase, winsA, winsB, ties, meanScore, verdictIds: verdicts.map((v) => v.id) },
+          report: batches.length === 1 && passes.length === 1 && singleReport ? batchReportOf(singleReport, verdicts) : null,
         });
       } catch (err) {
         job.status = 'failed';

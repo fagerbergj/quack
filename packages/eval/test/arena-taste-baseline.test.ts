@@ -429,13 +429,13 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
     readAbOutput: async (k) => `Response text for ${k}`,
     executeTrial: async (run, trial) => ({ sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, metrics: ARENA_METRICS }),
   });
-  const { ds, suite } = await seedDatasetAndSuite(app, 'taste-dedupe', ['c1', 'c2', 'c3']);
+  const { ds, suite } = await seedDatasetAndSuite(app, 'taste-dedupe', ['c1', 'c2', 'c3', 'c4', 'c5']);
   await runPair(app, ds.id, [{ name: 'ra', modelId: 'qwen-a', agent: 'writer' }, { name: 'rb', modelId: 'qwen-b', agent: 'writer' }], { suiteId: suite.id });
 
   for (const vote of [
-    { score: -1, why: 'Too much jargony nonsense in B', tags: ['Clearer', 'Too verbose'] },
+    { score: -1, why: 'Too much jargony nonsense in b', tags: ['Clearer', 'Too verbose'] },
     { score: 0.5, why: 'I prefer A but wish it was blocking', tags: [] },
-    { score: 0.5, why: 'Lead with the direct answer', tags: [] },
+    { score: 0.5, why: 'Prefer a direct answer', tags: [] },
     { score: -0.5, why: 'Packed with four rows of buttons', tags: ['Too cluttered'] },
   ]) {
     const p = (await evalReq<BlindPair>(app, 'POST', '/arena/next', { suiteId: suite.id })).data;
@@ -451,17 +451,20 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
   const refreshed = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile?scope=global')).data;
   const texts = refreshed.traits.map((t) => t.text);
   assert.equal(refreshed.guidance, 'Short, direct, no fluff.');
-  assert.ok(!texts.some((t) => /in B|prefer A/i.test(t)));
-  assert.ok(texts.includes('Lead with the direct answer'));
+  assert.ok(!texts.some((t) => /in b|I prefer A/.test(t)));
+  assert.ok(texts.includes('Prefer a direct answer'));
   assert.ok(!texts.some((t) => t.startsWith('general:')));
   assert.ok(texts.some((t) => /Avoid outputs that are too verbose/i.test(t)));
 
+  // Delete a synthesized tag trait, cast a new vote with a different sample for the same tag, and verify refresh does not resurrect it.
   const doomed = refreshed.traits.find((t) => /too verbose/i.test(t.text))!;
   assert.equal((await evalReq(app, 'DELETE', `/taste-profile/traits/${doomed.id}`)).status, 204);
+  const nextPair = (await evalReq<BlindPair>(app, 'POST', '/arena/next', { suiteId: suite.id })).data;
+  await evalReq(app, 'POST', `/arena/${nextPair.pairToken}/vote`, { score: -0.75, why: 'Way too wordy overall', tags: ['Too verbose'] });
   await evalReq(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global', suiteId: null } });
   await app.waitIdle();
   const afterDelete = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile?scope=global')).data.traits.map((t) => t.text);
-  assert.ok(!afterDelete.some((t) => /too verbose/i.test(t)));
+  assert.ok(!afterDelete.some((t) => /too verbose|wordy overall/i.test(t)));
 });
 
 test('POST /agreement/check and POST /arena/automate run Clef with Taste Constitution and surface disagreements', async () => {
@@ -497,7 +500,7 @@ test('POST /agreement/check and POST /arena/automate run Clef with Taste Constit
   const { ds, suite } = await seedDatasetAndSuite(app, 'align-ds', ['c1', 'c2']);
   const [r1, r2] = await runPair(app, ds.id, [{ name: 'ra', modelId: 'qwen-a', agent: 'writer' }, { name: 'rb', modelId: 'qwen-b', agent: 'writer' }], { suiteId: suite.id });
 
-  await evalReq(app, 'PATCH', '/taste-profile', { scope: { type: 'global', suiteId: null }, guidance: 'Short and direct.' });
+  await evalReq(app, 'PATCH', '/taste-profile', { scope: { type: 'global', suiteId: null }, guidance: 'Core principles:\n- Never pad answers' });
   await evalReq(app, 'POST', '/taste-profile/traits', { text: 'No flowery language', modalities: ['prose'], importance: 'high' });
   const [leftRun, rightRun] = r1!.id < r2!.id ? [r1!, r2!] : [r2!, r1!];
   await evalReq(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'c1', leftRunId: leftRun.id, rightRunId: rightRun.id, score: 0.8, why: 'B was cleaner', modality: 'prose' });
@@ -517,12 +520,14 @@ test('POST /agreement/check and POST /arena/automate run Clef with Taste Constit
   assert.equal(ag.judges[0]?.judgeKind, 'classifier');
   assert.equal(ag.disagreements?.length, 1);
   assert.equal(ag.disagreements?.[0]?.humanWhy, 'B was cleaner');
+  assert.match(classifyCalls[0]!.instructions, /Never pad answers/);
   assert.match(classifyCalls[0]!.instructions, /No flowery language/);
 
+  // Suite-scoped automate without a suite override falls back to global Constitution cleanly.
   const autoRes = await evalReq<AbJudgeJob>(app, 'POST', '/arena/automate', {
+    suiteId: suite.id,
     judge: { kind: 'llm', modelId: 'local/qwen-judge' },
     decisionModel: { kind: 'classifier', modelId: 'local/clef' },
-    tasteProfile: { scope: 'global', suiteId: null },
     positionSwap: false,
     maxCases: 10,
   });

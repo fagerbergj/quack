@@ -102,8 +102,8 @@ function DisagreementList({ items }: { items: AgreementDisagreement[] }) {
       </button>
       {open && (
         <ul className="mt-2 divide-y divide-line rounded-xl border border-line bg-soft p-0 list-none text-xs">
-          {items.map((d) => (
-            <li key={`${d.datasetId}:${d.caseId}:${d.judgeModel}`} className="px-3 py-2">
+          {items.map((d, i) => (
+            <li key={`${d.datasetId}:${d.caseId}:${d.judgeModel}:${i}`} className="px-3 py-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono font-medium text-ink">{d.caseId}</span>
                 <span className="text-muted">You: {d.humanWinner} / Judge: {d.judgeWinner}</span>

@@ -58,6 +58,7 @@ export type CompiledTasteGuidance = {
   resolver: ABVerdictTasteProfile['resolver'];
   traitIdsUsed: string[];
   modalitiesUsed: Modality[];
+  rawGuidance: string;
   guidanceText: string;
   traits: TasteTrait[];
 };
@@ -124,8 +125,10 @@ function hydrateProfile(store: EvalStore, row: StoredTasteProfileRow, hasConfigD
 const scopeKey = (scope: TasteProfileScope): string => (scope.type === 'suite' ? `suite:${scope.suiteId ?? ''}` : 'global');
 const isPreservedTrait = (t: TasteTrait): boolean => t.pinned || t.origin === 'manual' || t.origin === 'edited';
 const normalizeTraitText = (s: string): string => s.trim().toLowerCase();
+const domainTombstoneKey = (d: string): string => `domain:${d.trim().toLowerCase()}`;
 const isAutoGuidance = (s: string): boolean => !s.trim() || /^User preferences \(\d+ votes/i.test(s.trim());
-const SIDE_SPECIFIC_NOTE_RE = /\b(?:in|on|from|for|side|model|option|prefer|preferred|pick|picked|chose|chosen)\s+[ab]\b|\b[ab]\s+(?:is|was|has|had|looks|feels|wins|won)\b/i;
+// Match Arena side tokens (uppercase A, or B/b) without catching the English article "a".
+const SIDE_SPECIFIC_NOTE_RE = /\b(?:[Ii]n|[Oo]n|[Ff]rom|[Ff]or|[Ss]ide|[Mm]odel|[Oo]ption|[Pp]refer(?:red)?|[Pp]ick(?:ed)?|[Cc]hose[n]?)\s+(?:A|B|b)\b|\b(?:A|B)\s+(?:is|was|has|had|looks|feels|wins|won)\b/;
 
 function isGeneralizableNote(raw: string): boolean {
   const s = raw.trim();
@@ -159,6 +162,7 @@ function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisO
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
     .slice(0, 6)
     .flatMap(([tag, info]) => {
+      if (tag !== 'general' && dismissed.has(domainTombstoneKey(tag))) return [];
       const sample = info.samples.find((s) => !usedSamples.has(s.toLowerCase()));
       if (sample) usedSamples.add(sample.toLowerCase());
       if (tag === 'general' && !sample) return [];
@@ -193,7 +197,8 @@ function mergeSynthesizedTraits(preserved: TasteTrait[], incoming: TasteSynthesi
   for (const item of incoming) {
     const clean = item.text.trim();
     const norm = normalizeTraitText(clean);
-    if (!clean || blocked.has(norm)) continue;
+    const domainBlocked = (item.domains ?? []).some((d) => blocked.has(domainTombstoneKey(d)));
+    if (!clean || blocked.has(norm) || domainBlocked) continue;
     blocked.add(norm);
     merged.push({
       id: `tr_${randomUUID().slice(0, 10)}`, text: clean.slice(0, 500),
@@ -251,19 +256,19 @@ export function compileTasteGuidance(store: EvalStore, ref: TasteProfileRef, art
   return {
     version: row.version, scope: resolvedScope, resolver,
     traitIdsUsed: matching.map((t) => t.id), modalitiesUsed: [...modalitiesUsed],
+    rawGuidance: row.guidance,
     guidanceText: formatCompiledLines(row.guidance, matching), traits: matching,
   };
 }
 
 /** Filters an already-compiled Constitution down to rules matching one case's modality. */
-export function filterTasteForModality(taste: CompiledTasteGuidance, modality: Modality, rawGuidance?: string): CompiledTasteGuidance {
+export function filterTasteForModality(taste: CompiledTasteGuidance, modality: Modality): CompiledTasteGuidance {
   const matching = taste.traits.filter((t) => t.modalities.includes('all') || t.modalities.includes(modality));
-  const preamble = rawGuidance !== undefined ? rawGuidance : taste.guidanceText.split('\n').filter((l) => !l.startsWith('- ')).join('\n');
   return {
     ...taste,
     traitIdsUsed: matching.map((t) => t.id),
     modalitiesUsed: [modality],
-    guidanceText: formatCompiledLines(preamble, matching),
+    guidanceText: formatCompiledLines(taste.rawGuidance, matching),
     traits: matching,
   };
 }
@@ -412,8 +417,8 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
   function deleteTrait(traitId: string): void {
     const { profile, index } = requireTraitOwner(traitId);
     const removed = profile.traits[index]!;
-    const norm = normalizeTraitText(removed.text);
-    const dismissedTexts = profile.dismissedTexts.includes(norm) ? profile.dismissedTexts : [...profile.dismissedTexts, norm];
+    const keys = [normalizeTraitText(removed.text), ...(removed.origin === 'synthesized' ? removed.domains.map(domainTombstoneKey) : [])];
+    const dismissedTexts = [...new Set([...profile.dismissedTexts, ...keys])];
     saveNext(profile.scope, profile, { traits: profile.traits.filter((t) => t.id !== traitId), dismissedTexts });
   }
 

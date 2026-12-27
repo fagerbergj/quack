@@ -9,7 +9,7 @@ import { createBaselineRefreshManager, parseBaselineRefreshRequest } from './bas
 import type { createIdempotencyGuard } from './idempotency.ts';
 import { renderA2uiPreviewHtml, wrapSandboxHtml } from './modality.ts';
 import { parsePageQuery } from './pagination.ts';
-import { createTasteProfileManager, parseScopeObject, parseScopeQuery } from './taste-profile.ts';
+import { compileTasteGuidance, createTasteProfileManager, parseScopeObject, parseScopeQuery } from './taste-profile.ts';
 
 function queryArenaFilter(url: URL): ArenaFilter {
   const raw: JsonBody = {};
@@ -52,13 +52,12 @@ export function buildV2Routes(deps: {
       if (!abJobs) throw notFound('judge job manager unavailable');
       const body = await readJson(req);
       const opts = parseBatchJudgeOptions(body, defaultConcurrency);
-      const tasteScope = opts.tasteProfile
-        ? (opts.tasteProfile.scope === 'suite' ? { type: 'suite' as const, suiteId: opts.tasteProfile.suiteId ?? null } : { type: 'global' as const, suiteId: null })
-        : { type: 'global' as const, suiteId: null };
-      const profile = taste.getProfile(tasteScope);
-      const batches = await listUnvotedArenaBatches(arenaCtx, { suiteId: opts.suiteId, datasetId: opts.datasetId }, opts.maxCases ?? 48, profile.version);
+      taste.getProfile({ type: 'global', suiteId: null });
+      const tasteRef = opts.tasteProfile ?? (opts.suiteId ? { scope: 'suite' as const, suiteId: opts.suiteId } : { scope: 'global' as const, suiteId: null });
+      const compiled = compileTasteGuidance(arenaCtx.store, tasteRef);
+      const batches = await listUnvotedArenaBatches(arenaCtx, { suiteId: opts.suiteId, datasetId: opts.datasetId }, opts.maxCases ?? 48, compiled.version);
       if (!batches.length) throw unprocessable('No unvoted Arena pairs left to judge with this Constitution.', 'no-unvoted-pairs');
-      const job = abJobs.startMultiPairJob(batches, { ...opts, tasteProfile: opts.tasteProfile ?? { scope: tasteScope.type, suiteId: tasteScope.suiteId }, includeBaseline: false });
+      const job = abJobs.startMultiPairJob(batches, { ...opts, tasteProfile: { ...tasteRef, scope: compiled.scope, version: compiled.version }, includeBaseline: false });
       res.setHeader('location', `/ab/jobs/${job.id}`);
       res.setHeader('retry-after', '2');
       send(res, 202, job);
