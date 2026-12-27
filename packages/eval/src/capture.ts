@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSyn
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject } from '@earendil-works/pi-durable';
-import type { EvalAdapter, RecordedSession, SealedArtifact } from '@quack/sdk';
+import { isPlainObject, type EvalAdapter, type RecordedSession, type SealedArtifact } from '@quack/sdk';
 import { sha256, type BlobStore } from './blobs.ts';
 import { asJudged, readSession, type SessionRecord } from './record.ts';
 import type { EvalStore, NewCaseInput } from './store.ts';
@@ -11,19 +11,10 @@ import type { AgentCaseBody, AgentFixture, EvalCase, EvalTrack, JudgeCaseBody, J
 import type { VcrEntry } from './vcr.ts';
 
 export type CaptureRequest = {
-  datasetId: string;
-  track: EvalTrack;
-  sessionKey?: string;
+  datasetId: string; track: EvalTrack; sessionKey?: string;
   /** Optional alternate distributor base URL (e.g. prod) to fetch `/sessions/:key/export` from. */
-  sourceUrl?: string;
-  exportFile?: string;
-  sessionDir?: string;
-  artifactKind?: string;
-  version?: number;
-  title?: string;
-  tags?: string[];
-  notes?: string;
-  gitRepoDir?: string;
+  sourceUrl?: string; exportFile?: string; sessionDir?: string;
+  artifactKind?: string; version?: number; title?: string; tags?: string[]; notes?: string; gitRepoDir?: string;
 };
 
 type ToolResultMsg = { toolName?: string; content?: unknown };
@@ -35,10 +26,9 @@ type ExportedSession = {
 };
 
 const textOf = (content: unknown): string =>
-  typeof content === 'string'
-    ? content
+  typeof content === 'string' ? content
     : Array.isArray(content)
-      ? content.filter((b): b is { type: string; text: string } => typeof b === 'object' && b !== null && (b as { type?: unknown }).type === 'text').map((b) => b.text).join('\n')
+      ? content.filter((b): b is { type: string; text: string } => isPlainObject(b) && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n')
       : '';
 
 function asksFromDocs(docs: Record<string, JsonObject>): { answers: string[]; verdicts: ScriptedVerdict[] } {
@@ -54,32 +44,17 @@ function asksFromDocs(docs: Record<string, JsonObject>): { answers: string[]; ve
 export function bundleRepoRefs(repoDir: string, baseSha: string | undefined, headSha: string, blobs: BlobStore): string | undefined {
   if (!existsSync(join(repoDir, '.git'))) return undefined;
   const dir = mkdtempSync(join(tmpdir(), 'quack-bundle-'));
-  const bare = join(dir, 'tmp.git');
-  const file = join(dir, 'repo.bundle');
+  const [bare, file] = [join(dir, 'tmp.git'), join(dir, 'repo.bundle')];
   try {
     execFileSync('git', ['clone', '--bare', '--local', '-q', repoDir, bare], { stdio: 'pipe' });
     execFileSync('git', ['-C', bare, 'update-ref', 'refs/heads/head', headSha], { stdio: 'pipe' });
     execFileSync('git', ['-C', bare, 'symbolic-ref', 'HEAD', 'refs/heads/head'], { stdio: 'pipe' });
     const refs = ['HEAD', 'refs/heads/head'];
-    if (baseSha) {
-      execFileSync('git', ['-C', bare, 'update-ref', 'refs/heads/base', baseSha], { stdio: 'pipe' });
-      refs.push('refs/heads/base');
-    }
+    if (baseSha) { execFileSync('git', ['-C', bare, 'update-ref', 'refs/heads/base', baseSha], { stdio: 'pipe' }); refs.push('refs/heads/base'); }
     execFileSync('git', ['-C', bare, 'bundle', 'create', file, ...refs], { stdio: 'pipe' });
     return blobs.put(readFileSync(file));
-  } catch {
-    return undefined;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  } catch { return undefined; } finally { rmSync(dir, { recursive: true, force: true }); }
 }
-
-type ExtractedResearch = {
-  sources: Array<{ id: string; url: string; fetchedAt: number; hash: string; chars: number }>;
-  found: Array<{ url: string; at: number }>;
-  files: Map<string, string>;
-  vcrEntries: VcrEntry[];
-};
 
 function parseWebSearchBlock(text: string): { foundUrls: string[]; vcrEntries: VcrEntry[] } {
   const foundUrls: string[] = [];
@@ -90,9 +65,8 @@ function parseWebSearchBlock(text: string): { foundUrls: string[]; vcrEntries: V
     const results: Array<{ title: string; url: string; text: string }> = [];
     for (let i = 1; i < lines.length; i++) {
       const m = /^\d+\.\s+(.+)$/.exec(lines[i]!);
-      if (!m) continue;
-      const url = lines[i + 1]?.trim() ?? '';
-      if (!/^https?:\/\//.test(url)) continue;
+      const url = m ? (lines[i + 1]?.trim() ?? '') : '';
+      if (!m || !/^https?:\/\//.test(url)) continue;
       foundUrls.push(url);
       results.push({ title: m[1]!, url, text: lines[i + 2]?.trim() ?? '' });
     }
@@ -103,9 +77,9 @@ function parseWebSearchBlock(text: string): { foundUrls: string[]; vcrEntries: V
   return { foundUrls, vcrEntries };
 }
 
-function extractResearchFromTranscript(transcript: ExportedSession['transcript']): ExtractedResearch {
-  const sources: ExtractedResearch['sources'] = [];
-  const found: ExtractedResearch['found'] = [];
+function extractResearchFromTranscript(transcript: ExportedSession['transcript']) {
+  const sources: Array<{ id: string; url: string; fetchedAt: number; hash: string; chars: number }> = [];
+  const found: Array<{ url: string; at: number }> = [];
   const seenFound = new Set<string>();
   const files = new Map<string, string>();
   const vcrEntries: VcrEntry[] = [];
@@ -158,16 +132,13 @@ function recordFromExport(exp: ExportedSession): { record: SessionRecord; vcrEnt
   for (const a of exp.artifacts) artifacts[a.kind] = [...(artifacts[a.kind] ?? []), a];
   const docs: Record<string, JsonObject> = { ...exp.docs };
   const research = extractResearchFromTranscript(exp.transcript);
-  if (!docs['research.sources'] && (research.sources.length || research.found.length)) {
-    docs['research.sources'] = { sources: research.sources, found: research.found };
-  }
-  if (!docs['github.pr']) {
-    const pr = extractGithubPrFromTranscript(exp.transcript);
-    if (pr) docs['github.pr'] = pr;
-  }
-  const readFile = research.files.size ? async (p: string) => research.files.get(p) : undefined;
+  if (!docs['research.sources'] && (research.sources.length || research.found.length)) docs['research.sources'] = { sources: research.sources, found: research.found };
+  if (!docs['github.pr']) { const pr = extractGithubPrFromTranscript(exp.transcript); if (pr) docs['github.pr'] = pr; }
   return {
-    record: { inputs, outcome: { status: 'done', answer: '' }, turns: 0, usage: { input: 0, output: 0, cacheRead: 0 }, artifacts, docs, runs: [], readFile },
+    record: {
+      inputs, outcome: { status: 'done', answer: '' }, turns: 0, usage: { input: 0, output: 0, cacheRead: 0 },
+      artifacts, docs, runs: [], readFile: research.files.size ? async (p: string) => research.files.get(p) : undefined,
+    },
     vcrEntries: research.vcrEntries,
   };
 }
@@ -182,10 +153,7 @@ async function buildCassette(record: SessionRecord, extra: VcrEntry[], blobs: Bl
       const body = await record.readFile(`sources/${s.hash}.txt`);
       if (body === undefined) continue;
       for (const u of s.asked && s.asked !== s.url ? [s.asked, s.url] : [s.url]) {
-        if (!seen.has(`GET ${u}`)) {
-          seen.add(`GET ${u}`);
-          entries.push({ method: 'GET', url: u, status: 200, contentType: 'text/plain; charset=utf-8', body });
-        }
+        if (!seen.has(`GET ${u}`)) { seen.add(`GET ${u}`); entries.push({ method: 'GET', url: u, status: 200, contentType: 'text/plain; charset=utf-8', body }); }
       }
     }
   }
@@ -206,13 +174,8 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
     let inputs: Record<string, string> | undefined;
     let lastErr = '';
     for (const a of matching) {
-      try {
-        inputs = await a.judge!.inputs(view, sealed.content);
-        rubricName ??= (a.judge!.rubric as { name?: string }).name;
-        break;
-      } catch (err) {
-        lastErr = (err as Error).message;
-      }
+      try { inputs = await a.judge!.inputs(view, sealed.content); rubricName ??= (a.judge!.rubric as { name?: string }).name; break; }
+      catch (err) { lastErr = (err as Error).message; }
     }
     if (!inputs) throw new Error(`could not rebuild judge inputs for ${kind} v${sealed.version}: ${lastErr}`);
     versions.push({ version: sealed.version, content: sealed.content, evidenceInputsBlob: blobs.put(JSON.stringify(inputs)) });
@@ -222,53 +185,30 @@ async function buildJudgeBody(record: SessionRecord, adapters: EvalAdapter[], bl
 
 function repoHasCommit(dir: string, sha: string): boolean {
   if (!existsSync(join(dir, '.git'))) return false;
-  try {
-    execFileSync('git', ['-C', dir, 'cat-file', '-e', `${sha}^{commit}`], { stdio: 'pipe' });
-    return true;
-  } catch {
-    return false;
-  }
+  try { execFileSync('git', ['-C', dir, 'cat-file', '-e', `${sha}^{commit}`], { stdio: 'pipe' }); return true; } catch { return false; }
 }
 
 function isInside(root: string, target: string): boolean {
   if (!existsSync(target)) return false;
-  try {
-    const rel = relative(realpathSync(root), realpathSync(target));
-    return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel);
-  } catch {
-    return false;
-  }
+  try { const rel = relative(realpathSync(root), realpathSync(target)); return Boolean(rel) && !rel.startsWith('..') && !isAbsolute(rel); } catch { return false; }
 }
 
 function discoverSessionGitRepo(sessionDir: string, owner: string, repo: string, headSha: string): string | undefined {
   const ws = join(sessionDir, 'workspace');
   if (!existsSync(ws)) return undefined;
   const candidates = [join(ws, repo), join(ws, owner, repo), join(ws, `${owner}-${repo}`)].filter((d) => isInside(ws, d));
-  try {
-    for (const ent of readdirSync(ws, { withFileTypes: true })) {
-      if (ent.isDirectory()) candidates.push(join(ws, ent.name));
-    }
-  } catch {}
+  try { for (const ent of readdirSync(ws, { withFileTypes: true })) if (ent.isDirectory()) candidates.push(join(ws, ent.name)); } catch {}
   const seen = new Set<string>();
   for (const dir of candidates) {
     const abs = resolve(dir);
-    if (seen.has(abs)) continue;
-    seen.add(abs);
-    if (repoHasCommit(abs, headSha)) return abs;
+    if (!seen.has(abs)) { seen.add(abs); if (repoHasCommit(abs, headSha)) return abs; }
   }
   return undefined;
 }
 
 function resolveBaseSha(repoDir: string, headSha: string, baseRef: string): string | undefined {
-  for (const args of [
-    ['merge-base', `origin/${baseRef}`, headSha],
-    ['merge-base', baseRef, headSha],
-    ['rev-parse', `${headSha}^`],
-  ]) {
-    try {
-      const out = execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim();
-      if (out) return out;
-    } catch {}
+  for (const args of [['merge-base', `origin/${baseRef}`, headSha], ['merge-base', baseRef, headSha], ['rev-parse', `${headSha}^`]]) {
+    try { const out = execFileSync('git', ['-C', repoDir, ...args], { encoding: 'utf8', stdio: 'pipe' }).trim(); if (out) return out; } catch {}
   }
   return undefined;
 }
@@ -289,25 +229,19 @@ async function buildAgentBody(record: SessionRecord, agentKind: string, vcrEntri
   const workspace = buildWorkspaceFixture(docs, blobs, gitRepoDir, localDir);
   const httpCassetteBlob = await buildCassette(record, vcrEntries, blobs);
   const lastRun = record.runs.at(-1);
-  const facts = lastRun?.results?.facts;
-  const workflowFactsBlob = facts ? blobs.put(JSON.stringify(facts)) : undefined;
+  const workflowFactsBlob = lastRun?.results?.facts ? blobs.put(JSON.stringify(lastRun.results.facts)) : undefined;
   const inputs = record.inputs.length ? record.inputs : lastRun?.input !== undefined ? [lastRun.input] : [];
   const fixture: AgentFixture = { docs, ...(workspace && { workspace }), ...(httpCassetteBlob && { httpCassetteBlob }), ...(workflowFactsBlob && { workflowFactsBlob }) };
   return { agentKind, inputs, userScript: asksFromDocs(record.docs), fixture };
 }
 
 export type CaptureDeps = {
-  distributorUrl: string;
-  fetch: typeof fetch;
-  adapters: EvalAdapter[];
-  blobs: BlobStore;
-  now?: () => Date;
+  distributorUrl: string; fetch: typeof fetch; adapters: EvalAdapter[]; blobs: BlobStore; now?: () => Date;
   /** Safe local lookup for a distributor session directory, used to hydrate workflow runs and workspace files omitted by HTTP export. */
   localSessionDir?: (sessionKey: string) => string | undefined;
 };
 
-const readOptionalText = (file: string): string | undefined =>
-  existsSync(file) ? readFileSync(file, 'utf8').trim() || undefined : undefined;
+const readOptionalText = (file: string) => (existsSync(file) ? readFileSync(file, 'utf8').trim() || undefined : undefined);
 
 async function mergeLocalSession(record: SessionRecord, dir: string): Promise<void> {
   const local = await readSession(dir);
@@ -319,25 +253,21 @@ async function mergeLocalSession(record: SessionRecord, dir: string): Promise<vo
   }
 }
 
-async function loadExport(req: CaptureRequest, deps: CaptureDeps): Promise<{ record: SessionRecord; vcrEntries: VcrEntry[]; agentKind: string; title: string; localDir?: string }> {
+async function loadExport(req: CaptureRequest, deps: CaptureDeps) {
   if (req.sessionDir) {
     const record = await readSession(req.sessionDir);
     const agentKind = readOptionalText(join(req.sessionDir, 'agent')) ?? 'unknown';
     const title = readOptionalText(join(req.sessionDir, 'title')) ?? readOptionalText(join(req.sessionDir, 'session-key')) ?? req.sessionDir;
-    return { record, vcrEntries: [], agentKind, title, localDir: req.sessionDir };
+    return { record, vcrEntries: [] as VcrEntry[], agentKind, title, localDir: req.sessionDir };
   }
   let exp: ExportedSession;
-  if (req.exportFile) {
-    exp = JSON.parse(readFileSync(req.exportFile, 'utf8')) as ExportedSession;
-  } else if (req.sessionKey) {
+  if (req.exportFile) exp = JSON.parse(readFileSync(req.exportFile, 'utf8')) as ExportedSession;
+  else if (req.sessionKey) {
     const base = (req.sourceUrl ?? deps.distributorUrl).replace(/\/+$/, '');
-    const doFetch = req.sourceUrl ? fetch : deps.fetch;
-    const res = await doFetch(`${base}/sessions/${encodeURIComponent(req.sessionKey)}/export`);
+    const res = await (req.sourceUrl ? fetch : deps.fetch)(`${base}/sessions/${encodeURIComponent(req.sessionKey)}/export`);
     if (!res.ok) throw new Error(`export ${req.sessionKey} failed: HTTP ${res.status}`);
     exp = (await res.json()) as ExportedSession;
-  } else {
-    throw new Error('capture requires sessionKey, exportFile, or sessionDir');
-  }
+  } else throw new Error('capture requires sessionKey, exportFile, or sessionDir');
   const { record, vcrEntries } = recordFromExport(exp);
   const localDir = req.sessionKey && !req.sourceUrl ? deps.localSessionDir?.(req.sessionKey) : undefined;
   if (localDir) await mergeLocalSession(record, localDir);
@@ -351,66 +281,39 @@ export async function captureCase(req: CaptureRequest, deps: CaptureDeps): Promi
     ? await buildJudgeBody(record, deps.adapters, deps.blobs, req.artifactKind, req.version)
     : await buildAgentBody(record, agentKind, vcrEntries, deps.blobs, req.gitRepoDir, localDir);
   return {
-    datasetId: req.datasetId,
-    track: req.track,
-    title: req.title ?? title,
-    tags: req.tags ?? [],
-    body,
-    labels: {},
+    datasetId: req.datasetId, track: req.track, title: req.title ?? title, tags: req.tags ?? [], body, labels: {},
     provenance: { sourceSessionKey: req.sessionKey, sourceVersion: req.version, capturedAt: (deps.now ?? (() => new Date()))().toISOString(), notes: req.notes },
   };
 }
 
-export type HydrateBundlesOptions = {
-  version?: number;
-  gitRepoDir?: string;
-  repoDirs?: Record<string, string>;
-  pinNote?: string;
-  localSessionDir?: (sessionKey: string) => string | undefined;
-};
-
-export type HydrateBundlesResult = {
-  datasetId: string;
-  hydrated: number;
-  skipped: number;
-  failed: Array<{ caseId: string; reason: string }>;
-  caseHashes: string[];
-  pinnedVersion?: number;
-};
+export type HydrateBundlesOptions = { version?: number; gitRepoDir?: string; repoDirs?: Record<string, string>; pinNote?: string; localSessionDir?: (sessionKey: string) => string | undefined };
+export type HydrateBundlesResult = { datasetId: string; hydrated: number; skipped: number; failed: Array<{ caseId: string; reason: string }>; caseHashes: string[]; pinnedVersion?: number };
 
 function resolveHydrateRepo(c: EvalCase, ws: WorkspaceFixture, opts: HydrateBundlesOptions): string | undefined {
   const key = ws.owner && ws.repo ? `${ws.owner}/${ws.repo}` : '';
   const explicit = (key && opts.repoDirs?.[key]) || opts.gitRepoDir;
   if (explicit && ws.headSha && repoHasCommit(explicit, ws.headSha)) return explicit;
   const sessDir = c.provenance.sourceSessionKey ? opts.localSessionDir?.(c.provenance.sourceSessionKey) : undefined;
-  if (sessDir && ws.owner && ws.repo && ws.headSha) return discoverSessionGitRepo(sessDir, ws.owner, ws.repo, ws.headSha);
-  return undefined;
+  return sessDir && ws.owner && ws.repo && ws.headSha ? discoverSessionGitRepo(sessDir, ws.owner, ws.repo, ws.headSha) : undefined;
 }
 
-type CaseHydrateOutcome =
-  | { kind: 'skipped'; hash: string }
-  | { kind: 'hydrated'; hash: string }
-  | { kind: 'failed'; hash: string; reason: string };
-
-function hydrateSingleCase(c: EvalCase, store: EvalStore, blobs: BlobStore, opts: HydrateBundlesOptions): CaseHydrateOutcome {
+function hydrateSingleCase(c: EvalCase, store: EvalStore, blobs: BlobStore, opts: HydrateBundlesOptions): { kind: 'skipped'; hash: string } | { kind: 'hydrated'; hash: string } | { kind: 'failed'; hash: string; reason: string } {
   if (c.track !== 'agent') return { kind: 'skipped', hash: c.hash };
   const body = c.body as AgentCaseBody;
   const ws = body.fixture?.workspace;
-  if (!ws?.owner || !ws.repo || !ws.headSha || (ws.gitBundleBlob && blobs.has(ws.gitBundleBlob))) {
-    return { kind: 'skipped', hash: c.hash };
-  }
+  if (!ws?.owner || !ws.repo || !ws.headSha || (ws.gitBundleBlob && blobs.has(ws.gitBundleBlob))) return { kind: 'skipped', hash: c.hash };
+  const label = `${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}`;
   const repoDir = resolveHydrateRepo(c, ws, opts);
-  if (!repoDir) return { kind: 'failed', hash: c.hash, reason: `no local git repo found containing ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  if (!repoDir) return { kind: 'failed', hash: c.hash, reason: `no local git repo found containing ${label}` };
   const pr = (body.fixture.docs['github.pr'] as { pr?: { baseRef?: string; baseSha?: string } } | undefined)?.pr;
   const baseSha = ws.baseSha ?? resolveBaseSha(repoDir, ws.headSha, pr?.baseRef ?? 'main');
-  if (!baseSha) return { kind: 'failed', hash: c.hash, reason: `could not resolve baseSha for ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  if (!baseSha) return { kind: 'failed', hash: c.hash, reason: `could not resolve baseSha for ${label}` };
   const bundle = bundleRepoRefs(repoDir, baseSha, ws.headSha, blobs);
-  if (!bundle) return { kind: 'failed', hash: c.hash, reason: `failed to bundle ${ws.owner}/${ws.repo}@${ws.headSha.slice(0, 10)}` };
+  if (!bundle) return { kind: 'failed', hash: c.hash, reason: `failed to bundle ${label}` };
   const nextDocs = pr && !pr.baseSha
     ? { ...body.fixture.docs, 'github.pr': { ...(body.fixture.docs['github.pr'] as Record<string, unknown>), pr: { ...pr, baseSha } } }
     : body.fixture.docs;
-  const nextBody: AgentCaseBody = { ...body, fixture: { ...body.fixture, docs: nextDocs, workspace: { ...ws, baseSha, gitBundleBlob: bundle } } };
-  const updated = store.patchDraftCase(c.hash, { body: nextBody })!;
+  const updated = store.patchDraftCase(c.hash, { body: { ...body, fixture: { ...body.fixture, docs: nextDocs, workspace: { ...ws, baseSha, gitBundleBlob: bundle } } } })!;
   return { kind: 'hydrated', hash: updated.hash };
 }
 
@@ -418,23 +321,16 @@ function hydrateSingleCase(c: EvalCase, store: EvalStore, blobs: BlobStore, opts
 export function hydrateDatasetBundles(store: EvalStore, blobs: BlobStore, datasetId: string, opts: HydrateBundlesOptions = {}): HydrateBundlesResult {
   const ds = store.getDataset(datasetId);
   if (!ds) throw new Error(`no such dataset: ${datasetId}`);
-  const sourceCases = opts.version !== undefined
-    ? store.getVersionCases(datasetId, opts.version)
-    : ds.latestVersion > 0
-      ? store.getVersionCases(datasetId, ds.latestVersion)
-      : store.listDraftCases(datasetId);
+  const sourceCases = opts.version !== undefined ? store.getVersionCases(datasetId, opts.version)
+    : ds.latestVersion > 0 ? store.getVersionCases(datasetId, ds.latestVersion) : store.listDraftCases(datasetId);
   let [hydrated, skipped] = [0, 0];
   const failed: Array<{ caseId: string; reason: string }> = [];
   const caseHashes: string[] = [];
-
   for (const c of sourceCases) {
     const res = hydrateSingleCase(c, store, blobs, opts);
     caseHashes.push(res.hash);
-    if (res.kind === 'hydrated') hydrated++;
-    else if (res.kind === 'skipped') skipped++;
-    else failed.push({ caseId: c.id, reason: res.reason });
+    if (res.kind === 'hydrated') hydrated++; else if (res.kind === 'skipped') skipped++; else failed.push({ caseId: c.id, reason: res.reason });
   }
-
   const pinnedVersion = opts.pinNote !== undefined && hydrated > 0 ? store.pinVersion(datasetId, opts.pinNote, caseHashes).version : undefined;
   return { datasetId, hydrated, skipped, failed, caseHashes, ...(pinnedVersion !== undefined && { pinnedVersion }) };
 }

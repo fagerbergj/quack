@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+import { isPlainObject } from '@quack/sdk';
 import type { RuleDefinition, RulesetDefinition } from '@stoplight/spectral-core';
 import type * as SpectralParsers from '@stoplight/spectral-parsers';
 
@@ -60,7 +61,7 @@ export type Finding = { code: string; message: string; path: string };
 type Obj = Record<string, unknown>;
 type WalkCtx = { doc: Obj; is31: boolean; out: Finding[] };
 
-const isObj = (v: unknown): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isObj = isPlainObject;
 const esc = (s: string) => s.replaceAll('~', '~0').replaceAll('/', '~1');
 const METHODS = ['get', 'put', 'post', 'delete', 'patch', 'options', 'head', 'trace'] as const;
 const SCHEMA_MAPS = ['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'] as const;
@@ -137,34 +138,27 @@ function walkSchema(node: unknown, at: string, ctx: WalkCtx): void {
   for (const k of SCHEMA_LISTS) if (Array.isArray(node[k])) for (const [i, c] of node[k].entries()) walkSchema(c, `${at}/${k}/${i}`, ctx);
 }
 
-function walkContent(container: unknown, at: string, ctx: WalkCtx): void {
-  if (!isObj(container)) return;
-  eachEntry(container.content, (media, item) => {
-    if (isObj(item)) walkSchema(item.schema, `${at}/content/${esc(media)}/schema`, ctx);
-  });
-}
+const walkContent = (container: unknown, at: string, ctx: WalkCtx) => {
+  if (isObj(container)) eachEntry(container.content, (media, item) => { if (isObj(item)) walkSchema(item.schema, `${at}/content/${esc(media)}/schema`, ctx); });
+};
 
-function walkParamOrHeader(item: unknown, at: string, ctx: WalkCtx): void {
-  if (!isObj(item)) return;
-  walkSchema(item.schema, `${at}/schema`, ctx);
-  walkContent(item, at, ctx);
-}
+const walkParamOrHeader = (item: unknown, at: string, ctx: WalkCtx) => {
+  if (isObj(item)) { walkSchema(item.schema, `${at}/schema`, ctx); walkContent(item, at, ctx); }
+};
 
 function walkResponse(resp: unknown, at: string, ctx: WalkCtx): void {
   if (!isObj(resp)) return;
   walkContent(resp, at, ctx);
   eachEntry(resp.headers, (name, header) => {
     const headerAt = `${at}/headers/${esc(name)}`;
-    if (PASCAL_HEADER.test(name)) {
-      ctx.out.push({ code: 'quack-response-header-wire-names', message: `Response header key "${name}" looks like a PascalCase component identifier; use the HTTP wire header name (e.g. Cache-Control).`, path: headerAt });
-    }
+    if (PASCAL_HEADER.test(name)) ctx.out.push({ code: 'quack-response-header-wire-names', message: `Response header key "${name}" looks like a PascalCase component identifier; use the HTTP wire header name (e.g. Cache-Control).`, path: headerAt });
     walkParamOrHeader(header, headerAt, ctx);
   });
 }
 
 function walkOperation(op: unknown, at: string, ctx: WalkCtx): void {
   if (!isObj(op)) return;
-  if (Array.isArray(op.parameters)) for (const [i, p] of op.parameters.entries()) walkParamOrHeader(p, `${at}/parameters/${i}`, ctx);
+  if (Array.isArray(op.parameters)) op.parameters.forEach((p, i) => walkParamOrHeader(p, `${at}/parameters/${i}`, ctx));
   walkContent(op.requestBody, `${at}/requestBody`, ctx);
   eachEntry(op.responses, (status, r) => walkResponse(r, `${at}/responses/${esc(status)}`, ctx));
   eachEntry(op.callbacks, (cb, map) => eachEntry(map, (expr, pi) => walkPathItem(pi, `${at}/callbacks/${esc(cb)}/${esc(expr)}`, ctx)));
@@ -172,7 +166,7 @@ function walkOperation(op: unknown, at: string, ctx: WalkCtx): void {
 
 function walkPathItem(item: unknown, at: string, ctx: WalkCtx): void {
   if (!isObj(item)) return;
-  if (Array.isArray(item.parameters)) for (const [i, p] of item.parameters.entries()) walkParamOrHeader(p, `${at}/parameters/${i}`, ctx);
+  if (Array.isArray(item.parameters)) item.parameters.forEach((p, i) => walkParamOrHeader(p, `${at}/parameters/${i}`, ctx));
   for (const m of METHODS) walkOperation(item[m], `${at}/${m}`, ctx);
 }
 

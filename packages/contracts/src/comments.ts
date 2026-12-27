@@ -1,7 +1,7 @@
 // Review comments on the version up for approval and the reviews that send them (Contracts app API v13), in the app's own database.
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { HttpError, openSqlite, safeDecode, sendProblem, serviceHttp, type PageRoute } from '@quack/sdk';
+import { HttpError, isPlainObject, openSqlite, prepareCache, safeDecode, sendError, sendProblem, serviceHttp, type PageRoute } from '@quack/sdk';
 import { anchoredText, anchorOf } from './anchors.ts';
 import { parseFilter, QueryError } from './filter.ts';
 import { BadRequest, cursorOf, sizeOf, tokenOf } from './paging.ts';
@@ -41,16 +41,17 @@ function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS reviews (id TEXT PRIMARY KEY, key TEXT NOT NULL, artifact INTEGER NOT NULL, ask_id TEXT NOT NULL, note TEXT, comments TEXT NOT NULL,
       by TEXT NOT NULL, prepared_at INTEGER NOT NULL, reason TEXT NOT NULL, released INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS reviews_key ON reviews (key, prepared_at, id);`);
+  const q = prepareCache(db);
   return {
     db,
-    comments: (key: string) => db.prepare('SELECT * FROM comments WHERE key = ? ORDER BY created_at, id').all(key) as unknown as Row[],
-    reviews: (key: string) => db.prepare('SELECT * FROM reviews WHERE key = ? ORDER BY prepared_at, id').all(key) as unknown as ReviewRow[],
-    insert: (r: Row) => db.prepare('INSERT INTO comments (id, key, artifact, version, anchor, quote, body, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, r.key, r.artifact, r.version, r.anchor, r.quote, r.body, r.author, r.created_at),
-    edit: (id: string, body: string) => db.prepare('UPDATE comments SET body = ? WHERE id = ?').run(body, id),
-    remove: (id: string) => db.prepare('DELETE FROM comments WHERE id = ?').run(id),
-    resolve: (id: string, at: number) => db.prepare('UPDATE comments SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL').run(at, id),
-    prepare: (r: Omit<ReviewRow, 'released'>) => db.prepare('INSERT INTO reviews (id, key, artifact, ask_id, note, comments, by, prepared_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, r.key, r.artifact, r.ask_id, r.note, r.comments, r.by, r.prepared_at, r.reason),
-    release: (id: string) => db.prepare('UPDATE reviews SET released = 1 WHERE id = ?').run(id),
+    comments: (key: string) => q('SELECT * FROM comments WHERE key = ? ORDER BY created_at, id').all(key) as unknown as Row[],
+    reviews: (key: string) => q('SELECT * FROM reviews WHERE key = ? ORDER BY prepared_at, id').all(key) as unknown as ReviewRow[],
+    insert: (r: Row) => q('INSERT INTO comments (id, key, artifact, version, anchor, quote, body, author, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, r.key, r.artifact, r.version, r.anchor, r.quote, r.body, r.author, r.created_at),
+    edit: (id: string, body: string) => q('UPDATE comments SET body = ? WHERE id = ?').run(body, id),
+    remove: (id: string) => q('DELETE FROM comments WHERE id = ?').run(id),
+    resolve: (id: string, at: number) => q('UPDATE comments SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL').run(at, id),
+    prepare: (r: Omit<ReviewRow, 'released'>) => q('INSERT INTO reviews (id, key, artifact, ask_id, note, comments, by, prepared_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(r.id, r.key, r.artifact, r.ask_id, r.note, r.comments, r.by, r.prepared_at, r.reason),
+    release: (id: string) => q('UPDATE reviews SET released = 1 WHERE id = ?').run(id),
   };
 }
 type Store = ReturnType<typeof openStore>;
@@ -129,7 +130,7 @@ type Call = { req: IncomingMessage; url: URL; key: string; me: Principal; mine: 
 const http = serviceHttp({ maxBody: 64 * 1024 });
 async function bodyOf(req: IncomingMessage): Promise<Record<string, unknown>> {
   const b = await http.json(req).catch((err: unknown) => refuse(400, err instanceof Error && err.message === 'body too large' ? 'the body is over 64 KiB' : 'the body must be JSON'));
-  return typeof b === 'object' && b !== null && !Array.isArray(b) ? (b as Record<string, unknown>) : refuse(400, 'the body must be a JSON object');
+  return isPlainObject(b) ? b : refuse(400, 'the body must be a JSON object');
 }
 
 function mineOnly(c: Call, row: Pick<Row, 'author'> | undefined, what: string) {
@@ -281,7 +282,7 @@ export function commentRoutes(seams: Seams) {
         if (status === 204) res.writeHead(204).end();
         else http.send(res, status, body);
       } catch (err) {
-        if (err instanceof HttpError) sendProblem(res, err.status, err.message);
+        if (err instanceof HttpError) sendError(res, err);
         else if (err instanceof BadRequest || err instanceof QueryError) sendProblem(res, 400, err.message);
         else sendProblem(res, 503, `the catalog is unavailable: ${err instanceof Error ? err.message : String(err)}`);
       }

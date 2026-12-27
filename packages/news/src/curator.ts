@@ -1,4 +1,4 @@
-import type { DeploymentFile } from '@quack/sdk';
+import { parseModelRef, type DeploymentFile } from '@quack/sdk';
 import type {
   InterestProfile,
   Item,
@@ -168,20 +168,12 @@ export function heuristicCurate(input: CuratorInput): CurationOutput {
 
 type ProviderTarget = { baseUrl: string; modelId: string; apiKey?: string };
 
-function resolveModelTarget(
-  modelRef: string | undefined,
-  deployment: DeploymentFile & { defaultModel?: string },
-  env: NodeJS.ProcessEnv,
-): ProviderTarget | undefined {
+function resolveModelTarget(modelRef: string | undefined, deployment: DeploymentFile & { defaultModel?: string }, env: NodeJS.ProcessEnv): ProviderTarget | undefined {
   const ref = modelRef || deployment.defaultModel;
-  if (!ref || !ref.includes('/')) return undefined;
-  const slash = ref.indexOf('/');
-  const providerName = ref.slice(0, slash);
-  const modelId = ref.slice(slash + 1);
-  const provider = deployment.providers?.[providerName];
-  if (!provider?.baseUrl || !modelId) return undefined;
-  const apiKey = provider.apiKeyEnv ? env[provider.apiKeyEnv] : undefined;
-  return { baseUrl: provider.baseUrl.replace(/\/+$/, ''), modelId, apiKey };
+  const parsed = ref ? parseModelRef(ref) : undefined;
+  const provider = parsed ? deployment.providers?.[parsed.provider] : undefined;
+  if (!parsed || !provider?.baseUrl) return undefined;
+  return { baseUrl: provider.baseUrl.replace(/\/+$/, ''), modelId: parsed.modelId, apiKey: provider.apiKeyEnv ? env[provider.apiKeyEnv] : undefined };
 }
 
 function buildCuratorPrompt(input: CuratorInput): string {

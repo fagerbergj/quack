@@ -18,26 +18,9 @@ import { prepareWorkspace } from './git-mirror.ts';
 import { runJudgeTrial } from './judge-runner.ts';
 import { emptyTokens, estimateCost } from './rates.ts';
 import { asJudged, readSession, type SessionRecord } from './record.ts';
+import { extractWebSearchDocsFromCassette, mergeWebSearchDocs, parseWebSearchCorpus, startSemanticSearchServer, type SemanticSearchServer } from './semantic-search.ts';
 import { hasFailedCodeScores } from './stats.ts';
-import type {
-  AgentCaseBody,
-  AgentCriteria,
-  AgentLabels,
-  AgentSubject,
-  AgentTrialAssertions,
-  EnvironmentProfile,
-  EvalCase,
-  ModelRate,
-  TrialMetrics,
-  WebSearchDoc,
-} from './types.ts';
-import {
-  extractWebSearchDocsFromCassette,
-  mergeWebSearchDocs,
-  parseWebSearchCorpus,
-  startSemanticSearchServer,
-  type SemanticSearchServer,
-} from './semantic-search.ts';
+import type { AgentCaseBody, AgentCriteria, AgentLabels, AgentSubject, AgentTrialAssertions, EnvironmentProfile, EvalCase, ModelRate, TrialMetrics, WebSearchDoc } from './types.ts';
 import { startVcrServer, type VcrCassette, type VcrEntry, type VcrServer } from './vcr.ts';
 
 const DEFAULT_RUNTIME = fileURLToPath(new URL('../../runtime/src/main.ts', import.meta.url));
@@ -45,23 +28,14 @@ const REPLAY_OUTAGE_HOURS = 5 / 60;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 
 export type AgentRunnerDeps = {
-  adapters: EvalAdapter[];
-  blobs: BlobStore;
-  deployment: DeploymentFile;
-  models: MutableModels;
+  adapters: EvalAdapter[]; blobs: BlobStore; deployment: DeploymentFile; models: MutableModels;
   rateOf: (provider: string, modelId: string) => ModelRate | undefined;
-  agentsDir: string;
-  workflows?: readonly WorkflowBundle[];
-  sessionsDir?: string;
-  runtimePath?: string;
-  now?: () => number;
-  hostEnv?: NodeJS.ProcessEnv;
-  containerSeams?: ContainerSeams;
+  agentsDir: string; workflows?: readonly WorkflowBundle[]; sessionsDir?: string; runtimePath?: string;
+  now?: () => number; hostEnv?: NodeJS.ProcessEnv; containerSeams?: ContainerSeams;
   /** Test seam to replace live upstream fetches in VCR record mode. */
   vcrFetch?: typeof fetch;
   /** Optional provider/model for real local embeddings in the offline semantic web-search double. */
-  embedProvider?: string;
-  embedModel?: string;
+  embedProvider?: string; embedModel?: string;
   /** Test seam to replace fetch calls made by the embedding client. */
   embedFetch?: typeof fetch;
   /** Test seam to inject a custom embedder directly into the offline semantic web-search double. */
@@ -79,60 +53,21 @@ export function resolveEvalSessionDir(sessionsDir: string, sessionKey: string): 
   return existsSync(legacy) ? legacy : undefined;
 }
 
-export type PreparedAgentRun = {
-  evalCase: EvalCase;
-  subject: AgentSubject;
-  environment: EnvironmentProfile;
-  criteria: AgentCriteria;
-  sessionKey: string;
-  sessionDir: string;
-  env: Record<string, string>;
-};
+export type PreparedAgentRun = { evalCase: EvalCase; subject: AgentSubject; environment: EnvironmentProfile; criteria: AgentCriteria; sessionKey: string; sessionDir: string; env: Record<string, string> };
+export type AgentTrialOutput = { sessionKey: string; delivered: unknown[]; verdict: Verdict | null; assertions: AgentTrialAssertions; passed: boolean; metrics: TrialMetrics; error?: string };
 
-export type AgentTrialOutput = {
-  sessionKey: string;
-  delivered: unknown[];
-  verdict: Verdict | null;
-  assertions: AgentTrialAssertions;
-  passed: boolean;
-  metrics: TrialMetrics;
-  error?: string;
-};
-
-type BundleSource = { def: Record<string, unknown>; srcDir?: string; fallbackPrompt?: string };
-
-function loadBundleSource(agentsDir: string, agent: string, workflows: readonly WorkflowBundle[]): BundleSource {
+function loadBundleSource(agentsDir: string, agent: string, workflows: readonly WorkflowBundle[]) {
   const srcDir = join(agentsDir, agent);
   const srcJson = join(srcDir, 'agent.json');
-  if (existsSync(srcJson)) {
-    return { def: JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, unknown>, srcDir };
-  }
+  if (existsSync(srcJson)) return { def: JSON.parse(readFileSync(srcJson, 'utf8')) as Record<string, unknown>, srcDir };
   const resolved = resolveTargetBundle(loadAgentBundles(agentsDir), workflows, agent);
   if (!resolved) throw new Error(`no agent bundle for "${agent}" at ${srcJson}`);
-  if (resolved.kind === 'agent') return { def: structuredClone(resolved.bundle.def), srcDir: resolved.bundle.dir };
-  return { def: structuredClone(resolved.bundle.definition), fallbackPrompt: resolved.bundle.prompt };
+  return resolved.kind === 'agent'
+    ? { def: structuredClone(resolved.bundle.def), srcDir: resolved.bundle.dir }
+    : { def: structuredClone(resolved.bundle.definition), fallbackPrompt: resolved.bundle.prompt };
 }
 
-function readBundlePrompt(srcDir: string | undefined, promptName: string, fallbackPrompt: string | undefined): string {
-  if (srcDir && existsSync(join(srcDir, promptName))) return readFileSync(join(srcDir, promptName), 'utf8');
-  return fallbackPrompt ?? '';
-}
-
-function writeMergedPrompt(outDir: string, def: Record<string, unknown>, srcDir: string | undefined, fallbackPrompt: string | undefined, promptOverride?: string) {
-  if (promptOverride !== undefined && typeof def.prompt !== 'string') def.prompt = 'prompt.md';
-  if (typeof def.prompt !== 'string') return;
-  const promptContent = promptOverride ?? readBundlePrompt(srcDir, def.prompt, fallbackPrompt);
-  writeFileSync(join(outDir, def.prompt), promptContent, 'utf8');
-}
-
-export function mergeAgentBundle(
-  agentsDir: string,
-  subject: AgentSubject,
-  outDir: string,
-  workflows: readonly WorkflowBundle[] = [],
-  opts: { hasSessionListener?: boolean } = {},
-): string {
-  const { def, srcDir, fallbackPrompt } = loadBundleSource(agentsDir, subject.agent, workflows);
+function applySubjectBundleOverrides(def: Record<string, unknown>, subject: AgentSubject, hasSessionListener?: boolean): void {
   if (subject.model) def.model = `${subject.model.provider}/${subject.model.modelId}`;
   if (subject.model?.params?.thinkingLevel) def.reasoningEffort = subject.model.params.thinkingLevel;
   if (subject.configPatch) Object.assign(def, subject.configPatch);
@@ -142,33 +77,33 @@ export function mergeAgentBundle(
     else exts.judge = { ...exts.judge, ...subject.inLoopJudge };
   }
   const exts = def.extensions as Record<string, Record<string, unknown>> | undefined;
-  // Offline eval containers have no distributor session listener; drop home so its cross-session grant and tools stay in sync,
-  // and drop github unless an eval double supplies a session listener (github calls appEndpoint('github') eagerly at boot).
+  // Drop home (no distributor session listener) and github unless an eval double supplies a session listener.
   if (exts && 'home' in exts) delete exts.home;
-  if (exts && 'github' in exts && !opts.hasSessionListener) delete exts.github;
-  if (subject.workflowOverrides?.decisionModel && exts?.workflows) {
-    exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
-  }
+  if (exts && 'github' in exts && !hasSessionListener) delete exts.github;
+  if (subject.workflowOverrides?.decisionModel && exts?.workflows) exts.workflows = { ...exts.workflows, decisionModel: subject.workflowOverrides.decisionModel };
+}
+
+export function mergeAgentBundle(agentsDir: string, subject: AgentSubject, outDir: string, workflows: readonly WorkflowBundle[] = [], opts: { hasSessionListener?: boolean } = {}): string {
+  const { def, srcDir, fallbackPrompt } = loadBundleSource(agentsDir, subject.agent, workflows);
+  applySubjectBundleOverrides(def, subject, opts.hasSessionListener);
   mkdirSync(outDir, { recursive: true });
-  writeMergedPrompt(outDir, def, srcDir, fallbackPrompt, subject.promptOverride);
+  if (subject.promptOverride !== undefined && typeof def.prompt !== 'string') def.prompt = 'prompt.md';
+  if (typeof def.prompt === 'string') {
+    const content = subject.promptOverride ?? (srcDir && existsSync(join(srcDir, def.prompt)) ? readFileSync(join(srcDir, def.prompt), 'utf8') : (fallbackPrompt ?? ''));
+    writeFileSync(join(outDir, def.prompt), content, 'utf8');
+  }
   const agentPath = join(outDir, 'agent.json');
   writeFileSync(agentPath, JSON.stringify(def, null, 2), 'utf8');
   return agentPath;
 }
 
-const finalArtifacts = (record: SessionRecord): Record<string, string> =>
-  Object.fromEntries(Object.entries(record.artifacts).flatMap(([k, vs]) => (vs.length ? [[k, vs.at(-1)!.content]] : [])));
-
-const newestVerdict = (record: SessionRecord, kind?: string): Verdict | null =>
-  ((kind ? record.artifacts[kind] : Object.values(record.artifacts)[0])?.at(-1)?.verdict as Verdict | null | undefined) ?? null;
-
-const revisionsOf = (record: SessionRecord): number =>
-  Object.values(record.artifacts).reduce((s, vs) => s + Math.max(0, vs.length - 1), 0);
+const finalArtifacts = (r: SessionRecord): Record<string, string> => Object.fromEntries(Object.entries(r.artifacts).flatMap(([k, vs]) => (vs.length ? [[k, vs.at(-1)!.content]] : [])));
+const newestVerdict = (r: SessionRecord, kind?: string): Verdict | null => ((kind ? r.artifacts[kind] : Object.values(r.artifacts)[0])?.at(-1)?.verdict as Verdict | null | undefined) ?? null;
+const revisionsOf = (r: SessionRecord): number => Object.values(r.artifacts).reduce((s, vs) => s + Math.max(0, vs.length - 1), 0);
 
 export function shouldRegrade(verdict: Verdict | null, criteria: AgentCriteria): boolean {
   if (!criteria.evaluatorModels) return false;
-  if (!verdict) return true;
-  if (criteria.rubricVersion !== undefined && !verdict.rubric.endsWith(`@${criteria.rubricVersion}`)) return true;
+  if (!verdict || (criteria.rubricVersion !== undefined && !verdict.rubric.endsWith(`@${criteria.rubricVersion}`))) return true;
   const { judgeModel, decisionModel } = criteria.evaluatorModels;
   const allowed = new Set(['code', 'none', judgeModel.modelId, ...(decisionModel ? [decisionModel.modelId] : [])]);
   return verdict.checks.some((c) => Object.keys(c.resolvers).some((r) => !allowed.has(r)));
@@ -190,8 +125,7 @@ async function maybeRegrade(record: SessionRecord, kind: string | undefined, exi
   const resolved = sealed ? await resolveJudgeInputs(deps.adapters, record, kind, sealed) : undefined;
   if (!sealed || !resolved) return { verdict: existing, regraded: false, judgeMs: 0 };
   const synthetic: EvalCase = {
-    hash: '', id: memo, datasetId: '', track: 'judge', title: memo, tags: [], labels: {},
-    provenance: { capturedAt: '' }, draft: false, createdAt: '',
+    hash: '', id: memo, datasetId: '', track: 'judge', title: memo, tags: [], labels: {}, provenance: { capturedAt: '' }, draft: false, createdAt: '',
     body: { artifactKind: kind, ...(resolved.rubricName && { rubricName: resolved.rubricName }), versions: [{ version: sealed.version, content: sealed.content, evidenceInputsBlob: deps.blobs.put(JSON.stringify(resolved.inputs)) }] },
   };
   const out = await runJudgeTrial(synthetic, { track: 'judge', artifactKind: kind, judgeModel: criteria.evaluatorModels!.judgeModel, decisionModel: criteria.evaluatorModels!.decisionModel ?? null }, { track: 'judge' }, deps, memo);
@@ -200,24 +134,20 @@ async function maybeRegrade(record: SessionRecord, kind: string | undefined, exi
 
 function budgetsOk(b: AgentCriteria['budgets'], metrics: TrialMetrics): boolean {
   if (!b) return true;
-  if (b.maxCostUsd !== undefined && metrics.estimatedCostUsd > b.maxCostUsd) return false;
-  if (b.maxActiveMs !== undefined && metrics.activeMs > b.maxActiveMs) return false;
-  return b.maxRevisions === undefined || metrics.revisions <= b.maxRevisions;
+  return (b.maxCostUsd === undefined || metrics.estimatedCostUsd <= b.maxCostUsd)
+    && (b.maxActiveMs === undefined || metrics.activeMs <= b.maxActiveMs)
+    && (b.maxRevisions === undefined || metrics.revisions <= b.maxRevisions);
 }
 
 function evaluateAgentPass(verdict: Verdict | null, assertions: AgentTrialAssertions, criteria: AgentCriteria, metrics: TrialMetrics, error?: string): boolean {
-  if (error) return false;
-  if (criteria.requireDelivered && !assertions.delivered) return false;
-  if (criteria.requireZeroCodeGatesFailed && hasFailedCodeScores(assertions.codeScores)) return false;
-  if (verdict && !verdict.passed) return false;
-  if (assertions.caught === false || assertions.falseBlock === true) return false;
+  if (error || (criteria.requireDelivered && !assertions.delivered) || (criteria.requireZeroCodeGatesFailed && hasFailedCodeScores(assertions.codeScores))) return false;
+  if ((verdict && !verdict.passed) || assertions.caught === false || assertions.falseBlock === true) return false;
   return budgetsOk(criteria.budgets, metrics);
 }
 
 /** Builds an allowlisted trial environment: toolchain basics + deployment provider keys only, never host secrets. */
 export function buildTrialEnv(deployment: DeploymentFile, trialEnv: Record<string, string>, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const allowed = providerEnv(parseDeployment(deployment));
-  return { ...shellEnv(source, allowed), ...trialEnv };
+  return { ...shellEnv(source, providerEnv(parseDeployment(deployment))), ...trialEnv };
 }
 
 const hasSessionListenerEnv = (env: Record<string, string>) => Boolean(env.QUACK_SESSION_LISTENER_URL && env.QUACK_LAUNCH_TOKEN_FILE);
@@ -235,8 +165,7 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   const deadline = started + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   const child = spawn(process.execPath, [deps.runtimePath ?? DEFAULT_RUNTIME], { env: fullEnv, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   const onAbort = () => void stopChild(child);
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener('abort', onAbort, { once: true });
+  if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
   let stderr = '';
   child.stderr?.on('data', (d) => (stderr = (stderr + d).slice(-2000)));
   const answered: Answered[] = [];
@@ -255,24 +184,14 @@ async function spawnAndDrive(body: AgentCaseBody, env: Record<string, string>, s
   return { wallMs: Math.max(0, now() - started), error };
 }
 
-function buildTrialAssertions(
-  record: SessionRecord,
-  delivered: unknown[],
-  labels: AgentLabels,
-  kind: string | undefined,
-  codeScores: Record<string, number>,
-  graded: { verdict: Verdict | null; regraded: boolean },
-  adapters: EvalAdapter[],
-): AgentTrialAssertions {
+function buildTrialAssertions(record: SessionRecord, effectiveDelivered: unknown[], labels: AgentLabels, kind: string | undefined, codeScores: Record<string, number>, graded: { verdict: Verdict | null; regraded: boolean }, adapters: EvalAdapter[]): AgentTrialAssertions {
   const blocks = blocksOf(adapters)(finalArtifacts(record));
-  const caught = labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined;
-  const falseBlock = labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined;
   const codeFinal = kind && hasWeightedCodeChecks(adapters, kind) ? codeScores[`${kind}.code_score`] : undefined;
   return {
-    delivered: delivered.length > 0,
-    blocks, caught, falseBlock, codeScores,
-    finalScore: graded.verdict?.score ?? codeFinal ?? null,
-    regraded: graded.regraded,
+    delivered: effectiveDelivered.length > 0, blocks,
+    caught: labels.quality === 'bad' || labels.expectedBlocks === true ? blocks === true : undefined,
+    falseBlock: labels.quality === 'good' || labels.expectedBlocks === false ? blocks === true : undefined,
+    codeScores, finalScore: graded.verdict?.score ?? codeFinal ?? null, regraded: graded.regraded,
   };
 }
 
@@ -283,62 +202,45 @@ async function scoreRecordedTrial(sessionKey: string, sessionDir: string, wallMs
   const kind = criteria.artifactKind ?? Object.keys(record.artifacts)[0];
   const graded = await maybeRegrade(record, kind, newestVerdict(record, kind), criteria, deps, sessionKey);
   const tokens = { ...emptyTokens(), input: record.usage.input, cacheRead: record.usage.cacheRead, cacheWrite: record.usage.cacheWrite ?? 0, output: record.usage.output };
-  const rate = subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined;
   const metrics: TrialMetrics = {
     wallMs, queueWaitMs: 0, activeMs: Math.max(0, wallMs - graded.judgeMs), judgeMs: graded.judgeMs,
     turns: record.turns, revisions: revisionsOf(record),
     requestsByModel: subject.model ? { [subject.model.modelId]: record.turns } : {},
-    tokens, estimatedCostUsd: estimateCost(tokens, rate),
+    tokens, estimatedCostUsd: estimateCost(tokens, subject.model ? deps.rateOf(subject.model.provider, subject.model.modelId) : undefined),
   };
   const effectiveDelivered = delivered.length > 0 ? delivered : (criteria.artifactKind ? (record.artifacts[criteria.artifactKind] ?? []) : []);
   const assertions = buildTrialAssertions(record, effectiveDelivered, labels, kind, codeScores, graded, deps.adapters);
-  const passed = evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError);
-  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed, metrics, error: runError };
+  return { sessionKey, delivered: effectiveDelivered, verdict: graded.verdict, assertions, passed: evaluateAgentPass(graded.verdict, assertions, criteria, metrics, runError), metrics, error: runError };
 }
 
 function resolveFixtureSearchDocs(body: AgentCaseBody, cassette: VcrCassette | undefined, blobs: BlobStore): WebSearchDoc[] {
   const ws = body.fixture.webSearch;
   const blobRaw = ws?.corpusBlob ? blobs.getText(ws.corpusBlob) : undefined;
-  const fromBlob = blobRaw ? parseWebSearchCorpus(blobRaw) : [];
-  const explicit = mergeWebSearchDocs(fromBlob, ws?.docs ?? []);
-  const fromCassette = cassette ? extractWebSearchDocsFromCassette(cassette) : [];
-  return mergeWebSearchDocs(fromCassette, explicit);
+  return mergeWebSearchDocs(cassette ? extractWebSearchDocsFromCassette(cassette) : [], mergeWebSearchDocs(blobRaw ? parseWebSearchCorpus(blobRaw) : [], ws?.docs ?? []));
 }
 
 function seedCassetteWithSearchDocs(cassette: VcrCassette | undefined, docs: readonly WebSearchDoc[]): VcrCassette | undefined {
   if (!docs.length) return cassette;
   const entries: VcrEntry[] = [...(cassette?.entries ?? [])];
-  const seenGets = new Set(entries.filter((e) => e.method.toUpperCase() === 'GET').map((e) => e.url));
+  const seen = new Set(entries.filter((e) => e.method.toUpperCase() === 'GET').map((e) => e.url));
   for (const doc of docs) {
-    if (seenGets.has(doc.url)) continue;
-    seenGets.add(doc.url);
-    entries.push({ method: 'GET', url: doc.url, status: 200, contentType: 'text/plain; charset=utf-8', body: doc.text });
+    if (!seen.has(doc.url)) { seen.add(doc.url); entries.push({ method: 'GET', url: doc.url, status: 200, contentType: 'text/plain; charset=utf-8', body: doc.text }); }
   }
   return { version: 1, entries };
 }
 
-async function maybeStartSemanticSearch(
-  body: AgentCaseBody,
-  searchDocs: WebSearchDoc[] | undefined,
-  deps: AgentRunnerDeps,
-  hostEnv: NodeJS.ProcessEnv,
-): Promise<SemanticSearchServer | undefined> {
+async function maybeStartSemanticSearch(body: AgentCaseBody, searchDocs: WebSearchDoc[] | undefined, deps: AgentRunnerDeps, hostEnv: NodeJS.ProcessEnv): Promise<SemanticSearchServer | undefined> {
   if (!searchDocs || (body.fixture.webSearch === undefined && !searchDocs.length)) return undefined;
-  const embedEndpoint = !deps.webSearchEmbedder && deps.embedProvider && deps.embedModel
-    ? resolveEmbedEndpoint(deps.deployment, hostEnv, deps.embedProvider, deps.embedModel)
-    : undefined;
-  return startSemanticSearchServer({
-    docs: searchDocs, embedder: deps.webSearchEmbedder, embedEndpoint, embedFetch: deps.embedFetch,
-  });
+  const embedEndpoint = !deps.webSearchEmbedder && deps.embedProvider && deps.embedModel ? resolveEmbedEndpoint(deps.deployment, hostEnv, deps.embedProvider, deps.embedModel) : undefined;
+  return startSemanticSearchServer({ docs: searchDocs, embedder: deps.webSearchEmbedder, embedEndpoint, embedFetch: deps.embedFetch });
 }
 
 function writePinnedFacts(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, blobs: BlobStore): string | undefined {
-  if (environment.sleeperMode !== 'pinned-facts' || !body.fixture.workflowFactsBlob) return undefined;
-  const raw = blobs.getText(body.fixture.workflowFactsBlob);
+  const raw = environment.sleeperMode === 'pinned-facts' && body.fixture.workflowFactsBlob ? blobs.getText(body.fixture.workflowFactsBlob) : undefined;
   if (!raw) return undefined;
-  const factsFile = join(scratchDir, 'sleeper-facts.json');
-  writeFileSync(factsFile, raw, 'utf8');
-  return factsFile;
+  const file = join(scratchDir, 'sleeper-facts.json');
+  writeFileSync(file, raw, 'utf8');
+  return file;
 }
 
 async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProfile, scratchDir: string, deps: AgentRunnerDeps, hostEnv: NodeJS.ProcessEnv) {
@@ -347,72 +249,40 @@ async function startEnvDoubles(body: AgentCaseBody, environment: EnvironmentProf
   let vcr: VcrServer | undefined;
   let semanticSearch: SemanticSearchServer | undefined;
   try {
-    for (const [docKind, pin] of Object.entries(body.fixture.docs)) {
-      if (services[docKind]) doubles.push(await services[docKind]!(pin));
-    }
+    for (const [docKind, pin] of Object.entries(body.fixture.docs)) if (services[docKind]) doubles.push(await services[docKind]!(pin));
     const cassetteRaw = environment.networkMode !== 'live' && body.fixture.httpCassetteBlob ? deps.blobs.getText(body.fixture.httpCassetteBlob) : undefined;
     const cassette = cassetteRaw ? (JSON.parse(cassetteRaw) as VcrCassette) : undefined;
     const searchDocs = environment.networkMode === 'strict-offline' ? resolveFixtureSearchDocs(body, cassette, deps.blobs) : undefined;
-    const effectiveCassette = searchDocs ? seedCassetteWithSearchDocs(cassette, searchDocs) : cassette;
     if (environment.networkMode !== 'live') {
       vcr = await startVcrServer({
-        mode: environment.networkMode, cassette: effectiveCassette, fetchImpl: deps.vcrFetch,
-        upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app', fantasycalc: 'https://api.fantasycalc.com' },
+        mode: environment.networkMode, cassette: searchDocs ? seedCassetteWithSearchDocs(cassette, searchDocs) : cassette,
+        fetchImpl: deps.vcrFetch, upstreamBase: { exa: 'https://api.exa.ai', sleeper: 'https://api.sleeper.app', fantasycalc: 'https://api.fantasycalc.com' },
       });
     }
     semanticSearch = await maybeStartSemanticSearch(body, searchDocs, deps, hostEnv);
-    const factsFile = writePinnedFacts(body, environment, scratchDir, deps.blobs);
-    return { doubles, vcr, semanticSearch, factsFile };
+    return { doubles, vcr, semanticSearch, factsFile: writePinnedFacts(body, environment, scratchDir, deps.blobs) };
   } catch (err) {
     await Promise.allSettled([semanticSearch?.close(), vcr?.close(), ...doubles.map((d) => d.close())]);
     throw err;
   }
 }
 
-function persistRecordedCassette(vcr: VcrServer | undefined, networkMode: EnvironmentProfile['networkMode'], blobs: BlobStore, sessionDir: string, preserve: boolean): string | undefined {
-  if (networkMode !== 'record' || !vcr) return undefined;
-  const cassette = vcr.cassette();
-  if (!cassette.entries.length) return undefined;
-  const json = JSON.stringify(cassette);
-  if (preserve) writeFileSync(join(sessionDir, 'vcr-cassette.json'), json, 'utf8');
-  return blobs.put(json);
-}
-
-function buildAgentEnv(
-  body: AgentCaseBody, environment: EnvironmentProfile, sessionDir: string, sessionKey: string,
-  workspace: ReturnType<typeof prepareWorkspace>, started: { doubles: EvalService[]; vcr?: VcrServer; semanticSearch?: SemanticSearchServer; factsFile?: string }, hostEnv: NodeJS.ProcessEnv,
-): Record<string, string> {
+function buildAgentEnv(body: AgentCaseBody, environment: EnvironmentProfile, sessionDir: string, sessionKey: string, workspace: ReturnType<typeof prepareWorkspace>, started: { doubles: EvalService[]; vcr?: VcrServer; semanticSearch?: SemanticSearchServer; factsFile?: string }, hostEnv: NodeJS.ProcessEnv): Record<string, string> {
   const { vcr, semanticSearch, factsFile, doubles } = started;
   const exaApiKey = environment.networkMode === 'strict-offline' ? 'eval-vcr' : hostEnv.QUACK_EXA_API_KEY;
   const exaUrl = semanticSearch?.url ?? (vcr ? `${vcr.url}/__svc/exa` : undefined);
   return {
-    QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS),
-    QUACK_SESSION_DIR: sessionDir,
-    QUACK_SESSION_KEY: sessionKey,
+    QUACK_MODEL_OUTAGE_HOURS: String(REPLAY_OUTAGE_HOURS), QUACK_SESSION_DIR: sessionDir, QUACK_SESSION_KEY: sessionKey,
     ...(body.fixture.frozenNow && { QUACK_EVAL_NOW: body.fixture.frozenNow }),
     ...(workspace.gitBaseUrl && { QUACK_GITHUB_GIT_BASE_URL: workspace.gitBaseUrl }),
-    ...(vcr && {
-      QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl,
-      QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper`, QUACK_FANTASYCALC_URL: `${vcr.url}/__svc/fantasycalc`,
-    }),
-    ...(exaUrl && { QUACK_EXA_URL: exaUrl }),
-    // Live and record modes forward the real Exa key for upstream search; strict-offline uses the VCR stub.
-    ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }),
-    ...(factsFile && { QUACK_SLEEPER_FACTS_FILE: factsFile }),
+    ...(vcr && { QUACK_EVAL_FETCH_PROXY: vcr.fetchProxyUrl, QUACK_SLEEPER_API_URL: `${vcr.url}/__svc/sleeper`, QUACK_FANTASYCALC_URL: `${vcr.url}/__svc/fantasycalc` }),
+    ...(exaUrl && { QUACK_EXA_URL: exaUrl }), ...(exaApiKey && { QUACK_EXA_API_KEY: exaApiKey }), ...(factsFile && { QUACK_SLEEPER_FACTS_FILE: factsFile }),
     ...Object.assign({}, ...doubles.map((d) => d.env)),
   };
 }
 
 /** Runs one Agent Track trial inside a deterministic offline environment with preserved eval session storage. */
-export async function runAgentTrial(
-  evalCase: EvalCase,
-  subject: AgentSubject,
-  environment: EnvironmentProfile,
-  criteria: AgentCriteria,
-  deps: AgentRunnerDeps,
-  ids: { runId: string; repeatIndex: number },
-  signal?: AbortSignal,
-): Promise<AgentTrialOutput> {
+export async function runAgentTrial(evalCase: EvalCase, subject: AgentSubject, environment: EnvironmentProfile, criteria: AgentCriteria, deps: AgentRunnerDeps, ids: { runId: string; repeatIndex: number }, signal?: AbortSignal): Promise<AgentTrialOutput> {
   const body = evalCase.body as AgentCaseBody;
   const sessionKey = `eval:${ids.runId}:${evalCase.id}:${ids.repeatIndex}`;
   const preserve = Boolean(deps.sessionsDir);
@@ -421,39 +291,40 @@ export async function runAgentTrial(
   mkdirSync(sessionDir, { recursive: true });
   const scratchDir = mkdtempSync(join(tmpdir(), 'quack-eval-cfg-'));
   let workspace: ReturnType<typeof prepareWorkspace> | undefined;
-  let doubles: EvalService[] = [];
-  let vcr: VcrServer | undefined;
-  let semanticSearch: SemanticSearchServer | undefined;
+  let started: Awaited<ReturnType<typeof startEnvDoubles>> | undefined;
   let savedCassette: string | undefined;
-  const saveCassette = () => (savedCassette ??= persistRecordedCassette(vcr, environment.networkMode, deps.blobs, sessionDir, preserve));
+  const saveCassette = () => {
+    if (savedCassette || environment.networkMode !== 'record' || !started?.vcr) return savedCassette;
+    const cassette = started.vcr.cassette();
+    if (!cassette.entries.length) return undefined;
+    const json = JSON.stringify(cassette);
+    if (preserve) writeFileSync(join(sessionDir, 'vcr-cassette.json'), json, 'utf8');
+    return (savedCassette = deps.blobs.put(json));
+  };
   try {
     workspace = prepareWorkspace(body.fixture.workspace, sessionDir, deps.blobs);
-    const started = await startEnvDoubles(body, environment, scratchDir, deps, hostEnv);
-    doubles = started.doubles;
-    vcr = started.vcr;
-    semanticSearch = started.semanticSearch;
+    started = await startEnvDoubles(body, environment, scratchDir, deps, hostEnv);
     const env = buildAgentEnv(body, environment, sessionDir, sessionKey, workspace, started, hostEnv);
     let out: AgentTrialOutput;
-    if (deps.executeTrial) {
-      out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
-    } else {
+    if (deps.executeTrial) out = await deps.executeTrial({ evalCase, subject, environment, criteria, sessionKey, sessionDir, env });
+    else {
       const now = deps.now ?? Date.now;
       const { wallMs, error } = preserve && hostEnv.QUACK_SESSION_DRIVER === 'docker'
         ? await runContainerTrial({
-            sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
-            writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener: hasSessionListenerEnv(env) }),
-            deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
-          })
+          sessionKey, sessionDir, body, env, deployment: deps.deployment, environment,
+          writeAgent: (outDir) => void mergeAgentBundle(deps.agentsDir, subject, outDir, deps.workflows, { hasSessionListener: hasSessionListenerEnv(env) }),
+          deadline: now() + (environment.timeoutMs ?? DEFAULT_TIMEOUT_MS), now, signal, hostEnv, seams: deps.containerSeams,
+        })
         : await spawnAndDrive(body, env, subject, environment, scratchDir, sessionDir, deps, signal);
-      out = await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
+      out = await scoreRecordedTrial(sessionKey, sessionDir, wallMs, error, started.doubles.flatMap((d) => d.captured), evalCase.labels as AgentLabels, subject, criteria, deps);
     }
     const recordedCassetteBlob = saveCassette();
     return recordedCassetteBlob ? { ...out, assertions: { ...out.assertions, recordedCassetteBlob } } : out;
   } finally {
     saveCassette();
-    await Promise.all(doubles.map((d) => d.close()));
-    await semanticSearch?.close();
-    await vcr?.close();
+    await Promise.all((started?.doubles ?? []).map((d) => d.close()));
+    await started?.semanticSearch?.close();
+    await started?.vcr?.close();
     workspace?.close();
     rmSync(scratchDir, { recursive: true, force: true });
     if (!preserve) rmSync(sessionDir, { recursive: true, force: true });

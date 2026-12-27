@@ -14,13 +14,8 @@ const titleOf = (text: string) => text.trim().split('\n')[0]!.replace(/^#+\s*/, 
 const bodyLinesOf = (text: string) => text.trim().split('\n').slice(1).join('\n').trim();
 
 const PrJudgeDoc = defineDoc<{ verdicts: Verdict[] }>({
-  kind: 'github.pr_judge',
-  version: 1,
-  scope: 'conversation',
-  history: 'latest',
-  fork: 'initial',
-  initial: () => ({ verdicts: [] }),
-  checkpointWhen: () => false,
+  kind: 'github.pr_judge', version: 1, scope: 'conversation', history: 'latest', fork: 'initial',
+  initial: () => ({ verdicts: [] }), checkpointWhen: () => false,
 });
 
 /** The pull request text the implementer writes: a title line, then the body. The human approver reads it before the push. */
@@ -81,21 +76,9 @@ async function issueTask(api: ToolExecutionApi, config: SessionConfig, dir: stri
 type Repo = { api: ToolExecutionApi; config: SessionConfig; remote: string; dir: string; ctx: Context };
 const out = (r: Repo, ...args: string[]) => git(r.api, ['-C', r.dir, ...args], r.config, r.remote, r.ctx).then((s) => s.trim());
 
-type PushArgs = {
-  version: number;
-  title: string;
-  body: string;
-  prPayload?: PrArtifactPayload;
-  verdict?: Verdict | Record<string, unknown>;
-};
+type PushArgs = { version: number; title: string; body: string; prPayload?: PrArtifactPayload; verdict?: Verdict | Record<string, unknown> };
 
-async function sealAndLinkPr(
-  api: ToolExecutionApi,
-  args: PushArgs,
-  link: { label: string; url: string },
-  extra: { prNumber?: number; prUrl?: string },
-  ctx: Context,
-) {
+async function sealAndLinkPr(api: ToolExecutionApi, args: PushArgs, link: { label: string; url: string }, extra: { prNumber?: number; prUrl?: string }, ctx: Context) {
   await attachLink(api, prBodyKind.kind, args.version, link, ctx);
   await api.commit(async (tx) => { (await tx.doc(PrJudgeDoc, api.conversationId)).verdicts = []; }, ctx);
   if (!args.prPayload) return;
@@ -104,16 +87,8 @@ async function sealAndLinkPr(
   if (args.verdict) await attachVerdict(api, PR_KIND, prArtifact.version, args.verdict as never, ctx);
   const [owner = '', repo = ''] = finalPayload.repository.split('/');
   const meta = {
-    owner,
-    repo,
-    fullRepo: finalPayload.repository,
-    ...(finalPayload.prNumber !== undefined && { number: finalPayload.prNumber }),
-    headSha: finalPayload.headSha,
-    headRef: finalPayload.headRef,
-    baseRef: finalPayload.baseRef,
-    title: finalPayload.title,
-    state: finalPayload.state,
-    url: finalPayload.prUrl ?? link.url,
+    owner, repo, fullRepo: finalPayload.repository, ...(finalPayload.prNumber !== undefined && { number: finalPayload.prNumber }),
+    headSha: finalPayload.headSha, headRef: finalPayload.headRef, baseRef: finalPayload.baseRef, title: finalPayload.title, state: finalPayload.state, url: finalPayload.prUrl ?? link.url,
   };
   await attachLink(api, PR_KIND, prArtifact.version, { ...link, meta }, ctx);
 }

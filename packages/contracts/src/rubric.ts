@@ -200,34 +200,23 @@ async function inputsIn(sealed: SealedArtifact, w: World): Promise<Inputs> {
   const breaking = prev ? await kind.diff(prev.document, spec.document) : [];
   const { intent, choices, document, version, compatibility, baseline } = spec;
   const facts = { unresolved: strayPointers(spec), breaking: breaking.map(({ id, text, operation, path }) => ({ id, text, operation, path })), expected: cleared.length + 1, version, compatibility, baseline, approved: prev?.version };
-  return {
-    facts: JSON.stringify(facts),
-    spec: JSON.stringify({ intent, choices, document }),
-    kind: spec.kind,
-  };
+  return { facts: JSON.stringify(facts), spec: JSON.stringify({ intent, choices, document }), kind: spec.kind };
 }
 
 export const contractDeclaration: Declaration = {
   scopes: {
     facts: { split: { name: 'whole', from: 'facts' }, piece: 'facts' },
-    // One item per guarantee; the evidence is the top parts it may hold in, plus the root and local $ref closure.
     guarantee: { split: { name: 'contract.guarantees', from: ['spec', 'kind'], top: 8, minShared: 2 }, piece: 'guarantee', context: { evidence: { name: 'contract.evidence' } } },
   },
   checks: {
-    // Share with threshold 1 checks every guarantee in one pass and reports fractional score while still requiring 100% to pass.
     meets_intent: { scope: 'guarantee', aggregate: { name: 'share', pass: ['yes'] }, decisionModel: false, question: { type: 'bool', instructions: 'Does the evidence shown make this guarantee hold, through a field, type, operation, header, status code or schema rule it defines, or a behaviour its own text states?' } },
   },
 };
 
-/** What the checks read: the pointers that do not resolve, the breaking changes since the approved version, and the spec. */
-export function specInputs() {
-  return async (api: ToolExecutionApi, sealed: SealedArtifact, ctx: Context): Promise<Inputs> => {
-    return inputsIn(sealed, {
-      kinds: (await api.snapshot(Artifacts, api.conversationId, ctx))?.kinds ?? {},
-      approvals: (await api.snapshot(Approvals, api.conversationId, ctx))?.items ?? {},
-    });
-  };
-}
+export const specInputs = () => async (api: ToolExecutionApi, sealed: SealedArtifact, ctx: Context): Promise<Inputs> => inputsIn(sealed, {
+  kinds: (await api.snapshot(Artifacts, api.conversationId, ctx))?.kinds ?? {},
+  approvals: (await api.snapshot(Approvals, api.conversationId, ctx))?.items ?? {},
+});
 
 /** The same inputs from a recording, as the session stood when the spec was sealed: later versions and approvals did not exist yet. */
 export async function recordedSpecInputs(session: RecordedSession, content: string): Promise<Inputs> {
@@ -273,24 +262,14 @@ function breakingNamed(_a: string, ev: Evidence): CodeResult {
 }
 
 export const contractRubric: Rubric = {
-  name: 'contract.spec',
-  version: 16,
-  // meets_intent is the one scored check and reports the share of guarantees that held; threshold 1 requires every guarantee to hold.
-  // It runs when a person approves, so a draft's score counts the gates alone.
-  threshold: 1,
+  name: 'contract.spec', version: 16, threshold: 1,
   criteria: [
     { id: 'sound', checks: [
       { id: 'version_matches', label: 'The version number is wrong', weight: 'gate', code: versionMatches },
       { id: 'baseline_matches', label: 'The baseline is not the approved version', weight: 'gate', code: baselineMatches },
     ] },
-    { id: 'justified', checks: [
-      { id: 'pointers_resolve', label: "A choice's pointer isn't in the document", weight: 'gate', code: pointersResolve },
-    ] },
-    { id: 'compatible', checks: [
-      { id: 'breaking_named', label: 'A breaking change names no caller', weight: 'gate', code: breakingNamed },
-    ] },
-    { id: 'matches_intent', checks: [
-      { id: 'meets_intent', label: 'A guarantee has no mechanism in the document', weight: 1, when: 'approval' },
-    ] },
+    { id: 'justified', checks: [{ id: 'pointers_resolve', label: "A choice's pointer isn't in the document", weight: 'gate', code: pointersResolve }] },
+    { id: 'compatible', checks: [{ id: 'breaking_named', label: 'A breaking change names no caller', weight: 'gate', code: breakingNamed }] },
+    { id: 'matches_intent', checks: [{ id: 'meets_intent', label: 'A guarantee has no mechanism in the document', weight: 1, when: 'approval' }] },
   ],
 };

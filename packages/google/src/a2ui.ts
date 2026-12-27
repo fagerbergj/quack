@@ -3,7 +3,7 @@ import { basicCatalog } from '@a2ui/web_core/catalogs/basic/v1';
 import { STRICT_VALIDATION } from '@a2ui/web_core/validation';
 import { defineTool, type ToolRegistration } from '@earendil-works/pi-durable';
 import { arr, obj, opt, str, unknown } from '@earendil-works/pi-schema';
-import { sealContent, type ArtifactKind } from '@quack/sdk';
+import { isPlainObject, sealContent, type ArtifactKind } from '@quack/sdk';
 import { extendA2uiBasicCatalog, QUACK_A2UI_CATALOG_ID } from '@quack/sdk/a2ui';
 
 export const A2UI_DASHBOARD_CATALOG_ID = QUACK_A2UI_CATALOG_ID;
@@ -80,13 +80,8 @@ const ALLOWED_ACTIONS = new Set(['gmail_archive', 'gmail_mark_read', 'gmail_tras
 function hasContextValue(ctx: Record<string, unknown>, key: string): boolean {
   const v = ctx[key];
   if (typeof v === 'string') return v.trim().length > 0;
-  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
-  const objVal = v as Record<string, unknown>;
-  return (
-    (typeof objVal['@path'] === 'string' && objVal['@path'].trim().length > 0) ||
-    (typeof objVal.path === 'string' && objVal.path.trim().length > 0) ||
-    (typeof objVal.call === 'string' && objVal.call.trim().length > 0)
-  );
+  if (!isPlainObject(v)) return false;
+  return (['@path', 'path', 'call'] as const).some((k) => typeof v[k] === 'string' && v[k].trim().length > 0);
 }
 
 const GMAIL_ACTIONS = new Set(['gmail_archive', 'gmail_mark_read', 'gmail_trash']);
@@ -111,17 +106,13 @@ function checkSingleAction(owner: string, action: Record<string, unknown>, probl
     return;
   }
   const ev = action.event;
-  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return;
-  const event = ev as { name?: unknown; context?: unknown };
-  const name = typeof event.name === 'string' ? event.name.trim() : '';
+  if (!isPlainObject(ev)) return;
+  const name = typeof ev.name === 'string' ? ev.name.trim() : '';
   if (!ALLOWED_ACTIONS.has(name)) {
     problems.push(`component "${owner}" uses unsupported action "${name}" (allowed: ${[...ALLOWED_ACTIONS].join(', ')})`);
     return;
   }
-  const ctx = event.context && typeof event.context === 'object' && !Array.isArray(event.context)
-    ? (event.context as Record<string, unknown>)
-    : {};
-  checkActionContext(owner, name, ctx, problems);
+  checkActionContext(owner, name, isPlainObject(ev.context) ? ev.context : {}, problems);
 }
 
 const SAFE_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -164,9 +155,7 @@ function checkComponentGraph(messages: A2uiWireMessage[], problems: string[], al
     for (const ref of collectChildRefs(c)) {
       if (!ids.has(ref)) problems.push(`component "${owner}" references missing child "${ref}"`);
     }
-    if (c.action && typeof c.action === 'object' && !Array.isArray(c.action)) {
-      checkSingleAction(owner, c.action as Record<string, unknown>, problems);
-    }
+    if (isPlainObject(c.action)) checkSingleAction(owner, c.action, problems);
   });
 }
 
@@ -181,7 +170,7 @@ export function validateA2uiSurface(raw: string): string[] {
   } catch {
     return ['surface payload is not valid JSON'];
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return ['surface payload must be a JSON object'];
+  if (!isPlainObject(parsed)) return ['surface payload must be a JSON object'];
   const doc = parsed as Partial<A2uiSurfaceDocument>;
   if (typeof doc.title !== 'string' || !doc.title.trim()) return ['title must be a non-empty string'];
   if (!Array.isArray(doc.messages) || doc.messages.length === 0) return ['messages must be a non-empty A2UI v1.0 message array'];
@@ -225,18 +214,17 @@ const RENDER_UI_DESC = [
 ].join(' ');
 
 function serializeA2uiInput(input: unknown): string {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+  if (!isPlainObject(input)) {
     throw new Error('a2ui.surface content must be a JSON object with { title, components, data?, surfaceId? } or a full A2UI document.');
   }
-  const raw = input as Record<string, unknown>;
-  if (Array.isArray(raw.messages)) return JSON.stringify(raw);
-  if (typeof raw.title !== 'string' || !Array.isArray(raw.components)) {
+  if (Array.isArray(input.messages)) return JSON.stringify(input);
+  if (typeof input.title !== 'string' || !Array.isArray(input.components)) {
     throw new Error('a2ui.surface content requires string "title" and array "components".');
   }
-  const components = raw.components.filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)));
-  const data = raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data) ? (raw.data as Record<string, unknown>) : undefined;
-  const surfaceId = typeof raw.surfaceId === 'string' ? raw.surfaceId : undefined;
-  return JSON.stringify(buildA2uiSurface({ title: raw.title, surfaceId, components, data }));
+  const components = input.components.filter(isPlainObject);
+  const data = isPlainObject(input.data) ? input.data : undefined;
+  const surfaceId = typeof input.surfaceId === 'string' ? input.surfaceId : undefined;
+  return JSON.stringify(buildA2uiSurface({ title: input.title, surfaceId, components, data }));
 }
 
 export const A2UI_SURFACE_KIND: ArtifactKind = {

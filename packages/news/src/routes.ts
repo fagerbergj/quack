@@ -1,31 +1,14 @@
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { methodNotAllowed, safeDecode, sendProblem, serviceHttp, tooLarge } from '@quack/sdk';
+import {
+  badRequest, conflict, HttpError, methodNotAllowed, notFound, replayIdempotent, safeDecode, sendError, sendProblem, serviceHttp,
+} from '@quack/sdk';
 import { decodeCursor, type NewsDb } from './db.ts';
 import type { NewsRunner } from './runner.ts';
-import type {
-  BatchFailure,
-  FieldError,
-  Item,
-  ItemDisposition,
-  RunStatus,
-  RunTrigger,
-  SourceKind,
-  SourceStatus,
-  Summary,
-} from './types.ts';
+import type { BatchFailure, FieldError, Item, ItemDisposition, RunStatus, RunTrigger, SourceKind, SourceStatus, Summary } from './types.ts';
 import {
-  isRecord,
-  ITEM_STATES,
-  MUTE_SCOPES,
-  SOURCE_KINDS,
-  validateItemUpdate,
-  validateMuteCreate,
-  validateProfileUpdate,
-  validateRunCreate,
-  validateSourceConfig,
-  validateSourceCreate,
-  validateSourceUpdate,
+  ITEM_STATES, MUTE_SCOPES, SOURCE_KINDS, validateItemUpdate, validateMuteCreate,
+  validateProfileUpdate, validateRunCreate, validateSourceConfig, validateSourceCreate, validateSourceUpdate,
 } from './validate.ts';
 
 const http = serviceHttp();
@@ -42,9 +25,8 @@ export type NewsRouterDeps = {
   fetchAutomationLink?: () => Promise<{ automationId: string; automationLabel: string; nextScheduledRunAt: string | null } | undefined>;
 };
 
-function sendValidation(res: ServerResponse, errors: FieldError[], detail = 'validation failed'): void {
-  sendProblem(res, 422, detail, { code: errors[0]?.code ?? 'validation_error', errors });
-}
+const validationErr = (errors: FieldError[], detail = 'validation failed') =>
+  new HttpError(422, detail, { code: errors[0]?.code ?? 'validation_error', errors });
 
 function digestPayload(value: unknown): string {
   const sortObj = (v: unknown): unknown => {
@@ -55,63 +37,43 @@ function digestPayload(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(sortObj(value))).digest('hex');
 }
 
-async function readJsonObj(req: IncomingMessage, res: ServerResponse, optional = false): Promise<Record<string, unknown> | undefined> {
-  const buf = await http.readBody(req).catch((err) => {
-    sendProblem(res, tooLarge(err) ? 413 : 400, tooLarge(err) ? 'body too large' : 'failed to read body');
-    return undefined;
-  });
-  if (!buf) return undefined;
-  if (!buf.length && optional) return {};
-  try {
-    const parsed: unknown = JSON.parse(buf.toString('utf8'));
-    if (isRecord(parsed)) return parsed;
-    sendProblem(res, 400, 'request body must be a JSON object');
-  } catch {
-    sendProblem(res, 400, 'invalid JSON body');
-  }
-  return undefined;
-}
-
-function readIdemKey(req: IncomingMessage, res: ServerResponse): { ok: true; key?: string } | { ok: false } {
+function readIdemKey(req: IncomingMessage): string | undefined {
   const raw = req.headers['idempotency-key'];
-  if (raw === undefined) return { ok: true };
+  if (raw === undefined) return undefined;
   const val = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? '';
-  if (!val || val.length > 128) {
-    sendProblem(res, 400, 'Idempotency-Key must be 1 to 128 characters');
-    return { ok: false };
-  }
-  return { ok: true, key: val };
+  if (!val || val.length > 128) throw badRequest('Idempotency-Key must be 1 to 128 characters');
+  return val;
 }
 
-function parseLimitCursor(url: URL, res: ServerResponse): { limit: number; after?: [string, string] } | undefined {
+function parseLimitCursor(url: URL): { limit: number; after?: [string, string] } {
   const rawLimit = url.searchParams.get('limit');
   let limit = 20;
   if (rawLimit !== null) {
     const n = /^\d+$/.test(rawLimit) ? Number(rawLimit) : -1;
-    if (n < 1 || n > 100) {
-      sendValidation(res, [{ field: 'limit', message: 'must be an integer from 1 to 100', code: 'out_of_range' }]);
-      return undefined;
-    }
+    if (n < 1 || n > 100) throw validationErr([{ field: 'limit', message: 'must be an integer from 1 to 100', code: 'out_of_range' }]);
     limit = n;
   }
   const after = decodeCursor(url.searchParams.get('cursor'));
-  if (after === null) {
-    sendProblem(res, 400, 'invalid cursor');
-    return undefined;
-  }
+  if (after === null) throw badRequest('invalid cursor');
   return { limit, after };
 }
 
-function parseBoolParam(raw: string | null): boolean | null | undefined {
+function parseBoolParam(raw: string | null, field: string): boolean | undefined {
   if (raw === null) return undefined;
   if (raw === 'true') return true;
   if (raw === 'false') return false;
-  return null;
+  throw validationErr([{ field, message: 'must be true or false', code: 'invalid_boolean' }]);
 }
 
-function parseEnumParam<T extends string>(raw: string | null, set: ReadonlySet<T>): T | null | undefined {
+function parseEnumParam<T extends string>(raw: string | null, set: ReadonlySet<T>, field: string, message: string): T | undefined {
   if (raw === null || raw === '') return undefined;
-  return set.has(raw as T) ? (raw as T) : null;
+  if (!set.has(raw as T)) throw validationErr([{ field, message, code: 'invalid_enum' }]);
+  return raw as T;
+}
+
+function requireValid<T>(check: { value?: T; errors: FieldError[] }): T {
+  if (check.errors.length || check.value === undefined) throw validationErr(check.errors);
+  return check.value;
 }
 
 /** Builds the Contract v2 `/v1/*` HTTP router for the News Report extension. */
@@ -119,211 +81,106 @@ export function createNewsRouter(deps: NewsRouterDeps) {
   const { db, runner, now } = deps;
   const iso = () => new Date(now()).toISOString();
 
-  function replayOrHash(principal: string, scope: string, key: string | undefined, body: unknown, res: ServerResponse): { ok: true; hash?: string } | { ok: false } {
-    if (!key) return { ok: true };
-    const hash = digestPayload(body);
-    const cached = db.getIdempotency(principal, scope, key);
-    if (!cached) return { ok: true, hash };
-    if (cached.bodyHash !== hash) {
-      sendProblem(res, 409, 'Idempotency-Key already used with a different payload', { code: 'idempotency_conflict' });
-      return { ok: false };
+  async function withIdempotency(
+    principal: string, scope: string, req: IncomingMessage, res: ServerResponse, body: unknown,
+    run: () => Promise<{ status: number; body: unknown; headers?: Record<string, string> }> | { status: number; body: unknown; headers?: Record<string, string> },
+  ): Promise<void> {
+    const key = readIdemKey(req);
+    let hash: string | undefined;
+    if (key) {
+      hash = digestPayload(body);
+      const cached = db.getIdempotency(principal, scope, key);
+      if (cached) {
+        if (cached.bodyHash !== hash) throw conflict('Idempotency-Key already used with a different payload', 'idempotency_conflict');
+        return replayIdempotent(res, cached, http.send);
+      }
     }
-    for (const [k, v] of Object.entries(cached.headers)) res.setHeader(k, v);
-    res.setHeader('idempotency-replayed', 'true');
-    http.send(res, cached.status, cached.body);
-    return { ok: false };
-  }
-
-  function sendAndRemember(
-    principal: string,
-    scope: string,
-    key: string | undefined,
-    hash: string | undefined,
-    status: number,
-    body: unknown,
-    res: ServerResponse,
-    headers: Record<string, string> = {},
-  ): void {
+    const out = await run();
+    const headers = out.headers ?? {};
     for (const [k, v] of Object.entries(headers)) res.setHeader(k, v);
-    if (key && hash) db.setIdempotency(principal, scope, key, { bodyHash: hash, status, headers, body }, iso());
-    http.send(res, status, body);
-  }
-
-  async function handleSummary(principal: string, res: ServerResponse) {
-    const counts = db.summaryCounts(principal);
-    const auto = await deps.fetchAutomationLink?.().catch(() => undefined);
-    const summary: Summary = {
-      ...counts,
-      generatedAt: iso(),
-      automationId: auto?.automationId ?? null,
-      automationLabel: auto?.automationLabel ?? null,
-      nextScheduledRunAt: auto?.nextScheduledRunAt ?? null,
-    };
-    http.send(res, 200, summary);
+    if (key && hash) db.setIdempotency(principal, scope, key, { bodyHash: hash, status: out.status, headers, body: out.body }, iso());
+    http.send(res, out.status, out.body);
   }
 
   async function handleSourcesCollection(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse) {
     if (method === 'GET') {
-      const page = parseLimitCursor(url, res);
-      if (!page) return;
-      const kind = parseEnumParam(url.searchParams.get('kind'), SOURCE_KINDS);
-      const status = parseEnumParam(url.searchParams.get('status'), SOURCE_STATUSES);
-      if (kind === null) return sendValidation(res, [{ field: 'kind', message: 'invalid source kind', code: 'invalid_enum' }]);
-      if (status === null) return sendValidation(res, [{ field: 'status', message: 'invalid source status', code: 'invalid_enum' }]);
-      const q = url.searchParams.get('q')?.trim() || undefined;
-      return http.send(res, 200, db.listSources(principal, { ...page, kind, status, q }));
+      const page = parseLimitCursor(url);
+      const kind = parseEnumParam(url.searchParams.get('kind'), SOURCE_KINDS, 'kind', 'invalid source kind');
+      const status = parseEnumParam(url.searchParams.get('status'), SOURCE_STATUSES, 'status', 'invalid source status');
+      return http.send(res, 200, db.listSources(principal, { ...page, kind, status, q: url.searchParams.get('q')?.trim() || undefined }));
     }
     if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
-    const idem = readIdemKey(req, res);
-    if (!idem.ok) return;
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const slot = replayOrHash(principal, 'POST:/v1/sources', idem.key, body, res);
-    if (!slot.ok) return;
-    const check = validateSourceCreate(body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    const created = db.createSource(principal, check.value, iso());
-    sendAndRemember(principal, 'POST:/v1/sources', idem.key, slot.hash, 201, created, res);
-  }
-
-  async function handleTestDraft(method: string, req: IncomingMessage, res: ServerResponse) {
-    if (method !== 'POST') return methodNotAllowed(res, 'POST');
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const kind = body.kind;
-    if (typeof kind !== 'string' || !SOURCE_KINDS.has(kind as SourceKind)) {
-      return sendValidation(res, [{ field: 'kind', message: 'must be rss, huggingface, git_releases, or docker_tags', code: 'invalid_enum' }]);
-    }
-    const check = validateSourceConfig(kind as SourceKind, body.config);
-    if (check.errors.length) return sendValidation(res, check.errors);
-    const result = await runner.probeConfig(null, null, kind as SourceKind, check.config);
-    http.send(res, 200, result);
+    const body = await http.jsonObject(req);
+    await withIdempotency(principal, 'POST:/v1/sources', req, res, body, () => ({ status: 201, body: db.createSource(principal, requireValid(validateSourceCreate(body)), iso()) }));
   }
 
   async function handleSourceAction(principal: string, id: string, action: string, method: string, req: IncomingMessage, res: ServerResponse) {
     if (method !== 'POST') return methodNotAllowed(res, 'POST');
     const source = db.getSource(principal, id);
-    if (!source) return sendProblem(res, 404, 'source not found');
+    if (!source) throw notFound('source not found');
     if (action === 'pause') return http.send(res, 200, db.setSourceStatus(principal, id, 'paused', iso())!);
     if (action === 'resume') return http.send(res, 200, db.setSourceStatus(principal, id, 'active', iso())!);
     if (action === 'test') return http.send(res, 200, await runner.probeConfig(source.id, principal, source.kind, source.config));
-    const idem = readIdemKey(req, res);
-    if (!idem.ok) return;
-    const scope = `POST:/v1/sources/${id}/poll`;
-    const slot = replayOrHash(principal, scope, idem.key, {}, res);
-    if (!slot.ok) return;
-    const result = await runner.pollOneSource(principal, source);
-    sendAndRemember(principal, scope, idem.key, slot.hash, 200, result, res);
+    await withIdempotency(principal, `POST:/v1/sources/${id}/poll`, req, res, {}, async () => ({ status: 200, body: await runner.pollOneSource(principal, source) }));
   }
 
   async function handleSourceItem(principal: string, id: string, method: string, req: IncomingMessage, res: ServerResponse) {
     if (method === 'DELETE') {
-      const outcome = db.deleteSource(principal, id, iso());
-      if (outcome === 'not_found') return sendProblem(res, 404, 'source not found');
-      return res.writeHead(204).end();
+      if (db.deleteSource(principal, id, iso()) === 'not_found') throw notFound('source not found');
+      return void res.writeHead(204).end();
     }
     const existing = db.getSource(principal, id);
-    if (!existing) return sendProblem(res, 404, 'source not found');
+    if (!existing) throw notFound('source not found');
     if (method === 'GET') return http.send(res, 200, existing);
     if (method !== 'PATCH') return methodNotAllowed(res, 'DELETE, GET, PATCH');
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const check = validateSourceUpdate(existing.kind, body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    http.send(res, 200, db.updateSource(principal, id, check.value, iso())!);
-  }
-
-  async function handleProfile(principal: string, method: string, req: IncomingMessage, res: ServerResponse) {
-    if (method === 'GET') return http.send(res, 200, db.getInterestProfile(principal, iso()));
-    if (method !== 'PUT') return methodNotAllowed(res, 'GET, PUT');
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const check = validateProfileUpdate(body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    http.send(res, 200, db.replaceInterestProfile(principal, check.value, iso()));
+    const patch = requireValid(validateSourceUpdate(existing.kind, await http.jsonObject(req)));
+    http.send(res, 200, db.updateSource(principal, id, patch, iso())!);
   }
 
   async function handleRuns(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse) {
     if (method === 'GET') {
-      const page = parseLimitCursor(url, res);
-      if (!page) return;
-      const status = parseEnumParam(url.searchParams.get('status'), RUN_STATUSES);
-      const triggeredBy = parseEnumParam(url.searchParams.get('triggeredBy'), RUN_TRIGGERS);
-      if (status === null) return sendValidation(res, [{ field: 'status', message: 'invalid run status', code: 'invalid_enum' }]);
-      if (triggeredBy === null) return sendValidation(res, [{ field: 'triggeredBy', message: 'invalid triggeredBy', code: 'invalid_enum' }]);
+      const page = parseLimitCursor(url);
+      const status = parseEnumParam(url.searchParams.get('status'), RUN_STATUSES, 'status', 'invalid run status');
+      const triggeredBy = parseEnumParam(url.searchParams.get('triggeredBy'), RUN_TRIGGERS, 'triggeredBy', 'invalid triggeredBy');
       return http.send(res, 200, db.listRuns(principal, { ...page, status, triggeredBy }));
     }
     if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
-    const idem = readIdemKey(req, res);
-    if (!idem.ok) return;
-    const body = await readJsonObj(req, res, true);
-    if (!body) return;
-    const slot = replayOrHash(principal, 'POST:/v1/runs', idem.key, body, res);
-    if (!slot.ok) return;
-    const check = validateRunCreate(body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    if (check.value.sourceIds) {
-      const unknown = check.value.sourceIds.filter((sid) => !db.getSource(principal, sid));
-      if (unknown.length) {
-        return sendValidation(res, unknown.map((sid) => ({ field: 'sourceIds', message: `unknown sourceId "${sid}"`, code: 'unknown_source' })));
-      }
-    }
-    const run = runner.startRun(principal, {
-      triggeredBy: 'manual',
-      sourceIds: check.value.sourceIds,
-      forceAllSources: check.value.forceAllSources,
+    const body = await http.jsonObject(req, { optional: true });
+    await withIdempotency(principal, 'POST:/v1/runs', req, res, body, () => {
+      const value = requireValid(validateRunCreate(body));
+      const unknown = (value.sourceIds ?? []).filter((sid) => !db.getSource(principal, sid));
+      if (unknown.length) throw validationErr(unknown.map((sid) => ({ field: 'sourceIds', message: `unknown sourceId "${sid}"`, code: 'unknown_source' })));
+      const run = runner.startRun(principal, { triggeredBy: 'manual', sourceIds: value.sourceIds, forceAllSources: value.forceAllSources });
+      return { status: 202, body: run, headers: { location: `/v1/runs/${encodeURIComponent(run.id)}` } };
     });
-    sendAndRemember(principal, 'POST:/v1/runs', idem.key, slot.hash, 202, run, res, { location: `/v1/runs/${encodeURIComponent(run.id)}` });
-  }
-
-  function handleReports(principal: string, method: string, url: URL, res: ServerResponse) {
-    if (method !== 'GET') return methodNotAllowed(res, 'GET');
-    const page = parseLimitCursor(url, res);
-    if (!page) return;
-    const unreadOnly = parseBoolParam(url.searchParams.get('unreadOnly'));
-    if (unreadOnly === null) return sendValidation(res, [{ field: 'unreadOnly', message: 'must be true or false', code: 'invalid_boolean' }]);
-    const runId = url.searchParams.get('runId')?.trim() || undefined;
-    http.send(res, 200, db.listReports(principal, { ...page, runId, unreadOnly }));
   }
 
   function handleItemsList(principal: string, url: URL, res: ServerResponse, forcedDisposition?: ItemDisposition) {
-    const page = parseLimitCursor(url, res);
-    if (!page) return;
-    const disposition = forcedDisposition ?? parseEnumParam(url.searchParams.get('disposition'), ITEM_DISPOSITIONS) ?? 'curated';
-    if (disposition === null) return sendValidation(res, [{ field: 'disposition', message: 'must be curated or filtered', code: 'invalid_enum' }]);
-    const state = parseEnumParam(url.searchParams.get('state'), ITEM_STATES);
-    if (state === null) return sendValidation(res, [{ field: 'state', message: 'invalid state', code: 'invalid_enum' }]);
-    const saved = parseBoolParam(url.searchParams.get('saved'));
-    if (saved === null) return sendValidation(res, [{ field: 'saved', message: 'must be true or false', code: 'invalid_boolean' }]);
     const p = url.searchParams;
+    const page = parseLimitCursor(url);
+    const disposition = forcedDisposition ?? parseEnumParam(p.get('disposition'), ITEM_DISPOSITIONS, 'disposition', 'must be curated or filtered') ?? 'curated';
+    const state = parseEnumParam(p.get('state'), ITEM_STATES, 'state', 'invalid state');
+    const saved = parseBoolParam(p.get('saved'), 'saved');
     http.send(res, 200, db.listItems(principal, {
-      ...page,
-      disposition,
-      state,
-      saved,
-      categoryId: p.get('categoryId')?.trim() || undefined,
-      sourceId: p.get('sourceId')?.trim() || undefined,
-      reportId: p.get('reportId')?.trim() || undefined,
-      runId: p.get('runId')?.trim() || undefined,
-      q: p.get('q')?.trim() || undefined,
+      ...page, disposition, state, saved,
+      categoryId: p.get('categoryId')?.trim() || undefined, sourceId: p.get('sourceId')?.trim() || undefined,
+      reportId: p.get('reportId')?.trim() || undefined, runId: p.get('runId')?.trim() || undefined, q: p.get('q')?.trim() || undefined,
     }));
   }
 
   async function handleBatchUpdate(principal: string, method: string, req: IncomingMessage, res: ServerResponse) {
     if (method !== 'POST') return methodNotAllowed(res, 'POST');
-    const body = await readJsonObj(req, res);
-    if (!body) return;
+    const body = await http.jsonObject(req);
     const ids = body.itemIds;
     if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || !ids.every((x) => typeof x === 'string' && x.trim())) {
-      return sendValidation(res, [{ field: 'itemIds', message: 'must be an array of 1 to 100 item IDs', code: 'invalid_item_ids' }]);
+      throw validationErr([{ field: 'itemIds', message: 'must be an array of 1 to 100 item IDs', code: 'invalid_item_ids' }]);
     }
-    const patchCheck = validateItemUpdate(body);
-    if (patchCheck.errors.length || !patchCheck.value) return sendValidation(res, patchCheck.errors);
+    const patch = requireValid(validateItemUpdate(body));
     const updated: Item[] = [];
     const failed: BatchFailure[] = [];
     const nowIso = iso();
     for (const rawId of ids as string[]) {
-      const item = db.updateItem(principal, rawId.trim(), patchCheck.value, nowIso);
+      const item = db.updateItem(principal, rawId.trim(), patch, nowIso);
       if (item) updated.push(item);
       else failed.push({ itemId: rawId, code: 'not_found', message: 'item not found' });
     }
@@ -334,131 +191,142 @@ export function createNewsRouter(deps: NewsRouterDeps) {
     if (action === 'restore') {
       if (method !== 'POST') return methodNotAllowed(res, 'POST');
       const r = db.restoreItem(principal, id, iso());
-      if (r.status !== 'ok') {
-        return r.status === 'not_found'
-          ? sendProblem(res, 404, 'item not found')
-          : sendProblem(res, 409, 'item is already curated', { code: 'already_curated' });
-      }
+      if (r.status === 'not_found') throw notFound('item not found');
+      if (r.status === 'conflict') throw conflict('item is already curated', 'already_curated');
       return http.send(res, 200, r.item);
     }
     if (method === 'GET') {
       const item = db.getItem(principal, id);
-      return item ? http.send(res, 200, item) : sendProblem(res, 404, 'item not found');
+      if (!item) throw notFound('item not found');
+      return http.send(res, 200, item);
     }
     if (method !== 'PATCH') return methodNotAllowed(res, 'GET, PATCH');
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const check = validateItemUpdate(body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    const updated = db.updateItem(principal, id, check.value, iso());
-    return updated ? http.send(res, 200, updated) : sendProblem(res, 404, 'item not found');
+    const updated = db.updateItem(principal, id, requireValid(validateItemUpdate(await http.jsonObject(req))), iso());
+    if (!updated) throw notFound('item not found');
+    http.send(res, 200, updated);
   }
 
   async function handleMutes(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse) {
     if (method === 'GET') {
-      const page = parseLimitCursor(url, res);
-      if (!page) return;
-      const scope = parseEnumParam(url.searchParams.get('scope'), MUTE_SCOPES);
-      if (scope === null) return sendValidation(res, [{ field: 'scope', message: 'invalid mute scope', code: 'invalid_enum' }]);
+      const page = parseLimitCursor(url);
+      const scope = parseEnumParam(url.searchParams.get('scope'), MUTE_SCOPES, 'scope', 'invalid mute scope');
       return http.send(res, 200, db.listMutes(principal, { ...page, scope }));
     }
     if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');
-    const idem = readIdemKey(req, res);
-    if (!idem.ok) return;
-    const body = await readJsonObj(req, res);
-    if (!body) return;
-    const slot = replayOrHash(principal, 'POST:/v1/mutes', idem.key, body, res);
-    if (!slot.ok) return;
-    const check = validateMuteCreate(body);
-    if (check.errors.length || !check.value) return sendValidation(res, check.errors);
-    if (check.value.scope === 'source' && !db.getSource(principal, check.value.sourceId!)) {
-      return sendValidation(res, [{ field: 'sourceId', message: 'sourceId does not reference an existing source', code: 'unknown_source' }]);
-    }
-    const created = db.createMute(principal, check.value, iso());
-    sendAndRemember(principal, 'POST:/v1/mutes', idem.key, slot.hash, 201, created, res);
+    const body = await http.jsonObject(req);
+    await withIdempotency(principal, 'POST:/v1/mutes', req, res, body, () => {
+      const value = requireValid(validateMuteCreate(body));
+      if (value.scope === 'source' && !db.getSource(principal, value.sourceId!)) {
+        throw validationErr([{ field: 'sourceId', message: 'sourceId does not reference an existing source', code: 'unknown_source' }]);
+      }
+      return { status: 201, body: db.createMute(principal, value, iso()) };
+    });
   }
 
-  function handleMuteOne(principal: string, id: string, method: string, res: ServerResponse) {
-    if (method === 'GET') {
-      const m = db.getMute(principal, id);
-      return m ? http.send(res, 200, m) : sendProblem(res, 404, 'mute not found');
-    }
-    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, GET');
-    const outcome = db.deleteMute(principal, id, iso());
-    if (outcome === 'not_found') return sendProblem(res, 404, 'mute not found');
-    res.writeHead(204).end();
-  }
-
-  function sendReadOne(method: string, rawId: string, res: ServerResponse, label: string, load: (id: string) => unknown): true {
+  const sendReadOne = (method: string, rawId: string, res: ServerResponse, label: string, load: (id: string) => unknown): true => {
     if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
     const id = safeDecode(rawId);
     const found = id ? load(id) : undefined;
-    if (found) http.send(res, 200, found);
-    else sendProblem(res, 404, `${label} not found`);
-    return true;
+    if (!found) throw notFound(`${label} not found`);
+    return http.send(res, 200, found), true;
+  };
+
+  async function handleSummary(principal: string, method: string, res: ServerResponse): Promise<boolean> {
+    if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+    const auto = await deps.fetchAutomationLink?.().catch(() => undefined);
+    const summary: Summary = {
+      ...db.summaryCounts(principal), generatedAt: iso(),
+      automationId: auto?.automationId ?? null, automationLabel: auto?.automationLabel ?? null, nextScheduledRunAt: auto?.nextScheduledRunAt ?? null,
+    };
+    return http.send(res, 200, summary), true;
+  }
+
+  async function handleSourceTest(method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    if (method !== 'POST') return methodNotAllowed(res, 'POST'), true;
+    const body = await http.jsonObject(req);
+    if (typeof body.kind !== 'string' || !SOURCE_KINDS.has(body.kind as SourceKind)) {
+      throw validationErr([{ field: 'kind', message: 'must be rss, huggingface, git_releases, or docker_tags', code: 'invalid_enum' }]);
+    }
+    const check = validateSourceConfig(body.kind as SourceKind, body.config);
+    if (check.errors.length) throw validationErr(check.errors);
+    return http.send(res, 200, await runner.probeConfig(null, null, body.kind as SourceKind, check.config)), true;
   }
 
   async function dispatchV1(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const p = url.pathname;
-    if (p === '/v1/summary') return method === 'GET' ? (await handleSummary(principal, res), true) : (methodNotAllowed(res, 'GET'), true);
+    if (p === '/v1/summary') return handleSummary(principal, method, res);
     if (p === '/v1/sources') return await handleSourcesCollection(principal, method, url, req, res), true;
-    if (p === '/v1/sources/test') return await handleTestDraft(method, req, res), true;
+    if (p === '/v1/sources/test') return handleSourceTest(method, req, res);
     const srcAct = /^\/v1\/sources\/([^/]+)\/(pause|resume|test|poll)$/.exec(p);
     if (srcAct) {
       const id = safeDecode(srcAct[1]!);
-      return id ? (await handleSourceAction(principal, id, srcAct[2]!, method, req, res), true) : (sendProblem(res, 404, 'source not found'), true);
+      if (!id) throw notFound('source not found');
+      return await handleSourceAction(principal, id, srcAct[2]!, method, req, res), true;
     }
     const srcOne = /^\/v1\/sources\/([^/]+)$/.exec(p);
     if (srcOne) {
       const id = safeDecode(srcOne[1]!);
-      return id ? (await handleSourceItem(principal, id, method, req, res), true) : (sendProblem(res, 404, 'source not found'), true);
+      if (!id) throw notFound('source not found');
+      return await handleSourceItem(principal, id, method, req, res), true;
     }
-    if (p === '/v1/interest-profile') return await handleProfile(principal, method, req, res), true;
+    if (p === '/v1/interest-profile') {
+      if (method === 'GET') return http.send(res, 200, db.getInterestProfile(principal, iso())), true;
+      if (method !== 'PUT') return methodNotAllowed(res, 'GET, PUT'), true;
+      return http.send(res, 200, db.replaceInterestProfile(principal, requireValid(validateProfileUpdate(await http.jsonObject(req))), iso())), true;
+    }
     if (p === '/v1/runs') return await handleRuns(principal, method, url, req, res), true;
     const runOne = /^\/v1\/runs\/([^/]+)$/.exec(p);
-    if (runOne) return sendReadOne(method, runOne[1]!, res, 'run', (id) => db.getRun(principal, id));
-    return false;
+    return runOne ? sendReadOne(method, runOne[1]!, res, 'run', (id) => db.getRun(principal, id)) : false;
   }
 
-  async function dispatchItemsOrMutes(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
-    const p = url.pathname;
-    const itemOne = /^\/v1\/items\/([^/]+)(?:\/(restore))?$/.exec(p);
-    if (itemOne) {
-      const id = safeDecode(itemOne[1]!);
-      return id ? (await handleItemOne(principal, id, itemOne[2], method, req, res), true) : (sendProblem(res, 404, 'item not found'), true);
+  function handleMuteOne(principal: string, rawId: string, method: string, res: ServerResponse): boolean {
+    const id = safeDecode(rawId);
+    if (!id) throw notFound('mute not found');
+    if (method === 'GET') {
+      const m = db.getMute(principal, id);
+      if (!m) throw notFound('mute not found');
+      return http.send(res, 200, m), true;
     }
-    if (p === '/v1/mutes') return await handleMutes(principal, method, url, req, res), true;
-    const muteOne = /^\/v1\/mutes\/([^/]+)$/.exec(p);
-    if (muteOne) {
-      const id = safeDecode(muteOne[1]!);
-      return id ? (handleMuteOne(principal, id, method, res), true) : (sendProblem(res, 404, 'mute not found'), true);
-    }
-    return false;
+    if (method !== 'DELETE') return methodNotAllowed(res, 'DELETE, GET'), true;
+    if (db.deleteMute(principal, id, iso()) === 'not_found') throw notFound('mute not found');
+    return res.writeHead(204).end(), true;
   }
 
   async function dispatchContentV1(principal: string, method: string, url: URL, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const p = url.pathname;
-    if (p === '/v1/reports') return handleReports(principal, method, url, res), true;
+    if (p === '/v1/reports') {
+      if (method !== 'GET') return methodNotAllowed(res, 'GET'), true;
+      const unreadOnly = parseBoolParam(url.searchParams.get('unreadOnly'), 'unreadOnly');
+      return http.send(res, 200, db.listReports(principal, { ...parseLimitCursor(url), runId: url.searchParams.get('runId')?.trim() || undefined, unreadOnly })), true;
+    }
     const repOne = /^\/v1\/reports\/([^/]+)$/.exec(p);
     if (repOne) return sendReadOne(method, repOne[1]!, res, 'report', (id) => db.getReport(principal, id));
     if (p === '/v1/items') return method === 'GET' ? (handleItemsList(principal, url, res), true) : (methodNotAllowed(res, 'GET'), true);
     if (p === '/v1/items/batch-update') return await handleBatchUpdate(principal, method, req, res), true;
     if (p === '/v1/filtered-items') return method === 'GET' ? (handleItemsList(principal, url, res, 'filtered'), true) : (methodNotAllowed(res, 'GET'), true);
-    return dispatchItemsOrMutes(principal, method, url, req, res);
+    const itemOne = /^\/v1\/items\/([^/]+)(?:\/(restore))?$/.exec(p);
+    if (itemOne) {
+      const id = safeDecode(itemOne[1]!);
+      if (!id) throw notFound('item not found');
+      return await handleItemOne(principal, id, itemOne[2], method, req, res), true;
+    }
+    if (p === '/v1/mutes') return await handleMutes(principal, method, url, req, res), true;
+    const muteOne = /^\/v1\/mutes\/([^/]+)$/.exec(p);
+    return muteOne ? handleMuteOne(principal, muteOne[1]!, method, res) : false;
   }
 
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    // The distributor authenticates edge requests (Authentik + proxy secret) and strips those headers on session listeners;
-    // share the single-tenant 'tailnet' workspace across Authentik, tailnet, MCP, and automations unless principalOf overrides it.
-    const principal = deps.principalOf ? deps.principalOf(req) : 'tailnet';
-    if (!principal) {
-      res.setHeader('www-authenticate', 'Bearer');
-      return sendProblem(res, 401, 'unauthorized');
+    try {
+      // Share the single-tenant 'tailnet' workspace across edge, MCP, and automations unless principalOf overrides it.
+      const principal = deps.principalOf ? deps.principalOf(req) : 'tailnet';
+      if (!principal) { res.setHeader('www-authenticate', 'Bearer'); return sendProblem(res, 401, 'unauthorized'); }
+      const url = new URL(req.url ?? '/', 'http://news');
+      const method = req.method ?? 'GET';
+      if (await dispatchV1(principal, method, url, req, res)) return;
+      if (await dispatchContentV1(principal, method, url, req, res)) return;
+      sendProblem(res, 404, 'not found');
+    } catch (err) {
+      sendError(res, err);
     }
-    const url = new URL(req.url ?? '/', 'http://news');
-    const method = req.method ?? 'GET';
-    if (await dispatchV1(principal, method, url, req, res)) return;
-    if (await dispatchContentV1(principal, method, url, req, res)) return;
-    sendProblem(res, 404, 'not found');
   };
 }

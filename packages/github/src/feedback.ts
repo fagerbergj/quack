@@ -23,42 +23,10 @@ export const MAX_THREAD_REPLIES = 5;
 
 const THREADS = `query($owner:String!,$repo:String!,$n:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$n){reviewThreads(first:100){nodes{isResolved path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`;
 
-export type GithubReview = {
-  id?: number;
-  node_id?: string;
-  html_url?: string;
-  state?: string;
-  submitted_at?: string;
-  commit_id?: string;
-  body?: string | null;
-  user?: { login?: string } | null;
-};
-
-export type GithubReviewComment = {
-  id: number;
-  in_reply_to_id?: number;
-  path: string;
-  line?: number | null;
-  original_line?: number | null;
-  commit_id?: string;
-  original_commit_id?: string;
-  created_at: string;
-  body?: string | null;
-  user?: { login?: string } | null;
-};
-
-type ThreadNode = {
-  isResolved?: boolean;
-  path: string;
-  line?: number | null;
-  originalLine?: number | null;
-  comments?: { nodes?: Array<{ databaseId?: number; body: string; author?: { login?: string } | null }> };
-};
-
-type ThreadsResponse = {
-  data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: ThreadNode[] } } } };
-  errors?: Array<{ message?: string }>;
-};
+export type GithubReview = { id?: number; node_id?: string; html_url?: string; state?: string; submitted_at?: string; commit_id?: string; body?: string | null; user?: { login?: string } | null };
+export type GithubReviewComment = { id: number; in_reply_to_id?: number; path: string; line?: number | null; original_line?: number | null; commit_id?: string; original_commit_id?: string; created_at: string; body?: string | null; user?: { login?: string } | null };
+type ThreadNode = { isResolved?: boolean; path: string; line?: number | null; originalLine?: number | null; comments?: { nodes?: Array<{ databaseId?: number; body: string; author?: { login?: string } | null }> } };
+type ThreadsResponse = { data?: { repository?: { pullRequest?: { reviewThreads?: { nodes?: ThreadNode[] } } } }; errors?: Array<{ message?: string }> };
 
 /** Each reviewer's latest review that still asks for something; an approval clears the reviewer's earlier request. */
 export function openReviews(reviews: GithubReview[], headSha: string): ReviewFeedback['reviews'] {

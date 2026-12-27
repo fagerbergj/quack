@@ -5,89 +5,62 @@ import { writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { escapeTerm } from '@quack/sdk/query';
-import { formatGraphMermaid } from '@quack/sdk';
+import { formatGraphMermaid, isPlainObject } from '@quack/sdk';
 import { ApiError, client, whole, type ArtifactSummary, type AskSummary, type Client, type LedgerEntry, type Page, type SessionSummary, type VerdictCheck } from './api.ts';
 import { CONFIG_USAGE, ONBOARD_USAGE, configCmd, httpUrl, onboardCmd, table, type CliOut, type CliResult, type ConfigOpts } from './config-cmd.ts';
 import { configPath, DEFAULT_URL, readConfig, target, writeConfig, type Config, type Target } from './servers.ts';
 
-type Out = CliOut;
 type Env = Record<string, string | undefined>;
 type Ctx = { env: Env; target: Target };
 type Opts = ConfigOpts & {
   state?: string; agent?: string; key?: string; version?: string; json?: boolean; help?: boolean; print?: boolean; follow?: boolean; keys?: boolean; verdict?: boolean; cascade?: boolean; 'no-load'?: boolean;
   session?: string; server?: string; token?: string; text?: string; reason?: string; messages?: string; 'order-by'?: string; 'page-size'?: string; 'page-token'?: string;
 };
-// A command returns the API's JSON and how to print it for a person; `next` says how to read the next page, on stderr.
-type Result = CliResult;
-type Command = { usage: string; run: (c: Client, pos: string[], o: Opts, out: Out, ctx: Ctx) => Promise<Result> };
+type Command = { usage: string; run: (c: Client, pos: string[], o: Opts, out: CliOut, ctx: Ctx) => Promise<CliResult> };
 
-// The UI's groups as q: a session waiting on a person needs you whatever else it is doing.
-const STATES: Record<string, string> = {
-  running: 'state:running',
-  needs_you: 'pendingAsks:>0',
-  failed: 'lastRun.outcome:failed',
-  done: '(state:idle OR state:stopped) AND pendingAsks:0',
-};
+const STATES: Record<string, string> = { running: 'state:running', needs_you: 'pendingAsks:>0', failed: 'lastRun.outcome:failed', done: '(state:idle OR state:stopped) AND pendingAsks:0' };
 const usageError = (m: string) => new ApiError(m, -1);
-const ok = (data: unknown): Result => ({ data, text: 'ok' });
+const ok = (data: unknown): CliResult => ({ data, text: 'ok' });
 const and = (...terms: Array<string | false | undefined>) => terms.filter(Boolean).join(' AND ') || undefined;
-const listed = (data: { nextPageToken?: string }, text: string): Result => ({ data, text, next: data.nextPageToken && `--page-token ${data.nextPageToken}` });
-
+const listed = (data: { nextPageToken?: string }, text: string): CliResult => ({ data, text, next: data.nextPageToken && `--page-token ${data.nextPageToken}` });
 const page = (o: Opts, q?: string): Page => ({ q, orderBy: o['order-by'], pageSize: o['page-size'], pageToken: o['page-token'] });
 
-
-// A read of a key the distributor does not know answers 404, so check first for a clear message.
 async function known(c: Client, key: string): Promise<SessionSummary> {
-  try {
-    return await c.session(key);
-  } catch (e) {
-    throw e instanceof ApiError && e.status === 404 ? new ApiError(`no such session: ${key}`, 404) : e;
-  }
+  try { return await c.session(key); } catch (e) { throw e instanceof ApiError && e.status === 404 ? new ApiError(`no such session: ${key}`, 404) : e; }
 }
 
-// A q of the caller's own replaces the default of hiding archived sessions.
-async function sessions(c: Client, pos: string[], o: Opts): Promise<Result> {
+async function sessions(c: Client, pos: string[], o: Opts): Promise<CliResult> {
   if (o.state && !Object.hasOwn(STATES, o.state)) throw usageError(`--state must be one of ${Object.keys(STATES).join(', ')}`);
   const q = and(pos.length ? `(${pos.join(' ')})` : '-state:archived', o.state && STATES[o.state], o.agent && `agent:${escapeTerm(o.agent)}`);
   const data = await c.sessions(page(o, q));
-  const list = data.sessions;
-  if (o.keys) return listed(data, list.map((s) => s.key).join('\n'));
-  return listed(data, table(list.map((s) => [s.key, s.agent, s.state, s.pendingAsks, s.title, s.lastActivity]), ['KEY', 'AGENT', 'STATE', 'ASKS', 'TITLE', 'LAST ACTIVITY']));
+  return listed(data, o.keys ? data.sessions.map((s) => s.key).join('\n') : table(data.sessions.map((s) => [s.key, s.agent, s.state, s.pendingAsks, s.title, s.lastActivity]), ['KEY', 'AGENT', 'STATE', 'ASKS', 'TITLE', 'LAST ACTIVITY']));
 }
 
 const textOf = (content: unknown): string =>
   typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => b.text).join('\n') : '';
-
 const messagesOf = (items: Array<{ entry?: { model?: Array<{ role: string; content: unknown }> } }>) =>
   items.flatMap((i) => i.entry?.model ?? []).filter((m) => m.role !== 'toolResult' && textOf(m.content)).map((m) => ({ role: m.role, text: textOf(m.content) }));
-
 const askRow = (a: AskSummary) => [a.id, a.type, a.createdAt, a.toolCall?.tool ?? a.prompt?.question];
-
-// The judge's rule: a gate or positive check fails when not fully met, a pitfall (negative weight) when it showed up.
 const checkFailed = (c: VerdictCheck) => c.met !== null && (c.weight === 'gate' || c.weight > 0 ? c.met < 1 : c.met > 0);
 const oneLine = (s: string, max = 120) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
-// The ledger's null is both a judge at work and a kind nobody judges, so only a verdict given is shown.
 function verdictsOf(newest: ArtifactSummary[], ledger: LedgerEntry[]) {
   const verdicts = newest.flatMap((a) => {
     const verdict = ledger.find((l) => l.kind === a.kind && l.version === a.version)?.verdict;
     return verdict ? [{ kind: a.kind, version: a.version, verdict }] : [];
   });
-  const lines = verdicts.length ? [] : ['none'];
-  lines.push(...verdicts.flatMap(({ kind, version, verdict: v }) => [
+  const lines = verdicts.length ? verdicts.flatMap(({ kind, version, verdict: v }) => [
     [`${kind} v${version}`, v.passed ? 'passed' : v.limitReached ? `failed, released at the ${v.cap === 'gates' ? 'gate' : 'revision'} limit` : 'failed', `score ${+v.score.toFixed(2)}`, v.rubric, v.gatesFailed?.length && `gates failed: ${v.gatesFailed.join(', ')}`].filter(Boolean).join('  '),
     ...v.checks.filter(checkFailed).map((c) => `  ${c.criterion}.${c.id}: ${oneLine(c.notes?.[0] ?? c.label ?? '')}`),
-  ]));
+  ]) : ['none'];
   return { verdicts, lines };
 }
 
 async function summary(c: Client, key: string, n: number, judged?: boolean): Promise<{ data: object; lines: string[] }> {
   const session = await known(c, key);
   const [asks, artifacts, messages, ledger] = await Promise.all([
-    whole((p) => c.asks(p, key), 'asks', { q: 'state:pending' }), whole((p) => c.artifacts(p, key), 'artifacts'), c.messages(key, n),
-    judged ? c.ledger(key) : undefined,
+    whole((p) => c.asks(p, key), 'asks', { q: 'state:pending' }), whole((p) => c.artifacts(p, key), 'artifacts'), c.messages(key, n), judged ? c.ledger(key) : undefined,
   ]);
-  // The list is newest first, so a kind's first row is its newest version.
   const newest = new Map<string, ArtifactSummary>();
   for (const a of artifacts) if (!newest.has(a.kind)) newest.set(a.kind, a);
   const judgedBy = ledger && verdictsOf([...newest.values()], ledger);
@@ -101,16 +74,13 @@ async function summary(c: Client, key: string, n: number, judged?: boolean): Pro
   return { data: { session, asks, artifacts, messages, ...(judgedBy && { verdicts: judgedBy.verdicts }) }, lines };
 }
 
-async function show(c: Client, [key]: string[], o: Opts, out: Out): Promise<Result> {
+async function show(c: Client, [key]: string[], o: Opts, out: CliOut): Promise<CliResult> {
   if (!key) throw usageError('usage: quack show [-f] [--verdict] [--messages N] <key>');
   const n = Number(o.messages ?? 5);
-  // The session server returns at most 200; refusing more beats printing fewer than asked.
   if (!Number.isInteger(n) || n < 1 || n > 200) throw usageError('--messages takes 1 to 200');
   const { data, lines } = await summary(c, key, n, o.verdict);
   if (!o.follow) return { data, text: lines.join('\n') };
   out.stdout(lines.join('\n'));
-  // shortcut: the socket's first window is the baseline, so a line between the read above and it, or one a sliding window
-  // drops mid-run, is not printed; fine for tailing.
   let seen: number | undefined;
   await c.follow(key, (items) => {
     if (!items) return;
@@ -121,36 +91,26 @@ async function show(c: Client, [key]: string[], o: Opts, out: Out): Promise<Resu
   return { data, text: '', streamed: true };
 }
 
-// With -p the run is waited for and only the answer is printed, so the output pipes; a run that does not finish exits 1.
-async function started(c: Client, key: string, text: string, o: Opts, agent?: string): Promise<Result> {
+async function started(c: Client, key: string, text: string, o: Opts, agent?: string): Promise<CliResult> {
   const r = await c.invoke(key, text, { agent, wait: o.print });
   if (!o.print) return { data: { key, ...r }, text: key };
   if (r.status !== 'done') throw new ApiError(`run ${r.status}${r.reason ? `: ${r.reason}` : ''}${r.detail ? ` (${r.detail})` : ''}`, -1);
   return { data: { key, ...r }, text: r.answer ?? '' };
 }
 
-// An invocation of a known key is a send, so `new --key` refuses one that exists.
-async function absent(c: Client, key: string) {
-  try {
-    await c.session(key);
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 404) return;
-    throw e;
-  }
-  throw usageError(`session ${key} exists; send to it with quack send`);
-}
-
-async function newSession(c: Client, pos: string[], o: Opts, out: Out): Promise<Result> {
+async function newSession(c: Client, pos: string[], o: Opts, out: CliOut): Promise<CliResult> {
   if (!pos.length) throw usageError('usage: quack new [--agent A] [--key K] [-p] <text>');
-  // Pages find their sessions by key prefix (Contract Studio reads contracts:*), as the web and home actions mint them.
   const key = o.key ?? `${o.agent ?? 'ui'}:${randomUUID()}`;
-  if (o.key) await absent(c, key);
+  if (o.key) {
+    let exists = false;
+    try { await c.session(key); exists = true; } catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; }
+    if (exists) throw usageError(`session ${key} exists; send to it with quack send`);
+  }
   if (o.print) out.stderr(`session ${key}`);
   return started(c, key, pos.join(' '), o, o.agent);
 }
 
-// A steer goes into the running turn; a plain send queues behind it as a follow-up, which withdraw takes back by this id.
-async function send(c: Client, [key, ...text]: string[], o: Opts, whenBusy?: 'steer'): Promise<Result> {
+async function send(c: Client, [key, ...text]: string[], o: Opts, whenBusy?: 'steer'): Promise<CliResult> {
   if (!key || !text.length) throw usageError(`usage: quack ${whenBusy ?? 'send [-p]'} <key> <text>`);
   await known(c, key);
   if (o.print && !whenBusy) return started(c, key, text.join(' '), o);
@@ -158,80 +118,69 @@ async function send(c: Client, [key, ...text]: string[], o: Opts, whenBusy?: 'st
   return { data: r, text: r.submissionId };
 }
 
-async function withdraw(c: Client, [key, id]: string[]): Promise<Result> {
+async function withdraw(c: Client, [key, id]: string[]): Promise<CliResult> {
   if (!key || !id) throw usageError('usage: quack withdraw <key> <id>');
   await known(c, key);
   if (!(await c.withdraw(key, id))) throw new ApiError(`no queued message ${id} in ${key}`, 404);
   return ok({ withdrawn: id });
 }
 
-async function asks(c: Client, pos: string[], o: Opts): Promise<Result> {
+async function asks(c: Client, pos: string[], o: Opts): Promise<CliResult> {
   const data = await c.asks(page(o, and('state:pending', pos.length > 0 && `(${pos.join(' ')})`)), o.session);
   return listed(data, table(data.asks.map((a) => [a.session, ...askRow(a)]), ['SESSION', 'ID', 'TYPE', 'ASKED', 'WHAT']));
 }
 
-async function answer(c: Client, [key, id, ...choice]: string[], o: Opts): Promise<Result> {
+async function answer(c: Client, [key, id, ...choice]: string[], o: Opts): Promise<CliResult> {
   if (!key || !id || !choice.length) throw usageError('usage: quack answer <key> <askId> <choice> [--text T] [--reason R]');
   const r = await c.resolve(key, id, { choice: choice.join(' '), ...(o.text && { text: o.text }), ...(o.reason && { reason: o.reason }) });
   return { data: r, text: r.state === 'checking' ? 'checking: approved once its checks pass, else sent back to the agent with what they found' : 'ok' };
 }
 
-// An approval's answer with its choice filled in; a reason may also follow the id.
 const decide = (choice: 'approve' | 'reject'): Command => ({
   usage: `${choice} <key> <askId> [reason]`,
   run: (c, [key = '', id = '', ...reason], o) => answer(c, [key, id, choice], { ...o, reason: o.reason ?? (reason.join(' ') || undefined) }),
 });
 
-async function artifacts(c: Client, [key]: string[], o: Opts): Promise<Result> {
+async function artifacts(c: Client, [key]: string[], o: Opts): Promise<CliResult> {
   const data = await c.artifacts(page(o), key);
   return listed(data, table(data.artifacts.map((a) => [a.session, a.kind, `v${a.version}`, a.sealedAt, a.summary]), ['SESSION', 'KIND', 'VERSION', 'SEALED', 'SUMMARY']));
 }
 
-// The list is newest first, so one row is the newest version, or the one --version names.
-async function artifact(c: Client, [key, kind]: string[], o: Opts): Promise<Result> {
+async function artifact(c: Client, [key, kind]: string[], o: Opts): Promise<CliResult> {
   if (!key || !kind) throw usageError('usage: quack artifact <key> <kind> [--version N]');
-  const q = and(`kind:${escapeTerm(kind)}`, o.version && `version:${escapeTerm(o.version)}`);
-  const [found] = (await c.artifacts({ q, pageSize: '1' }, key)).artifacts;
+  const [found] = (await c.artifacts({ q: and(`kind:${escapeTerm(kind)}`, o.version && `version:${escapeTerm(o.version)}`), pageSize: '1' }, key)).artifacts;
   if (!found) throw new ApiError(`no ${kind} artifact${o.version ? ` version ${o.version}` : ''} in ${key}`, 404);
   return { data: found, text: found.content ?? '' };
 }
 
-// A body that is one list of flat rows, and at most a page token besides, reads as a table; anything else prints as JSON.
 function rowsTable(data: unknown): string | undefined {
-  const record = data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : { list: data };
-  const { nextPageToken: _next, ...rest } = record;
+  const { nextPageToken: _next, ...rest } = isPlainObject(data) ? data : { list: data };
   const lists = Object.values(rest);
   const rows = lists.length === 1 && Array.isArray(lists[0]) ? lists[0] : undefined;
-  if (!rows?.length || !rows.every((r): r is Record<string, unknown> => !!r && typeof r === 'object' && Object.values(r).every((v) => v === null || typeof v !== 'object'))) return undefined;
+  if (!rows?.length || !rows.every((r): r is Record<string, unknown> => isPlainObject(r) && Object.values(r).every((v) => v === null || typeof v !== 'object'))) return undefined;
   const head = [...new Set(rows.flatMap((r) => Object.keys(r)))];
   const cell = (v: unknown) => (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' ? String(v) : undefined);
   return table(rows.map((r) => head.map((h) => cell(r[h]))), head.map((h) => h.toUpperCase()));
 }
 
-// Generic over every extension app: the path is the app's own, query included, so no app needs a command of its own.
-async function app(c: Client, [name, route]: string[]): Promise<Result> {
+async function app(c: Client, [name, route]: string[]): Promise<CliResult> {
   if (!name || !route) throw usageError('usage: quack app <name> <path>');
   const data = await c.app(name, route.startsWith('/') ? route : `/${route}`);
   if (data === null) throw new ApiError(`${name} answered ${route} with no JSON`, -1);
-  const token = typeof data === 'object' && 'nextPageToken' in data && typeof data.nextPageToken === 'string' ? data.nextPageToken : undefined;
-  const next = token && `add pageToken=${encodeURIComponent(token)} to the path`;
-  return { data, text: rowsTable(data) ?? JSON.stringify(data, null, 2), next };
+  const token = isPlainObject(data) && typeof data.nextPageToken === 'string' ? data.nextPageToken : undefined;
+  return { data, text: rowsTable(data) ?? JSON.stringify(data, null, 2), next: token && `add pageToken=${encodeURIComponent(token)} to the path` };
 }
 
-const need = (n: number, usage: string) => (pos: string[]) => { if (pos.length < n) throw usageError(`usage: quack ${usage}`); };
-
-// Wraps a one-key action: checks the arguments and, for ones that would start a session, that it exists.
 const action = (usage: string, n: number, check: boolean, run: (c: Client, pos: string[]) => Promise<unknown>): Command => ({
   usage,
   run: async (c, pos) => {
-    need(n, usage)(pos);
+    if (pos.length < n) throw usageError(`usage: quack ${usage}`);
     if (check) await known(c, pos[0]!);
     return ok(await run(c, pos));
   },
 });
 
-// Writes the whole session as one JSON file; the default name is the key made safe for a file system.
-async function exportSession(c: Client, [key, file]: string[]): Promise<Result> {
+async function exportSession(c: Client, [key, file]: string[]): Promise<CliResult> {
   if (!key) throw usageError('usage: quack export <key> [file]');
   await known(c, key);
   const path = file ?? `quack-${key.replace(/[^A-Za-z0-9._-]+/g, '-')}.json`;
@@ -240,10 +189,9 @@ async function exportSession(c: Client, [key, file]: string[]): Promise<Result> 
   return { data: body, text: `wrote ${path}` };
 }
 
-// /version is the distributor's cheapest read, and the commit field in its answer tells a distributor from any other server.
 async function probe(c: Client, url: string): Promise<string> {
   const v = await c.version();
-  if (!v || typeof v !== 'object' || !('commit' in v)) throw new ApiError(`${url} answered /version, but not as a quack distributor`, -1);
+  if (!isPlainObject(v) || !('commit' in v)) throw new ApiError(`${url} answered /version, but not as a quack distributor`, -1);
   const { commit, builtAt } = v as { commit?: string; builtAt?: string };
   return commit ? `${String(commit).slice(0, 12)}${builtAt ? ` built ${builtAt}` : ''}` : 'unknown (a dev build)';
 }
@@ -261,8 +209,7 @@ const savedName = (config: Config, name: string | undefined, usage: string): str
   return name;
 };
 
-type ServerCommand = (pos: string[], o: Opts, ctx: Ctx, c: Client) => Promise<Result>;
-// The token is never printed, --json included; list says only whether one is saved.
+type ServerCommand = (pos: string[], o: Opts, ctx: Ctx, c: Client) => Promise<CliResult>;
 const SERVER: Record<string, ServerCommand> = {
   add: async ([name, url], o, { env }) => {
     if (!name || !url) throw usageError('usage: quack server add <name> <url> [--token T]');
@@ -278,10 +225,7 @@ const SERVER: Record<string, ServerCommand> = {
     return { data: { current: name, url }, text: `current server: ${name} ${url}` };
   },
   remove: async ([name], _o, { env }) => {
-    await edit(env, (config) => {
-      delete config.servers[savedName(config, name, 'remove <name>')];
-      if (config.current === name) delete config.current;
-    });
+    await edit(env, (config) => { delete config.servers[savedName(config, name, 'remove <name>')]; if (config.current === name) delete config.current; });
     return ok({ removed: name });
   },
   list: async (_pos, o, { env }) => {
@@ -289,10 +233,8 @@ const SERVER: Record<string, ServerCommand> = {
     const servers = Object.entries(config.servers).map(([name, s]) => ({ name, url: s.url, current: name === config.current, token: !!s.token }));
     const data = { current: config.current ?? null, servers };
     if (o.keys) return { data, text: servers.map((s) => s.name).join('\n') };
-    if (!servers.length) return { data, text: 'no saved servers; add one with quack server add <name> <url>' };
-    return { data, text: table(servers.map((s) => [s.current ? '*' : '', s.name, s.url, s.token ? 'saved' : '']), ['', 'NAME', 'URL', 'TOKEN']) };
+    return { data, text: servers.length ? table(servers.map((s) => [s.current ? '*' : '', s.name, s.url, s.token ? 'saved' : '']), ['', 'NAME', 'URL', 'TOKEN']) : 'no saved servers; add one with quack server add <name> <url>' };
   },
-  // Where this command would go, by the same precedence as every other command.
   '': async (_pos, _o, { target: t }, c) => {
     const where = { server: t.from, url: t.url };
     try {
@@ -306,32 +248,22 @@ const SERVER: Record<string, ServerCommand> = {
 };
 
 const SERVER_USAGE = 'server [add <name> <url> [--token T] | use <name> | list [--keys] | remove <name>]';
-
-async function server(c: Client, [sub = '', ...pos]: string[], o: Opts, ctx: Ctx): Promise<Result> {
-  const command = Object.hasOwn(SERVER, sub) ? SERVER[sub] : undefined;
-  if (!command) throw usageError(`usage: quack ${SERVER_USAGE}`);
-  return command(pos, o, ctx, c);
-}
-
 const EXTENSIONS_USAGE = 'extensions [list|graph|search <query>|load <name>|unload <name> [--cascade]|install <spec> [--no-load]|remove <name> [--cascade]]';
 
-async function extensionsCmd(c: Client, [sub = 'list', ...rest]: string[], o: Opts): Promise<Result> {
+async function extensionsCmd(c: Client, [sub = 'list', ...rest]: string[], o: Opts): Promise<CliResult> {
   if (sub === 'list') {
     const data = await c.extensions();
-    const rows = data.nodes.map((n) => [n.name, n.state, n.source, [...n.requires, ...n.peers].join(',') || '-', n.dependents.join(',') || '-']);
-    return { data, text: table(rows, ['NAME', 'STATE', 'SOURCE', 'REQUIRES', 'DEPENDENTS']) };
+    return { data, text: table(data.nodes.map((n) => [n.name, n.state, n.source, [...n.requires, ...n.peers].join(',') || '-', n.dependents.join(',') || '-']), ['NAME', 'STATE', 'SOURCE', 'REQUIRES', 'DEPENDENTS']) };
   }
   if (sub === 'graph') {
     const data = await c.extensions();
-    const states = new Map(data.nodes.map((n) => [n.name, n.state]));
-    return { data, text: formatGraphMermaid(data.nodes, data.edges, states) };
+    return { data, text: formatGraphMermaid(data.nodes, data.edges, new Map(data.nodes.map((n) => [n.name, n.state]))) };
   }
   if (sub === 'search') {
     const q = rest.join(' ').trim();
     if (!q) throw usageError('usage: quack extensions search <query>');
     const data = await c.searchExtensions(q);
-    const rows = data.results.map((r) => [r.name, r.version, r.description]);
-    return { data, text: rows.length ? table(rows, ['NAME', 'VERSION', 'DESCRIPTION']) : `no extensions found for "${q}"` };
+    return { data, text: data.results.length ? table(data.results.map((r) => [r.name, r.version, r.description]), ['NAME', 'VERSION', 'DESCRIPTION']) : `no extensions found for "${q}"` };
   }
   const [arg] = rest;
   if (!arg) throw usageError(`usage: quack ${EXTENSIONS_USAGE}`);
@@ -364,7 +296,7 @@ const COMMANDS: Record<string, Command> = {
   artifacts: { usage: 'artifacts [--page-size N] [--page-token T] [<key>]', run: artifacts },
   artifact: { usage: 'artifact <key> <kind> [--version N]', run: artifact },
   app: { usage: 'app <name> <path>', run: app },
-  server: { usage: SERVER_USAGE, run: (c, pos, o, _out, ctx) => server(c, pos, o, ctx) },
+  server: { usage: SERVER_USAGE, run: (c, [sub = '', ...pos], o, _out, ctx) => Object.hasOwn(SERVER, sub) ? SERVER[sub]!(pos, o, ctx, c) : Promise.reject(usageError(`usage: quack ${SERVER_USAGE}`)) },
   completion: { usage: 'completion bash|zsh', run: async (_c, pos) => completion(pos) },
   eval: { usage: 'eval <args>', run: async () => { throw usageError('eval takes its own arguments: quack eval <command> ...'); } },
   agents: { usage: 'agents', run: async (c) => { const list = await c.agents(); return { data: { agents: list }, text: table(list.map((a) => [a.name, a.version]), ['NAME', 'VERSION']) }; } },
@@ -373,22 +305,19 @@ const COMMANDS: Record<string, Command> = {
   onboard: { usage: ONBOARD_USAGE, run: (c, _pos, o, out) => onboardCmd(c, o, out) },
 };
 
-// Static: the subcommand list and, after a key-taking command, the live keys from `quack sessions --keys`; server names from `quack server list --keys`.
-function completion([shell]: string[]): Result {
+function completion([shell]: string[]): CliResult {
   if (shell !== 'bash' && shell !== 'zsh') throw usageError('usage: quack completion bash|zsh');
-  const names = Object.keys(COMMANDS).join(' ');
   const keyed = Object.entries(COMMANDS).filter(([, c]) => c.usage.includes('<key>')).map(([n]) => n).join('|');
   const script = [
     ...(shell === 'zsh' ? ['autoload -U +X bashcompinit && bashcompinit'] : []),
     '_quack() {',
-    `  if [ "$3" = --server ]; then COMPREPLY=($(compgen -W "$(quack server list --keys 2>/dev/null)" -- "$2"))`,
-    `  elif [ "$COMP_CWORD" -eq 1 ]; then COMPREPLY=($(compgen -W "${names}" -- "$2"))`,
-    `  elif [ "\${COMP_WORDS[1]}" = server ]; then`,
+    '  if [ "$3" = --server ]; then COMPREPLY=($(compgen -W "$(quack server list --keys 2>/dev/null)" -- "$2"))',
+    `  elif [ "$COMP_CWORD" -eq 1 ]; then COMPREPLY=($(compgen -W "${Object.keys(COMMANDS).join(' ')}" -- "$2"))`,
+    '  elif [ "${COMP_WORDS[1]}" = server ]; then',
     `    if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "${Object.keys(SERVER).filter(Boolean).join(' ')}" -- "$2"))`,
-    `    else case "\${COMP_WORDS[2]}" in use|remove) COMPREPLY=($(compgen -W "$(quack server list --keys 2>/dev/null)" -- "$2"));; esac; fi`,
+    '    else case "${COMP_WORDS[2]}" in use|remove) COMPREPLY=($(compgen -W "$(quack server list --keys 2>/dev/null)" -- "$2"));; esac; fi',
     `  else case "\${COMP_WORDS[1]}" in ${keyed}) COMPREPLY=($(compgen -W "$(quack sessions --keys 2>/dev/null)" -- "$2"));; esac; fi`,
-    '}',
-    'complete -F _quack quack',
+    '}', 'complete -F _quack quack',
   ].join('\n');
   return { data: { shell, script }, text: script };
 }
@@ -396,16 +325,11 @@ function completion([shell]: string[]): Result {
 const EVAL = fileURLToPath(new URL('../../eval/src/main.ts', import.meta.url));
 type Spawn = (command: string, args: string[], options: SpawnOptions) => ChildProcess;
 const ENDS = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
-// Eval has its own flags, so it gets the raw arguments before this parser sees them. It reads no stdin, and it
-// ends with this process: a child left holding inherited pipes keeps whoever reads them waiting.
 const evalPassthrough = (args: string[], env: Env, spawnChild: Spawn) => new Promise<number>((resolve) => {
   const child = spawnChild(process.execPath, [EVAL, ...args], { stdio: ['ignore', 'inherit', 'inherit'], env });
   const stop = () => child.kill();
   for (const e of ENDS) process.once(e, stop);
-  child.on('close', (code) => {
-    for (const e of ENDS) process.off(e, stop);
-    resolve(code ?? 1);
-  });
+  child.on('close', (code) => { for (const e of ENDS) process.off(e, stop); resolve(code ?? 1); });
 });
 
 const help = (t: Target) => [
@@ -425,29 +349,22 @@ const OPTIONS = {
 
 type ArgToken = { kind: string; name?: string; value?: string; index: number };
 
-// Commands that take a provider `--url` treat `--url` before the command name as the distributor URL and after it as the provider URL.
 function splitUrlFlag(tokens: readonly ArgToken[], name: string | undefined, pos: string[], fallbackUrl: string | undefined) {
-  const takesProviderUrl = name === 'onboard' || (name === 'config' && pos[0] === 'provider' && pos[1] === 'add');
-  if (!takesProviderUrl) return { targetUrl: fallbackUrl, cmdUrl: fallbackUrl };
+  if (name !== 'onboard' && !(name === 'config' && pos[0] === 'provider' && pos[1] === 'add')) return { targetUrl: fallbackUrl, cmdUrl: fallbackUrl };
   const cmdIndex = tokens.find((tok) => tok.kind === 'positional')?.index ?? 0;
   let targetUrl: string | undefined;
   let cmdUrl: string | undefined;
-  for (const tok of tokens) {
-    if (tok.kind === 'option' && tok.name === 'url') {
-      if (tok.index < cmdIndex) targetUrl = tok.value;
-      else cmdUrl = tok.value;
-    }
-  }
+  for (const tok of tokens) if (tok.kind === 'option' && tok.name === 'url') { if (tok.index < cmdIndex) targetUrl = tok.value; else cmdUrl = tok.value; }
   return { targetUrl, cmdUrl };
 }
 
-function print(result: Result, json: boolean | undefined, out: Out) {
+function printResult(result: CliResult, json: boolean | undefined, out: CliOut) {
   if (!result.streamed) out.stdout(json ? JSON.stringify(result.data, null, 2) : result.text);
   if (result.next && !json) out.stderr(`next page: ${result.next}`);
 }
 
 /** Exit codes: 0 ok, 1 API or usage error, 2 not found. */
-export async function run(argv: string[], env: Record<string, string | undefined>, out: Out, spawnChild: Spawn = spawn): Promise<number> {
+export async function run(argv: string[], env: Record<string, string | undefined>, out: CliOut, spawnChild: Spawn = spawn): Promise<number> {
   if (argv[0] === 'eval') return evalPassthrough(argv.slice(1), env, spawnChild);
   try {
     const { values, positionals, tokens } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS, tokens: true });
@@ -455,15 +372,10 @@ export async function run(argv: string[], env: Record<string, string | undefined
     const command = name ? COMMANDS[name] : undefined;
     const { targetUrl, cmdUrl } = splitUrlFlag(tokens as ArgToken[], name, pos, values.url);
     const t = await target({ url: targetUrl, server: values.server }, env);
-    // A server subcommand reads the config itself and says what is wrong with it.
     if (t.warning && !(name === 'server' && pos.length)) out.stderr(`quack: ${t.warning}`);
-    if (values.help || !name) {
-      out.stdout(help(t));
-      return 0;
-    }
+    if (values.help || !name) { out.stdout(help(t)); return 0; }
     if (!command) throw usageError(`unknown command ${name}; try --help`);
-    const result = await command.run(client(t.url, t.token), pos, { ...values, url: cmdUrl }, out, { env, target: t });
-    print(result, values.json, out);
+    printResult(await command.run(client(t.url, t.token), pos, { ...values, url: cmdUrl }, out, { env, target: t }), values.json, out);
     return 0;
   } catch (e) {
     out.stderr(`quack: ${e instanceof Error ? e.message : String(e)}`);
