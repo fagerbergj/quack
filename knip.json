@@ -38,6 +38,7 @@
         "@quack/eval",
         "@quack/google",
         "@quack/home",
+        "@quack/homelab",
         "@quack/judge",
         "@quack/memory",
         "@quack/mockups",

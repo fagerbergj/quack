@@ -1,0 +1,216 @@
+import { randomUUID } from 'node:crypto';
+import { HttpError, isPlainObject, mapLimit, type DomainEvent } from '@quack/sdk';
+import type { KomodoClient } from './komodo.ts';
+import type {
+  ContainerAction,
+  HomelabActionResult,
+  HomelabCheckUpdatesResult,
+  HomelabCheckUpdatesStack,
+  HomelabContainer,
+  HomelabContainerLogs,
+  HomelabOverview,
+  HomelabServer,
+  HomelabStackCheckResult,
+  HomelabStackConfigPatch,
+  HomelabStackDetail,
+  HomelabUpdatesResponse,
+  StackAction,
+} from './types.ts';
+
+export const UNCONFIGURED_MESSAGE = 'Set KOMODO_URL, KOMODO_API_KEY, and KOMODO_API_SECRET to connect Komodo.';
+
+export type HomelabService = {
+  readonly configured: boolean;
+  getOverview: () => Promise<HomelabOverview>;
+  getStack: (idOrName: string) => Promise<HomelabStackDetail>;
+  updateStack: (id: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
+  updateStackByNameOrId: (stack: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
+  checkStackUpdates: (idOrName: string) => Promise<HomelabStackCheckResult>;
+  checkAllUpdates: () => Promise<HomelabCheckUpdatesResult>;
+  runStackAction: (action: StackAction, idOrName: string, services?: string[]) => Promise<HomelabActionResult>;
+  listContainers: (opts?: { server?: string; project?: string; state?: string }) => Promise<HomelabContainer[]>;
+  getContainerLogs: (container: string, opts?: { server?: string; tail?: number }) => Promise<HomelabContainerLogs>;
+  runContainerAction: (action: ContainerAction, container: string, server?: string) => Promise<HomelabActionResult>;
+  listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
+  backupDatabase: () => Promise<HomelabActionResult>;
+};
+
+export type HomelabServiceDeps = {
+  client?: KomodoClient;
+  defaultServer?: string;
+  emit?: (event: DomainEvent) => void;
+  now?: () => number;
+};
+
+function isValidHttpUrl(raw: string): boolean {
+  if (!/^https?:\/\//.test(raw)) return false;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** Validates optional `extensions.homelab.settings` (`komodoUrl`, `defaultServer`). */
+export function homelabSettingsProblems(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (!isPlainObject(raw)) return ['homelab settings must be an object'];
+  const problems: string[] = [];
+  if (raw.komodoUrl !== undefined && (typeof raw.komodoUrl !== 'string' || !isValidHttpUrl(raw.komodoUrl.trim()))) {
+    problems.push('homelab.komodoUrl must be an http(s) URL');
+  }
+  if (raw.defaultServer !== undefined && (typeof raw.defaultServer !== 'string' || !raw.defaultServer.trim())) {
+    problems.push('homelab.defaultServer must be a non-empty string');
+  }
+  return problems;
+}
+
+function isOnlineServer(server: HomelabServer): boolean {
+  const st = server.state.toLowerCase();
+  return st === 'ok' || st === 'online';
+}
+
+function selectTargetServers(servers: readonly HomelabServer[], defaultServer?: string): string[] {
+  const online = servers.filter(isOnlineServer).map((s) => s.name).filter(Boolean);
+  if (online.length) return online;
+  if (defaultServer && servers.some((s) => s.name === defaultServer)) return [defaultServer];
+  const first = servers.find((s) => s.name)?.name;
+  if (first) return [first];
+  return defaultServer ? [defaultServer] : [];
+}
+
+function matchesContainerState(container: HomelabContainer, desired: string): boolean {
+  const wanted = desired.toLowerCase();
+  if (wanted === 'unhealthy') return container.state !== 'running' || container.health === 'unhealthy';
+  return container.state === wanted;
+}
+
+/** Shared domain operations backing `/apps/homelab/*`, MCP tools, and trigger actions. */
+export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
+  const now = deps.now ?? Date.now;
+  const requireClient = (): KomodoClient => {
+    if (!deps.client) throw new HttpError(503, UNCONFIGURED_MESSAGE, { code: 'komodo_unconfigured' });
+    return deps.client;
+  };
+
+  async function resolveServer(explicit?: string): Promise<string> {
+    if (explicit?.trim()) return explicit.trim();
+    if (deps.defaultServer?.trim()) return deps.defaultServer.trim();
+    const servers = await requireClient().listServers();
+    const picked = selectTargetServers(servers, deps.defaultServer)[0];
+    return picked || 'jason-server';
+  }
+
+  async function fetchContainersForServers(client: KomodoClient, serverNames: readonly string[]): Promise<HomelabContainer[]> {
+    const groups = await mapLimit(serverNames, 4, (name) => client.listContainers(name));
+    return groups.flat().sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async function getOverview(): Promise<HomelabOverview> {
+    if (!deps.client) return { configured: false, message: UNCONFIGURED_MESSAGE };
+    const client = deps.client;
+    const [servers, stacks] = await Promise.all([client.listServers(), client.listStacks()]);
+    const sortedServers = [...servers].sort((a, b) => a.name.localeCompare(b.name));
+    const targetServers = selectTargetServers(sortedServers, deps.defaultServer);
+    const containers = targetServers.length ? await fetchContainersForServers(client, targetServers) : [];
+    const stacksRunning = stacks.filter((s) => s.state === 'running').length;
+    const containersRunning = containers.filter((c) => c.state === 'running').length;
+    const containersUnhealthy = containers.filter((c) => c.state !== 'running' || c.health === 'unhealthy').length;
+    return {
+      configured: true,
+      komodoUrl: client.baseUrl,
+      servers: sortedServers,
+      stacks,
+      containers,
+      counts: {
+        stacksTotal: stacks.length,
+        stacksRunning,
+        stacksUnhealthy: stacks.length - stacksRunning,
+        updatesAvailable: stacks.reduce((sum, s) => sum + s.updatesAvailable, 0),
+        containersTotal: containers.length,
+        containersRunning,
+        containersUnhealthy,
+      },
+    };
+  }
+
+  async function checkAllUpdates(): Promise<HomelabCheckUpdatesResult> {
+    const client = requireClient();
+    const stacks = await client.listStacks();
+    const checkedStacks = await mapLimit<typeof stacks[number], HomelabCheckUpdatesStack>(stacks, 4, async (stack) => {
+      try {
+        const res = await client.checkStackForUpdate(stack.id);
+        return { id: stack.id, name: stack.name, services: res.services };
+      } catch (err) {
+        return { id: stack.id, name: stack.name, services: [], error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+    const updatesAvailable = checkedStacks.reduce((sum, s) => sum + s.services.filter((svc) => svc.updateAvailable).length, 0);
+    if (updatesAvailable > 0) {
+      const affected = checkedStacks
+        .filter((s) => s.services.some((svc) => svc.updateAvailable))
+        .map((s) => ({ id: s.id, name: s.name, services: s.services.filter((svc) => svc.updateAvailable).map((svc) => svc.service) }));
+      deps.emit?.({
+        id: `homelab.updates.available:${randomUUID()}`,
+        type: 'homelab.updates.available',
+        at: now(),
+        data: { checked: stacks.length, updatesAvailable, stacks: affected },
+      });
+    }
+    return { checked: stacks.length, updatesAvailable, stacks: checkedStacks };
+  }
+
+  async function runStackAction(action: StackAction, idOrName: string, services?: string[]): Promise<HomelabActionResult> {
+    const client = requireClient();
+    const result = action === 'deploy'
+      ? await client.deployStack(idOrName, services)
+      : action === 'pull'
+        ? await client.pullStack(idOrName, services)
+        : await client.restartStack(idOrName, services);
+    if (action === 'deploy') {
+      deps.emit?.({
+        id: `homelab.stack.deployed:${randomUUID()}`,
+        type: 'homelab.stack.deployed',
+        at: now(),
+        data: { stack: idOrName, services: services ?? [], updateId: result.updateId, status: result.status, success: result.success },
+      });
+    }
+    return result;
+  }
+
+  async function listContainers(opts: { server?: string; project?: string; state?: string } = {}): Promise<HomelabContainer[]> {
+    const client = requireClient();
+    const servers = opts.server?.trim() ? [opts.server.trim()] : selectTargetServers(await client.listServers(), deps.defaultServer);
+    const all = servers.length ? await fetchContainersForServers(client, servers) : [];
+    const proj = opts.project?.trim().toLowerCase();
+    const st = opts.state?.trim();
+    return all.filter((c) => (!proj || c.composeProject?.toLowerCase() === proj) && (!st || matchesContainerState(c, st)));
+  }
+
+  return {
+    configured: Boolean(deps.client),
+    getOverview,
+    getStack: (idOrName) => requireClient().getStack(idOrName),
+    updateStack: (id, patch) => requireClient().updateStack(id, patch),
+    updateStackByNameOrId: async (stack, patch) => {
+      const client = requireClient();
+      const existing = await client.getStack(stack);
+      return client.updateStack(existing.id || stack, patch);
+    },
+    checkStackUpdates: (idOrName) => requireClient().checkStackForUpdate(idOrName),
+    checkAllUpdates,
+    runStackAction,
+    listContainers,
+    getContainerLogs: async (container, opts = {}) => {
+      const server = await resolveServer(opts.server);
+      return requireClient().getContainerLog(server, container, opts.tail ?? 100);
+    },
+    runContainerAction: async (action, container, server) => {
+      const target = await resolveServer(server);
+      return requireClient().containerAction(action, target, container);
+    },
+    listUpdates: (page = 0) => requireClient().listUpdates(page),
+    backupDatabase: () => requireClient().backupCoreDatabase(),
+  };
+}

@@ -1,0 +1,550 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { createMcpClient, inProcessFetch, type DomainEvent } from '@quack/sdk';
+import { appClient, jsonRes, makeAppContext } from '@quack/sdk/testing';
+import {
+  createHomelabApp,
+  HOMELAB_TOOL_INFOS,
+  homelabSessionExtensions,
+  homelabSettingsProblems,
+  manifest,
+  parseEnvironmentKeys,
+  UNCONFIGURED_MESSAGE,
+} from '../src/index.ts';
+
+type KomodoCall = { path: string; body: Record<string, unknown>; headers: Headers };
+type KomodoHandler = (body: Record<string, unknown>, call: KomodoCall) => Response | Promise<Response>;
+
+const DEFAULT_ENV = {
+  KOMODO_URL: 'http://komodo-core:9120',
+  KOMODO_API_KEY: 'test-api-key',
+  KOMODO_API_SECRET: 'test-api-secret',
+};
+
+const SECRET_VALUE = 's3cr3t-db-p@ssword-do-not-leak';
+const SECOND_SECRET = 'tok_live_never_expose=123';
+
+function defaultKomodoHandlers(): Record<string, KomodoHandler> {
+  return {
+    '/read/ListServers': () => jsonRes([
+      {
+        id: 'srv-2',
+        name: 'backup-node',
+        info: { state: 'NotOk', version: '2.4.0' },
+      },
+      {
+        id: 'srv-1',
+        name: 'jason-server',
+        info: {
+          state: 'Ok',
+          version: '2.4.0',
+          core_count: 16,
+          stats: { cpu_perc: 12.5, load_average: { one: 0.42 }, mem_used_gb: 8.2, mem_total_gb: 64, disk_used_gb: 120, disk_total_gb: 1000 },
+        },
+      },
+    ]),
+    '/read/ListStacks': () => jsonRes([
+      {
+        id: 'stk-2',
+        name: 'plex',
+        tags: ['media'],
+        info: {
+          server_id: 'srv-1',
+          server_name: 'jason-server',
+          state: 'stopped',
+          status: 'Exited (0)',
+          services: [{ service: 'plex', image: 'plexinc/pms-docker:latest', update_available: false }],
+        },
+      },
+      {
+        id: 'stk-1',
+        name: 'arr',
+        tags: ['media', 'auto'],
+        info: {
+          server_id: 'srv-1',
+          server_name: 'jason-server',
+          state: 'running',
+          status: 'Up 3 days',
+          services: [
+            { service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true },
+            { service: 'sonarr', image: 'lscr.io/linuxserver/sonarr:latest', update_available: false },
+          ],
+        },
+      },
+    ]),
+    '/read/GetStack': (body) => jsonRes({
+      _id: { $oid: body.stack === 'plex' ? 'stk-2' : String(body.stack) },
+      name: body.stack === 'stk-2' || body.stack === 'plex' ? 'plex' : 'arr',
+      description: 'Media automation stack',
+      config: {
+        server_id: 'srv-1',
+        project_name: 'arr-proj',
+        file_contents: 'services:\n  radarr:\n    image: lscr.io/linuxserver/radarr:latest\n',
+        environment: `# Database creds\nDB_PASSWORD=${SECRET_VALUE}\nexport API_TOKEN=${SECOND_SECRET}\n# COMMENTED=ignored\nDB_PASSWORD=dup\nEMPTY_KEY=\n`,
+        poll_for_updates: true,
+        auto_update: true,
+        auto_update_skip_services: ['postgres'],
+        ignore_services: ['init'],
+      },
+      info: {
+        server_id: 'srv-1',
+        server_name: 'jason-server',
+        state: 'running',
+        status: 'Up 3 days',
+        services: [{ service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true }],
+      },
+    }),
+    '/read/ListContainers': (body) => {
+      const serverName = typeof body.server === 'string' ? body.server : 'jason-server';
+      return jsonRes([
+        {
+          server_id: 'srv-1',
+          server_name: serverName,
+          name: 'sonarr',
+          id: 'cid-2',
+          image: 'lscr.io/linuxserver/sonarr:latest',
+          state: 'running',
+          status: 'Up 2 days (unhealthy)',
+          health: 'unhealthy',
+          compose_project: 'arr-proj',
+          stats: { cpu_perc: 1.5, mem_usage: '210MiB / 64GiB' },
+        },
+        {
+          server_id: 'srv-1',
+          server_name: serverName,
+          name: 'radarr',
+          id: 'cid-1',
+          image: 'lscr.io/linuxserver/radarr:latest',
+          state: 'running',
+          status: 'Up 3 days (healthy)',
+          health: 'healthy',
+          compose_project: 'arr-proj',
+          stats: { cpu_perc: 0.8, mem_usage: '150MiB / 64GiB' },
+        },
+        {
+          server_id: 'srv-1',
+          server_name: serverName,
+          name: 'plex',
+          id: 'cid-3',
+          image: 'plexinc/pms-docker:latest',
+          state: 'exited',
+          status: 'Exited (0) 2 hours ago',
+          compose_project: 'plex-proj',
+        },
+      ]);
+    },
+    '/read/GetContainerLog': (body) => jsonRes({
+      stdout: `line1 for ${String(body.container)} tail=${String(body.tail)}`,
+      stderr: 'warn: cache cold',
+      success: true,
+    }),
+    '/read/ListUpdates': (body) => jsonRes({
+      updates: [
+        {
+          id: 'upd-1',
+          operation: 'DeployStack',
+          start_ts: 1_700_000_000_000,
+          end_ts: 1_700_000_005_000,
+          success: true,
+          status: 'Complete',
+          username: 'quack',
+          target: { type: 'Stack', id: 'stk-1' },
+        },
+      ],
+      next_page: Number(body.page ?? 0) === 0 ? 1 : null,
+    }),
+    '/write/CheckStackForUpdate': (body) => jsonRes({
+      stack: String(body.stack),
+      services: body.stack === 'stk-1'
+        ? [{ service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true }]
+        : [{ service: 'plex', image: 'plexinc/pms-docker:latest', update_available: false }],
+    }),
+    '/write/UpdateStack': (body) => {
+      const cfg = (body.config ?? {}) as Record<string, unknown>;
+      return jsonRes({
+        _id: { $oid: String(body.id) },
+        name: 'arr',
+        config: {
+          server_id: 'srv-1',
+          project_name: 'arr-proj',
+          file_contents: cfg.file_contents ?? 'services: {}',
+          environment: `SECRET_KEY=${SECRET_VALUE}`,
+          auto_update: cfg.auto_update ?? false,
+          poll_for_updates: cfg.poll_for_updates ?? false,
+          auto_update_skip_services: cfg.auto_update_skip_services ?? [],
+          ignore_services: [],
+        },
+        info: { server_id: 'srv-1', server_name: 'jason-server', state: 'running', status: 'Up', services: [] },
+      });
+    },
+    '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-deploy-1' }, operation: 'DeployStack', status: 'Complete', success: true }),
+    '/execute/PullStack': () => jsonRes({ id: 'upd-pull-1', operation: 'PullStack', status: 'Complete', success: true }),
+    '/execute/RestartStack': () => jsonRes({ id: 'upd-restart-1', operation: 'RestartStack', status: 'Complete', success: true }),
+    '/execute/StartContainer': () => jsonRes({ id: 'upd-start-1', operation: 'StartContainer', status: 'Complete', success: true }),
+    '/execute/StopContainer': () => jsonRes({ id: 'upd-stop-1', operation: 'StopContainer', status: 'Complete', success: true }),
+    '/execute/RestartContainer': () => jsonRes({ id: 'upd-crestart-1', operation: 'RestartContainer', status: 'Complete', success: true }),
+    '/execute/BackupCoreDatabase': () => jsonRes({ id: 'upd-backup-1', operation: 'BackupCoreDatabase', status: 'Complete', success: true }),
+  };
+}
+
+function makeHarness(opts: {
+  env?: NodeJS.ProcessEnv;
+  settings?: Record<string, unknown>;
+  overrides?: Record<string, KomodoHandler>;
+} = {}) {
+  const calls: KomodoCall[] = [];
+  const events: DomainEvent[] = [];
+  const handlers = { ...defaultKomodoHandlers(), ...opts.overrides };
+  const komodoFetch: typeof fetch = async (input, init) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url);
+    const body = typeof init?.body === 'string' && init.body ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const headers = new Headers(init?.headers);
+    const call: KomodoCall = { path: url.pathname, body, headers };
+    calls.push(call);
+    const handler = handlers[url.pathname];
+    if (!handler) return jsonRes({ error: `unexpected komodo path ${url.pathname}` }, 500);
+    return handler(body, call);
+  };
+  const ctx = makeAppContext({
+    env: opts.env ?? DEFAULT_ENV,
+    settings: opts.settings ?? {},
+    emit: (ev) => { events.push(ev); },
+  });
+  const app = createHomelabApp(ctx, { fetch: komodoFetch, now: () => 1_700_000_123_000 });
+  const client = appClient(app);
+  const mcp = createMcpClient({ url: 'http://app.test/mcp', fetch: inProcessFetch((req, res) => app.handle(req, res)) });
+  return { app, client, mcp, calls, events };
+}
+
+describe('@quack/homelab', () => {
+  it('validates settings and exposes complete manifest metadata without exposing /mcp as a page', () => {
+    assert.deepEqual(homelabSettingsProblems(undefined), []);
+    assert.deepEqual(homelabSettingsProblems({ komodoUrl: 'http://komodo-core:9120', defaultServer: 'jason-server' }), []);
+    assert.equal(homelabSettingsProblems('bad').length, 1);
+    assert.equal(homelabSettingsProblems({ komodoUrl: 'ftp://bad', defaultServer: '   ' }).length, 2);
+
+    assert.equal(manifest.name, 'homelab');
+    assert.equal(manifest.env, undefined);
+    assert.deepEqual(manifest.configSchema?.map((f) => f.key), ['komodoUrl', 'defaultServer', 'komodoApiKey', 'komodoApiSecret']);
+    assert.deepEqual(manifest.triggerActions?.map((a) => a.name), ['check_updates', 'backup_db']);
+    assert.deepEqual(manifest.emits?.map((e) => e.type), ['homelab.updates.available', 'homelab.stack.deployed']);
+    const matchesPage = (method: string, path: string) =>
+      (manifest.pages ?? []).some((p) => p.method === method && (typeof p.path === 'string' ? p.path === path : p.path.test(path)));
+    assert.equal(matchesPage('GET', '/overview'), true);
+    assert.equal(matchesPage('GET', '/stacks/stk-1'), true);
+    assert.equal(matchesPage('PATCH', '/stacks/stk-1'), true);
+    assert.equal(matchesPage('POST', '/stacks/stk-1/deploy'), true);
+    assert.equal(matchesPage('POST', '/check-updates'), true);
+    assert.equal(matchesPage('GET', '/containers/radarr/logs'), true);
+    assert.equal(matchesPage('POST', '/containers/radarr/restart'), true);
+    assert.equal(matchesPage('GET', '/updates'), true);
+    assert.equal(matchesPage('POST', '/backup'), true);
+    assert.equal(matchesPage('POST', '/mcp'), false);
+  });
+
+  it('handles unconfigured mode cleanly on overview (200) and operational routes/actions (503)', async () => {
+    const { app, client } = makeHarness({ env: {} });
+    const overview = await client.get('/overview');
+    assert.equal(overview.status, 200);
+    assert.deepEqual(overview.json, { configured: false, message: UNCONFIGURED_MESSAGE });
+
+    for (const [method, path] of [
+      ['GET', '/stacks/stk-1'],
+      ['POST', '/check-updates'],
+      ['GET', '/containers/radarr/logs'],
+      ['POST', '/containers/radarr/restart'],
+      ['GET', '/updates'],
+      ['POST', '/backup'],
+    ] as const) {
+      const res = await client.req(method, path);
+      assert.equal(res.status, 503, `${method} ${path} should return 503 when unconfigured`);
+    }
+
+    const actionRes = await app.invokeAction!('check_updates', {}, { trust: 'private' });
+    assert.equal(actionRes.ok, false);
+    assert.equal(actionRes.status, 503);
+  });
+
+  it('returns sorted overview with accurate counts and authenticates Komodo requests', async () => {
+    const { client, calls } = makeHarness({ settings: { komodoUrl: 'http://komodo.local:9120/' }, env: { KOMODO_API_KEY: 'k', KOMODO_API_SECRET: 's' } });
+    const res = await client.get<{
+      configured: boolean;
+      komodoUrl: string;
+      servers: Array<{ name: string; cpuPerc?: number }>;
+      stacks: Array<{ name: string; updatesAvailable: number }>;
+      containers: Array<{ name: string; state: string; health?: string }>;
+      counts: Record<string, number>;
+    }>('/overview');
+
+    assert.equal(res.status, 200);
+    assert.equal(res.json.configured, true);
+    assert.equal(res.json.komodoUrl, 'http://komodo.local:9120');
+    assert.deepEqual(res.json.servers.map((s) => s.name), ['backup-node', 'jason-server']);
+    assert.deepEqual(res.json.stacks.map((s) => s.name), ['arr', 'plex']);
+    assert.deepEqual(res.json.containers.map((c) => c.name), ['plex', 'radarr', 'sonarr']);
+    assert.deepEqual(res.json.counts, {
+      stacksTotal: 2,
+      stacksRunning: 1,
+      stacksUnhealthy: 1,
+      updatesAvailable: 1,
+      containersTotal: 3,
+      containersRunning: 2,
+      containersUnhealthy: 2,
+    });
+
+    const listContainersCall = calls.find((c) => c.path === '/read/ListContainers');
+    assert.deepEqual(listContainersCall?.body, { server: 'jason-server' });
+    assert.equal(listContainersCall?.headers.get('x-api-key'), 'k');
+    assert.equal(listContainersCall?.headers.get('x-api-secret'), 's');
+  });
+
+  it('parses environment keys safely and never leaks secret values on GET/PATCH stack', async () => {
+    assert.deepEqual(
+      parseEnvironmentKeys('# comment\nA=1\nexport B = two=three\nINVALID\n=nokey\nA=dup\n'),
+      ['A', 'B'],
+    );
+
+    const { client, calls } = makeHarness();
+    const detail = await client.get<{ id: string; environmentKeys: string[]; autoUpdate: boolean }>('/stacks/stk-1');
+    assert.equal(detail.status, 200);
+    assert.equal(detail.json.id, 'stk-1');
+    assert.deepEqual(detail.json.environmentKeys, ['DB_PASSWORD', 'API_TOKEN', 'EMPTY_KEY']);
+    assert.equal(detail.text.includes(SECRET_VALUE), false);
+    assert.equal(detail.text.includes(SECOND_SECRET), false);
+
+    const patched = await client.patch<{ autoUpdate: boolean; environmentKeys: string[] }>('/stacks/stk-1', {
+      fileContents: 'services:\n  radarr:\n    image: test\n',
+      autoUpdate: false,
+      pollForUpdates: true,
+      autoUpdateSkipServices: ['db'],
+    });
+    assert.equal(patched.status, 200);
+    assert.equal(patched.json.autoUpdate, false);
+    assert.deepEqual(patched.json.environmentKeys, ['SECRET_KEY']);
+    assert.equal(patched.text.includes(SECRET_VALUE), false);
+
+    const updateCall = calls.find((c) => c.path === '/write/UpdateStack');
+    assert.deepEqual(updateCall?.body, {
+      id: 'stk-1',
+      config: {
+        file_contents: 'services:\n  radarr:\n    image: test\n',
+        auto_update: false,
+        poll_for_updates: true,
+        auto_update_skip_services: ['db'],
+      },
+    });
+  });
+
+  it('handles stack actions, emits homelab.stack.deployed on deploy, and aggregates batch update checks', async () => {
+    const { client, calls, events } = makeHarness();
+
+    const checkOne = await client.post<{ stack: string; updatesAvailable: number }>('/stacks/stk-1/check-updates');
+    assert.equal(checkOne.status, 200);
+    assert.equal(checkOne.json.updatesAvailable, 1);
+
+    const deploy = await client.post<{ ok: boolean; updateId: string }>('/stacks/stk-1/deploy', { services: ['radarr'] });
+    assert.equal(deploy.status, 200);
+    assert.equal(deploy.json.ok, true);
+    assert.equal(deploy.json.updateId, 'upd-deploy-1');
+    assert.deepEqual(calls.find((c) => c.path === '/execute/DeployStack')?.body, { stack: 'stk-1', services: ['radarr'] });
+    assert.equal(events.some((e) => e.type === 'homelab.stack.deployed' && e.data.stack === 'stk-1'), true);
+
+    const pull = await client.post<{ updateId: string }>('/stacks/stk-1/pull');
+    assert.equal(pull.status, 200);
+    assert.equal(pull.json.updateId, 'upd-pull-1');
+
+    const restart = await client.post<{ updateId: string }>('/stacks/stk-1/restart');
+    assert.equal(restart.status, 200);
+    assert.equal(restart.json.updateId, 'upd-restart-1');
+
+    const batch = await client.post<{ checked: number; updatesAvailable: number; stacks: Array<{ id: string }> }>('/check-updates');
+    assert.equal(batch.status, 200);
+    assert.equal(batch.json.checked, 2);
+    assert.equal(batch.json.updatesAvailable, 1);
+    assert.equal(batch.json.stacks.length, 2);
+    assert.equal(events.some((e) => e.type === 'homelab.updates.available' && e.data.updatesAvailable === 1), true);
+  });
+
+  it('survives per-stack errors during batch check-updates and omits event when no updates exist', async () => {
+    const { client, events } = makeHarness({
+      overrides: {
+        '/write/CheckStackForUpdate': (body) =>
+          body.stack === 'stk-1'
+            ? jsonRes({ error: 'registry timeout' }, 500)
+            : jsonRes({ stack: String(body.stack), services: [{ service: 'plex', image: 'plex', update_available: false }] }),
+      },
+    });
+    const res = await client.post<{ checked: number; updatesAvailable: number; stacks: Array<{ id: string; error?: string }> }>('/check-updates');
+    assert.equal(res.status, 200);
+    assert.equal(res.json.checked, 2);
+    assert.equal(res.json.updatesAvailable, 0);
+    assert.match(res.json.stacks.find((s) => s.id === 'stk-1')?.error ?? '', /registry timeout/);
+    assert.equal(events.length, 0);
+  });
+
+  it('serves container logs, container actions, updates history, and database backups', async () => {
+    const { client, calls } = makeHarness({ settings: { defaultServer: 'jason-server' } });
+
+    const logs = await client.get<{ server: string; container: string; stdout: string; stderr: string }>('/containers/radarr/logs?tail=50');
+    assert.equal(logs.status, 200);
+    assert.equal(logs.json.server, 'jason-server');
+    assert.match(logs.json.stdout, /tail=50/);
+
+    const restart = await client.post<{ ok: boolean; updateId: string }>('/containers/radarr/restart', { server: 'custom-node' });
+    assert.equal(restart.status, 200);
+    assert.equal(restart.json.updateId, 'upd-crestart-1');
+    assert.deepEqual(calls.find((c) => c.path === '/execute/RestartContainer')?.body, { server: 'custom-node', container: 'radarr' });
+
+    const start = await client.post<{ updateId: string }>('/containers/plex/start');
+    assert.equal(start.status, 200);
+    assert.equal(start.json.updateId, 'upd-start-1');
+
+    const stop = await client.post<{ updateId: string }>('/containers/plex/stop');
+    assert.equal(stop.status, 200);
+    assert.equal(stop.json.updateId, 'upd-stop-1');
+
+    const updates = await client.get<{ updates: Array<{ id: string; targetType: string }>; nextPage: number | null }>('/updates?page=0');
+    assert.equal(updates.status, 200);
+    assert.equal(updates.json.updates[0]?.id, 'upd-1');
+    assert.equal(updates.json.updates[0]?.targetType, 'Stack');
+    assert.equal(updates.json.nextPage, 1);
+
+    const backup = await client.post<{ ok: boolean; updateId: string }>('/backup');
+    assert.equal(backup.status, 200);
+    assert.equal(backup.json.updateId, 'upd-backup-1');
+  });
+
+  it('executes trigger actions check_updates and backup_db and rejects unknown actions', async () => {
+    const { app, events } = makeHarness();
+
+    const checkRes = await app.invokeAction!('check_updates', {}, { trust: 'private' });
+    assert.equal(checkRes.ok, true);
+    assert.equal(checkRes.data?.updatesAvailable, 1);
+    assert.equal(events.some((e) => e.type === 'homelab.updates.available'), true);
+
+    const backupRes = await app.invokeAction!('backup_db', {}, { trust: 'private' });
+    assert.equal(backupRes.ok, true);
+    assert.equal(backupRes.data?.updateId, 'upd-backup-1');
+
+    const unknownRes = await app.invokeAction!('nope', {}, { trust: 'private' });
+    assert.equal(unknownRes.ok, false);
+    assert.equal(unknownRes.status, 404);
+  });
+
+  it('exposes all 11 MCP tools with secret masking, filtering, mutations, and readOnly vs mutation gating', async () => {
+    const { mcp, calls, events } = makeHarness();
+    const init = await mcp.initialize();
+    assert.equal(init.serverInfo.name, 'quack-homelab');
+
+    const listed = await mcp.listTools();
+    assert.equal(listed.length, 11);
+    assert.deepEqual(listed.map((t) => t.name), HOMELAB_TOOL_INFOS.map((t) => t.name));
+
+    const overviewRes = await mcp.callTool('homelab_overview', {});
+    assert.equal(overviewRes.isError, false);
+    assert.equal((JSON.parse(overviewRes.text) as { configured: boolean }).configured, true);
+
+    const stackRes = await mcp.callTool('homelab_get_stack', { stack: 'arr' });
+    assert.equal(stackRes.isError, false);
+    assert.equal(stackRes.text.includes('DB_PASSWORD'), true);
+    assert.equal(stackRes.text.includes(SECRET_VALUE), false);
+    assert.equal(stackRes.text.includes(SECOND_SECRET), false);
+
+    const containersRes = await mcp.callTool('homelab_containers', { project: 'arr-proj', state: 'unhealthy' });
+    assert.equal(containersRes.isError, false);
+    const filtered = JSON.parse(containersRes.text) as Array<{ name: string }>;
+    assert.deepEqual(filtered.map((c) => c.name), ['sonarr']);
+
+    const logsRes = await mcp.callTool('homelab_container_logs', { container: 'radarr' });
+    assert.equal(logsRes.isError, false);
+    assert.match(logsRes.text, /tail=80/);
+
+    const updatesRes = await mcp.callTool('homelab_updates', { page: 0 });
+    assert.equal(updatesRes.isError, false);
+    assert.match(updatesRes.text, /DeployStack/);
+
+    const checkOneRes = await mcp.callTool('homelab_check_updates', { stack: 'stk-1' });
+    assert.equal(checkOneRes.isError, false);
+    assert.equal((JSON.parse(checkOneRes.text) as { updatesAvailable: number }).updatesAvailable, 1);
+
+    const checkAllRes = await mcp.callTool('homelab_check_updates', {});
+    assert.equal(checkAllRes.isError, false);
+    assert.equal(events.some((e) => e.type === 'homelab.updates.available'), true);
+
+    const deployRes = await mcp.callTool('homelab_deploy_stack', { stack: 'arr', services: ['radarr'] });
+    assert.equal(deployRes.isError, false);
+    assert.equal(events.some((e) => e.type === 'homelab.stack.deployed'), true);
+
+    const pullRes = await mcp.callTool('homelab_pull_stack', { stack: 'arr' });
+    assert.equal(pullRes.isError, false);
+
+    const restartRes = await mcp.callTool('homelab_restart_stack', { stack: 'arr' });
+    assert.equal(restartRes.isError, false);
+
+    const actionRes = await mcp.callTool('homelab_container_action', { container: 'plex', action: 'start' });
+    assert.equal(actionRes.isError, false);
+
+    const badActionRes = await mcp.callTool('homelab_container_action', { container: 'plex', action: 'destroy' });
+    assert.equal(badActionRes.isError, true);
+
+    const cfgRes = await mcp.callTool('homelab_update_stack_config', { stack: 'plex', auto_update: true });
+    assert.equal(cfgRes.isError, false);
+    assert.equal(cfgRes.text.includes(SECRET_VALUE), false);
+    assert.equal(calls.find((c) => c.path === '/write/UpdateStack')?.body.id, 'stk-2');
+
+    // Verify session gating: 5 read-only ungated, 6 mutating gated.
+    const [ext] = homelabSessionExtensions({ deferred: true });
+    const tools = (ext as { tools?: Array<{ name: string; description: string; deferred?: boolean }> }).tools ?? [];
+    assert.equal(tools.length, 11);
+    const readOnlyNames = new Set(['homelab_overview', 'homelab_get_stack', 'homelab_containers', 'homelab_container_logs', 'homelab_updates']);
+    for (const tool of tools) {
+      assert.equal(tool.deferred, true);
+      const isGated = /Requires person approval/i.test(tool.description);
+      assert.equal(isGated, !readOnlyNames.has(tool.name), `${tool.name} gating mismatch`);
+    }
+  });
+
+  it('returns accurate 400, 404, 405, 422, and 502 error responses', async () => {
+    const { client } = makeHarness({
+      overrides: {
+        '/read/GetStack': (body) =>
+          body.stack === 'missing'
+            ? jsonRes({ error: 'stack not found' }, 404)
+            : body.stack === 'broken'
+              ? jsonRes({ error: 'database offline' }, 500)
+              : defaultKomodoHandlers()['/read/GetStack']!(body, {} as KomodoCall),
+        '/execute/BackupCoreDatabase': () => Promise.reject(new Error('ECONNREFUSED')),
+      },
+    });
+
+    // 400 Bad Request
+    assert.equal((await client.get('/stacks/%E0%A4%A')).status, 400);
+    assert.equal((await client.get('/containers/radarr/logs?tail=0')).status, 400);
+    assert.equal((await client.get('/containers/radarr/logs?tail=501')).status, 400);
+    assert.equal((await client.get('/updates?page=-1')).status, 400);
+    assert.equal((await client.patch('/stacks/stk-1', '{bad-json')).status, 400);
+
+    // 404 Not Found
+    assert.equal((await client.get('/unknown-route')).status, 404);
+    assert.equal((await client.post('/containers/radarr/destroy')).status, 404);
+    assert.equal((await client.get('/stacks/missing')).status, 404);
+
+    // 405 Method Not Allowed
+    assert.equal((await client.post('/overview')).status, 405);
+    assert.equal((await client.get('/backup')).status, 405);
+    assert.equal((await client.del('/stacks/stk-1')).status, 405);
+    assert.equal((await client.get('/mcp')).status, 405);
+
+    // 422 Unprocessable Entity (closed bodies + type checks)
+    assert.equal((await client.patch('/stacks/stk-1', { environment: 'EVIL=1' })).status, 422);
+    assert.equal((await client.patch('/stacks/stk-1', {})).status, 422);
+    assert.equal((await client.patch('/stacks/stk-1', { autoUpdate: 'yes' })).status, 422);
+    assert.equal((await client.post('/stacks/stk-1/deploy', { extra: 1 })).status, 422);
+    assert.equal((await client.post('/stacks/stk-1/deploy', { services: [123] })).status, 422);
+    assert.equal((await client.post('/containers/radarr/restart', { server: '' })).status, 422);
+
+    // 502 Bad Gateway (Komodo 5xx + network outage)
+    assert.equal((await client.get('/stacks/broken')).status, 502);
+    assert.equal((await client.post('/backup')).status, 502);
+  });
+});

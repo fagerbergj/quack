@@ -1,0 +1,296 @@
+import { badRequest, HttpError, notFound, unprocessable } from '@quack/sdk';
+import type {
+  ContainerAction,
+  HomelabActionResult,
+  HomelabContainer,
+  HomelabContainerLogs,
+  HomelabServer,
+  HomelabStack,
+  HomelabStackCheckResult,
+  HomelabStackConfigPatch,
+  HomelabStackDetail,
+  HomelabStackService,
+  HomelabUpdatesResponse,
+  KomodoCheckUpdateRaw,
+  KomodoContainerLogRaw,
+  KomodoContainerRaw,
+  KomodoOid,
+  KomodoServerRaw,
+  KomodoStackDetailRaw,
+  KomodoStackListItemRaw,
+  KomodoStackServiceRaw,
+  KomodoUpdateRaw,
+  KomodoUpdatesPageRaw,
+} from './types.ts';
+
+export type KomodoClientOptions = {
+  baseUrl: string;
+  apiKey: string;
+  apiSecret: string;
+  fetch?: typeof fetch;
+};
+
+export type KomodoClient = {
+  readonly baseUrl: string;
+  listServers: () => Promise<HomelabServer[]>;
+  listStacks: () => Promise<HomelabStack[]>;
+  getStack: (stack: string) => Promise<HomelabStackDetail>;
+  updateStack: (id: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
+  listContainers: (server: string) => Promise<HomelabContainer[]>;
+  getContainerLog: (server: string, container: string, tail: number) => Promise<HomelabContainerLogs>;
+  listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
+  checkStackForUpdate: (stack: string) => Promise<HomelabStackCheckResult>;
+  deployStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
+  pullStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
+  restartStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
+  containerAction: (action: ContainerAction, server: string, container: string) => Promise<HomelabActionResult>;
+  backupCoreDatabase: () => Promise<HomelabActionResult>;
+};
+
+const CONTAINER_ACTIONS: Record<ContainerAction, string> = {
+  start: 'StartContainer',
+  stop: 'StopContainer',
+  restart: 'RestartContainer',
+};
+
+function badGateway(detail: string, code: string, cause?: unknown): HttpError {
+  return Object.assign(new HttpError(502, detail, { code }), cause !== undefined ? { cause } : {});
+}
+
+function extractId(raw: { _id?: KomodoOid; id?: string }): string {
+  if (typeof raw.id === 'string' && raw.id) return raw.id;
+  if (typeof raw._id === 'string' && raw._id) return raw._id;
+  if (raw._id && typeof raw._id === 'object' && typeof raw._id.$oid === 'string') return raw._id.$oid;
+  return '';
+}
+
+function stringList(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : [];
+}
+
+/** Extracts non-comment environment variable names from dotenv text without ever returning secret values. */
+export function parseEnvironmentKeys(environment: string | undefined | null): string[] {
+  if (typeof environment !== 'string' || !environment) return [];
+  const seen = new Set<string>();
+  const keys: string[] = [];
+  for (const rawLine of environment.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const line = trimmed.replace(/^export\s+/, '');
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!key || /\s/.test(key) || seen.has(key)) continue;
+    seen.add(key);
+    keys.push(key);
+  }
+  return keys;
+}
+
+function normalizeServices(raw: KomodoStackServiceRaw[] | undefined): HomelabStackService[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((s) => ({
+    service: s.service ?? '',
+    image: s.image ?? '',
+    updateAvailable: Boolean(s.update_available),
+  }));
+}
+
+function countUpdates(services: readonly HomelabStackService[]): number {
+  return services.filter((s) => s.updateAvailable).length;
+}
+
+function normalizeServer(raw: KomodoServerRaw): HomelabServer {
+  const info = raw.info ?? undefined;
+  const stats = info?.stats ?? undefined;
+  return {
+    id: extractId(raw),
+    name: raw.name ?? '',
+    state: info?.state ?? 'unknown',
+    ...(info?.version ? { version: info.version } : {}),
+    ...(typeof info?.core_count === 'number' ? { coreCount: info.core_count } : {}),
+    ...(typeof stats?.cpu_perc === 'number' ? { cpuPerc: stats.cpu_perc } : {}),
+    ...(typeof stats?.load_average?.one === 'number' ? { loadAverage1m: stats.load_average.one } : {}),
+    ...(typeof stats?.mem_used_gb === 'number' ? { memUsedGb: stats.mem_used_gb } : {}),
+    ...(typeof stats?.mem_total_gb === 'number' ? { memTotalGb: stats.mem_total_gb } : {}),
+    ...(typeof stats?.disk_used_gb === 'number' ? { diskUsedGb: stats.disk_used_gb } : {}),
+    ...(typeof stats?.disk_total_gb === 'number' ? { diskTotalGb: stats.disk_total_gb } : {}),
+  };
+}
+
+function normalizeStack(raw: KomodoStackListItemRaw): HomelabStack {
+  const info = raw.info ?? undefined;
+  const services = normalizeServices(info?.services);
+  return {
+    id: extractId(raw),
+    name: raw.name ?? '',
+    tags: stringList(raw.tags),
+    serverId: info?.server_id ?? '',
+    serverName: info?.server_name ?? '',
+    state: (info?.state ?? 'unknown').toLowerCase(),
+    ...(info?.status ? { status: info.status } : {}),
+    services,
+    updatesAvailable: countUpdates(services),
+    ...(info?.project_missing !== undefined ? { projectMissing: Boolean(info.project_missing) } : {}),
+  };
+}
+
+function normalizeStackDetail(raw: KomodoStackDetailRaw): HomelabStackDetail {
+  const cfg = raw.config ?? undefined;
+  const info = raw.info ?? undefined;
+  const services = normalizeServices(info?.services);
+  return {
+    id: extractId(raw),
+    name: raw.name ?? '',
+    serverId: info?.server_id ?? cfg?.server_id ?? '',
+    serverName: info?.server_name ?? '',
+    state: (info?.state ?? 'unknown').toLowerCase(),
+    status: info?.status ?? '',
+    services,
+    updatesAvailable: countUpdates(services),
+    description: raw.description ?? '',
+    projectName: cfg?.project_name ?? '',
+    fileContents: cfg?.file_contents ?? '',
+    environmentKeys: parseEnvironmentKeys(cfg?.environment),
+    autoUpdate: Boolean(cfg?.auto_update),
+    pollForUpdates: Boolean(cfg?.poll_for_updates),
+    autoUpdateSkipServices: stringList(cfg?.auto_update_skip_services),
+    ignoreServices: stringList(cfg?.ignore_services),
+  };
+}
+
+function trimmedString(raw: unknown): string | undefined {
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
+}
+
+function normalizeContainer(raw: KomodoContainerRaw, fallbackServer: string): HomelabContainer {
+  const health = trimmedString(raw.health)?.toLowerCase();
+  const composeProject = trimmedString(raw.compose_project);
+  const memUsage = trimmedString(raw.stats?.mem_usage);
+  const cpuPerc = typeof raw.stats?.cpu_perc === 'number' ? raw.stats.cpu_perc : undefined;
+  return {
+    serverId: raw.server_id ?? '',
+    serverName: raw.server_name ?? fallbackServer,
+    name: raw.name ?? '',
+    id: raw.id ?? '',
+    image: raw.image ?? '',
+    state: (raw.state ?? 'unknown').toLowerCase(),
+    status: raw.status ?? '',
+    ...(health ? { health } : {}),
+    ...(composeProject ? { composeProject } : {}),
+    ...(cpuPerc !== undefined ? { cpuPerc } : {}),
+    ...(memUsage ? { memUsage } : {}),
+  };
+}
+
+function normalizeActionResult(raw: KomodoUpdateRaw, fallbackOp: string): HomelabActionResult {
+  return {
+    ok: true,
+    updateId: extractId(raw),
+    operation: raw.operation ?? fallbackOp,
+    status: raw.status ?? 'Complete',
+    success: Boolean(raw.success),
+  };
+}
+
+function mapKomodoError(status: number, bodyText: string, kind: string, action: string): HttpError {
+  let detail = '';
+  try {
+    const parsed = JSON.parse(bodyText) as { error?: unknown; trace?: unknown };
+    if (typeof parsed.error === 'string' && parsed.error.trim()) detail = parsed.error.trim();
+    else if (Array.isArray(parsed.trace) && typeof parsed.trace[0] === 'string') detail = parsed.trace[0];
+  } catch {
+    detail = bodyText.trim().slice(0, 300);
+  }
+  const msg = detail || `Komodo ${kind}/${action} failed with HTTP ${status}`;
+  if (status === 404) return notFound(msg, 'komodo_not_found');
+  if (status === 400) return badRequest(msg, 'komodo_bad_request');
+  if (status === 422) return unprocessable(msg, 'komodo_unprocessable');
+  return new HttpError(502, msg, { code: 'komodo_error', upstreamStatus: status });
+}
+
+function mapPatchToKomodoConfig(patch: HomelabStackConfigPatch): Record<string, unknown> {
+  return {
+    ...(patch.fileContents !== undefined ? { file_contents: patch.fileContents } : {}),
+    ...(patch.autoUpdate !== undefined ? { auto_update: patch.autoUpdate } : {}),
+    ...(patch.pollForUpdates !== undefined ? { poll_for_updates: patch.pollForUpdates } : {}),
+    ...(patch.autoUpdateSkipServices !== undefined ? { auto_update_skip_services: patch.autoUpdateSkipServices } : {}),
+  };
+}
+
+/** Creates a Komodo Core v2.4.0 API client speaking `POST /{read,write,execute}/{Action}`. */
+export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
+  const baseUrl = opts.baseUrl.replace(/\/+$/, '');
+  const doFetch = opts.fetch ?? fetch;
+
+  async function call<T>(kind: 'read' | 'write' | 'execute', action: string, params: Record<string, unknown>): Promise<T> {
+    let res: Response;
+    try {
+      res = await doFetch(`${baseUrl}/${kind}/${action}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': opts.apiKey,
+          'x-api-secret': opts.apiSecret,
+        },
+        body: JSON.stringify(params),
+      });
+    } catch (cause) {
+      const msg = cause instanceof Error ? cause.message : String(cause);
+      throw badGateway(`Komodo request failed: ${msg}`, 'komodo_unreachable', cause);
+    }
+    const text = await res.text();
+    if (!res.ok) throw mapKomodoError(res.status, text, kind, action);
+    try {
+      return (text ? JSON.parse(text) : {}) as T;
+    } catch (cause) {
+      throw badGateway(`Komodo ${kind}/${action} returned invalid JSON`, 'komodo_invalid_json', cause);
+    }
+  }
+
+  const stackExec = async (action: string, stack: string, services?: string[]) =>
+    normalizeActionResult(await call<KomodoUpdateRaw>('execute', action, { stack, ...(services?.length ? { services } : {}) }), action);
+
+  return {
+    baseUrl,
+    listServers: async () => (await call<KomodoServerRaw[]>('read', 'ListServers', {})).map(normalizeServer),
+    listStacks: async () => (await call<KomodoStackListItemRaw[]>('read', 'ListStacks', {})).map(normalizeStack).sort((a, b) => a.name.localeCompare(b.name)),
+    getStack: async (stack) => normalizeStackDetail(await call<KomodoStackDetailRaw>('read', 'GetStack', { stack })),
+    updateStack: async (id, patch) => normalizeStackDetail(await call<KomodoStackDetailRaw>('write', 'UpdateStack', { id, config: mapPatchToKomodoConfig(patch) })),
+    listContainers: async (server) =>
+      (await call<KomodoContainerRaw[]>('read', 'ListContainers', { server }))
+        .map((c) => normalizeContainer(c, server))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    getContainerLog: async (server, container, tail) => {
+      const raw = await call<KomodoContainerLogRaw>('read', 'GetContainerLog', { server, container, tail });
+      return { server, container, stdout: raw.stdout ?? '', stderr: raw.stderr ?? '' };
+    },
+    listUpdates: async (page = 0) => {
+      const raw = await call<KomodoUpdatesPageRaw>('read', 'ListUpdates', { page });
+      const updates = (raw.updates ?? []).map((u) => ({
+        id: extractId(u),
+        operation: u.operation ?? '',
+        targetType: u.target?.type ?? '',
+        targetId: u.target?.id ?? '',
+        status: u.status ?? '',
+        success: Boolean(u.success),
+        username: u.username ?? '',
+        startTs: u.start_ts ?? 0,
+        ...(typeof u.end_ts === 'number' ? { endTs: u.end_ts } : {}),
+      }));
+      return { updates, nextPage: typeof raw.next_page === 'number' ? raw.next_page : null };
+    },
+    checkStackForUpdate: async (stack) => {
+      const raw = await call<KomodoCheckUpdateRaw>('write', 'CheckStackForUpdate', { stack });
+      const services = normalizeServices(raw.services);
+      return { stack: raw.stack ?? stack, services, updatesAvailable: countUpdates(services) };
+    },
+    deployStack: (stack, services) => stackExec('DeployStack', stack, services),
+    pullStack: (stack, services) => stackExec('PullStack', stack, services),
+    restartStack: (stack, services) => stackExec('RestartStack', stack, services),
+    containerAction: async (action, server, container) =>
+      normalizeActionResult(await call<KomodoUpdateRaw>('execute', CONTAINER_ACTIONS[action], { server, container }), CONTAINER_ACTIONS[action]),
+    backupCoreDatabase: async () =>
+      normalizeActionResult(await call<KomodoUpdateRaw>('execute', 'BackupCoreDatabase', {}), 'BackupCoreDatabase'),
+  };
+}

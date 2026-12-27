@@ -18,6 +18,7 @@ COPY packages/eval/package.json packages/eval/
 COPY packages/github/package.json packages/github/
 COPY packages/google/package.json packages/google/
 COPY packages/home/package.json packages/home/
+COPY packages/homelab/package.json packages/homelab/
 COPY packages/judge/package.json packages/judge/
 COPY packages/memory/package.json packages/memory/
 COPY packages/mockups/package.json packages/mockups/
