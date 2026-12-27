@@ -139,9 +139,9 @@ function extractDeliveredArtifact(delivered: unknown[]): { rawContent: string; a
   if (envelopes.length > 0) {
     const primary = envelopes.filter((e) => !isSecondaryArtifactKey(e.kind));
     const pool = primary.length > 0 ? primary : envelopes;
-    const picked = pool.find((e) => isPrimaryUiKey(e.kind))
-      ?? pool.find((e) => PRIMARY_ARTIFACT_KINDS.has(e.kind.toLowerCase()))
-      ?? pool[0]!;
+    const picked = pool.findLast((e) => isPrimaryUiKey(e.kind))
+      ?? pool.findLast((e) => PRIMARY_ARTIFACT_KINDS.has(e.kind.toLowerCase()))
+      ?? pool.at(-1)!;
     return { artifactKey: picked.kind, rawContent: picked.content };
   }
   const ghReview = delivered.find(isGitHubReviewDelivery);
@@ -427,10 +427,10 @@ function extractVerdict(text: string): string | undefined {
     const obj = JSON.parse(trimmed) as Record<string, unknown>;
     const v = typeof obj.verdict === 'string'
       ? obj.verdict
-      : typeof obj.event === 'string'
-        ? obj.event
-        : typeof obj.overallStatus === 'string'
-          ? obj.overallStatus
+      : typeof obj.overallStatus === 'string'
+        ? obj.overallStatus
+        : isGitHubReviewDelivery(obj) && typeof obj.event === 'string'
+          ? obj.event
           : undefined;
     return v ? v.trim().toLowerCase() : undefined;
   } catch {

@@ -777,12 +777,20 @@ test('Arena unwraps delivered artifact envelopes and formats GitHub review deliv
         }];
         return { sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, delivered, metrics: BASE_METRICS };
       }
-      const delivered = [{
-        kind: 'mockup.html',
-        version: 1,
-        hash: 'h1',
-        content: run.name === 'run-a' ? '<!doctype html><html><body><h1>A</h1></body></html>' : '<!doctype html><html><body><h1>B</h1></body></html>',
-      }];
+      const delivered = [
+        {
+          kind: 'mockup.html',
+          version: 1,
+          hash: 'h1',
+          content: run.name === 'run-a' ? '<!doctype html><html><body><h1>A-v1</h1></body></html>' : '<!doctype html><html><body><h1>B-v1</h1></body></html>',
+        },
+        {
+          kind: 'mockup.html',
+          version: 2,
+          hash: 'h2',
+          content: run.name === 'run-a' ? '<!doctype html><html><body><h1>A-v2</h1></body></html>' : '<!doctype html><html><body><h1>B-v2</h1></body></html>',
+        },
+      ];
       return { sessionKey: `eval:${run.id}:${trial.caseId}:0`, passed: true, delivered, metrics: BASE_METRICS };
     },
   });
@@ -807,6 +815,10 @@ test('Arena unwraps delivered artifact envelopes and formats GitHub review deliv
     assert.equal(p2.sideA?.artifact.artifactKind, 'mockup.html');
     assert.equal(p2.sideA?.artifact.renderModality, 'html');
     assert.ok(p2.sideA?.artifact.previewUrl);
+    const srcA = (await req(app, 'GET', `/arena/${p2.pairToken}/sides/a/source`)).data as { content?: string };
+    const srcText = typeof srcA === 'string' ? srcA : (srcA.content ?? JSON.stringify(srcA));
+    assert.match(srcText, /[AB]-v2/);
+    assert.doesNotMatch(srcText, /[AB]-v1/);
   } finally {
     await app.stop();
   }

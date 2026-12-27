@@ -121,7 +121,7 @@ export function RenderedArtifact({
   const card = renderExtensionCard(sealed);
   return (
     <div className={`${maxHeightClass} overflow-auto`}>
-      {card ?? <Content text={text} />}
+      {card ?? <Content text={sealed.content ?? text} />}
     </div>
   );
 }

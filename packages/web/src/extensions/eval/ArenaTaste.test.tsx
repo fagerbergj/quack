@@ -554,6 +554,49 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(ghFocus.sideA?.markdown).not.toContain('commitId');
     expect(ghFocus.sideB?.markdown).not.toContain('commitId');
 
+    // Bold **Not anchored to a diff line** and **Approach & scope** blocks normalize into Findings/Approach rather than staying in Takeaway.
+    const ghUnanchoredA = JSON.stringify({
+      commitId: 'abc123',
+      event: 'REQUEST_CHANGES',
+      body: 'Summary A.\n\n**Approach & scope**\n- **suggestion**: split the handler.\n\n**Not anchored to a diff line**\n- **blocking (defect)** (`src/a.ts:90`): missing guard before write.',
+      comments: [],
+    });
+    const ghUnanchoredB = JSON.stringify({
+      commitId: 'abc123',
+      event: 'REQUEST_CHANGES',
+      body: 'Summary B.\n\n**Not anchored to a diff line**\n- **blocking (defect)** (`src/a.ts:91`): check bounds before writing to store.',
+      comments: [],
+    });
+    const unanchoredFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghUnanchoredA },
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghUnanchoredB },
+    );
+    expect(unanchoredFocus.hasFocus).toBe(true);
+    expect(unanchoredFocus.topic).toBe('Finding: src/a.ts:90');
+
+    // TypeScript declaration slicing captures adjacent JSDoc without swallowing file headers or intervening helpers.
+    const tsHeaderA = JSON.stringify({
+      kind: 'typescript', title: 'TS A', version: 1,
+      intent: { purpose: 'Types', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: '/** File header */\nconst helper = 1;\n\n/** Live frame */\nexport type Frame = { seq: number; kind: "a" };',
+      choices: [],
+    });
+    const tsHeaderB = JSON.stringify({
+      kind: 'typescript', title: 'TS B', version: 1,
+      intent: { purpose: 'Types', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: '/** Same-line doc */ export type Frame = { seq: number; kind: "b"; ts: string };',
+      choices: [],
+    });
+    const tsDocFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: tsHeaderA },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: tsHeaderB },
+    );
+    expect(tsDocFocus.hasFocus).toBe(true);
+    expect(tsDocFocus.sideA?.markdown).toContain('/** Live frame */');
+    expect(tsDocFocus.sideA?.markdown).not.toContain('File header');
+    expect(tsDocFocus.sideA?.markdown).not.toContain('helper');
+    expect(tsDocFocus.sideB?.markdown).toContain('/** Same-line doc */');
+
     // Arbitrary raw JSON blobs must NEVER fall into markdown "Opening takeaway" slices.
     const rawJsonFocus = extractArenaFocus(
       { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ foo: 'a'.repeat(600) }) },

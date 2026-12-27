@@ -216,12 +216,16 @@ function endpointSections(spec: ContractSpec, op: Operation): FocusSection[] {
   }
   const responses = asJson(op.op.responses) ?? {};
   for (const code of Object.keys(responses).sort().slice(0, 4)) {
-    const res = asJson(responses[code]);
-    if (!res) continue;
+    const rawRes = asJson(responses[code]);
+    if (!rawRes) continue;
     const at = `${op.ptr}/responses/${code}`;
-    const schema = resolve(doc, asJson(jsonContent(res)?.schema), `${at}/content/application~1json/schema`);
+    const resolvedRes = resolve(doc, rawRes, at);
+    const res = resolvedRes?.schema ?? rawRes;
+    const resPtr = resolvedRes?.ptr ?? at;
+    const schema = resolve(doc, asJson(jsonContent(res)?.schema), `${resPtr}/content/application~1json/schema`);
     const resFields = schema ? fields(doc, schema.schema, schema.ptr) : [];
     const desc = strOf(res.description);
+    if (!desc && resFields.length === 0) continue;
     sections.push({
       title: 'Response',
       badge: { label: code, tone: responseCodeTone(code) },
@@ -318,7 +322,7 @@ function pickSharedTopic(
 
 function extractTsDecls(code: string): Map<string, string> {
   const map = new Map<string, string>();
-  const re = /^(?:\/\*\*[\s\S]*?\*\/\s*\n)?export\s+(?:declare\s+)?(?:type|interface|enum|function|const)\s+([A-Za-z_]\w*)/gm;
+  const re = /^(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?export\s+(?:declare\s+)?(?:type|interface|enum|function|const)\s+([A-Za-z_]\w*)/gm;
   const starts: Array<{ name: string; index: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) starts.push({ name: m[1]!, index: m.index });
