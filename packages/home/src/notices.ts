@@ -56,6 +56,7 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
   let draining: Promise<void> | undefined;
   let dirty = false;
   const unsent = db.prepare('SELECT id, session, outcome, failed FROM notices WHERE sent = 0 ORDER BY rowid LIMIT 1');
+  const markSent = db.prepare('UPDATE notices SET sent = 1 WHERE id = ?');
   async function drainOnce() {
     for (let n = unsent.get() as Notice | undefined; n; n = unsent.get() as Notice | undefined) {
       const res = await submitToSession(ctx.distributorUrl, { ...HOME, input: await text(n), requestId: `home-notice:${n.id}`, whenBusy: 'followUp' }, ctx.fetch);
@@ -64,7 +65,7 @@ export function homeApp(ctx: Pick<AppContext, 'dbPath' | 'distributorUrl' | 'fet
         // Permanent 4xx cannot succeed on retry; mark sent so one rejected notice does not stall newer ones.
         if (res.status < 400 || res.status >= 500) return;
       }
-      db.prepare('UPDATE notices SET sent = 1 WHERE id = ?').run(n.id);
+      markSent.run(n.id);
     }
   }
   async function drainLoop() {

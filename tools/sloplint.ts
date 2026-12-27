@@ -4,9 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript-compiler';
+import { parseSource } from './ast-cache.ts';
 import { baseSources, cycleFindings } from './cycles.ts';
 import { designLintFindings } from './design-lint.ts';
 import { clones, MIN_TOKENS } from './dupl.ts';
+import { perfLintFindings } from './perf-lint.ts';
 import { tangleFindings } from './tangles.ts';
 
 export const MAX_COMMENT_RUN = 2;
@@ -37,24 +39,40 @@ export function changedRanges(diff: string): Map<string, Range[]> {
 export const changedSince = (root: string, ref: string) =>
   changedRanges(execFileSync('git', ['diff', '-U0', '--find-renames', '-l0', `${ref}...HEAD`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 }));
 
-/** Every comment's range, from the trivia around each token, so one before a closing brace or at the end of the file counts. */
-function commentRanges(sf: ts.SourceFile): ts.CommentRange[] {
-  const byPos = new Map<number, ts.CommentRange>();
+/** Every comment's range via ts.createScanner, excluding slashes inside JSX text and template expressions. */
+function commentRanges(sf: ts.SourceFile): Range[] {
   const jsxText: Range[] = [];
-  const visit = (node: ts.Node): void => {
-    if (node.kind === ts.SyntaxKind.JsxText) jsxText.push([node.pos, node.end]);
-    for (const r of [...(ts.getLeadingCommentRanges(sf.text, node.getFullStart()) ?? []), ...(ts.getTrailingCommentRanges(sf.text, node.getEnd()) ?? [])]) byPos.set(r.pos, r);
-    for (const child of node.getChildren(sf)) visit(child);
-  };
-  visit(sf);
-  // Slashes in JSX text are text the page shows, not comments.
-  return [...byPos.values()].filter((r) => !jsxText.some(([a, b]) => r.pos >= a && r.pos < b));
+  if (sf.fileName.endsWith('x')) {
+    const collectJsx = (node: ts.Node): void => {
+      if (node.kind === ts.SyntaxKind.JsxText) jsxText.push([node.pos, node.end]);
+      ts.forEachChild(node, collectJsx);
+    };
+    collectJsx(sf);
+  }
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, sf.text);
+  const out: Range[] = [];
+  const tplDepths: number[] = [];
+  let braceDepth = 0;
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.CloseBraceToken && tplDepths.length && tplDepths.at(-1) === braceDepth) {
+      kind = scanner.reScanTemplateToken(false);
+    }
+    if (kind === ts.SyntaxKind.TemplateHead) tplDepths.push(braceDepth);
+    else if (kind === ts.SyntaxKind.TemplateTail) tplDepths.pop();
+    else if (kind === ts.SyntaxKind.OpenBraceToken) braceDepth++;
+    else if (kind === ts.SyntaxKind.CloseBraceToken && braceDepth > 0) braceDepth--;
+    else if (kind === ts.SyntaxKind.SingleLineCommentTrivia || kind === ts.SyntaxKind.MultiLineCommentTrivia) {
+      const pos = scanner.getTokenStart();
+      if (!jsxText.some(([a, b]) => pos >= a && pos < b)) out.push([pos, scanner.getTokenEnd()]);
+    }
+  }
+  return out;
 }
 
 /** Lines whose last non-blank character sits in a comment: comment-only lines and code with a trailing comment, not a comment inside code. */
 function commentLines(sf: ts.SourceFile): boolean[] {
   const inComment = new Uint8Array(sf.text.length);
-  for (const r of commentRanges(sf)) inComment.fill(1, r.pos, r.end);
+  for (const [pos, end] of commentRanges(sf)) inComment.fill(1, pos, end);
   let next = 0;
   return sf.text.split('\n').map((line) => {
     const [start, used] = [next, line.trimEnd().length];
@@ -124,14 +142,14 @@ function complexFunctions(sf: ts.SourceFile, rs: Range[] | 'all'): Finding[] {
 }
 
 export function lintSource(path: string, text: string, rs: Range[] | 'all'): Finding[] {
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const sf = parseSource(path, text);
   return [...commentRuns(sf, rs), ...complexFunctions(sf, rs)];
 }
 
 const linted = (rel: string) => /\.tsx?$/.test(rel) && !/\.test\.tsx?$|\/test\/|\/fixtures\/|\.d\.ts$|node_modules\//.test(rel);
 
-function run(mode: string, ref: string | undefined): number {
-  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+export function runSloplint(mode: string, ref: string | undefined, cwd = process.cwd()): { status: number; lines: string[] } {
+  const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8' }).trim();
   // A file the diff names but the working tree no longer has (moved or deleted) has nothing left to lint.
   const tree = new Map(execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n')
     .filter((f) => linted(f) && existsSync(join(root, f))).map((f) => [f, readFileSync(join(root, f), 'utf8')]));
@@ -140,15 +158,15 @@ function run(mode: string, ref: string | undefined): number {
     : changedSince(root, ref!);
   const files = new Map([...touched].filter(([f]) => tree.has(f)));
   const findings = [...files].flatMap(([rel, rs]) => lintSource(rel, tree.get(rel)!, rs).map((f) => ({ rel, ...f })));
-  for (const c of clones(tree, files)) findings.push({ rel: c.file, line: c.line, message: `lines ${c.line}-${c.endLine} duplicate ${relative(process.cwd(), join(root, c.other))}:${c.otherLine} (${MIN_TOKENS}+ tokens)` });
+  for (const c of clones(tree, files)) findings.push({ rel: c.file, line: c.line, message: `lines ${c.line}-${c.endLine} duplicate ${relative(cwd, join(root, c.other))}:${c.otherLine} (${MIN_TOKENS}+ tokens)` });
   const base = mode === 'repo' ? { sources: new Map<string, string>(), moved: new Map<string, string>() } : baseSources(root, ref!, tree, linted);
   for (const c of [...cycleFindings(base, tree), ...tangleFindings(base, tree)]) findings.push({ rel: c.file, line: c.line, message: c.message });
-  const designFiles = new Map([...files.keys()].map((rel) => [rel, tree.get(rel)!]));
+  const checkedFiles = new Map([...files.keys()].map((rel) => [rel, tree.get(rel)!]));
   const checkCss = mode === 'repo' || touched.has('packages/web/src/index.css');
-  for (const d of designLintFindings(root, designFiles, checkCss)) findings.push({ rel: d.file, line: d.line, message: d.message });
-  for (const f of findings) console.log(`${relative(process.cwd(), join(root, f.rel))}:${f.line}: ${f.message}`);
-  if (findings.length === 0) console.log('sloplint: ok');
-  return Math.min(findings.length, 1);
+  for (const d of designLintFindings(root, checkedFiles, checkCss)) findings.push({ rel: d.file, line: d.line, message: d.message });
+  for (const p of perfLintFindings(checkedFiles)) findings.push({ rel: p.file, line: p.line, message: p.message });
+  const lines = findings.map((f) => `${relative(cwd, join(root, f.rel))}:${f.line}: ${f.message}`);
+  return { status: Math.min(findings.length, 1), lines };
 }
 
 if (import.meta.main) {
@@ -157,5 +175,8 @@ if (import.meta.main) {
     console.error('usage: sloplint <diff <git-ref> | repo>');
     process.exit(2);
   }
-  process.exit(run(mode, ref));
+  const res = runSloplint(mode, ref);
+  for (const line of res.lines) console.log(line);
+  if (res.status === 0) console.log('sloplint: ok');
+  process.exit(res.status);
 }

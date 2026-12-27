@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { dirname, posix } from 'node:path';
 import ts from 'typescript-compiler';
+import { parseSource } from './ast-cache.ts';
 
 /** A tie from `from`:`line` to `to`; `step` says it in a finding, the import by default. */
 export type Edge = { from: string; to: string; line: number; step?: string };
@@ -21,7 +22,7 @@ const specsCache = new Map<string, { text: string; specs: Array<{ spec: string; 
 function runtimeSpecs(path: string, text: string) {
   const hit = specsCache.get(path);
   if (hit?.text === text) return hit.specs;
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, path.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const sf = parseSource(path, text);
   const specs = sf.statements.flatMap((s) => {
     if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.moduleSpecifier.text.startsWith('.')) return [];
     const c = s.importClause;

@@ -1,5 +1,6 @@
 // Tangles a diff adds or grows: top-level things in two or more files of one package that use each other at runtime with no import cycle.
 import ts from 'typescript-compiler';
+import { parseSource } from './ast-cache.ts';
 import { addTie, fileCycles, gate, importEdges, moveEdges, pkg, resolver, type Base, type Edge, type Graph } from './cycles.ts';
 
 type Ref = { name: string; member?: string; line: number };
@@ -98,7 +99,7 @@ function usesIn(sf: ts.SourceFile, root: ts.Node, wanted: Set<string>, namespace
 function factsOf(path: string, text: string): Facts {
   const hit = cache.get(path);
   if (hit?.text === text) return hit.facts;
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, path.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const sf = parseSource(path, text);
   const f: Facts = { things: new Map(), imports: new Map(), aliases: new Map(), reexports: [] };
   for (const s of sf.statements) if (ts.isImportDeclaration(s)) importsOf(s, f.imports);
   else exportsOf(s, f);

@@ -54,10 +54,12 @@ test('every command starts in the workspace: a cd, or a cwd the caller asks for,
 });
 
 test('a command past the cap is killed with a note, and the model may only ask for less', async () => {
-  const slow = await run('sleep 30', { timeoutSeconds: 1 }, { timeout: 9999 });
+  const [slow, shorter] = await Promise.all([
+    run('sleep 30', { timeoutSeconds: 1 }, { timeout: 9999 }),
+    run('sleep 30', { timeoutSeconds: 60 }, { timeout: 1 }),
+  ]);
   assert.ok(!slow.result.ok && slow.result.error.code === 'timeout');
   assert.match(slow.output, /exceeded the 1 second timeout/);
-  const shorter = await run('sleep 30', { timeoutSeconds: 60 }, { timeout: 1 });
   assert.match(shorter.output, /exceeded the 1 second timeout/);
 });
 
@@ -69,11 +71,11 @@ test('an allocation past the address-space limit fails the command and the next 
   assert.match(next.output, /still-here/);
 });
 
-// bash retries a failed fork with its own backoff (about 15 s in all), so this test gets twice the suite's timeout.
-test('a fork bomb hits the process limit: the command fails, the next one runs', { skip: process.getuid?.() === 0 && 'root ignores RLIMIT_NPROC', timeout: 60_000 }, async () => {
-  const bomb = await run('/bin/true; /bin/echo forked', { limits: { maxProcs: 1 } });
+// Argv `sh -c` execs dash without bash's 15 s fork-retry backoff, hitting RLIMIT_NPROC immediately.
+test('a fork bomb hits the process limit: the command fails, the next one runs', { skip: process.getuid?.() === 0 && 'root ignores RLIMIT_NPROC' }, async () => {
+  const bomb = await run(['sh', '-c', '/bin/true; /bin/echo forked'], { limits: { maxProcs: 1 } });
   assert.doesNotMatch(bomb.output, /^forked$/m);
-  assert.match(bomb.output, /Resource temporarily unavailable/);
+  assert.match(bomb.output, /Cannot fork|Resource temporarily unavailable/);
   assert.match((await run('echo still-here')).output, /still-here/);
 });
 

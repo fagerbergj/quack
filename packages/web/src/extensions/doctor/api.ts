@@ -226,10 +226,10 @@ export function groupLabelForSignal(sig: Signal): string {
   return GROUP_LABELS.runtime;
 }
 
+const BYTE_UNITS: ReadonlyArray<readonly [number, string]> = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']];
+
 export function formatBytes(bytes: number): string {
-  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
-  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
-  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`;
+  for (const [scale, unit] of BYTE_UNITS) if (bytes >= scale) return `${(bytes / scale).toFixed(1)} ${unit}`;
   return `${bytes} B`;
 }
 

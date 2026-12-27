@@ -70,9 +70,11 @@ export class LeaseLedger {
     const free = (this.#config.capacity[endpoint] ?? 0) - held;
     if (free <= 0) return;
     const next = this.#db.prepare("SELECT holder, since FROM entries WHERE endpoint = ? AND state = 'waiting' ORDER BY seq LIMIT ?").all(endpoint, free) as Array<{ holder: string; since: number }>;
+    const promoteStmt = this.#db.prepare("UPDATE entries SET state = 'held', expires = ? WHERE endpoint = ? AND holder = ?");
+    const waitStmt = this.#db.prepare('INSERT INTO waits (endpoint, holder, queued, granted) VALUES (?, ?, ?, ?)');
     for (const w of next) {
-      this.#db.prepare("UPDATE entries SET state = 'held', expires = ? WHERE endpoint = ? AND holder = ?").run(now + this.#config.ttlMs, endpoint, w.holder);
-      this.#db.prepare('INSERT INTO waits (endpoint, holder, queued, granted) VALUES (?, ?, ?, ?)').run(endpoint, w.holder, w.since, now);
+      promoteStmt.run(now + this.#config.ttlMs, endpoint, w.holder);
+      waitStmt.run(endpoint, w.holder, w.since, now);
     }
     if (next.length) this.#db.prepare('DELETE FROM waits WHERE endpoint = ? AND rowid NOT IN (SELECT rowid FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?)').run(endpoint, endpoint, WAIT_HISTORY);
   }
