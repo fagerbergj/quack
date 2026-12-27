@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, IconButton, PageHeader, StatusStrip } from '../../ui/index.ts';
+import { Button, Card, IconButton, Meter, PageHeader, StatusStrip } from '../../ui/index.ts';
 import {
   createDoctorCheckup,
   createDoctorRun,
   dismissDoctorSignal,
   formatBytes,
   getDoctorCheckup,
+  getDoctorCleanupJob,
   getDoctorRun,
   getDoctorStatus,
   GROUP_LABELS,
@@ -14,9 +15,10 @@ import {
   relativeTime,
   retestDoctorCheck,
   type Action,
+  type ActiveCleanup,
   type CheckItem,
   type Checkup,
-  type CleanupResult,
+  type CleanupJob,
   type Diagnosis,
   type HealthSnapshot,
   type OverallStatus,
@@ -74,11 +76,32 @@ function StatusLead({ snapshot, initializing }: { snapshot: HealthSnapshot | nul
   );
 }
 
-function DoctorHeader({ snapshot, initializing, runningChecks, runningCheckup, onRunChecks, onStartCheckup, onViewTranscript }: {
+function CleanupProgressCard({ cleanup }: { cleanup: ActiveCleanup }) {
+  const pct = cleanup.totalTargets > 0 ? Math.round((cleanup.completedTargets / cleanup.totalTargets) * 100) : 0;
+  const detail = `${cleanup.completedTargets.toLocaleString()}/${cleanup.totalTargets.toLocaleString()} (${pct}%)`;
+  return (
+    <Card padding="sm" className="mt-3 flex flex-col gap-1.5" role="status" aria-label="Storage cleanup progress">
+      <Meter
+        value={cleanup.completedTargets}
+        max={Math.max(1, cleanup.totalTargets)}
+        label="Cleaning up storage"
+        tone="info"
+        detail={detail}
+      />
+      <div className="flex items-center justify-between text-xs tabular-nums text-muted">
+        <span>{`${formatBytes(cleanup.reclaimedBytes)} of ${formatBytes(cleanup.totalBytes)} freed`}</span>
+        <span>Runs in background</span>
+      </div>
+    </Card>
+  );
+}
+
+function DoctorHeader({ snapshot, initializing, runningChecks, runningCheckup, activeCleanup, onRunChecks, onStartCheckup, onViewTranscript }: {
   snapshot: HealthSnapshot | null;
   initializing: boolean;
   runningChecks: boolean;
   runningCheckup: boolean;
+  activeCleanup: ActiveCleanup | null;
   onRunChecks: () => void;
   onStartCheckup: () => void;
   onViewTranscript: () => void;
@@ -111,6 +134,7 @@ function DoctorHeader({ snapshot, initializing, runningChecks, runningCheckup, o
           onAction={runningCheckup ? onViewTranscript : undefined}
         />
       )}
+      {activeCleanup && <CleanupProgressCard cleanup={activeCleanup} />}
     </>
   );
 }
@@ -318,11 +342,12 @@ function useAsyncPoll<T extends { status: string; error?: string }>(opts: {
   intervalMs: number;
   fetchItem: (id: string) => Promise<T>;
   fallbackError: string;
+  onProgress?: (item: T) => void;
   onComplete: (item: T) => Promise<void>;
   onClear: () => void;
   onError: (msg: string) => void;
 }) {
-  const { id, intervalMs, fetchItem, fallbackError, onComplete, onClear, onError } = opts;
+  const { id, intervalMs, fetchItem, fallbackError, onProgress, onComplete, onClear, onError } = opts;
   useEffect(() => {
     if (!id) return;
     let active = true;
@@ -338,6 +363,7 @@ function useAsyncPoll<T extends { status: string; error?: string }>(opts: {
           onClear();
           onError(item.error ?? fallbackError);
         } else {
+          onProgress?.(item);
           timer = window.setTimeout(() => void step(), intervalMs);
         }
       } catch (err) {
@@ -348,7 +374,7 @@ function useAsyncPoll<T extends { status: string; error?: string }>(opts: {
     };
     timer = window.setTimeout(() => void step(), intervalMs);
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [id, intervalMs, fetchItem, fallbackError, onComplete, onClear, onError]);
+  }, [id, intervalMs, fetchItem, fallbackError, onProgress, onComplete, onClear, onError]);
 }
 
 /** Doctor v2 health console: single canonical status bar, attention cards, quiet passing accordion, cleanup modal, and checkup drawer. */
@@ -358,6 +384,7 @@ export function DoctorPage() {
   const [error, setError] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeCheckupId, setActiveCheckupId] = useState<string | null>(null);
+  const [activeCleanup, setActiveCleanup] = useState<ActiveCleanup | null>(null);
   const [lastCheckup, setLastCheckup] = useState<Checkup | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
@@ -389,6 +416,7 @@ export function DoctorPage() {
       setInitializing(false);
       setActiveRunId(res.snapshot.activeRun?.id ?? null);
       setActiveCheckupId(res.snapshot.activeCheckup?.id ?? null);
+      setActiveCleanup(res.snapshot.activeCleanup ?? null);
     } else {
       setInitializing(true);
     }
@@ -429,6 +457,7 @@ export function DoctorPage() {
 
   const clearRun = useCallback(() => setActiveRunId(null), []);
   const clearCheckup = useCallback(() => setActiveCheckupId(null), []);
+  const clearCleanup = useCallback(() => setActiveCleanup(null), []);
   const onRunComplete = useCallback(async () => {
     await refreshStatus();
     if (mountedRef.current) pushToast('Checks finished', 'Health snapshot updated.');
@@ -438,9 +467,47 @@ export function DoctorPage() {
     await refreshStatus();
     if (mountedRef.current) pushToast('Checkup finished', chk.summary ?? 'Diagnoses updated.');
   }, [pushToast, refreshStatus]);
+  const onCleanupProgress = useCallback((job: CleanupJob) => {
+    setActiveCleanup({
+      id: job.id,
+      previewId: job.previewId,
+      checkId: job.checkId,
+      status: job.status === 'queued' ? 'queued' : 'running',
+      totalTargets: job.totalTargets,
+      completedTargets: job.completedTargets,
+      totalBytes: job.totalBytes,
+      reclaimedBytes: job.reclaimedBytes,
+      startedAt: job.startedAt,
+    });
+  }, []);
+  const onCleanupJobComplete = useCallback(async (job: CleanupJob) => {
+    if (job.check && job.overallStatus && job.counts) {
+      setSnapshot((prev) => {
+        if (!prev) return prev;
+        const checks = prev.checks.map((c) => (c.id === job.check!.id ? job.check! : c));
+        return {
+          ...prev,
+          checks,
+          overallStatus: job.overallStatus!,
+          counts: job.counts!,
+          activeCleanup: undefined,
+          ...(job.checkedAt && { checkedAt: job.checkedAt }),
+          ...(job.snapshotId && { snapshotId: job.snapshotId }),
+        };
+      });
+    } else {
+      await refreshStatus();
+    }
+    if (mountedRef.current) {
+      const failedCount = job.failed?.length ?? 0;
+      const note = failedCount > 0 ? `${failedCount} item${failedCount === 1 ? '' : 's'} skipped.` : `${job.check?.name ?? 'Disk usage'} updated.`;
+      pushToast(`Freed ${formatBytes(job.reclaimedBytes)}`, note);
+    }
+  }, [pushToast, refreshStatus]);
 
   useAsyncPoll({ id: activeRunId, intervalMs: 400, fetchItem: getDoctorRun, fallbackError: 'Check run failed.', onComplete: onRunComplete, onClear: clearRun, onError: setError });
   useAsyncPoll({ id: activeCheckupId, intervalMs: 600, fetchItem: getDoctorCheckup, fallbackError: 'Checkup failed.', onComplete: onCheckupComplete, onClear: clearCheckup, onError: setError });
+  useAsyncPoll({ id: activeCleanup?.id ?? null, intervalMs: 400, fetchItem: getDoctorCleanupJob, fallbackError: 'Storage cleanup failed.', onProgress: onCleanupProgress, onComplete: onCleanupJobComplete, onClear: clearCleanup, onError: setError });
 
   const onRunChecks = async () => {
     if (runningChecks) return;
@@ -516,14 +583,13 @@ export function DoctorPage() {
     }
   };
 
-  const onCleanupComplete = (result: CleanupResult) => {
+  const onCleanupStarted = (job: CleanupJob) => {
     setCleanupCheckId(null);
-    setSnapshot((prev) => {
-      if (!prev) return prev;
-      const checks = prev.checks.map((c) => (c.id === result.check.id ? result.check : c));
-      return { ...prev, checks, overallStatus: result.overallStatus, counts: result.counts, ...(result.checkedAt && { checkedAt: result.checkedAt }), ...(result.snapshotId && { snapshotId: result.snapshotId }) };
-    });
-    pushToast(`Freed ${formatBytes(result.totalBytesReclaimed)}`, `${result.check.name} updated.`);
+    if (job.status === 'completed') {
+      void onCleanupJobComplete(job);
+      return;
+    }
+    onCleanupProgress(job);
   };
 
   const loadHistory = useCallback(async (cursor?: string) => {
@@ -561,6 +627,7 @@ export function DoctorPage() {
         initializing={initializing}
         runningChecks={runningChecks}
         runningCheckup={runningCheckup}
+        activeCleanup={activeCleanup}
         onRunChecks={() => void onRunChecks()}
         onStartCheckup={() => void onStartCheckup()}
         onViewTranscript={() => setDrawerData({ title: 'Checkup in progress', active: snapshot?.activeCheckup, sessionKey: snapshot?.activeCheckup?.sessionKey })}
@@ -608,7 +675,7 @@ export function DoctorPage() {
         onLoadMore={() => { if (historyCursor) void loadHistory(historyCursor); }}
       />
 
-      {cleanupCheckId && <CleanupModal checkId={cleanupCheckId} onComplete={onCleanupComplete} onClose={() => setCleanupCheckId(null)} />}
+      {cleanupCheckId && <CleanupModal checkId={cleanupCheckId} onStarted={onCleanupStarted} onClose={() => setCleanupCheckId(null)} />}
       {drawerData && <CheckupDrawer data={drawerData} onClose={() => setDrawerData(null)} />}
       <ToastStack toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))} />
     </main>
