@@ -1,6 +1,13 @@
+import { unprocessable } from '@quack/sdk';
 import type { AuthFetcher } from './gmail.ts';
 
 const CAL_BASE = 'https://www.googleapis.com/calendar/v3';
+
+export type RsvpResponse = 'accepted' | 'declined' | 'tentative';
+export type SendUpdates = 'all' | 'externalOnly' | 'none';
+
+export const RSVP_RESPONSES: readonly RsvpResponse[] = ['accepted', 'declined', 'tentative'];
+export const SEND_UPDATES_MODES: readonly SendUpdates[] = ['all', 'externalOnly', 'none'];
 
 export type CalendarInfo = {
   account: string;
@@ -15,6 +22,7 @@ export type EventAttendee = {
   email: string;
   displayName?: string;
   responseStatus?: string;
+  comment?: string;
   self?: boolean;
 };
 
@@ -33,6 +41,8 @@ export type CalendarEvent = {
   attendees: EventAttendee[];
 };
 
+type RawAttendee = EventAttendee & Record<string, unknown>;
+
 type RawEvent = {
   id: string;
   summary?: string;
@@ -42,7 +52,7 @@ type RawEvent = {
   description?: string;
   status?: string;
   htmlLink?: string;
-  attendees?: EventAttendee[];
+  attendees?: RawAttendee[];
 };
 
 function toEvent(account: string, calendarId: string, raw: RawEvent): CalendarEvent {
@@ -147,6 +157,34 @@ export function createCalendarClient(call: AuthFetcher, defaultTimeZone?: string
       const calId = opts.calendarId || 'primary';
       await call<unknown>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}?sendUpdates=none`, { method: 'DELETE' });
       return { account, calendarId: calId, eventId: opts.eventId, deleted: true };
+    },
+    async getEvent(account: string, opts: { calendarId?: string; eventId: string }): Promise<CalendarEvent> {
+      const calId = opts.calendarId || 'primary';
+      const raw = await call<RawEvent>(account, `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}`);
+      return toEvent(account, calId, raw);
+    },
+    async respondEvent(account: string, opts: {
+      calendarId?: string; eventId: string; responseStatus: RsvpResponse; comment?: string; sendUpdates?: SendUpdates;
+    }): Promise<CalendarEvent> {
+      const calId = opts.calendarId || 'primary';
+      const sendUpdates = opts.sendUpdates ?? 'all';
+      const eventUrl = `${CAL_BASE}/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(opts.eventId)}`;
+      const existing = await call<RawEvent>(account, eventUrl);
+      const attendees = existing.attendees ?? [];
+      const selfIdx = attendees.findIndex((a) => a.self === true || a.email?.toLowerCase() === account.toLowerCase());
+      if (selfIdx < 0) {
+        throw unprocessable('You are not listed as an attendee on this event; only invited attendees can RSVP.');
+      }
+      const nextAttendees = attendees.map((a, i) => (
+        i === selfIdx
+          ? { ...a, responseStatus: opts.responseStatus, ...(opts.comment !== undefined && { comment: opts.comment }) }
+          : a
+      ));
+      const patched = await call<RawEvent>(account, `${eventUrl}?sendUpdates=${encodeURIComponent(sendUpdates)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ attendees: nextAttendees }),
+      });
+      return toEvent(account, calId, patched);
     },
   };
 }

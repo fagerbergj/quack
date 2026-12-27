@@ -243,9 +243,35 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       const b = JSON.parse(rawBody!);
       return Response.json({ id: 'ev-new', summary: b.summary, start: b.start, end: b.end });
     }
-    if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=none') && method === 'PATCH') {
+    if (url.endsWith('/calendar/v3/calendars/primary/events/ev-w') && method === 'GET') {
+      return Response.json({
+        id: 'ev-w',
+        summary: 'Standup',
+        start: { dateTime: '2026-12-09T10:00:00+01:00' },
+        end: { dateTime: '2026-12-09T10:30:00+01:00' },
+        attendees: [
+          { email: 'boss@corp.com', displayName: 'Boss', organizer: true, responseStatus: 'accepted' },
+          { email: 'work@corp.com', self: true, optional: true, responseStatus: 'needsAction' },
+        ],
+      });
+    }
+    if (url.endsWith('/calendar/v3/calendars/primary/events/ev-solo') && method === 'GET') {
+      return Response.json({
+        id: 'ev-solo',
+        summary: 'Focus time',
+        start: { dateTime: '2026-12-09T13:00:00Z' },
+        end: { dateTime: '2026-12-09T14:00:00Z' },
+      });
+    }
+    if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=') && method === 'PATCH') {
       const b = JSON.parse(rawBody!);
-      return Response.json({ id: 'ev-w', summary: b.summary ?? 'Standup', start: { dateTime: '2026-12-09T10:00:00+01:00' }, end: { dateTime: '2026-12-09T10:30:00+01:00' } });
+      return Response.json({
+        id: 'ev-w',
+        summary: b.summary ?? 'Standup',
+        start: { dateTime: '2026-12-09T10:00:00+01:00' },
+        end: { dateTime: '2026-12-09T10:30:00+01:00' },
+        ...(b.attendees && { attendees: b.attendees }),
+      });
     }
     if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=none') && method === 'DELETE') {
       return new Response(null, { status: 204 });
@@ -300,7 +326,7 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
       'calendar_list', 'calendar_events', 'calendar_freebusy',
       'gmail_create_label', 'gmail_create_draft', 'gmail_create_filter', 'gmail_delete_filter',
       'gmail_modify_labels', 'gmail_trash', 'gmail_unsubscribe',
-      'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
+      'calendar_create_event', 'calendar_update_event', 'calendar_respond_event', 'calendar_delete_event',
       'render_ui',
     ]);
     assert.equal((await appFetch('http://g.test/gmail/search', { method: 'POST', body: '{bad-json' })).status, 400);
@@ -308,10 +334,25 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     assert.equal(ambiguous.isError, true);
     assert.match(textOf(ambiguous), /Multiple Google accounts connected/);
 
-    // 4b. Direct route exercise for draft, trash, update, and delete (with sendUpdates=none).
+    // 4b. Direct route exercise for draft, trash, update, respond (RSVP), and delete.
     assert.equal((await appFetch('http://g.test/gmail/drafts', { method: 'POST', body: JSON.stringify({ account: 'personal', to: 'a@b.com', subject: 'Hi', body: 'Hello' }) })).status, 201);
     assert.equal((await appFetch('http://g.test/gmail/trash', { method: 'POST', body: JSON.stringify({ account: 'personal', messageId: 'm-p1' }) })).status, 200);
     assert.equal((await appFetch('http://g.test/calendar/events/update', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', summary: 'Standup (moved)' }) })).status, 200);
+    const rsvpRes = await appFetch('http://g.test/calendar/events/respond', {
+      method: 'POST',
+      body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', responseStatus: 'declined', comment: 'Out of office' }),
+    });
+    assert.equal(rsvpRes.status, 200);
+    const rsvpPatch = sentRequests.find((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=all'));
+    assert.ok(rsvpPatch, 'RSVP patched with sendUpdates=all by default');
+    assert.deepEqual(rsvpPatch.body, {
+      attendees: [
+        { email: 'boss@corp.com', displayName: 'Boss', organizer: true, responseStatus: 'accepted' },
+        { email: 'work@corp.com', self: true, optional: true, responseStatus: 'declined', comment: 'Out of office' },
+      ],
+    });
+    assert.equal((await appFetch('http://g.test/calendar/events/respond', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-solo', responseStatus: 'declined' }) })).status, 422);
+    assert.equal((await appFetch('http://g.test/calendar/events/respond', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', responseStatus: 'maybe' }) })).status, 400);
     assert.equal((await appFetch('http://g.test/calendar/events/delete', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w' }) })).status, 200);
     assert.equal(sentRequests.some((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=none')), true);
     assert.equal(sentRequests.some((r) => r.method === 'DELETE' && r.url.includes('/ev-w?sendUpdates=none')), true);
@@ -322,6 +363,7 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
         fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { account: 'personal', messageId: 'm-p1', removeLabels: ['INBOX', 'UNREAD'] }), { stopReason: 'toolUse' }),
         fauxAssistantMessage(fauxToolCall('gmail_trash', { account: 'personal', messageId: 'm-p1' }), { stopReason: 'toolUse' }),
         fauxAssistantMessage(fauxToolCall('calendar_create_event', { account: 'work@corp.com', summary: 'Pay electric bill', start: '2026-12-10', end: '2026-12-11' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('calendar_respond_event', { account: 'work@corp.com', eventId: 'ev-w', responseStatus: 'declined' }), { stopReason: 'toolUse' }),
         fauxAssistantMessage('Done.'),
       ],
       extensions: googleSessionExtensions({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch }),
@@ -336,6 +378,11 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
 
       open = await waitForOpenApproval(s);
       assert.equal(open.tool, 'calendar_create_event');
+      await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
+
+      open = await waitForOpenApproval(s);
+      assert.equal(open.tool, 'calendar_respond_event');
+      assert.match(String((open.args as { approvalSummary?: string }).approvalSummary ?? ''), /Decline calendar invite "Standup"/);
       await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
       const res = await s.submit('archive reminder and add todo event', 'r-1', true);
