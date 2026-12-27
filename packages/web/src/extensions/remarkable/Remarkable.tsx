@@ -15,7 +15,8 @@ const STATE_BADGE: Partial<Record<State, { label: string; tone: BadgeTone }>> = 
 
 const ATTENTION_RANK: Partial<Record<State, number>> = { failed: 0, changed: 1, ingesting: 2 };
 
-const day = (iso: string) => (iso ? new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' }).format(new Date(iso)) : '');
+const DAY_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+const day = (iso: string) => (iso ? DAY_FMT.format(new Date(iso)) : '');
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 const walk = (tree: Entry[], path: Entry[]): Entry[] => (path.length ? (path[path.length - 1]!.children ?? []) : tree);
 

@@ -1,5 +1,4 @@
-import type { ProxiedService } from '@quack/sdk';
-import { manifests } from '@quack/runtime/catalog';
+import type { ExtensionManifest, ProxiedService } from '@quack/sdk';
 import type { CredentialBroker } from './credentials.ts';
 export { proxyProviders } from './proxy-providers.ts';
 
@@ -11,10 +10,22 @@ export const assertServiceNames = (services: readonly ProxiedService[]) => {
   if (dup) throw new Error(`proxied service ${dup.name} is declared by two extensions`);
   return services;
 };
-export const defaultServices = assertServiceNames(manifests.flatMap((m) => m.proxiedServices ?? []));
+export const servicesFromManifests = (manifests: readonly ExtensionManifest[]) =>
+  assertServiceNames(manifests.flatMap((m) => m.proxiedServices ?? []));
 
-/** Services that take an API key: the session gets the broker route and its launch token in the slots its client reads; the real key is added server-side. */
-export function proxyKeyedServices(inherited: NodeJS.ProcessEnv, p: Proxy, services: readonly ProxiedService[] = defaultServices): Record<string, string> {
+let cachedDefaultServices: Promise<readonly ProxiedService[]> | undefined;
+/** Lazy-loads proxied services declared by built-in manifests without pulling @quack/runtime/catalog at module import. */
+export function loadDefaultServices(): Promise<readonly ProxiedService[]> {
+  if (!cachedDefaultServices) {
+    cachedDefaultServices = import('@quack/runtime/catalog')
+      .then((m) => servicesFromManifests(m.manifests))
+      .catch((err) => { cachedDefaultServices = undefined; throw err; });
+  }
+  return cachedDefaultServices;
+}
+
+/** Services that take an API key: the session gets the broker route and its launch token in the slots its client reads; the real key is added server-side. Callers supply `services` explicitly (e.g. via `servicesFromManifests` or `loadDefaultServices`). */
+export function proxyKeyedServices(inherited: NodeJS.ProcessEnv, p: Proxy, services: readonly ProxiedService[]): Record<string, string> {
   const env: Record<string, string> = {};
   for (const s of services) {
     const url = inherited[s.urlEnv] ?? s.defaultUrl;

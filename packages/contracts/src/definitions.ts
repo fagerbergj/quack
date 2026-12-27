@@ -1,4 +1,5 @@
-import ts from 'typescript-compiler';
+import type ts from 'typescript-compiler';
+import { getTs } from './typescript-rules.ts';
 
 /** One top-level definition of a contract document; `id` is its JSON pointer, or METHOD path for an operation. Text for typescript.
  * `name` is how a choice's decision would mention it (a key, a path, an export), and `pointer` where a choice's pointer would name it. */
@@ -58,21 +59,22 @@ export function jsonSchemaDefinitions(doc: unknown): Definition[] {
   return [...maps.flatMap((k) => entries(doc, k, `/${k}`)), ...tail(without(doc, maps))];
 }
 
-function declaredName(s: ts.Statement): string | undefined {
-  if (ts.isVariableStatement(s)) return s.declarationList.declarations.map((d) => d.name.getText()).join(', ');
-  if (ts.isModuleDeclaration(s) || ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isEnumDeclaration(s)) return s.name?.getText();
+function declaredName(t: typeof ts, s: ts.Statement): string | undefined {
+  if (t.isVariableStatement(s)) return s.declarationList.declarations.map((d) => d.name.getText()).join(', ');
+  if (t.isModuleDeclaration(s) || t.isFunctionDeclaration(s) || t.isClassDeclaration(s) || t.isInterfaceDeclaration(s) || t.isTypeAliasDeclaration(s) || t.isEnumDeclaration(s)) return s.name?.getText();
   return undefined;
 }
 
 /** TypeScript: every top-level declaration with its TSDoc, merged and overloaded ones together, then the rest of the file (its header, imports, re-exports). */
 export function typeScriptDefinitions(doc: unknown): Definition[] {
   if (typeof doc !== 'string') return [];
-  const sf = ts.createSourceFile('contract.d.ts', doc, ts.ScriptTarget.ES2022, true);
+  const t = getTs();
+  const sf = t.createSourceFile('contract.d.ts', doc, t.ScriptTarget.ES2022, true);
   const byName = new Map<string, string[]>();
   let rest = '';
   let from = 0;
   for (const s of sf.statements) {
-    const name = declaredName(s);
+    const name = declaredName(t, s);
     if (!name) continue;
     const start = s.getStart(sf, true);
     rest += doc.slice(from, start);

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { openSqlite, pageCursor } from '@quack/sdk';
+import { openSqlite, pageCursor, prepareCache } from '@quack/sdk';
 import type {
   CursorPage,
   InterestProfile,
@@ -153,6 +153,8 @@ create table if not exists items (
 );
 create index if not exists idx_items_principal on items (principal, disposition, sort_ts desc, id desc);
 create index if not exists idx_items_report on items (principal, report_id);
+create index if not exists idx_items_source on items (principal, source_id, disposition);
+create index if not exists idx_items_feedback on items (principal, updated_at desc) where feedback != 'none';
 
 create table if not exists mutes (
   id text primary key,
@@ -313,6 +315,18 @@ export type IdempotencyRecord = {
 /** Opens and initializes the News Report SQLite database. */
 export function openNewsDb(dbPath: string) {
   const db = openSqlite(dbPath, SCHEMA);
+  const stmt = prepareCache(db);
+  const inTx = <T>(fn: () => T): T => {
+    db.exec('begin immediate');
+    try {
+      const out = fn();
+      db.exec('commit');
+      return out;
+    } catch (err) {
+      if (db.isTransaction) db.exec('rollback');
+      throw err;
+    }
+  };
 
   const SOURCE_SELECT = `select s.*, (select count(*) from items i where i.principal = s.principal and i.source_id = s.id and i.disposition = 'curated') as item_count from sources s`;
 
@@ -420,22 +434,25 @@ export function openNewsDb(dbPath: string) {
   }
 
   function stageCandidates(principal: string, source: Source, candidates: RawCandidate[], nowIso: string): { newCount: number; duplicateCount: number } {
-    const stmt = db.prepare(`insert or ignore into staged_candidates
+    if (!candidates.length) return { newCount: 0, duplicateCount: 0 };
+    const ins = stmt(`insert or ignore into staged_candidates
       (id, principal, source_id, source_kind, source_name, source_item_id, dedupe_key, title, url, canonical_url, summary, author, version, published_at, discovered_at)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    let newCount = 0;
-    let duplicateCount = 0;
-    for (const c of candidates) {
-      const key = candidateDedupeKey(source.id, c);
-      const res = stmt.run(
-        `cand_${randomUUID().slice(0, 12)}`, principal, source.id, source.kind, source.name,
-        c.sourceItemId, key, c.title, c.url, c.canonicalUrl ?? null, c.summary ?? null,
-        c.author ?? null, c.version ?? null, c.publishedAt ?? null, nowIso,
-      );
-      if (res.changes > 0) newCount++;
-      else duplicateCount++;
-    }
-    return { newCount, duplicateCount };
+    return inTx(() => {
+      let newCount = 0;
+      let duplicateCount = 0;
+      for (const c of candidates) {
+        const key = candidateDedupeKey(source.id, c);
+        const res = ins.run(
+          `cand_${randomUUID().slice(0, 12)}`, principal, source.id, source.kind, source.name,
+          c.sourceItemId, key, c.title, c.url, c.canonicalUrl ?? null, c.summary ?? null,
+          c.author ?? null, c.version ?? null, c.publishedAt ?? null, nowIso,
+        );
+        if (res.changes > 0) newCount++;
+        else duplicateCount++;
+      }
+      return { newCount, duplicateCount };
+    });
   }
 
   function claimUnconsumedCandidates(principal: string, runId: string, sourceIds?: string[]): StagedCandidate[] {
@@ -469,8 +486,9 @@ export function openNewsDb(dbPath: string) {
   }
 
   function releaseClaimedCandidates(principal: string, ids: string[], runId: string): void {
-    const stmt = db.prepare('update staged_candidates set consumed_run_id = null where id = ? and principal = ? and consumed_run_id = ?');
-    for (const id of ids) stmt.run(id, principal, runId);
+    if (!ids.length) return;
+    const upd = stmt('update staged_candidates set consumed_run_id = null where id = ? and principal = ? and consumed_run_id = ?');
+    inTx(() => { for (const id of ids) upd.run(id, principal, runId); });
   }
 
   function createRun(principal: string, opts: { triggeredBy: RunTrigger; automationId?: string | null; sourceIds: string[]; nowIso: string }): Run {
@@ -551,17 +569,20 @@ export function openNewsDb(dbPath: string) {
   }
 
   function insertItems(principal: string, records: NewItemRecord[], nowIso: string): void {
-    const stmt = db.prepare(`insert into items
+    if (!records.length) return;
+    const ins = stmt(`insert into items
       (id, principal, disposition, state, saved, category_id, title, summary, why_it_matters, skip_rationale, url, canonical_url, source_id, source_kind, source_name, author, version, merged_from_json, relevance_score, report_id, run_id, published_at, discovered_at, feedback, created_at, updated_at, sort_ts)
       values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
-    for (const r of records) {
-      stmt.run(
-        r.id, principal, r.disposition, r.state, r.saved ? 1 : 0, r.categoryId, r.title, r.summary,
-        r.whyItMatters, r.skipRationale, r.url, r.canonicalUrl, r.sourceId, r.sourceKind, r.sourceName,
-        r.author, r.version, JSON.stringify(r.mergedFrom), r.relevanceScore, r.reportId, r.runId,
-        r.publishedAt, r.discoveredAt, r.feedback, nowIso, nowIso, r.publishedAt ?? r.discoveredAt,
-      );
-    }
+    inTx(() => {
+      for (const r of records) {
+        ins.run(
+          r.id, principal, r.disposition, r.state, r.saved ? 1 : 0, r.categoryId, r.title, r.summary,
+          r.whyItMatters, r.skipRationale, r.url, r.canonicalUrl, r.sourceId, r.sourceKind, r.sourceName,
+          r.author, r.version, JSON.stringify(r.mergedFrom), r.relevanceScore, r.reportId, r.runId,
+          r.publishedAt, r.discoveredAt, r.feedback, nowIso, nowIso, r.publishedAt ?? r.discoveredAt,
+        );
+      }
+    });
   }
 
   function getItem(principal: string, id: string): Item | undefined {

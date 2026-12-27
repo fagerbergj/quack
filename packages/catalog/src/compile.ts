@@ -77,20 +77,24 @@ function text(d: QueryDialect, table: Table, alias: string, n: Text): Fragment {
 
 const join = (parts: Fragment[], op: 'and' | 'or'): Fragment => ({ sql: `(${parts.map((p) => p.sql).join(` ${op} `)})`, params: parts.flatMap((p) => p.params) });
 
-/** The WHERE fragment of one list; every leaf is coalesced to false, so NOT keeps rows whose field is absent. */
-export function compileWhere(d: QueryDialect, table: Table, alias: string, n: Ast): Fragment {
+/** The WHERE fragment of one list; leaves inside NOT are coalesced to false so NOT keeps rows whose field is absent, while positive predicates stay index-seekable. */
+export function compileWhere(d: QueryDialect, table: Table, alias: string, n: Ast, underNot = false): Fragment {
   switch (n.kind) {
     case 'all': return { sql: '1 = 1', params: [] };
-    case 'and': case 'or': return n.terms.length ? join(n.terms.map((t) => compileWhere(d, table, alias, t)), n.kind) : { sql: '1 = 1', params: [] };
+    case 'and': case 'or': return n.terms.length ? join(n.terms.map((t) => compileWhere(d, table, alias, t, underNot)), n.kind) : { sql: '1 = 1', params: [] };
     case 'not': {
-      const inner = compileWhere(d, table, alias, n.term);
+      const inner = compileWhere(d, table, alias, n.term, true);
       return { sql: `not (${inner.sql})`, params: inner.params };
     }
-    case 'text': return wrap(d, text(d, table, alias, n));
+    case 'text': {
+      const f = text(d, table, alias, n);
+      return underNot ? wrap(d, f) : f;
+    }
   }
   const col = COLUMNS[table][n.field];
   if (!col) throw new Error(`catalog: ${table} has no field ${n.field}; the core validates fields, so this is a core bug`);
-  return wrap(d, leaf(d, `${alias}.${col}`, n));
+  const f = leaf(d, `${alias}.${col}`, n);
+  return underNot ? wrap(d, f) : f;
 }
 
 const wrap = (d: QueryDialect, f: Fragment): Fragment => ({ sql: `coalesce((${f.sql}), ${d.FALSE})`, params: f.params });

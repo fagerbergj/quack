@@ -125,6 +125,10 @@ CREATE TABLE IF NOT EXISTS trials (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_trials_run ON trials(run_id, repeat_index, case_id);
+CREATE INDEX IF NOT EXISTS idx_trials_status_run ON trials(status, run_id);
+CREATE INDEX IF NOT EXISTS idx_runs_status_created ON runs(status, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_suite_created ON runs(suite_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_dataset_created ON runs(dataset_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS comparisons (
   id TEXT PRIMARY KEY,
   baseline_run_id TEXT NOT NULL,
@@ -132,6 +136,7 @@ CREATE TABLE IF NOT EXISTS comparisons (
   body_json TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_comparisons_created ON comparisons(created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS ab_preferences (
   id TEXT PRIMARY KEY,
   dataset_id TEXT NOT NULL,
@@ -312,6 +317,10 @@ export function initEvalDb(db: DatabaseSync): void {
   applyColumnMigrations(db, 'ab_preferences', AB_PREF_MIGRATIONS);
   applyColumnMigrations(db, 'ab_blind_pairs', BLIND_PAIR_MIGRATIONS);
   applyColumnMigrations(db, 'runs', [['matrix_id', 'TEXT']]);
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_runs_matrix ON runs(matrix_id);
+    CREATE INDEX IF NOT EXISTS idx_ab_prefs_source ON ab_preferences(source, created_at DESC);
+  `);
   db.exec(`INSERT OR IGNORE INTO model_rate_history (id, model_key, provider, model_id, rates_json, effective_from, created_at)
     SELECT 'mig_' || model_key || '_' || updated_at, model_key, provider, model_id, rates_json, updated_at, updated_at
     FROM model_rates WHERE model_key NOT IN (SELECT DISTINCT model_key FROM model_rate_history)`);

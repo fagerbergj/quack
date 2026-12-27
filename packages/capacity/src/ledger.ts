@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
-import { openSqlite, safeEqual } from '@quack/sdk';
+import type { DatabaseSync, StatementSync } from 'node:sqlite';
+import { openSqlite, prepareCache, safeEqual } from '@quack/sdk';
 import { resolveCapacityBucket } from './limits.ts';
 
 /** Thrown when a caller supplies an `X-Lease-Token` that does not match the active lease. */
@@ -34,6 +34,7 @@ const newToken = () => randomBytes(24).toString('base64url');
 // so a crashed holder frees its place by the clock alone and no timer runs in the service.
 export class LeaseLedger {
   readonly #db: DatabaseSync;
+  readonly #stmt: (sql: string) => StatementSync;
   readonly #config: LedgerConfig;
   readonly #waiters = new Set<Waiter>();
   // Per endpoint with waiters, the timer that wakes them at the next row's expiry: no request would notice it otherwise.
@@ -44,9 +45,24 @@ export class LeaseLedger {
     this.#db = openSqlite(config.dbPath, `
       CREATE TABLE IF NOT EXISTS entries (seq INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL, holder TEXT NOT NULL, state TEXT NOT NULL, since INTEGER NOT NULL, expires INTEGER NOT NULL, token TEXT, UNIQUE (endpoint, holder));
       CREATE TABLE IF NOT EXISTS waits (endpoint TEXT NOT NULL, holder TEXT NOT NULL, queued INTEGER NOT NULL, granted INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS idx_waits_endpoint ON waits(endpoint);
     `);
     const cols = this.#db.prepare('PRAGMA table_info(entries)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'token')) this.#db.exec('ALTER TABLE entries ADD COLUMN token TEXT');
+    this.#stmt = prepareCache(this.#db);
+  }
+
+  #tx<T>(fn: () => T): T {
+    if (this.#db.isTransaction) return fn();
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const out = fn();
+      this.#db.exec('COMMIT');
+      return out;
+    } catch (err) {
+      if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   close() {
@@ -62,29 +78,31 @@ export class LeaseLedger {
   gated = (endpoint: string) => this.#bucket(endpoint) !== undefined;
 
   #sweep(endpoint: string) {
-    // A held acquire's open request is its heartbeat, so its place never lapses while it waits.
-    for (const w of this.#waiters) if (w.endpoint === endpoint) this.#touch(endpoint, w.holder);
-    const now = this.#config.now();
-    this.#db.prepare('DELETE FROM entries WHERE endpoint = ? AND expires <= ?').run(endpoint, now);
-    const held = (this.#db.prepare("SELECT COUNT(*) AS n FROM entries WHERE endpoint = ? AND state = 'held'").get(endpoint) as { n: number }).n;
-    const free = (this.#config.capacity[endpoint] ?? 0) - held;
-    if (free <= 0) return;
-    const next = this.#db.prepare("SELECT holder, since FROM entries WHERE endpoint = ? AND state = 'waiting' ORDER BY seq LIMIT ?").all(endpoint, free) as Array<{ holder: string; since: number }>;
-    const promoteStmt = this.#db.prepare("UPDATE entries SET state = 'held', expires = ? WHERE endpoint = ? AND holder = ?");
-    const waitStmt = this.#db.prepare('INSERT INTO waits (endpoint, holder, queued, granted) VALUES (?, ?, ?, ?)');
-    for (const w of next) {
-      promoteStmt.run(now + this.#config.ttlMs, endpoint, w.holder);
-      waitStmt.run(endpoint, w.holder, w.since, now);
-    }
-    if (next.length) this.#db.prepare('DELETE FROM waits WHERE endpoint = ? AND rowid NOT IN (SELECT rowid FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?)').run(endpoint, endpoint, WAIT_HISTORY);
+    this.#tx(() => {
+      // A held acquire's open request is its heartbeat, so its place never lapses while it waits.
+      for (const w of this.#waiters) if (w.endpoint === endpoint) this.#touch(endpoint, w.holder);
+      const now = this.#config.now();
+      this.#stmt('DELETE FROM entries WHERE endpoint = ? AND expires <= ?').run(endpoint, now);
+      const held = (this.#stmt("SELECT COUNT(*) AS n FROM entries WHERE endpoint = ? AND state = 'held'").get(endpoint) as { n: number }).n;
+      const free = (this.#config.capacity[endpoint] ?? 0) - held;
+      if (free <= 0) return;
+      const next = this.#stmt("SELECT holder, since FROM entries WHERE endpoint = ? AND state = 'waiting' ORDER BY seq LIMIT ?").all(endpoint, free) as Array<{ holder: string; since: number }>;
+      const promoteStmt = this.#stmt("UPDATE entries SET state = 'held', expires = ? WHERE endpoint = ? AND holder = ?");
+      const waitStmt = this.#stmt('INSERT INTO waits (endpoint, holder, queued, granted) VALUES (?, ?, ?, ?)');
+      for (const w of next) {
+        promoteStmt.run(now + this.#config.ttlMs, endpoint, w.holder);
+        waitStmt.run(endpoint, w.holder, w.since, now);
+      }
+      if (next.length) this.#stmt('DELETE FROM waits WHERE endpoint = ? AND rowid NOT IN (SELECT rowid FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?)').run(endpoint, endpoint, WAIT_HISTORY);
+    });
   }
 
   #get(endpoint: string, holder: string) {
-    return this.#db.prepare('SELECT * FROM entries WHERE endpoint = ? AND holder = ?').get(endpoint, holder) as Entry | undefined;
+    return this.#stmt('SELECT * FROM entries WHERE endpoint = ? AND holder = ?').get(endpoint, holder) as Entry | undefined;
   }
 
   #touch(endpoint: string, holder: string) {
-    this.#db.prepare('UPDATE entries SET expires = ? WHERE endpoint = ? AND holder = ?').run(this.#config.now() + this.#config.ttlMs, endpoint, holder);
+    this.#stmt('UPDATE entries SET expires = ? WHERE endpoint = ? AND holder = ?').run(this.#config.now() + this.#config.ttlMs, endpoint, holder);
   }
 
   #view(endpoint: string, e: Entry, withToken = false): Lease {
@@ -113,17 +131,19 @@ export class LeaseLedger {
   acquire(endpoint: string, holder: string): Lease {
     const key = this.#bucket(endpoint);
     if (!key) return { state: 'granted' };
-    this.#sweep(key);
-    const existing = this.#get(key, holder);
-    if (existing) {
-      this.#touch(key, holder);
-      if (!existing.token) this.#db.prepare('UPDATE entries SET token = ? WHERE endpoint = ? AND holder = ?').run(newToken(), key, holder);
-    } else {
-      const now = this.#config.now();
-      this.#db.prepare("INSERT INTO entries (endpoint, holder, state, since, expires, token) VALUES (?, ?, 'waiting', ?, ?, ?)").run(key, holder, now, now + this.#config.ttlMs, newToken());
-    }
-    this.#sweep(key);
-    const lease = this.#view(key, this.#get(key, holder)!, true);
+    const lease = this.#tx(() => {
+      this.#sweep(key);
+      const existing = this.#get(key, holder);
+      if (existing) {
+        this.#touch(key, holder);
+        if (!existing.token) this.#stmt('UPDATE entries SET token = ? WHERE endpoint = ? AND holder = ?').run(newToken(), key, holder);
+      } else {
+        const now = this.#config.now();
+        this.#stmt("INSERT INTO entries (endpoint, holder, state, since, expires, token) VALUES (?, ?, 'waiting', ?, ?, ?)").run(key, holder, now, now + this.#config.ttlMs, newToken());
+        this.#sweep(key);
+      }
+      return this.#view(key, this.#get(key, holder)!, true);
+    });
     this.#settle(key);
     return lease;
   }
@@ -170,14 +190,16 @@ export class LeaseLedger {
   release(endpoint: string, holder: string, token?: string) {
     const key = this.#bucket(endpoint);
     if (!key) return;
-    if (token !== undefined) {
+    this.#tx(() => {
+      if (token !== undefined) {
+        this.#sweep(key);
+        const e = this.#get(key, holder);
+        if (!e) return;
+        this.#verifyToken(e, token);
+      }
+      this.#stmt('DELETE FROM entries WHERE endpoint = ? AND holder = ?').run(key, holder);
       this.#sweep(key);
-      const e = this.#get(key, holder);
-      if (!e) { this.#settle(key); return; }
-      this.#verifyToken(e, token);
-    }
-    this.#db.prepare('DELETE FROM entries WHERE endpoint = ? AND holder = ?').run(key, holder);
-    this.#sweep(key);
+    });
     this.#settle(key);
   }
 
@@ -195,7 +217,7 @@ export class LeaseLedger {
     this.#expiry.get(endpoint)?.();
     this.#expiry.delete(endpoint);
     if (![...this.#waiters].some((w) => w.endpoint === endpoint)) return;
-    const { at } = this.#db.prepare('SELECT MIN(expires) AS at FROM entries WHERE endpoint = ?').get(endpoint) as { at: number | null };
+    const { at } = this.#stmt('SELECT MIN(expires) AS at FROM entries WHERE endpoint = ?').get(endpoint) as { at: number | null };
     if (at === null) return;
     this.#expiry.set(endpoint, this.#config.setTimer(() => (this.#expiry.delete(endpoint), this.#sweep(endpoint), this.#settle(endpoint)), Math.max(0, at - this.#config.now())));
   }
@@ -211,8 +233,8 @@ export class LeaseLedger {
     const key = this.#bucket(endpoint);
     if (!key) return undefined;
     this.#sweep(key);
-    const rows = this.#db.prepare('SELECT holder, state FROM entries WHERE endpoint = ? ORDER BY seq').all(key) as Array<{ holder: string; state: string }>;
-    const waits = this.#db.prepare('SELECT holder, granted - queued AS ms FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?').all(key, WAIT_HISTORY) as Array<{ holder: string; ms: number }>;
+    const rows = this.#stmt('SELECT holder, state FROM entries WHERE endpoint = ? ORDER BY seq').all(key) as Array<{ holder: string; state: string }>;
+    const waits = this.#stmt('SELECT holder, granted - queued AS ms FROM waits WHERE endpoint = ? ORDER BY rowid DESC LIMIT ?').all(key, WAIT_HISTORY) as Array<{ holder: string; ms: number }>;
     return { endpoint: key, capacity: this.#config.capacity[key]!, held: rows.filter((r) => r.state === 'held').map((r) => r.holder), waiting: rows.filter((r) => r.state === 'waiting').map((r) => r.holder), waits };
   }
 }

@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazyPick } from '../extension.ts';
 import { Badge, Button, Card, PageHeader, SearchBar, Select } from '../ui/index.ts';
 import { errMsg, getConfig, type ConfigCategory, type ConfigSnapshot } from './api.ts';
-import { ExtensionsSection } from './ExtensionsSection.tsx';
 import { GeneralSection } from './GeneralSection.tsx';
-import { OnboardingWizard } from './OnboardingWizard.tsx';
-import { PermissionsSection } from './PermissionsSection.tsx';
-import { ProvidersSection } from './ProvidersSection.tsx';
-import { SecretsSection } from './SecretsSection.tsx';
-import { SystemSection } from './SystemSection.tsx';
+
+const ExtensionsSection = lazyPick(() => import('./ExtensionsSection.tsx'), 'ExtensionsSection');
+const OnboardingWizard = lazyPick(() => import('./OnboardingWizard.tsx'), 'OnboardingWizard');
+const PermissionsSection = lazyPick(() => import('./PermissionsSection.tsx'), 'PermissionsSection');
+const ProvidersSection = lazyPick(() => import('./ProvidersSection.tsx'), 'ProvidersSection');
+const SecretsSection = lazyPick(() => import('./SecretsSection.tsx'), 'SecretsSection');
+const SystemSection = lazyPick(() => import('./SystemSection.tsx'), 'SystemSection');
 
 type CategoryMeta = { id: ConfigCategory; label: string };
 
@@ -365,15 +367,17 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
 
   if (snapshot.onboardingNeeded || manualWizard) {
     return (
-      <OnboardingWizard
-        snapshot={snapshot}
-        onSnapshot={setSnapshot}
-        onCancel={manualWizard && !snapshot.onboardingNeeded ? () => setManualWizard(false) : undefined}
-        onComplete={() => {
-          setManualWizard(false);
-          onOnboardingComplete?.();
-        }}
-      />
+      <Suspense fallback={null}>
+        <OnboardingWizard
+          snapshot={snapshot}
+          onSnapshot={setSnapshot}
+          onCancel={manualWizard && !snapshot.onboardingNeeded ? () => setManualWizard(false) : undefined}
+          onComplete={() => {
+            setManualWizard(false);
+            onOnboardingComplete?.();
+          }}
+        />
+      </Suspense>
     );
   }
 
@@ -422,18 +426,20 @@ export function SettingsPage({ initialHash, onOnboardingComplete }: Props) {
         </nav>
 
         <div className="min-w-0">
-          <SettingsContent
-            category={category}
-            snapshot={snapshot}
-            focusedExt={focusedExt}
-            focusedProvider={focusedProvider}
-            highlightField={highlightField}
-            refreshing={refreshing}
-            onSnapshot={setSnapshot}
-            onFocusExt={(name) => navigate('extensions', { extension: name })}
-            onRefresh={() => void refreshConfig()}
-            onOpenWizard={() => setManualWizard(true)}
-          />
+          <Suspense fallback={null}>
+            <SettingsContent
+              category={category}
+              snapshot={snapshot}
+              focusedExt={focusedExt}
+              focusedProvider={focusedProvider}
+              highlightField={highlightField}
+              refreshing={refreshing}
+              onSnapshot={setSnapshot}
+              onFocusExt={(name) => navigate('extensions', { extension: name })}
+              onRefresh={() => void refreshConfig()}
+              onOpenWizard={() => setManualWizard(true)}
+            />
+          </Suspense>
         </div>
       </div>
     </div>

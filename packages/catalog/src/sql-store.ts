@@ -100,10 +100,13 @@ export function sqlStore(driver: Driver, opts: { currency: string }): SessionCat
   const setState = (sql: Sql, key: string, state: SessionState) => sql.run('update catalog_sessions set state = ? where key = ?', [state, key]);
   const refreshText = (sql: Sql, key: string) => sql.all('select title, last_message from catalog_sessions where key = ?', [key])
     .then(([r]) => sql.run('update catalog_sessions set fts_text = ? where key = ?', [ftsText(opt(r!.title) as string, key, opt(r!.last_message) as string), key]));
-  const recount = (sql: Sql, key: string) => sql.run(
-    `update catalog_sessions set pending_asks = (select count(*) from catalog_asks a where a.session = ? and a.state = 'pending'),
-       checking_asks = (select count(*) from catalog_asks a where a.session = ? and a.state = 'checking'),
-       oldest_ask_at = (select min(a.created_at) from catalog_asks a where a.session = ? and a.state = 'pending') where key = ?`, [key, key, key, key]);
+  const recount = (sql: Sql, key: string) => sql.all(
+    `select count(case when state = 'pending' then 1 end) as p, count(case when state = 'checking' then 1 end) as c,
+       min(case when state = 'pending' then created_at end) as o from catalog_asks where session = ?`, [key],
+  ).then(([r]) => sql.run(
+    'update catalog_sessions set pending_asks = ?, checking_asks = ?, oldest_ask_at = ? where key = ?',
+    [Number(r?.p ?? 0), Number(r?.c ?? 0), r?.o != null ? Number(r.o) : null, key],
+  ));
 
   async function move(sql: Sql, row: Row, to: SessionState, repeat: boolean, rule = nextState) {
     const from = row.state as SessionState;
@@ -341,3 +344,9 @@ export const FTS_TABLES = ['sessions', 'asks', 'artifacts'] as const;
 
 /** Migration 2: the count of asks whose answer is being checked. */
 export const CHECKING_ASKS = (int: string) => `alter table catalog_sessions add column checking_asks ${int} not null default 0`;
+
+/** Migration 3: composite indexes for filtered session lists by state or agent. */
+export const SESSION_FILTER_INDEXES = `
+  create index if not exists catalog_sessions_state_activity on catalog_sessions (state, last_activity desc, key);
+  create index if not exists catalog_sessions_agent_activity on catalog_sessions (agent, last_activity desc, key)
+`;

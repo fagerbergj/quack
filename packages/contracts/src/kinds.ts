@@ -1,10 +1,9 @@
 import { readFileSync } from 'node:fs';
-import Parsers from '@stoplight/spectral-parsers';
 import { jsonSchemaDefinitions, openApiDefinitions, typeScriptDefinitions, type Definition } from './definitions.ts';
 import { schemaBreaks } from './json-schema-diff.ts';
 import { lintJsonSchema } from './json-schema-rules.ts';
 import { breakingChanges, type Break } from './oasdiff.ts';
-import { lintOpenApi, type Finding } from './rest-rules.ts';
+import { getSpectralParsers, lintOpenApi, type Finding } from './rest-rules.ts';
 import type { ContractSpec } from './spec.ts';
 import { typeScriptBreaks } from './typescript-diff.ts';
 import { lintTypeScript } from './typescript-rules.ts';
@@ -29,7 +28,7 @@ export const restKind: ContractKind = {
   name: 'rest',
   skill: readFileSync(new URL('../skills/rest.md', import.meta.url), 'utf8'),
   // YAML is a superset of JSON, so one parser reads both.
-  extract: (source) => Parsers.Yaml.parse(source).data,
+  extract: (source) => getSpectralParsers().Yaml.parse(source).data,
   check: lintOpenApi,
   diff: breakingChanges,
   definitions: openApiDefinitions,
@@ -39,7 +38,7 @@ export const restKind: ContractKind = {
 export const jsonSchemaKind: ContractKind = {
   name: 'json-schema',
   skill: readFileSync(new URL('../skills/json-schema.md', import.meta.url), 'utf8'),
-  extract: (source) => Parsers.Yaml.parse(source).data,
+  extract: (source) => getSpectralParsers().Yaml.parse(source).data,
   check: lintJsonSchema,
   diff: schemaBreaks,
   definitions: jsonSchemaDefinitions,

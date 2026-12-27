@@ -208,7 +208,7 @@ describe('NewsPage', () => {
 
     // Switch to Sources tab, edit existing source via ActionMenu and verify unexposed fields (includePrereleases, limit, both) are preserved.
     fireEvent.click(screen.getByRole('tab', { name: /Sources/i }));
-    expect(screen.getByText('Engine releases')).toBeInTheDocument();
+    expect(await screen.findByText('Engine releases')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Actions for Engine releases' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Edit' }));
     fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Engine releases renamed' } });
@@ -229,14 +229,14 @@ describe('NewsPage', () => {
 
     // Switch to Interests tab and add an exclusion.
     fireEvent.click(screen.getByRole('tab', { name: 'Interests' }));
-    expect(screen.getByText('Prefer releases with changelogs')).toBeInTheDocument();
+    expect(await screen.findByText('Prefer releases with changelogs')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('New exclusion'), { target: { value: 'Crypto hype' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Add' })[1]!);
     await waitFor(() => expect(screen.getByText('Crypto hype')).toBeInTheDocument());
 
     // Switch to Runs tab and verify Automations link + open run report.
     fireEvent.click(screen.getByRole('tab', { name: 'Runs' }));
-    expect(screen.getByRole('link', { name: /Manage in Automations/i })).toHaveAttribute('href', '#/automations');
+    expect(await screen.findByRole('link', { name: /Manage in Automations/i })).toHaveAttribute('href', '#/automations');
   });
 });
 

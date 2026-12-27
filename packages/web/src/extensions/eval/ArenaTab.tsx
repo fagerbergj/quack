@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Badge, Button, Card, EmptyState, FilterButton, Select, ToggleChip } from '../../ui/index.ts';
 import {
   arenaNext,
@@ -371,7 +371,8 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   const [modality, setModality] = useState<Modality | ''>('');
   const [includeRetired, setIncludeRetired] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [pair, setPair] = useState<BlindPair | null>(null);
+  const [loaded, setLoaded] = useState<{ pair: BlindPair | null; focus: ReturnType<typeof extractArenaFocus> }>({ pair: null, focus: { hasFocus: false } });
+  const { pair, focus } = loaded;
   const [loading, setLoading] = useState(true);
   const [score, setScore] = useState<number | null>(null);
   const [why, setWhy] = useState('');
@@ -385,11 +386,6 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
   const [sources, setSources] = useState<{ a?: string; b?: string }>({});
   const [reloadTick, setReloadTick] = useState(0);
 
-  const focus = useMemo(
-    () => (pair?.sideA && pair.sideB ? extractArenaFocus(pair.sideA.artifact, pair.sideB.artifact) : { hasFocus: false }),
-    [pair],
-  );
-
   const fetchNextPair = useCallback(() => arenaNext({
     sessionKey,
     ...(suiteId && { suiteId }),
@@ -402,14 +398,14 @@ export function ArenaTab({ suites, onVoted, onOpenTaste, onError }: {
     fetchNextPair()
       .then((next) => {
         if (!alive) return;
-        setPair(next);
+        const nextFocus = next.sideA && next.sideB ? extractArenaFocus(next.sideA.artifact, next.sideB.artifact) : { hasFocus: false };
+        setLoaded({ pair: next, focus: nextFocus });
+        setDisplayMode(nextFocus.hasFocus ? 'focus' : 'full');
         setReveal(null);
         setScore(null);
         setWhy('');
         setTags([]);
         setSources({});
-        const nextFocus = next.sideA && next.sideB ? extractArenaFocus(next.sideA.artifact, next.sideB.artifact) : { hasFocus: false };
-        setDisplayMode(nextFocus.hasFocus ? 'focus' : 'full');
         setLoading(false);
       })
       .catch((err) => {

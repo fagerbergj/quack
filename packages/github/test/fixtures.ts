@@ -48,7 +48,7 @@ async function buildRemote(base: Record<string, string>, change: Record<string, 
 /** A local "github.com": bare acme/widgets.git with main and refs/pull/7/head; by default the PR changes app.ts line 1. */
 export async function remotes(base: Record<string, string> = DEFAULT_BASE, change: Record<string, string> = DEFAULT_HEAD) {
   if (base === DEFAULT_BASE && change === DEFAULT_HEAD) {
-    defaultRemoteTemplate ??= buildRemote(DEFAULT_BASE, DEFAULT_HEAD);
+    defaultRemoteTemplate ??= buildRemote(DEFAULT_BASE, DEFAULT_HEAD).catch((err) => { defaultRemoteTemplate = undefined; throw err; });
     const tpl = await defaultRemoteTemplate;
     const root = await tmp();
     await cp(tpl.root, root, { recursive: true });

@@ -320,7 +320,7 @@ function collectPairCases(
   return out;
 }
 
-function buildEligiblePairs(store: EvalStore, filter: ArenaFilter, activeModels?: Set<string>): { allPairs: CandidatePair[]; votedKeys: Set<string>; humanPrefs: AbPreference[] } {
+function buildEligiblePairs(store: EvalStore, filter: ArenaFilter, activeModels?: Set<string>): { runs: EvalRun[]; allPairs: CandidatePair[]; votedKeys: Set<string>; humanPrefs: AbPreference[] } {
   const { runs, allowSameModel } = selectCandidateRuns(store, filter, activeModels);
   const byDataset = new Map<string, EvalRun[]>();
   for (const r of runs) byDataset.set(r.datasetId, [...(byDataset.get(r.datasetId) ?? []), r]);
@@ -344,7 +344,7 @@ function buildEligiblePairs(store: EvalStore, filter: ArenaFilter, activeModels?
       }
     }
   }
-  return { allPairs, votedKeys, humanPrefs };
+  return { runs, allPairs, votedKeys, humanPrefs };
 }
 
 function summarizeVoteMetrics(prefs: AbPreference[]) {
@@ -614,14 +614,14 @@ async function pickMostDivergentPair(
 /** Selects the next high-information blind Arena pair and mints an opaque expiring pairToken. */
 export async function nextArenaPair(ctx: ArenaContext, filter: ArenaFilter = {}): Promise<BlindPair> {
   const activeModels = await resolveActiveModels(ctx, filter);
-  const { allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter, activeModels);
+  const { runs, allPairs, votedKeys, humanPrefs } = buildEligiblePairs(ctx.store, filter, activeModels);
   const skips = filter.sessionKey ? ctx.store.listArenaSkips(filter.sessionKey) : new Set<string>();
   const unvoted = allPairs.filter((p) => !votedKeys.has(p.pairKey));
   const progress = progressFromPairs(ctx, filter, allPairs, votedKeys, humanPrefs);
   if (!unvoted.length) return { exhausted: true, progress };
 
   const runModel = new Map<string, string>();
-  for (const r of ctx.store.listRuns({ limit: 500 })) runModel.set(r.id, primaryModelKey(r.subject));
+  for (const r of runs) runModel.set(r.id, primaryModelKey(r.subject));
   const { picked, loaded1, loaded2 } = await pickMostDivergentPair(ctx, unvoted, skips, humanPrefs, runModel);
   const swapped = ctx.coinFlip ? ctx.coinFlip() : randomInt(2) === 1;
   const posA = swapped ? { run: picked.run2, trial: picked.trial2, loaded: loaded2 } : { run: picked.run1, trial: picked.trial1, loaded: loaded1 };

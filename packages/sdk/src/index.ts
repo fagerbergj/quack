@@ -14,7 +14,7 @@ export { matchesEventPattern, minTrust, resolveWorkflowBundle, workflowBundles, 
 export { duplicateTargetProblems, loadAgentBundles, resolveTargetBundle, type AgentBundleRecord, type ResolvedBundleTarget, type TargetAgentLike } from './bundles.ts';
 export { appEndpoint, evalHttpService, HttpError, primeSessionEndpoint, invocationRequest, methodNotAllowed, safeDecode, safeEqual, sendError, sendProblem, serviceHttp, inProcessFetch, serveApp, submitToSession, tooLarge, sessionCallOf, SESSION_CALL_HEADER, type SessionSubmission } from './http.ts';
 export { IdempotencyCache, idempotencyKeyOf, ifMatchFails, replayIdempotent, sendIdempotencyConflict, wantsAsync, weakEtag, type CachedIdempotentResponse, type IdempotencyCacheOptions, type IdempotencyLookup } from './http-preconditions.ts';
-export { openSqlite } from './sqlite.ts';
+export { openSqlite, prepareCache } from './sqlite.ts';
 export { checkedSettings, extensionDbPath, extensionEntry, readDeploymentFile, storeFor, type DeploymentFile, type ExtensionEntry, type StoreChoice, type StoreEntry } from './extensions.ts';
 export { PageError, pageCursor } from './page.ts';
 export { isPlanningSessionKey, isSessionKey, SESSION_KEY } from './session-key.ts';

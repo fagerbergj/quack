@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { listTargets } from '../../api.ts';
+import { lazyPick } from '../../extension.ts';
 import type { Row } from '../../sessions.ts';
 import { ActionMenu, MenuDivider, MenuItem, Section, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
@@ -17,17 +18,18 @@ import {
   type EvalRun,
   type EvalSuite,
 } from './api.ts';
-import { ArenaTab } from './ArenaTab.tsx';
 import { BaselineProgressBar, BaselineRefreshModal } from './BaselineRefreshModal.tsx';
-import { DashboardTab } from './DashboardTab.tsx';
-import { DatasetsTab } from './DatasetsTab.tsx';
 import { LeaderboardTab } from './LeaderboardTab.tsx';
-import { RatesTab } from './RatesTab.tsx';
 import { ActiveComparison, LaunchForm, RunListCard, useRunActions, useWatchActiveRun } from './RunList.tsx';
-import { RunsTab } from './RunsTab.tsx';
 import { CreateSuiteForm, MatrixLauncher, SuiteScorecard } from './SuitesTab.tsx';
-import { SuiteView } from './SuiteView.tsx';
-import { TasteProfileTab } from './TasteProfileTab.tsx';
+
+const ArenaTab = lazyPick(() => import('./ArenaTab.tsx'), 'ArenaTab');
+const DashboardTab = lazyPick(() => import('./DashboardTab.tsx'), 'DashboardTab');
+const DatasetsTab = lazyPick(() => import('./DatasetsTab.tsx'), 'DatasetsTab');
+const RatesTab = lazyPick(() => import('./RatesTab.tsx'), 'RatesTab');
+const RunsTab = lazyPick(() => import('./RunsTab.tsx'), 'RunsTab');
+const SuiteView = lazyPick(() => import('./SuiteView.tsx'), 'SuiteView');
+const TasteProfileTab = lazyPick(() => import('./TasteProfileTab.tsx'), 'TasteProfileTab');
 
 type TopTab = 'leaderboard' | 'arena' | 'taste' | 'suites' | 'dashboards';
 
@@ -203,18 +205,20 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         onVoted={() => setBadgeTick((t) => t + 1)} onTasteStale={setTasteStale} setError={setError}
       />
 
-      <BaselineRefreshModal
-        key={baselineModal.suiteId ?? 'all'}
-        open={baselineModal.open}
-        initialSuiteId={baselineModal.suiteId}
-        models={data.models}
-        suites={data.suites}
-        datasets={data.datasets}
-        runs={data.runs}
-        onStarted={(job) => { setBaselineJob(job); reload(); }}
-        onClose={() => setBaselineModal({ open: false })}
-        onError={setError}
-      />
+      {baselineModal.open && (
+        <BaselineRefreshModal
+          key={baselineModal.suiteId ?? 'all'}
+          open={baselineModal.open}
+          initialSuiteId={baselineModal.suiteId}
+          models={data.models}
+          suites={data.suites}
+          datasets={data.datasets}
+          runs={data.runs}
+          onStarted={(job) => { setBaselineJob(job); reload(); }}
+          onClose={() => setBaselineModal({ open: false })}
+          onError={setError}
+        />
+      )}
     </div>
   );
 }
@@ -263,7 +267,9 @@ export function Evals(_props: { rows: Row[] | undefined }) {
       {data && (
         <>
           <datalist id="eval-target-list">{data.targets.map((t) => <option key={t} value={t} />)}</datalist>
-          <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={go} />
+          <Suspense fallback={null}>
+            <EvalPage view={view} homeTab={homeTab} onHomeTab={(t) => (setActionError(''), setHomeTab(t))} data={data} reload={reload} setError={setActionError} onNavigate={go} />
+          </Suspense>
         </>
       )}
     </div>

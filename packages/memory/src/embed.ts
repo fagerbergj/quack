@@ -64,6 +64,25 @@ export function fromEmbeddingBlob(blob: Uint8Array): Float32Array {
   return new Float32Array(copy);
 }
 
+/** Returns a unit-length copy of `vec` (or all zeros if norm is 0) so cosine similarity reduces to a dot product. */
+export function normalizeVector(vec: Float32Array): Float32Array {
+  let normSq = 0;
+  for (let i = 0; i < vec.length; i++) normSq += vec[i]! * vec[i]!;
+  if (!normSq) return new Float32Array(vec.length);
+  const inv = 1 / Math.sqrt(normSq);
+  const out = new Float32Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i]! * inv;
+  return out;
+}
+
+/** Dot product between two unit-normalized Float32 vectors. */
+export function dotProduct(a: Float32Array, b: Float32Array): number {
+  const len = Math.min(a.length, b.length);
+  let dot = 0;
+  for (let i = 0; i < len; i++) dot += a[i]! * b[i]!;
+  return dot;
+}
+
 /** Cosine similarity between two equal-length Float32 vectors. */
 export function cosineSimilarity(a: Float32Array, b: Float32Array): number {
   const len = Math.min(a.length, b.length);

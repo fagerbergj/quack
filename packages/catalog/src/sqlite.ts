@@ -1,6 +1,6 @@
 import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import type { Param } from './compile.ts';
-import { CHECKING_ASKS, FTS_TABLES, sqlStore, tablesDdl, type Driver, type Sql } from './sql-store.ts';
+import { CHECKING_ASKS, FTS_TABLES, SESSION_FILTER_INDEXES, sqlStore, tablesDdl, type Driver, type Sql } from './sql-store.ts';
 import type { SessionCatalogStore } from './port.ts';
 
 // Append-only: a released migration is never edited. The applied count lives in user_version.
@@ -14,6 +14,7 @@ const MIGRATIONS = [
       insert into catalog_${t}_fts (rowid, fts_text) values (new.rowid, new.fts_text);
     end`)].join(';\n'),
   CHECKING_ASKS('integer'),
+  SESSION_FILTER_INDEXES,
 ];
 
 const REGEX_CACHE_MAX = 256;
@@ -21,7 +22,7 @@ const REGEX_CACHE_MAX = 256;
 /** The zero-configuration catalog: one SQLite file in the distributor's data dir. */
 export function sqliteCatalog(path: string, opts: { currency: string }): SessionCatalogStore {
   const db = new DatabaseSync(path);
-  db.exec('pragma journal_mode = wal; pragma busy_timeout = 5000');
+  db.exec('pragma journal_mode = wal; pragma synchronous = normal; pragma busy_timeout = 5000; pragma temp_store = memory; pragma cache_size = -16000; pragma mmap_size = 67108864');
   const patterns = new Map<string, RegExp>();
   // X REGEXP Y calls regexp(Y, X); dotAll matches PostgreSQL, where . also matches a newline.
   db.function('regexp', { deterministic: true }, (pattern, value) => {

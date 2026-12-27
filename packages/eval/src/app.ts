@@ -195,9 +195,13 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const suiteId = url.searchParams.get('suiteId') ?? undefined;
     const track = (url.searchParams.get('track') as EvalTrack | null) ?? undefined;
     const runs = store.listRuns({ datasetId, suiteId, track }).filter((r) => r.status === 'completed' || r.status === 'failed');
-    const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
+    const trialsByRun = store.listTrialSummariesByRuns(runs.map((r) => r.id));
     const caseTitles = new Map<string, string>();
+    const seenVersions = new Set<string>();
     for (const r of runs) {
+      const key = `${r.datasetId}@${r.datasetVersion}`;
+      if (seenVersions.has(key)) continue;
+      seenVersions.add(key);
       for (const c of store.getVersionCases(r.datasetId, r.datasetVersion)) caseTitles.set(c.hash, c.title);
     }
     const prefs = store.listPreferences({ datasetId });
@@ -238,9 +242,9 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
     const includeRetired = url.searchParams.get('includeRetired') === 'true' || Boolean(matrixId);
     const suites = store.listSuites();
     const runs = store.listRuns({ track: rawTrack, limit: 500 }).filter((r) => r.status === 'completed' || r.status === 'failed');
-    const trialsByRun = new Map(runs.map((r) => [r.id, store.listTrials(r.id)]));
+    const trialsByRun = store.listTrialSummariesByRuns(runs.map((r) => r.id));
     const prefs = store.listPreferences();
-    const latestVersionByDataset = new Map(store.listDatasets().map((d) => [d.id, Math.max(1, d.latestVersion)]));
+    const latestVersionByDataset = new Map([...store.listDatasetLatestVersions()].map(([id, v]) => [id, Math.max(1, v)]));
     const activeKeys = await listActiveModelKeys(rawTrack);
     const activeModels = activeKeys.length > 0 ? new Set(activeKeys) : undefined;
     return buildLeaderboard(suites, runs, trialsByRun, prefs, {

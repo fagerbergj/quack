@@ -1,13 +1,12 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { ToolExecutionApi } from '@earendil-works/pi-durable';
 import { createHash } from 'node:crypto';
-import ts from 'typescript-compiler';
 import { registerSelector, registerSplitter, type Chunk, type CodeResult, type Declaration, type Evidence, factsOf, type Inputs, type SplitDecl, type Rubric } from '@quack/judge';
 import { Approvals, Artifacts, sealedVersions, type Approval, type ArtifactsView, type RecordedSession, type SealedArtifact } from '@quack/sdk';
 import { approvedSpec } from './approval.ts';
 import type { Definition } from './definitions.ts';
 import { kinds } from './kinds.ts';
-import { exportsOf } from './typescript-rules.ts';
+import { exportsOf, getTs } from './typescript-rules.ts';
 import { safeClaims, unnamedBreaks } from './breaks.ts';
 import { FACT_LIMIT, type Fact } from './facts.ts';
 import { CONTRACT_KIND, parseSpec, type ContractSpec, type Intent } from './spec.ts';
@@ -21,7 +20,10 @@ export const guideAnchors = (skill: string) => new Set(guideRules(skill).keys())
 function pointerResolves(doc: unknown, pointer: string): boolean {
   if (pointer === '') return true;
   // A TypeScript document is source text; its pointer is "/" plus the name of an export.
-  if (typeof doc === 'string') return exportsOf(ts.createSourceFile('contract.d.ts', doc, ts.ScriptTarget.ES2022, true)).some((e) => `/${e.name}` === pointer);
+  if (typeof doc === 'string') {
+    const t = getTs();
+    return exportsOf(t.createSourceFile('contract.d.ts', doc, t.ScriptTarget.ES2022, true)).some((e) => `/${e.name}` === pointer);
+  }
   let at: unknown = doc;
   for (const raw of pointer.split('/').slice(1)) {
     const key = raw.replaceAll('~1', '/').replaceAll('~0', '~');

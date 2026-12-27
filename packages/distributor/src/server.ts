@@ -136,27 +136,30 @@ export function createDistributor(driver: HostDriver, opts: { idleMs?: number; w
     for (const key of marked) if (!running.has(key) && !stopping.has(key) && !wakeTimers.has(key)) retryWake(key, 'its process exited mid-run');
   }
 
+  async function sweepOne(key: string) {
+    try {
+      const pinged = await ping(key);
+      const { status, wake, waiting } = pinged;
+      if (waiting) waits.set(key, waiting);
+      else waits.delete(key);
+      await mark(key, status === 'HealthyBusy', wake?.at);
+      if (await restartForPick(key, pinged)) return;
+      if (!idle(key)) return;
+      // Re-checked after the ping, and requests wait out a stop in flight, so none reaches a dying process.
+      if (status !== 'Healthy' || !idle(key)) return;
+      await stopSession(key, wake?.at);
+    } catch {
+      // A session that cannot answer /ping is left for the next sweep, and its stale wait is not shown meanwhile.
+      waits.delete(key);
+    }
+  }
+
   async function sweepOnce() {
     const running = driver.running();
+    const runningSet = new Set(running);
     // A process that exited without stopSession leaves its entry; a rerun of the key must not inherit it.
-    for (const key of waits.keys()) if (!running.includes(key) && !(wakeTimers.has(key) && waits.get(key)?.error)) waits.delete(key);
-    for (const key of running) {
-      try {
-        const pinged = await ping(key);
-        const { status, wake, waiting } = pinged;
-        if (waiting) waits.set(key, waiting);
-        else waits.delete(key);
-        await mark(key, status === 'HealthyBusy', wake?.at);
-        if (await restartForPick(key, pinged)) continue;
-        if (!idle(key)) continue;
-        // Re-checked after the ping, and requests wait out a stop in flight, so none reaches a dying process.
-        if (status !== 'Healthy' || !idle(key)) continue;
-        await stopSession(key, wake?.at);
-      } catch {
-        // A session that cannot answer /ping is left for the next sweep, and its stale wait is not shown meanwhile.
-        waits.delete(key);
-      }
-    }
+    for (const key of waits.keys()) if (!runningSet.has(key) && !(wakeTimers.has(key) && waits.get(key)?.error)) waits.delete(key);
+    await Promise.all(running.map((key) => sweepOne(key)));
     rewakeLost();
   }
 

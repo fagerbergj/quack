@@ -1,8 +1,9 @@
 // The anchored text of the Contracts app API v13: the app is its authority, so state and outdated compare what this computes.
-import ts from 'typescript-compiler';
+import type ts from 'typescript-compiler';
 import { factText } from './facts.ts';
 import type { Anchor } from './reason.ts';
 import type { ContractSpec } from './spec.ts';
+import { getTs } from './typescript-rules.ts';
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : isObj(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
@@ -23,35 +24,35 @@ function at(doc: unknown, ptr: string): unknown {
   return v;
 }
 
-const exported = (s: ts.Statement) => ts.canHaveModifiers(s) && !!ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword);
-function namesOf(s: ts.Statement): string[] {
-  if (ts.isVariableStatement(s)) return s.declarationList.declarations.map((d) => d.name.getText());
+const exported = (t: typeof ts, s: ts.Statement) => t.canHaveModifiers(s) && !!t.getModifiers(s)?.some((m) => m.kind === t.SyntaxKind.ExportKeyword);
+function namesOf(t: typeof ts, s: ts.Statement): string[] {
+  if (t.isVariableStatement(s)) return s.declarationList.declarations.map((d) => d.name.getText());
   const name = (s as { name?: ts.Node }).name;
   return name ? [name.getText()] : [];
 }
 
 // A member is named as the page draws it: its key, `[k: string]` for an index signature, `(call)` for a call or construct one.
-function memberName(m: ts.TypeElement): string {
-  if (ts.isIndexSignatureDeclaration(m)) return `[${m.parameters.map((p) => p.getText().replace(/\s+/g, ' ')).join(', ')}]`;
+function memberName(t: typeof ts, m: ts.TypeElement): string {
+  if (t.isIndexSignatureDeclaration(m)) return `[${m.parameters.map((p) => p.getText().replace(/\s+/g, ' ')).join(', ')}]`;
   return m.name ? m.name.getText() : '(call)';
 }
 
-const unwrap = (t: ts.TypeNode | undefined): ts.TypeNode | undefined => (t && ts.isParenthesizedTypeNode(t) ? unwrap(t.type) : t);
+const unwrap = (t: typeof ts, n: ts.TypeNode | undefined): ts.TypeNode | undefined => (n && t.isParenthesizedTypeNode(n) ? unwrap(t, n.type) : n);
 // Members live in a type literal, each type-literal constituent of an intersection in order, or an array of either's element.
-function typeMembers(t: ts.TypeNode | undefined, deeper: boolean): readonly ts.TypeElement[] {
-  const n = unwrap(t);
+function typeMembers(t: typeof ts, node: ts.TypeNode | undefined, deeper: boolean): readonly ts.TypeElement[] {
+  const n = unwrap(t, node);
   if (!n) return [];
-  if (ts.isTypeLiteralNode(n)) return n.members;
-  if (ts.isIntersectionTypeNode(n)) return n.types.flatMap((x) => (ts.isTypeLiteralNode(unwrap(x)!) ? [...(unwrap(x) as ts.TypeLiteralNode).members] : []));
-  return deeper && ts.isArrayTypeNode(n) ? typeMembers(n.elementType, false) : [];
+  if (t.isTypeLiteralNode(n)) return n.members;
+  if (t.isIntersectionTypeNode(n)) return n.types.flatMap((x) => (t.isTypeLiteralNode(unwrap(t, x)!) ? [...(unwrap(t, x) as ts.TypeLiteralNode).members] : []));
+  return deeper && t.isArrayTypeNode(n) ? typeMembers(t, n.elementType, false) : [];
 }
 
-function children(n: ts.Node, seg: string): ts.Node[] {
-  if (ts.isInterfaceDeclaration(n)) return n.members.filter((m) => memberName(m) === seg);
-  if (ts.isTypeAliasDeclaration(n)) return typeMembers(n.type, false).filter((m) => memberName(m) === seg);
-  if (ts.isFunctionDeclaration(n)) return n.parameters.filter((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText()}` === seg);
-  if (ts.isEnumDeclaration(n)) return n.members.filter((m) => m.name.getText() === seg);
-  if (ts.isPropertySignature(n) || ts.isParameter(n)) return typeMembers(n.type, true).filter((m) => memberName(m) === seg);
+function children(t: typeof ts, n: ts.Node, seg: string): ts.Node[] {
+  if (t.isInterfaceDeclaration(n)) return n.members.filter((m) => memberName(t, m) === seg);
+  if (t.isTypeAliasDeclaration(n)) return typeMembers(t, n.type, false).filter((m) => memberName(t, m) === seg);
+  if (t.isFunctionDeclaration(n)) return n.parameters.filter((p) => `${p.dotDotDotToken ? '...' : ''}${p.name.getText()}` === seg);
+  if (t.isEnumDeclaration(n)) return n.members.filter((m) => m.name.getText() === seg);
+  if (t.isPropertySignature(n) || t.isParameter(n)) return typeMembers(t, n.type, true).filter((m) => memberName(t, m) === seg);
   return [];
 }
 
@@ -59,9 +60,10 @@ function children(n: ts.Node, seg: string): ts.Node[] {
 export function typescriptText(source: string, ptr: string): string | undefined {
   const segs = segments(ptr);
   if (!ptr.startsWith('/') || !segs[0]) return undefined;
-  const sf = ts.createSourceFile('contract.d.ts', source, ts.ScriptTarget.Latest, true);
-  let nodes: ts.Node[] = sf.statements.filter((s) => exported(s) && namesOf(s).includes(segs[0]!));
-  for (const seg of segs.slice(1)) nodes = nodes.flatMap((n) => children(n, seg));
+  const t = getTs();
+  const sf = t.createSourceFile('contract.d.ts', source, t.ScriptTarget.Latest, true);
+  let nodes: ts.Node[] = sf.statements.filter((s) => exported(t, s) && namesOf(t, s).includes(segs[0]!));
+  for (const seg of segs.slice(1)) nodes = nodes.flatMap((n) => children(t, n, seg));
   return nodes.length ? nodes.map((n) => source.slice(n.getStart(sf, true), n.getEnd())).join('\n') : undefined;
 }
 

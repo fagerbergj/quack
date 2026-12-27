@@ -1,5 +1,5 @@
 import type { ChunkFilter, MemoryDb, SourceKind, StoredChunk } from './db.ts';
-import { cosineSimilarity, type Embedder } from './embed.ts';
+import { dotProduct, normalizeVector, type Embedder } from './embed.ts';
 
 export type SearchMode = 'rrf' | 'fts' | 'vector';
 
@@ -127,14 +127,23 @@ function recencyBonus(date: string, newestMs: number): number {
 }
 
 function rankVector(db: MemoryDb, qVec: Float32Array, filter: ChunkFilter, pool: number): Array<{ chunk: StoredChunk; score: number }> {
-  const scored = db
-    .listEmbeddings(filter)
-    .map((entry) => ({ id: entry.id, score: cosineSimilarity(qVec, entry.vec) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, pool);
-  if (!scored.length) return [];
-  const scoreById = new Map(scored.map((s) => [s.id, s.score]));
-  return db.getChunksByIds(scored.map((s) => s.id)).map((chunk) => ({ chunk, score: scoreById.get(chunk.id)! }));
+  if (pool <= 0) return [];
+  const qNorm = normalizeVector(qVec);
+  // Bounded top-K buffer avoids O(N) array allocations and O(N log N) full sorts.
+  const top: Array<{ id: string; score: number }> = [];
+  let minScore = -Infinity;
+  db.forEachEmbedding(filter, (entry) => {
+    const score = dotProduct(qNorm, entry.vec);
+    if (top.length >= pool && score <= minScore) return;
+    let idx = top.length;
+    while (idx > 0 && top[idx - 1]!.score < score) idx--;
+    top.splice(idx, 0, { id: entry.id, score });
+    if (top.length > pool) top.pop();
+    if (top.length === pool) minScore = top[pool - 1]!.score;
+  });
+  if (!top.length) return [];
+  const scoreById = new Map(top.map((s) => [s.id, s.score]));
+  return db.getChunksMetaByIds(top.map((s) => s.id)).map((chunk) => ({ chunk, score: scoreById.get(chunk.id)! }));
 }
 
 function fuseRrf(

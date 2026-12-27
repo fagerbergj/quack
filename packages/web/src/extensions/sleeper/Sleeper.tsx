@@ -20,9 +20,11 @@ const toneOf = (job: string) => JOBS[job]?.tone ?? 'bg-muted';
 // The duck art faces left; mirrored so it faces forward in time.
 const today = <Duck role="img" aria-label="Today" width="26" height="20" style={{ transform: 'scaleX(-1)' }} />;
 
+const ET_HMS_FMT = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', hour: 'numeric', minute: 'numeric', second: 'numeric' });
+
 // Midnight today in the league zone; a DST change inside the day shifts it by an hour at most.
 function dayStart(now: number) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hourCycle: 'h23', hour: 'numeric', minute: 'numeric', second: 'numeric' }).formatToParts(now).map((x) => [x.type, Number(x.value)]));
+  const p = Object.fromEntries(ET_HMS_FMT.formatToParts(now).map((x) => [x.type, Number(x.value)]));
   return now - ((p.hour! * 60 + p.minute!) * 60 + p.second!) * 1000 - (now % 1000);
 }
 

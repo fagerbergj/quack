@@ -7,7 +7,7 @@ import { shellEnv } from '@quack/session';
 import type { CredentialBroker } from './credentials.ts';
 import type { DockerCall } from './docker-api.ts';
 import { SESSION_LABEL, SESSION_MOUNT, SESSION_PREFIX, sessionMount } from './docker-gate.ts';
-import { proxyKeyedServices, proxyProviders } from './keyed-services.ts';
+import { loadDefaultServices, proxyKeyedServices, proxyProviders } from './keyed-services.ts';
 import { LAUNCH_TOKEN_FILE, LISTENER_TOKEN_FILE, writeLaunchToken, writeListenerToken, type Launch } from './process-driver.ts';
 
 const SESSION_PORT = 8080;
@@ -42,8 +42,8 @@ export type DockerLauncherOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-/** The environment a session container gets: toolchain basics, the distributor and its launch credential, session paths, and nothing else unless passed through. */
-export function containerEnv(inherited: NodeJS.ProcessEnv, o: { key: string; token: string; broker: CredentialBroker; distributorUrl: string; egressProxy?: string; passthrough: string[]; proxiedServices?: readonly ProxiedService[]; agentPath?: string; dir: string }): { env: Record<string, string>; dropped: string[] } {
+/** The environment a session container gets: toolchain basics, the distributor and its launch credential, session paths, and nothing else unless passed through. Callers pass `proxiedServices` explicitly (dockerLauncher resolves manifest defaults via `loadDefaultServices`). */
+export function containerEnv(inherited: NodeJS.ProcessEnv, o: { key: string; token: string; broker: CredentialBroker; distributorUrl: string; egressProxy?: string; passthrough: string[]; proxiedServices: readonly ProxiedService[]; agentPath?: string; dir: string }): { env: Record<string, string>; dropped: string[] } {
   const env: Record<string, string> = { ...shellEnv(inherited), QUACK_SESSION_LISTENER_URL: o.distributorUrl, QUACK_LAUNCH_TOKEN_FILE: `${SESSION_MOUNT}/${LISTENER_TOKEN_FILE}` };
   Object.assign(env, proxyKeyedServices(inherited, { broker: o.broker, distributorUrl: o.distributorUrl, token: o.token }, o.proxiedServices));
   for (const name of o.passthrough) if (inherited[name] !== undefined) env[name] = inherited[name]!;
@@ -109,7 +109,8 @@ export function dockerLauncher(opts: DockerLauncherOptions): Launch {
     const token = opts.broker.mint(key);
     try {
       const inherited = await opts.inherit(agentPath);
-      const { env, dropped } = containerEnv(inherited, { key, token, broker: opts.broker, distributorUrl: opts.distributorUrl, egressProxy: opts.egressProxy, passthrough: opts.passthrough ?? [], proxiedServices: opts.proxiedServices, agentPath, dir });
+      const proxiedServices = opts.proxiedServices ?? (await loadDefaultServices());
+      const { env, dropped } = containerEnv(inherited, { key, token, broker: opts.broker, distributorUrl: opts.distributorUrl, egressProxy: opts.egressProxy, passthrough: opts.passthrough ?? [], proxiedServices, agentPath, dir });
       // Rewritten on every start, so a session that edits its copy keeps the change only until it next restarts.
       const rawDeployment = opts.getDeployment ? opts.getDeployment() : inherited.QUACK_CONFIG ? await readConfig(inherited.QUACK_CONFIG) : undefined;
       if (rawDeployment) {

@@ -30,10 +30,9 @@ export function subjectLabel(subject: EvalSubject): string {
   return `${base}${effort}${prompt}`;
 }
 
-function humanTallies(runId: string, prefs: AbPreference[]) {
+function humanTallies(runId: string, dedupedHumanPrefs: readonly AbPreference[]) {
   let [wins, losses, ties] = [0, 0, 0];
-  const humanOnly = prefs.filter((p) => (p.source ?? 'human') === 'human');
-  for (const p of dedupeAbPreferences(humanOnly)) {
+  for (const p of dedupedHumanPrefs) {
     if (p.leftRunId !== runId && p.rightRunId !== runId) continue;
     if (p.winner === 'tie') ties++;
     else if ((p.leftRunId === runId && p.winner === 'left') || (p.rightRunId === runId && p.winner === 'right')) wins++;
@@ -144,7 +143,8 @@ export function buildDashboard(
   meta: { datasetId?: string; suiteId?: string; track?: EvalRun['track'] } = {},
 ): DashboardSummary {
   const humanPrefs = preferences.filter((p) => (p.source ?? 'human') === 'human');
-  const arms = runs.map((r) => buildArm(r, trialsByRun.get(r.id) ?? [], humanPrefs));
+  const dedupedHumanPrefs = dedupeAbPreferences(humanPrefs);
+  const arms = runs.map((r) => buildArm(r, trialsByRun.get(r.id) ?? [], dedupedHumanPrefs));
   for (const arm of arms) {
     arm.paretoCost = !isDominatedBy(arm, arms, (x) => x.costPerTaskUsd);
     arm.paretoSpeed = !isDominatedBy(arm, arms, (x) => (x.completedTrials > 0 ? x.medianActiveMs : null));
