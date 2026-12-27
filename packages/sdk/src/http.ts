@@ -125,27 +125,28 @@ export function serviceHttp(opts: { token?: string; maxBody?: number } = {}) {
   const json = async (req: IncomingMessage): Promise<unknown> => JSON.parse((await readBody(req)).toString('utf8'));
   async function jsonObject(
     req: IncomingMessage,
-    o: { optional?: boolean; allowedKeys?: ReadonlySet<string>; invalidStatus?: number } = {},
+    o: { optional?: boolean; allowedKeys?: ReadonlySet<string>; invalidStatus?: number; invalidCode?: string } = {},
   ): Promise<Record<string, unknown>> {
+    const status = o.invalidStatus ?? 400;
+    const extra = o.invalidCode ? { code: o.invalidCode } : undefined;
     const raw = (await readBody(req)).toString('utf8').trim();
     if (!raw) {
       if (o.optional) return {};
-      throw badRequest('request body is required');
+      throw new HttpError(status, 'request body is required', extra);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
     } catch {
-      throw badRequest('request body must be valid JSON');
+      throw new HttpError(status, 'request body must be valid JSON', extra);
     }
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new HttpError(o.invalidStatus ?? 400, 'request body must be a JSON object');
+      throw new HttpError(status, 'request body must be a JSON object', extra);
     }
     const obj = parsed as Record<string, unknown>;
     if (o.allowedKeys) {
-      for (const k of Object.keys(obj)) {
-        if (!o.allowedKeys.has(k)) throw unprocessable(`unknown field "${k}"`, 'unknown_field');
-      }
+      const unknown = Object.keys(obj).filter((k) => !o.allowedKeys!.has(k));
+      if (unknown.length) throw unprocessable(`unknown field${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}`, o.invalidCode ?? 'unknown_field');
     }
     return obj;
   }

@@ -67,7 +67,7 @@ export type DoctorAppOverrides = {
 };
 
 const readBody = (req: IncomingMessage, allowedKeys: ReadonlySet<string>, optional = true) =>
-  http.jsonObject(req, { optional, allowedKeys, invalidStatus: 422 });
+  http.jsonObject(req, { optional, allowedKeys, invalidStatus: 422, invalidCode: 'invalid_body' });
 
 function decodeSignalCursor(raw: string | null): SignalCursor | null | undefined {
   if (raw === null) return undefined;

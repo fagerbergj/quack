@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createEmbedder, openMemoryDb, searchArchive, toEmbeddingBlob, type ChunkInput, type Embedder, type EmbedEndpoint, type MemoryDb, type SearchHit, type SearchMode } from '@quack/memory';
-import { HttpError, isPlainObject, serviceHttp } from '@quack/sdk';
+import { HttpError, isPlainObject, serviceHttp, tooLarge } from '@quack/sdk';
 import type { WebSearchDoc } from './types.ts';
 import type { VcrCassette, VcrEntry } from './vcr.ts';
 
@@ -297,7 +297,7 @@ export async function startSemanticSearchServer(opts: SemanticSearchOptions): Pr
       queryLogs.push({ endpoint: '/contents', urls: [...((body.urls as string[] | undefined) ?? []), ...((body.ids as string[] | undefined) ?? [])], returnedUrls: out.results.map((r) => r.url) });
       return sendJson(res, 200, out);
     } catch (err) {
-      return sendJson(res, err instanceof HttpError ? err.status : 500, { error: (err as Error).message });
+      return sendJson(res, err instanceof HttpError ? err.status : tooLarge(err) ? 413 : 500, { error: (err as Error).message });
     }
   };
   const server = createServer((req, res) => { void handleRequest(req, res); }).listen(0, '127.0.0.1');

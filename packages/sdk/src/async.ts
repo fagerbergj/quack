@@ -28,7 +28,7 @@ export function parseModelRef(raw: string): { provider: string; modelId: string 
 
 /** Escapes HTML special characters for safe interpolation in markup or attributes. */
 export const escapeHtml = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 /** Bounded in-memory async job registry with non-running eviction, AbortController tracking, and graceful stop. */
 export function createAsyncJobManager<J extends { id: string }>(opts: { maxJobs?: number; isRunning: (job: J) => boolean }) {

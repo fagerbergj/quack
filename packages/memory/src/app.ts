@@ -108,7 +108,7 @@ export function createMemoryApp(
   const embedder = overrides.embedder ?? createEmbedder(endpoint, { fetch: overrides.embedFetch ?? fetch });
   const indexer = createIndexer({ db, embedder, distributorUrl: ctx.distributorUrl, fetch: ctx.fetch, settings, now });
   const unsubscribe = ctx.subscribe((session, event) => { if (event.type === 'run.ended') indexer.enqueue(session); });
-  const idempotency = new IdempotencyCache({ maxEntries: 200, now });
+  const idempotency = new IdempotencyCache({ maxEntries: 200, ttlMs: Number.MAX_SAFE_INTEGER, now });
 
   function handleListSessions(url: URL, res: ServerResponse) {
     const rawKind = url.searchParams.get('sourceKind');
