@@ -1,46 +1,34 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { num, obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, LiveDoc } from '@earendil-works/pi-durable';
 import { onWaiting, whileWaiting } from '@quack/sdk';
-import { createSessionServer, openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { openSession } from '../src/index.ts';
+import { fauxAgent, fauxSession, serveSession, userTexts } from './helpers.ts';
 
-const dirs: string[] = [];
-after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
-const tempDir = async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-abort-queue-'));
-  dirs.push(dir);
-  return dir;
-};
+const dirs = tempDirs();
+after(() => dirs.cleanup());
+const tempDir = () => dirs.make('quack-abort-queue-');
 
 type Context = { messages: Array<{ role: string; content: unknown }> };
-const usersOf = (c: Context) => c.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
 
-// The first model call parks on a wait for a person that no message withdraws, as the prod run once did on an approval; every later call answers.
-// With `hold`, the third call (the run after the first answers) runs a tool that waits on it.
+// The first model call parks on a wait for a person that no message withdraws; with `hold`, the third call holds.
 function parkedAgent(calls: string[][], hold?: { until: Promise<void>; started: () => void }) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
   const respond = (c: Context) => {
-    calls.push(usersOf(c));
+    calls.push(userTexts(c));
     if (calls.length === 1) return fauxAssistantMessage(fauxToolCall('submit_contract', {}), { stopReason: 'toolUse' });
     return hold && calls.length === 3 ? fauxAssistantMessage(fauxToolCall('hold', {}), { stopReason: 'toolUse' }) : fauxAssistantMessage(`answer ${calls.length}`);
   };
-  faux.setResponses(Array.from({ length: 8 }, () => respond) as never);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
   const tool = defineTool({ name: 'submit_contract', description: 'put a version up', parameters: obj({}, { open: true }), execute: (_a, _api, ctx) => whileWaiting(() => new Promise((resolve, reject) => {
     unpark = () => resolve({ output: [{ type: 'text', text: 'ok' }] });
     ctx.abortSignal?.addEventListener('abort', () => reject(ctx.abortSignal!.reason), { once: true });
   })) });
   const held = defineTool({ name: 'hold', description: 'waits', parameters: obj({}, { open: true }), execute: async () => { hold!.started(); await hold!.until; return { output: [{ type: 'text', text: 'held' }] }; } });
-  return { models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'gate', tools: [tool, held] })] } };
+  const { models, agent } = fauxAgent({ responses: Array.from({ length: 8 }, () => respond) as never, extensions: [defineExtension({ name: 'gate', tools: [tool, held] })] });
+  return { models, agent };
 }
 
 let unpark = () => {};
@@ -77,11 +65,10 @@ function deliveredOnce(calls: string[][], texts: string[]) {
 test('POST /abort stops the run and the follow-ups queued behind it start the next run, in order, exactly once', async (t) => {
   const calls: string[][] = [];
   const lines: string[] = [];
-  const { session, ids } = await parkAndQueue(await tempDir(), calls, ['also cover pagination', 'and rate limits'], lines);
-  const server = createSessionServer(session).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  t.after(async () => { await server.shutdown(); await session.close(); });
-  const res = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/abort`, { method: 'POST' });
+  const { session, ids } = await parkAndQueue(tempDir(), calls, ['also cover pagination', 'and rate limits'], lines);
+  const srv = await serveSession(session);
+  t.after(async () => { await srv.stop(); await session.close(); });
+  const res = await fetch(`${srv.base}/abort`, { method: 'POST' });
   assert.equal(res.status, 200);
   for (const id of ids) assert.equal((await settle(session, id)).status, 'done', 'the queued follow-up was answered, not withdrawn');
   deliveredOnce(calls, ['also cover pagination', 'and rate limits']);
@@ -96,7 +83,7 @@ test('POST /abort stops the run and the follow-ups queued behind it start the ne
 test('a withdrawn follow-up is gone after an abort; the one still queued starts the next run', async () => {
   const calls: string[][] = [];
   const lines: string[] = [];
-  const { session, ids } = await parkAndQueue(await tempDir(), calls, ['drop this one', 'keep this one'], lines);
+  const { session, ids } = await parkAndQueue(tempDir(), calls, ['drop this one', 'keep this one'], lines);
   assert.equal(await session.withdraw(ids[0], false, { kind: 'person', name: 'jason' }), true);
   await session.abort({ kind: 'tailnet' });
   assert.equal((await settle(session, ids[0])).status, 'unanswered');
@@ -111,7 +98,7 @@ test('a withdrawn follow-up is gone after an abort; the one still queued starts 
 test('a steered follow-up is logged with its new id, kept by an abort, and starts the next run', async () => {
   const calls: string[][] = [];
   const lines: string[] = [];
-  const { session, ids } = await parkAndQueue(await tempDir(), calls, ['do this now'], lines);
+  const { session, ids } = await parkAndQueue(tempDir(), calls, ['do this now'], lines);
   assert.equal(await session.withdraw(ids[0], true, { kind: 'person', name: 'jason' }), true);
   const line = JSON.parse(lines.find((l) => l.includes('"session.steer"'))!);
   assert.deepEqual([line.caller, line.submission, line.queue], [{ kind: 'person', name: 'jason' }, ids[0], 'removed']);
@@ -130,7 +117,7 @@ test('a run that answers as the abort lands is not reported aborted; the run its
   const holding = new Promise<void>((r) => (started = r));
   const calls: string[][] = [];
   const lines: string[] = [];
-  const { session, ids } = await parkAndQueue(await tempDir(), calls, ['also cover pagination', 'and rate limits'], lines, { until, started });
+  const { session, ids } = await parkAndQueue(tempDir(), calls, ['also cover pagination', 'and rate limits'], lines, { until, started });
   const first = (await session.harness.snapshot(LiveDoc, session.root.id, ctx))!.run!.inputs.map(String);
   // The park ends between the abort's look at the tasks and its marks: the run answers and its end starts the queue.
   const inspect = session.harness.inspect.bind(session.harness);
@@ -154,7 +141,7 @@ test('a run that answers as the abort lands is not reported aborted; the run its
 
 test('an abort with nothing queued leaves the session idle without starting a run', async () => {
   const calls: string[][] = [];
-  const { session } = await parkAndQueue(await tempDir(), calls, []);
+  const { session } = await parkAndQueue(tempDir(), calls, []);
   await session.abort('service');
   assert.equal((await session.harness.snapshot(LiveDoc, session.root.id, ctx))?.run, undefined);
   assert.equal(calls.length, 1, 'no model call after the abort');
@@ -162,7 +149,7 @@ test('an abort with nothing queued leaves the session idle without starting a ru
 });
 
 test('follow-ups an abort left queued when the process stopped start the next run on reopen, exactly once', async () => {
-  const dir = await tempDir();
+  const dir = tempDir();
   const calls: string[][] = [];
   const { session, ids } = await parkAndQueue(dir, calls, ['first follow-up', 'second follow-up']);
   // The run's tasks end, then the process stops before the queue is started: what a crash mid-abort leaves.
@@ -187,17 +174,17 @@ test('the run ceiling stops the run and keeps the follow-ups queued behind it fo
     execute: async (a) => { if (a.n === 0) { started(); await held; } return { output: [{ type: 'text', text: `result ${a.n}` }] }; },
   });
   const calls: string[][] = [];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  // Distinct calls and results keep the loop guard quiet; past the ceiling, calls answer.
-  faux.setResponses(Array.from({ length: 12 }, () => (c: Context) => {
-    calls.push(usersOf(c));
-    return calls.length <= 3 ? fauxAssistantMessage(fauxToolCall('probe', { n: calls.length - 1 }), { stopReason: 'toolUse' }) : fauxAssistantMessage('Done.');
-  }) as never);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
   const lines: string[] = [];
-  const session = await openSession({ dir: await tempDir(), models, log: (l) => lines.push(l), turnCeiling: 2, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'probe', tools: [probe] })] } });
+  const { session } = await fauxSession({
+    dir: tempDir(),
+    log: (l) => lines.push(l),
+    turnCeiling: 2,
+    responses: Array.from({ length: 12 }, () => (c: Context) => {
+      calls.push(userTexts(c));
+      return calls.length <= 3 ? fauxAssistantMessage(fauxToolCall('probe', { n: calls.length - 1 }), { stopReason: 'toolUse' }) : fauxAssistantMessage('Done.');
+    }) as never,
+    extensions: [defineExtension({ name: 'probe', tools: [probe] })],
+  });
   const first = await session.submit('go');
   await running;
   const ids = [(await session.submit('one more thing', undefined, false, 'followUp')).submissionId, (await session.submit('and another', undefined, false, 'followUp')).submissionId];

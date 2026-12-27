@@ -1,31 +1,28 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { artifactsExtension, gate, type ArtifactKind, type GateVerdict } from '@quack/sdk';
-import { openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
 import { transcriptOf } from '../src/export.ts';
+import { fauxSession } from './helpers.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-seal-gates-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+const root = dirs.make('quack-seal-gates-');
+after(() => dirs.cleanup());
 
 const note: ArtifactKind = { kind: 'note', path: 'artifacts/note.md', tool: 'submit_note' };
 const write = (content: string) => fauxAssistantMessage(fauxToolCall('write', { path: note.path, content }), { stopReason: 'toolUse' });
 const submit = fauxAssistantMessage(fauxToolCall('submit_note', {}), { stopReason: 'toolUse' });
-const lastText = (c: { messages: unknown[] }) => JSON.stringify(c.messages.at(-1));
 
-// One session over a faux model; `script` gets each request's last message, the tool result the model reads.
 async function run(name: string, script: Array<ReturnType<typeof fauxAssistantMessage>>) {
   const seen: string[] = [];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(script.map((reply) => (c: { messages: unknown[] }) => (seen.push(lastText(c)), reply)));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir: join(dir, name), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, artifactsExtension([note])] } });
+  const { session } = await fauxSession({
+    dir: join(root, name),
+    responses: script.map((reply) => (c: { messages: unknown[] }) => (seen.push(JSON.stringify(c.messages.at(-1))), reply)),
+    extensions: [CodingTools, artifactsExtension([note])],
+  });
   const done = await session.submit('Write and submit the note.', `${name}-1`, true);
   const transcript = JSON.stringify(await transcriptOf(session.root));
   await session.close();

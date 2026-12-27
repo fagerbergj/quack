@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { Approvals, inProcessFetch, resolveApproval, type AppContext, type Approval } from '@quack/sdk';
-import { openSession } from '@quack/session';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { resolveApproval } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
 import {
   buildRawMessage,
-  createGoogleApp,
   extractBody,
   googleSessionExtensions,
   googleTools,
@@ -19,23 +16,12 @@ import {
   settingsProblems,
   stripHtml,
 } from '../src/index.ts';
+import { createTestGoogleApp, openGoogleSession, textOf, waitForOpenApproval } from './helpers.ts';
+
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const b64u = (s: string) => Buffer.from(s, 'utf8').toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-
-function appCtx(overrides: Partial<AppContext> = {}): AppContext {
-  return {
-    settings: { publicBaseUrl: 'https://quack.test' },
-    dbPath: ':memory:',
-    distributorUrl: 'http://dist.test',
-    fetch: (async () => new Response('{}')) as typeof fetch,
-    peerFetch: () => (async () => new Response('{}')) as typeof fetch,
-    deployment: { providers: {} },
-    env: { GOOGLE_CLIENT_ID: 'cid-1', GOOGLE_CLIENT_SECRET: 'csec-1' },
-    subscribe: () => () => {},
-    manifests: [],
-    ...overrides,
-  };
-}
 
 test('settingsProblems accepts valid Google settings and rejects unknown keys or bad URLs', () => {
   assert.deepEqual(settingsProblems(undefined), []);
@@ -90,27 +76,22 @@ test('GoogleDb manages multiple accounts, nickname lookup, default promotion, an
   }
 });
 
-test('GoogleDb migrates legacy oauth_states table lacking the popup column', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-google-migrate-'));
-  const dbPath = join(dir, 'google.db');
+test('GoogleDb migrates legacy oauth_states table lacking the popup column', () => {
+  const dbPath = join(dirs.make('quack-google-migrate-'), 'google.db');
+  const legacy = new DatabaseSync(dbPath);
+  legacy.exec(`
+    CREATE TABLE google_accounts (email TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', refresh_token TEXT NOT NULL, scopes TEXT NOT NULL, connected_at INTEGER NOT NULL, last_error TEXT, is_default INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE oauth_states (state TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+    INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES ('old-st', 'https://quack.test/apps/google/auth/callback', 1000);
+  `);
+  legacy.close();
+  const migrated = openGoogleDb(dbPath);
   try {
-    const legacy = new DatabaseSync(dbPath);
-    legacy.exec(`
-      CREATE TABLE google_accounts (email TEXT PRIMARY KEY, label TEXT NOT NULL DEFAULT '', refresh_token TEXT NOT NULL, scopes TEXT NOT NULL, connected_at INTEGER NOT NULL, last_error TEXT, is_default INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE oauth_states (state TEXT PRIMARY KEY, redirect_uri TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
-      INSERT INTO oauth_states (state, redirect_uri, created_at) VALUES ('old-st', 'https://quack.test/apps/google/auth/callback', 1000);
-    `);
-    legacy.close();
-    const migrated = openGoogleDb(dbPath);
-    try {
-      assert.deepEqual(migrated.consumeState('old-st', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: false });
-      migrated.createState('new-st', 2000, 'https://quack.test/apps/google/auth/callback', true);
-      assert.deepEqual(migrated.consumeState('new-st', 2500, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: true });
-    } finally {
-      migrated.close();
-    }
+    assert.deepEqual(migrated.consumeState('old-st', 2000, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: false });
+    migrated.createState('new-st', 2000, 'https://quack.test/apps/google/auth/callback', true);
+    assert.deepEqual(migrated.consumeState('new-st', 2500, 60_000), { ok: true, redirectUri: 'https://quack.test/apps/google/auth/callback', popup: true });
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    migrated.close();
   }
 });
 
@@ -154,18 +135,16 @@ test('OAuth connect/callback, multi-account status/update/disconnect, token cach
     return Response.json({ error: { message: `unexpected ${url}` } }, { status: 404 });
   }) as typeof fetch;
 
-  const unconfigured = createGoogleApp(appCtx({ env: {} }));
+  const { app: unconfigured, appFetch: uncfgFetch } = createTestGoogleApp({ env: {} });
   try {
-    const f = inProcessFetch((req, res) => unconfigured.handle(req, res));
-    const st = (await (await f('http://g.test/status')).json()) as { configured: boolean; missingEnv: string[] };
+    const st = (await (await uncfgFetch('http://g.test/status')).json()) as { configured: boolean; missingEnv: string[] };
     assert.equal(st.configured, false);
     assert.deepEqual(st.missingEnv, ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET']);
   } finally {
     await unconfigured.stop?.();
   }
 
-  const app = createGoogleApp(appCtx(), { googleFetch: fakeGoogle, now: () => clock, randomState: () => `state-${++stateSeq}` });
-  const appFetch = inProcessFetch((req, res) => app.handle(req, res));
+  const { app, appFetch } = createTestGoogleApp({}, { googleFetch: fakeGoogle, now: () => clock, randomState: () => `state-${++stateSeq}` });
   try {
     // Connect first account via OAuth start -> callback.
     const start1 = await appFetch('http://g.test/auth/start');
@@ -285,11 +264,9 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     return Response.json({});
   }) as typeof fetch;
 
-  const app = createGoogleApp(appCtx(), { googleFetch: fakeGoogle, now: () => 1_700_000_000_000, randomState: () => `s-${++stateSeq}` });
-  const appFetch = inProcessFetch((req, res) => app.handle(req, res));
-  const dir = await mkdtemp(join(tmpdir(), 'quack-google-'));
+  const { app, appFetch } = createTestGoogleApp({}, { googleFetch: fakeGoogle, now: () => 1_700_000_000_000, randomState: () => `s-${++stateSeq}` });
+  const dir = dirs.make('quack-google-');
   try {
-    // Connect two accounts: personal + work.
     await appFetch('http://g.test/auth/start');
     await appFetch('http://g.test/auth/callback?code=p&state=s-1');
     await appFetch('http://g.test/auth/start');
@@ -298,7 +275,6 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
 
     const tools = googleTools({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch });
     const byName = (n: string) => tools.find((t) => t.name === n)!;
-    const textOf = (out: { output?: ReadonlyArray<{ type: string; text?: string }> }) => out.output?.[0]?.text ?? '';
 
     // 1. Read fan-out across both accounts without specifying account, with untrusted-content fence.
     const searchOut = await byName('gmail_search').execute({ query: 'is:inbox' } as never, {} as never, {} as never);
@@ -340,51 +316,27 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     assert.equal(sentRequests.some((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=none')), true);
     assert.equal(sentRequests.some((r) => r.method === 'DELETE' && r.url.includes('/ev-w?sendUpdates=none')), true);
 
-    // 5. End-to-end session: reversible gmail_modify_labels runs immediately, while destructive gmail_trash and calendar_create_event pause for approval with resolved account email.
-    const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-    faux.setResponses([
-      fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { account: 'personal', messageId: 'm-p1', removeLabels: ['INBOX', 'UNREAD'] }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('gmail_trash', { account: 'personal', messageId: 'm-p1' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage(fauxToolCall('calendar_create_event', { account: 'work@corp.com', summary: 'Pay electric bill', start: '2026-12-10', end: '2026-12-11' }), { stopReason: 'toolUse' }),
-      fauxAssistantMessage('Done.'),
-    ]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
-    const s = await openSession({
+    const s = await openGoogleSession({
       dir,
-      models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: googleSessionExtensions({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch }) },
+      responses: [
+        fauxAssistantMessage(fauxToolCall('gmail_modify_labels', { account: 'personal', messageId: 'm-p1', removeLabels: ['INBOX', 'UNREAD'] }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('gmail_trash', { account: 'personal', messageId: 'm-p1' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage(fauxToolCall('calendar_create_event', { account: 'work@corp.com', summary: 'Pay electric bill', start: '2026-12-10', end: '2026-12-11' }), { stopReason: 'toolUse' }),
+        fauxAssistantMessage('Done.'),
+      ],
+      extensions: googleSessionExtensions({ endpoint: { url: 'http://g.test', token: 'tok' }, fetch: appFetch }),
     });
-    const waitForApproval = async () => {
-      await s.root.commit(async (tx) => { await tx.doc(Approvals, s.root.id); }, ctx);
-      const watch = (await s.harness.watchDoc(Approvals, s.root.id, ctx))!;
-      const openOf = () => Object.entries(watch.value?.items ?? {}).filter(([, a]) => !a.verdict && !a.withdrawn).map(([id, a]) => ({ id, ...a }));
-      try {
-        return await new Promise<Array<Approval & { id: string }>>((resolve) => {
-          const hit = openOf();
-          if (hit.length) return resolve(hit);
-          watch.start(async () => { const rows = openOf(); if (rows.length) resolve(rows); });
-        });
-      } finally {
-        await watch.stop();
-      }
-    };
     try {
       await s.submit('archive reminder and add todo event', 'r-1');
-      // Wait for first approval (gmail_trash — gmail_modify_labels already ran as a reversible write).
-      let open = await waitForApproval();
-      assert.equal(open.length, 1);
-      assert.equal(open[0]!.tool, 'gmail_trash');
-      assert.equal((open[0]!.args as { account: string }).account, 'personal@gmail.com', 'label resolved to concrete email on approval card');
+      let open = await waitForOpenApproval(s);
+      assert.equal(open.tool, 'gmail_trash');
+      assert.equal((open.args as { account: string }).account, 'personal@gmail.com', 'label resolved to concrete email on approval card');
       assert.equal(sentRequests.some((r) => r.url.endsWith('/m-p1/modify')), true, 'reversible modify ran without approval');
-      await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
+      await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
-      // Wait for second approval (calendar_create_event).
-      open = await waitForApproval();
-      assert.equal(open.length, 1);
-      assert.equal(open[0]!.tool, 'calendar_create_event');
-      await resolveApproval(s.root, open[0]!.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
+      open = await waitForOpenApproval(s);
+      assert.equal(open.tool, 'calendar_create_event');
+      await resolveApproval(s.root, open.id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx);
 
       const res = await s.submit('archive reminder and add todo event', 'r-1', true);
       assert.equal(res.status, 'done');
@@ -397,6 +349,5 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     }
   } finally {
     await app.stop?.();
-    await rm(dir, { recursive: true, force: true });
   }
 });

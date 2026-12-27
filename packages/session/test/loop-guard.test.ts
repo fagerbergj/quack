@@ -1,34 +1,27 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
 import { num, obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { registerPendingWork } from '@quack/sdk';
-import { openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
 import { LOOP_LIMIT } from '../src/loop-guard.ts';
+import { fauxSession } from './helpers.ts';
 
-const root = await mkdtemp(join(tmpdir(), 'quack-loop-'));
-after(() => rm(root, { recursive: true, force: true }));
+const dirs = tempDirs();
+const root = dirs.make('quack-loop-');
+after(() => dirs.cleanup());
 
 const call = (id: number) => fauxAssistantMessage(fauxToolCall('probe', { id }), { stopReason: 'toolUse' });
 
-async function run(name: string, steps: FauxResponseStep[], answer: (n: number) => string) {
+async function run(name: string, responses: FauxResponseStep[], answer: (n: number) => string) {
   let executed = 0;
   const probe = defineTool({
-    name: 'probe',
-    description: 'Looks something up',
-    parameters: obj({ id: num() }, { open: true }),
+    name: 'probe', description: 'Looks something up', parameters: obj({ id: num() }, { open: true }),
     execute: async () => ({ output: [{ type: 'text', text: answer(++executed) }] }),
   });
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(steps);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir: join(root, name), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'probe', tools: [probe] })] } });
+  const { session, faux } = await fauxSession({ dir: join(root, name), responses, extensions: [defineExtension({ name: 'probe', tools: [probe] })] });
   const done = await session.submit('go', name, true);
   return { session, faux, done, executed: () => executed };
 }

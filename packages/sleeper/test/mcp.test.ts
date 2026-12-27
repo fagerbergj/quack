@@ -1,42 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createMcpClient, inProcessFetch } from '@quack/sdk';
-import { createSleeperService, sleeperSessionExtensions, type SleeperClient } from '../src/index.ts';
+import { jsonRes } from '@quack/sdk/testing';
+import { sleeperSessionExtensions } from '../src/index.ts';
+import { stubSleeperClient, withSleeperApp } from './helpers.ts';
 
 test('sleeper service exposes /mcp for league info, snapshots, and on-demand job runs', async () => {
-  const submitted: string[] = [];
-  const client: SleeperClient = {
+  const client = stubSleeperClient({
     state: async () => ({ season: '2026', week: 14, season_type: 'regular' }),
     league: async () => ({ league_id: 'lg-1', name: 'Test League', season: '2026', roster_positions: ['QB'], scoring_settings: {}, settings: {} }),
-    rosters: async () => [],
-    users: async () => [],
-    matchups: async () => [],
-    transactions: async () => [],
-    drafts: async () => [],
-    draftPicks: async () => [],
-    tradedPicks: async () => [],
-    players: async () => ({}),
-    trending: async () => [],
-  } as unknown as SleeperClient;
+  });
 
-  const svc = createSleeperService({
-    dbPath: ':memory:',
+  await withSleeperApp({
     client,
     league: 'lg-1',
     owner: 'user-1',
     distributorUrl: 'http://dist.test',
-    automations: {
-      url: 'http://auto.test/',
-      fetch: (async () => new Response(JSON.stringify({ automations: [{ id: 'sleeper/lineup/lg-1/sun', nextRun: '2026-12-13T17:00:00Z' }] }), { status: 200 })) as unknown as typeof fetch,
-    },
-    fetch: (async (input: RequestInfo | URL) => {
-      submitted.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
-      return new Response(JSON.stringify({ status: 'accepted' }), { status: 202 });
-    }) as unknown as typeof fetch,
-  });
-
-  try {
-    const appFetch = inProcessFetch((req, res) => svc.handle(req, res));
+    automations: { url: 'http://auto.test/', fetch: (async () => jsonRes({ automations: [{ id: 'sleeper/lineup/lg-1/sun', nextRun: '2026-12-13T17:00:00Z' }] })) as unknown as typeof fetch },
+  }, async ({ app, calls }) => {
+    const appFetch = inProcessFetch((req, res) => app.handle(req, res));
     const mcp = createMcpClient({ url: 'http://sleeper.test/mcp', fetch: appFetch });
     const listed = await mcp.listTools();
     assert.deepEqual(listed.map((t) => t.name), ['sleeper_info', 'sleeper_snapshots', 'sleeper_run_job']);
@@ -58,8 +40,6 @@ test('sleeper service exposes /mcp for league info, snapshots, and on-demand job
     const run = await mcp.callTool('sleeper_run_job', { job: 'lineup', week: 14 });
     assert.equal(run.isError, false);
     assert.match(run.text, /Started Sleeper lineup job/);
-    assert.equal(submitted.length, 1);
-  } finally {
-    await svc.stop();
-  }
+    assert.equal(calls.length, 1);
+  });
 });

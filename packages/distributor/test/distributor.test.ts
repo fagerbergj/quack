@@ -1,43 +1,82 @@
 import assert from 'node:assert/strict';
-import { createServer as createHttpServer, request as httpRequest } from 'node:http';
+import { spawn } from 'node:child_process';
+import { cp, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { request as httpRequest } from 'node:http';
 import { connect, createServer as createNetServer, type AddressInfo } from 'node:net';
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { join } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, gzipSync } from 'node:zlib';
 import { Agent, fetch as ufetch, getGlobalDispatcher, setGlobalDispatcher } from 'undici';
-import { nextFrame, runEnded } from '../../session/test/ws-helpers.ts';
-import { childPort, createdAt, shellEnv } from '@quack/session';
-import { spawn } from 'node:child_process';
-import { PassThrough, Writable } from 'node:stream';
-import { RECORDS } from '../src/orphans.ts';
 import { openCatalog } from '@quack/catalog';
 import { inProcessFetch } from '@quack/sdk';
+import { listenServer, tempDirs } from '@quack/sdk/testing';
+import { childPort, createdAt, shellEnv } from '@quack/session';
+import { nextFrame, runEnded } from '../../session/test/ws-helpers.ts';
 import { createDistributor, credentialBroker, forwardOutput, processDriver, sessionDirName, sessionHost, type Launch } from '../src/index.ts';
+import { RECORDS } from '../src/orphans.ts';
 import { PING_TIMEOUT_MS, PROXY_PROOF } from '../src/server.ts';
 import { PERSON, PROXY_SECRET } from './fixtures/proxy.ts';
 
+type Driver = Parameters<typeof createDistributor>[0];
+type DistOpts = Parameters<typeof createDistributor>[1];
+
 const WAKE_RETRY_MAX = 5 * 60_000;
+const ECHO_SESSION = fileURLToPath(new URL('./fixtures/echo-session.ts', import.meta.url));
 // A start deadline that never fires: a child that dies first fails the start, and a hang is the runner's timeout.
 const neverFires = () => () => {};
 
-const dirs: string[] = [];
+const dirs = tempDirs();
 const servers: Array<() => Promise<void>> = [];
 after(async () => {
-  await Promise.all(servers.map((close) => close()));
-  await Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true })));
+  await Promise.all(servers.splice(0).map((close) => close()));
+  dirs.cleanup();
 });
 
-// Each test gets its own distributor so idle reaping in one cannot stop another's session.
-async function agentsDir(...names: string[]) {
-  return agentsDirAt(3, ...names);
+function stubDriver(overrides: Partial<Driver> = {}): Driver {
+  return {
+    agents: async () => [],
+    workflows: async () => [],
+    sameAgent: async (a: string, b: string) => a === b,
+    agentOf: async () => undefined,
+    rebind: async () => {},
+    agent: async () => undefined,
+    promote: async () => 'draft' as const,
+    pinned: async () => ({}),
+    exported: async () => ({ transcript: [], artifacts: [] }),
+    snapshot: async () => [],
+    ensure: async () => 'http://127.0.0.1:1',
+    stop: async () => {},
+    remove: async () => false,
+    setWake: async () => {},
+    wakes: async () => [],
+    running: () => [],
+    pid: () => undefined,
+    credential: () => undefined,
+    ...overrides,
+  };
+}
+
+async function listenDistributor(driver: Driver, opts: DistOpts = { idleMs: 60_000 }, onClose?: () => Promise<void>) {
+  const server = createDistributor(driver, opts).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await onClose?.();
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  };
+  servers.push(close);
+  return { server, port, base, close };
 }
 
 async function agentsDirAt(version: number, ...names: string[]) {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-agents-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-agents-');
   for (const name of names) {
     await mkdir(join(dir, name));
     await writeFile(join(dir, name, 'agent.json'), JSON.stringify({ name, version, prompt: 'prompt.md', extensions: {} }));
@@ -45,27 +84,28 @@ async function agentsDirAt(version: number, ...names: string[]) {
   }
   return dir;
 }
+const agentsDir = (...names: string[]) => agentsDirAt(3, ...names);
 
-async function startDistributor(idleMs: number, agents: { agentsDir?: string; defaultAgent?: string; inherit?: () => NodeJS.ProcessEnv; onExit?: (key: string) => void } = { defaultAgent: '' }, withCatalog = false) {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
-  const driver = processDriver({ command: [process.execPath, fileURLToPath(new URL('./fixtures/echo-session.ts', import.meta.url))], dataDir, ...agents });
-  // A fake clock with no timers: a test runs the idle sweep itself after moving the clock.
+// Each test gets its own distributor so idle reaping in one cannot stop another's session.
+async function startDistributor(
+  idleMs: number,
+  agents: { agentsDir?: string; defaultAgent?: string; inherit?: () => NodeJS.ProcessEnv; onExit?: (key: string) => void } = { defaultAgent: '' },
+  withCatalog = false,
+) {
+  const dataDir = dirs.make('quack-dist-');
+  const driver = processDriver({ command: [process.execPath, ECHO_SESSION], dataDir, ...agents });
   let clock = 1_000_000;
   // The catalog lives beside, not in, the data dir, so a test can still see that dir emptied.
-  const catalog = withCatalog ? openCatalog({ dataDir: await mkdtemp(join(tmpdir(), 'quack-dist-catalog-')) }) : undefined;
+  const catalog = withCatalog ? openCatalog({ dataDir: dirs.make('quack-dist-catalog-') }) : undefined;
   if (catalog) servers.push(() => catalog.close());
-  const server = createDistributor(driver, { idleMs, catalog, proxySecret: PROXY_SECRET, now: () => clock, setTimer: () => () => {} }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  servers.push(async () => {
-    await Promise.all(driver.running().map((k) => driver.stop(k)));
-    await new Promise((r) => server.close(r));
-  });
+  const { server, base } = await listenDistributor(
+    driver,
+    { idleMs, catalog, proxySecret: PROXY_SECRET, now: () => clock, setTimer: () => () => {} },
+    async () => { await Promise.all(driver.running().map((k) => driver.stop(k))); },
+  );
   const invoke = (key: string, body: unknown, agent?: string) =>
     fetch(`${base}/sessions/${encodeURIComponent(key)}/invocations${agent ? `?agent=${agent}` : ''}`, { method: 'POST', body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json() }));
   const ranAs = (key: string) => `agent: ${join(dataDir, sessionDirName(key), 'agent-def', 'agent.json')}`;
-  // What a session's own lifecycle channel would have reported, for the tests that delete through the Sessions API.
   const known = (key: string) => catalog!.publish(key, [{ seq: 1, id: `session:${key}`, at: clock, type: 'session.created', data: { agent: 'quack', createdAt: clock } }]);
   const exported = async (key: string) => ((await (await fetch(`${base}/sessions/${encodeURIComponent(key)}/export`)).json()) as { session: { agent: string; version?: number } }).session;
   return { driver, invoke, base, ranAs, dataDir, known, exported, sweep: () => server.sweep(), advance: (ms: number) => void (clock += ms) };
@@ -80,9 +120,7 @@ test('routes each session key to its own process', async () => {
   assert.equal(research.body.answer, 'echo: look it up');
   assert.deepEqual(driver.running().sort(), ['github:fagerbergj/quack#1826', 'research:spec-decoding']);
   assert.notEqual(driver.pid('github:fagerbergj/quack#1826'), driver.pid('research:spec-decoding'));
-
-  const bad = await invoke('no spaces allowed', { input: 'x' });
-  assert.equal(bad.status, 400);
+  assert.equal((await invoke('no spaces allowed', { input: 'x' })).status, 400);
 });
 
 test('a killed session process restarts with its history', async () => {
@@ -116,23 +154,19 @@ test('idle sessions release their process and wake on the next request', async (
 });
 
 test('a session that keeps crashing stops auto-restarting until the next request', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
+  const dataDir = dirs.make('quack-dist-');
   const crashes: Array<() => void> = [];
   let launches = 0;
-  // A launch that never starts a process: the test is the budget, so the crashes are the test's calls.
   const launch: Launch = async () => (launches++, { url: `http://session.invalid/${launches}`, token: 't', pid: launches, stop: async () => {}, onExit: (cb) => void crashes.push(cb) });
   const driver = sessionHost({ dataDir, defaultAgent: '' }, launch);
   const key = 'research:crashy';
   await driver.ensure(key);
   for (let i = 1; i <= 3; i++) {
     crashes.shift()!();
-    // The crash handler has begun the restart in the session's turn; this joins it.
     await driver.ensure(key);
     assert.equal(launches, i + 1, `crash ${i} restarted`);
   }
   crashes.shift()!();
-  // Stop waits its turn behind any restart the fourth crash began, so a restart would show in `launches`.
   await driver.stop(key);
   assert.equal(launches, 4, 'the fourth crash in a minute is not restarted');
   assert.equal(driver.pid(key), undefined);
@@ -176,13 +210,11 @@ test('a session open in a page is deleted from that page: its idle process is st
   assert.equal((await nextFrame(ws, () => true)).type, 'view');
   const closed = new Promise((r) => { ws.onclose = r; });
   try {
-    const res = await fetch(`${base}/sessions/${encodeURIComponent(key)}`, { method: 'DELETE', headers: PERSON });
-    assert.equal(res.status, 200);
+    assert.equal((await fetch(`${base}/sessions/${encodeURIComponent(key)}`, { method: 'DELETE', headers: PERSON })).status, 200);
     await closed;
     assert.deepEqual(driver.running(), []);
     assert.deepEqual((await readdir(dataDir)).filter((d) => d !== RECORDS), []);
   } finally {
-    // A failed delete must not leave the socket holding the session open past the test.
     ws.close();
   }
 });
@@ -198,14 +230,9 @@ test('proxies the live stream and keeps a watched session from idling out', asyn
   ws.send(JSON.stringify({ type: 'input', input: 'hi', requestId: 'w-1' }));
   assert.match(JSON.stringify((await ended).items), /echo: hi/);
 
-  // Idle sweeps long past the idle time while the viewer is connected; the session must still be running.
-  for (let i = 0; i < 3; i++) {
-    advance(60_000);
-    await sweep();
-  }
+  for (let i = 0; i < 3; i++) { advance(60_000); await sweep(); }
   assert.deepEqual(driver.running(), [key]);
   ws.close();
-  // The proxy's side of the socket closes a few I/O turns after the page's; sweeps on the fake clock then stop the session.
   for (let i = 0; i < 1_000 && driver.running().length; i++) {
     await new Promise((r) => setImmediate(r));
     advance(60_000);
@@ -215,15 +242,11 @@ test('proxies the live stream and keeps a watched session from idling out', asyn
 });
 
 test('a page on an unknown session is refused, and the distributor keeps serving', async () => {
-  const broken = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => undefined, rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => { throw new Error('no capacity'); }, stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => undefined };
-  const server = createDistributor(broken, { idleMs: 60_000 }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { base } = await listenDistributor(stubDriver({ ensure: async () => { throw new Error('no capacity'); } }));
   const ws = new WebSocket(`${base.replace('http', 'ws')}/sessions/research%3Ax/ws`);
   const closed = await new Promise<string>((r) => { ws.onerror = () => r('error'); ws.onopen = () => r('open'); });
   assert.equal(closed, 'error');
   assert.equal((await fetch(`${base}/agents`)).status, 200);
-  await new Promise((r) => server.close(r));
 });
 
 test('each session runs on the agent that created it, and the registry lists the agents', async () => {
@@ -237,7 +260,6 @@ test('each session runs on the agent that created it, and the registry lists the
   assert.deepEqual(agents.sort((a, b) => a.name.localeCompare(b.name)), [{ name: 'research', version: 3, status: 'draft' }, { name: 'reviewer', version: 3, status: 'draft' }]);
   await driver.stop('research:b');
   await Promise.all(['github:a#1', 'research:b'].map(known));
-  // The export names the agent the session is bound to, not the one the catalog's first event carried.
   assert.deepEqual([(await exported('github:a#1')).agent, (await exported('research:b')).agent], ['reviewer', 'research']);
 });
 
@@ -261,8 +283,7 @@ test('a session keeps its agent on requests that are not submissions; an unknown
 
 test('a session naming no agent gets the deployment default', async () => {
   const dir = await agentsDir('reviewer', 'research');
-  const defaultAgent = join(dir, 'reviewer', 'agent.json');
-  const { invoke, base, ranAs, driver } = await startDistributor(60_000, { agentsDir: dir, defaultAgent });
+  const { invoke, base, ranAs, driver } = await startDistributor(60_000, { agentsDir: dir, defaultAgent: join(dir, 'reviewer', 'agent.json') });
   assert.equal((await invoke('github:a#2', { input: 'whoami', wait: true })).body.answer, ranAs('github:a#2'));
   assert.equal((await invoke('github:a#2', { input: 'hi', wait: true }, 'reviewer')).status, 200);
   assert.equal((await fetch(`${base}/sessions/github%3Aa%232/ping?agent=research`)).status, 409);
@@ -320,57 +341,47 @@ test('a bundle that dropped a key is refused for new sessions until its version 
 });
 
 test('QUACK_WEB_DIR serves files, refuses traversal, and leaves API routes alone', async () => {
-  const web = await mkdtemp(join(tmpdir(), 'quack-web-'));
-  dirs.push(web);
+  const web = dirs.make('quack-web-');
   await mkdir(join(web, 'assets'));
   await writeFile(join(web, 'index.html'), '<h1>quack</h1>');
   await writeFile(join(web, 'assets', 'app.js'), 'x');
   await writeFile(join(web, 'manifest.webmanifest'), '{}');
-  const driver = processDriver({ command: [process.execPath, fileURLToPath(new URL('./fixtures/echo-session.ts', import.meta.url))], dataDir: web, defaultAgent: '' });
-  const server = createDistributor(driver, { webDir: web }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  servers.push(() => new Promise((r) => server.close(() => r())));
-  const port = (server.address() as AddressInfo).port;
-  const base = `http://127.0.0.1:${port}`;
+  const driver = processDriver({ command: [process.execPath, ECHO_SESSION], dataDir: web, defaultAgent: '' });
+  const { base, port } = await listenDistributor(driver, { webDir: web });
   const index = await fetch(`${base}/`);
   assert.equal(index.status, 200);
   assert.match(index.headers.get('content-type')!, /^text\/html/);
   assert.equal(await index.text(), '<h1>quack</h1>');
-  assert.match((await fetch(`${base}/assets/app.js`)).headers.get('content-type')!, /^text\/javascript/);
-  assert.equal((await fetch(`${base}/manifest.webmanifest`)).headers.get('content-type'), 'application/manifest+json');
-  assert.equal(index.headers.get('cache-control'), 'no-cache');
-  assert.equal((await fetch(`${base}/manifest.webmanifest`)).headers.get('cache-control'), 'no-cache');
   const asset = await fetch(`${base}/assets/app.js`);
+  assert.match(asset.headers.get('content-type')!, /^text\/javascript/);
   assert.equal(asset.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  const manifest = await fetch(`${base}/manifest.webmanifest`);
+  assert.equal(manifest.headers.get('content-type'), 'application/manifest+json');
+  assert.equal(index.headers.get('cache-control'), 'no-cache');
+  assert.equal(manifest.headers.get('cache-control'), 'no-cache');
   const etag = index.headers.get('etag')!;
   assert.ok(etag);
   assert.equal((await fetch(`${base}/`, { headers: { 'if-none-match': etag } })).status, 304);
   assert.equal((await fetch(`${base}/`, { headers: { 'if-none-match': '"stale"' } })).status, 200);
   assert.equal((await fetch(`${base}/assets/`)).status, 404);
   assert.equal((await fetch(`${base}/missing.js`)).status, 404);
-  // fetch normalizes dot segments, so the traversal goes out as a raw request line.
   const raw = await new Promise<string>((res) => {
     const s = connect(port, '127.0.0.1', () => s.write('GET /%2e%2e/%2e%2e/etc/passwd HTTP/1.1\r\nhost: x\r\nconnection: close\r\n\r\n'));
     let out = '';
     s.on('data', (d) => (out += d)).on('close', () => res(out));
   });
   assert.match(raw, /^HTTP\/1.1 404/);
-  const manifest = await fetch(`${base}/manifest.webmanifest`);
-  assert.deepEqual([manifest.headers.get('x-content-type-options'), manifest.headers.get('referrer-policy')], ['nosniff', 'same-origin']);
   const api = await fetch(`${base}/agents`);
   assert.deepEqual(await api.json(), { agents: [] });
-  // The shell carries the report-only policy; every static file gets nosniff and a same-origin referrer; API JSON is untouched.
-  // Written out on purpose, not imported: changing the policy means editing it here too.
   assert.equal(index.headers.get('content-security-policy-report-only'), "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'");
   assert.equal(index.headers.get('content-security-policy'), null);
   assert.equal(asset.headers.get('content-security-policy-report-only'), null);
-  for (const r of [index, asset]) assert.deepEqual([r.headers.get('x-content-type-options'), r.headers.get('referrer-policy')], ['nosniff', 'same-origin']);
+  for (const r of [index, asset, manifest]) assert.deepEqual([r.headers.get('x-content-type-options'), r.headers.get('referrer-policy')], ['nosniff', 'same-origin']);
   assert.deepEqual([api.headers.get('content-security-policy-report-only'), api.headers.get('x-content-type-options'), api.headers.get('referrer-policy')], [null, null, null]);
 });
 
 test('QUACK_WEB_DIR serves the best precompressed variant Accept-Encoding allows', async () => {
-  const web = await mkdtemp(join(tmpdir(), 'quack-web-'));
-  dirs.push(web);
+  const web = dirs.make('quack-web-');
   await mkdir(join(web, 'assets'));
   const js = Buffer.from('console.log("quack");\n'.repeat(200));
   const variants = { br: brotliCompressSync(js), gzip: gzipSync(js), identity: js };
@@ -378,11 +389,7 @@ test('QUACK_WEB_DIR serves the best precompressed variant Accept-Encoding allows
   await writeFile(join(web, 'assets', 'app.js.br'), variants.br);
   await writeFile(join(web, 'assets', 'app.js.gz'), variants.gzip);
   await writeFile(join(web, 'assets', 'plain.js'), js);
-  const server = createDistributor(processDriver({ command: [process.execPath], dataDir: web, defaultAgent: '' }), { webDir: web }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  servers.push(() => new Promise((r) => server.close(() => r())));
-  const port = (server.address() as AddressInfo).port;
-  // node:http, unlike fetch, neither sends its own Accept-Encoding nor decodes the body.
+  const { port } = await listenDistributor(processDriver({ command: [process.execPath], dataDir: web, defaultAgent: '' }), { webDir: web });
   const get = (path: string, headers: Record<string, string>) => new Promise<{ headers: Record<string, unknown>; body: Buffer; status: number }>((done, fail) => {
     httpRequest({ port, host: '127.0.0.1', path, headers }, (res) => {
       const chunks: Buffer[] = [];
@@ -449,23 +456,19 @@ test('GET /version reports the build from the environment, null when unset', asy
 async function fakeFleet(ping: (now: number) => unknown) {
   let clock = 1_000_000;
   // A ping answer of undefined is a session that never answers.
-  const stub = createHttpServer((_req, res) => { const answer = ping(clock); if (answer !== undefined) res.end(JSON.stringify(answer)); }).listen(0);
-  await new Promise((r) => stub.once('listening', r));
-  servers.push(() => new Promise((r) => { stub.close(() => r()); stub.closeAllConnections(); }));
-  const url = `http://127.0.0.1:${(stub.address() as AddressInfo).port}`;
+  const stub = await listenServer((_req, res) => { const answer = ping(clock); if (answer !== undefined) res.end(JSON.stringify(answer)); });
+  servers.push(stub.close);
   const wakes = new Map<string, number>();
   const running = new Set<string>();
   const log: string[] = [];
-  const driver = {
-    agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => '', rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pid: () => undefined, credential: () => undefined,
-    pinned: async () => ({}),
-    ensure: async (key: string) => { if (!running.has(key)) log.push(`start ${key}`); running.add(key); return url; },
+  const driver = stubDriver({
+    agentOf: async () => '',
+    ensure: async (key: string) => { if (!running.has(key)) log.push(`start ${key}`); running.add(key); return stub.url; },
     stop: async (key: string) => { running.delete(key); log.push(`stop ${key}`); },
-    remove: async () => false, exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [],
     setWake: async (key: string, at: number | undefined) => { if (at === undefined) wakes.delete(key); else wakes.set(key, at); },
     wakes: async () => [...wakes].map(([key, at]) => ({ key, at })),
     running: () => [...running],
-  };
+  });
   const timers: Array<{ at: number; fn: () => void; live: boolean }> = [];
   const setTimer = (fn: () => void, ms: number) => {
     const t = { at: clock + ms, fn, live: true };
@@ -488,7 +491,8 @@ async function fakeFleet(ping: (now: number) => unknown) {
     servers.push(() => new Promise((r) => server.close(() => r())));
     return server;
   };
-  return { driver, wakes, log, advance, start, now: () => clock };
+  const startListening = () => listenDistributor(driver, { idleMs: 600_000, now: () => clock, setTimer });
+  return { driver, wakes, log, advance, start, startListening, now: () => clock };
 }
 
 const HOUR = 3_600_000;
@@ -496,9 +500,8 @@ const HOUR = 3_600_000;
 test('a session sleeping an hour is stopped by the sweep and restarted at its wake time', async () => {
   const wakeAt = 1_000_000 + HOUR;
   const fleet = await fakeFleet(() => ({ status: 'Healthy', waitingOnHuman: false, wake: { at: wakeAt } }));
-  const server = fleet.start().listen(0);
-  await new Promise((r) => server.once('listening', r));
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/research%3Anap/ping`);
+  const { server, base } = await fleet.startListening();
+  await fetch(`${base}/sessions/research%3Anap/ping`);
   fleet.log.length = 0;
 
   fleet.advance(300_000);
@@ -521,17 +524,15 @@ test('a session sleeping an hour is stopped by the sweep and restarted at its wa
 
 test('reading approvals neither keeps a running session warm nor starts a stopped one', async () => {
   const fleet = await fakeFleet(() => ({ status: 'Healthy', waitingOnHuman: false, wake: {} }));
-  const server = fleet.start().listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const sessions = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/research%3Anap`;
+  const { server, base } = await fleet.startListening();
+  const sessions = `${base}/sessions/research%3Anap`;
   await fetch(`${sessions}/ping`);
   fleet.advance(500_000);
   assert.equal((await fetch(`${sessions}/approvals`)).status, 200);
   fleet.advance(150_000);
   await server.sweep();
   assert.deepEqual(fleet.log, ['start research:nap', 'stop research:nap'], 'the poll did not reset the idle clock');
-  const idle = await (await fetch(`${sessions}/approvals`)).json();
-  assert.deepEqual(idle, { approvals: [] });
+  assert.deepEqual(await (await fetch(`${sessions}/approvals`)).json(), { approvals: [] });
   assert.deepEqual(fleet.log, ['start research:nap', 'stop research:nap'], 'a stopped session stays stopped');
 });
 
@@ -599,7 +600,7 @@ test('a drain whose ping fails keeps the busy marker from the last sweep', async
   const server = fleet.start();
   await fleet.driver.ensure('sleeper:trends');
   await server.sweep();
-  const ensure = fleet.driver.ensure;
+  const ensure = fleet.driver.ensure.bind(fleet.driver);
   fleet.driver.ensure = async (key: string) => { if (fail) throw new Error('down'); return ensure(key); };
   fail = true;
   await server.drain();
@@ -610,10 +611,8 @@ test('a busy session with a pending sleep gets that sleep back when it goes idle
   const sleepAt = 1_000_000 + HOUR;
   let busy = true;
   const fleet = await fakeFleet(() => ({ status: busy ? 'HealthyBusy' : 'Healthy', waitingOnHuman: false, wake: { at: sleepAt } }));
-  const server = fleet.start().listen(0);
-  await new Promise((r) => server.once('listening', r));
-  // A request sets the use clock, so the idle sweep keeps the session running and only the revert can write the record.
-  await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/sleeper%3Atrends/ping`);
+  const { server, base } = await fleet.startListening();
+  await fetch(`${base}/sessions/sleeper%3Atrends/ping`);
   await server.sweep();
   assert.equal(fleet.wakes.get('sleeper:trends'), fleet.now());
   busy = false;
@@ -624,7 +623,7 @@ test('a busy session with a pending sleep gets that sleep back when it goes idle
 
 test('a marker write that fails is retried by the next sweep', async () => {
   const fleet = await fakeFleet(() => ({ status: 'HealthyBusy', waitingOnHuman: false, wake: {} }));
-  const set = fleet.driver.setWake;
+  const set = fleet.driver.setWake.bind(fleet.driver);
   let failed = false;
   fleet.driver.setWake = async (key: string, at: number | undefined) => { if (!failed) { failed = true; throw new Error('ENOSPC'); } return set(key, at); };
   const server = fleet.start();
@@ -639,7 +638,7 @@ test('a wake that fails is retried with backoff until it succeeds, and the failu
   const warn = t.mock.method(console, 'warn', () => {});
   const fleet = await fakeFleet(() => ({ status: 'Healthy', waitingOnHuman: false, wake: {} }));
   fleet.wakes.set('research:nap', fleet.now() + HOUR);
-  const ensure = fleet.driver.ensure;
+  const ensure = fleet.driver.ensure.bind(fleet.driver);
   let failures = 2;
   fleet.driver.ensure = async (key: string) => { if (failures-- > 0) throw new Error('no capacity'); return ensure(key); };
   const server = fleet.start();
@@ -663,7 +662,7 @@ test('a wake that fails is retried with backoff until it succeeds, and the failu
 test('a wake for a session deleted meanwhile is dropped, not retried', async () => {
   const fleet = await fakeFleet(() => ({ status: 'Healthy', waitingOnHuman: false, wake: {} }));
   fleet.wakes.set('research:gone', fleet.now() + HOUR);
-  fleet.driver.agentOf = async () => undefined as unknown as string;
+  fleet.driver.agentOf = async () => undefined;
   const server = fleet.start();
   await server.sweep();
   fleet.advance(HOUR + 10 * WAKE_RETRY_MAX);
@@ -677,7 +676,6 @@ test('a busy session whose process is gone without a restart is woken by the swe
   const server = fleet.start();
   await fleet.driver.ensure('sleeper:trends');
   await server.sweep();
-  // The process is gone and the driver gave up restarting it: past its crash budget, or its restart failed.
   await fleet.driver.stop('sleeper:trends');
   fleet.log.length = 0;
   await server.sweep();
@@ -712,18 +710,18 @@ test('active work is never stopped', async () => {
 });
 
 test('a session waiting on a human verdict is stopped, and the verdict restarts it so the gated tool runs', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
+  const dataDir = dirs.make('quack-dist-');
   const key = 'github:a#9';
   const driver = processDriver({ command: [process.execPath, fileURLToPath(new URL('./fixtures/gate-session.ts', import.meta.url))], dataDir, defaultAgent: '' });
   let clock = 1_000_000;
-  const server = createDistributor(driver, { idleMs: 60_000, now: () => clock, setTimer: () => () => {} }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  servers.push(async () => {
-    await server.drain();
-    await new Promise((r) => server.close(r));
-  });
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/${encodeURIComponent(key)}`;
+  let distRef!: ReturnType<typeof createDistributor>;
+  const { server, base: root } = await listenDistributor(
+    driver,
+    { idleMs: 60_000, now: () => clock, setTimer: () => () => {} },
+    async () => { await distRef.drain(); },
+  );
+  distRef = server;
+  const base = `${root}/sessions/${encodeURIComponent(key)}`;
   const get = (path: string) => fetch(base + path).then((r) => r.json());
   const poll = async <T>(probe: () => Promise<T | undefined>) => {
     for (const deadline = Date.now() + 15_000; Date.now() < deadline; await new Promise((r) => setTimeout(r, 20))) {
@@ -751,46 +749,34 @@ test('a session waiting on a human verdict is stopped, and the verdict restarts 
 
 test('an invocation held past undici\'s headers timeout is still proxied, not turned into a 502', async () => {
   // The session sends no headers for 2 s; a fetch proxy with a 100 ms headers timeout gives up at undici's next 1 s timer tick.
-  const session = createHttpServer((_req, res) => setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"answered"}'), 2_000)).listen(0);
-  await new Promise((r) => session.once('listening', r));
-  const url = `http://127.0.0.1:${(session.address() as AddressInfo).port}`;
-  const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => undefined, rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => url, stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => undefined };
-  const server = createDistributor(driver, { idleMs: 60_000 }).listen(0);
-  await new Promise((r) => server.once('listening', r));
+  const session = await listenServer((_req, res) => void setTimeout(() => res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"answered"}'), 2_000));
+  servers.push(session.close);
+  const { base } = await listenDistributor(stubDriver({ ensure: async () => session.url }));
   const previous = getGlobalDispatcher();
-  setGlobalDispatcher(new Agent({ headersTimeout: 100 })); // restored in finally: later tests share this process
+  setGlobalDispatcher(new Agent({ headersTimeout: 100 }));
   try {
-    const res = await ufetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/slow/invocations`, { method: 'POST', body: '{}', dispatcher: new Agent({ headersTimeout: 0 }) });
+    const res = await ufetch(`${base}/sessions/slow/invocations`, { method: 'POST', body: '{}', dispatcher: new Agent({ headersTimeout: 0 }) });
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { status: 'answered' });
   } finally {
     setGlobalDispatcher(previous);
-    await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => session.close(r))]);
   }
 });
 
 test('a client that hangs up mid-body does not take the distributor down', async () => {
   let upstreamClosed!: () => void;
   const closed = new Promise<void>((r) => (upstreamClosed = r));
-  const session = createHttpServer((req, res) => {
+  const session = await listenServer((_req, res) => {
     res.on('close', upstreamClosed);
     res.writeHead(200, { 'content-type': 'application/json' });
     res.write('{"partial":');
-  }).listen(0);
-  await new Promise((r) => session.once('listening', r));
-  const url = `http://127.0.0.1:${(session.address() as AddressInfo).port}`;
-  const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => undefined, rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => url, stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => undefined };
-  const server = createDistributor(driver, { idleMs: 60_000 }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const port = (server.address() as AddressInfo).port;
-  try {
-    const req = httpRequest(`http://127.0.0.1:${port}/sessions/gone/invocations`, { method: 'POST' }, (res) => { res.on('error', () => {}); res.once('data', () => req.destroy()); });
-    req.on('error', () => {}).end('{}');
-    await closed;
-    assert.equal((await fetch(`http://127.0.0.1:${port}/agents`)).status, 200);
-  } finally {
-    await Promise.all([new Promise((r) => server.close(r)), new Promise((r) => session.close(r))]);
-  }
+  });
+  servers.push(session.close);
+  const { base } = await listenDistributor(stubDriver({ ensure: async () => session.url }));
+  const req = httpRequest(`${base}/sessions/gone/invocations`, { method: 'POST' }, (res) => { res.on('error', () => {}); res.once('data', () => req.destroy()); });
+  req.on('error', () => {}).end('{}');
+  await closed;
+  assert.equal((await fetch(`${base}/agents`)).status, 200);
 });
 
 test('a session process gets an allowlisted environment, not the host\'s', async () => {
@@ -806,23 +792,15 @@ test('a session process gets an allowlisted environment, not the host\'s', async
 });
 
 test('a launch hands the session its outbound credential as a 0600 file beside the listener URL, never as an env value', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
-  // The child comes up only when what it was handed checks out, so a wrong launch fails the start.
+  const dataDir = dirs.make('quack-dist-');
   const check = "const fs = require('fs'); const f = process.env.QUACK_LAUNCH_TOKEN_FILE; const ok = process.env.QUACK_SESSION_LISTENER_URL === 'http://listener' && (fs.statSync(f).mode & 0o777) === 0o600 && fs.readFileSync(f, 'utf8') === 'minted' && !Object.keys(process.env).some((k) => k.startsWith('QUACK_INDEX')); if (!ok) process.exit(3); process.send({ port: 1 }); setInterval(() => {}, 1000);";
   const driver = processDriver({ command: [process.execPath, '-e', check], dataDir, defaultAgent: '', env: { QUACK_SESSION_LISTENER_URL: 'http://listener' }, broker: { mint: () => 'minted', revoke: () => {} }, startTimer: neverFires });
-  try {
-    await driver.ensure('research:handed');
-  } finally {
-    await driver.stop('research:handed');
-  }
+  try { await driver.ensure('research:handed'); } finally { await driver.stop('research:handed'); }
 });
 
 test('a session process that never reports a port fails with its output', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
+  const dataDir = dirs.make('quack-dist-');
   const hang = "console.log('loading models'); setInterval(() => {}, 1000);";
-  // The deadline fires only once the line has been forwarded (the tail is taken before the write), so no clock decides whether it landed.
   let fire = () => {};
   const write = process.stdout.write.bind(process.stdout);
   process.stdout.write = function (chunk: unknown, ...rest: unknown[]) {
@@ -838,31 +816,23 @@ test('a session process that never reports a port fails with its output', async 
 });
 
 test('a session command that cannot be spawned fails the start instead of crashing the distributor', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
-  const driver = processDriver({ command: ['/nonexistent-session'], dataDir, defaultAgent: '' });
+  const driver = processDriver({ command: ['/nonexistent-session'], dataDir: dirs.make('quack-dist-'), defaultAgent: '' });
   await assert.rejects(driver.ensure('research:unspawnable'), /^Error: session process failed to start: spawn \/nonexistent-session ENOENT; output: \(none\)$/);
 });
 
 test('a start that fails revokes the credential it minted', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
   const broker = credentialBroker();
   let token = '';
-  const mint = (key: string) => (token = broker.mint(key));
-  const driver = processDriver({ command: ['/nonexistent-session'], dataDir, defaultAgent: '', broker: { mint, revoke: broker.revoke } });
+  const driver = processDriver({ command: ['/nonexistent-session'], dataDir: dirs.make('quack-dist-'), defaultAgent: '', broker: { mint: (key) => (token = broker.mint(key)), revoke: broker.revoke } });
   await assert.rejects(driver.ensure('research:revoked'));
   assert.ok(token);
   assert.equal(broker.sessionOf(token), undefined);
 });
 
 test('a session process that ignores SIGTERM is killed at the stop deadline', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-dist-'));
-  dirs.push(dataDir);
   const deaf = "process.on('SIGTERM', () => {}); process.send({ port: 1 }); setInterval(() => {}, 1000);";
   const deadlines: Array<{ fn: () => void; ms: number }> = [];
-  const setTimer = (fn: () => void, ms: number) => (deadlines.push({ fn, ms }), () => {});
-  const driver = processDriver({ command: [process.execPath, '-e', deaf], dataDir, defaultAgent: '', stopTimeoutMs: 5_000, setTimer });
+  const driver = processDriver({ command: [process.execPath, '-e', deaf], dataDir: dirs.make('quack-dist-'), defaultAgent: '', stopTimeoutMs: 5_000, setTimer: (fn, ms) => (deadlines.push({ fn, ms }), () => {}) });
   await driver.ensure('research:deaf');
   const pid = driver.pid('research:deaf')!;
   const stopped = driver.stop('research:deaf');
@@ -870,7 +840,6 @@ test('a session process that ignores SIGTERM is killed at the stop deadline', as
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(deadlines.map((d) => d.ms), [5_000]);
   } finally {
-    // A deaf child never exits by itself, so a failed assertion above must still end it.
     deadlines[0]?.fn();
     await stopped;
   }
@@ -878,18 +847,15 @@ test('a session process that ignores SIGTERM is killed at the stop deadline', as
 });
 
 test('a session process exits when the parent holding its IPC channel goes away', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-orphan-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-orphan-');
   await writeFile(join(dir, 'token'), 't');
-  // No inherited stdio: a child holding the runner's pipes keeps the file from ending.
-  const child = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/echo-session.ts', import.meta.url))], { env: { ...process.env, QUACK_SESSION_DIR: dir, QUACK_SESSION_TOKEN_FILE: join(dir, 'token') }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  const child = spawn(process.execPath, [ECHO_SESSION], { env: { ...process.env, QUACK_SESSION_DIR: dir, QUACK_SESSION_TOKEN_FILE: join(dir, 'token') }, stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const exited = new Promise((r) => child.once('exit', (code) => r(code)));
   try {
     await childPort(child, 'echo session', 0, neverFires);
     child.disconnect();
     assert.equal(await exited, 0);
   } finally {
-    // A child that stays up after the disconnect is the failure; it must not outlive the test.
     child.kill('SIGKILL');
     await exited;
   }
@@ -954,35 +920,26 @@ test('sessions paused on a full sink all resume when it drains', async () => {
 
 test('the session hears the proxy\'s person or the tailnet as a principal beside its bearer, and an unproven identity is refused', async () => {
   const seen: string[] = [];
-  const session = createHttpServer((req, res) => { seen.push(`${req.headers.authorization} ${decodeURIComponent(String(req.headers['x-quack-principal']))} ${String(req.headers['x-authentik-username'])}`); res.writeHead(200, { 'content-type': 'application/json' }).end('{}'); }).listen(0);
-  await new Promise((r) => session.once('listening', r));
-  const url = `http://127.0.0.1:${(session.address() as AddressInfo).port}`;
-  const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => '', rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => url, stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => 'launch-1' };
-  const server = createDistributor(driver, { idleMs: 60_000, proxySecret: PROXY_SECRET }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/sessions/k1`;
+  const session = await listenServer((req, res) => {
+    seen.push(`${req.headers.authorization} ${decodeURIComponent(String(req.headers['x-quack-principal']))} ${String(req.headers['x-authentik-username'])}`);
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+  });
+  servers.push(session.close);
+  const { server, base: root } = await listenDistributor(
+    stubDriver({ agentOf: async () => '', ensure: async () => session.url, credential: () => 'launch-1' }),
+    { idleMs: 60_000, proxySecret: PROXY_SECRET },
+  );
+  const base = `${root}/sessions/k1`;
   assert.equal((await fetch(`${base}/approvals/a`, { method: 'POST', body: '{}', headers: PERSON })).status, 200);
   assert.equal((await fetch(`${base}/approvals/a`, { method: 'POST', body: '{}', headers: { authorization: 'Bearer mine', 'x-quack-principal': 'forged' } })).status, 200);
   for (const forged of [{ 'x-authentik-username': 'jason' }, { 'x-authentik-username': 'jason', [PROXY_PROOF]: 'guess' }] as Array<Record<string, string>>) {
-    const refused = await fetch(`${base}/approvals/a`, { method: 'POST', body: '{}', headers: forged });
-    assert.equal(refused.status, 401, 'an identity without the proxy\'s proof');
+    assert.equal((await fetch(`${base}/approvals/a`, { method: 'POST', body: '{}', headers: forged })).status, 401, 'an identity without the proxy\'s proof');
   }
-  // An in-process app (a schedule, GitHub's queue) is a service to the session: it names no principal.
   assert.equal((await inProcessFetch(server.serveApp)('http://distributor.local/sessions/k1/invocations', { method: 'POST', body: '{}' })).status, 200);
   assert.deepEqual(seen, ['Bearer launch-1 {"kind":"person","name":"jason"} undefined', 'Bearer launch-1 {"kind":"tailnet"} undefined', 'Bearer launch-1 undefined undefined']);
-  await new Promise((r) => server.close(r));
-  await new Promise((r) => session.close(r));
 });
 
 test('oversized invocation bodies return 413 Payload Too Large', async () => {
-  const driver = { agents: async () => [], workflows: async () => [], sameAgent: async (a: string, b: string) => a === b, agentOf: async () => '', rebind: async () => {}, agent: async () => undefined, promote: async () => 'draft' as const, pinned: async () => ({}), exported: async () => ({ transcript: [], artifacts: [] }), snapshot: async () => [], ensure: async () => 'http://127.0.0.1:1', stop: async () => {}, remove: async () => false, setWake: async () => {}, wakes: async () => [], running: () => [], pid: () => undefined, credential: () => 'launch-1' };
-  const server = createDistributor(driver, { idleMs: 60_000 }).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  try {
-    const big = await fetch(`${base}/sessions/k1/invocations`, { method: 'POST', body: 'x'.repeat(1_100_000) });
-    assert.equal(big.status, 413);
-  } finally {
-    await new Promise((r) => server.close(r));
-  }
+  const { base } = await listenDistributor(stubDriver({ agentOf: async () => '', credential: () => 'launch-1' }));
+  assert.equal((await fetch(`${base}/sessions/k1/invocations`, { method: 'POST', body: 'x'.repeat(1_100_000) })).status, 413);
 });

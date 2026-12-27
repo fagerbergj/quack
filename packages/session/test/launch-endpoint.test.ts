@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { tempDirs } from '@quack/sdk/testing';
 import { takeLaunchEndpoint } from '../src/index.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-launch-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+const dir = dirs.make('quack-launch-');
+after(() => dirs.cleanup());
 
 test('the launch endpoint is the listener URL and the token file, which is removed once read', async () => {
   const file = join(dir, 'listener-token');

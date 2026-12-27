@@ -1,24 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
-import { openSession } from '../src/index.ts';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
+import { tempDirs } from '@quack/sdk/testing';
 import { CUT_OFF_LIMIT } from '../src/cut-off.ts';
+import { fauxSession } from './helpers.ts';
 
-const root = await mkdtemp(join(tmpdir(), 'quack-cutoff-'));
-after(() => rm(root, { recursive: true, force: true }));
+const dirs = tempDirs();
+const root = dirs.make('quack-cutoff-');
+after(() => dirs.cleanup());
 
 async function run(name: string, replies: ReturnType<typeof fauxAssistantMessage>[]) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
   let calls = 0;
   let last = '';
-  faux.setResponses(replies.map((r) => (c) => (calls++, (last = JSON.stringify(c.messages)), r)));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir: join(root, name), models, agent: { model: { provider: m.provider, modelId: m.id } } });
+  const { session } = await fauxSession({
+    dir: join(root, name),
+    responses: replies.map((r) => (c) => (calls++, (last = JSON.stringify(c.messages)), r)),
+  });
   await session.submit('go', 'k', true);
   await session.close();
   return { calls, last };

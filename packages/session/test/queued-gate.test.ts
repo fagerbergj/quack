@@ -1,17 +1,15 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool, GenerationTask, hook } from '@earendil-works/pi-durable';
 import { Approvals, gated, onWaiting, pendingApprovals, resolveApproval } from '@quack/sdk';
-import { openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { fauxSession } from './helpers.ts';
 
-const dirs: string[] = [];
-after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 type Case = { yieldContinue?: boolean };
 
@@ -26,19 +24,16 @@ const continueOnce = () => {
   return hook(GenerationTask, { onYield: async () => (asked ? undefined : ((asked = true), { kind: 'continue', continue: 'Call submit_contract before you finish.' })) });
 };
 
-// Records the user and tool-result texts of each model call; the first call parks on the gated tool, every later one answers.
-function agentFor(c: Case, calls: string[][]) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
+function openFor(dir: string, c: Case, calls: string[][]) {
   const respond = (context: { messages: Array<{ role: string; content: unknown }> }) => {
     calls.push(context.messages.filter((m) => m.role !== 'assistant').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))));
     return calls.length === 1 ? fauxAssistantMessage(fauxToolCall('submit_contract', {}), { stopReason: 'toolUse' }) : fauxAssistantMessage(`answer ${calls.length}`);
   };
-  faux.setResponses(Array.from({ length: 8 }, () => respond) as never);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const ext = defineExtension({ name: 'gate', tools: [tool], hooks: c.yieldContinue ? [continueOnce()] : [] });
-  return { models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [ext] } };
+  return fauxSession({
+    dir,
+    responses: Array.from({ length: 8 }, () => respond) as never,
+    extensions: [defineExtension({ name: 'gate', tools: [tool], hooks: c.yieldContinue ? [continueOnce()] : [] })],
+  }).then((r) => r.session);
 }
 
 const parked = () => new Promise<void>((resolve) => { const off = onWaiting((n) => n > 0 && (off(), resolve())); });
@@ -51,10 +46,9 @@ const CASES: Array<[string, Case]> = [
 
 for (const [label, c] of CASES) {
   test(`a person's follow-up queued behind a gated tool withdraws it and reaches the model exactly once, in the same run: ${label}`, async () => {
-    const dir = await mkdtemp(join(tmpdir(), 'quack-queued-gate-'));
-    dirs.push(dir);
+    const dir = dirs.make('quack-queued-gate-');
     const calls: string[][] = [];
-    const session = await openSession({ dir, ...agentFor(c, calls) });
+    const session = await openFor(dir, c, calls);
     const waiting = parked();
     await session.submit('write the contract');
     await waiting;
@@ -74,10 +68,9 @@ for (const [label, c] of CASES) {
 
 // A follow-up no principal sent (a service's, or one queued before this rule) never withdraws, even when a rerun's gate opens the row.
 test('a service\'s follow-up queues behind a gated tool, and its row stays pending across a restart until the person decides', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-queued-gate-'));
-  dirs.push(dir);
+  const dir = dirs.make('quack-queued-gate-');
   const calls: string[][] = [];
-  let session = await openSession({ dir, ...agentFor({}, calls) });
+  let session = await openFor(dir, {}, calls);
   const waiting = parked();
   await session.submit('write the contract');
   await waiting;
@@ -85,7 +78,7 @@ test('a service\'s follow-up queues behind a gated tool, and its row stays pendi
   assert.equal(queued.status, 'queued');
   await session.close();
   const again = parked();
-  session = await openSession({ dir, ...agentFor({}, calls) });
+  session = await openFor(dir, {}, calls);
   await again;
   const [{ id }] = await pendingApprovals(session.root, ctx);
   assert.ok(await resolveApproval(session.root, id, { decision: 'approve', by: { kind: 'tailnet' } }, ctx), 'still pending after the rerun reached its gate');

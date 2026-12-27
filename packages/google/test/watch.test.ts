@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
-import { checkedSettings, inProcessFetch, type AppContext, type DomainEvent } from '@quack/sdk';
-import { createGoogleApp } from '../src/app.ts';
+import { checkedSettings, type DomainEvent } from '@quack/sdk';
 import { openGoogleDb } from '../src/db.ts';
 import { settingsProblems, type GoogleSettings } from '../src/settings.ts';
 import { createGoogleWatcher } from '../src/watch.ts';
+import { createTestGoogleApp } from './helpers.ts';
 
 const cleanups: Array<() => void> = [];
 after(() => { for (const fn of cleanups.reverse()) fn(); });
@@ -72,28 +72,14 @@ test('POST /sync and background timer run the watcher without real timers', asyn
   const emitted: DomainEvent[] = [];
   let timerFn: (() => void) | undefined;
   let cleared = false;
-  const ctx: AppContext = {
-    settings: { pollIntervalMs: 60_000 },
-    dbPath: ':memory:',
-    distributorUrl: 'http://d',
-    fetch: async () => new Response('{}'),
-    peerFetch: () => async () => new Response('{}'),
-    deployment: {},
-    env: {},
-    subscribe: () => () => {},
-    emit: (ev) => emitted.push(ev),
-  };
-  const app = createGoogleApp(ctx, {
-    setTimer: (fn) => {
-      timerFn = fn;
-      return () => { cleared = true; };
-    },
-  });
+  const { app, appFetch } = createTestGoogleApp(
+    { settings: { pollIntervalMs: 60_000 }, env: {}, emit: (ev) => emitted.push(ev) },
+    { setTimer: (fn) => ((timerFn = fn), () => { cleared = true; }) },
+  );
   cleanups.push(() => { void app.stop?.(); });
   await app.start?.();
   assert.ok(timerFn, 'poll timer registered');
-  const req = inProcessFetch((req, res) => app.handle(req, res));
-  const res = await req('http://google.local/sync', { method: 'POST' });
+  const res = await appFetch('http://google.local/sync', { method: 'POST' });
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { accounts: 0, emails: 0, calendarEvents: 0 });
   await app.stop?.();
@@ -103,31 +89,20 @@ test('POST /sync and background timer run the watcher without real timers', asyn
 
 test('OAuth callback emits google.account.connected with private trust', async () => {
   const emitted: DomainEvent[] = [];
-  const ctx: AppContext = {
-    settings: { publicBaseUrl: 'https://quack.example.com' },
-    dbPath: ':memory:',
-    distributorUrl: 'http://d',
-    fetch: async () => new Response('{}'),
-    peerFetch: () => async () => new Response('{}'),
-    deployment: {},
-    env: { GOOGLE_CLIENT_ID: 'cid', GOOGLE_CLIENT_SECRET: 'csec' },
-    subscribe: () => () => {},
-    emit: (ev) => emitted.push(ev),
-  };
-  const app = createGoogleApp(ctx, {
-    now: () => 1_700_000_000_000,
-    randomState: () => 'st-1',
-    googleFetch: async (url) => {
-      if (typeof url === 'string' && url.includes('oauth2.googleapis.com/token')) {
-        return new Response(JSON.stringify({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, scope: 'email' }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ email: 'me@example.com' }), { status: 200 });
+  const { app, appFetch } = createTestGoogleApp(
+    { settings: { publicBaseUrl: 'https://quack.example.com' }, emit: (ev) => emitted.push(ev) },
+    {
+      now: () => 1_700_000_000_000,
+      randomState: () => 'st-1',
+      googleFetch: async (url) =>
+        typeof url === 'string' && url.includes('oauth2.googleapis.com/token')
+          ? Response.json({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, scope: 'email' })
+          : Response.json({ email: 'me@example.com' }),
     },
-  });
+  );
   cleanups.push(() => { void app.stop?.(); });
-  const req = inProcessFetch((r, s) => app.handle(r, s));
-  assert.equal((await req('http://google.local/auth/start')).status, 302);
-  assert.equal((await req('http://google.local/auth/callback?state=st-1&code=abc')).status, 302);
+  assert.equal((await appFetch('http://google.local/auth/start')).status, 302);
+  assert.equal((await appFetch('http://google.local/auth/callback?state=st-1&code=abc')).status, 302);
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0]!.type, 'google.account.connected');
   assert.equal(emitted[0]!.trust, 'private');

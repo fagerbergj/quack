@@ -181,15 +181,19 @@ test('a press on the focused button does not swallow the next keyboard focus', a
   expect(screen.getByRole('dialog', { name: 'Why: X is a string.' })).toBeInTheDocument();
 });
 
+async function renderDiagramCard() {
+  const [{ contracts }] = await Promise.all([import('./index.ts'), import('./typescript-model.ts'), import('./CodeContract.tsx')]);
+  const spec = { kind: 'typescript', title: 'Stores', version: 1, intent: { purpose: 'p', nonGoals: [], audience: 'a', consumers: [], guarantees: [] }, document: dts, choices: [] };
+  render(<>{contracts.card!({ kind: 'contract.spec', version: 1, hash: 'h', content: JSON.stringify(spec), sealedAt: 1, verdict: null })}</>);
+  return screen.findByRole('region', { name: 'Class diagram' });
+}
+
 test.each([
   ['a touch screen', true, 'Tap a box to see what it is; tap again to centre on it.'],
   ['a mouse', false, 'Point at a box to see what it is; click it to centre on it.'],
 ])('on %s the diagram says only what works there, and one finger scrolls the page only on touch', async (_n, coarse, says) => {
   vi.stubGlobal('matchMedia', (q: string) => ({ matches: coarse && q.includes('coarse'), addEventListener() {}, removeEventListener() {} }));
-  const [{ contracts }] = await Promise.all([import('./index.ts'), import('./typescript-model.ts'), import('./CodeContract.tsx')]);
-  const spec = { kind: 'typescript', title: 'Stores', version: 1, intent: { purpose: 'p', nonGoals: [], audience: 'a', consumers: [], guarantees: [] }, document: dts, choices: [] };
-  render(<>{contracts.card!({ kind: 'contract.spec', version: 1, hash: 'h', content: JSON.stringify(spec), sealedAt: 1, verdict: null })}</>);
-  const diagram = await screen.findByRole('region', { name: 'Class diagram' });
+  const diagram = await renderDiagramCard();
   expect(diagram).toHaveAccessibleDescription(`An arrow leaves from the field that names a type. ${says}`);
   expect(diagram.querySelector('.class-diagram')!.classList.contains('diagram-touch'), 'the pan-y pane').toBe(coarse);
   await within(diagram).findAllByRole('button', { name: /^Centre the diagram on/ });
@@ -198,10 +202,7 @@ test.each([
 });
 
 test('a type card centres the diagram on it, so a type no tap in the diagram reaches is still one press away', async () => {
-  const [{ contracts }] = await Promise.all([import('./index.ts'), import('./typescript-model.ts'), import('./CodeContract.tsx')]);
-  const spec = { kind: 'typescript', title: 'Stores', version: 1, intent: { purpose: 'p', nonGoals: [], audience: 'a', consumers: [], guarantees: [] }, document: dts, choices: [] };
-  render(<>{contracts.card!({ kind: 'contract.spec', version: 1, hash: 'h', content: JSON.stringify(spec), sealedAt: 1, verdict: null })}</>);
-  const diagram = await screen.findByRole('region', { name: 'Class diagram' });
+  const diagram = await renderDiagramCard();
   expect(within(diagram).getByRole('heading')).toHaveTextContent('around Running');
   await userEvent.click(within(await screen.findByRole('article', { name: 'Limits' })).getByRole('button', { name: 'Show in diagram' }));
   expect(within(diagram).getByRole('heading')).toHaveTextContent('around Limits');
@@ -212,10 +213,7 @@ test('a diagram tooltip near the bottom of the viewport flips above its box inst
   const prevH = window.innerHeight;
   Object.defineProperty(window, 'innerHeight', { value: 600, configurable: true });
   try {
-    const [{ contracts }] = await Promise.all([import('./index.ts'), import('./typescript-model.ts'), import('./CodeContract.tsx')]);
-    const spec = { kind: 'typescript', title: 'Stores', version: 1, intent: { purpose: 'p', nonGoals: [], audience: 'a', consumers: [], guarantees: [] }, document: dts, choices: [] };
-    render(<>{contracts.card!({ kind: 'contract.spec', version: 1, hash: 'h', content: JSON.stringify(spec), sealedAt: 1, verdict: null })}</>);
-    const diagram = await screen.findByRole('region', { name: 'Class diagram' });
+    const diagram = await renderDiagramCard();
     const btn = await within(diagram).findByRole('button', { name: 'Centre the diagram on Manifest' });
     vi.spyOn(btn, 'getBoundingClientRect').mockReturnValue({ left: 100, top: 550, bottom: 582, right: 240, width: 140, height: 32, x: 100, y: 550, toJSON() {} });
     fireEvent.pointerEnter(btn, { pointerType: 'mouse' });

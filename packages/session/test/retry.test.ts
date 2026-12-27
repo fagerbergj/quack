@@ -1,31 +1,24 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, retryDelayMs, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, retryDelayMs, type FauxResponseStep } from '@earendil-works/pi-ai';
 import type { ConversationRetryPolicy } from '@earendil-works/pi-durable';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { failedRows, Failures, retryEngineBusy } from '@quack/sdk';
-import { createSessionServer, MODEL_OUTAGE_HOURS, openSession, outageRetry } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { MODEL_OUTAGE_HOURS, outageRetry } from '../src/index.ts';
+import { fauxSession, serveSession } from './helpers.ts';
 
-const root = await mkdtemp(join(tmpdir(), 'quack-retry-'));
-after(() => rm(root, { recursive: true, force: true }));
+const dirs = tempDirs();
+const root = dirs.make('quack-retry-');
+after(() => dirs.cleanup());
 
 const fail = (message: string) => fauxAssistantMessage('', { stopReason: 'error', errorMessage: message });
 const bad502 = () => fail('502 peer proxy error: dial tcp 10.0.0.2:11436: connect: no route to host');
 const FAST = { baseDelayMs: 1, maxAgentDelayMs: 1 };
 
-async function open(name: string, steps: FauxResponseStep[], retry: Partial<ConversationRetryPolicy> = FAST) {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(steps);
-  const models = createModels();
-  models.setProvider(retryEngineBusy(faux.provider));
-  const m = faux.getModel();
-  const session = await openSession({ dir: join(root, name), models, agent: { model: { provider: m.provider, modelId: m.id } }, retry });
-  return { session, faux };
-}
+const open = (name: string, responses: FauxResponseStep[], retry: Partial<ConversationRetryPolicy> = FAST) =>
+  fauxSession({ dir: join(root, name), responses, wrapProvider: retryEngineBusy, retry });
 
 test('two 502s then success completes the run', async () => {
   const { session, faux } = await open('transient', [bad502(), bad502(), fauxAssistantMessage('Paris')]);
@@ -92,12 +85,11 @@ test('a session in retry backoff reports its wake time, so the distributor can s
   assert.equal(session.harness.wake().active, false);
   const standing = await session.standing();
   assert.deepEqual([standing.busy, standing.wakeAt], [false, session.harness.wake().at]);
-  const server = createSessionServer(session).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const ping = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/ping`).then((r) => r.json());
+  const srv = await serveSession(session);
+  const ping = await fetch(`${srv.base}/ping`).then((r) => r.json());
   const waiting = { since: standing.waiting!.since, ahead: 0, provider: 'faux', error: bad502().errorMessage };
   assert.deepEqual(ping, { status: 'Healthy', pid: process.pid, waitingOnHuman: false, wake: { at: standing.wakeAt }, waiting, note: `Waiting to retry faux: ${waiting.error}` });
-  await new Promise((r) => server.close(r));
+  await srv.stop();
   await session.close();
 });
 

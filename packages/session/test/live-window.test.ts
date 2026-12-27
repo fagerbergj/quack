@@ -1,30 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels, fauxProvider } from '@earendil-works/pi-ai';
-import { openSession } from '../src/runtime.ts';
-import { createSessionServer } from '../src/server.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { fauxSession, serveSession } from './helpers.ts';
 import { nextFrame, type WsFrame } from './ws-helpers.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-live-window-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 test('the first view holds the newest window and an earlier request pages the rest, so no entry is lost', async () => {
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id } } });
+  const { session } = await fauxSession({ dir: dirs.make('quack-live-window-') });
   await session.root.commit(async (tx) => {
     for (let i = 1; i <= 120; i++) await tx.appendEntry(session.root.id, { kind: 'pi.user', model: [{ role: 'user', content: `n${i}`, timestamp: i }] } as never);
   }, BACKGROUND_CONTEXT);
-  const server = createSessionServer(session).listen(0);
-  await new Promise((r) => server.once('listening', r));
-  const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/ws`);
+  const srv = await serveSession(session);
+  const ws = srv.openWs();
 
   const first = await nextFrame(ws, (f) => f.type === 'view');
   const texts = (frame: WsFrame): string[] => frame.items.flatMap((i) => (i.kind === 'entry' && i.entry ? [i.entry.model[0].content] : []));
@@ -39,6 +29,6 @@ test('the first view holds the newest window and an earlier request pages the re
   assert.ok(more.length > texts(first).length);
 
   ws.close();
-  await new Promise((r) => server.close(r));
+  await srv.stop();
   await session.close();
 });

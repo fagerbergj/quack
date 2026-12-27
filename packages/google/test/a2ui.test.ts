@@ -1,12 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { artifactDeliveryExtension, Artifacts, latestSealed } from '@quack/sdk';
-import { openSession } from '@quack/session';
+import { tempDirs } from '@quack/sdk/testing';
 import {
   A2UI_DASHBOARD_CATALOG_ID,
   A2UI_SURFACE_KIND,
@@ -15,6 +12,10 @@ import {
   manifest,
   validateA2uiSurface,
 } from '../src/index.ts';
+import { openGoogleSession } from './helpers.ts';
+
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const VALID_DASHBOARD = {
   title: 'Morning Email & Calendar',
@@ -139,69 +140,47 @@ test('buildA2uiSurface produces a valid A2UI v1.0 envelope and validateA2uiSurfa
 });
 
 test('render_ui validates and seals an a2ui.surface artifact in a session without workspace write tools', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-a2ui-'));
-  try {
-    const faux = fauxProvider({ models: [{ id: 'faux-a2ui' }] });
-    faux.setResponses([
+  const sess = await openGoogleSession({
+    dir: dirs.make('quack-a2ui-'),
+    modelId: 'faux-a2ui',
+    responses: [
       fauxAssistantMessage(fauxToolCall('render_ui', { title: 'Broken', components: [{ id: 'only', component: 'Text', text: 'no root' }] }), { stopReason: 'toolUse' }),
       fauxAssistantMessage(fauxToolCall('render_ui', VALID_DASHBOARD as never), { stopReason: 'toolUse' }),
       fauxAssistantMessage('Dashboard is ready.'),
-    ]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
-    const sess = await openSession({
-      dir,
-      models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: googleSessionExtensions({ endpoint: { url: 'http://unused.test', token: 'tok' } }) },
-    });
-    try {
-      const res = await sess.submit('Build my morning dashboard', 'r-1', true);
-      assert.equal(res.status, 'done');
-      const doc = await sess.harness.snapshot(Artifacts, sess.root.id, ctx);
-      const sealed = latestSealed(doc, A2UI_SURFACE_KIND.kind);
-      assert.ok(sealed, 'expected a sealed a2ui.surface artifact');
-      assert.equal(sealed.version, 1, 'invalid first attempt must not seal a version');
-      assert.equal(sealed.summary, 'Morning Email & Calendar');
-      assert.deepEqual(validateA2uiSurface(sealed.content), []);
-    } finally {
-      await sess.close();
-    }
+    ],
+    extensions: googleSessionExtensions({ endpoint: { url: 'http://unused.test', token: 'tok' } }),
+  });
+  try {
+    assert.equal((await sess.submit('Build my morning dashboard', 'r-1', true)).status, 'done');
+    const sealed = latestSealed(await sess.harness.snapshot(Artifacts, sess.root.id, ctx), A2UI_SURFACE_KIND.kind);
+    assert.ok(sealed, 'expected a sealed a2ui.surface artifact');
+    assert.equal(sealed.version, 1, 'invalid first attempt must not seal a version');
+    assert.equal(sealed.summary, 'Morning Email & Calendar');
+    assert.deepEqual(validateA2uiSurface(sealed.content), []);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await sess.close();
   }
 });
 
 test('deliver_artifact and artifact_schema seal an a2ui.surface artifact via A2UI_SURFACE_KIND', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'quack-a2ui-deliver-'));
-  try {
-    const faux = fauxProvider({ models: [{ id: 'faux-a2ui' }] });
-    faux.setResponses([
+  const sess = await openGoogleSession({
+    dir: dirs.make('quack-a2ui-deliver-'),
+    modelId: 'faux-a2ui',
+    responses: [
       fauxAssistantMessage(fauxToolCall('artifact_schema', { type: A2UI_SURFACE_KIND.kind }), { stopReason: 'toolUse' }),
       fauxAssistantMessage(fauxToolCall('deliver_artifact', { type: A2UI_SURFACE_KIND.kind, content: VALID_DASHBOARD as never }), { stopReason: 'toolUse' }),
       fauxAssistantMessage('Delivered dashboard.'),
-    ]);
-    const models = createModels();
-    models.setProvider(faux.provider);
-    const m = faux.getModel();
-    const sess = await openSession({
-      dir,
-      models,
-      agent: { model: { provider: m.provider, modelId: m.id }, extensions: [artifactDeliveryExtension([A2UI_SURFACE_KIND])] },
-    });
-    try {
-      const res = await sess.submit('Deliver morning dashboard', 'r-1', true);
-      assert.equal(res.status, 'done');
-      const doc = await sess.harness.snapshot(Artifacts, sess.root.id, ctx);
-      const sealed = latestSealed(doc, A2UI_SURFACE_KIND.kind);
-      assert.ok(sealed);
-      assert.equal(sealed.summary, 'Morning Email & Calendar');
-      assert.deepEqual(validateA2uiSurface(sealed.content), []);
-    } finally {
-      await sess.close();
-    }
+    ],
+    extensions: [artifactDeliveryExtension([A2UI_SURFACE_KIND])],
+  });
+  try {
+    assert.equal((await sess.submit('Deliver morning dashboard', 'r-1', true)).status, 'done');
+    const sealed = latestSealed(await sess.harness.snapshot(Artifacts, sess.root.id, ctx), A2UI_SURFACE_KIND.kind);
+    assert.ok(sealed);
+    assert.equal(sealed.summary, 'Morning Email & Calendar');
+    assert.deepEqual(validateA2uiSurface(sealed.content), []);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await sess.close();
   }
 });
 

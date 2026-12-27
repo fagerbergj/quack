@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import { obj } from '@earendil-works/pi-schema';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { CodingTools } from '@earendil-works/pi-durable/tools';
 import { Artifacts, artifactsExtension, seal, type ArtifactKind } from '@quack/sdk';
-import { openSession } from '../src/index.ts';
+import { tempDirs } from '@quack/sdk/testing';
+import { fauxSession } from './helpers.ts';
 
-const dir = await mkdtemp(join(tmpdir(), 'quack-artifacts-'));
-after(() => rm(dir, { recursive: true, force: true }));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
 const review: ArtifactKind = {
   kind: 'github.review',
@@ -22,10 +22,7 @@ const review: ArtifactKind = {
 };
 
 const submit = defineTool({
-  name: 'submit_review',
-  description: 'Seal the review for checking',
-  parameters: obj({}, { open: true }),
-  replay: 'safe',
+  name: 'submit_review', description: 'Seal the review for checking', parameters: obj({}, { open: true }), replay: 'safe',
   execute: async (_args, api, ctx) => {
     const { artifact: sealed } = await seal(api, review, ctx);
     return { output: [{ type: 'text', text: `sealed ${sealed.kind} v${sealed.version}` }] };
@@ -37,29 +34,24 @@ test('writes are validated early, and sealing snapshots the file into the log', 
   let sealedAfterFirst = -1;
   const lastResult = (context: { messages: unknown[] }) => seen.push(JSON.stringify(context.messages.at(-1)));
   const good = '# Review\n\nLooks right.\n\n## Verdict\n\nApprove.\n';
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses([
-    fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: 'LGTM' }), { stopReason: 'toolUse' }),
-    (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' })),
-    (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: good }), { stopReason: 'toolUse' })),
-    (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' })),
-    async (c) => {
-      lastResult(c);
-      const doc = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
-      sealedAfterFirst = doc!.kinds['github.review'].versions.length;
-      return fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' });
-    },
-    (c) => (lastResult(c), fauxAssistantMessage('Submitted.')),
-  ]);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  let session: Awaited<ReturnType<typeof openSession>>;
-  session = await openSession({
-    dir,
-    models,
-    agent: { model: { provider: m.provider, modelId: m.id }, extensions: [CodingTools, artifactsExtension([review]), defineExtension({ name: 'gh', tools: [submit] })] },
-  });
+  let session!: Awaited<ReturnType<typeof fauxSession>>['session'];
+  ({ session } = await fauxSession({
+    dir: dirs.make('quack-artifacts-'),
+    responses: [
+      fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: 'LGTM' }), { stopReason: 'toolUse' }),
+      (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' })),
+      (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('write', { path: 'artifacts/review.md', content: good }), { stopReason: 'toolUse' })),
+      (c) => (lastResult(c), fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' })),
+      async (c) => {
+        lastResult(c);
+        const doc = await session.harness.snapshot(Artifacts, session.root.id, BACKGROUND_CONTEXT);
+        sealedAfterFirst = doc!.kinds['github.review'].versions.length;
+        return fauxAssistantMessage(fauxToolCall('submit_review', {}), { stopReason: 'toolUse' });
+      },
+      (c) => (lastResult(c), fauxAssistantMessage('Submitted.')),
+    ],
+    extensions: [CodingTools, artifactsExtension([review]), defineExtension({ name: 'gh', tools: [submit] })],
+  }));
 
   const done = await session.submit('Write and submit the review.', 'art-1', true);
   assert.equal(done.status === 'done' && done.answer, 'Submitted.');

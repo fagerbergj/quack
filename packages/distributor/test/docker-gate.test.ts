@@ -1,23 +1,26 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { createServer, type Server } from 'node:http';
+import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { listenServer, tempDirs } from '@quack/sdk/testing';
 import { admit, credentialBroker, dockerApi, dockerGate, dockerLauncher, sessionDirName, sessionHost, type SessionContainers } from '../src/index.ts';
 
+const dirs = tempDirs();
 const cleanups: Array<() => unknown> = [];
 after(async () => {
-  for (const fn of cleanups) await fn();
+  for (const fn of cleanups.splice(0).reverse()) await fn();
+  dirs.cleanup();
 });
 
-const listen = async (server: Server) => {
+async function bindServer(server: Server): Promise<number> {
   server.listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
-  cleanups.push(() => server.close());
+  cleanups.push(() => {
+    server.closeAllConnections?.();
+    return new Promise<void>((r) => server.close(() => r()));
+  });
   return (server.address() as AddressInfo).port;
-};
+}
 
 type Container = { Id: string; Name: string; Labels: Record<string, string>; body?: { Env?: string[]; [k: string]: unknown } };
 
@@ -26,33 +29,50 @@ async function fakeDockerd() {
   const containers = new Map<string, Container>();
   const calls: string[] = [];
   const waiters = new Map<string, () => void>();
-  let ids = 0;
-  const server = createServer((req, res) => {
+  let seq = 0;
+
+  const findContainer = (ref: string | undefined) =>
+    [...containers.values()].find((item) => item.Id === ref || item.Name === ref);
+
+  const srv = await listenServer((req, res) => {
     void (async () => {
-      const chunks: Buffer[] = [];
-      for await (const c of req) chunks.push(c as Buffer);
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
-      const url = new URL(req.url!, 'http://d');
-      calls.push(`${req.method} ${url.pathname}${url.search}`);
-      const send = (status: number, json?: unknown) => res.writeHead(status, { 'content-type': 'application/json' }).end(json === undefined ? undefined : JSON.stringify(json));
-      if (url.pathname === '/containers/create') {
-        const c = { Id: `id${++ids}`, Name: url.searchParams.get('name')!, Labels: body.Labels ?? {}, body };
-        containers.set(c.Id, c);
-        return send(201, { Id: c.Id });
+      const buf: Buffer[] = [];
+      for await (const chunk of req) buf.push(chunk as Buffer);
+      const body = buf.length ? JSON.parse(Buffer.concat(buf).toString()) : undefined;
+      const parsed = new URL(req.url!, 'http://d');
+      calls.push(`${req.method} ${parsed.pathname}${parsed.search}`);
+      const reply = (code: number, data?: unknown) =>
+        res.writeHead(code, { 'content-type': 'application/json' }).end(data === undefined ? undefined : JSON.stringify(data));
+
+      if (parsed.pathname === '/containers/create') {
+        const created = { Id: `id${++seq}`, Name: parsed.searchParams.get('name')!, Labels: body.Labels ?? {}, body };
+        containers.set(created.Id, created);
+        return reply(201, { Id: created.Id });
       }
-      if (url.pathname.startsWith('/networks/')) return send(200, { Name: 'quack-sessions' });
-      if (url.pathname === '/containers/json') return send(200, [...containers.values()].map((c) => ({ Id: c.Id })));
-      const [, , ref, action] = url.pathname.split('/');
-      const c = [...containers.values()].find((x) => x.Id === ref || x.Name === ref);
-      if (!c) return send(404, { message: 'no such container' });
-      if (action === 'json') return send(200, { Id: c.Id, Config: { Labels: c.Labels } });
-      if (action === 'wait') return new Promise<void>((r) => waiters.set(c.Id, r)).then(() => send(200, { StatusCode: 0 }));
-      if (action !== 'start') { containers.delete(c.Id); waiters.get(c.Id)?.(); }
-      return send(204);
+      if (parsed.pathname.startsWith('/networks/')) return reply(200, { Name: 'quack-sessions' });
+      if (parsed.pathname === '/containers/json') return reply(200, [...containers.values()].map((item) => ({ Id: item.Id })));
+
+      const segs = parsed.pathname.split('/');
+      const target = findContainer(segs[2]);
+      if (!target) return reply(404, { message: 'no such container' });
+      const op = segs[3];
+      switch (op) {
+        case 'json':
+          return reply(200, { Id: target.Id, Config: { Labels: target.Labels } });
+        case 'wait':
+          await new Promise<void>((resolve) => waiters.set(target.Id, resolve));
+          return reply(200, { StatusCode: 0 });
+        case 'start':
+          return reply(204);
+        default:
+          containers.delete(target.Id);
+          waiters.get(target.Id)?.();
+          return reply(204);
+      }
     })();
   });
-  const port = await listen(server);
-  return { containers, calls, api: dockerApi({ host: '127.0.0.1', port }) };
+  cleanups.push(srv.close);
+  return { containers, calls, api: dockerApi({ host: '127.0.0.1', port: srv.port }) };
 }
 
 const policy: SessionContainers = { image: 'quack:pinned', runtime: 'runsc', network: 'quack-sessions', data: { volume: 'quack-data' } };
@@ -61,7 +81,7 @@ const NAME = `quack-session-${DIR}`;
 
 async function setup() {
   const dockerd = await fakeDockerd();
-  const port = await listen(dockerGate(policy, dockerd.api));
+  const port = await bindServer(dockerGate(policy, dockerd.api));
   const warn = console.warn;
   console.warn = () => {};
   cleanups.push(() => (console.warn = warn));
@@ -76,10 +96,10 @@ const good = () => ({
 
 test('the docker driver runs a session through the gate: network, list, create, start, wait, stop and delete all pass', async () => {
   const { dockerd, gate } = await setup();
-  const dataDir = await mkdtemp(join(tmpdir(), 'quack-gate-'));
-  cleanups.push(() => rm(dataDir, { recursive: true, force: true }));
-  const sessionUrl = `http://127.0.0.1:${await listen(createServer((_req, res) => res.end('{}')))}`;
-  const launch = dockerLauncher({ ...policy, api: gate, broker: credentialBroker(), distributorUrl: 'http://10.0.0.2:8081', inherit: () => ({}), urlFor: () => sessionUrl, sleep: async () => {}, startTimeoutMs: 1000 });
+  const dataDir = dirs.make('quack-gate-');
+  const sessionSrv = await listenServer((_req, res) => void res.end('{}'));
+  cleanups.push(sessionSrv.close);
+  const launch = dockerLauncher({ ...policy, api: gate, broker: credentialBroker(), distributorUrl: 'http://10.0.0.2:8081', inherit: () => ({}), urlFor: () => sessionSrv.url, sleep: async () => {}, startTimeoutMs: 1000 });
   assert.equal((await gate('GET', '/networks/quack-sessions')).status, 200);
   assert.equal((await gate('GET', `/containers/json?all=1&filters=${encodeURIComponent(JSON.stringify({ label: ['quack.session'] }))}`)).status, 200);
   const driver = sessionHost({ dataDir }, launch);
@@ -94,13 +114,14 @@ test('the docker driver runs a session through the gate: network, list, create, 
 });
 
 const host = (patch: Record<string, unknown>) => ({ ...good(), HostConfig: { ...good().HostConfig, ...patch } });
+const mount0 = () => good().HostConfig.Mounts[0];
 const refusedCreates: Array<[string, unknown, string?]> = [
   ['an extra bind', host({ Binds: ['/:/host'] })],
-  ['a second mount', host({ Mounts: [...good().HostConfig.Mounts, { Type: 'bind', Source: '/', Target: '/host' }] })],
-  ['another session\'s directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: sessionDirName('b') } }] })],
-  ['the eval-sessions parent directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: 'eval-sessions' } }] })],
-  ['another eval session\'s directory', host({ Mounts: [{ ...good().HostConfig.Mounts[0], VolumeOptions: { Subpath: `eval-sessions/${sessionDirName('b')}` } }] })],
-  ['another volume', host({ Mounts: [{ ...good().HostConfig.Mounts[0], Source: 'quack-secrets' }] })],
+  ['a second mount', host({ Mounts: [mount0(), { Type: 'bind', Source: '/', Target: '/host' }] })],
+  ['another session\'s directory', host({ Mounts: [{ ...mount0(), VolumeOptions: { Subpath: sessionDirName('b') } }] })],
+  ['the eval-sessions parent directory', host({ Mounts: [{ ...mount0(), VolumeOptions: { Subpath: 'eval-sessions' } }] })],
+  ['another eval session\'s directory', host({ Mounts: [{ ...mount0(), VolumeOptions: { Subpath: `eval-sessions/${sessionDirName('b')}` } }] })],
+  ['another volume', host({ Mounts: [{ ...mount0(), Source: 'quack-secrets' }] })],
   ['Privileged', host({ Privileged: true })],
   ['runc', host({ Runtime: 'runc' })],
   ['no runtime', host({ Runtime: undefined })],
@@ -178,7 +199,7 @@ test('with a host data directory, the one bind allowed is the session\'s own dir
   const create = (Binds: string[]) => admit(async () => ({ status: 404, body: undefined }), bound, 'POST', new URL(`http://gate/containers/create?name=${NAME}`), host({ Mounts: undefined, Binds }));
   assert.equal((await create([`/srv/quack/${DIR}:/session`])).path, `/containers/create?name=${NAME}`);
   assert.equal((await create([`/srv/quack/eval-sessions/${DIR}:/session`])).path, `/containers/create?name=${NAME}`);
-  await assert.rejects(create([`/srv/quack/${DIR}:/session`, '/var/run/docker.sock:/s']), /only mount allowed/);
-  await assert.rejects(create(['/srv/quack:/session']), /only mount allowed/);
-  await assert.rejects(create(['/srv/quack/eval-sessions:/session']), /only mount allowed/);
+  for (const bad of [[`/srv/quack/${DIR}:/session`, '/var/run/docker.sock:/s'], ['/srv/quack:/session'], ['/srv/quack/eval-sessions:/session']]) {
+    await assert.rejects(create(bad), /only mount allowed/);
+  }
 });

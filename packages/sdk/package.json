@@ -8,7 +8,8 @@
     "./config-schema": "./src/config-schema.ts",
     "./query": "./src/query.ts",
     "./report": "./src/report.ts",
-    "./review": "./src/review.ts"
+    "./review": "./src/review.ts",
+    "./testing": "./src/testing.ts"
   },
   "dependencies": {
     "@earendil-works/chord": "1.11.0",

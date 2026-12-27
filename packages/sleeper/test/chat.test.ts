@@ -1,32 +1,24 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
 import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai';
+import { tempDirs } from '@quack/sdk/testing';
 import { openSession } from '@quack/session';
 import { outcomeOf, WorkflowDoc, workflowSessionExtensions } from '@quack/workflows';
-import { CHAT_PROMPT, createSleeperClient, lineupWorkflow, withChat } from '../src/index.ts';
+import { CHAT_PROMPT, lineupWorkflow, withChat } from '../src/index.ts';
+import { fixtureClient, loadFixture } from './helpers.ts';
 
-const fixtures = JSON.parse(readFileSync(new URL('./fixtures/lineup.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+const fixtures = loadFixture('lineup.json');
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = JSON.stringify({ league: 'L1', week: 9, owner: 'mallard' });
 const NAME = 'sleeper.lineup';
-
-const doFetch = (async (input: string) => {
-  const path = new URL(input).pathname;
-  return path in fixtures ? new Response(JSON.stringify(fixtures[path])) : new Response('null');
-}) as unknown as typeof fetch;
-const client = createSleeperClient({ fetch: doFetch, now: () => AT });
+const client = fixtureClient(fixtures, AT);
 const decision = { slots: ['QB:100', 'RB1:101', 'RB2:103', 'WR1:104', 'WR2:105', 'TE:107', 'FLEX:106', 'DEF:SEA'].map((s) => ({ slot: s.split(':')[0], playerId: s.split(':')[1], why: 'Projected best.' })), summary: 'Start Dan Dash over Rob Rowe at RB2; every other slot is unchanged.' };
 
-const dirs: string[] = [];
-after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
+const dirs = tempDirs();
+after(() => dirs.cleanup());
 
-// The model plays the job (a decision, then yes to every judge question) or the chat: it calls `tool` once, then answers with what the tool returned.
-function open(chatTool?: { name: string; args: Record<string, string> }) {
+async function open(chatTool?: { name: string; args: Record<string, string> }) {
   const seen: Array<{ system: string; tools: string[] }> = [];
   const step: FauxResponseStep = (c) => {
     const last = c.messages.at(-1)!;
@@ -44,11 +36,8 @@ function open(chatTool?: { name: string; args: Record<string, string> }) {
   models.setProvider(faux.provider);
   const m = faux.getModel();
   const workflow = withChat(lineupWorkflow({ client, now: () => AT }), { client });
-  return mkdtemp(join(tmpdir(), 'quack-chat-')).then(async (dir) => {
-    dirs.push(dir);
-    const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the lineup analyst.', extensions: workflowSessionExtensions({ workflow: NAME }, { [NAME]: workflow }) } });
-    return { s, seen };
-  });
+  const s = await openSession({ dir: dirs.make('quack-chat-'), models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the lineup analyst.', extensions: workflowSessionExtensions({ workflow: NAME }, { [NAME]: workflow }) } });
+  return { s, seen };
 }
 
 const task = async (s: Awaited<ReturnType<typeof open>>['s']) => (await s.harness.snapshot(WorkflowDoc, s.root.id, ctx))!.task;

@@ -1,35 +1,22 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { test } from 'node:test';
-import { createModels, fauxAssistantMessage, fauxProvider, type FauxResponseStep } from '@earendil-works/pi-ai';
-import { createAutomationsService } from '@quack/automations';
-import { Artifacts, primeSessionEndpoint, serveApp } from '@quack/sdk';
-import { readSession } from '@quack/eval';
+import { primeSessionEndpoint } from '@quack/sdk';
 import { buildEvidence } from '@quack/judge';
-import { replayed } from './replayed.ts';
-import { openSession } from '@quack/session';
-import { BACKGROUND_CONTEXT as ctx } from '@earendil-works/chord/context';
-import { runWorkflow, workflowExtension } from '@quack/workflows';
 import {
-  buildSnapshot, buildTrendsCard, trendsFromEnv, buildTrendsFacts, createSleeperClient, createSleeperService, registerTrendsSchedules, trendsDeclaration, trendsInputsOf, trendsKey, trendsRubric, trendsWorkflow,
+  buildSnapshot, buildTrendsCard, trendsFromEnv, buildTrendsFacts, createSleeperClient, registerTrendsSchedules, trendsDeclaration, trendsInputsOf, trendsKey, trendsRubric, trendsWorkflow,
   type TrendsCard, type TrendsFacts,
 } from '../src/index.ts';
 import { MAX_SEARCHED } from '../src/trends/facts.ts';
 import type { TrendsDecision } from '../src/trends/card.ts';
 import { factsPrompt } from '../src/trends/workflow.ts';
-import { sleeperJudge } from './judge.ts';
+import { checkRubricGate, fixtureClient, loadFixture, runCardWorkflow, withSchedules, withSleeperApp, type Fixtures } from './helpers.ts';
+import { replayed } from './replayed.ts';
 
-type Fixtures = Record<string, unknown>;
-const lineup = JSON.parse(readFileSync(new URL('./fixtures/lineup.json', import.meta.url), 'utf8')) as Fixtures;
+const lineup = loadFixture('lineup.json');
 const AT = Date.parse('2026-11-06T15:00:00Z');
 const INPUT = { league: 'L1', week: 9, owner: 'mallard' };
 const [TODAY, YESTERDAY] = ['2026-11-06', '2026-11-05'];
 
-// Yesterday Rob Rowe was healthy and Will Wing second on the depth chart; 400 is an unrostered back on the rise, 401 a retired one.
 const basePlayers = lineup['/v1/players/nfl'] as Record<string, Record<string, unknown>>;
 const dumpOn = (day: 'today' | 'yesterday') => ({
   ...basePlayers,
@@ -44,13 +31,7 @@ const fixturesOn = (day: 'today' | 'yesterday'): Fixtures => ({
   '/v1/players/nfl': dumpOn(day),
   '/v1/players/nfl/trending/add': [{ player_id: '100', count: 900 }, { player_id: '401', count: 800 }, { player_id: '402', count: 700 }, { player_id: '400', count: 600 }],
 });
-const clientOf = (fixtures: Fixtures) => createSleeperClient({
-  fetch: (async (input: string) => {
-    const path = new URL(input).pathname;
-    return path in fixtures ? new Response(JSON.stringify(fixtures[path])) : new Response('null');
-  }) as unknown as typeof fetch,
-  now: () => AT,
-});
+const clientOf = (fx: Fixtures) => fixtureClient(fx, AT);
 const row = async (day: 'today' | 'yesterday') => ({ league: 'L1', date: day === 'today' ? TODAY : YESTERDAY, takenAt: day === 'today' ? '2026-11-06T09:00:00Z' : '2026-11-05T09:00:00Z', data: await buildSnapshot(clientOf(fixturesOn(day)), 'L1') });
 const history = async () => [{ date: TODAY, takenAt: '' }, { date: YESTERDAY, takenAt: '' }];
 const snapshotOn = async (_league: string, date: string) => (date === YESTERDAY ? row('yesterday') : row('today'));
@@ -58,6 +39,7 @@ const snapshotOn = async (_league: string, date: string) => (date === YESTERDAY 
 const item = { title: 'Rowe limited at practice', url: 'https://www.nfl.com/n', date: new Date(AT - 5 * 3_600_000).toISOString() };
 const factsOf = async (news?: Parameters<typeof buildTrendsFacts>[0]['news'], past = history) =>
   buildTrendsFacts({ client: clientOf(fixturesOn('today')), history: past, snapshotOn, news }, await row('today'), INPUT, AT);
+const gate = (id: string, f: TrendsFacts, c: unknown) => checkRubricGate(trendsRubric, trendsDeclaration, trendsInputsOf, id, f, c);
 
 const decision: TrendsDecision = {
   items: [
@@ -118,12 +100,6 @@ test('a bad decision fails the card step instead of reaching the judge', async (
   assert.throws(() => build({ playerId: undefined }), /without naming a player/);
 });
 
-const gate = async (id: string, f: TrendsFacts, c: unknown) => {
-  const check = trendsRubric.criteria.flatMap((k) => k.checks).find((k) => k.id === id)!;
-  const content = JSON.stringify(c);
-  return check.code!(content, buildEvidence(trendsDeclaration, trendsInputsOf(f, content)).evidence);
-};
-
 test('no_bare_ids passes the good card and fails an item whose text carries a player id, not an add count or name', async () => {
   const f = await factsOf(async () => [item]);
   const c = buildTrendsCard(f, decision);
@@ -136,8 +112,7 @@ test('no_bare_ids passes the good card and fails an item whose text carries a pl
 
 test('the prompt gives the model each id in a lookup, never beside a name in the changes', async () => {
   const f = await factsOf(async () => [item]);
-  const p = factsPrompt(f);
-  const [body, lookup] = p.split('Values for `playerId`:');
+  const [body, lookup] = factsPrompt(f).split('Values for `playerId`:');
   assert.ok(!/\b10[24]\b|\b400\b/.test(body), 'ids stay out of the change and rising lines');
   assert.match(lookup, /- Rob Rowe \(.*\): 102\n/);
 });
@@ -160,39 +135,17 @@ test('the conflict check reads the item with its news and designation; the sourc
   assert.deepEqual([ev.conflict.map((u) => u.id), ev.sourced.map((u) => [u.id, u.state.item])], [['conflict item1'], [['sourced item1', { source: 'Ian Rapoport via NBC Sports', link: item.url }]]]);
 });
 
-async function runTrends(d: TrendsDecision, news?: Parameters<typeof buildTrendsFacts>[0]['news']) {
-  const judged: string[] = [];
-  const responses: FauxResponseStep[] = [
-    () => fauxAssistantMessage(JSON.stringify(d)),
-    ...Array.from({ length: 40 }, () => (c: { messages: Array<{ content: unknown }> }) => {
-      const asked = String(c.messages.at(-1)!.content);
-      judged.push(asked);
-      return fauxAssistantMessage(JSON.stringify({ choice: 'yes', confidence: 1, reason: 'ok' }));
-    }),
-  ];
-  const faux = fauxProvider({ models: [{ id: 'faux-1' }] });
-  faux.setResponses(responses);
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const dir = await mkdtemp(join(tmpdir(), 'quack-trends-'));
-  const workflow = trendsWorkflow({ client: clientOf(fixturesOn('today')), snapshot: async () => row('today'), history, snapshotOn, now: () => AT, news });
-  const m = faux.getModel();
-  const s = await openSession({ dir, models, agent: { model: { provider: m.provider, modelId: m.id }, instructions: 'You are the trend scout.', extensions: [...(await sleeperJudge()), workflowExtension([workflow])] } });
-  try {
-    const outcome = await runWorkflow(s.harness, s.root, workflow, JSON.stringify(INPUT));
-    assert.equal(outcome.status, 'completed', JSON.stringify(outcome));
-    const sealed = (await s.harness.snapshot(Artifacts, s.root.id, ctx))!.kinds['sleeper.cards'].versions[0];
-    await s.close();
-    return { record: await readSession(dir), sealed, judged, verdict: sealed.verdict as { passed: boolean; rubric: string; gatesFailed: string[]; checks: Array<{ id: string; units: number; met: unknown }> } };
-  } finally {
-    await s.close();
-    await rm(dir, { recursive: true, force: true });
-  }
-}
+const runTrends = (d: TrendsDecision, news?: Parameters<typeof buildTrendsFacts>[0]['news']) =>
+  runCardWorkflow({
+    workflow: trendsWorkflow({ client: clientOf(fixturesOn('today')), snapshot: async () => row('today'), history, snapshotOn, now: () => AT, news }),
+    input: INPUT,
+    decision: d,
+    instructions: 'You are the trend scout.',
+    prefix: 'quack-trends-',
+  });
 
 test('the workflow seals a trends card; with no news source nothing is linked, so the news checks have no items', async () => {
-  const bare: TrendsDecision = { ...decision, items: decision.items.slice(1) };
-  const { sealed, verdict, record } = await runTrends(bare);
+  const { sealed, verdict, record } = await runTrends({ ...decision, items: decision.items.slice(1) });
   assert.deepEqual(await replayed(record, sealed), trendsInputsOf(await factsOf(), sealed.content), 'the recording rebuilds the inputs the judge read');
   assert.deepEqual((JSON.parse(sealed.content) as TrendsCard).items.map((i) => i.player?.name), ['Will Wing', 'Fred Fresh']);
   assert.deepEqual([verdict.rubric, verdict.gatesFailed, verdict.passed], ['sleeper.trends@4', [], true]);
@@ -209,13 +162,8 @@ test('with a news source the conflict, original-source and context checks are sc
 });
 
 test('the schedules service lists one daily run after the snapshot, replaced by the next week and removed outside the season', async () => {
-  const schedules = createAutomationsService({ distributorUrl: 'http://unused', dbPath: ':memory:' });
-  const schedulesServer = serveApp(schedules).listen(0);
-  await new Promise((r) => schedulesServer.once('listening', r));
-  const url = `http://127.0.0.1:${(schedulesServer.address() as AddressInfo).port}`;
-  const list = async () => (await (await fetch(url)).json()).automations;
   const stateOf = (state: object) => createSleeperClient({ fetch: (async () => new Response(JSON.stringify(state))) as unknown as typeof fetch });
-  try {
+  await withSchedules(async ({ url, list }) => {
     const regular = (week: number) => stateOf({ week, season: '2026', season_type: 'regular' });
     assert.deepEqual(await registerTrendsSchedules({ url }, regular(9), 'L1', 'mallard'), ['sleeper/trends/L1']);
     await registerTrendsSchedules({ url }, regular(10), 'L1', 'mallard');
@@ -226,30 +174,20 @@ test('the schedules service lists one daily run after the snapshot, replaced by 
     assert.deepEqual(await list(), []);
     assert.deepEqual(await registerTrendsSchedules({ url }, stateOf({ week: 1, season_type: 'off' }), 'L1', 'mallard'), [], 'nothing to remove is fine');
     assert.equal(trendsKey('L1', 9), 'sleeper:L1:9:trends');
-  } finally {
-    schedulesServer.close();
-    await schedules.stop();
-  }
+  });
 });
 
 test('the trends job starts on demand under the week session key, and a snapshot is read by date', async () => {
-  const calls: Array<{ url: string; body: { input: string } }> = [];
-  const fake = (async (u: string, init: { body: string }) => (calls.push({ url: u, body: JSON.parse(init.body) }), new Response('{}', { status: 202 }))) as unknown as typeof fetch;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', fetch: fake, now: () => new Date(AT) }));
-  await new Promise<void>((r) => service.listen(0, r));
-  const call = (path: string, method = 'GET') => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method, headers: { authorization: 'Bearer t' } });
-  try {
-    const started = await call('/jobs/trends/runs', 'POST');
-    assert.deepEqual([started.status, await started.json()], [202, { sessionKey: 'sleeper:L1:9:trends' }]);
+  await withSleeperApp({ client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', now: () => new Date(AT) }, async ({ client, calls }) => {
+    const started = await client.post('/jobs/trends/runs');
+    assert.deepEqual([started.status, started.json], [202, { sessionKey: 'sleeper:L1:9:trends' }]);
     assert.equal(calls[0].url, 'http://d/sessions/sleeper%3AL1%3A9%3Atrends/invocations?workflow=sleeper.trends');
-    assert.deepEqual(JSON.parse(calls[0].body.input), INPUT);
-    assert.equal((await call('/jobs/trends/runs')).status, 405);
-    await call('/leagues/L1/snapshots', 'POST');
-    assert.equal((await (await call('/leagues/L1/snapshots/2026-11-06')).json() as { date: string }).date, '2026-11-06');
-    assert.equal((await call('/leagues/L1/snapshots/2026-11-05')).status, 404);
-  } finally {
-    await service.stop();
-  }
+    assert.deepEqual(JSON.parse(String(calls[0].body.input)), INPUT);
+    assert.equal((await client.get('/jobs/trends/runs')).status, 405);
+    await client.post('/leagues/L1/snapshots');
+    assert.equal((await client.get<{ date: string }>('/leagues/L1/snapshots/2026-11-06')).json.date, '2026-11-06');
+    assert.equal((await client.get('/leagues/L1/snapshots/2026-11-05')).status, 404);
+  });
 });
 
 test('the trends workflow reads the service through the endpoint primed when it was built', async (t) => {
@@ -264,15 +202,12 @@ test('the trends workflow reads the service through the endpoint primed when it 
     seen.push(`${init?.method ?? 'GET'} ${u} ${new Headers(init?.headers).get('authorization')}`);
     if (pathname.endsWith('/players')) return new Response(JSON.stringify(lineup['/v1/players/nfl']));
     if (init?.method === 'POST' || /\/snapshots\/\d/.test(pathname)) return new Response(JSON.stringify(snap));
-    // History is paged: the first page names a next one, which history() must follow.
     return new Response(JSON.stringify(new URL(u).searchParams.has('pageToken') ? { snapshots: [{ date: YESTERDAY, takenAt: '' }] } : { snapshots: [{ date: TODAY, takenAt: '' }], nextPageToken: 'p2' }));
   });
-  // The client binds global fetch when built, so build the workflow after the mock or it reaches the real API.
   const workflow = trendsFromEnv();
   primeSessionEndpoint(undefined);
   const facts = await (workflow.steps[0] as { run(c: never): unknown }).run({ input: JSON.stringify(INPUT), api: { now: () => AT } } as never);
   assert.equal((facts as { date: string }).date, TODAY);
-  // The players dump comes from the Sleeper app's day-long copy, not from Sleeper.
   assert.deepEqual(seen, ['POST http://service/apps/sleeper/leagues/L1/snapshots Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots?pageSize=1000 Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots?pageSize=1000&pageToken=p2 Bearer tok', 'GET http://service/apps/sleeper/leagues/L1/snapshots/2026-11-05 Bearer tok', 'GET http://service/apps/sleeper/players Bearer tok']);
 });
 
@@ -280,20 +215,15 @@ test('the page routes answer the configured league and start its lineup job', as
   const calls: string[] = [];
   const listing = { automations: [{ id: 'sleeper/waivers/L1', nextRun: '2026-11-03T20:00:00.000Z' }, { id: 'sleeper/digest/L1/9/recap', nextRun: '2026-11-03T06:15:00.000Z' }, { id: 'sleeper/waivers/OTHER', nextRun: '2026-11-03T01:00:00.000Z' }, { id: 'sleeper/lineup/L1/9/wed', nextRun: null }] };
   const fake = (async (u: string) => (calls.push(u), new Response(u.startsWith('http://auto') ? JSON.stringify(listing) : '{}', { status: 202 }))) as unknown as typeof fetch;
-  const service = serveApp(createSleeperService({ dbPath: ':memory:', client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', automations: { url: 'http://auto', fetch: fake }, fetch: fake, now: () => new Date(AT) }));
-  await new Promise<void>((r) => service.listen(0, r));
-  const call = (path: string, method = 'GET') => fetch(`http://127.0.0.1:${(service.address() as AddressInfo).port}${path}`, { method, headers: { authorization: 'Bearer t' } });
-  try {
-    assert.deepEqual(await (await call('/')).json(), { league: 'L1' });
-    const started = await call('/jobs/lineup/runs?week=8', 'POST');
-    assert.deepEqual([started.status, await started.json()], [202, { sessionKey: 'sleeper:L1:8:lineup' }]);
+  await withSleeperApp({ client: clientOf(fixturesOn('today')), distributorUrl: 'http://d', owner: 'mallard', league: 'L1', automations: { url: 'http://auto', fetch: fake }, fetch: fake, now: () => new Date(AT) }, async ({ client }) => {
+    assert.deepEqual((await client.get('/')).json, { league: 'L1' });
+    const started = await client.post('/jobs/lineup/runs?week=8');
+    assert.deepEqual([started.status, started.json], [202, { sessionKey: 'sleeper:L1:8:lineup' }]);
     assert.equal(calls.length, 1);
-    assert.deepEqual(await (await call('/schedule')).json(), { week: 9, runs: [{ job: 'digest', at: '2026-11-03T06:15:00.000Z' }, { job: 'waivers', at: '2026-11-03T20:00:00.000Z' }] });
-    const waivers = await call('/jobs/waivers/runs?week=8', 'POST');
-    assert.deepEqual([waivers.status, ((await waivers.json()) as { sessionKey: string }).sessionKey], [202, 'sleeper:L1:8:waivers']);
-    assert.equal((await call('/jobs/lineup/runs?week=x', 'POST')).status, 400);
-    assert.equal((await call('/jobs/lineup/runs')).status, 405);
-  } finally {
-    await service.stop();
-  }
+    assert.deepEqual((await client.get('/schedule')).json, { week: 9, runs: [{ job: 'digest', at: '2026-11-03T06:15:00.000Z' }, { job: 'waivers', at: '2026-11-03T20:00:00.000Z' }] });
+    const waivers = await client.post<{ sessionKey: string }>('/jobs/waivers/runs?week=8');
+    assert.deepEqual([waivers.status, waivers.json.sessionKey], [202, 'sleeper:L1:8:waivers']);
+    assert.equal((await client.post('/jobs/lineup/runs?week=x')).status, 400);
+    assert.equal((await client.get('/jobs/lineup/runs')).status, 405);
+  });
 });

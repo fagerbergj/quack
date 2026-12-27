@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { contentText, createModels, fauxAssistantMessage, fauxProvider, fauxToolCall } from '@earendil-works/pi-ai';
+import { contentText, fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { AddressInfo } from 'node:net';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { createSessionServer, openSession } from '@quack/session';
@@ -12,25 +10,16 @@ import { FakeClock } from '../../capacity/test/fake-clock.ts';
 import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { obj } from '@earendil-works/pi-schema';
 import { Approvals, gated, onWaiting, resolveApproval } from '@quack/sdk';
+import { tempDirs } from '@quack/sdk/testing';
 import { MAX_CHILDREN, subagentExtension } from '../src/index.ts';
+import { childConversations, delivered, makeFauxModels } from './helpers.ts';
 
-const root = await mkdtemp(join(tmpdir(), 'quack-subagent-'));
-after(() => rm(root, { recursive: true, force: true }));
+const dirs = tempDirs();
+const root = dirs.make('quack-subagent-');
+after(() => dirs.cleanup());
 
 type Seen = { running: number; peak: number; tools: string[][]; hold?: Promise<void> };
 
-// Collects delivered subagent results and any refused subagent tool errors from the parent transcript.
-function delivered(messages: Array<{ role: string; content: unknown; isError?: boolean }>) {
-  const results = messages
-    .filter((m) => m.role === 'user')
-    .map((m) => contentText(m.content as never))
-    .flatMap((t) => (/^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t)?.[1] ? [/^\[Subagent [^\]]+ (?:finished|failed)\]\n([\s\S]*)$/.exec(t)![1]!] : []));
-  const errors = messages.filter((m) => m.role === 'toolResult' && m.isError).map((m) => contentText(m.content as never));
-  return [...results, ...errors];
-}
-
-// One scripted model for parent and children: a user message "parent" starts N subagent calls; "child-i" answers after
-// `barrier` children are generating at once (never, when the calls are serialized, so a serial run hangs and fails the test).
 function scripted(calls: Array<{ task: string }>, barrier: number) {
   const seen: Seen = { running: 0, peak: 0, tools: [] };
   let arrived = 0;
@@ -40,13 +29,12 @@ function scripted(calls: Array<{ task: string }>, barrier: number) {
   const gate = new Promise<void>((r) => (open = r));
   const step = async (c: { messages: Array<{ role: string; content: unknown; isError?: boolean }> }, o?: { signal?: AbortSignal }) => {
     const firstUser = c.messages.find((m) => m.role === 'user');
-    const isParent = firstUser ? contentText(firstUser.content as never) === 'parent' : false;
-    if (isParent) {
+    if (firstUser && contentText(firstUser.content as never) === 'parent') {
       const last = c.messages.at(-1)!;
       if (last.role === 'user' && contentText(last.content as never) === 'parent') {
         return fauxAssistantMessage(calls.map((x) => fauxToolCall('subagent', x)), { stopReason: 'toolUse' });
       }
-      const answers = delivered(c.messages);
+      const answers = delivered(c.messages, true);
       return fauxAssistantMessage(answers.length ? answers.join(' | ') : 'waiting');
     }
     const text = contentText(c.messages.at(-1)!.content as never);
@@ -60,12 +48,7 @@ function scripted(calls: Array<{ task: string }>, barrier: number) {
     seen.running -= 1;
     return fauxAssistantMessage(`done ${text}`);
   };
-  const faux = fauxProvider({ models: [{ id: 'm' }] });
-  faux.setResponses(Array.from({ length: 40 }, () => step as never));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const model = faux.getModel();
-  return { seen, models, model: { provider: model.provider, modelId: model.id }, started: startedP };
+  return { seen, ...makeFauxModels(step, { count: 40 }), started: startedP };
 }
 
 let n = 0;
@@ -78,11 +61,9 @@ async function run(calls: Array<{ task: string }>, barrier: number) {
 
 test('calls in one turn run in parallel, each child answers, and a child has no subagent tool', async () => {
   const { seen, result, session } = await run([{ task: 'child-1' }, { task: 'child-2' }, { task: 'child-3' }], 3);
-  assert.equal(result.status, 'done');
-  assert.equal(seen.peak, 3);
+  assert.deepEqual([result.status, seen.peak], ['done', 3]);
   assert.deepEqual((result as { answer: string }).answer.split(' | ').sort(), ['done child-1', 'done child-2', 'done child-3']);
   assert.ok(seen.tools.every((t) => !t.includes('subagent')));
-  // The call's details name the child, so a viewer can attach to it.
   const tool = (await session.transcript()).filter((e) => e.kind === 'pi.tool-result');
   assert.equal(tool.length, 3);
   assert.ok(tool.every((e) => /conversationId/.test(JSON.stringify(e))));
@@ -96,7 +77,6 @@ test('the session serves a child conversation\'s messages by the id in the call\
   const session = await openSession({ dir: join(root, `s${n++}`), models: s.models, agent: { model: s.model, extensions: [subagentExtension()] } });
   await session.submit('parent', 'r1', false);
   await s.started;
-  // A decision fork is task-owned like a child, so only creation tells them apart; it is made while the call's task is live.
   const [id, fork] = await session.root.commit(async (tx) => {
     const child = (await tx.scanConversations({ ownerConversationId: session.root.id }, 1)).items[0]!;
     const forked = await tx.forkConversation(session.root.id, (await tx.latestEntryId(session.root.id))!, { ownership: { kind: 'task', taskId: child.owner!.taskId } });
@@ -121,23 +101,19 @@ test('a restart mid-call reuses the same child and still returns its answer', as
   const dir = join(root, `s${n++}`);
   const first = scripted([{ task: 'child-1' }], 1);
   const a = await openSession({ dir, models: first.models, agent: { model: first.model, extensions: [subagentExtension()] } });
-  // The first process dies while the child is generating: its model call never answers.
-  const stuck = new Promise<void>(() => {});
-  first.seen.hold = stuck;
+  first.seen.hold = new Promise<void>(() => {});
   await a.submit('parent', 'r1', false);
   await first.started;
   await a.close();
   const second = scripted([{ task: 'child-1' }], 1);
   const b = await openSession({ dir, models: second.models, agent: { model: second.model, extensions: [subagentExtension()] } });
   const result = await b.submit('parent', 'r1', true);
-  assert.equal((result as { answer: string }).answer, 'done child-1');
-  assert.equal(second.seen.tools.length, 1, 'one child ran again, not a second one');
+  assert.deepEqual([(result as { answer: string }).answer, second.seen.tools.length], ['done child-1', 1]);
   await b.close();
 });
 
 test('the call past the fixed limit is refused and the others still answer', async () => {
-  const calls = Array.from({ length: MAX_CHILDREN + 1 }, (_, i) => ({ task: `child-${i}` }));
-  const { result, session } = await run(calls, 1);
+  const { result, session } = await run(Array.from({ length: MAX_CHILDREN + 1 }, (_, i) => ({ task: `child-${i}` })), 1);
   const answer = (result as { answer: string }).answer;
   assert.match(answer, new RegExp(`already started ${MAX_CHILDREN} subagents`));
   assert.equal(answer.match(/done child-\d+/g)?.length, MAX_CHILDREN);
@@ -158,14 +134,10 @@ test('parallel children each take a lease on the model endpoint, so a session ne
   const session = await openSession({ dir: join(root, `s${n++}`), models: s.models, agent: { model: s.model, extensions: [...capacitySessionExtensions({}, gate), subagentExtension()] } });
   let result: Awaited<ReturnType<typeof session.submit>> | undefined;
   const running = session.submit('parent', 'r1', true).then((r) => (result = r));
-  // The third child waits for a lease on the fake clock, so time moves only here; the bound turns a wedge into a failure.
   for (let polls = 0; !result && polls < 2_000; polls++) await clock.advance(1_000);
   assert.ok(result, 'the run settled');
   await running;
-  assert.equal(result.status, 'done');
-  assert.equal(s.seen.tools.length, 3);
-  assert.equal(s.seen.peak, 2);
-  assert.equal(peakHeld, 2);
+  assert.deepEqual([result.status, s.seen.tools.length, s.seen.peak, peakHeld], ['done', 3, 2, 2]);
   await session.close();
   await gate.release();
   table.close();
@@ -175,30 +147,24 @@ test('a steer leaves a subagent child\'s approval waiting, and reaches the paren
   const post = gated(defineTool({ name: 'post_comment', description: 'post', parameters: obj({}, { open: true }), execute: async () => ({ output: [{ type: 'text' as const, text: 'posted' }] }) }));
   let told = '';
   const step = (c: { messages: Array<{ role: string; content: unknown }> }) => {
-    const last = c.messages.at(-1)!;
-    const text = contentText(last.content as never);
+    const text = contentText(c.messages.at(-1)!.content as never);
     if (text === 'parent') return fauxAssistantMessage(fauxToolCall('subagent', { task: 'child' }), { stopReason: 'toolUse' });
     if (text === 'child') return fauxAssistantMessage(fauxToolCall('post_comment', {}), { stopReason: 'toolUse' });
     if (text === 'posted') return fauxAssistantMessage('child posted');
     told = JSON.stringify(c.messages.slice(-2));
     return fauxAssistantMessage('parent done');
   };
-  const faux = fauxProvider({ models: [{ id: 'm' }] });
-  faux.setResponses(Array.from({ length: 6 }, () => step as never));
-  const models = createModels();
-  models.setProvider(faux.provider);
-  const m = faux.getModel();
-  const session = await openSession({ dir: join(root, `s${n++}`), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [subagentExtension(), defineExtension({ name: 'post', tools: [post] })] } });
-  // The parent waits on its subagent call and the child on its gate: two waits open.
+  const { models, model } = makeFauxModels(step, { count: 6 });
+  const session = await openSession({ dir: join(root, `s${n++}`), models, agent: { model, extensions: [subagentExtension(), defineExtension({ name: 'post', tools: [post] })] } });
   const parked = new Promise<void>((resolve) => { const off = onWaiting((w) => w >= 2 && (off(), resolve())); });
   await session.submit('parent', 'r1', false);
   await parked;
   const steer = await session.submit('why?', undefined, false, 'steer', [], { kind: 'tailnet' });
-  const child = await session.root.commit(async (tx) => (await tx.scanConversations({ ownerConversationId: session.root.id }, 1)).items[0]!.id, BACKGROUND_CONTEXT);
+  const child = (await childConversations(session, 1))[0]!.id;
   const [[id, row]] = Object.entries((await session.harness.snapshot(Approvals, child, BACKGROUND_CONTEXT))!.items);
   assert.equal(row!.withdrawn, undefined, 'the child\'s approval still waits');
   assert.equal(await resolveApproval((await session.harness.conversation(child, BACKGROUND_CONTEXT))!, id!, { decision: 'approve', by: { kind: 'tailnet' } }, BACKGROUND_CONTEXT), true);
   assert.equal((await (await session.harness.submission(steer.submissionId as never, BACKGROUND_CONTEXT))!.wait(BACKGROUND_CONTEXT)).status, 'done');
-  assert.match(told, /child posted.*why\?/, 'the steer follows the subagent\'s answer');
+  assert.match(told, /child posted.*why\?/);
   await session.close();
 });
