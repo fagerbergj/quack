@@ -197,9 +197,9 @@ test('proxyKeyedServices proxies manifest-declared services including custom one
   assert.deepEqual(seen, ['acme-secret undefined', `undefined Basic ${Buffer.from('u1:p1').toString('base64')}`]);
 });
 
-test('an operator can pass a named secret through', () => {
+test('an operator can pass a named secret through', async () => {
   const broker = credentialBroker();
-  const { env } = containerEnv({ QUACK_EXA_API_KEY: 'exa' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: ['QUACK_EXA_API_KEY'], dir: '/data/x' });
+  const { env } = containerEnv({ QUACK_EXA_API_KEY: 'exa' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: ['QUACK_EXA_API_KEY'], proxiedServices: servicesFromManifests(await loadManifests()), dir: '/data/x' });
   assert.equal(env.QUACK_EXA_API_KEY, 'exa');
 });
 
@@ -410,11 +410,11 @@ test('session containers name the distributor and the egress proxy by address, s
 
 test('a session reaches everything but the distributor through the egress proxy, Node included', async () => {
   const broker = credentialBroker();
-  const { env } = containerEnv({}, { key: 'k', token: 't', broker, distributorUrl: 'http://172.30.0.2:8081', egressProxy: 'http://172.30.0.3:3128', passthrough: [], dir: '/data/x' });
+  const { env } = containerEnv({}, { key: 'k', token: 't', broker, distributorUrl: 'http://172.30.0.2:8081', egressProxy: 'http://172.30.0.3:3128', passthrough: [], proxiedServices: [], dir: '/data/x' });
   for (const name of ['HTTP_PROXY', 'HTTPS_PROXY', 'http_proxy', 'https_proxy']) assert.equal(env[name], 'http://172.30.0.3:3128', name);
   assert.equal(env.NODE_USE_ENV_PROXY, '1');
   for (const name of ['NO_PROXY', 'no_proxy']) assert.deepEqual(env[name].split(','), ['172.30.0.2', 'localhost', '127.0.0.1'], name);
-  const bare = containerEnv({ HTTPS_PROXY: 'http://host-proxy:1' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: [], dir: '/data/x' }).env;
+  const bare = containerEnv({ HTTPS_PROXY: 'http://host-proxy:1' }, { key: 'k', token: 't', broker, distributorUrl: 'http://d', passthrough: [], proxiedServices: [], dir: '/data/x' }).env;
   assert.ok(!Object.keys(bare).some((n) => /proxy/i.test(n)), 'the distributor\'s own proxy settings never reach a session');
   const { driver, docker } = await setup({}, undefined, 'http://172.30.0.3:3128');
   await driver.ensure('a');

@@ -318,7 +318,7 @@ export function Transcript({ view, meta = NONE, load, artifacts = NO_ARTIFACTS, 
   const committed = useMemo(() => build({ items: viewItems, partial: undefined }, artifacts, autoApproved), [viewItems, artifacts, autoApproved]);
   const autoByCall = useMemo(() => autoApprovedByCall(viewItems, autoApproved), [viewItems, autoApproved]);
   const items = useMemo(
-    () => (partial ? (artifacts.length && partial.timestamp < artifacts.at(-1)!.sealedAt ? build({ items: viewItems, partial }, artifacts, autoApproved) : appendPartial(committed, partial, autoByCall)) : committed),
+    () => (partial ? (artifacts.some((a) => a.sealedAt >= partial.timestamp) ? build({ items: viewItems, partial }, artifacts, autoApproved) : appendPartial(committed, partial, autoByCall)) : committed),
     [committed, viewItems, partial, artifacts, autoApproved, autoByCall],
   );
   // Busy while a message streams, so a screen reader announces it once complete rather than each partial line.

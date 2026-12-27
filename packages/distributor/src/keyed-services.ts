@@ -24,8 +24,8 @@ export function loadDefaultServices(): Promise<readonly ProxiedService[]> {
   return cachedDefaultServices;
 }
 
-/** Services that take an API key: the session gets the broker route and its launch token in the slots its client reads; the real key is added server-side. */
-export function proxyKeyedServices(inherited: NodeJS.ProcessEnv, p: Proxy, services: readonly ProxiedService[] = []): Record<string, string> {
+/** Services that take an API key: the session gets the broker route and its launch token in the slots its client reads; the real key is added server-side. Callers supply `services` explicitly (e.g. via `servicesFromManifests` or `loadDefaultServices`). */
+export function proxyKeyedServices(inherited: NodeJS.ProcessEnv, p: Proxy, services: readonly ProxiedService[]): Record<string, string> {
   const env: Record<string, string> = {};
   for (const s of services) {
     const url = inherited[s.urlEnv] ?? s.defaultUrl;

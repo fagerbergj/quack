@@ -42,8 +42,8 @@ export type DockerLauncherOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-/** The environment a session container gets: toolchain basics, the distributor and its launch credential, session paths, and nothing else unless passed through. */
-export function containerEnv(inherited: NodeJS.ProcessEnv, o: { key: string; token: string; broker: CredentialBroker; distributorUrl: string; egressProxy?: string; passthrough: string[]; proxiedServices?: readonly ProxiedService[]; agentPath?: string; dir: string }): { env: Record<string, string>; dropped: string[] } {
+/** The environment a session container gets: toolchain basics, the distributor and its launch credential, session paths, and nothing else unless passed through. Callers pass `proxiedServices` explicitly (dockerLauncher resolves manifest defaults via `loadDefaultServices`). */
+export function containerEnv(inherited: NodeJS.ProcessEnv, o: { key: string; token: string; broker: CredentialBroker; distributorUrl: string; egressProxy?: string; passthrough: string[]; proxiedServices: readonly ProxiedService[]; agentPath?: string; dir: string }): { env: Record<string, string>; dropped: string[] } {
   const env: Record<string, string> = { ...shellEnv(inherited), QUACK_SESSION_LISTENER_URL: o.distributorUrl, QUACK_LAUNCH_TOKEN_FILE: `${SESSION_MOUNT}/${LISTENER_TOKEN_FILE}` };
   Object.assign(env, proxyKeyedServices(inherited, { broker: o.broker, distributorUrl: o.distributorUrl, token: o.token }, o.proxiedServices));
   for (const name of o.passthrough) if (inherited[name] !== undefined) env[name] = inherited[name]!;

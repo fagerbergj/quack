@@ -391,18 +391,18 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
   }
 
   const listTrials = (runId: string): EvalTrial[] => (stmt('SELECT * FROM trials WHERE run_id = ? ORDER BY repeat_index, case_id').all(runId) as DbRow[]).map(toTrial);
-  // Batched projection omitting heavy delivered_json & assertions_json for leaderboard/dashboard aggregation.
+  // Batched projection omitting heavy delivered_json while keeping assertions_json for failure/verdict aggregation.
   function listTrialSummariesByRuns(runIds: readonly string[]): Map<string, EvalTrial[]> {
     const out = new Map<string, EvalTrial[]>();
     for (const id of runIds) out.set(id, []);
     for (let i = 0; i < runIds.length; i += 400) {
       const slice = runIds.slice(i, i + 400);
       const rows = stmt(
-        `SELECT id, run_id, case_id, case_hash, repeat_index, status, session_key, verdict_json, passed, metrics_json, error, started_at, finished_at
+        `SELECT id, run_id, case_id, case_hash, repeat_index, status, session_key, verdict_json, assertions_json, passed, metrics_json, error, started_at, finished_at
          FROM trials WHERE run_id IN (${slice.map(() => '?').join(', ')}) ORDER BY run_id, repeat_index, case_id`,
       ).all(...slice) as DbRow[];
       for (const r of rows) {
-        const trial = toTrial({ ...r, delivered_json: '[]', assertions_json: null });
+        const trial = toTrial({ ...r, delivered_json: '[]' });
         out.get(trial.runId)!.push(trial);
       }
     }
