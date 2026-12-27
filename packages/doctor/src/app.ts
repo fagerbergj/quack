@@ -213,6 +213,7 @@ export function createDoctorApp(
 
   let activeRun: Run | undefined;
   let activeCleanup: CleanupJob | undefined;
+  let cleanupClaimed = false;
   let inflightPreviewScan: Promise<StorageBreakdown> | undefined;
   const runTasks = new Set<Promise<void>>();
   let startupTimer: unknown;
@@ -578,12 +579,13 @@ export function createDoctorApp(
       .finally(() => {
         if (activeCleanup?.id === job.id) activeCleanup = undefined;
         runTasks.delete(task);
+        if (!stopped) resumePendingCleanups();
       });
     runTasks.add(task);
   }
 
   function resumePendingCleanups(): void {
-    if (stopped || activeCleanup) return;
+    if (stopped || activeCleanup || cleanupClaimed) return;
     const next = db.listIncompleteCleanupJobs()[0];
     if (next) runCleanupJob(next.job, next.targets);
   }
@@ -593,28 +595,36 @@ export function createDoctorApp(
     if (!parsed.ok) return;
     const targetIds = parseTargetIds(parsed.value.targetIds);
     if (!targetIds) return sendProblem(res, 422, 'targetIds must be a non-empty array of unique strings.', { code: 'invalid_target_ids' });
-    if (activeCleanup) {
-      return sendProblem(res, 409, 'A storage cleanup is already in progress.', { code: 'cleanup_in_progress', activeJobId: activeCleanup.id });
+    if (activeCleanup || cleanupClaimed) {
+      return sendProblem(res, 409, 'A storage cleanup is already in progress.', {
+        code: 'cleanup_in_progress',
+        ...(activeCleanup && { activeJobId: activeCleanup.id }),
+      });
     }
-    const checkCtx = makeCheckCtx();
-    const activeSessions = await getActiveSessionKeys(checkCtx);
-    const prepared = await cleanupMgr.prepareConfirm(previewId, targetIds, activeSessions);
-    if (!prepared.ok) return sendProblem(res, prepared.status, prepared.detail, { code: prepared.code });
-    const job: CleanupJob = {
-      id: `clnj_${randomUUID().slice(0, 12)}`,
-      previewId,
-      checkId: prepared.checkId,
-      status: 'running',
-      totalTargets: prepared.selected.length,
-      completedTargets: 0,
-      totalBytes: prepared.selected.reduce((sum, t) => sum + t.bytes, 0),
-      reclaimedBytes: 0,
-      deleted: [],
-      startedAt: new Date(now()).toISOString(),
-    };
-    runCleanupJob(job, prepared.selected);
-    res.setHeader('location', `/apps/doctor/cleanups/jobs/${encodeURIComponent(job.id)}`);
-    http.send(res, 202, job);
+    cleanupClaimed = true;
+    try {
+      const checkCtx = makeCheckCtx();
+      const activeSessions = await getActiveSessionKeys(checkCtx);
+      const prepared = await cleanupMgr.prepareConfirm(previewId, targetIds, activeSessions);
+      if (!prepared.ok) return sendProblem(res, prepared.status, prepared.detail, { code: prepared.code });
+      const job: CleanupJob = {
+        id: `clnj_${randomUUID().slice(0, 12)}`,
+        previewId,
+        checkId: prepared.checkId,
+        status: 'running',
+        totalTargets: prepared.selected.length,
+        completedTargets: 0,
+        totalBytes: prepared.selected.reduce((sum, t) => sum + t.bytes, 0),
+        reclaimedBytes: 0,
+        deleted: [],
+        startedAt: new Date(now()).toISOString(),
+      };
+      runCleanupJob(job, prepared.selected);
+      res.setHeader('location', `/apps/doctor/cleanups/jobs/${encodeURIComponent(job.id)}`);
+      http.send(res, 202, job);
+    } finally {
+      cleanupClaimed = false;
+    }
   }
 
   async function handlePostCheckups(req: IncomingMessage, res: ServerResponse) {

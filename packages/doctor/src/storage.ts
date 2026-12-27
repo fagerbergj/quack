@@ -488,7 +488,7 @@ export function createCleanupManager(opts: {
       if (!check.ok) return check;
       resolved.push({ target, absPath: check.absPath });
     }
-    // Fast lstat mtime verification avoids re-running du across thousands of directories before async deletion.
+    // Intentional shallow mtime guard (target + immediate children) paired with per-chunk active-session checks so confirm stays fast without re-running du across stale trees.
     const mtimes = await mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(fs, absPath));
     for (let i = 0; i < resolved.length; i++) {
       const { target } = resolved[i]!;

@@ -981,12 +981,14 @@ test('durable cleanup jobs expose activeCleanup on /status, reject concurrent co
     await h1.api('http://doctor/runs', { method: 'POST' });
     await h1.app.waitIdle();
     const preview = (await (await h1.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
-    const startRes = await h1.api(`http://doctor/cleanups/${preview.id}/confirm`, {
-      method: 'POST',
-      body: JSON.stringify({ targetIds: [preview.targets[0]!.id] }),
-    });
-    assert.equal(startRes.status, 202);
-    const job1 = (await startRes.json()) as CleanupJob;
+    const pRace = (await (await h1.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    const [race1, race2] = await Promise.all([
+      h1.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [preview.targets[0]!.id] }) }),
+      h1.api(`http://doctor/cleanups/${pRace.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [pRace.targets[0]!.id] }) }),
+    ]);
+    const statuses = [race1.status, race2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [202, 409]);
+    const job1 = (await (race1.status === 202 ? race1 : race2).json()) as CleanupJob;
 
     const statusDuring = (await (await h1.api('http://doctor/status')).json()) as HealthSnapshot;
     assert.equal(statusDuring.activeCleanup?.id, job1.id);

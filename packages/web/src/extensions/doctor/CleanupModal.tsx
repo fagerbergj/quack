@@ -299,7 +299,7 @@ export function CleanupModal({ checkId, onStarted, onClose }: {
       const job = await confirmDoctorCleanup(preview.id, picked.map((t) => t.id));
       onStarted(job);
     } catch (err) {
-      if (err instanceof DoctorApiError && err.status === 409) setStale(true);
+      if (err instanceof DoctorApiError && err.status === 409 && err.code !== 'cleanup_in_progress') setStale(true);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeleting(false);
