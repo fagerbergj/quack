@@ -11,13 +11,13 @@ afterEach(() => {
 
 const SAMPLE_OVERVIEW: HomelabOverview = {
   configured: true,
-  komodoUrl: 'https://komodo.lan',
+  komodoUrl: 'http://komodo-core:9120',
   servers: [
     {
       id: 'srv_1',
       name: 'home-server',
       state: 'Ok',
-      version: '1.17.0',
+      version: '2.4.0',
       cpuPerc: 23.4,
       memUsedGb: 14.2,
       memTotalGb: 64.0,
@@ -34,7 +34,7 @@ const SAMPLE_OVERVIEW: HomelabOverview = {
       serverId: 'srv_1',
       serverName: 'home-server',
       state: 'running',
-      status: 'All services healthy',
+      status: 'running(2)',
       services: [
         { service: 'plex', image: 'lscr.io/linuxserver/plex:latest', updateAvailable: true },
         { service: 'sonarr', image: 'lscr.io/linuxserver/sonarr:latest', updateAvailable: false },
@@ -69,7 +69,7 @@ const SAMPLE_OVERVIEW: HomelabOverview = {
       health: 'healthy',
       composeProject: 'media',
       cpuPerc: 4.2,
-      memUsage: '1.4 GiB',
+      memUsage: '1.4GiB / 64GiB',
     },
     {
       id: 'ctr_caddy',
@@ -117,6 +117,16 @@ const SAMPLE_UPDATES: HomelabUpdatesPage = {
       username: 'jason',
       startTs: Date.now() - 300_000,
       endTs: Date.now() - 290_000,
+    },
+    {
+      id: 'upd_2',
+      operation: 'BackupCoreDatabase',
+      targetType: 'System',
+      targetId: '',
+      status: 'Complete',
+      success: true,
+      username: '000000000000000000000004',
+      startTs: Date.now() - 600_000,
     },
   ],
   nextPage: null,
@@ -166,7 +176,7 @@ describe('HomelabPage', () => {
     expect(screen.getByText('Add KOMODO_URL and API keys in extension settings to connect.')).toBeInTheDocument();
   });
 
-  it('shows server metrics, stacks, pending update badges, and filters stacks', async () => {
+  it('shows server meters, stacks with service subtitles, pending updates, and filters stacks', async () => {
     mockHomelabApi();
     render(<HomelabPage />);
     const summary = await screen.findByRole('region', { name: 'Server summary' });
@@ -174,8 +184,9 @@ describe('HomelabPage', () => {
     expect(within(summary).getByText('home-server')).toBeInTheDocument();
     expect(within(summary).getByText('23%')).toBeInTheDocument();
     expect(within(summary).getByText('14.2 / 64.0 GB')).toBeInTheDocument();
-    expect(within(summary).getByText('412.5 / 2000.0 GB')).toBeInTheDocument();
+    expect(within(summary).getByText('413 / 2000 GB')).toBeInTheDocument();
     expect(screen.getByText('media')).toBeInTheDocument();
+    expect(screen.getByText('plex, sonarr')).toBeInTheDocument();
     expect(screen.getByText('caddy')).toBeInTheDocument();
     expect(screen.getAllByText('1 update').length).toBeGreaterThan(0);
 
@@ -187,14 +198,14 @@ describe('HomelabPage', () => {
     expect(screen.getByText('No matching stacks')).toBeInTheDocument();
   });
 
-  it('inspects stack detail, shows masked environment keys, and saves compose changes', async () => {
+  it('opens stack detail by clicking the row, shows masked environment keys, and saves compose changes', async () => {
     const fetchSpy = mockHomelabApi();
     render(<HomelabPage />);
     await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
 
     const stacksList = screen.getByRole('list', { name: 'Homelab stacks' });
     const mediaRow = within(stacksList).getAllByRole('listitem')[0]!;
-    fireEvent.click(within(mediaRow).getByRole('button', { name: 'Inspect' }));
+    fireEvent.click(within(mediaRow).getAllByRole('button')[0]!);
 
     const dialog = await screen.findByRole('dialog', { name: 'media' });
     await waitFor(() => expect(within(dialog).getByText('PLEX_CLAIM')).toBeInTheDocument());
@@ -218,14 +229,15 @@ describe('HomelabPage', () => {
     });
   });
 
-  it('deploys a stack via ConfirmDialog and checks all updates', async () => {
+  it('deploys a stack via ActionMenu + ConfirmDialog and checks all updates', async () => {
     const fetchSpy = mockHomelabApi();
     render(<HomelabPage />);
     await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
 
     const stacksList = screen.getByRole('list', { name: 'Homelab stacks' });
     const mediaRow = within(stacksList).getAllByRole('listitem')[0]!;
-    fireEvent.click(within(mediaRow).getByRole('button', { name: 'Deploy' }));
+    fireEvent.click(within(mediaRow).getByRole('button', { name: 'Actions for media' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Deploy' }));
 
     const confirm = await screen.findByRole('dialog', { name: 'Deploy media?' });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Deploy stack' }));
@@ -238,18 +250,24 @@ describe('HomelabPage', () => {
     expect(fetchSpy.mock.calls.some(([u, i]) => urlOf(u).endsWith('apps/homelab/check-updates') && i?.method === 'POST')).toBe(true);
   });
 
-  it('switches to Containers tab, opens logs dialog, and restarts a container via ConfirmDialog', async () => {
+  it('switches to Containers tab, groups by stack, filters state, clicks row for logs, and restarts via ActionMenu', async () => {
     const fetchSpy = mockHomelabApi();
     render(<HomelabPage />);
     await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('tab', { name: /Containers/ }));
-    const containersList = await screen.findByRole('list', { name: 'Homelab containers' });
-    const plexRow = within(containersList).getAllByRole('listitem')[0]!;
+    const mediaList = await screen.findByRole('list', { name: 'media containers' });
+    const plexRow = within(mediaList).getAllByRole('listitem')[0]!;
     expect(within(plexRow).getByText('plex')).toBeInTheDocument();
-    expect(within(plexRow).getByText('CPU 4.2%')).toBeInTheDocument();
+    expect(within(plexRow).getByText('1.4GiB')).toBeInTheDocument();
 
-    fireEvent.click(within(plexRow).getByRole('button', { name: 'Logs' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Stopped' }));
+    expect(screen.queryByText('plex')).not.toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: 'caddy containers' })).getByText('caddy')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+
+    const refreshedPlexRow = within(screen.getByRole('list', { name: 'media containers' })).getAllByRole('listitem')[0]!;
+    fireEvent.click(within(refreshedPlexRow).getAllByRole('button')[0]!);
     const logsDialog = await screen.findByRole('dialog', { name: 'Logs: plex' });
     await waitFor(() => expect(within(logsDialog).getByText('plex server ready')).toBeInTheDocument());
     expect(within(logsDialog).getByText('minor warning')).toBeInTheDocument();
@@ -258,7 +276,8 @@ describe('HomelabPage', () => {
     await waitFor(() => expect(fetchSpy.mock.calls.some(([u]) => urlOf(u).includes('tail=250'))).toBe(true));
     fireEvent.click(within(logsDialog).getByRole('button', { name: 'Close' }));
 
-    fireEvent.click(within(plexRow).getByRole('button', { name: 'Restart' }));
+    fireEvent.click(within(refreshedPlexRow).getByRole('button', { name: 'Actions for plex' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Restart' }));
     const confirm = await screen.findByRole('dialog', { name: 'Restart plex?' });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Restart container' }));
 
@@ -268,15 +287,16 @@ describe('HomelabPage', () => {
     expect(jsonBodyOf(restartCall?.[1])).toEqual({ server: 'home-server' });
   });
 
-  it('switches to Activity tab and lists recent Komodo updates', async () => {
+  it('switches to Activity tab, humanizes operation names, and hides hex user IDs', async () => {
     mockHomelabApi();
     render(<HomelabPage />);
     await waitFor(() => expect(screen.getByText('media')).toBeInTheDocument());
 
     fireEvent.click(screen.getByRole('tab', { name: /Activity/ }));
     const list = await screen.findByRole('list', { name: 'Komodo activity' });
-    expect(within(list).getByText('DeployStack')).toBeInTheDocument();
-    expect(within(list).getByText('Complete')).toBeInTheDocument();
+    expect(within(list).getByText('Deploy Stack')).toBeInTheDocument();
     expect(within(list).getByText('jason')).toBeInTheDocument();
+    expect(within(list).getByText('Backup Core Database')).toBeInTheDocument();
+    expect(within(list).queryByText('000000000000000000000004')).not.toBeInTheDocument();
   });
 });

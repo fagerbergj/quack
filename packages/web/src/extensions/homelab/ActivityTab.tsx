@@ -1,23 +1,32 @@
 import { useCallback, useState } from 'react';
 import { errMsg, relativeTime } from '../../format.ts';
+import { StatusMark } from '../../StatusIcon.tsx';
 import { Alert, Badge, Button, EmptyState, ListCard } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { listHomelabUpdates, type HomelabUpdate } from './api.ts';
+import { humanizeOp, isReadableUser } from './formatters.tsx';
 
 function UpdateRow({ update }: { update: HomelabUpdate }) {
-  const tone = update.success ? 'success' : 'danger';
-  const statusLabel = update.status || (update.success ? 'Complete' : 'Failed');
+  const inProgress = update.status.toLowerCase() === 'inprogress' || update.status.toLowerCase() === 'in_progress';
+  const showUser = isReadableUser(update.username);
+  const subtitle = showUser ? update.username : (update.targetType || undefined);
 
   return (
-    <li className="flex flex-col gap-1.5 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-        <span className="truncate text-sm font-semibold text-ink">{update.operation}</span>
-        <Badge tone={tone}>{statusLabel}</Badge>
-        {update.targetType && <Badge tone="neutral">{update.targetType}</Badge>}
+    <li className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <StatusMark
+          mark={inProgress ? 'need' : update.success ? 'ok' : 'bad'}
+          label={update.status || (update.success ? 'Complete' : 'Failed')}
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[14.5px] font-semibold text-ink">{humanizeOp(update.operation)}</span>
+          {subtitle && <span className="truncate text-xs text-muted">{subtitle}</span>}
+        </div>
       </div>
-      <div className="flex flex-none items-center gap-3 text-xs tabular-nums text-muted">
-        {update.username && <span className="truncate text-ink-2">{update.username}</span>}
-        <span className="whitespace-nowrap">{relativeTime(update.startTs)}</span>
+      <div className="flex flex-none items-center gap-2.5 text-xs tabular-nums">
+        {!update.success && !inProgress && <Badge tone="danger">Failed</Badge>}
+        {inProgress && <Badge tone="info">Running</Badge>}
+        <span className="whitespace-nowrap text-muted">{relativeTime(update.startTs)}</span>
       </div>
     </li>
   );

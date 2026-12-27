@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { errMsg, plural, usePoll } from '../../format.ts';
-import { Alert, Badge, Button, EmptyState, IconButton, PageHeader, TabBar } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, EmptyState, IconButton, MenuItem, PageHeader, StatusStrip, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { ActivityTab } from './ActivityTab.tsx';
 import {
@@ -27,8 +27,22 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
   return (
     <>
       <span>{label}</span>
-      {count !== undefined && <Badge tone="neutral">{count}</Badge>}
+      {count !== undefined && <span className="text-xs font-medium tabular-nums text-muted">{count}</span>}
     </>
+  );
+}
+
+function HomelabLead({ data }: { data: ConfiguredOverview }) {
+  const unhealthy = data.counts.stacksUnhealthy + data.counts.containersUnhealthy;
+  const healthy = unhealthy === 0;
+  const label = unhealthy > 0
+    ? `${plural(unhealthy, 'workload')} need attention`
+    : `${data.counts.stacksRunning}/${data.counts.stacksTotal} stacks running`;
+  return (
+    <span title={data.komodoUrl} className="inline-flex items-center gap-1.5 tabular-nums">
+      <span aria-hidden="true" className={`h-2 w-2 flex-none rounded-full ${healthy ? 'bg-success' : 'bg-danger'}`} />
+      <span className={healthy ? 'text-ink-2' : 'font-semibold text-danger'}>{label}</span>
+    </span>
   );
 }
 
@@ -112,24 +126,32 @@ function HomelabBody({ data, loadError, onRefresh }: {
       <PageHeader
         title="Homelab"
         desktopOnlyTitle
-        lead={data.komodoUrl}
+        lead={<HomelabLead data={data} />}
         actions={(
           <>
             <Button size="sm" variant="primary" disabled={busy} onClick={handleCheckAll}>
               {busyKey === 'check-all' ? 'Checking…' : 'Check updates'}
             </Button>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={handleBackup}>
-              {busyKey === 'backup' ? 'Backing up…' : 'Backup DB'}
-            </Button>
             <IconButton label="Refresh" title="Refresh" size="sm" disabled={busy} onClick={refreshAll}>
-              <RefreshIcon />
+              <RefreshIcon spinning={busy} />
             </IconButton>
+            <ActionMenu label="Homelab actions">
+              <MenuItem disabled={busy} onSelect={handleBackup}>
+                {busyKey === 'backup' ? 'Backing up…' : 'Backup Komodo DB'}
+              </MenuItem>
+            </ActionMenu>
           </>
         )}
       />
 
       {loadError && <Alert tone="danger">{loadError}</Alert>}
-      {notice && <Alert tone={notice.tone} onDismiss={() => setNotice(null)}>{notice.text}</Alert>}
+      {notice && (
+        notice.tone === 'danger' ? (
+          <Alert tone="danger" onDismiss={() => setNotice(null)}>{notice.text}</Alert>
+        ) : (
+          <StatusStrip tone={notice.tone} message={notice.text} actionLabel="Dismiss" onAction={() => setNotice(null)} />
+        )
+      )}
 
       <ServerSummary servers={data.servers} counts={data.counts} />
 
