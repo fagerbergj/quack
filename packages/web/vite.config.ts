@@ -17,19 +17,24 @@ const precompress = (): Plugin => ({
   apply: 'build',
   async writeBundle({ dir = 'dist' }, bundle) {
     const outputs = Object.values(bundle).filter((o) => /\.(js|css|html|svg|json)$/.test(o.fileName));
+    const brOpts = { params: { [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT, [constants.BROTLI_PARAM_QUALITY]: 6 } };
     await Promise.all(outputs.map(async (o) => {
       const data = Buffer.from(o.type === 'chunk' ? o.code : o.source);
       if (data.length < 1024) return;
       const file = join(dir, o.fileName);
-      await writeFile(`${file}.br`, await br(data, { params: { [constants.BROTLI_PARAM_QUALITY]: 11 } }));
-      await writeFile(`${file}.gz`, await gz(data, { level: 9 }));
+      await Promise.all([
+        br(data, brOpts).then((buf) => writeFile(`${file}.br`, buf)),
+        gz(data, { level: 6 }).then((buf) => writeFile(`${file}.gz`, buf)),
+      ]);
     }));
   },
 });
 
+const isVitest = Boolean(process.env.VITEST);
+
 export default defineConfig({
   base: './',
-  plugins: [react(), tailwindcss(), precompress()],
+  plugins: [react(), ...(isVitest ? [] : [tailwindcss(), precompress()])],
   server: {
     proxy: {
       '/sessions': { target, ws: true },
@@ -44,5 +49,43 @@ export default defineConfig({
       '/version': target,
     },
   },
-  test: { environment: 'jsdom', setupFiles: ['./src/setup.ts'], testTimeout: 15000 },
+  test: {
+    testTimeout: 15000,
+    css: false,
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'node',
+          include: ['src/**/*.test.ts'],
+          pool: 'threads',
+          isolate: false,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'dom',
+          environment: 'jsdom',
+          setupFiles: ['./src/setup.ts'],
+          include: ['src/**/*.test.tsx'],
+          exclude: ['src/render.test.tsx', 'src/session-live.test.tsx'],
+          pool: 'threads',
+          isolate: false,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'dom-isolated',
+          environment: 'jsdom',
+          setupFiles: ['./src/setup.ts'],
+          include: ['src/render.test.tsx', 'src/session-live.test.tsx'],
+          pool: 'threads',
+          isolate: true,
+        },
+      },
+    ],
+  },
 });

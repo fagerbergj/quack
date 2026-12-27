@@ -43,15 +43,14 @@ test('checks out the PR head with its base, records the PR, and is safe to call 
 
 for (const state of ['closed', 'merged']) {
   test(`a ${state} PR ends at checkout_pr: no checkout, no record, nothing posted`, async () => {
-    const { base, head } = await remotes();
-    const service = await fakeService(head, { state });
+    const service = await fakeService('deadbeef', { state });
     let result = '';
     const faux = fauxProvider({ models: [{ id: 'w' }] });
     faux.setResponses([fauxAssistantMessage(fauxToolCall('checkout_pr', { repository: 'acme/widgets', number: 7 }), { stopReason: 'toolUse' }), (c) => { result = JSON.stringify(c.messages.at(-1)); return fauxAssistantMessage('Nothing to do.'); }]);
     const models = createModels();
     models.setProvider(faux.provider);
     const m = faux.getModel();
-    const tool = checkoutTool({ serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: base });
+    const tool = checkoutTool({ serviceUrl: service.url, serviceToken: 'svc', gitBaseUrl: 'file:///nonexistent' });
     const session = await openSession({ dir: await tmp(), models, agent: { model: { provider: m.provider, modelId: m.id }, extensions: [defineExtension({ name: 'gh', tools: [tool] })] } });
 
     await session.submit('Review acme/widgets#7', 'co-1', true);

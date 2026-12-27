@@ -1,54 +1,135 @@
-// Duplicated-code detection over token windows.
+// Duplicated-code detection over token windows using ts.createScanner and O(1) rolling hashes.
 import ts from 'typescript-compiler';
+import { parseSource } from './ast-cache.ts';
 
 export const MIN_TOKENS = 80;
 
 type Range = [number, number];
 type Tok = { id: number; line: number };
+type Hit = { file: string; at: number };
 type Clone = { file: string; line: number; endLine: number; other: string; otherLine: number };
 
 const NAME = new Set([ts.SyntaxKind.Identifier, ts.SyntaxKind.PrivateIdentifier]);
-const LITERAL = new Set([ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral,
-  ts.SyntaxKind.TemplateHead, ts.SyntaxKind.TemplateMiddle, ts.SyntaxKind.TemplateTail, ts.SyntaxKind.RegularExpressionLiteral, ts.SyntaxKind.JsxText]);
-const SKIPPED = new Set([ts.SyntaxKind.ImportDeclaration, ts.SyntaxKind.ExportDeclaration, ts.SyntaxKind.EndOfFileToken]);
+const LITERAL = new Set([
+  ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.BigIntLiteral,
+  ts.SyntaxKind.NoSubstitutionTemplateLiteral, ts.SyntaxKind.TemplateHead, ts.SyntaxKind.TemplateMiddle,
+  ts.SyntaxKind.TemplateTail, ts.SyntaxKind.RegularExpressionLiteral,
+]);
+const B1 = 1315423911 | 1;
+const B2 = 2654435761 | 1;
+let POW1 = 1;
+let POW2 = 1;
+for (let i = 1; i < MIN_TOKENS; i++) {
+  POW1 = Math.imul(POW1, B1);
+  POW2 = Math.imul(POW2, B2);
+}
 
-// Names are erased, so a copy with renamed variables still matches; literals stay, or every rubric table would match every other.
-// Imports are skipped, being alike by nature.
+function skippedSpans(sf: ts.SourceFile): Range[] {
+  const spans: Range[] = [];
+  for (const s of sf.statements) {
+    if (ts.isImportDeclaration(s) || ts.isExportDeclaration(s)) spans.push([s.getStart(sf), s.end]);
+  }
+  return spans;
+}
+
+function advanceLines(text: string, from: number, to: number, line: number): number {
+  let i = from;
+  while (i < to) {
+    const nl = text.indexOf('\n', i);
+    if (nl < 0 || nl >= to) break;
+    line++;
+    i = nl + 1;
+  }
+  return line;
+}
+
+const REGEX_PREV = new Set([
+  ts.SyntaxKind.Unknown, ts.SyntaxKind.OpenParenToken, ts.SyntaxKind.OpenBracketToken, ts.SyntaxKind.OpenBraceToken,
+  ts.SyntaxKind.CommaToken, ts.SyntaxKind.SemicolonToken, ts.SyntaxKind.ColonToken, ts.SyntaxKind.EqualsToken,
+  ts.SyntaxKind.EqualsGreaterThanToken, ts.SyntaxKind.QuestionToken, ts.SyntaxKind.ExclamationToken,
+  ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.ReturnKeyword, ts.SyntaxKind.CaseKeyword, ts.SyntaxKind.ThrowKeyword, ts.SyntaxKind.InKeyword,
+]);
+
+function rescanKind(scanner: ts.Scanner, kind: ts.SyntaxKind, prevKind: ts.SyntaxKind, tplDepths: number[], braceDepth: number): ts.SyntaxKind {
+  if (kind === ts.SyntaxKind.CloseBraceToken && tplDepths.length && tplDepths.at(-1) === braceDepth) return scanner.reScanTemplateToken(false);
+  if ((kind === ts.SyntaxKind.SlashToken || kind === ts.SyntaxKind.SlashEqualsToken) && REGEX_PREV.has(prevKind)) return scanner.reScanSlashToken();
+  return kind;
+}
+
+function updateDepths(kind: ts.SyntaxKind, tplDepths: number[], braceDepth: number): number {
+  if (kind === ts.SyntaxKind.TemplateHead) tplDepths.push(braceDepth);
+  else if (kind === ts.SyntaxKind.TemplateTail) tplDepths.pop();
+  else if (kind === ts.SyntaxKind.OpenBraceToken) return braceDepth + 1;
+  else if (kind === ts.SyntaxKind.CloseBraceToken && braceDepth > 0) return braceDepth - 1;
+  return braceDepth;
+}
+
+// Names are erased so copies with renamed variables match; literals stay so rubric tables stay distinct; imports/exports skip.
 function tokens(path: string, text: string, vocab: Map<string, number>): Tok[] {
-  const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, path.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const spans = skippedSpans(parseSource(path, text));
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, text);
   const out: Tok[] = [];
-  const visit = (node: ts.Node): void => {
-    if (SKIPPED.has(node.kind)) return;
-    const children = node.getChildren(sf);
-    if (children.length) return children.forEach(visit);
-    const key = NAME.has(node.kind) ? '$name' : LITERAL.has(node.kind) ? node.getText(sf) : ts.SyntaxKind[node.kind];
-    if (!vocab.has(key)) vocab.set(key, vocab.size);
-    out.push({ id: vocab.get(key)!, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1 });
-  };
-  visit(sf);
+  const tplDepths: number[] = [];
+  let [braceDepth, spanIdx, pos, line] = [0, 0, 0, 1];
+  let prevKind = ts.SyntaxKind.Unknown;
+  for (let raw = scanner.scan(); raw !== ts.SyntaxKind.EndOfFileToken; raw = scanner.scan()) {
+    const kind = rescanKind(scanner, raw, prevKind, tplDepths, braceDepth);
+    const start = scanner.getTokenStart();
+    while (spanIdx < spans.length && spans[spanIdx]![1] <= start) spanIdx++;
+    if (spanIdx < spans.length && start >= spans[spanIdx]![0] && start < spans[spanIdx]![1]) {
+      scanner.resetTokenState(spans[spanIdx]![1]);
+      prevKind = ts.SyntaxKind.SemicolonToken;
+      continue;
+    }
+    braceDepth = updateDepths(kind, tplDepths, braceDepth);
+    line = advanceLines(text, pos, start, line);
+    pos = start;
+    prevKind = kind;
+    const key = NAME.has(kind) ? '$name' : LITERAL.has(kind) ? scanner.getTokenText() : String(kind);
+    const id = vocab.get(key) ?? (vocab.set(key, vocab.size + 1), vocab.size);
+    out.push({ id, line });
+  }
   return out;
 }
 
-// Two independent 32-bit FNV-1a hashes of the window: 64 bits keep collisions out of reach without holding each window's text.
-function windowKey(toks: Tok[], at: number): string {
-  let [a, b] = [0x811c9dc5, 0x01000193];
-  for (let i = at; i < at + MIN_TOKENS; i++) {
-    a = Math.imul(a ^ toks[i].id, 0x01000193);
-    b = Math.imul(b ^ (toks[i].id + 0x9e3779b9), 0x01000193) ^ (b >>> 15);
+function windowHashes(toks: Tok[]): Float64Array {
+  const n = toks.length - MIN_TOKENS + 1;
+  if (n <= 0) return new Float64Array(0);
+  const out = new Float64Array(n);
+  let [h1, h2] = [0, 0];
+  for (let i = 0; i < MIN_TOKENS; i++) {
+    const id = toks[i]!.id;
+    h1 = (Math.imul(h1, B1) + id) | 0;
+    h2 = (Math.imul(h2, B2) + id + 17) | 0;
   }
-  return `${a >>> 0}:${b >>> 0}`;
+  out[0] = ((h1 & 0x3ffffff) * 0x4000000) + (h2 & 0x3ffffff);
+  for (let at = 1; at < n; at++) {
+    const drop = toks[at - 1]!.id;
+    const add = toks[at + MIN_TOKENS - 1]!.id;
+    h1 = (Math.imul((h1 - Math.imul(drop, POW1)) | 0, B1) + add) | 0;
+    h2 = (Math.imul((h2 - Math.imul(drop + 17, POW2)) | 0, B2) + add + 17) | 0;
+    out[at] = ((h1 & 0x3ffffff) * 0x4000000) + (h2 & 0x3ffffff);
+  }
+  return out;
 }
+
+function windowsEqual(a: Tok[], atA: number, b: Tok[], atB: number): boolean {
+  for (let i = 0; i < MIN_TOKENS; i++) if (a[atA + i]!.id !== b[atB + i]!.id) return false;
+  return true;
+}
+
 const touches = (s: number, e: number, rs: Range[] | 'all') => rs === 'all' || rs.some(([a, b]) => s <= b && e >= a);
 
 /** The window's smallest period: the least p with toks[i] === toks[i + p] across it, from the KMP failure function. */
 function period(toks: Tok[], at: number): number {
-  const fail = Array.from({ length: MIN_TOKENS }, () => 0);
+  const fail = new Int32Array(MIN_TOKENS);
   for (let i = 1; i < MIN_TOKENS; i++) {
-    let k = fail[i - 1];
-    while (k > 0 && toks[at + i].id !== toks[at + k].id) k = fail[k - 1];
-    fail[i] = toks[at + i].id === toks[at + k].id ? k + 1 : k;
+    let k = fail[i - 1]!;
+    while (k > 0 && toks[at + i]!.id !== toks[at + k]!.id) k = fail[k - 1]!;
+    fail[i] = toks[at + i]!.id === toks[at + k]!.id ? k + 1 : k;
   }
-  return MIN_TOKENS - fail[MIN_TOKENS - 1];
+  return MIN_TOKENS - fail[MIN_TOKENS - 1]!;
 }
 
 type Run = { p: number; start: number; end: number };
@@ -58,38 +139,64 @@ function runAt(toks: Tok[], at: number, prev: Run | undefined): Run {
   const p = period(toks, at);
   if (prev && prev.p === p && at >= prev.start && at + MIN_TOKENS <= prev.end) return prev;
   let [start, end] = [at, at + MIN_TOKENS];
-  while (start > 0 && toks[start - 1].id === toks[start - 1 + p].id) start--;
-  while (end < toks.length && toks[end].id === toks[end - p].id) end++;
+  while (start > 0 && toks[start - 1]!.id === toks[start - 1 + p]!.id) start--;
+  while (end < toks.length && toks[end]!.id === toks[end - p]!.id) end++;
   return { p, start, end };
+}
+
+function pickMatch(
+  file: string,
+  at: number,
+  mine: Tok[],
+  hits: Hit[],
+  toks: Map<string, Tok[]>,
+  run: Run | undefined,
+): { other: Hit | undefined; run: Run | undefined } {
+  let nextRun = run;
+  const matched = hits.filter((o) => (o.file !== file || o.at !== at) && windowsEqual(mine, at, toks.get(o.file)!, o.at));
+  const external = matched.find((o) => o.file !== file);
+  if (external) return { other: external, run: nextRun };
+  if (!matched.length) return { other: undefined, run: nextRun };
+  nextRun = runAt(mine, at, nextRun);
+  const self = (o: Hit) => Math.abs(o.at - at) < MIN_TOKENS
+    || (nextRun!.p < MIN_TOKENS && Math.min(o.at, at) >= nextRun!.start && Math.max(o.at, at) + MIN_TOKENS <= nextRun!.end);
+  return { other: matched.find((o) => !self(o)), run: nextRun };
 }
 
 /** Runs of at least MIN_TOKENS tokens on changed lines that also occur elsewhere in `sources`, one finding per run. */
 export function clones(sources: Map<string, string>, changed: Map<string, Range[] | 'all'>): Clone[] {
   const vocab = new Map<string, number>();
-  const toks = new Map([...sources].map(([f, text]) => [f, tokens(f, text, vocab)]));
-  const seen = new Map<string, Array<{ file: string; at: number }>>();
-  for (const [file, list] of toks) for (let at = 0; at + MIN_TOKENS <= list.length; at++) {
-    const key = windowKey(list, at);
-    const hits = seen.get(key);
-    if (hits) hits.push({ file, at });
-    else seen.set(key, [{ file, at }]);
+  const toks = new Map<string, Tok[]>();
+  const hashes = new Map<string, Float64Array>();
+  const seen = new Map<number, Hit | Hit[]>();
+  for (const [file, text] of sources) {
+    const list = tokens(file, text, vocab);
+    toks.set(file, list);
+    const hs = windowHashes(list);
+    hashes.set(file, hs);
+    for (let at = 0; at < hs.length; at++) {
+      const key = hs[at]!;
+      const cur = seen.get(key);
+      if (!cur) seen.set(key, { file, at });
+      else if (Array.isArray(cur)) cur.push({ file, at });
+      else seen.set(key, [cur, { file, at }]);
+    }
   }
   const found: Clone[] = [];
   for (const [file, rs] of changed) {
     const mine = toks.get(file);
-    if (!mine) continue;
+    const hs = hashes.get(file);
+    if (!mine || !hs?.length) continue;
     let open: Clone | undefined;
     let run: Run | undefined;
-    for (let at = 0; at + MIN_TOKENS <= mine.length; at++) {
-      const [start, end] = [mine[at].line, mine[at + MIN_TOKENS - 1].line];
-      const hits = touches(start, end, rs) ? seen.get(windowKey(mine, at))! : [];
-      if (hits.some((o) => o.file === file && o.at !== at)) run = runAt(mine, at, run);
-      // An occurrence overlapping this one, or another phase of one run that repeats a shorter unit, is not a copy.
-      const self = (o: { at: number }) => Math.abs(o.at - at) < MIN_TOKENS || (run!.p < MIN_TOKENS && Math.min(o.at, at) >= run!.start && Math.max(o.at, at) + MIN_TOKENS <= run!.end);
-      const other = hits.find((o) => o.file !== file) ?? hits.find((o) => o.file === file && !self(o));
-      if (!other) open = undefined;
+    for (let at = 0; at < hs.length; at++) {
+      const [start, end] = [mine[at]!.line, mine[at + MIN_TOKENS - 1]!.line];
+      const bucket = touches(start, end, rs) ? seen.get(hs[at]!) : undefined;
+      const picked = Array.isArray(bucket) ? pickMatch(file, at, mine, bucket, toks, run) : { other: undefined, run };
+      run = picked.run;
+      if (!picked.other) open = undefined;
       else if (open && end >= open.endLine) open.endLine = end;
-      else found.push((open = { file, line: start, endLine: end, other: other.file, otherLine: toks.get(other.file)![other.at].line }));
+      else found.push((open = { file, line: start, endLine: end, other: picked.other.file, otherLine: toks.get(picked.other.file)![picked.other.at]!.line }));
     }
   }
   return found;

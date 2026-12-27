@@ -1,5 +1,8 @@
 **/node_modules
 **/test
+**/*.test.ts
+**/*.test.tsx
+packages/web/src/test-harness.ts
 tools
 !tools/patch-liqe.ts
 Dockerfile

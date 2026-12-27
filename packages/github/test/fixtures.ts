@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -21,26 +21,41 @@ export const sh = (cwd: string, ...args: string[]) => execFileSync('git', args, 
 const DEFAULT_BASE = { 'AGENTS.md': '# Conventions\nComments stay at two lines.\n', 'app.ts': 'export const a = 1;\n' };
 const DEFAULT_HEAD = { 'app.ts': 'export const a = 2;\n' };
 
-/** A local "github.com": bare acme/widgets.git with main and refs/pull/7/head; by default the PR changes app.ts line 1. */
-export async function remotes(base: Record<string, string> = DEFAULT_BASE, change: Record<string, string> = DEFAULT_HEAD) {
+let defaultRemoteTemplate: Promise<{ root: string; head: string }> | undefined;
+
+async function buildRemote(base: Record<string, string>, change: Record<string, string>) {
   const root = await tmp();
   const work = await tmp();
-  const write = async (files: Record<string, string>) => {
+  for (const files of [base, change]) {
     for (const [path, text] of Object.entries(files)) {
       await mkdir(dirname(join(work, path)), { recursive: true });
       await writeFile(join(work, path), text);
     }
-  };
-  sh(work, 'init', '-q', '-b', 'main');
-  await write(base);
-  sh(work, 'add', '.');
-  sh(work, 'commit', '-qm', 'base');
-  await write(change);
-  sh(work, 'commit', '-qam', 'change');
+    if (files === base) {
+      sh(work, 'init', '-q', '-b', 'main');
+      sh(work, 'add', '.');
+      sh(work, 'commit', '-qm', 'base');
+    } else {
+      sh(work, 'commit', '-qam', 'change');
+    }
+  }
   const head = sh(work, 'rev-parse', 'HEAD');
   sh(root, 'init', '-q', '--bare', 'acme/widgets.git');
   sh(work, 'push', '-q', join(root, 'acme/widgets.git'), 'HEAD~1:refs/heads/main', `${head}:refs/pull/7/head`);
-  return { base: `file://${root}`, head };
+  return { root, head };
+}
+
+/** A local "github.com": bare acme/widgets.git with main and refs/pull/7/head; by default the PR changes app.ts line 1. */
+export async function remotes(base: Record<string, string> = DEFAULT_BASE, change: Record<string, string> = DEFAULT_HEAD) {
+  if (base === DEFAULT_BASE && change === DEFAULT_HEAD) {
+    defaultRemoteTemplate ??= buildRemote(DEFAULT_BASE, DEFAULT_HEAD);
+    const tpl = await defaultRemoteTemplate;
+    const root = await tmp();
+    await cp(tpl.root, root, { recursive: true });
+    return { base: `file://${root}`, head: tpl.head };
+  }
+  const built = await buildRemote(base, change);
+  return { base: `file://${built.root}`, head: built.head };
 }
 
 export async function listen(server: Server) {

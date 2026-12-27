@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -26,14 +26,22 @@ async function tempDir(prefix: string) {
   return dir;
 }
 
-// A session with one answered run on disk and no process, as most of the Sessions list is.
+let stoppedTemplate: Promise<string> | undefined;
+// A session with one answered run on disk and no process, copied from a single seeded template per file.
 async function stoppedSession() {
+  if (!stoppedTemplate) {
+    stoppedTemplate = (async () => {
+      const dir = await tempDir('quack-starting-tpl-');
+      const driver = echo(dir);
+      const url = await driver.ensure(KEY);
+      const res = await fetch(`${url}/invocations`, { method: 'POST', headers: { authorization: `Bearer ${driver.credential(KEY)}`, 'content-type': 'application/json' }, body: JSON.stringify({ input: 'first', wait: true }) });
+      assert.equal(res.status, 200);
+      await driver.stop(KEY);
+      return dir;
+    })();
+  }
   const dataDir = await tempDir('quack-starting-');
-  const driver = echo(dataDir);
-  const url = await driver.ensure(KEY);
-  const res = await fetch(`${url}/invocations`, { method: 'POST', headers: { authorization: `Bearer ${driver.credential(KEY)}`, 'content-type': 'application/json' }, body: JSON.stringify({ input: 'first', wait: true }) });
-  assert.equal(res.status, 200);
-  await driver.stop(KEY);
+  await cp(await stoppedTemplate, dataDir, { recursive: true });
   return dataDir;
 }
 

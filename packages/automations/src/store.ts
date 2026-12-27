@@ -44,8 +44,9 @@ export function openAutomationsStore(dbPath: string) {
       upsertStmt.run(id, 'config', JSON.stringify(def), existing?.created ?? atIso);
     }
     const existing = db.prepare(`SELECT id FROM schedules WHERE source = 'config'`).all() as Array<{ id: string }>;
+    const delConfig = db.prepare(`DELETE FROM schedules WHERE id = ? AND source = 'config'`);
     for (const r of existing) {
-      if (!keep.has(r.id)) db.prepare(`DELETE FROM schedules WHERE id = ? AND source = 'config'`).run(r.id);
+      if (!keep.has(r.id)) delConfig.run(r.id);
     }
   }
 

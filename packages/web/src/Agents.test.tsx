@@ -16,9 +16,10 @@ const detail = (version: number, over: object = {}) => ({
 });
 
 let promoted: unknown[];
+let agentsOverride: unknown[] | undefined;
 const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
-  if (url === 'agents') return json({ agents: [{ name: 'reviewer', version: 2, status: 'draft', model: 'local/m', description: 'Reviews PRs.' }, { name: 'quack', version: 1, status: 'promoted' }] });
+  if (url === 'agents') return json({ agents: agentsOverride ?? [{ name: 'reviewer', version: 2, status: 'draft', model: 'local/m', description: 'Reviews PRs.' }, { name: 'quack', version: 1, status: 'promoted' }] });
   if (url === 'models') return json({ models: [] });
   if (url === 'agents/reviewer/promote') return promoted.push(JSON.parse(typeof init?.body === 'string' ? init.body : '')), json({});
   const v = /^agents\/reviewer(?:\?version=(\d+))?$/.exec(url);
@@ -28,6 +29,7 @@ const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
 
 beforeEach(() => {
   promoted = [];
+  agentsOverride = undefined;
   localStorage.clear();
   vi.stubGlobal('fetch', fetchMock);
   vi.stubGlobal('EventSource', FakeEventSource);
@@ -119,7 +121,7 @@ test('agents sharing a name prefix group under it, and the groups sort by prefix
 });
 
 test('with one model for all, the lead names it once and no row repeats it', async () => {
-  fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'sleeper-retro', version: 6, status: 'draft', model: 'local/m' }, { name: 'sleeper-digest', version: 3, status: 'draft', model: 'local/m' }] }));
+  agentsOverride = [{ name: 'sleeper-retro', version: 6, status: 'draft', model: 'local/m' }, { name: 'sleeper-digest', version: 3, status: 'draft', model: 'local/m' }];
   open('#/agents');
   const group = await main().findByRole('region', { name: 'sleeper agents' });
   expect(within(group).getByRole('heading')).toHaveAccessibleName('sleeper 2');
@@ -128,7 +130,7 @@ test('with one model for all, the lead names it once and no row repeats it', asy
 });
 
 test('agents with no pinned model keep default-model info in tooltip without repeating Default model chips', async () => {
-  fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'contracts', version: 19, status: 'draft' }, { name: 'reviewer', version: 16, status: 'promoted' }] }));
+  agentsOverride = [{ name: 'contracts', version: 19, status: 'draft' }, { name: 'reviewer', version: 16, status: 'promoted' }];
   open('#/agents');
   await main().findByRole('link', { name: /contracts/ });
   expect(main().getByText('2 agents')).toHaveAttribute('title', '1 promoted, all on the default model');
@@ -136,7 +138,7 @@ test('agents with no pinned model keep default-model info in tooltip without rep
 });
 
 test('one agent reads cleanly with secondary promoted/model metadata tucked in tooltip', async () => {
-  fetchMock.mockImplementationOnce(async () => Response.json({ agents: [{ name: 'reviewer', version: 16, status: 'promoted' }] }));
+  agentsOverride = [{ name: 'reviewer', version: 16, status: 'promoted' }];
   open('#/agents');
   await main().findByRole('link', { name: /reviewer/ });
   const lead = main().getByText('1 agent');

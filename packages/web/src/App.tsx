@@ -16,7 +16,7 @@ import { getConfig } from './settings/api.ts';
 const AgentsRoute = lazyPick(() => import('./Agents.tsx'), 'AgentsRoute');
 const ArtifactPage = lazyPick(() => import('./ArtifactPage.tsx'), 'ArtifactPage');
 const ArtifactList = lazyPick(() => import('./ArtifactList.tsx'), 'ArtifactList');
-const Design = lazyPick(() => import('./Design.tsx'), 'Design');
+const Design = import.meta.env.DEV ? lazyPick(() => import('./Design.tsx'), 'Design') : null;
 const More = lazyPick(() => import('./More.tsx'), 'More');
 const SettingsPage = lazyPick(() => import('./settings/SettingsPage.tsx'), 'SettingsPage');
 
@@ -77,7 +77,7 @@ function renderMain(
   if (full) return <Suspense fallback={null}><ArtifactPage sessionKey={full.key} kind={full.kind} version={full.version} rows={data.rows} /></Suspense>;
   if (Page) return <Suspense fallback={null}><Page rows={data.rows} /></Suspense>;
   if (nav === 'more') return <Suspense fallback={null}><More /></Suspense>;
-  if (nav === 'design' && import.meta.env.DEV) return <Suspense fallback={null}><Design /></Suspense>;
+  if (nav === 'design' && Design) return <Suspense fallback={null}><Design /></Suspense>;
   if (nav === 'settings' || nav === 'extensions') {
     return <Suspense fallback={null}><SettingsPage onOnboardingComplete={() => { location.hash = '#/'; }} /></Suspense>;
   }

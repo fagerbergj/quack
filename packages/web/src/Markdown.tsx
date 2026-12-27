@@ -77,6 +77,8 @@ const components = {
   ),
 };
 
+const REMARK_PLUGINS = [remarkGfm];
+
 // Memoized by text: a parse with highlighting is the costliest thing a row draws.
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   const needsHl = HAS_FENCE.test(text);
@@ -93,7 +95,7 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   );
   return (
     <div className="md min-w-0">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components}>{text}</ReactMarkdown>
     </div>
   );
 });

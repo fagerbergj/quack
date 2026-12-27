@@ -184,6 +184,5 @@ async function seedDraft(dataDir: string) {
 
 /** Writes the QA contract sessions into a distributor data dir before it starts. */
 export async function seedContracts(dataDir: string) {
-  for (const c of CONTRACTS) await seedOne(dataDir, c);
-  await seedDraft(dataDir);
+  await Promise.all([...CONTRACTS.map((c) => seedOne(dataDir, c)), seedDraft(dataDir)]);
 }

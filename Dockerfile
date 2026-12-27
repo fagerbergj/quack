@@ -2,7 +2,7 @@
 # the entrypoint. Session processes review code, so the image carries git and Go.
 # oasdiff checks contract versions for breaking changes (packages/contracts); pinned to a release.
 FROM golang:1.27.5-trixie AS oasdiff
-RUN go install github.com/oasdiff/oasdiff@v1.34.0
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build go install github.com/oasdiff/oasdiff@v1.34.0
 
 FROM node:26.15.1-trixie-slim AS manifests
 WORKDIR /app
@@ -46,12 +46,12 @@ COPY packages/web packages/web
 RUN npm run build -w packages/web
 
 FROM node:26.15.1-trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3 python3-venv && rm -rf /var/lib/apt/lists/*
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3 python3-venv
 # Fallback author identity for sandbox commits; repo config and GIT_AUTHOR_*/GIT_COMMITTER_* override it.
 RUN git config --system user.name "Quack" && git config --system user.email "quack@local"
 # rmc draws reMarkable notebooks (packages/remarkable); its venv comes first on PATH so python3 finds it.
 COPY packages/remarkable/requirements.txt /tmp/rm-requirements.txt
-RUN python3 -m venv /opt/rmc && /opt/rmc/bin/pip install --no-cache-dir --no-deps -r /tmp/rm-requirements.txt && rm /tmp/rm-requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip python3 -m venv /opt/rmc && /opt/rmc/bin/pip install --no-deps -r /tmp/rm-requirements.txt && rm /tmp/rm-requirements.txt
 COPY --from=oasdiff /usr/local/go /usr/local/go
 COPY --from=oasdiff /go/bin/oasdiff /usr/local/bin/oasdiff
 ENV PATH=/opt/rmc/bin:/usr/local/go/bin:/app/node_modules/.bin:$PATH
