@@ -73,6 +73,7 @@ export function MatrixLauncher({ suites, runs, defaultSuiteId, models, agent: in
             return (
               <ToggleChip key={key} active={picked.includes(key)} onToggle={() => toggle(key)}>
                 <span className="font-mono">{key}</span>
+                {m.contextWindow ? <span className="ml-1.5 text-[11px] opacity-70 tabular-nums">{`${Math.round(m.contextWindow / 1000)}k`}</span> : null}
               </ToggleChip>
             );
           })}

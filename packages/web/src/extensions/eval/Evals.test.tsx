@@ -126,7 +126,7 @@ describe('Evals', () => {
       })],
     },
     'GET /apps/eval/dashboard': {
-      warnings: [],
+      warnings: ['Code revision changed', 'Dataset version changed'],
       arms: [
         { runId: 'r1', name: 'base-v1', modelLabel: 'qwen', isBaseline: true, passRate: 0.9, meanScore: 0.3, passedTrials: 2, totalTrials: 2, costPerTaskUsd: 0.005, costPerPassedTaskUsd: 0.005, medianActiveMs: 1200, p90ActiveMs: 1500, activeMsPerPassedTask: 1200, totalWallMs: 2600, medianWallMs: 1300, p90WallMs: 1600, meanTurns: 4, tokens: { input: 1000, output: 500, cacheRead: 1000, cacheWrite: 0, reasoning: 0 }, totalTokens: 2500, cacheHitRate: 0.5, tokensPerActiveSec: 83.3, humanWins: 1, humanLosses: 0, humanTies: 0, abWinRate: 1, paretoCost: true, paretoSpeed: true },
         { runId: 'r2', name: 'cand-v2', modelLabel: 'qwen-27b', isBaseline: false, passRate: 0.4, meanScore: 0.95, passedTrials: 1, totalTrials: 2, costPerTaskUsd: 0.006, costPerPassedTaskUsd: 0.012, medianActiveMs: 1400, p90ActiveMs: 1800, activeMsPerPassedTask: 2800, totalWallMs: 3200, medianWallMs: 1600, p90WallMs: 2000, meanTurns: 6, tokens: { input: 200, output: 300, cacheRead: 1800, cacheWrite: 0, reasoning: 0 }, totalTokens: 2300, cacheHitRate: 0.9, tokensPerActiveSec: 120, humanWins: 0, humanLosses: 1, humanTies: 0, abWinRate: 0, paretoCost: false, paretoSpeed: false },
@@ -343,6 +343,8 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Dashboards' }));
     expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
+    expect(screen.getByText('Code revision changed')).toBeInTheDocument();
+    expect(screen.getByText('Dataset version changed')).toBeInTheDocument();
     expect(screen.getByLabelText('Dataset')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));

@@ -29,10 +29,10 @@ export function ContainerLogsDialog({ container, onClose }: {
       className="fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col rounded-t-[24px] border-t border-line bg-surface text-ink shadow-lift outline-none sm:inset-x-auto sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:w-[min(720px,calc(100vw-2rem))] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[24px] sm:border"
     >
       <div className="flex items-center gap-3 border-b border-line px-5 py-3.5">
-        <IconTile tone={stateTone(container.state, container.health)}><BoxIcon /></IconTile>
+        <span title={container.state} className="flex-none"><IconTile tone={stateTone(container.state, container.health)}><BoxIcon /></IconTile></span>
         <div className="min-w-0 flex-1">
           <h2 id={headingId} className="m-0 truncate text-[16px] font-semibold text-ink">{`Logs: ${container.name}`}</h2>
-          <div title={container.state} className="truncate text-xs text-muted">{container.serverName}</div>
+          <div className="truncate text-xs text-muted">{container.serverName}</div>
         </div>
         <div className="flex flex-none items-center gap-1.5">
           <Select

@@ -36,19 +36,24 @@ describe('LeaderboardTab mobile rankings cards', () => {
     expect(first.getByText('90%')).toBeInTheDocument();
     expect(first.queryByText('Cache')).toBeNull();
 
+    expect(within(mobileList).queryByRole('button', { name: 'Arena' })).toBeNull();
+    expect(within(mobileList).queryByRole('progressbar')).toBeNull();
+    expect(within(mobileList).queryByText(/timeout/i)).toBeNull();
+    expect(within(mobileList).queryByText('Best $/task')).toBeNull();
+
     fireEvent.click(first.getByRole('button'));
     for (const t of ['Speed', '84 tok/s', 'Cache', '62%', '0.912']) expect(first.getByText(t)).toBeInTheDocument();
 
     const second = within(items[1]!);
     expect(second.getByText('local/fallback-mini')).toBeInTheDocument();
     fireEvent.click(second.getByRole('button'));
-    for (const t of ['Speed', 'Cache']) expect(second.getByText(t)).toBeInTheDocument();
+    for (const t of ['Speed', 'Cache', 'Timeouts']) expect(second.getByText(t)).toBeInTheDocument();
     expect(second.getAllByText('—').length).toBeGreaterThanOrEqual(4);
 
-    expect(within(mobileList).queryByRole('button', { name: 'Arena' })).toBeNull();
-    expect(within(mobileList).queryByRole('progressbar')).toBeNull();
-    expect(within(mobileList).queryByText(/timeout/i)).toBeNull();
-    expect(within(mobileList).queryByText('Best $/task')).toBeNull();
+    const desktopToggle = screen.getByRole('button', { name: 'Details for local/qwen-35b' });
+    expect(desktopToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(desktopToggle);
+    expect(desktopToggle).toHaveAttribute('aria-expanded', 'true');
 
     fireEvent.click(screen.getByRole('button', { name: 'Filter leaderboard' }));
     fireEvent.click(screen.getByRole('button', { name: 'Include retired' }));

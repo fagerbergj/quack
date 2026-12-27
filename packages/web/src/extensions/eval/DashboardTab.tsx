@@ -161,9 +161,9 @@ export function DashboardTab({ datasets, fixedDatasetId, fixedSuiteId, setError 
     <div className="flex flex-col gap-3">
       <DashboardControls pinned={pinned} fixedDatasetId={fixedDatasetId} chosen={chosen} onDataset={setDatasetId} yMetric={yMetric} onMetric={setYMetric} perPassed={perPassed} onPerPassed={() => setPerPassed((v) => !v)} />
 
-      {data.warnings && data.warnings.length > 0 && (
-        <StatusStrip tone="warning" message={data.warnings[0]} />
-      )}
+      {data.warnings?.map((warning, i) => (
+        <StatusStrip key={`${i}:${warning}`} tone="warning" message={warning} />
+      ))}
 
       {data.arms.length === 0 ? (
         <EmptyState title="No finished runs for this dataset yet." />

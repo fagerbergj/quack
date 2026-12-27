@@ -115,11 +115,15 @@ export function BaselineRefreshModal({ open, initialSuiteId, models, suites, dat
           <div className="border-t border-line pt-3.5">
             <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">Suites</div>
             <div className="flex flex-wrap gap-1.5">
-              {suites.map((s) => (
-                <ToggleChip key={s.id} active={selectedSuites.includes(s.id)} onToggle={() => toggle(setSelectedSuites, s.id)}>
-                  {s.name}
-                </ToggleChip>
-              ))}
+              {suites.map((s) => {
+                const ver = suiteLatestVersion(s, datasets);
+                return (
+                  <ToggleChip key={s.id} active={selectedSuites.includes(s.id)} onToggle={() => toggle(setSelectedSuites, s.id)}>
+                    <span>{s.name}</span>
+                    {ver > 0 && <span className="ml-1.5 text-[11px] opacity-70 tabular-nums">v{ver}</span>}
+                  </ToggleChip>
+                );
+              })}
             </div>
           </div>
         )}

@@ -169,7 +169,8 @@ function DisagreementList({ items }: { items: AgreementDisagreement[] }) {
                 <span className="truncate font-mono font-medium text-ink">{d.caseId}</span>
                 <span className="flex-none text-muted">{`Judge: ${d.judgeWinner}`}</span>
               </div>
-              <div className="mt-0.5 text-muted">{d.humanWhy ? `“${d.humanWhy}”` : `You picked ${d.humanWinner}`}</div>
+              <div className="mt-0.5 text-muted">{`You picked ${d.humanWinner}`}</div>
+              {d.humanWhy && <div className="mt-0.5 text-ink-2">{`“${d.humanWhy}”`}</div>}
             </li>
           ))}
         </ul>

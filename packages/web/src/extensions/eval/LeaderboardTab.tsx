@@ -59,7 +59,7 @@ function primarySubtitle(m: LeaderboardRow, e: LeaderboardEntry, fastestKey: str
   return { text: `${e.correctness.suiteCoverage.coveredSuites}/${e.correctness.suiteCoverage.totalSuites} suites`, cls: 'text-muted' };
 }
 
-function ExpandedMetricsGrid({ e, onOpenArena }: { e: LeaderboardEntry; onOpenArena?: () => void }) {
+function ExpandedMetricsGrid({ m, e, onOpenArena }: { m: LeaderboardRow; e: LeaderboardEntry; onOpenArena?: () => void }) {
   const bt = formatRating(e.preference);
   const items: Array<[string, string]> = [
     ['Score', e.correctness.meanScore != null ? e.correctness.meanScore.toFixed(3) : '—'],
@@ -71,13 +71,18 @@ function ExpandedMetricsGrid({ e, onOpenArena }: { e: LeaderboardEntry; onOpenAr
     ['Taste', e.preference.rating != null ? `${bt.text}${bt.ci ? ` ${bt.ci}` : ''}` : e.preference.voteCount > 0 ? `<5 votes` : '—'],
     ['Judge', e.tasteAlignedJudge ? (e.tasteAlignedJudge.judgeRating != null ? String(e.tasteAlignedJudge.judgeRating) : fmtPct(e.tasteAlignedJudge.judgeWinRate)) : '—'],
   ];
+  const issues: Array<[string, string]> = [
+    ...(m.timeoutTrials > 0 ? [['Timeouts', String(m.timeoutTrials)] as [string, string]] : []),
+    ...(e.freshnessSummary.stale > 0 ? [['Stale suites', String(e.freshnessSummary.stale)] as [string, string]] : []),
+    ...(e.freshnessSummary.missing > 0 ? [['Missing suites', String(e.freshnessSummary.missing)] as [string, string]] : []),
+  ];
   return (
     <div className="flex flex-col gap-2.5 pt-2.5">
       <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-2 text-xs sm:grid-cols-4">
-        {items.map(([k, v]) => (
+        {[...items, ...issues].map(([k, v]) => (
           <div key={k}>
             <dt className="text-[11px] text-muted">{k}</dt>
-            <dd className="m-0 font-medium text-ink tabular-nums">{v}</dd>
+            <dd className={`m-0 font-medium tabular-nums ${k === 'Timeouts' || k === 'Stale suites' || k === 'Missing suites' ? 'text-warning' : 'text-ink'}`}>{v}</dd>
           </div>
         ))}
       </dl>
@@ -116,7 +121,7 @@ function LeaderboardMobileList({ items, fastestKey, expandedKey, onToggle, onOpe
                 <span className="text-[11px] text-muted">{m.passedTrials}/{m.totalTrials}</span>
               </div>
             </button>
-            {expanded && <div className="pl-11"><ExpandedMetricsGrid e={e} onOpenArena={onOpenArena} /></div>}
+            {expanded && <div className="pl-11"><ExpandedMetricsGrid m={m} e={e} onOpenArena={onOpenArena} /></div>}
           </li>
         );
       })}
@@ -137,6 +142,15 @@ function DesktopRankingRow({ m, e, fastestKey, expanded, onToggle, onOpenArena }
       <tr onClick={onToggle} className="cursor-pointer transition-colors hover:bg-soft/60">
         <td className="py-2.5 pr-3">
           <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-label={`Details for ${m.modelLabel}`}
+              onClick={(ev) => { ev.stopPropagation(); onToggle(); }}
+              className="focus-ring grid h-6 w-6 flex-none cursor-pointer place-items-center rounded-md border-0 bg-transparent text-[10px] text-muted transition hover:bg-soft hover:text-ink"
+            >
+              {expanded ? '▲' : '▼'}
+            </button>
             <span className={`w-5 text-xs font-semibold ${m.rank === 1 ? 'text-accent-ink' : 'text-muted'}`}>#{m.rank}</span>
             <div className="min-w-0">
               <div className="truncate font-semibold text-ink">{m.modelLabel}</div>
@@ -168,7 +182,7 @@ function DesktopRankingRow({ m, e, fastestKey, expanded, onToggle, onOpenArena }
       </tr>
       {expanded && (
         <tr className="bg-soft/40">
-          <td colSpan={7} className="px-4 pb-3"><ExpandedMetricsGrid e={e} onOpenArena={onOpenArena} /></td>
+          <td colSpan={7} className="px-4 pb-3"><ExpandedMetricsGrid m={m} e={e} onOpenArena={onOpenArena} /></td>
         </tr>
       )}
     </>
@@ -224,8 +238,11 @@ function SuiteCellView({ cell, onOpen }: { cell: LeaderboardCell; onOpen: () => 
         <span className={`font-semibold ${PASS_TEXT[passTone(cell.passRate ?? 0)]}`}>{fmtPct(cell.passRate)}</span>
         <span className="text-[11px] text-muted">{cell.passedTrials}/{cell.totalTrials}</span>
       </div>
-      <div className={`mt-0.5 text-[11px] whitespace-nowrap ${cell.freshness === 'stale' ? 'text-warning' : 'text-muted'}`}>
-        {cell.freshness === 'stale' ? `v${cell.evaluatedDatasetVersion}` : fmtDuration(cell.medianActiveMs)}
+      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] whitespace-nowrap">
+        <span className="text-muted">{fmtDuration(cell.medianActiveMs)}</span>
+        {cell.freshness === 'stale' && cell.evaluatedDatasetVersion != null && (
+          <span className="rounded bg-soft px-1 text-[10px] font-medium text-warning">v{cell.evaluatedDatasetVersion}</span>
+        )}
       </div>
     </button>
   );

@@ -173,6 +173,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
     fireEvent.click(screen.getByRole('button', { name: /1 disagreement/ }));
     expect(await screen.findByText(/Too many badges on right/)).toBeInTheDocument();
+    expect(screen.getByText(/You picked left/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Test alignment' }));
     await waitFor(() => {
