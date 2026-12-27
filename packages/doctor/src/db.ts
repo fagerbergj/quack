@@ -7,6 +7,9 @@ import type {
   Checkup,
   CheckupResult,
   CheckupScope,
+  CleanupFailure,
+  CleanupJob,
+  CleanupTarget,
   Counts,
   Diagnosis,
   EvidenceItem,
@@ -78,6 +81,24 @@ CREATE TABLE IF NOT EXISTS checkups (
   session_key TEXT,
   summary TEXT,
   results_json TEXT,
+  error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cleanup_jobs (
+  id TEXT PRIMARY KEY,
+  preview_id TEXT NOT NULL,
+  check_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  total_targets INTEGER NOT NULL,
+  completed_targets INTEGER NOT NULL DEFAULT 0,
+  total_bytes INTEGER NOT NULL,
+  reclaimed_bytes INTEGER NOT NULL DEFAULT 0,
+  targets_json TEXT NOT NULL,
+  deleted_json TEXT NOT NULL DEFAULT '[]',
+  failed_json TEXT NOT NULL DEFAULT '[]',
+  result_json TEXT,
+  started_at TEXT NOT NULL,
+  completed_at TEXT,
   error TEXT
 );
 `;
@@ -199,6 +220,34 @@ function toCheckup(r: DbRow): Checkup {
     ...(optStr(r.session_key) && { sessionKey: optStr(r.session_key) }),
     ...(optStr(r.summary) && { summary: optStr(r.summary) }),
     ...(results !== undefined && { results }),
+    ...(optStr(r.error) && { error: optStr(r.error) }),
+  };
+}
+
+type CleanupJobSnapshotFields = Pick<CleanupJob, 'check' | 'overallStatus' | 'counts' | 'checkedAt' | 'snapshotId'>;
+
+function toCleanupJob(r: DbRow): CleanupJob {
+  const deleted = parseJson<CleanupTarget[]>(r.deleted_json, []);
+  const failed = parseJson<CleanupFailure[]>(r.failed_json, []);
+  const res = parseJson<CleanupJobSnapshotFields | undefined>(r.result_json, undefined);
+  return {
+    id: str(r.id),
+    previewId: str(r.preview_id),
+    checkId: str(r.check_id),
+    status: str(r.status) as CleanupJob['status'],
+    totalTargets: num(r.total_targets),
+    completedTargets: num(r.completed_targets),
+    totalBytes: num(r.total_bytes),
+    reclaimedBytes: num(r.reclaimed_bytes),
+    deleted,
+    ...(failed.length > 0 && { failed }),
+    startedAt: str(r.started_at),
+    ...(optStr(r.completed_at) && { completedAt: optStr(r.completed_at) }),
+    ...(res?.check && { check: res.check }),
+    ...(res?.overallStatus && { overallStatus: res.overallStatus }),
+    ...(res?.counts && { counts: res.counts }),
+    ...(res?.checkedAt && { checkedAt: res.checkedAt }),
+    ...(res?.snapshotId && { snapshotId: res.snapshotId }),
     ...(optStr(r.error) && { error: optStr(r.error) }),
   };
 }
@@ -367,6 +416,33 @@ export function openDoctorDb(dbPath: string) {
     return row ? toCheckup(row) : undefined;
   }
 
+  function saveCleanupJob(job: CleanupJob, targets: readonly CleanupTarget[]): void {
+    const snap = job.check
+      ? JSON.stringify({ check: job.check, overallStatus: job.overallStatus, counts: job.counts, checkedAt: job.checkedAt, snapshotId: job.snapshotId })
+      : null;
+    db.prepare(`
+      INSERT OR REPLACE INTO cleanup_jobs (
+        id, preview_id, check_id, status, total_targets, completed_targets,
+        total_bytes, reclaimed_bytes, targets_json, deleted_json, failed_json,
+        result_json, started_at, completed_at, error
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      job.id, job.previewId, job.checkId, job.status, job.totalTargets, job.completedTargets,
+      job.totalBytes, job.reclaimedBytes, JSON.stringify(targets), JSON.stringify(job.deleted),
+      JSON.stringify(job.failed ?? []), snap, job.startedAt, job.completedAt ?? null, job.error ?? null,
+    );
+  }
+
+  function getCleanupJob(id: string): CleanupJob | undefined {
+    const row = db.prepare('SELECT * FROM cleanup_jobs WHERE id = ?').get(id) as DbRow | undefined;
+    return row ? toCleanupJob(row) : undefined;
+  }
+
+  function listIncompleteCleanupJobs(): Array<{ job: CleanupJob; targets: CleanupTarget[] }> {
+    const rows = db.prepare(`SELECT * FROM cleanup_jobs WHERE status IN ('queued', 'running') ORDER BY started_at ASC`).all() as DbRow[];
+    return rows.map((r) => ({ job: toCleanupJob(r), targets: parseJson<CleanupTarget[]>(r.targets_json, []) }));
+  }
+
   return {
     getLatestSnapshot,
     saveSnapshot,
@@ -383,6 +459,9 @@ export function openDoctorDb(dbPath: string) {
     recoverStaleRuns,
     saveCheckup,
     getCheckup,
+    saveCleanupJob,
+    getCleanupJob,
+    listIncompleteCleanupJobs,
     close: () => db.close(),
   };
 }

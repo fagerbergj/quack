@@ -99,6 +99,18 @@ export type ActiveCheckup = {
   sessionKey?: string;
 };
 
+export type ActiveCleanup = {
+  id: string;
+  previewId: string;
+  checkId: string;
+  status: 'queued' | 'running';
+  totalTargets: number;
+  completedTargets: number;
+  totalBytes: number;
+  reclaimedBytes: number;
+  startedAt: string;
+};
+
 export type HealthSnapshot = {
   snapshotId: string;
   runId?: string;
@@ -109,6 +121,7 @@ export type HealthSnapshot = {
   activeSignals: Signal[];
   activeRun?: ActiveRun;
   activeCheckup?: ActiveCheckup;
+  activeCleanup?: ActiveCleanup;
 };
 
 export type Run = {
@@ -164,17 +177,25 @@ export type CleanupFailure = {
   reason: string;
 };
 
-export type CleanupResult = {
+export type CleanupJob = {
+  id: string;
   previewId: string;
+  checkId: string;
+  status: AsyncStatus;
+  totalTargets: number;
+  completedTargets: number;
+  totalBytes: number;
+  reclaimedBytes: number;
   deleted: CleanupTarget[];
   failed?: CleanupFailure[];
-  totalBytesReclaimed: number;
-  completedAt: string;
-  check: CheckItem;
-  overallStatus: OverallStatus;
-  counts: Counts;
+  startedAt: string;
+  completedAt?: string;
+  check?: CheckItem;
+  overallStatus?: OverallStatus;
+  counts?: Counts;
   checkedAt?: string;
   snapshotId?: string;
+  error?: string;
 };
 
 export type CheckupScope = {

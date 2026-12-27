@@ -82,6 +82,18 @@ export interface ActiveCheckup {
   sessionKey?: string;
 }
 
+export interface ActiveCleanup {
+  id: string;
+  previewId: string;
+  checkId: string;
+  status: 'queued' | 'running';
+  totalTargets: number;
+  completedTargets: number;
+  totalBytes: number;
+  reclaimedBytes: number;
+  startedAt: string;
+}
+
 export interface HealthSnapshot {
   snapshotId: string;
   runId?: string;
@@ -92,6 +104,7 @@ export interface HealthSnapshot {
   activeSignals: Signal[];
   activeRun?: { id: string; status: 'queued' | 'running'; trigger: 'manual' | 'scheduled'; startedAt: string };
   activeCheckup?: ActiveCheckup;
+  activeCleanup?: ActiveCleanup;
 }
 
 export interface Run {
@@ -142,17 +155,25 @@ export interface CleanupPreview {
   totalBytes: number;
 }
 
-export interface CleanupResult {
+export interface CleanupJob {
+  id: string;
   previewId: string;
+  checkId: string;
+  status: 'queued' | 'running' | 'completed' | 'failed';
+  totalTargets: number;
+  completedTargets: number;
+  totalBytes: number;
+  reclaimedBytes: number;
   deleted: CleanupTarget[];
   failed?: Array<{ id: string; reason: string }>;
-  totalBytesReclaimed: number;
-  completedAt: string;
-  check: CheckItem;
-  overallStatus: OverallStatus;
-  counts: Counts;
+  startedAt: string;
+  completedAt?: string;
+  check?: CheckItem;
+  overallStatus?: OverallStatus;
+  counts?: Counts;
   checkedAt?: string;
   snapshotId?: string;
+  error?: string;
 }
 
 export interface Checkup {
@@ -297,12 +318,15 @@ export const previewDoctorCleanup = async (checkId = 'runtime.disk'): Promise<Cl
     body: JSON.stringify({ checkId }),
   }));
 
-export const confirmDoctorCleanup = async (previewId: string, targetIds: string[]): Promise<CleanupResult> =>
-  readOrThrow<CleanupResult>(await apiFetch(`apps/doctor/cleanups/${encodeURIComponent(previewId)}/confirm`, {
+export const confirmDoctorCleanup = async (previewId: string, targetIds: string[]): Promise<CleanupJob> =>
+  readOrThrow<CleanupJob>(await apiFetch(`apps/doctor/cleanups/${encodeURIComponent(previewId)}/confirm`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ targetIds }),
   }));
+
+export const getDoctorCleanupJob = async (jobId: string): Promise<CleanupJob> =>
+  readOrThrow<CleanupJob>(await apiFetch(`apps/doctor/cleanups/jobs/${encodeURIComponent(jobId)}`));
 
 export const createDoctorCheckup = async (): Promise<Checkup> =>
   readOrThrow<Checkup>(await apiFetch('apps/doctor/checkups', {

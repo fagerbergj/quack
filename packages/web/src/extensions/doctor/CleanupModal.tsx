@@ -7,8 +7,8 @@ import {
   formatBytes,
   previewDoctorCleanup,
   relativeTime,
+  type CleanupJob,
   type CleanupPreview,
-  type CleanupResult,
   type CleanupTarget,
 } from './api.ts';
 
@@ -216,10 +216,10 @@ function ConfirmSummaryList({ picked }: { picked: readonly CleanupTarget[] }) {
   );
 }
 
-/** Interactive 2-step storage cleanup modal (mobile bottom sheet / desktop dialog): preview targets -> confirm deletion. */
-export function CleanupModal({ checkId, onComplete, onClose }: {
+/** Interactive 2-step storage cleanup modal (mobile bottom sheet / desktop dialog): preview targets -> start durable async deletion. */
+export function CleanupModal({ checkId, onStarted, onClose }: {
   checkId: string;
-  onComplete: (result: CleanupResult) => void;
+  onStarted: (job: CleanupJob) => void;
   onClose: () => void;
 }) {
   const headingId = useId();
@@ -296,10 +296,10 @@ export function CleanupModal({ checkId, onComplete, onClose }: {
     setDeleting(true);
     setError('');
     try {
-      const result = await confirmDoctorCleanup(preview.id, picked.map((t) => t.id));
-      onComplete(result);
+      const job = await confirmDoctorCleanup(preview.id, picked.map((t) => t.id));
+      onStarted(job);
     } catch (err) {
-      if (err instanceof DoctorApiError && err.status === 409) setStale(true);
+      if (err instanceof DoctorApiError && err.status === 409 && err.code !== 'cleanup_in_progress') setStale(true);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setDeleting(false);

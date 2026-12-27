@@ -174,9 +174,30 @@ function mockDoctorApi(snapshot: HealthSnapshot = SAMPLE_SNAPSHOT) {
     }
     if (url.includes('apps/doctor/cleanups/cln_1/confirm') && method === 'POST') {
       return new Response(JSON.stringify({
+        id: 'clnj_1',
         previewId: 'cln_1',
+        checkId: 'runtime.disk',
+        status: 'running',
+        totalTargets: PREVIEW.targets.length,
+        completedTargets: 0,
+        totalBytes: 4_000_000_000,
+        reclaimedBytes: 0,
+        deleted: [],
+        startedAt: new Date().toISOString(),
+      }), { status: 202 });
+    }
+    if (url.includes('apps/doctor/cleanups/jobs/clnj_1')) {
+      return new Response(JSON.stringify({
+        id: 'clnj_1',
+        previewId: 'cln_1',
+        checkId: 'runtime.disk',
+        status: 'completed',
+        totalTargets: PREVIEW.targets.length,
+        completedTargets: PREVIEW.targets.length,
+        totalBytes: 4_000_000_000,
+        reclaimedBytes: 4_000_000_000,
         deleted: PREVIEW.targets,
-        totalBytesReclaimed: 4_000_000_000,
+        startedAt: new Date().toISOString(),
         completedAt: new Date().toISOString(),
         check: { ...snapshot.checks[1]!, status: 'passing', title: 'Disk usage is healthy', passingDetail: '4.1 GB used' },
         overallStatus: 'unhealthy',
@@ -329,9 +350,30 @@ describe('DoctorPage', () => {
         const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as { targetIds: string[] };
         confirmedTargetIds.push(body.targetIds);
         return new Response(JSON.stringify({
+          id: 'clnj_big',
           previewId: 'cln_big',
+          checkId: 'runtime.disk',
+          status: 'running',
+          totalTargets: 10,
+          completedTargets: 0,
+          totalBytes: 10_000_000_000,
+          reclaimedBytes: 0,
+          deleted: [],
+          startedAt: new Date().toISOString(),
+        }), { status: 202 });
+      }
+      if (url.includes('apps/doctor/cleanups/jobs/clnj_big')) {
+        return new Response(JSON.stringify({
+          id: 'clnj_big',
+          previewId: 'cln_big',
+          checkId: 'runtime.disk',
+          status: 'completed',
+          totalTargets: 10,
+          completedTargets: 10,
+          totalBytes: 10_000_000_000,
+          reclaimedBytes: 10_000_000_000,
           deleted: manyTargets.slice(0, 10),
-          totalBytesReclaimed: 10_000_000_000,
+          startedAt: new Date().toISOString(),
           completedAt: new Date().toISOString(),
           check: { ...SAMPLE_SNAPSHOT.checks[1]!, status: 'passing', title: 'Disk usage is healthy', passingDetail: '2.0 GB used' },
           overallStatus: 'unhealthy',

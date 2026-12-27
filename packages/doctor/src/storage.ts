@@ -10,6 +10,7 @@ export type StorageFs = {
   readdir(path: string): Promise<DirEntry[]>;
   stat(path: string): Promise<{ size: number; mtimeMs: number; isDirectory: boolean } | undefined>;
   rm(path: string): Promise<void>;
+  rmBatch?(paths: readonly string[]): Promise<void>;
   measureDirs?(paths: readonly string[]): Promise<Map<string, number>>;
 };
 
@@ -65,6 +66,17 @@ function runDuBatch(paths: readonly string[]): Promise<Map<string, number>> {
   });
 }
 
+const RM_BATCH_TIMEOUT_MS = 120_000;
+
+function runRmBatch(paths: readonly string[]): Promise<void> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile('rm', ['-rf', '--', ...paths], { timeout: RM_BATCH_TIMEOUT_MS }, (err) => {
+      if (err) rejectPromise(err);
+      else resolvePromise();
+    });
+  });
+}
+
 export const nodeStorageFs: StorageFs = {
   async readdir(path) {
     try {
@@ -84,6 +96,11 @@ export const nodeStorageFs: StorageFs = {
   },
   async rm(path) {
     await rm(path, { recursive: true, force: true });
+  },
+  async rmBatch(paths) {
+    const unique = [...new Set(paths)];
+    if (unique.length === 0) return;
+    await runRmBatch(unique);
   },
   async measureDirs(paths) {
     const unique = [...new Set(paths)];
@@ -381,9 +398,15 @@ type StoredPreview = {
   fingerprints: Map<string, { bytes: number; mtimeMs: number }>;
 };
 
-export type CleanupConfirmOutcome =
-  | { ok: true; deleted: CleanupTarget[]; failed: CleanupFailure[]; totalBytesReclaimed: number }
+export type CleanupPrepareOutcome =
+  | { ok: true; checkId: string; selected: CleanupTarget[] }
   | { ok: false; status: 404 | 409; code: string; detail: string };
+
+export type CleanupChunkResult = {
+  deleted: CleanupTarget[];
+  failed: CleanupFailure[];
+  bytesReclaimed: number;
+};
 
 function safeResolveWithin(rootDir: string, relPath: string): string | undefined {
   const base = resolve(rootDir);
@@ -407,10 +430,10 @@ function resolveTargetForCleanup(
   return absPath ? { ok: true, absPath } : { ok: false, code: 'preview_stale', detail: `Invalid target path ${target.path}.` };
 }
 
-function fingerprintChanged(bytes: number, mtimeMs: number, expected?: { bytes: number; mtimeMs: number }): boolean {
-  if (bytes === 0) return true;
+function mtimeChanged(mtimeMs: number, expected?: { bytes: number; mtimeMs: number }): boolean {
+  if (mtimeMs <= 0) return true;
   if (!expected) return false;
-  return bytes !== expected.bytes || (expected.mtimeMs > 0 && Math.trunc(mtimeMs) !== Math.trunc(expected.mtimeMs));
+  return expected.mtimeMs > 0 && Math.trunc(mtimeMs) !== Math.trunc(expected.mtimeMs);
 }
 
 /** Manages short-lived 2-step storage cleanup previews with expiry, staleness, and active-session guards. */
@@ -465,22 +488,23 @@ export function createCleanupManager(opts: {
       if (!check.ok) return check;
       resolved.push({ target, absPath: check.absPath });
     }
-    const [sizes, mtimes] = await Promise.all([
-      measureDirSizes(fs, resolved.map((r) => r.absPath)),
-      mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(fs, absPath)),
-    ]);
+    // Intentional shallow mtime guard (target + immediate children) paired with per-chunk active-session checks so confirm stays fast without re-running du across stale trees.
+    const mtimes = await mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(fs, absPath));
     for (let i = 0; i < resolved.length; i++) {
-      const { target, absPath } = resolved[i]!;
-      const bytes = sizes.get(absPath) ?? 0;
+      const { target } = resolved[i]!;
       const mtimeMs = mtimes[i] ?? 0;
-      if (fingerprintChanged(bytes, mtimeMs, entry.fingerprints.get(target.id))) {
+      if (mtimeChanged(mtimeMs, entry.fingerprints.get(target.id))) {
         return { ok: false, code: 'preview_stale', detail: `Target ${target.path} changed since preview; refresh preview and try again.` };
       }
     }
     return { ok: true, selected: resolved.map((r) => r.target) };
   }
 
-  async function confirm(previewId: string, targetIds: readonly string[], activeSessionKeys: readonly string[]): Promise<CleanupConfirmOutcome> {
+  async function prepareConfirm(
+    previewId: string,
+    targetIds: readonly string[],
+    activeSessionKeys: readonly string[],
+  ): Promise<CleanupPrepareOutcome> {
     const entry = previews.get(previewId);
     if (!entry) return { ok: false, status: 404, code: 'preview_not_found', detail: `Cleanup preview not found: ${previewId}` };
     if (entry.consumed) return { ok: false, status: 409, code: 'preview_consumed', detail: 'Cleanup preview was already used.' };
@@ -488,21 +512,50 @@ export function createCleanupManager(opts: {
     const check = await verifySelected(entry, targetIds, activeSessionKeys);
     if (!check.ok) return { ok: false, status: 409, code: check.code, detail: check.detail };
     entry.consumed = true;
+    return { ok: true, checkId: entry.preview.checkId, selected: check.selected };
+  }
+
+  async function deleteOneByOne(items: ReadonlyArray<{ target: CleanupTarget; absPath: string }>): Promise<CleanupChunkResult> {
     const deleted: CleanupTarget[] = [];
     const failed: CleanupFailure[] = [];
-    let totalBytesReclaimed = 0;
-    await mapLimit(check.selected, RM_CONCURRENCY, async (target) => {
-      const absPath = safeResolveWithin(opts.dataDir!, target.path)!;
+    let bytesReclaimed = 0;
+    await mapLimit(items, RM_CONCURRENCY, async ({ target, absPath }) => {
       try {
         await fs.rm(absPath);
         deleted.push(target);
-        totalBytesReclaimed += target.bytes;
+        bytesReclaimed += target.bytes;
       } catch (err) {
         failed.push({ id: target.id, reason: err instanceof Error ? err.message : String(err) });
       }
     });
-    return { ok: true, deleted, failed, totalBytesReclaimed };
+    return { deleted, failed, bytesReclaimed };
   }
 
-  return { createPreview, confirm };
+  async function deleteTargetsChunk(
+    targets: readonly CleanupTarget[],
+    activeSessionKeys: readonly string[],
+  ): Promise<CleanupChunkResult> {
+    const activeHashes = new Set(activeSessionKeys.map(sessionDirHash));
+    const safe: Array<{ target: CleanupTarget; absPath: string }> = [];
+    const failed: CleanupFailure[] = [];
+    for (const target of targets) {
+      const resolved = resolveTargetForCleanup(target, activeHashes, opts.dataDir);
+      if (!resolved.ok) failed.push({ id: target.id, reason: resolved.detail });
+      else safe.push({ target, absPath: resolved.absPath });
+    }
+    if (safe.length === 0) return { deleted: [], failed, bytesReclaimed: 0 };
+    if (fs.rmBatch) {
+      try {
+        await fs.rmBatch(safe.map((s) => s.absPath));
+        const deleted = safe.map((s) => s.target);
+        return { deleted, failed, bytesReclaimed: deleted.reduce((sum, t) => sum + t.bytes, 0) };
+      } catch {
+        // Fall back to per-target rm to isolate which path failed.
+      }
+    }
+    const res = await deleteOneByOne(safe);
+    return { deleted: res.deleted, failed: [...failed, ...res.failed], bytesReclaimed: res.bytesReclaimed };
+  }
+
+  return { createPreview, prepareConfirm, deleteTargetsChunk };
 }

@@ -13,7 +13,7 @@ import { openDoctorDb } from '../src/db.ts';
 import { manifest } from '../src/manifest.ts';
 import { doctorReportKind } from '../src/report.ts';
 import { nodeStorageFs, scanStorage, sessionDirHash, type DirEntry, type StorageFs } from '../src/storage.ts';
-import type { Checkup, CleanupPreview, CleanupResult, DismissSignalResult, HealthSnapshot, RetestResult, Run, Signal, SignalList } from '../src/types.ts';
+import type { Checkup, CleanupJob, CleanupPreview, DismissSignalResult, HealthSnapshot, RetestResult, Run, Signal, SignalList } from '../src/types.ts';
 
 type VirtualDir = { kind: 'dir'; mtimeMs: number; children: Map<string, VirtualNode> };
 type VirtualNode = VirtualDir | { kind: 'file'; mtimeMs: number; size: number };
@@ -147,6 +147,7 @@ function buildTestHarness(opts: {
   peerHandlers?: Record<string, (url: string) => Response>;
   probeHandler?: (url: string, advanceMs: (delta: number) => void) => Response;
   env?: NodeJS.ProcessEnv;
+  dbPath?: string;
   overrides?: DoctorAppOverrides;
 } = {}) {
   let currentMs = Date.parse('2026-12-24T12:00:00Z');
@@ -213,7 +214,7 @@ function buildTestHarness(opts: {
 
   const ctx: Pick<AppContext, 'settings' | 'dbPath' | 'distributorUrl' | 'fetch' | 'peerFetch' | 'deployment' | 'env' | 'subscribe' | 'emit'> = {
     settings: {},
-    dbPath: ':memory:',
+    dbPath: opts.dbPath ?? ':memory:',
     distributorUrl: 'http://dist.local',
     fetch: distFetch,
     peerFetch,
@@ -520,10 +521,18 @@ test('2-step storage cleanup guards active sessions, counts active eval bytes in
     assert.equal((await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: ['tgt_nope'] }) })).status, 409);
 
     const toDelete = preview.targets.filter((t) => t.kind === 'eval-sessions').map((t) => t.id);
-    const result = (await (await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: toDelete }) })).json()) as CleanupResult;
+    const confirmRes = await h.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: toDelete }) });
+    assert.equal(confirmRes.status, 202);
+    const startedJob = (await confirmRes.json()) as CleanupJob;
+    assert.equal(confirmRes.headers.get('location'), `/apps/doctor/cleanups/jobs/${startedJob.id}`);
+    await h.app.waitIdle();
+    const jobRes = await h.api(`http://doctor/cleanups/jobs/${startedJob.id}`);
+    assert.equal(jobRes.status, 200);
+    const result = (await jobRes.json()) as CleanupJob;
+    assert.equal(result.status, 'completed');
     assert.equal(result.deleted.length, 2);
-    assert.equal(result.totalBytesReclaimed, 23_000_000_000);
-    assert.equal(result.check.status, 'passing');
+    assert.equal(result.reclaimedBytes, 23_000_000_000);
+    assert.equal(result.check?.status, 'passing');
     assert.equal(memFs.exists(`/data/${activeHash}/workspace/big.bin`), true);
     assert.equal(memFs.exists(`/data/eval-sessions/${activeEvalHash}/blob.bin`), true);
 
@@ -930,11 +939,104 @@ test('POST /cleanups/:id/confirm tolerates sub-millisecond mtimeMs precision fro
       method: 'POST',
       body: JSON.stringify({ targetIds: [preview.targets[0]!.id] }),
     });
-    assert.equal(confRes.status, 200);
-    const confirmed = (await confRes.json()) as { deleted: Array<{ path: string }>; totalBytesReclaimed: number };
-    assert.deepEqual(confirmed.deleted.map((d) => d.path), ['eval-sessions/run-frac']);
-    assert.equal(confirmed.totalBytesReclaimed, 6_000_000);
+    assert.equal(confRes.status, 202);
+    const job = (await confRes.json()) as CleanupJob;
+    await h.app.waitIdle();
+    const done = (await (await h.api(`http://doctor/cleanups/jobs/${job.id}`)).json()) as CleanupJob;
+    assert.equal(done.status, 'completed');
+    assert.deepEqual(done.deleted.map((d) => d.path), ['eval-sessions/run-frac']);
+    assert.equal(done.reclaimedBytes, 6_000_000);
   } finally {
     await h.app.stop();
+  }
+});
+
+test('durable cleanup jobs expose activeCleanup on /status, reject concurrent confirm with 409, and auto-resume incomplete jobs on restart', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'doctor-durable-cleanup-'));
+  const dbPath = join(dir, 'doctor.db');
+  const nowMs = Date.parse('2026-12-26T23:00:00Z');
+  const oldMs = nowMs - 10 * 86_400_000;
+  const memFs = createMemoryFs({
+    '/data/eval-sessions/run-1/blob.bin': { size: 5_000_000, mtimeMs: oldMs },
+    '/data/eval-sessions/run-2/blob.bin': { size: 7_000_000, mtimeMs: oldMs },
+  });
+
+  // First instance: pause mid-deletion via a gated rmBatch, verify activeCleanup + 409 concurrency guard.
+  let releaseRm!: () => void;
+  const rmGate = new Promise<void>((r) => { releaseRm = r; });
+  const rmBatches: string[][] = [];
+  const gatedFs: StorageFs = {
+    readdir: (p) => memFs.fs.readdir(p),
+    stat: (p) => memFs.fs.stat(p),
+    rm: (p) => memFs.fs.rm(p),
+    rmBatch: async (paths) => {
+      rmBatches.push([...paths]);
+      await rmGate;
+      for (const p of paths) await memFs.fs.rm(p);
+    },
+  };
+
+  const h1 = buildTestHarness({ overrides: { dataDir: '/data', storageFs: gatedFs }, dbPath });
+  try {
+    await h1.api('http://doctor/runs', { method: 'POST' });
+    await h1.app.waitIdle();
+    const preview = (await (await h1.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    const pRace = (await (await h1.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    const [race1, race2] = await Promise.all([
+      h1.api(`http://doctor/cleanups/${preview.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [preview.targets[0]!.id] }) }),
+      h1.api(`http://doctor/cleanups/${pRace.id}/confirm`, { method: 'POST', body: JSON.stringify({ targetIds: [pRace.targets[0]!.id] }) }),
+    ]);
+    const statuses = [race1.status, race2.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [202, 409]);
+    const job1 = (await (race1.status === 202 ? race1 : race2).json()) as CleanupJob;
+
+    const statusDuring = (await (await h1.api('http://doctor/status')).json()) as HealthSnapshot;
+    assert.equal(statusDuring.activeCleanup?.id, job1.id);
+    assert.equal(statusDuring.activeCleanup?.status, 'running');
+
+    const p2 = (await (await h1.api('http://doctor/cleanups/preview', { method: 'POST' })).json()) as CleanupPreview;
+    const conflict = await h1.api(`http://doctor/cleanups/${p2.id}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ targetIds: [p2.targets[0]!.id] }),
+    });
+    assert.equal(conflict.status, 409);
+
+    releaseRm();
+    await h1.app.waitIdle();
+    assert.equal(rmBatches.length, 1);
+  } finally {
+    await h1.app.stop();
+  }
+
+  // Persist an incomplete running job (simulating process crash mid-job) and verify restart auto-resumes remaining targets.
+  const db = openDoctorDb(dbPath);
+  const tDone = { id: 'tgt_done', path: 'eval-sessions/run-1', kind: 'eval-sessions' as const, bytes: 5_000_000, reason: 'Completed evaluation session artifacts' };
+  const tLeft = { id: 'tgt_left', path: 'eval-sessions/run-2', kind: 'eval-sessions' as const, bytes: 7_000_000, reason: 'Completed evaluation session artifacts' };
+  db.saveCleanupJob({
+    id: 'clnj_resumed',
+    previewId: 'cln_old',
+    checkId: 'runtime.disk',
+    status: 'running',
+    totalTargets: 2,
+    completedTargets: 1,
+    totalBytes: 12_000_000,
+    reclaimedBytes: 5_000_000,
+    deleted: [tDone],
+    startedAt: new Date(nowMs).toISOString(),
+  }, [tDone, tLeft]);
+  db.close();
+
+  const h2 = buildTestHarness({ overrides: { dataDir: '/data', storageFs: memFs.fs, autoRunOnStart: false }, dbPath });
+  try {
+    await h2.app.start?.();
+    await h2.app.waitIdle();
+    const resumed = (await (await h2.api('http://doctor/cleanups/jobs/clnj_resumed')).json()) as CleanupJob;
+    assert.equal(resumed.status, 'completed');
+    assert.equal(resumed.completedTargets, 2);
+    assert.equal(resumed.reclaimedBytes, 12_000_000);
+    assert.equal(memFs.exists('/data/eval-sessions/run-2/blob.bin'), false);
+  } finally {
+    await h2.app.stop();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

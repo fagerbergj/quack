@@ -24,9 +24,12 @@ import { doctorMcpTools } from './tools.ts';
 import {
   deriveHealth,
   isPlainObject,
+  type ActiveCleanup,
   type ActiveRun,
   type CheckItem,
   type CheckupScope,
+  type CleanupJob,
+  type CleanupTarget,
   type Diagnosis,
   type DoctorSettings,
   type HealthSnapshot,
@@ -37,6 +40,8 @@ import {
   type SignalSeverity,
   type SignalState,
 } from './types.ts';
+
+const CLEANUP_CHUNK_SIZE = 32;
 
 const http = serviceHttp();
 const signalsCursor = pageCursor('doctor-signals');
@@ -207,6 +212,8 @@ export function createDoctorApp(
   const cleanupMgr = createCleanupManager({ dataDir, fs: overrides.storageFs, now, ttlMs: overrides.cleanupPreviewTtlMs });
 
   let activeRun: Run | undefined;
+  let activeCleanup: CleanupJob | undefined;
+  let cleanupClaimed = false;
   let inflightPreviewScan: Promise<StorageBreakdown> | undefined;
   const runTasks = new Set<Promise<void>>();
   let startupTimer: unknown;
@@ -241,6 +248,19 @@ export function createDoctorApp(
       ? { id: activeRun.id, status: activeRun.status as 'queued' | 'running', trigger: activeRun.trigger, startedAt: activeRun.startedAt }
       : undefined;
     const checkupView = checkups.getActive();
+    const cleanupView: ActiveCleanup | undefined = activeCleanup
+      ? {
+          id: activeCleanup.id,
+          previewId: activeCleanup.previewId,
+          checkId: activeCleanup.checkId,
+          status: activeCleanup.status as 'queued' | 'running',
+          totalTargets: activeCleanup.totalTargets,
+          completedTargets: activeCleanup.completedTargets,
+          totalBytes: activeCleanup.totalBytes,
+          reclaimedBytes: activeCleanup.reclaimedBytes,
+          startedAt: activeCleanup.startedAt,
+        }
+      : undefined;
     return {
       snapshotId: stored.snapshotId,
       ...(stored.runId && { runId: stored.runId }),
@@ -251,6 +271,7 @@ export function createDoctorApp(
       activeSignals,
       ...(runView && { activeRun: runView }),
       ...(checkupView && { activeCheckup: checkupView }),
+      ...(cleanupView && { activeCleanup: cleanupView }),
     };
   }
 
@@ -504,37 +525,106 @@ export function createDoctorApp(
     }
   }
 
+  async function executeCleanupLoop(job: CleanupJob, targets: readonly CleanupTarget[]): Promise<void> {
+    const processed = new Set<string>([
+      ...job.deleted.map((t) => t.id),
+      ...(job.failed ?? []).map((f) => f.id),
+    ]);
+    const remaining = targets.filter((t) => !processed.has(t.id));
+    for (let i = 0; i < remaining.length; i += CLEANUP_CHUNK_SIZE) {
+      if (stopped) return;
+      const chunk = remaining.slice(i, i + CLEANUP_CHUNK_SIZE);
+      const activeSessions = await getActiveSessionKeys(makeCheckCtx());
+      if (stopped) return;
+      const res = await cleanupMgr.deleteTargetsChunk(chunk, activeSessions);
+      job.deleted.push(...res.deleted);
+      if (res.failed.length > 0) job.failed = [...(job.failed ?? []), ...res.failed];
+      job.completedTargets = job.deleted.length + (job.failed?.length ?? 0);
+      job.reclaimedBytes += res.bytesReclaimed;
+      if (!stopped) db.saveCleanupJob(job, targets);
+    }
+    if (stopped) return;
+    const refreshed = await runSingleCheck('runtime.disk', makeCheckCtx());
+    if (stopped) return;
+    const updated = refreshed ? replaceCheckInSnapshot(refreshed) : undefined;
+    job.status = 'completed';
+    job.completedAt = new Date(now()).toISOString();
+    if (updated) {
+      job.check = updated.check;
+      job.overallStatus = updated.overallStatus;
+      job.counts = updated.counts;
+      job.checkedAt = updated.checkedAt;
+      job.snapshotId = updated.snapshotId;
+    }
+    db.saveCleanupJob(job, targets);
+  }
+
+  function runCleanupJob(initialJob: CleanupJob, targets: readonly CleanupTarget[]): void {
+    const job: CleanupJob = {
+      ...initialJob,
+      status: 'running',
+      deleted: [...initialJob.deleted],
+      ...(initialJob.failed && { failed: [...initialJob.failed] }),
+    };
+    activeCleanup = job;
+    db.saveCleanupJob(job, targets);
+    const task = executeCleanupLoop(job, targets)
+      .catch((err) => {
+        if (stopped) return;
+        job.status = 'failed';
+        job.completedAt = new Date(now()).toISOString();
+        job.error = err instanceof Error ? err.message : String(err);
+        db.saveCleanupJob(job, targets);
+      })
+      .finally(() => {
+        if (activeCleanup?.id === job.id) activeCleanup = undefined;
+        runTasks.delete(task);
+        if (!stopped) resumePendingCleanups();
+      });
+    runTasks.add(task);
+  }
+
+  function resumePendingCleanups(): void {
+    if (stopped || activeCleanup || cleanupClaimed) return;
+    const next = db.listIncompleteCleanupJobs()[0];
+    if (next) runCleanupJob(next.job, next.targets);
+  }
+
   async function handleCleanupConfirm(previewId: string, req: IncomingMessage, res: ServerResponse) {
     const parsed = await readJsonBody(req, res, { optional: false, allowedKeys: ['targetIds'] });
     if (!parsed.ok) return;
     const targetIds = parseTargetIds(parsed.value.targetIds);
     if (!targetIds) return sendProblem(res, 422, 'targetIds must be a non-empty array of unique strings.', { code: 'invalid_target_ids' });
-    const checkCtx = makeCheckCtx();
-    const activeSessions = await getActiveSessionKeys(checkCtx);
-    let outcome: Awaited<ReturnType<typeof cleanupMgr.confirm>>;
-    try {
-      outcome = await cleanupMgr.confirm(previewId, targetIds, activeSessions);
-    } catch (err) {
-      if (isStorageScanTimeout(err)) {
-        return sendProblem(res, 504, 'Storage verification timed out; try again shortly.', { code: 'scan_timeout' });
-      }
-      throw err;
+    if (activeCleanup || cleanupClaimed) {
+      return sendProblem(res, 409, 'A storage cleanup is already in progress.', {
+        code: 'cleanup_in_progress',
+        ...(activeCleanup && { activeJobId: activeCleanup.id }),
+      });
     }
-    if (!outcome.ok) return sendProblem(res, outcome.status, outcome.detail, { code: outcome.code });
-    const refreshed = await runSingleCheck('runtime.disk', makeCheckCtx());
-    const updated = replaceCheckInSnapshot(refreshed!);
-    http.send(res, 200, {
-      previewId,
-      deleted: outcome.deleted,
-      ...(outcome.failed.length > 0 && { failed: outcome.failed }),
-      totalBytesReclaimed: outcome.totalBytesReclaimed,
-      completedAt: new Date(now()).toISOString(),
-      check: updated.check,
-      overallStatus: updated.overallStatus,
-      counts: updated.counts,
-      checkedAt: updated.checkedAt,
-      snapshotId: updated.snapshotId,
-    });
+    cleanupClaimed = true;
+    try {
+      const checkCtx = makeCheckCtx();
+      const activeSessions = await getActiveSessionKeys(checkCtx);
+      const prepared = await cleanupMgr.prepareConfirm(previewId, targetIds, activeSessions);
+      if (!prepared.ok) return sendProblem(res, prepared.status, prepared.detail, { code: prepared.code });
+      const job: CleanupJob = {
+        id: `clnj_${randomUUID().slice(0, 12)}`,
+        previewId,
+        checkId: prepared.checkId,
+        status: 'running',
+        totalTargets: prepared.selected.length,
+        completedTargets: 0,
+        totalBytes: prepared.selected.reduce((sum, t) => sum + t.bytes, 0),
+        reclaimedBytes: 0,
+        deleted: [],
+        startedAt: new Date(now()).toISOString(),
+      };
+      runCleanupJob(job, prepared.selected);
+      res.setHeader('location', `/apps/doctor/cleanups/jobs/${encodeURIComponent(job.id)}`);
+      http.send(res, 202, job);
+    } finally {
+      cleanupClaimed = false;
+    }
   }
 
   async function handlePostCheckups(req: IncomingMessage, res: ServerResponse) {
@@ -586,6 +676,15 @@ export function createDoctorApp(
       run: (id, _req, res) => {
         const sig = db.getSignal(id);
         return sig ? http.send(res, 200, sig) : sendProblem(res, 404, 'Signal not found.', { code: 'signal_not_found' });
+      },
+    },
+    {
+      re: /^\/cleanups\/jobs\/([^/]+)$/,
+      method: 'GET',
+      notFound: { detail: 'Cleanup job not found.', code: 'cleanup_job_not_found' },
+      run: (id, _req, res) => {
+        const job = db.getCleanupJob(id);
+        return job ? http.send(res, 200, job) : sendProblem(res, 404, 'Cleanup job not found.', { code: 'cleanup_job_not_found' });
       },
     },
     {
@@ -648,6 +747,7 @@ export function createDoctorApp(
   }
 
   function start(): void {
+    resumePendingCleanups();
     if (stopped || overrides.autoRunOnStart === false || db.getLatestSnapshot()) return;
     const setT = overrides.setTimer ?? ((fn: () => void, ms: number) => {
       const h = setTimeout(fn, ms);
