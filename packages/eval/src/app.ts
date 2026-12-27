@@ -575,7 +575,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
       send(res, 200, { ...result.matrix, cancelledRunIds: result.cancelledRunIds });
     }],
     [/^\/matrices\/([^/]+)$/, ({ method, match, res }) => (method === 'GET' ? send(res, 200, needMatrix(match[1])) : methodNotAllowed(res, 'GET'))],
-    ...buildV2Routes({ arenaCtx, taste, baseline, idempotency }),
+    ...buildV2Routes({ arenaCtx, taste, baseline, idempotency, abJobs, defaultConcurrency: settings.maxConcurrency }),
     [/^\/preferences$/, async ({ method, url, req, res }) => {
       if (method === 'GET') return handlePreferencesGet(url, res);
       if (method !== 'POST') return methodNotAllowed(res, 'GET, POST');

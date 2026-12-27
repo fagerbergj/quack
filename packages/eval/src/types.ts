@@ -285,8 +285,17 @@ export type AgreementMetrics = {
 };
 
 export type GradedAlignment = { n: number; meanAbsoluteDifference: number | null; meanSignedDifference: number | null; correlation: number | null; withinDeadZoneRate: number | null };
-export type AgreementJudgeBreakdown = { judgeModel: string; judgeKind: JudgeKind; metrics: AgreementMetrics; gradedAlignment: GradedAlignment };
+export type AgreementJudgeBreakdown = {
+  judgeModel: string; judgeKind: JudgeKind; metrics: AgreementMetrics; gradedAlignment: GradedAlignment;
+  withTaste?: AgreementMetrics | null; withoutTaste?: AgreementMetrics | null;
+};
 export type AgreementModalityBreakdown = { modality: Modality; metrics: AgreementMetrics; gradedAlignment: GradedAlignment };
+
+export type AgreementDisagreement = {
+  caseId: string; datasetId: string; modality: Modality; judgeModel: string;
+  humanWinner: AbWinner; judgeWinner: AbWinner;
+  humanWhy: string | null; judgeReason: string | null; tasteProfileVersion: number | null;
+};
 
 export type TasteAgreementComparison = {
   withTaste: AgreementMetrics | null; withoutTaste: AgreementMetrics | null;
@@ -298,7 +307,7 @@ export type TasteAgreementComparison = {
 export type AgreementReport = AgreementMetrics & {
   overall: AgreementMetrics; byJudge: Record<string, AgreementMetrics>;
   judges: AgreementJudgeBreakdown[]; byModality: AgreementModalityBreakdown[];
-  tasteComparison: TasteAgreementComparison; computedAt: string;
+  tasteComparison: TasteAgreementComparison; disagreements?: AgreementDisagreement[]; computedAt: string;
 };
 
 export type AbJobStatus = 'queued' | 'running' | 'completed' | 'succeeded' | 'failed';

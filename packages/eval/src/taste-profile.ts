@@ -114,26 +114,44 @@ function countPendingVotes(store: EvalStore, row: StoredTasteProfileRow): number
 }
 
 function hydrateProfile(store: EvalStore, row: StoredTasteProfileRow): TasteProfile {
+  const { dismissedTexts: _dismissed, ...rest } = row;
   const pendingVoteCount = countPendingVotes(store, row);
-  return { ...row, status: pendingVoteCount > 0 ? 'stale' : 'fresh', pendingVoteCount };
+  return { ...rest, status: pendingVoteCount > 0 ? 'stale' : 'fresh', pendingVoteCount };
 }
 
 const scopeKey = (scope: TasteProfileScope): string => (scope.type === 'suite' ? `suite:${scope.suiteId ?? ''}` : 'global');
 const isPreservedTrait = (t: TasteTrait): boolean => t.pinned || t.origin === 'manual' || t.origin === 'edited';
+const normalizeTraitText = (s: string): string => s.trim().toLowerCase();
+const isAutoGuidance = (s: string): boolean => !s.trim() || /^User preferences \(\d+ votes/i.test(s.trim());
+const SIDE_SPECIFIC_NOTE_RE = /\b(?:in|on|from|for|side|model|option|prefer|preferred|pick|picked|chose|chosen)\s+[ab]\b|\b[ab]\s+(?:is|was|has|had|looks|feels|wins|won)\b/i;
 
-function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisOutput {
+function isGeneralizableNote(raw: string): boolean {
+  const s = raw.trim();
+  return s.length >= 6 && !SIDE_SPECIFIC_NOTE_RE.test(s);
+}
+
+function collectVoteTagStats(humanVotes: AbPreference[]) {
   const byTag = new Map<string, { count: number; modalities: Set<Modality>; voteIds: string[]; samples: string[] }>();
-  for (const v of input.humanVotes) {
+  for (const v of humanVotes) {
     const mod: Modality = v.modality ?? 'prose';
-    for (const tag of v.tags?.length ? v.tags : (v.why ? ['general'] : [])) {
+    const note = v.why?.trim() ?? '';
+    const generalNote = note && isGeneralizableNote(note) ? note : '';
+    const tags = v.tags?.length ? v.tags : (generalNote ? ['general'] : []);
+    for (const tag of tags) {
       const entry = byTag.get(tag) ?? { count: 0, modalities: new Set<Modality>(), voteIds: [], samples: [] };
       entry.count++;
       entry.modalities.add(mod);
       entry.voteIds.push(v.id);
-      if (v.why?.trim() && entry.samples.length < 2) entry.samples.push(v.why.trim());
+      if (generalNote && entry.samples.length < 2) entry.samples.push(generalNote);
       byTag.set(tag, entry);
     }
   }
+  return byTag;
+}
+
+function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisOutput {
+  const byTag = collectVoteTagStats(input.humanVotes);
+  const dismissed = new Set((input.currentProfile?.dismissedTexts ?? []).map(normalizeTraitText));
   const usedSamples = new Set<string>();
   const traits: TasteSynthesisOutput['traits'] = [...byTag.entries()]
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0]))
@@ -145,7 +163,8 @@ function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisO
       const isNeg = /^too\s+/i.test(tag);
       const text = sample
         ? (tag === 'general' ? sample : `${isNeg ? `Avoid ${tag.toLowerCase()}` : tag} — ${sample}`)
-        : `${isNeg ? 'Avoid outputs that are' : 'Prefer outputs with'} ${tag.toLowerCase()}`;
+        : `${isNeg ? 'Avoid outputs that are' : 'Prefer outputs that are'} ${tag.toLowerCase()}`;
+      if (dismissed.has(normalizeTraitText(text))) return [];
       return [{
         text,
         modalities: info.modalities.size > 0 ? [...info.modalities] : ['all'],
@@ -154,23 +173,26 @@ function defaultHeuristicSynthesize(input: TasteSynthesisInput): TasteSynthesisO
         evidenceVoteIds: info.voteIds.slice(0, 10),
       }];
     });
+  const existingGuidance = input.currentProfile?.guidance ?? '';
+  if (!isAutoGuidance(existingGuidance)) return { guidance: existingGuidance, traits };
   const meanAbs = input.humanVotes.length
     ? input.humanVotes.reduce((s, v) => s + Math.abs(scoreFromPreference(v)), 0) / input.humanVotes.length
     : 0;
   const allLines = [...input.preservedTraits.map((t) => t.text), ...traits.map((t) => t.text)];
   const guidance = allLines.length
-    ? `User preferences (${input.humanVotes.length} votes, avg conviction ${meanAbs.toFixed(2)}): ${allLines.slice(0, 8).join(' · ')}`
-    : (input.currentProfile?.guidance ?? '');
+    ? `User preferences (${input.humanVotes.length} votes, avg conviction ${meanAbs.toFixed(2)}): ${allLines.slice(0, 8).join('; ')}`
+    : existingGuidance;
   return { guidance, traits };
 }
 
-function mergeSynthesizedTraits(preserved: TasteTrait[], incoming: TasteSynthesisOutput['traits'], at: string): TasteTrait[] {
-  const seen = new Set(preserved.map((t) => t.text.trim().toLowerCase()));
+function mergeSynthesizedTraits(preserved: TasteTrait[], incoming: TasteSynthesisOutput['traits'], dismissedTexts: string[], at: string): TasteTrait[] {
+  const blocked = new Set([...preserved.map((t) => normalizeTraitText(t.text)), ...dismissedTexts.map(normalizeTraitText)]);
   const merged: TasteTrait[] = [...preserved];
   for (const item of incoming) {
     const clean = item.text.trim();
-    if (!clean || seen.has(clean.toLowerCase())) continue;
-    seen.add(clean.toLowerCase());
+    const norm = normalizeTraitText(clean);
+    if (!clean || blocked.has(norm)) continue;
+    blocked.add(norm);
     merged.push({
       id: `tr_${randomUUID().slice(0, 10)}`, text: clean.slice(0, 500),
       modalities: item.modalities.length ? item.modalities : ['all'], domains: item.domains ?? [],
@@ -203,24 +225,44 @@ function resolveTasteRow(store: EvalStore, ref: TasteProfileRef): { row: StoredT
 
 const importanceRank = (imp: TasteTrait['importance']) => (imp === 'high' ? 2 : imp === 'medium' ? 1 : 0);
 
-/** Resolves and compiles Taste Profile guidance for LLM or classifier A/B judges. */
+function formatCompiledLines(guidance: string, traits: TasteTrait[]): string {
+  const lines = [
+    ...(guidance.trim() ? [guidance.trim()] : []),
+    ...traits.map((t) => {
+      const modTag = t.modalities.includes('all') ? '' : ` [${t.modalities.join(', ')}]`;
+      return `- ${t.text}${modTag}`;
+    }),
+  ];
+  return lines.join('\n');
+}
+
+/** Resolves and compiles Taste Constitution guidance for LLM or classifier A/B judges. */
 export function compileTasteGuidance(store: EvalStore, ref: TasteProfileRef, artifactModalities?: Modality[]): CompiledTasteGuidance {
   const { row, scope: resolvedScope, resolver } = resolveTasteRow(store, ref);
   const requested = ref.modalities?.length ? ref.modalities : artifactModalities?.length ? artifactModalities : null;
   const reqSet = requested ? new Set<Modality>(requested) : null;
   const matching = row.traits
     .filter((t) => !reqSet || t.modalities.includes('all') || t.modalities.some((m) => m !== 'all' && reqSet.has(m)))
-    .sort((a, b) => Number(b.pinned) - Number(a.pinned) || importanceRank(b.importance) - importanceRank(a.importance));
+    .sort((a, b) => importanceRank(b.importance) - importanceRank(a.importance) || Number(b.pinned) - Number(a.pinned));
   const modalitiesUsed = new Set<Modality>(requested ?? []);
   for (const t of matching) for (const m of t.modalities) if (m !== 'all') modalitiesUsed.add(m);
-  const lines = [
-    ...(row.guidance.trim() ? [`Summary guidance: ${row.guidance.trim()}`] : []),
-    ...matching.map((t) => `- ${t.pinned ? '[PINNED] ' : ''}${t.text} (${t.modalities.join(', ')})`),
-  ];
   return {
     version: row.version, scope: resolvedScope, resolver,
     traitIdsUsed: matching.map((t) => t.id), modalitiesUsed: [...modalitiesUsed],
-    guidanceText: lines.join('\n'), traits: matching,
+    guidanceText: formatCompiledLines(row.guidance, matching), traits: matching,
+  };
+}
+
+/** Filters an already-compiled Constitution down to rules matching one case's modality. */
+export function filterTasteForModality(taste: CompiledTasteGuidance, modality: Modality, rawGuidance?: string): CompiledTasteGuidance {
+  const matching = taste.traits.filter((t) => t.modalities.includes('all') || t.modalities.includes(modality));
+  const preamble = rawGuidance !== undefined ? rawGuidance : taste.guidanceText.split('\n').filter((l) => !l.startsWith('- ')).join('\n');
+  return {
+    ...taste,
+    traitIdsUsed: matching.map((t) => t.id),
+    modalitiesUsed: [modality],
+    guidanceText: formatCompiledLines(preamble, matching),
+    traits: matching,
   };
 }
 
@@ -237,13 +279,14 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
     isRunning: (e) => e.job.status === 'queued' || e.job.status === 'running',
   });
 
-  function saveNext(scope: TasteProfileScope, prev: StoredTasteProfileRow | undefined, patch: Partial<Pick<StoredTasteProfileRow, 'basedOnVoteCount' | 'lastSynthesizedAt' | 'guidance' | 'traits'>>): StoredTasteProfileRow {
+  function saveNext(scope: TasteProfileScope, prev: StoredTasteProfileRow | undefined, patch: Partial<Pick<StoredTasteProfileRow, 'basedOnVoteCount' | 'lastSynthesizedAt' | 'guidance' | 'traits' | 'dismissedTexts'>>): StoredTasteProfileRow {
     return store.saveTasteProfileVersion({
       scope, version: (prev?.version ?? 0) + 1,
       basedOnVoteCount: patch.basedOnVoteCount ?? prev?.basedOnVoteCount ?? 0,
       lastSynthesizedAt: patch.lastSynthesizedAt !== undefined ? patch.lastSynthesizedAt : (prev?.lastSynthesizedAt ?? null),
       guidance: patch.guidance ?? prev?.guidance ?? '',
       traits: patch.traits ?? prev?.traits ?? [],
+      dismissedTexts: patch.dismissedTexts ?? prev?.dismissedTexts ?? [],
     });
   }
 
@@ -297,7 +340,9 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
       pinned: raw.pinned === undefined ? false : Boolean(raw.pinned),
       origin: 'manual', importance, evidenceVoteIds: [], createdAt: at, updatedAt: at,
     };
-    saveNext(scope, prev, { traits: [...(prev?.traits ?? []), trait] });
+    const norm = normalizeTraitText(text);
+    const dismissedTexts = (prev?.dismissedTexts ?? []).filter((d) => normalizeTraitText(d) !== norm);
+    saveNext(scope, prev, { traits: [...(prev?.traits ?? []), trait], dismissedTexts });
     return trait;
   }
 
@@ -326,8 +371,11 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
   }
 
   function deleteTrait(traitId: string): void {
-    const { profile } = requireTraitOwner(traitId);
-    saveNext(profile.scope, profile, { traits: profile.traits.filter((t) => t.id !== traitId) });
+    const { profile, index } = requireTraitOwner(traitId);
+    const removed = profile.traits[index]!;
+    const norm = normalizeTraitText(removed.text);
+    const dismissedTexts = profile.dismissedTexts.includes(norm) ? profile.dismissedTexts : [...profile.dismissedTexts, norm];
+    saveNext(profile.scope, profile, { traits: profile.traits.filter((t) => t.id !== traitId), dismissedTexts });
   }
 
   function getTraitEvidence(traitId: string, page?: PageQuery): { traitId: string; data: AbPreference[]; nextCursor: string | null } {
@@ -361,9 +409,13 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
         const output = await synth({ scope, currentProfile, humanVotes, preservedTraits: (currentProfile?.traits ?? []).filter(isPreservedTrait) }, signal);
         const finishedAt = now().toISOString();
         const latest = store.getLatestTasteProfile(scope);
+        const dismissed = latest?.dismissedTexts ?? currentProfile?.dismissedTexts ?? [];
+        const guidance = deps.synthesize ? output.guidance : (!isAutoGuidance(latest?.guidance ?? '') ? latest!.guidance : output.guidance);
         const saved = saveNext(scope, latest ?? currentProfile, {
           basedOnVoteCount: humanVotes.length, lastSynthesizedAt: finishedAt,
-          guidance: output.guidance, traits: mergeSynthesizedTraits((latest?.traits ?? []).filter(isPreservedTrait), output.traits, finishedAt),
+          guidance,
+          traits: mergeSynthesizedTraits((latest?.traits ?? []).filter(isPreservedTrait), output.traits, dismissed, finishedAt),
+          dismissedTexts: dismissed,
         });
         Object.assign(job, { status: 'completed', basedOnVoteCount: saved.basedOnVoteCount, resultingVersion: saved.version, updatedAt: finishedAt });
       } catch (err) {

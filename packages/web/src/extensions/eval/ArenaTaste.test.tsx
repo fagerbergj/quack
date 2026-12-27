@@ -72,8 +72,20 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
       data: [{ id: 'pref_ui_1', datasetId: 'ds-ui', caseId: 'UI-007', leftRunId: 'r2', rightRunId: 'r1', winner: 'right', score: 0.5, why: 'One clear Save button', blind: true }],
     },
     'POST /apps/eval/taste-profile/traits': { id: 'tr_2', text: 'Lead with takeaway', modalities: ['prose'], domains: [], pinned: false, origin: 'manual', importance: 'medium', evidenceVoteIds: [], createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z' },
+    'POST /apps/eval/agreement/check': { id: 'abjob_1', jobId: 'abjob_1', status: 'completed', judgeModel: 'local/clef + local/sonnet', progress: { total: 1, completed: 1, evaluated: 1, skipped: 0, errors: 0 } },
+    'GET /apps/eval/ab/jobs/abjob_1': { id: 'abjob_1', jobId: 'abjob_1', status: 'completed', judgeModel: 'local/clef + local/sonnet', progress: { total: 1, completed: 1, evaluated: 1, skipped: 0, errors: 0 } },
     'GET /apps/eval/agreement': mkAgreement({
       pairedCount: 20, humanCount: 20, llmCount: 40, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62,
+      judges: [{
+        judgeModel: 'local/clef + local/sonnet', judgeKind: 'classifier',
+        metrics: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62 }),
+        withTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62 }),
+        gradedAlignment: { n: 20, meanAbsoluteDifference: 0.2, meanSignedDifference: 0, correlation: 0.8, withinDeadZoneRate: 0.8 },
+      }],
+      disagreements: [{
+        caseId: 'UI-009', datasetId: 'ds-ui', modality: 'ui', judgeModel: 'local/clef + local/sonnet',
+        humanWinner: 'left', judgeWinner: 'right', humanWhy: 'Too many badges on right', judgeReason: null, tasteProfileVersion: 4,
+      }],
       tasteComparison: {
         withoutTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.58, expectedAgreement: 0.5, kappa: 0.18 }),
         withTaste: mkAgreement({ pairedCount: 20, humanCount: 20, llmCount: 20, observedAgreement: 0.81, expectedAgreement: 0.5, kappa: 0.62 }),
@@ -133,23 +145,43 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(screen.getByText('Your pick')).toBeInTheDocument();
   });
 
-  test('Taste Profile tab shows version, staleness banner, trait evidence, add trait form, and Judge Alignment baseline vs taste-aligned comparison', async () => {
+  test('Taste Profile tab shows Constitution, hides pin jargon, defaults judge alignment to local/clef, and tests alignment against human votes', async () => {
     render(<Evals rows={undefined} />);
     fireEvent.click(await screen.findByRole('tab', { name: /Taste Profile/ }));
 
-    expect(await screen.findByText('Profile v4')).toBeInTheDocument();
+    expect(await screen.findByText('v4')).toBeInTheDocument();
     expect(screen.getByLabelText('Profile scope')).toBeInTheDocument();
     expect(screen.queryByRole('tablist', { name: 'Profile scope' })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Actions for Calm UI over clutter' })).toBeInTheDocument();
-    expect(screen.getByText(/3 new Arena votes since v4/)).toBeInTheDocument();
+    expect(screen.getByText('Prefer calm UI and direct answers.')).toBeInTheDocument();
     expect(screen.getByText('Calm UI over clutter')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Actions for Calm UI over clutter' }));
+    expect(screen.queryByText(/Pin preference/i)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: /Show evidence for Calm UI over clutter/ }));
     expect(await screen.findByText(/One clear Save button/)).toBeInTheDocument();
 
-    for (const t of ['AI judge agreement', 'Strong (81%)', 'Baseline — no profile', 'Taste-aligned — with profile', '0.18', '0.62', '+23 points vs baseline.']) {
+    const judgeSelect = screen.getByLabelText('Judge') as HTMLSelectElement;
+    expect(judgeSelect.value).toBe('clef');
+    expect(screen.getByRole('option', { name: /Clef \(local\/clef\)/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'local/clef' })).toBeNull();
+
+    for (const t of ['Judge alignment', 'Ready (81%)', 'Without Constitution', 'With Constitution', '+23 points vs baseline.', 'Clef']) {
       expect(screen.getByText(t)).toBeInTheDocument();
     }
+
+    fireEvent.click(screen.getByRole('button', { name: /Inspect 1 disagreement/ }));
+    expect(await screen.findByText(/Too many badges on right/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Test alignment' }));
+    await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([u]) => String(u).includes('apps/eval/agreement/check'));
+      expect(call).toBeDefined();
+      const body = JSON.parse(String((call?.[1] as { body?: string })?.body ?? '{}'));
+      expect(body.decisionModel).toEqual({ kind: 'classifier', modelId: 'local/clef' });
+      expect(body.judge).toEqual({ kind: 'llm', modelId: 'local/sonnet' });
+      expect(body.tasteProfile).toEqual({ scope: 'global', suiteId: null });
+    });
   });
 
   test('AbDiffPanel renders UI iframes with source toggle and skips unvoted Arena pairs with sessionKey on Next', async () => {

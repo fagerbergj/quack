@@ -20,7 +20,7 @@ export type BlindPairRecord = {
 };
 export type StoredTasteProfileRow = {
   id: string; scope: TasteProfileScope; version: number; basedOnVoteCount: number;
-  lastSynthesizedAt: string | null; guidance: string; traits: TasteTrait[]; createdAt: string; updatedAt: string;
+  lastSynthesizedAt: string | null; guidance: string; traits: TasteTrait[]; dismissedTexts: string[]; createdAt: string; updatedAt: string;
 };
 export type EvalStore = ReturnType<typeof openEvalStore>;
 
@@ -74,7 +74,9 @@ function toTasteProfileRow(r: DbRow): StoredTasteProfileRow {
     id: str(r.id), scope: { type: scopeType, suiteId: scopeType === 'suite' ? str(r.suite_id) : null },
     version: num(r.version), basedOnVoteCount: num(r.based_on_vote_count),
     lastSynthesizedAt: optStr(r.last_synthesized_at) ?? null, guidance: str(r.guidance),
-    traits: JSON.parse(str(r.traits_json)) as TasteTrait[], createdAt: str(r.created_at), updatedAt: str(r.updated_at),
+    traits: JSON.parse(str(r.traits_json)) as TasteTrait[],
+    dismissedTexts: r.dismissed_json ? (JSON.parse(str(r.dismissed_json)) as string[]) : [],
+    createdAt: str(r.created_at), updatedAt: str(r.updated_at),
   };
 }
 
@@ -415,10 +417,10 @@ export function openEvalStore(dbPath: string, now: () => Date = () => new Date()
       if (page?.limit !== undefined) params.push(page.limit);
       return (stmt(`SELECT * FROM taste_profiles WHERE ${clauses.join(' AND ')} ORDER BY version DESC, id DESC${page?.limit !== undefined ? ' LIMIT ?' : ''}`).all(...params) as DbRow[]).map(toTasteProfileRow);
     },
-    saveTasteProfileVersion(input: Omit<StoredTasteProfileRow, 'id' | 'createdAt' | 'updatedAt'> & { id?: string }): StoredTasteProfileRow {
+    saveTasteProfileVersion(input: Omit<StoredTasteProfileRow, 'id' | 'createdAt' | 'updatedAt' | 'dismissedTexts'> & { id?: string; dismissedTexts?: string[] }): StoredTasteProfileRow {
       const at = iso();
-      stmt('INSERT INTO taste_profiles (id, scope_type, suite_id, version, based_on_vote_count, last_synthesized_at, guidance, traits_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(input.id ?? `tp_${randomUUID().slice(0, 12)}`, input.scope.type, scopeSuiteCol(input.scope), input.version, input.basedOnVoteCount, input.lastSynthesizedAt, input.guidance, JSON.stringify(input.traits), at, at);
+      stmt('INSERT INTO taste_profiles (id, scope_type, suite_id, version, based_on_vote_count, last_synthesized_at, guidance, traits_json, dismissed_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(input.id ?? `tp_${randomUUID().slice(0, 12)}`, input.scope.type, scopeSuiteCol(input.scope), input.version, input.basedOnVoteCount, input.lastSynthesizedAt, input.guidance, JSON.stringify(input.traits), JSON.stringify(input.dismissedTexts ?? []), at, at);
       return getTasteProfileVersion(input.scope, input.version)!;
     },
     saveComparison: (report: ComparisonReport): ComparisonReport => {

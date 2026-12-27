@@ -434,23 +434,102 @@ test('selectSessionArtifact ignores secondary contract.changes audit JSON and Ta
 
   for (const vote of [
     { score: -1, why: 'Too much jargony nonsense in B', tags: ['Clearer', 'Too verbose'] },
+    { score: 0.5, why: 'I prefer A but wish it was blocking', tags: [] },
     { score: 0.5, why: 'Lead with the direct answer', tags: [] },
     { score: -0.5, why: 'Packed with four rows of buttons', tags: ['Too cluttered'] },
   ]) {
     const p = (await evalReq<BlindPair>(app, 'POST', '/arena/next', { suiteId: suite.id })).data;
+    if (!p.pairToken) break;
     await evalReq(app, 'POST', `/arena/${p.pairToken}/vote`, vote);
   }
 
+  await evalReq(app, 'PATCH', '/taste-profile', { scope: { type: 'global', suiteId: null }, guidance: 'Short, direct, no fluff.' });
   const job = (await evalReq<TasteProfileRefreshJob>(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global', suiteId: null } })).data;
   assert.ok(['queued', 'running', 'completed'].includes(job.status));
   await app.waitIdle();
 
-  const texts = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile?scope=global')).data.traits.map((t) => t.text);
-  assert.equal(texts.filter((t) => t.includes('Too much jargony nonsense')).length, 1);
+  const refreshed = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile?scope=global')).data;
+  const texts = refreshed.traits.map((t) => t.text);
+  assert.equal(refreshed.guidance, 'Short, direct, no fluff.');
+  assert.ok(!texts.some((t) => /in B|prefer A/i.test(t)));
   assert.ok(texts.includes('Lead with the direct answer'));
   assert.ok(!texts.some((t) => t.startsWith('general:')));
   assert.ok(texts.some((t) => /Avoid outputs that are too verbose/i.test(t)));
-  assert.ok(texts.includes('Avoid too cluttered — Packed with four rows of buttons'));
+
+  const doomed = refreshed.traits.find((t) => /too verbose/i.test(t.text))!;
+  assert.equal((await evalReq(app, 'DELETE', `/taste-profile/traits/${doomed.id}`)).status, 204);
+  await evalReq(app, 'POST', '/taste-profile/refresh', { scope: { type: 'global', suiteId: null } });
+  await app.waitIdle();
+  const afterDelete = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile?scope=global')).data.traits.map((t) => t.text);
+  assert.ok(!afterDelete.some((t) => /too verbose/i.test(t)));
+});
+
+test('POST /agreement/check and POST /arena/automate run Clef with Taste Constitution and surface disagreements', async () => {
+  const outputs: Record<string, string> = {};
+  const classifyCalls: Array<{ instructions: string }> = [];
+  const llmFaux = fauxProvider({ provider: 'local', models: [{ id: 'qwen-judge', input: ['text'] }] });
+  const models = createModels();
+  models.setProvider(llmFaux.provider);
+  attachClassifierStub(models, {
+    provider: 'local',
+    id: 'clef',
+    classify: async (_m, context) => {
+      const q = context.questions.better as { instructions?: string };
+      classifyCalls.push({ instructions: q.instructions ?? '' });
+      return {
+        api: 'typesafe-system-one', provider: 'local', model: 'clef', timestamp: Date.now(), stopReason: 'stop',
+        usage: { input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        answers: { better: { type: 'choice', value: 'A', probabilities: { A: 0.94, B: 0.04, TIE: 0.02 } } },
+      };
+    },
+  });
+
+  const app = h.app({ deployment: { providers: { local: { models: { 'qwen-a': {}, 'qwen-b': {}, 'qwen-judge': {}, clef: { api: 'systemone' } } } } } as never }, {
+    models,
+    readAbOutput: async (k) => outputs[k],
+    executeTrial: async (run, trial) => {
+      const key = `eval:${run.id}:${trial.caseId}:0`;
+      outputs[key] = `Output from ${run.name} for ${trial.caseId}`;
+      return { sessionKey: key, passed: true, metrics: ARENA_METRICS };
+    },
+  });
+
+  const { ds, suite } = await seedDatasetAndSuite(app, 'align-ds', ['c1', 'c2']);
+  const [r1, r2] = await runPair(app, ds.id, [{ name: 'ra', modelId: 'qwen-a', agent: 'writer' }, { name: 'rb', modelId: 'qwen-b', agent: 'writer' }], { suiteId: suite.id });
+
+  await evalReq(app, 'PATCH', '/taste-profile', { scope: { type: 'global', suiteId: null }, guidance: 'Short and direct.' });
+  await evalReq(app, 'POST', '/taste-profile/traits', { text: 'No flowery language', modalities: ['prose'], importance: 'high' });
+  const [leftRun, rightRun] = r1!.id < r2!.id ? [r1!, r2!] : [r2!, r1!];
+  await evalReq(app, 'POST', '/preferences', { datasetId: ds.id, caseId: 'c1', leftRunId: leftRun.id, rightRunId: rightRun.id, score: 0.8, why: 'B was cleaner', modality: 'prose' });
+
+  const alignRes = await evalReq<AbJudgeJob>(app, 'POST', '/agreement/check', {
+    judge: { kind: 'llm', modelId: 'local/qwen-judge' },
+    decisionModel: { kind: 'classifier', modelId: 'local/clef' },
+    tasteProfile: { scope: 'global', suiteId: null },
+    positionSwap: false,
+    maxCases: 10,
+  });
+  assert.equal(alignRes.status, 202);
+  await app.waitIdle();
+
+  const ag = (await evalReq<AgreementReport>(app, 'GET', `/agreement?datasetId=${ds.id}`)).data;
+  assert.equal(ag.tasteComparison.withTaste?.pairedCount, 1);
+  assert.equal(ag.judges[0]?.judgeKind, 'classifier');
+  assert.equal(ag.disagreements?.length, 1);
+  assert.equal(ag.disagreements?.[0]?.humanWhy, 'B was cleaner');
+  assert.match(classifyCalls[0]!.instructions, /No flowery language/);
+
+  const autoRes = await evalReq<AbJudgeJob>(app, 'POST', '/arena/automate', {
+    judge: { kind: 'llm', modelId: 'local/qwen-judge' },
+    decisionModel: { kind: 'classifier', modelId: 'local/clef' },
+    tasteProfile: { scope: 'global', suiteId: null },
+    positionSwap: false,
+    maxCases: 10,
+  });
+  assert.equal(autoRes.status, 202);
+  await app.waitIdle();
+  const autoJob = (await evalReq<AbJudgeJob>(app, 'GET', `/ab/jobs/${autoRes.data.jobId}`)).data;
+  assert.deepEqual([autoJob.status, autoJob.progress.evaluated], ['completed', 1]);
 });
 
 test('Arena unwraps delivered artifact envelopes and formats GitHub review delivery JSON into canonical github.review markdown', async () => {
