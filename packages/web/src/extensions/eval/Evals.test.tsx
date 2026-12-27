@@ -201,17 +201,18 @@ describe('Evals', () => {
     expect(screen.getByText('No runs yet')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('judge-suite'));
-    expect(await screen.findByRole('img', { name: 'Price / Task Curve' })).toBeInTheDocument();
+    const priceCurve = await screen.findByRole('img', { name: 'Price / Task Curve' });
+    expect(priceCurve).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Speed / Task Curve' })).toBeInTheDocument();
     expect(screen.queryByText('other-suite-run')).not.toBeInTheDocument();
     expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/dashboard?datasetId=ds1&suiteId=s1')).toBe(true);
-    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(1);
+    expect(within(priceCurve).getAllByText(/\(Pareto\)/)).toHaveLength(1);
     expect(screen.getByText('100% (1/0/0)')).toBeInTheDocument();
     expect(screen.getByText('2.5k')).toHaveAttribute('title', '1.0k in, 500 out, 1.0k cached');
     expect(screen.getByText('2.6s / 1.3s')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Mean score' }));
-    expect(screen.getAllByText(/Best \$\/task/)).toHaveLength(2);
+    expect(within(screen.getByRole('img', { name: 'Price / Task Curve' })).getAllByText(/\(Pareto\)/)).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: 'Show 1 cancelled run' }));
     expect(screen.getByText('aborted-draft')).toBeInTheDocument();
@@ -326,6 +327,7 @@ describe('Evals', () => {
     const mobile = within(lb).getByRole('list', { name: 'Model rankings' });
     expect(within(mobile).getByText('local/qwen4-35b')).toBeInTheDocument();
     expect(within(mobile).getByText('Leader')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Speed & cost curves/ }));
     expect(screen.getByRole('img', { name: 'Model Speed Frontier' })).toBeInTheDocument();
     expect(screen.getByRole('img', { name: 'Model Cost Frontier' })).toBeInTheDocument();
 
@@ -344,7 +346,7 @@ describe('Evals', () => {
     expect(screen.getByLabelText('Dataset')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Leaderboard' }));
-    expect(await screen.findByText('Cross-Suite Matrix')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: /Cross-Suite Matrix/ }));
     fireEvent.click(screen.getByRole('button', { name: 'agent-suite' }));
     expect(await screen.findByRole('heading', { name: 'agent-suite' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '‹ Evals' }));

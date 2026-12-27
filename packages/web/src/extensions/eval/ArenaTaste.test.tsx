@@ -147,7 +147,7 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
 
   test('Taste Profile tab shows Constitution, hides pin jargon, defaults judge alignment to local/clef, and tests alignment against human votes', async () => {
     render(<Evals rows={undefined} />);
-    fireEvent.click(await screen.findByRole('tab', { name: /Taste Profile/ }));
+    fireEvent.click(await screen.findByRole('tab', { name: /^Taste$/ }));
 
     expect(await screen.findByText('v4')).toBeInTheDocument();
     expect(screen.getByLabelText('Profile scope')).toBeInTheDocument();

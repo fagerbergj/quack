@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg, plural } from '../../format.ts';
-import { Button, IconButton, Meter } from '../../ui/index.ts';
+import { Button, IconButton, Meter, Segmented, ToggleChip } from '../../ui/index.ts';
 import {
   cancelBaselineRefreshJob, startBaselineRefresh,
   type BaselineRefreshJob, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite,
@@ -33,7 +33,7 @@ export function BaselineProgressBar({ job, onUpdated, onError }: { job: Baseline
   };
 
   return (
-    <div role="status" aria-label="Baseline refresh progress" className="flex flex-wrap items-center gap-3 rounded-xl border border-accent/40 bg-surface px-3.5 py-2.5 text-xs">
+    <div role="status" aria-label="Baseline refresh progress" className="flex flex-wrap items-center gap-3 rounded-[22px] border border-line bg-surface px-4 py-3 text-xs shadow-card">
       <div className="min-w-48 flex-1">
         <div className="flex items-center justify-between gap-2 font-semibold text-ink">
           <span title={job.skippedCount > 0 ? `${job.skippedCount} up to date skipped` : undefined}>Baseline refresh ({job.plannedCount} planned)</span>
@@ -45,11 +45,6 @@ export function BaselineProgressBar({ job, onUpdated, onError }: { job: Baseline
     </div>
   );
 }
-
-const MODES = [
-  ['stale_and_missing', 'Stale & missing only', 'Skip up-to-date runs.'],
-  ['force_all', 'Force re-run all', 'Include up-to-date runs.'],
-] as const;
 
 export function BaselineRefreshModal({ open, initialSuiteId, models, suites, datasets, runs, onStarted, onClose, onError }: {
   open: boolean; initialSuiteId?: string; models: DeploymentModelRow[]; suites: EvalSuite[]; datasets: Dataset[]; runs: EvalRun[];
@@ -85,63 +80,59 @@ export function BaselineRefreshModal({ open, initialSuiteId, models, suites, dat
   };
 
   return (
-    <Dialog labelledBy="baseline-modal-title" onClose={onClose} className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[min(540px,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-2xl border border-line bg-surface p-5 shadow-card">
-      <div className="flex items-start justify-between gap-2">
-        <h2 id="baseline-modal-title" className="m-0 text-[17px] font-semibold text-ink">Re-run baseline</h2>
-        <IconButton label="Close modal" size="sm" onClick={onClose}>✕</IconButton>
+    <Dialog
+      labelledBy="baseline-modal-title"
+      onClose={onClose}
+      className="fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col rounded-t-[24px] border-t border-line bg-surface text-ink shadow-lift outline-none sm:inset-x-auto sm:top-1/2 sm:bottom-auto sm:left-1/2 sm:w-[min(540px,calc(100vw-2rem))] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[24px] sm:border"
+    >
+      <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+        <h2 id="baseline-modal-title" className="m-0 text-[16px] font-semibold text-ink">Re-run baseline</h2>
+        <IconButton label="Close modal" size="sm" onClick={onClose}>×</IconButton>
       </div>
 
-      <fieldset className="mt-4 border-0 p-0">
-        <legend className="text-xs font-semibold text-ink">Mode</legend>
-        {MODES.map(([val, title, desc]) => (
-          <label key={val} className={`mt-2 flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-xs ${mode === val ? 'border-accent bg-soft' : 'border-line'}`}>
-            <input type="radio" name="baseline-mode" value={val} checked={mode === val} onChange={() => setMode(val)} className="mt-0.5" />
-            <span><strong className="text-ink">{title}</strong><span className="mt-0.5 block text-muted">{desc}</span></span>
-          </label>
-        ))}
-      </fieldset>
+      <div className="flex flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+        <Segmented
+          label="Refresh mode"
+          value={mode}
+          options={[['stale_and_missing', 'Stale & missing'], ['force_all', 'Re-run all']]}
+          onChange={setMode}
+        />
 
-      {candidates.length > 0 && (
-        <div className="mt-4">
-          <p className="m-0 text-xs font-semibold text-ink">Candidate models</p>
-          <div className="mt-1.5 max-h-36 overflow-auto rounded-xl border border-line px-3 py-1.5">
-            {candidates.map((mk) => (
-              <label key={mk} className="flex cursor-pointer items-center gap-2 py-1 text-xs text-ink-2">
-                <input type="checkbox" checked={selectedModels.includes(mk)} onChange={() => toggle(setSelectedModels, mk)} />
-                <span className="font-mono">{mk}</span>
-              </label>
-            ))}
+        {candidates.length > 0 && (
+          <div>
+            <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">Models</div>
+            <div className="flex flex-wrap gap-1.5">
+              {candidates.map((mk) => (
+                <ToggleChip key={mk} active={selectedModels.includes(mk)} onToggle={() => toggle(setSelectedModels, mk)}>
+                  <span className="font-mono">{mk}</span>
+                </ToggleChip>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {suites.length > 0 && (
-        <div className="mt-4">
-          <p className="m-0 text-xs font-semibold text-ink">Suites</p>
-          <div className="mt-1.5 max-h-36 overflow-auto rounded-xl border border-line px-3 py-1.5">
-            {suites.map((s) => (
-              <label key={s.id} className="flex cursor-pointer items-center justify-between gap-2 py-1 text-xs text-ink-2">
-                <span className="flex items-center gap-2">
-                  <input type="checkbox" checked={selectedSuites.includes(s.id)} onChange={() => toggle(setSelectedSuites, s.id)} />
-                  <span>{s.name}</span>
-                </span>
-                <span className="font-mono text-muted">v{suiteLatestVersion(s, datasets)}</span>
-              </label>
-            ))}
+        {suites.length > 0 && (
+          <div className="border-t border-line pt-3.5">
+            <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">Suites</div>
+            <div className="flex flex-wrap gap-1.5">
+              {suites.map((s) => (
+                <ToggleChip key={s.id} active={selectedSuites.includes(s.id)} onToggle={() => toggle(setSelectedSuites, s.id)}>
+                  {s.name}
+                </ToggleChip>
+              ))}
+            </div>
           </div>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-3 border-t border-line px-5 py-3">
+        <div className="min-w-0 text-xs tabular-nums">
+          <div className="font-medium text-ink">{plural(planned, 'run')} to start</div>
+          {skipped > 0 && <div className="text-muted">{skipped} up to date skipped</div>}
         </div>
-      )}
-
-      <p className="m-0 mt-4 text-xs font-medium text-ink tabular-nums">{plural(planned, 'run')} to start</p>
-      <p className="m-0 mt-1 text-[11px] text-muted tabular-nums">
-        {mode === 'force_all' ? 'All selected model × suite combinations will re-run. Historical runs are preserved.'
-          : skipped > 0 ? `${skipped} up to date skipped. Historical runs are preserved.`
-          : 'Historical runs are preserved; new runs appear as they finish.'}
-      </p>
-
-      <div className="mt-4 flex justify-end gap-2">
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={busy || planned === 0} onClick={onSubmit}>{busy ? 'Starting…' : 'Start baseline run'}</Button>
+        <Button size="sm" variant="primary" disabled={busy || planned === 0} onClick={onSubmit}>
+          {busy ? 'Starting…' : 'Start baseline run'}
+        </Button>
       </div>
     </Dialog>
   );

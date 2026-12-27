@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type SubmitEvent } from 'react';
 import { errMsg } from '../../format.ts';
-import { ActionMenu, Button, Card, EmptyState, ListCard, MenuDivider, MenuItem, Segmented, Select, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Button, Card, EmptyState, ListCard, MenuDivider, MenuItem, Section, Segmented, Select, Textarea } from '../../ui/index.ts';
 import {
   createTasteTrait, deleteTasteTrait, getAgreement, getTasteProfile, getTasteRefreshJob,
   getTasteTraitEvidence, refreshTasteProfile, seedTasteFromConfig, updateTasteGuidance, updateTasteTrait,
@@ -128,35 +128,31 @@ function ConstitutionOverview({ guidance, editing, onStartEdit, onSave, onCancel
   const [draft, setDraft] = useState(isAutoGuidance(guidance) ? '' : guidance);
   const display = isAutoGuidance(guidance) ? '' : guidance.trim();
   return (
-    <Card>
-      <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-semibold tracking-[0.02em] text-muted uppercase">Constitution</div>
-          {!editing && (
-            <p className="m-0 mt-1.5 text-[14px] leading-relaxed text-ink">
-              {display || <span className="text-muted">General principles for tone, accuracy, and style.</span>}
-            </p>
-          )}
-        </div>
-        {!editing && (
-          <Button size="sm" variant="ghost" onClick={() => { setDraft(display); onStartEdit(); }}>Edit</Button>
-        )}
-      </div>
-      {editing && (
-        <div className="mt-2.5 flex flex-col gap-2">
-          <Textarea
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            rows={3}
-            placeholder="General principles for tone, accuracy, and style"
-          />
-          <div className="flex justify-end gap-2">
-            <Button size="sm" onClick={onCancel}>Cancel</Button>
-            <Button size="sm" variant="primary" onClick={() => onSave(draft.trim())}>Save</Button>
+    <Section
+      title="Constitution"
+      action={!editing ? <Button size="sm" variant="ghost" onClick={() => { setDraft(display); onStartEdit(); }}>Edit</Button> : undefined}
+    >
+      <Card>
+        {!editing ? (
+          <p className="m-0 text-[14px] leading-relaxed text-ink">
+            {display || <span className="text-muted">General principles for tone, accuracy, and style.</span>}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <Textarea
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              rows={3}
+              placeholder="General principles for tone, accuracy, and style"
+            />
+            <div className="flex justify-end gap-2">
+              <Button size="sm" onClick={onCancel}>Cancel</Button>
+              <Button size="sm" variant="primary" onClick={() => onSave(draft.trim())}>Save</Button>
+            </div>
           </div>
-        </div>
-      )}
-    </Card>
+        )}
+      </Card>
+    </Section>
   );
 }
 
@@ -208,8 +204,8 @@ function PreferenceList({ traits, missingSuiteOverride, hasConfigDefaults, busy,
   );
 }
 
-export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
-  suites: EvalSuite[]; models: DeploymentModelRow[]; runs?: EvalRun[]; onProfileChange?: (p: TasteProfile) => void; onError: (msg: string) => void;
+export function TasteProfileTab({ suites, models, onError }: {
+  suites: EvalSuite[]; models: DeploymentModelRow[]; runs?: EvalRun[]; onError: (msg: string) => void;
 }) {
   const [scopeValue, setScopeValue] = useState('global');
   const [profile, setProfile] = useState<TasteProfile | null>(null);
@@ -232,11 +228,11 @@ export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
   useEffect(() => {
     let alive = true;
     getTasteProfile(scopeType, suiteId || undefined)
-      .then((p) => { if (alive) { setMissingSuiteOverride(false); setProfile(p); if (scopeType === 'global') onProfileChange?.(p); } })
+      .then((p) => { if (alive) { setMissingSuiteOverride(false); setProfile(p); } })
       .catch(() => { if (alive && scopeType === 'suite') { setProfile(null); setMissingSuiteOverride(true); } });
     getAgreement(suiteId ? { suiteId } : undefined).then((a) => { if (alive) setAgreement(a); }).catch(() => {});
     return () => { alive = false; };
-  }, [scopeType, suiteId, reloadTick, onProfileChange]);
+  }, [scopeType, suiteId, reloadTick]);
 
   const onSynthesize = async () => {
     setBusy(true);
@@ -308,16 +304,20 @@ export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
 
       {adding && <AddPreferenceCard onSubmit={onAddPreference} onCancel={() => setAdding(false)} />}
 
-      <PreferenceList
-        traits={allTraits} missingSuiteOverride={missingSuiteOverride} hasConfigDefaults={Boolean(profile?.hasConfigDefaults)} busy={busy}
-        expandedTraitId={expandedTraitId} editingTraitId={editingTraitId} evidenceMap={evidenceMap}
-        onSyncConfig={() => void onSyncConfig()}
-        onStartEdit={(id) => (setEditingTraitId(id), setExpandedTraitId(null))}
-        onSaveEdit={(id, patch) => mutate(updateTasteTrait(id, patch).then(() => setEditingTraitId(null)))}
-        onCancelEdit={() => setEditingTraitId(null)}
-        onDelete={(id) => mutate(deleteTasteTrait(id))}
-        onToggleEvidence={(id) => void onToggleEvidence(id)}
-      />
+      <Section title="Preferences">
+        <div className="flex flex-col gap-2.5">
+          <PreferenceList
+            traits={allTraits} missingSuiteOverride={missingSuiteOverride} hasConfigDefaults={Boolean(profile?.hasConfigDefaults)} busy={busy}
+            expandedTraitId={expandedTraitId} editingTraitId={editingTraitId} evidenceMap={evidenceMap}
+            onSyncConfig={() => void onSyncConfig()}
+            onStartEdit={(id) => (setEditingTraitId(id), setExpandedTraitId(null))}
+            onSaveEdit={(id, patch) => mutate(updateTasteTrait(id, patch).then(() => setEditingTraitId(null)))}
+            onCancelEdit={() => setEditingTraitId(null)}
+            onDelete={(id) => mutate(deleteTasteTrait(id))}
+            onToggleEvidence={(id) => void onToggleEvidence(id)}
+          />
+        </div>
+      </Section>
 
       <JudgeAlignmentSection profile={profile} suiteId={suiteId} models={models} agreement={agreement} onRefreshAgreement={loadAgreement} onError={onError} />
     </div>

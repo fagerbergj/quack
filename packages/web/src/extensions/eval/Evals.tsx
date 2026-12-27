@@ -6,7 +6,7 @@ import type { Row } from '../../sessions.ts';
 import { ActionMenu, Alert, MenuDivider, MenuItem, Section, TabBar } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import {
-  getArenaProgress, getBaselineRefreshJob, getTasteProfile,
+  getArenaProgress, getBaselineRefreshJob,
   listDatasets, listModelsAndRates, listRuns, listSuites,
   type BaselineRefreshJob, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite,
 } from './api.ts';
@@ -51,16 +51,14 @@ function HomeMenu({ hasSuites, onAction }: { hasSuites: boolean; onAction: (acti
   );
 }
 
-function useBadgeCounts(reloadTick: number) {
+function useArenaRemaining(reloadTick: number) {
   const [arenaRemaining, setArenaRemaining] = useState<number | null>(null);
-  const [tasteStale, setTasteStale] = useState(false);
   useEffect(() => {
     let alive = true;
     getArenaProgress().then((p) => { if (alive) setArenaRemaining(p.remainingPairs); }).catch(() => {});
-    getTasteProfile('global').then((tp) => { if (alive) setTasteStale(tp.pendingVoteCount > 0); }).catch(() => {});
     return () => { alive = false; };
   }, [reloadTick]);
-  return { arenaRemaining, tasteStale, setTasteStale };
+  return arenaRemaining;
 }
 
 function EvalHomeSheets({ sheet, data, onDone, onCancel, setError }: {
@@ -72,16 +70,16 @@ function EvalHomeSheets({ sheet, data, onDone, onCancel, setError }: {
   return null;
 }
 
-function EvalHomeBody({ tab, data, actions, recentRuns, onTab, onNavigate, onOpenBaseline, onVoted, onTasteStale, setError }: {
+function EvalHomeBody({ tab, data, actions, recentRuns, onTab, onNavigate, onOpenBaseline, onVoted, setError }: {
   tab: TopTab; data: Loaded; actions: ReturnType<typeof useRunActions>; recentRuns: EvalRun[];
   onTab: (t: TopTab) => void; onNavigate: (v: View) => void; onOpenBaseline: (suiteId?: string) => void;
-  onVoted: () => void; onTasteStale: (stale: boolean) => void; setError: (m: string) => void;
+  onVoted: () => void; setError: (m: string) => void;
 }) {
   if (tab === 'leaderboard') {
     return <LeaderboardTab setError={setError} onOpenSuite={(suiteId) => onNavigate({ kind: 'suite', suiteId })} onOpenArena={() => onTab('arena')} onOpenBaseline={() => onOpenBaseline()} />;
   }
   if (tab === 'arena') return <ArenaTab suites={data.suites} onVoted={onVoted} onOpenTaste={() => onTab('taste')} onError={setError} />;
-  if (tab === 'taste') return <TasteProfileTab suites={data.suites} models={data.models} runs={data.runs} onProfileChange={(p) => onTasteStale(p.pendingVoteCount > 0)} onError={setError} />;
+  if (tab === 'taste') return <TasteProfileTab suites={data.suites} models={data.models} runs={data.runs} onError={setError} />;
   if (tab === 'dashboards') return <DashboardTab datasets={data.datasets} setError={setError} />;
   return (
     <>
@@ -105,7 +103,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
   const [baselineModal, setBaselineModal] = useState<{ open: boolean; suiteId?: string }>({ open: false });
   const [baselineJob, setBaselineJob] = useState<BaselineRefreshJob | null>(null);
   const [badgeTick, setBadgeTick] = useState(0);
-  const { arenaRemaining, tasteStale, setTasteStale } = useBadgeCounts(badgeTick);
+  const arenaRemaining = useArenaRemaining(badgeTick);
 
   const jobActive = Boolean(baselineJob && (baselineJob.status === 'queued' || baselineJob.status === 'running'));
   usePoll(jobActive, () => {
@@ -136,7 +134,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
         options={[
           ['leaderboard', 'Leaderboard'],
           ['arena', <span key="arena" className="inline-flex items-center gap-1.5">Arena {arenaRemaining != null && arenaRemaining > 0 && <span className="text-[11px] text-muted tabular-nums">{arenaRemaining}</span>}</span>],
-          ['taste', <span key="taste" className="inline-flex items-center gap-1.5">Taste Profile {tasteStale && <span aria-label="New votes to fold in" className="inline-block h-1.5 w-1.5 rounded-full bg-warning" />}</span>],
+          ['taste', 'Taste'],
           ['suites', 'Suites'],
           ['dashboards', 'Dashboards'],
         ]}
@@ -150,7 +148,7 @@ function EvalHome({ tab, onTab, data, reload, setError, onNavigate }: {
       <EvalHomeBody
         tab={tab} data={data} actions={actions} recentRuns={recentRuns}
         onTab={onTab} onNavigate={onNavigate} onOpenBaseline={(suiteId) => setBaselineModal({ open: true, suiteId })}
-        onVoted={() => setBadgeTick((t) => t + 1)} onTasteStale={setTasteStale} setError={setError}
+        onVoted={() => setBadgeTick((t) => t + 1)} setError={setError}
       />
       {baselineModal.open && (
         <BaselineRefreshModal
