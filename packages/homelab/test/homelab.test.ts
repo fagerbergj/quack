@@ -155,8 +155,11 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
     }),
     '/write/CheckStackForUpdate': (body) => jsonRes({
       stack: String(body.stack),
-      services: body.stack === 'stk-1'
-        ? [{ service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true }]
+      services: body.stack === 'stk-1' || body.stack === 'arr'
+        ? [
+            { service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true },
+            { service: 'sonarr', image: 'lscr.io/linuxserver/sonarr:latest', update_available: false },
+          ]
         : [{ service: 'plex', image: 'plexinc/pms-docker:latest', update_available: false }],
     }),
     '/write/UpdateStack': (body) => {
@@ -499,6 +502,7 @@ describe('@quack/homelab', () => {
     const safeUpdateRes = await mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'], reason: 'patch bugfix release' });
     assert.equal(safeUpdateRes.isError, false);
     assert.equal((JSON.parse(safeUpdateRes.text) as { updateId: string }).updateId, 'upd-deploy-1');
+    assert.equal(events.some((e) => e.type === 'homelab.stack.deployed' && e.data.reason === 'patch bugfix release'), true);
 
     const noPendingRes = await mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['sonarr'] });
     assert.equal(noPendingRes.isError, true);
@@ -573,6 +577,20 @@ describe('@quack/homelab', () => {
     assert.equal(skippedRes.isError, true);
     assert.match(skippedRes.text, /excluded from auto-updates/);
 
+    const ignored = makeHarness({
+      overrides: {
+        '/read/GetStack': () => jsonRes({
+          _id: { $oid: 'stk-1' },
+          name: 'arr',
+          config: { server_id: 'srv-1', auto_update: true, auto_update_skip_services: [], ignore_services: ['radarr'] },
+          info: { missing_files: [], latest_services: [] },
+        }),
+      },
+    });
+    const ignoredRes = await ignored.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(ignoredRes.isError, true);
+    assert.match(ignoredRes.text, /excluded from auto-updates/);
+
     assert.equal(homelabUpdateDigestKind.kind, HOMELAB_DIGEST_KIND);
     const valid = JSON.stringify({
       title: 'Homelab Updates — 2026-12-27',
@@ -586,6 +604,9 @@ describe('@quack/homelab', () => {
     assert.match(homelabUpdateDigestKind.summarize!(valid), /1 updated, 1 skipped/);
     assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Empty', summary: 'None', checkedStacks: 17, updated: [], skipped: [] })).length > 0, true);
     assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad URL', summary: 'x', checkedStacks: 1, updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd', releaseUrl: 'javascript:alert(1)' }], skipped: [] })).length > 0, true);
+    assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad highlights', summary: 'x', checkedStacks: 1, highlights: 'not-an-array', updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
+    assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad highlight item', summary: 'x', checkedStacks: 1, highlights: [123], updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
+    assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Too many highlights', summary: 'x', checkedStacks: 1, highlights: ['1', '2', '3', '4', '5', '6'], updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
   });
 
   it('returns accurate 400, 404, 405, 422, and 502 error responses', async () => {

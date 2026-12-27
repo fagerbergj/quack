@@ -29,6 +29,13 @@ function validateEntry(item: unknown, prefix: string, requiredField: 'summary' |
   }
 }
 
+function validateHighlights(raw: unknown, issues: string[]): void {
+  if (raw === undefined) return;
+  if (!Array.isArray(raw) || raw.length > 5 || raw.some((h) => !nonEmpty(h))) {
+    issues.push('highlights must be an array of at most 5 non-empty strings');
+  }
+}
+
 function validateDigest(text: string): string[] {
   const d = parseHomelabUpdateDigest(text);
   if (!d) return ['homelab.update_digest must be valid JSON'];
@@ -38,6 +45,7 @@ function validateDigest(text: string): string[] {
   if (typeof d.checkedStacks !== 'number' || !Number.isInteger(d.checkedStacks) || d.checkedStacks < 0) {
     issues.push('checkedStacks must be a non-negative integer');
   }
+  validateHighlights(d.highlights, issues);
   const updated = Array.isArray(d.updated) ? (d.updated as HomelabDigestEntry[]) : null;
   const skipped = Array.isArray(d.skipped) ? (d.skipped as HomelabDigestSkipped[]) : null;
   if (!updated) issues.push('updated must be an array');

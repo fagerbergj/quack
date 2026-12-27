@@ -28,8 +28,8 @@ export type HomelabService = {
   updateStackByNameOrId: (stack: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
   checkStackUpdates: (idOrName: string, opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabStackCheckResult>;
   checkAllUpdates: (opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabCheckUpdatesResult>;
-  applySafeUpdate: (idOrName: string, services: string[]) => Promise<HomelabActionResult>;
-  runStackAction: (action: StackAction, idOrName: string, services?: string[]) => Promise<HomelabActionResult>;
+  applySafeUpdate: (idOrName: string, services: string[], reason?: string) => Promise<HomelabActionResult>;
+  runStackAction: (action: StackAction, idOrName: string, services?: string[], reason?: string) => Promise<HomelabActionResult>;
   listContainers: (opts?: { server?: string; project?: string; state?: string }) => Promise<HomelabContainer[]>;
   getContainerLogs: (container: string, opts?: { server?: string; tail?: number }) => Promise<HomelabContainerLogs>;
   runContainerAction: (action: ContainerAction, container: string, server?: string) => Promise<HomelabActionResult>;
@@ -176,12 +176,15 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
     return { checked: stacks.length, updatesAvailable, stacks: checkedStacks };
   }
 
-  async function applySafeUpdate(idOrName: string, services: string[]): Promise<HomelabActionResult> {
+  async function applySafeUpdate(idOrName: string, services: string[], reason?: string): Promise<HomelabActionResult> {
     if (!services.length) {
       throw new HttpError(422, 'At least one service name is required for applySafeUpdate.', { code: 'homelab_services_required' });
     }
     const client = requireClient();
-    const detail = await client.getStack(idOrName);
+    const [detail, check] = await Promise.all([
+      client.getStack(idOrName),
+      client.checkStackForUpdate(idOrName, { skipAutoUpdate: true }),
+    ]);
     if (!detail.autoUpdate) {
       throw new HttpError(403, `Stack "${detail.name}" has auto-update disabled in Komodo; use homelab_deploy_stack for approval.`, {
         code: 'homelab_safe_update_disallowed',
@@ -189,6 +192,7 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
     }
     const blocked = new Set([...detail.autoUpdateSkipServices, ...detail.ignoreServices]);
     const byName = new Map(detail.services.map((s) => [s.service, s]));
+    for (const s of check.services) byName.set(s.service, s);
     for (const name of services) {
       const svc = byName.get(name);
       if (!svc) {
@@ -205,10 +209,10 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
         });
       }
     }
-    return runStackAction('deploy', detail.id || idOrName, services);
+    return runStackAction('deploy', detail.id || idOrName, services, reason);
   }
 
-  async function runStackAction(action: StackAction, idOrName: string, services?: string[]): Promise<HomelabActionResult> {
+  async function runStackAction(action: StackAction, idOrName: string, services?: string[], reason?: string): Promise<HomelabActionResult> {
     const client = requireClient();
     const result = action === 'deploy'
       ? await client.deployStack(idOrName, services)
@@ -220,7 +224,14 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
         id: `homelab.stack.deployed:${randomUUID()}`,
         type: 'homelab.stack.deployed',
         at: now(),
-        data: { stack: idOrName, services: services ?? [], updateId: result.updateId, status: result.status, success: result.success },
+        data: {
+          stack: idOrName,
+          services: services ?? [],
+          updateId: result.updateId,
+          status: result.status,
+          success: result.success,
+          ...(reason ? { reason } : {}),
+        },
       });
     }
     return result;

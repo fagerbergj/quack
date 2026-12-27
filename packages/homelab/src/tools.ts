@@ -191,7 +191,7 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
         if (!stack) return errText('stack is required');
         const services = parseServicesArg(args.services);
         if (!services.ok || !services.value?.length) return errText(services.ok ? 'services must be a non-empty array' : services.error);
-        return jsonText(await service.applySafeUpdate(stack, services.value));
+        return jsonText(await service.applySafeUpdate(stack, services.value, optString(args, 'reason')));
       },
     },
     { ...HOMELAB_TOOL_INFOS[7]!, execute: execStackAction('deploy') },

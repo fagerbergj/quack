@@ -93,7 +93,9 @@ function DigestSection({ title, items, kind }: {
 
 /** Mallard Native artifact card rendering a sealed `homelab.update_digest`. */
 export function HomelabDigestCard({ digest }: { a: SealedArtifact; digest: HomelabDigestData }) {
-  const highlights = digest.highlights?.filter((h) => h.trim()) ?? [];
+  const highlights = Array.isArray(digest.highlights)
+    ? digest.highlights.filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+    : [];
   const countsText = [
     digest.updated.length > 0 ? `${digest.updated.length} updated` : '',
     digest.skipped.length > 0 ? `${digest.skipped.length} skipped` : '',
