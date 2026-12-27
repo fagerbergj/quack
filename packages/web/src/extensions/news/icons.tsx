@@ -14,10 +14,6 @@ export const RefreshIcon = (p: IconProps) => (
   <Svg {...p}><path d="M21 12a9 9 0 1 1-2.6-6.4" /><path d="M21 3v6h-6" /></Svg>
 );
 
-export const CheckIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M20 6 9 17l-5-5" /></Svg>
-);
-
 export const MarkAllReadIcon = (p: IconProps) => (
   <Svg {...p}><path d="m2.5 12.5 4 4L14.5 8" /><path d="m10.5 16.5 2 2L21 10" /></Svg>
 );
@@ -30,26 +26,8 @@ export const BookmarkIcon = (p: IconProps) => (
   <Svg {...p}><path d="M6 3h12v18l-6-4-6 4V3z" /></Svg>
 );
 
-export const ThumbUpIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M7 10v11H4a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3zm0 0 4-7c1.5 0 2.5 1 2.5 2.5L13 10h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-9" /></Svg>
-);
-
-export const ThumbDownIcon = (p: IconProps) => (
-  <Svg {...p}><path d="M17 14V3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-3zm0 0-4 7c-1.5 0-2.5-1-2.5-2.5L11 14H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h9" /></Svg>
-);
-
-export const MoreDotsIcon = ({ size = 16, className = '' }: IconProps) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" className={`flex-none ${className}`.trim()}>
-    <circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" />
-  </svg>
-);
-
 export const ExternalIcon = (p: IconProps) => (
   <Svg {...p}><path d="M14 4h6v6M20 4 10 14" /><path d="M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5" /></Svg>
-);
-
-export const MergeIcon = (p: IconProps) => (
-  <Svg {...p}><circle cx="6" cy="6" r="2.5" /><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="12" r="2.5" /><path d="M6 8.5v7M8 7l7.5 3.5M8 17l7.5-3.5" /></Svg>
 );
 
 export const CloseIcon = (p: IconProps) => (

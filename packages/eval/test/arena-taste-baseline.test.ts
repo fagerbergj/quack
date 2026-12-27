@@ -335,6 +335,10 @@ test('Arena propagates artifactKind, keeps a2ui sandboxed via previewUrl, and pr
   const a2uiPair = (await evalReq<BlindPair>(app, 'POST', '/arena/next', { datasetId: ds.id, modality: 'ui' })).data;
   assert.deepEqual([a2uiPair.sideA!.artifact.artifactKind, a2uiPair.sideA!.artifact.renderModality, a2uiPair.sideA!.artifact.content], ['a2ui.surface', 'a2ui', null]);
   assert.ok(a2uiPair.sideA!.artifact.previewUrl?.includes('/preview'));
+  const wrappedPreview = await evalReq<string>(app, 'GET', `${a2uiPair.sideA!.artifact.previewUrl!.replace('/apps/eval', '')}?raw=1&theme=dark`);
+  assert.match(wrappedPreview.data, /data-a2ui-preview="true"/);
+  assert.match(wrappedPreview.data, /Sandbox A2UI/);
+  assert.doesNotMatch(wrappedPreview.data, /A2UI Source/);
 
   const retiredPair = (await evalReq<BlindPair>(app, 'POST', '/arena/next', { datasetId: ds.id, includeRetired: true })).data;
   assert.equal(retiredPair.progress.eligiblePairs, 6);

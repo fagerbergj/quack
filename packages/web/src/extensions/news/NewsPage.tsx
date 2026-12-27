@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyPick } from '../../extension.ts';
 import { errMsg, plural, usePoll } from '../../format.ts';
-import { Alert, Badge, Button, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
+import { Alert, IconButton, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
 import {
   batchUpdateNewsItems, createNewsMute, createNewsSource, deleteNewsMute, deleteNewsSource,
   getInterestProfile, getNewsRun, getNewsSummary, listFilteredNewsItems, listNewsItems,
@@ -239,14 +239,13 @@ export function NewsPage() {
   return (
     <div className="mx-auto flex w-full max-w-[900px] flex-col gap-3 px-4 pt-3 pb-20 sm:px-6 lg:pt-8">
       <PageHeader
-        title="News Report"
+        title="News"
         desktopOnlyTitle
         lead={<span title={lead.tip}>{lead.text}</span>}
         actions={(
-          <Button size="sm" variant="primary" disabled={Boolean(activeRun)} onClick={handleRunNow}>
-            <RefreshIcon size={15} className={activeRun ? 'animate-spin' : ''} />
-            {activeRun ? 'Running…' : 'Run now'}
-          </Button>
+          <IconButton size="sm" label={activeRun ? 'Running…' : 'Run now'} title="Run now" disabled={Boolean(activeRun)} onClick={handleRunNow}>
+            <RefreshIcon size={16} className={activeRun ? 'animate-spin' : ''} />
+          </IconButton>
         )}
       />
 
@@ -257,8 +256,8 @@ export function NewsPage() {
         value={tab}
         onChange={setTab}
         options={[
-          ['feed', <span key="f" className="inline-flex items-center gap-1.5">Feed {unreadCount > 0 && <Badge tone="neutral" className="tabular-nums">{unreadCount}</Badge>}</span>],
-          ['sources', <span key="s" className="inline-flex items-center gap-1.5">Sources <Badge tone="neutral" className="tabular-nums">{sources.length}</Badge></span>],
+          ['feed', <span key="f" className="inline-flex items-center gap-1.5">Feed {unreadCount > 0 && <span className="text-xs font-medium tabular-nums text-muted">{unreadCount}</span>}</span>],
+          ['sources', <span key="s" className="inline-flex items-center gap-1.5">Sources <span className="text-xs font-medium tabular-nums text-muted">{sources.length}</span></span>],
           ['interests', 'Interests'],
           ['runs', 'Runs'],
         ]}
@@ -270,13 +269,11 @@ export function NewsPage() {
           selectedReportId={selectedReportId}
           onSelectReport={handleSelectReport}
           items={items}
-          filteredItems={filteredItems}
           categories={profile.categories}
           activeRun={activeRun}
           onRunNow={handleRunNow}
           onUpdateItem={handleUpdateItem}
           onMarkAllRead={handleMarkAllRead}
-          onRestoreFiltered={handleRestoreFiltered}
           onMuteSource={handleMuteSource}
         />
       )}
@@ -313,9 +310,11 @@ export function NewsPage() {
           <RunsTab
             summary={summary}
             runs={runs}
+            filteredItems={filteredItems}
             running={Boolean(activeRun)}
             onRunNow={handleRunNow}
             onOpenReport={(reportId) => { setTab('feed'); handleSelectReport(reportId); }}
+            onRestoreFiltered={handleRestoreFiltered}
           />
         </Suspense>
       )}

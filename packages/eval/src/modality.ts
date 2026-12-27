@@ -12,7 +12,7 @@ function isUiHtml(text: string, htmlKey = false): boolean {
 function isA2uiJson(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
-  return trimmed.includes('"surfaceUpdate"') || trimmed.includes('"beginRendering"') || trimmed.includes('"a2ui"');
+  return trimmed.includes('"surfaceUpdate"') || trimmed.includes('"createSurface"') || trimmed.includes('"updateComponents"') || trimmed.includes('"beginRendering"') || trimmed.includes('"a2ui"');
 }
 
 function hasAny(text: string, needles: readonly string[]): boolean {
@@ -70,39 +70,150 @@ export function inferModality(evalCase?: EvalCase, artifactKey?: string, rawCont
 const escapeHtml = (s: string): string =>
   s.replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]!));
 
-function renderA2uiComponent(comp: Record<string, unknown>): string {
-  const entry = Object.entries(comp).find(([k]) => k !== 'id' && typeof comp[k] === 'object' && comp[k] !== null);
-  const type = typeof comp.component === 'string' ? comp.component : (entry?.[0] ?? 'Block');
-  const props = (entry ? entry[1] : comp) as Record<string, unknown>;
-  const rawText = typeof props.text === 'string' ? props.text : typeof props.label === 'string' ? props.label : typeof props.title === 'string' ? props.title : '';
-  const text = escapeHtml(rawText);
-  if (type === 'Button') return `<button type="button" class="a2ui-btn">${text || 'Action'}</button>`;
-  if (type === 'Text' || type === 'Heading') return `<p class="a2ui-text">${text}</p>`;
-  return `<div class="a2ui-card"><span class="a2ui-tag">${escapeHtml(type)}</span>${text ? `<div>${text}</div>` : ''}</div>`;
+const strOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+function collectA2uiMessages(raw: unknown): { title: string; messages: unknown[] } {
+  if (Array.isArray(raw)) return { title: '', messages: raw };
+  if (isObj(raw)) {
+    const title = strOf(raw.title);
+    if (Array.isArray(raw.messages)) return { title, messages: raw.messages };
+    return { title, messages: [raw] };
+  }
+  return { title: '', messages: [] };
 }
 
-function extractA2uiComponents(raw: unknown): Array<Record<string, unknown>> {
-  const msgs = Array.isArray(raw) ? raw : [raw];
-  const out: Array<Record<string, unknown>> = [];
-  for (const msg of msgs) {
-    if (!msg || typeof msg !== 'object') continue;
-    const rec = msg as Record<string, unknown>;
-    const update = (rec.surfaceUpdate ?? rec.updateComponents ?? rec) as Record<string, unknown>;
+function extractA2uiComponents(raw: unknown): { title: string; components: Array<Record<string, unknown>> } {
+  const { title, messages } = collectA2uiMessages(raw);
+  const components: Array<Record<string, unknown>> = [];
+  for (const msg of messages) {
+    if (!isObj(msg)) continue;
+    const update = isObj(msg.surfaceUpdate) ? msg.surfaceUpdate : isObj(msg.updateComponents) ? msg.updateComponents : msg;
     if (Array.isArray(update.components)) {
-      for (const c of update.components) if (c && typeof c === 'object') out.push(c as Record<string, unknown>);
+      for (const c of update.components) if (isObj(c)) components.push(c);
     }
   }
-  return out;
+  return { title, components };
+}
+
+function unwrapComp(comp: Record<string, unknown>): { type: string; props: Record<string, unknown> } {
+  if (typeof comp.component === 'string') return { type: comp.component, props: comp };
+  const entry = Object.entries(comp).find(([k, v]) => k !== 'id' && isObj(v));
+  return entry ? { type: entry[0], props: entry[1] as Record<string, unknown> } : { type: 'Block', props: comp };
+}
+
+type RefRenderer = (id: unknown) => string;
+type ListRenderer = (refs: unknown) => string;
+
+const LEAF_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer) => string> = {
+  Divider: () => '<hr class="a2ui-div" />',
+  Callout: (props) => {
+    const title = escapeHtml(strOf(props.title) || strOf(props.label));
+    const body = escapeHtml(strOf(props.body) || strOf(props.text));
+    const tone = escapeHtml(strOf(props.tone) || 'info');
+    return `<div class="a2ui-callout a2ui-tone-${tone}">${title ? `<div class="a2ui-ctitle">${title}</div>` : ''}${body ? `<p class="a2ui-text">${body}</p>` : ''}</div>`;
+  },
+  StatTile: (props) => {
+    const label = escapeHtml(strOf(props.label) || strOf(props.title));
+    const val = escapeHtml(strOf(props.value));
+    const detail = escapeHtml(strOf(props.detail));
+    return `<div class="a2ui-stat"><div class="a2ui-tag">${label}</div><div class="a2ui-val">${val}</div>${detail ? `<div class="a2ui-muted">${detail}</div>` : ''}</div>`;
+  },
+  EventRow: (props) => {
+    const title = escapeHtml(strOf(props.title) || strOf(props.label));
+    const when = [strOf(props.day), strOf(props.time)].filter(Boolean).join(' ');
+    const sub = [strOf(props.location), strOf(props.detail), strOf(props.account)].filter(Boolean).join(' — ');
+    return `<div class="a2ui-rowcard"><div class="a2ui-rowhead"><strong>${title}</strong>${when ? `<span class="a2ui-muted">${escapeHtml(when)}</span>` : ''}</div>${sub ? `<div class="a2ui-muted">${escapeHtml(sub)}</div>` : ''}</div>`;
+  },
+  EmailRow: (props) => {
+    const sender = escapeHtml(strOf(props.sender) || 'Sender');
+    const subj = escapeHtml(strOf(props.subject));
+    const body = escapeHtml(strOf(props.summary) || strOf(props.body));
+    const time = escapeHtml(strOf(props.time));
+    return `<div class="a2ui-rowcard"><div class="a2ui-rowhead"><strong>${sender}</strong>${time ? `<span class="a2ui-muted">${time}</span>` : ''}</div>${subj ? `<div class="a2ui-subj">${subj}</div>` : ''}${body ? `<div class="a2ui-muted">${body}</div>` : ''}</div>`;
+  },
+  Button: (props, renderRef) => {
+    const inner = renderRef(props.child) || escapeHtml(strOf(props.label) || strOf(props.title)) || 'Action';
+    return `<button type="button" class="a2ui-btn">${inner}</button>`;
+  },
+  Text: (props) => `<p class="a2ui-text">${escapeHtml(strOf(props.text) || strOf(props.body) || strOf(props.title))}</p>`,
+  Heading: (props) => `<p class="a2ui-ctitle">${escapeHtml(strOf(props.text) || strOf(props.title))}</p>`,
+};
+
+function renderA2uiLeaf(type: string, props: Record<string, unknown>, renderRef: RefRenderer): string {
+  const fn = LEAF_RENDERERS[type];
+  if (fn) return fn(props, renderRef);
+  const title = escapeHtml(strOf(props.title) || strOf(props.label));
+  const body = escapeHtml(strOf(props.body) || strOf(props.text) || strOf(props.summary));
+  return `<div class="a2ui-card"><span class="a2ui-tag">${escapeHtml(type)}</span>${title ? `<div><strong>${title}</strong></div>` : ''}${body ? `<div class="a2ui-muted">${body}</div>` : ''}</div>`;
+}
+
+const CONTAINER_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer, renderList: ListRenderer) => string> = {
+  Column: (props, _, renderList) => `<div class="a2ui-col">${renderList(props.children)}</div>`,
+  List: (props, _, renderList) => `<div class="a2ui-col">${renderList(props.children)}</div>`,
+  Row: (props, _, renderList) => `<div class="a2ui-row">${renderList(props.children)}</div>`,
+  Grid: (props, _, renderList) => {
+    const cols = typeof props.columns === 'number' && props.columns >= 2 && props.columns <= 4 ? props.columns : 2;
+    return `<div class="a2ui-grid a2ui-grid-${cols}">${renderList(props.children)}</div>`;
+  },
+  Card: (props, renderRef, renderList) => `<div class="a2ui-card">${renderRef(props.child) || renderList(props.children)}</div>`,
+  Details: (props, renderRef, renderList) => {
+    const sum = escapeHtml(strOf(props.summary) || strOf(props.title) || 'Details');
+    return `<details class="a2ui-card"><summary class="a2ui-ctitle">${sum}</summary><div class="a2ui-col" style="margin-top:8px">${renderRef(props.child) || renderList(props.children)}</div></details>`;
+  },
+  Tabs: (props, renderRef) => {
+    const tabs = Array.isArray(props.tabs) ? props.tabs.filter(isObj) : [];
+    return `<div class="a2ui-col">${tabs.map((t) => `<section class="a2ui-tabsec"><h3 class="a2ui-sec">${escapeHtml(strOf(t.title) || 'Section')}</h3>${renderRef(t.child)}</section>`).join('')}</div>`;
+  },
+};
+
+function renderA2uiNode(
+  comp: Record<string, unknown>,
+  byId: ReadonlyMap<string, Record<string, unknown>>,
+  seen: Set<string>,
+): string {
+  const id = strOf(comp.id);
+  if (id && seen.has(id)) return '';
+  if (id) seen.add(id);
+  const renderRef: RefRenderer = (ref) => {
+    const cid = typeof ref === 'string' ? ref : isObj(ref) ? strOf(ref.id) : '';
+    const child = cid ? byId.get(cid) : undefined;
+    return child ? renderA2uiNode(child, byId, seen) : '';
+  };
+  const renderList: ListRenderer = (refs) => (Array.isArray(refs) ? refs.map(renderRef).join('') : '');
+  const { type, props } = unwrapComp(comp);
+  const container = CONTAINER_RENDERERS[type];
+  return container ? container(props, renderRef, renderList) : renderA2uiLeaf(type, props, renderRef);
+}
+
+function renderA2uiStyle(dark: boolean): string {
+  const bg = dark ? '#111318' : '#fafaf9';
+  const surf = dark ? '#181b22' : '#ffffff';
+  const soft = dark ? '#1e222b' : '#f4f4f2';
+  const border = dark ? '#2b303b' : '#e7e5e4';
+  const ink = dark ? '#e7e9ee' : '#1c1917';
+  const muted = dark ? '#9ca3af' : '#6b7280';
+  return `<style>*{box-sizing:border-box}body{margin:0;padding:16px;font-family:system-ui,-apple-system,sans-serif;background:${bg};color:${ink};font-size:13.5px}.a2ui-wrap,.a2ui-col{display:flex;flex-direction:column;gap:10px}.a2ui-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.a2ui-grid{display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr))}@media(min-width:520px){.a2ui-grid-3{grid-template-columns:repeat(3,minmax(0,1fr))}.a2ui-grid-4{grid-template-columns:repeat(4,minmax(0,1fr))}}.a2ui-title{margin:0 0 2px;font-size:16px;font-weight:700}.a2ui-sec{margin:4px 0 6px;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:${muted}}.a2ui-card,.a2ui-stat,.a2ui-rowcard,.a2ui-callout{padding:11px 13px;border-radius:14px;border:1px solid ${border};background:${surf}}.a2ui-callout{background:${soft}}.a2ui-tone-info{border-color:#3b82f680}.a2ui-tone-warning{border-color:#f59e0b80}.a2ui-tone-danger{border-color:#ef444480}.a2ui-ctitle{font-weight:600;margin-bottom:3px}.a2ui-tag{font-size:11px;font-weight:600;color:${muted};text-transform:uppercase;letter-spacing:.04em}.a2ui-val{font-size:20px;font-weight:700;margin:2px 0}.a2ui-rowhead{display:flex;justify-content:space-between;gap:8px;align-items:baseline}.a2ui-subj{font-weight:500;margin-top:2px}.a2ui-muted{font-size:12px;color:${muted};margin-top:2px;line-height:1.4}.a2ui-text{margin:0;line-height:1.5}.a2ui-div{border:0;border-top:1px solid ${border};margin:4px 0}.a2ui-btn{display:inline-block;padding:5px 11px;border-radius:8px;border:1px solid ${border};background:${soft};color:inherit;font-size:12.5px}</style>`;
 }
 
 /** Renders an A2UI JSON payload into a calm, sandbox-safe HTML preview document. */
 export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): string {
-  const dark = theme === 'dark';
-  const style = `<style>body{margin:0;padding:16px;font-family:system-ui,sans-serif;background:${dark ? '#111318' : '#fafaf9'};color:${dark ? '#e7e9ee' : '#1c1917'}}.a2ui-wrap{display:flex;flex-direction:column;gap:10px}.a2ui-card{padding:12px;border-radius:10px;border:1px solid ${dark ? '#2b303b' : '#e7e5e4'};background:${dark ? '#181b22' : '#fff'}}.a2ui-tag{display:inline-block;font-size:11px;font-weight:600;opacity:.65;margin-bottom:4px}.a2ui-text{margin:0;line-height:1.5}.a2ui-btn{display:inline-block;padding:6px 12px;border-radius:8px;border:1px solid ${dark ? '#3c4352' : '#d6d3d1'};background:${dark ? '#232834' : '#f5f5f4'};color:inherit;font-size:13px}</style>`;
+  const style = renderA2uiStyle(theme === 'dark');
   try {
-    const components = extractA2uiComponents(JSON.parse(rawJson));
+    const { title, components } = extractA2uiComponents(JSON.parse(rawJson));
     if (components.length > 0) {
-      return wrapSandboxHtml(`${style}<main class="a2ui-wrap" data-a2ui-preview="true">${components.map(renderA2uiComponent).join('')}</main>`, theme);
+      const byId = new Map<string, Record<string, unknown>>();
+      for (const c of components) {
+        const id = strOf(c.id);
+        if (id) byId.set(id, c);
+      }
+      const seen = new Set<string>();
+      const root = byId.get('root');
+      const bodyHtml = root
+        ? renderA2uiNode(root, byId, seen)
+        : components.map((c) => renderA2uiNode(c, byId, seen)).join('');
+      const heading = title ? `<h2 class="a2ui-title">${escapeHtml(title)}</h2>` : '';
+      return wrapSandboxHtml(`${style}<main class="a2ui-wrap" data-a2ui-preview="true">${heading}${bodyHtml}</main>`, theme);
     }
   } catch {
     // Fall through to structured source view when A2UI JSON is malformed.
