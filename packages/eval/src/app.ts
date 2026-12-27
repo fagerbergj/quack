@@ -265,7 +265,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
   }
 
   const idempotency = createIdempotencyGuard(store);
-  const taste = createTasteProfileManager({ store, now, synthesize: deps.synthesizeTasteProfile, autoRefreshThreshold: deps.tasteAutoRefreshThreshold });
+  const taste = createTasteProfileManager({ store, now, synthesize: deps.synthesizeTasteProfile, autoRefreshThreshold: deps.tasteAutoRefreshThreshold, defaults: settings.constitution });
   const arenaCtx = {
     store, sessionsDir, readAbOutput: deps.readAbOutput, listCandidateModelKeys: () => listActiveModelKeys('agent'),
     coinFlip: deps.blindCoinFlip, now, onHumanVote: (_p: AbPreference, suiteId?: string) => taste.maybeAutoRefresh(suiteId),

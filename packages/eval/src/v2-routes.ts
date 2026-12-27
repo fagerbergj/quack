@@ -115,6 +115,11 @@ export function buildV2Routes(deps: {
       if (method !== 'PATCH') return methodNotAllowed(res, 'GET, PATCH');
       send(res, 200, taste.updateGuidance(await readJson(req)));
     }],
+    [/^\/taste-profile\/seed-config$/, async ({ method, req, res }) => {
+      if (method !== 'POST') return methodNotAllowed(res, 'POST');
+      const body = await readJson(req);
+      send(res, 200, taste.seedFromConfig(parseScopeObject(body.scope, true), Boolean(body.includeDismissed)));
+    }],
     [/^\/taste-profile\/versions$/, ({ method, url, res }) => (method === 'GET' ? send(res, 200, taste.listVersions(parseScopeQuery(url.searchParams.get('scope'), url.searchParams.get('suiteId')), parsePageQuery(url))) : methodNotAllowed(res, 'GET'))],
     [/^\/taste-profile\/refresh\/jobs\/([^/]+)$/, ({ method, match, res }) => {
       if (method !== 'GET') return methodNotAllowed(res, 'GET');

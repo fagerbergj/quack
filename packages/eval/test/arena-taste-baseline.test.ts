@@ -532,6 +532,31 @@ test('POST /agreement/check and POST /arena/automate run Clef with Taste Constit
   assert.deepEqual([autoJob.status, autoJob.progress.evaluated], ['completed', 1]);
 });
 
+test('eval.settings.constitution seeds global preferences from config and respects dismissals on sync', async () => {
+  const app = h.app({
+    settings: {
+      constitution: {
+        guidance: 'Short, accurate, direct.',
+        preferences: [
+          { text: 'Do not leak investigation steps into the answer', modalities: ['all'], importance: 'high' },
+          { text: 'No flowery language', modalities: ['prose'], importance: 'medium' },
+        ],
+      },
+    },
+    deployment: ARENA_DEPLOYMENT,
+  });
+
+  const seeded = (await evalReq<TasteProfile>(app, 'GET', '/taste-profile')).data;
+  assert.equal(seeded.guidance, 'Short, accurate, direct.');
+  assert.equal(seeded.hasConfigDefaults, true);
+  assert.deepEqual(seeded.traits.map((t) => t.text), ['Do not leak investigation steps into the answer', 'No flowery language']);
+
+  const doomed = seeded.traits[1]!;
+  assert.equal((await evalReq(app, 'DELETE', `/taste-profile/traits/${doomed.id}`)).status, 204);
+  const synced = (await evalReq<TasteProfile>(app, 'POST', '/taste-profile/seed-config', { scope: { type: 'global', suiteId: null } })).data;
+  assert.deepEqual(synced.traits.map((t) => t.text), ['Do not leak investigation steps into the answer']);
+});
+
 test('Arena unwraps delivered artifact envelopes and formats GitHub review delivery JSON into canonical github.review markdown', async () => {
   const app = h.app({ deployment: { providers: { local: { models: { 'm-a': {}, 'm-b': {} } } } } as never }, {
     blindCoinFlip: () => false,

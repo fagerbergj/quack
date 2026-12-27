@@ -130,7 +130,7 @@ export interface TasteTrait {
 export interface TasteProfile {
   traits: TasteTrait[]; guidance: string; lastSynthesizedAt: string | null;
   pendingVoteCount: number; basedOnVoteCount: number; status: 'fresh' | 'stale';
-  version: number; scope: TasteProfileScope; id: string; updatedAt?: string; createdAt?: string;
+  version: number; scope: TasteProfileScope; id: string; hasConfigDefaults?: boolean; updatedAt?: string; createdAt?: string;
 }
 export interface TasteRefreshJob {
   updatedAt: string; createdAt: string; error: string | null;
@@ -255,6 +255,8 @@ export const getTasteProfile = (scope: 'global' | 'suite' = 'global', suiteId?: 
   api.get<TasteProfile>('/taste-profile', { scope, suiteId: scope === 'suite' ? suiteId : undefined });
 export const updateTasteGuidance = (body: { scope: TasteProfileScope; guidance: string }) =>
   api.patch<TasteProfile>('/taste-profile', body);
+export const seedTasteFromConfig = (scope: TasteProfileScope, includeDismissed = false) =>
+  api.post<TasteProfile>('/taste-profile/seed-config', { scope, includeDismissed });
 export const createTasteTrait = (body: { text: string; modalities: TraitModality[]; domains?: string[]; pinned?: boolean; importance?: 'low' | 'medium' | 'high'; scope?: TasteProfileScope }) =>
   api.post<TasteTrait>('/taste-profile/traits', body);
 export const updateTasteTrait = (traitId: string, body: { text?: string; modalities?: TraitModality[]; domains?: string[]; pinned?: boolean; importance?: 'low' | 'medium' | 'high' }) =>

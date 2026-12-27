@@ -3,7 +3,7 @@ import { errMsg } from '../../format.ts';
 import { ActionMenu, Button, Card, EmptyState, ListCard, MenuDivider, MenuItem, Segmented, Select, Textarea } from '../../ui/index.ts';
 import {
   createTasteTrait, deleteTasteTrait, getAgreement, getTasteProfile, getTasteRefreshJob,
-  getTasteTraitEvidence, refreshTasteProfile, updateTasteGuidance, updateTasteTrait,
+  getTasteTraitEvidence, refreshTasteProfile, seedTasteFromConfig, updateTasteGuidance, updateTasteTrait,
   type AbPreference, type ComparisonAgreement, type DeploymentModelRow, type EvalRun,
   type EvalSuite, type TasteProfile, type TasteProfileScope, type TasteTrait, type TraitModality,
 } from './api.ts';
@@ -14,23 +14,7 @@ const STRENGTH_LABEL = { high: 'Strong', medium: 'Moderate', low: 'Mild' } as co
 const STRENGTH_RANK = { high: 2, medium: 1, low: 0 } as const;
 const isAutoGuidance = (s: string) => !s.trim() || /^User preferences \(\d+ votes/i.test(s.trim());
 
-const STARTER_GUIDANCE = 'Short, accurate, to-the-point output. Lead with the answer. No flowery language, filler, hype, jargon, or hedging.';
-const STARTER_RULES: ReadonlyArray<{ text: string; modalities: TraitModality[]; importance: 'high' | 'medium' }> = [
-  { text: 'Lead with the answer or takeaway; keep responses short, accurate, and to the point', modalities: ['all'], importance: 'high' },
-  { text: 'Do not leak process or investigation steps into the answer — present the result directly and use progressive disclosure for supporting details', modalities: ['all'], importance: 'high' },
-  { text: 'Cut flowery language, filler, hedging, and wordy stock phrases ("in order to", "is able to")', modalities: ['prose'], importance: 'high' },
-  { text: 'State what software actually does instead of anthropomorphizing it ("wants", "decides", "refuses")', modalities: ['prose'], importance: 'medium' },
-  { text: 'Focus each paragraph on one topic; pull 3+ parallel items into a parallel list or table', modalities: ['prose'], importance: 'medium' },
-  { text: 'Use one consistent name per concept; never blame the user in errors — state the problem and the fix', modalities: ['prose'], importance: 'medium' },
-  { text: 'Proposals and decision records must state the concrete ask and weigh real downsides fairly', modalities: ['analysis'], importance: 'medium' },
-  { text: 'Flag real defects (swallowed errors, unbounded retries or caches, N+1 loops, flaky tests) and skip style nitpicks', modalities: ['code'], importance: 'high' },
-  { text: 'Reject placeholder stubs, leaky abstractions, hand-rolled stdlib replacements, and unexplained suppressions', modalities: ['code'], importance: 'high' },
-  { text: 'Comments must explain why or a non-obvious constraint — never restate code, narrate history, or run into essays', modalities: ['code'], importance: 'medium' },
-  { text: 'Calm, scannable rows: 1 headline, 1 single-fact subtitle, and 1 right-aligned signal — never cram multiple facts on one line', modalities: ['ui'], importance: 'high' },
-  { text: 'Avoid visual clutter: no badge rainbows, repeated boxed primary buttons, garish CTA rows, or unhelpful subtext', modalities: ['ui'], importance: 'high' },
-];
-
-function RuleScopeFields({ modality, importance, onModality, onImportance }: {
+function PreferenceScopeFields({ modality, importance, onModality, onImportance }: {
   modality: TraitModality; importance: 'low' | 'medium' | 'high';
   onModality: (m: TraitModality) => void; onImportance: (i: 'low' | 'medium' | 'high') => void;
 }) {
@@ -46,8 +30,8 @@ function RuleScopeFields({ modality, importance, onModality, onImportance }: {
   );
 }
 
-function AddRuleCard({ onSubmit, onCancel }: {
-  onSubmit: (rule: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => Promise<void>;
+function AddPreferenceCard({ onSubmit, onCancel }: {
+  onSubmit: (pref: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => Promise<void>;
   onCancel: () => void;
 }) {
   const [text, setText] = useState('');
@@ -63,20 +47,20 @@ function AddRuleCard({ onSubmit, onCancel }: {
     <Card>
       <form onSubmit={(e) => void handle(e)} className="flex flex-col gap-3">
         <label className="text-xs font-semibold text-ink">
-          Rule
+          Preference
           <input required value={text} onChange={(e) => setText(e.target.value)} maxLength={500} placeholder="e.g. Lead with the answer; skip filler and hedging" className="mt-1 block w-full rounded-[10px] border border-line bg-soft px-3 py-2 text-xs text-ink outline-none focus:border-line-strong focus:bg-surface" />
         </label>
-        <RuleScopeFields modality={modality} importance={importance} onModality={setModality} onImportance={setImportance} />
+        <PreferenceScopeFields modality={modality} importance={importance} onModality={setModality} onImportance={setImportance} />
         <div className="flex justify-end gap-2">
           <Button size="sm" onClick={onCancel}>Cancel</Button>
-          <Button type="submit" size="sm" variant="primary">Add rule</Button>
+          <Button type="submit" size="sm" variant="primary">Add preference</Button>
         </div>
       </form>
     </Card>
   );
 }
 
-function RuleRow({ trait, expanded, editing, evidence, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
+function PreferenceRow({ trait, expanded, editing, evidence, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
   trait: TasteTrait; expanded: boolean; editing: boolean; evidence?: AbPreference[];
   onStartEdit: () => void; onSaveEdit: (patch: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => void;
   onCancelEdit: () => void; onDelete: () => void; onToggleEvidence: () => void;
@@ -117,7 +101,7 @@ function RuleRow({ trait, expanded, editing, evidence, onStartEdit, onSaveEdit, 
       {editing && (
         <div className="mt-2.5 flex flex-col gap-2">
           <Textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2} />
-          <RuleScopeFields modality={draftMod} importance={draftImp} onModality={setDraftMod} onImportance={setDraftImp} />
+          <PreferenceScopeFields modality={draftMod} importance={draftImp} onModality={setDraftMod} onImportance={setDraftImp} />
           <div className="flex justify-end gap-2">
             <Button size="sm" onClick={onCancelEdit}>Cancel</Button>
             <Button size="sm" variant="primary" onClick={() => onSaveEdit({ text: draft, modalities: [draftMod], importance: draftImp })}>Save</Button>
@@ -150,7 +134,7 @@ function ConstitutionOverview({ guidance, editing, onStartEdit, onSave, onCancel
           <div className="text-xs font-semibold tracking-[0.02em] text-muted uppercase">Constitution</div>
           {!editing && (
             <p className="m-0 mt-1.5 text-[14px] leading-relaxed text-ink">
-              {display || <span className="text-muted">No overview yet — set your general standard for tone, accuracy, and conciseness.</span>}
+              {display || <span className="text-muted">General principles for tone, accuracy, and style.</span>}
             </p>
           )}
         </div>
@@ -164,7 +148,7 @@ function ConstitutionOverview({ guidance, editing, onStartEdit, onSave, onCancel
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             rows={3}
-            placeholder={STARTER_GUIDANCE}
+            placeholder="General principles for tone, accuracy, and style"
           />
           <div className="flex justify-end gap-2">
             <Button size="sm" onClick={onCancel}>Cancel</Button>
@@ -176,16 +160,16 @@ function ConstitutionOverview({ guidance, editing, onStartEdit, onSave, onCancel
   );
 }
 
-function ConstitutionRulesList({ traits, missingSuiteOverride, busy, expandedTraitId, editingTraitId, evidenceMap, onLoadStarter, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
-  traits: TasteTrait[]; missingSuiteOverride: boolean; busy: boolean;
+function PreferenceList({ traits, missingSuiteOverride, hasConfigDefaults, busy, expandedTraitId, editingTraitId, evidenceMap, onSyncConfig, onStartEdit, onSaveEdit, onCancelEdit, onDelete, onToggleEvidence }: {
+  traits: TasteTrait[]; missingSuiteOverride: boolean; hasConfigDefaults: boolean; busy: boolean;
   expandedTraitId: string | null; editingTraitId: string | null; evidenceMap: Record<string, AbPreference[]>;
-  onLoadStarter: () => void; onStartEdit: (id: string) => void;
+  onSyncConfig: () => void; onStartEdit: (id: string) => void;
   onSaveEdit: (id: string, patch: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => void;
   onCancelEdit: () => void; onDelete: (id: string) => void; onToggleEvidence: (id: string) => void;
 }) {
   const [modalityFilter, setModalityFilter] = useState<'all' | 'prose' | 'code' | 'ui'>('all');
   if (missingSuiteOverride) {
-    return <EmptyState title="Using Global Constitution" detail="Add a rule to override the Global Constitution for this suite." />;
+    return <EmptyState title="Using Global Preferences" detail="Add a preference to override Global for this suite." />;
   }
   const visible = modalityFilter === 'all'
     ? traits
@@ -194,7 +178,7 @@ function ConstitutionRulesList({ traits, missingSuiteOverride, busy, expandedTra
     <>
       {traits.length > 3 && (
         <Segmented
-          label="Filter rules by modality"
+          label="Filter preferences by modality"
           value={modalityFilter}
           options={[['all', 'All'], ['prose', 'Prose'], ['code', 'Code'], ['ui', 'UI']]}
           onChange={setModalityFilter}
@@ -202,14 +186,14 @@ function ConstitutionRulesList({ traits, missingSuiteOverride, busy, expandedTra
       )}
       {visible.length === 0 ? (
         <EmptyState
-          title="No rules yet"
-          detail="Add a rule above or start from the default Constitution."
-          action={traits.length === 0 ? <Button size="sm" variant="primary" disabled={busy} onClick={onLoadStarter}>{busy ? 'Loading…' : 'Load starter Constitution'}</Button> : undefined}
+          title="No preferences yet"
+          detail={hasConfigDefaults ? 'Add a preference above or load your configured defaults.' : 'Add a preference above, or configure eval.settings.constitution.'}
+          action={traits.length === 0 && hasConfigDefaults ? <Button size="sm" variant="primary" disabled={busy} onClick={onSyncConfig}>{busy ? 'Loading…' : 'Load from config'}</Button> : undefined}
         />
       ) : (
         <ListCard>
           {visible.map((t) => (
-            <RuleRow
+            <PreferenceRow
               key={t.id} trait={t} expanded={expandedTraitId === t.id} editing={editingTraitId === t.id} evidence={evidenceMap[t.id]}
               onStartEdit={() => onStartEdit(t.id)}
               onSaveEdit={(patch) => onSaveEdit(t.id, patch)}
@@ -267,18 +251,17 @@ export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
     } catch (err) { onError(errMsg(err)); } finally { setBusy(false); }
   };
 
-  const onLoadStarter = async () => {
+  const onSyncConfig = async () => {
     setBusy(true);
     try {
-      await updateTasteGuidance({ scope: currentScope, guidance: STARTER_GUIDANCE });
-      for (const r of STARTER_RULES) await createTasteTrait({ ...r, scope: currentScope });
+      await seedTasteFromConfig(currentScope);
       loadProfile();
     } catch (err) { onError(errMsg(err)); } finally { setBusy(false); }
   };
 
-  const onAddTrait = async (rule: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => {
+  const onAddPreference = async (pref: { text: string; modalities: TraitModality[]; importance: 'low' | 'medium' | 'high' }) => {
     try {
-      await createTasteTrait({ ...rule, scope: currentScope });
+      await createTasteTrait({ ...pref, scope: currentScope });
       setAdding(false); loadProfile();
     } catch (err) { onError(errMsg(err)); }
   };
@@ -304,11 +287,11 @@ export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
         </Select>
         {profile && <span className="text-xs text-muted tabular-nums">v{profile.version}</span>}
         <div className="ml-auto flex items-center gap-1.5">
-          <Button size="sm" variant="primary" onClick={() => setAdding((v) => !v)}>{adding ? 'Close' : '+ Add rule'}</Button>
-          <ActionMenu label="Constitution actions">
+          <Button size="sm" variant="primary" onClick={() => setAdding((v) => !v)}>{adding ? 'Close' : '+ Add preference'}</Button>
+          <ActionMenu label="Preference actions">
             <MenuItem onSelect={() => setEditingOverview(true)}>Edit overview</MenuItem>
             <MenuItem onSelect={() => void onSynthesize()}>{busy ? 'Synthesizing…' : 'Synthesize from Arena votes'}</MenuItem>
-            {allTraits.length === 0 && <MenuItem onSelect={() => void onLoadStarter()}>Load starter Constitution</MenuItem>}
+            {profile?.hasConfigDefaults && <MenuItem onSelect={() => void onSyncConfig()}>Sync from config</MenuItem>}
           </ActionMenu>
         </div>
       </div>
@@ -323,12 +306,12 @@ export function TasteProfileTab({ suites, models, onProfileChange, onError }: {
         />
       )}
 
-      {adding && <AddRuleCard onSubmit={onAddTrait} onCancel={() => setAdding(false)} />}
+      {adding && <AddPreferenceCard onSubmit={onAddPreference} onCancel={() => setAdding(false)} />}
 
-      <ConstitutionRulesList
-        traits={allTraits} missingSuiteOverride={missingSuiteOverride} busy={busy}
+      <PreferenceList
+        traits={allTraits} missingSuiteOverride={missingSuiteOverride} hasConfigDefaults={Boolean(profile?.hasConfigDefaults)} busy={busy}
         expandedTraitId={expandedTraitId} editingTraitId={editingTraitId} evidenceMap={evidenceMap}
-        onLoadStarter={() => void onLoadStarter()}
+        onSyncConfig={() => void onSyncConfig()}
         onStartEdit={(id) => (setEditingTraitId(id), setExpandedTraitId(null))}
         onSaveEdit={(id, patch) => mutate(updateTasteTrait(id, patch).then(() => setEditingTraitId(null)))}
         onCancelEdit={() => setEditingTraitId(null)}

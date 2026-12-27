@@ -1,3 +1,14 @@
+import type { TraitModality } from './types.ts';
+
+export type TasteConstitutionConfig = {
+  guidance?: string;
+  preferences?: Array<{
+    text: string;
+    modalities?: TraitModality[];
+    importance?: 'low' | 'medium' | 'high';
+  }>;
+};
+
 export type EvalSettings = {
   maxConcurrency?: number;
   defaultRetainDays?: number;
@@ -9,10 +20,30 @@ export type EvalSettings = {
   runtimePath?: string;
   embedProvider?: string;
   embedModel?: string;
+  constitution?: TasteConstitutionConfig;
 };
 
 const isPositiveInt = (v: unknown) => typeof v === 'number' && Number.isInteger(v) && v >= 1;
 const isStr = (v: unknown) => typeof v === 'string';
+const VALID_MODALITIES = new Set<string>(['all', 'ui', 'prose', 'code', 'analysis']);
+const VALID_IMPORTANCE = new Set<string>(['low', 'medium', 'high']);
+
+function isValidConstitutionPref(p: unknown): boolean {
+  if (typeof p !== 'object' || p === null || Array.isArray(p)) return false;
+  const o = p as Record<string, unknown>;
+  if (typeof o.text !== 'string' || !o.text.trim() || o.text.length > 500) return false;
+  if (o.modalities !== undefined && (!Array.isArray(o.modalities) || !o.modalities.length || o.modalities.some((m) => typeof m !== 'string' || !VALID_MODALITIES.has(m)))) return false;
+  if (o.importance !== undefined && (typeof o.importance !== 'string' || !VALID_IMPORTANCE.has(o.importance))) return false;
+  return true;
+}
+
+function isValidConstitution(v: unknown): boolean {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const o = v as Record<string, unknown>;
+  if (o.guidance !== undefined && (typeof o.guidance !== 'string' || o.guidance.length > 4000)) return false;
+  if (o.preferences !== undefined && (!Array.isArray(o.preferences) || o.preferences.some((p) => !isValidConstitutionPref(p)))) return false;
+  return true;
+}
 
 const CHECKS: Record<string, [ok: (v: unknown) => boolean, message: string]> = {
   maxConcurrency: [isPositiveInt, 'maxConcurrency must be a positive integer'],
@@ -25,6 +56,7 @@ const CHECKS: Record<string, [ok: (v: unknown) => boolean, message: string]> = {
   runtimePath: [isStr, 'runtimePath must be a string'],
   embedProvider: [isStr, 'embedProvider must be a string'],
   embedModel: [isStr, 'embedModel must be a string'],
+  constitution: [isValidConstitution, 'constitution must have optional guidance string and preferences array'],
 };
 
 /** Validates `extensions.eval.settings` from deployment.json. */

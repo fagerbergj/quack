@@ -3,6 +3,7 @@ import { createAsyncJobManager, isPlainObject, notFound, unprocessable } from '@
 import { scoreFromPreference } from './bradley-terry.ts';
 import { encodeCursor, type PageQuery } from './pagination.ts';
 import type { EvalStore, StoredTasteProfileRow } from './store.ts';
+import type { TasteConstitutionConfig } from './settings.ts';
 import type {
   AbPreference,
   ABVerdictTasteProfile,
@@ -48,6 +49,7 @@ export type TasteProfileManagerDeps = {
   now: () => Date;
   synthesize?: TasteSynthesizer;
   autoRefreshThreshold?: number;
+  defaults?: TasteConstitutionConfig;
 };
 
 export type CompiledTasteGuidance = {
@@ -113,10 +115,10 @@ function countPendingVotes(store: EvalStore, row: StoredTasteProfileRow): number
   return row.lastSynthesizedAt ? votes.filter((v) => v.createdAt > row.lastSynthesizedAt!).length : votes.length;
 }
 
-function hydrateProfile(store: EvalStore, row: StoredTasteProfileRow): TasteProfile {
+function hydrateProfile(store: EvalStore, row: StoredTasteProfileRow, hasConfigDefaults = false): TasteProfile {
   const { dismissedTexts: _dismissed, ...rest } = row;
   const pendingVoteCount = countPendingVotes(store, row);
-  return { ...rest, status: pendingVoteCount > 0 ? 'stale' : 'fresh', pendingVoteCount };
+  return { ...rest, status: pendingVoteCount > 0 ? 'stale' : 'fresh', pendingVoteCount, ...(hasConfigDefaults && { hasConfigDefaults: true }) };
 }
 
 const scopeKey = (scope: TasteProfileScope): string => (scope.type === 'suite' ? `suite:${scope.suiteId ?? ''}` : 'global');
@@ -270,9 +272,29 @@ function assertAllowedKeys(raw: Record<string, unknown>, allowed: ReadonlySet<st
   for (const k of Object.keys(raw)) if (!allowed.has(k)) throw unprocessable(`unexpected field: ${k}`, 'validation');
 }
 
+function buildConfigTraits(defaults: TasteConstitutionConfig | undefined, at: string, existing: TasteTrait[], dismissed: string[]): TasteTrait[] {
+  if (!defaults?.preferences?.length) return existing;
+  const seen = new Set([...existing.map((t) => normalizeTraitText(t.text)), ...dismissed.map(normalizeTraitText)]);
+  const out = [...existing];
+  for (const p of defaults.preferences) {
+    const clean = p.text.trim();
+    const norm = normalizeTraitText(clean);
+    if (!clean || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push({
+      id: `tr_${randomUUID().slice(0, 10)}`, text: clean.slice(0, 500),
+      modalities: p.modalities?.length ? p.modalities : ['all'], domains: [],
+      pinned: false, origin: 'manual', importance: p.importance ?? 'medium',
+      evidenceVoteIds: [], createdAt: at, updatedAt: at,
+    });
+  }
+  return out;
+}
+
 /** Manages Living Taste Profiles, versioned trait mutations, evidence lookup, and async synthesis refreshes. */
 export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
-  const { store, now } = deps;
+  const { store, now, defaults } = deps;
+  const hasConfigDefaults = Boolean(defaults?.guidance?.trim() || defaults?.preferences?.length);
   const threshold = deps.autoRefreshThreshold ?? DEFAULT_AUTO_REFRESH_THRESHOLD;
   const activeScopeJob = new Map<string, string>();
   const mgr = createAsyncJobManager<{ id: string; job: TasteProfileRefreshJob }>({
@@ -294,7 +316,24 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
     const existing = store.getLatestTasteProfile(scope);
     if (existing) return existing;
     if (!createIfMissing) throw notFound('taste profile not found for scope', 'taste-profile-not-found');
+    if (scope.type === 'global' && hasConfigDefaults) {
+      const at = now().toISOString();
+      return saveNext(scope, undefined, {
+        guidance: defaults?.guidance?.trim() ?? '',
+        traits: buildConfigTraits(defaults, at, [], []),
+      });
+    }
     return saveNext(scope, undefined, {});
+  }
+
+  function seedFromConfig(scope: TasteProfileScope, includeDismissed = false): TasteProfile {
+    if (!hasConfigDefaults) throw unprocessable('no constitution defaults configured in eval.settings.constitution', 'no-config-defaults');
+    const prev = store.getLatestTasteProfile(scope);
+    const at = now().toISOString();
+    const dismissed = includeDismissed ? [] : (prev?.dismissedTexts ?? []);
+    const traits = buildConfigTraits(defaults, at, prev?.traits ?? [], dismissed);
+    const guidance = defaults?.guidance?.trim() && isAutoGuidance(prev?.guidance ?? '') ? defaults.guidance.trim() : (prev?.guidance ?? '');
+    return hydrateProfile(store, saveNext(scope, prev, { guidance, traits, dismissedTexts: dismissed }), hasConfigDefaults);
   }
 
   function requireTraitOwner(traitId: string): { profile: StoredTasteProfileRow; index: number } {
@@ -311,7 +350,7 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
     if (typeof raw.guidance !== 'string' || raw.guidance.length > 4000) {
       throw unprocessable('guidance must be a string up to 4000 characters', 'validation');
     }
-    return hydrateProfile(store, saveNext(scope, store.getLatestTasteProfile(scope), { guidance: raw.guidance }));
+    return hydrateProfile(store, saveNext(scope, store.getLatestTasteProfile(scope), { guidance: raw.guidance }), hasConfigDefaults);
   }
 
   function listVersions(scope: TasteProfileScope, page?: PageQuery): { data: TasteProfileVersionSummary[]; nextCursor: string | null } {
@@ -437,8 +476,8 @@ export function createTasteProfileManager(deps: TasteProfileManagerDeps) {
   }
 
   return {
-    getProfile: (scope: TasteProfileScope) => hydrateProfile(store, ensureProfile(scope, scope.type === 'global')),
-    updateGuidance, listVersions, createTrait, updateTrait, deleteTrait, getTraitEvidence, startRefresh,
+    getProfile: (scope: TasteProfileScope) => hydrateProfile(store, ensureProfile(scope, scope.type === 'global'), hasConfigDefaults),
+    updateGuidance, seedFromConfig, listVersions, createTrait, updateTrait, deleteTrait, getTraitEvidence, startRefresh,
     getRefreshJob: (jobId: string) => { const e = mgr.get(jobId); return e ? { ...e.job } : undefined; },
     maybeAutoRefresh, waitIdle: mgr.waitIdle, stop: mgr.stop,
   };

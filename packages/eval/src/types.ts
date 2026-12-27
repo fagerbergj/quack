@@ -227,7 +227,7 @@ export type TasteTrait = {
 export type TasteProfile = {
   id: string; scope: TasteProfileScope; version: number; status: 'fresh' | 'stale';
   basedOnVoteCount: number; pendingVoteCount: number; lastSynthesizedAt: string | null;
-  guidance: string; traits: TasteTrait[]; createdAt: string; updatedAt: string;
+  guidance: string; traits: TasteTrait[]; hasConfigDefaults?: boolean; createdAt: string; updatedAt: string;
 };
 
 export type TasteProfileVersionSummary = Pick<TasteProfile, 'version' | 'scope' | 'basedOnVoteCount' | 'pendingVoteCount' | 'lastSynthesizedAt' | 'createdAt'>;
