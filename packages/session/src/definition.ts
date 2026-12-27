@@ -230,8 +230,8 @@ export async function discoverModels(deployment: DeploymentConfig, fetchFn: type
 }
 
 /** discoverModels, then throws when a defaultModel among the discovered providers is not one of their models. */
-export async function resolveDeployment(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[]): Promise<DeploymentConfig> {
-  const resolved = await discoverModels(deployment, fetchFn, only);
+export async function resolveDeployment(deployment: DeploymentConfig, fetchFn: typeof fetch = fetch, only?: readonly string[], env?: NodeJS.ProcessEnv): Promise<DeploymentConfig> {
+  const resolved = await discoverModels(deployment, fetchFn, only, env);
   const ref = resolved.defaultModel;
   const parsed = ref !== undefined ? parseModelRef(ref) : undefined;
   const problem = ref !== undefined && (!only || (parsed && only.includes(parsed.provider))) ? modelProblems(ref, resolved) : [];
@@ -502,8 +502,8 @@ function buildOneProvider(id: string, p: ProviderConfig) {
   return useChat ? retryEngineBusy(created) : created;
 }
 
-export function buildModels(deployment: DeploymentConfig): MutableModels {
-  const models = createModels();
+export function buildModels(deployment: DeploymentConfig, env?: NodeJS.ProcessEnv): MutableModels {
+  const models = createModels(env ? { authContext: { env: async (name) => env[name], fileExists: async () => false } } : undefined);
   for (const [id, p] of Object.entries(deployment.providers)) models.setProvider(buildOneProvider(id, p));
   return models;
 }
