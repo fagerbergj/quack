@@ -1,4 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
+import { formatGitHubReviewDelivery, isGitHubReviewDelivery } from '@quack/sdk/review';
 import { resolveEvalSessionDir } from './agent-runner.ts';
 import { Gone, NotFound, UnprocessableEntity } from './app-validation.ts';
 import { arenaWinnerToAb, deriveArenaWinner, scoreFromPreference, TIE_DEAD_ZONE } from './bradley-terry.ts';
@@ -126,6 +127,31 @@ export function selectSessionArtifact(
   };
 }
 
+function isArtifactEnvelope(d: unknown): d is { kind: string; content: string } {
+  if (!d || typeof d !== 'object') return false;
+  const o = d as Record<string, unknown>;
+  return typeof o.kind === 'string' && o.kind.trim().length > 0 && typeof o.content === 'string' && o.content.trim().length > 0;
+}
+
+function extractDeliveredArtifact(delivered: unknown[]): { rawContent: string; artifactKey?: string } | undefined {
+  if (!delivered.length) return undefined;
+  const envelopes = delivered.filter(isArtifactEnvelope);
+  if (envelopes.length > 0) {
+    const primary = envelopes.filter((e) => !isSecondaryArtifactKey(e.kind));
+    const pool = primary.length > 0 ? primary : envelopes;
+    const picked = pool.findLast((e) => isPrimaryUiKey(e.kind))
+      ?? pool.findLast((e) => PRIMARY_ARTIFACT_KINDS.has(e.kind.toLowerCase()))
+      ?? pool.at(-1)!;
+    return { artifactKey: picked.kind, rawContent: picked.content };
+  }
+  const ghReview = delivered.find(isGitHubReviewDelivery);
+  if (ghReview) {
+    return { artifactKey: 'github.review', rawContent: formatGitHubReviewDelivery(ghReview) };
+  }
+  const text = delivered.map((d) => (typeof d === 'string' ? d : JSON.stringify(d))).join('\n\n');
+  return text.trim() ? { rawContent: text } : undefined;
+}
+
 async function readTrialArtifact(
   trial: EvalTrial | undefined,
   evalCase: EvalCase | undefined,
@@ -147,8 +173,7 @@ async function readTrialArtifact(
     const text = await ctx.readAbOutput(key);
     if (text !== undefined) return { rawContent: text };
   }
-  const deliveredText = (trial?.delivered ?? []).map((d) => (typeof d === 'string' ? d : JSON.stringify(d))).join('\n\n');
-  return { rawContent: deliveredText };
+  return extractDeliveredArtifact(trial?.delivered ?? []) ?? { rawContent: '' };
 }
 
 function buildBlindArtifact(pairToken: string, side: 'a' | 'b', evalCase: EvalCase | undefined, loaded: { rawContent: string; artifactKey?: string }): BlindArtifact {
@@ -400,7 +425,13 @@ function extractVerdict(text: string): string | undefined {
   if (!trimmed.startsWith('{')) return undefined;
   try {
     const obj = JSON.parse(trimmed) as Record<string, unknown>;
-    const v = typeof obj.verdict === 'string' ? obj.verdict : typeof obj.overallStatus === 'string' ? obj.overallStatus : undefined;
+    const v = typeof obj.verdict === 'string'
+      ? obj.verdict
+      : typeof obj.overallStatus === 'string'
+        ? obj.overallStatus
+        : isGitHubReviewDelivery(obj) && typeof obj.event === 'string'
+          ? obj.event
+          : undefined;
     return v ? v.trim().toLowerCase() : undefined;
   } catch {
     return undefined;

@@ -1,13 +1,15 @@
+import { formatGitHubReviewDelivery, isGitHubReviewDelivery } from '@quack/sdk/review';
 import type { SealedArtifact } from '../../api.ts';
 import {
   asJson,
-  factText,
   fields,
   jsonContent,
   operations,
   paramFields,
   parseSpec,
+  resolve,
   type ContractSpec,
+  type Field,
   type Json,
   type Operation,
 } from '../contracts/spec.ts';
@@ -19,12 +21,20 @@ export type SummaryTone = 'neutral' | 'accent' | 'info' | 'success' | 'warning' 
 
 export type FocusBullet = { label?: string; text: string; tone?: SummaryTone };
 
+export type FocusSection = {
+  title: string;
+  badge?: { label: string; tone?: SummaryTone };
+  note?: string;
+  fields?: Field[];
+};
+
 export type FocusSide = {
   heading?: string;
   monoHeading?: boolean;
   badges?: Array<{ label: string; tone?: SummaryTone }>;
   lead?: string;
   markdown?: string;
+  sections?: FocusSection[];
   bullets?: FocusBullet[];
 };
 
@@ -83,8 +93,20 @@ function textDiffScore(a: string, b: string): number {
   return total > 0 ? 1 - shared / total : 1;
 }
 
+function unwrapArtifactPayload(content: string, explicitKind?: string | null): { text: string; kind: string | null } {
+  const obj = tryParseObject(content);
+  if (obj && typeof obj.kind === 'string' && typeof obj.content === 'string' && obj.content.trim()) {
+    return unwrapArtifactPayload(obj.content, obj.kind);
+  }
+  if (obj && isGitHubReviewDelivery(obj)) {
+    return { text: formatGitHubReviewDelivery(obj), kind: 'github.review' };
+  }
+  return { text: content, kind: explicitKind?.trim() || null };
+}
+
 function inferJsonArtifactKind(obj: Record<string, unknown>, text: string): string | null {
   if (typeof obj.kind === 'string' && SLEEPER_KINDS.has(obj.kind)) return 'sleeper.cards';
+  if (isGitHubReviewDelivery(obj)) return 'github.review';
   if (parseSpec(text)) return 'contract.spec';
   if (typeof obj.title === 'string' && Array.isArray(obj.messages)) return 'a2ui.surface';
   if (typeof obj.overallStatus === 'string' && Array.isArray(obj.results)) return 'doctor.report';
@@ -96,8 +118,9 @@ function inferJsonArtifactKind(obj: Record<string, unknown>, text: string): stri
 
 /** Infers the owning Quack artifact kind when a BlindArtifact carries no explicit artifactKind. */
 export function inferArtifactKind(content: string | null | undefined, explicitKind?: string | null): string | null {
-  if (explicitKind?.trim()) return explicitKind.trim();
-  const text = content ?? '';
+  const unwrapped = unwrapArtifactPayload(content ?? '', explicitKind);
+  if (unwrapped.kind) return unwrapped.kind;
+  const text = unwrapped.text;
   if (!text.trim()) return null;
   const obj = tryParseObject(text);
   if (obj) return inferJsonArtifactKind(obj, text);
@@ -110,8 +133,9 @@ export function toSealedArtifact(
   explicitKind: string | null | undefined,
   sideId: string,
 ): SealedArtifact {
-  const kind = inferArtifactKind(content, explicitKind) ?? 'output';
-  return { kind, version: 1, hash: `arena-${sideId}`, content, sealedAt: 0 };
+  const unwrapped = unwrapArtifactPayload(content, explicitKind);
+  const kind = inferArtifactKind(unwrapped.text, unwrapped.kind) ?? 'output';
+  return { kind, version: 1, hash: `arena-${sideId}`, content: unwrapped.text, sealedAt: 0 };
 }
 
 type ContractChoice = { key: string; decision: string };
@@ -174,23 +198,47 @@ function methodTone(method: string): SummaryTone {
   return 'warning';
 }
 
-function endpointBullets(spec: ContractSpec, op: Operation): FocusBullet[] {
+function responseCodeTone(code: string): SummaryTone {
+  if (code.startsWith('2')) return 'success';
+  if (code.startsWith('4') || code.startsWith('5')) return 'warning';
+  return 'neutral';
+}
+
+function endpointSections(spec: ContractSpec, op: Operation): FocusSection[] {
   const doc = spec.document as Json;
-  const bullets: FocusBullet[] = [];
-  const params = paramFields(doc, op).map((p) => `${p.name}${p.where ? ` (${p.where})` : ''}`);
-  if (params.length) bullets.push({ label: 'Params', text: clip(params.join(', '), 140) });
-  const bodySchema = asJson(jsonContent(op.op.requestBody)?.schema);
-  const bodyProps = fields(doc, bodySchema, `${op.ptr}/requestBody/content/application~1json/schema`)
-    .filter((f) => f.depth === 0)
-    .map((f) => f.name);
-  if (bodyProps.length) bullets.push({ label: 'Body', text: clip(bodyProps.join(', '), 140) });
+  const sections: FocusSection[] = [];
+  const params = paramFields(doc, op);
+  if (params.length) sections.push({ title: 'Parameters', fields: params });
+  const body = resolve(doc, asJson(jsonContent(op.op.requestBody)?.schema), `${op.ptr}/requestBody/content/application~1json/schema`);
+  if (body) {
+    const bodyFields = fields(doc, body.schema, body.ptr);
+    if (bodyFields.length) sections.push({ title: 'Request body', fields: bodyFields });
+  }
   const responses = asJson(op.op.responses) ?? {};
-  const okCode = Object.keys(responses).find((c) => c.startsWith('2'));
-  const okDesc = okCode ? strOf(asJson(responses[okCode])?.description) : '';
-  if (okCode && okDesc) bullets.push({ label: `${okCode} response`, text: clip(okDesc, 140) });
+  for (const code of Object.keys(responses).sort().slice(0, 4)) {
+    const rawRes = asJson(responses[code]);
+    if (!rawRes) continue;
+    const at = `${op.ptr}/responses/${code}`;
+    const resolvedRes = resolve(doc, rawRes, at);
+    const res = resolvedRes?.schema ?? rawRes;
+    const resPtr = resolvedRes?.ptr ?? at;
+    const schema = resolve(doc, asJson(jsonContent(res)?.schema), `${resPtr}/content/application~1json/schema`);
+    const resFields = schema ? fields(doc, schema.schema, schema.ptr) : [];
+    const desc = strOf(res.description);
+    if (!desc && resFields.length === 0) continue;
+    sections.push({
+      title: 'Response',
+      badge: { label: code, tone: responseCodeTone(code) },
+      note: desc || undefined,
+      fields: resFields.length ? resFields : undefined,
+    });
+  }
+  return sections;
+}
+
+function endpointBullets(spec: ContractSpec, op: Operation): FocusBullet[] {
   const choice = safeChoices(spec).find((c) => c.key === op.ptr);
-  if (choice) bullets.push({ label: 'Design choice', text: clip(choice.decision, 160), tone: 'accent' });
-  return bullets.slice(0, 4);
+  return choice ? [{ label: 'Design choice', text: clip(choice.decision, 240), tone: 'accent' }] : [];
 }
 
 function endpointSide(spec: ContractSpec, op: Operation): FocusSide {
@@ -198,23 +246,22 @@ function endpointSide(spec: ContractSpec, op: Operation): FocusSide {
   const codes = Object.keys(responses).sort().slice(0, 4);
   const badges: Array<{ label: string; tone?: SummaryTone }> = [
     { label: op.method, tone: methodTone(op.method) },
-    ...codes.map((code) => ({
-      label: code,
-      tone: (code.startsWith('2') ? 'success' : code.startsWith('4') || code.startsWith('5') ? 'warning' : 'neutral') as SummaryTone,
-    })),
+    ...codes.map((code) => ({ label: code, tone: responseCodeTone(code) })),
   ];
+  const bullets = endpointBullets(spec, op);
   return {
     heading: `${op.method} ${op.path}`,
     monoHeading: true,
     badges,
     lead: clip(strOf(op.op.summary) || strOf(op.op.description), 260) || undefined,
-    bullets: endpointBullets(spec, op),
+    sections: endpointSections(spec, op),
+    bullets: bullets.length ? bullets : undefined,
   };
 }
 
 function endpointSignature(spec: ContractSpec, op: Operation): string {
   const s = endpointSide(spec, op);
-  return JSON.stringify([s.heading, s.badges, s.lead, s.bullets]);
+  return JSON.stringify([s.heading, s.badges, s.lead, s.sections, s.bullets]);
 }
 
 function matchRestEndpoint(a: ContractSpec | undefined, b: ContractSpec | undefined): ArenaFocus | undefined {
@@ -275,7 +322,7 @@ function pickSharedTopic(
 
 function extractTsDecls(code: string): Map<string, string> {
   const map = new Map<string, string>();
-  const re = /^export\s+(?:declare\s+)?(?:type|interface|enum|function|const)\s+([A-Za-z_]\w*)/gm;
+  const re = /^(?:\/\*\*(?:(?!\*\/)[\s\S])*\*\/\s*)?export\s+(?:declare\s+)?(?:type|interface|enum|function|const)\s+([A-Za-z_]\w*)/gm;
   const starts: Array<{ name: string; index: number }> = [];
   let m: RegExpExecArray | null;
   while ((m = re.exec(code)) !== null) starts.push({ name: m[1]!, index: m.index });
@@ -285,6 +332,16 @@ function extractTsDecls(code: string): Map<string, string> {
     if (block) map.set(starts[i]!.name, block);
   }
   return map;
+}
+
+function tsDeclSide(spec: ContractSpec, name: string, code: string): FocusSide {
+  const choice = safeChoices(spec).find((c) => c.key === name || c.key.endsWith(`/${name}`) || c.key.endsWith(`.${name}`));
+  return {
+    heading: name,
+    monoHeading: true,
+    markdown: `\`\`\`ts\n${clipParagraphs(code, 2400)}\n\`\`\``,
+    bullets: choice ? [{ label: 'Design choice', text: clip(choice.decision, 240), tone: 'accent' }] : undefined,
+  };
 }
 
 function matchTsDecl(a: ContractSpec | undefined, b: ContractSpec | undefined): ArenaFocus | undefined {
@@ -304,8 +361,8 @@ function matchTsDecl(a: ContractSpec | undefined, b: ContractSpec | undefined): 
     topic: `Type: ${clip(best.name, 36)}`,
     compareHint: 'Same TypeScript type — compare field naming, strictness & ergonomics',
     hasFocus: true,
-    sideA: { heading: best.name, monoHeading: true, markdown: `\`\`\`ts\n${clipParagraphs(best.a, 420)}\n\`\`\`` },
-    sideB: { heading: best.name, monoHeading: true, markdown: `\`\`\`ts\n${clipParagraphs(best.b, 420)}\n\`\`\`` },
+    sideA: tsDeclSide(a, best.name, best.a),
+    sideB: tsDeclSide(b, best.name, best.b),
   };
 }
 
@@ -344,36 +401,29 @@ function schemaTypeLabel(d: Json): string {
 
 function schemaDefBullets(d: Json): FocusBullet[] {
   const bullets: FocusBullet[] = [];
-  const props = asJson(d.properties);
-  const req = new Set(Array.isArray(d.required) ? (d.required as unknown[]).filter((x): x is string => typeof x === 'string') : []);
-  if (props) {
-    const entries = Object.entries(props);
-    const list = entries.slice(0, 6).map(([k, v]) => `${k}${req.has(k) ? '*' : ''} (${schemaTypeLabel(asJson(v) ?? {})})`);
-    if (entries.length > 6) list.push(`+${entries.length - 6} more`);
-    if (list.length) bullets.push({ label: 'Fields', text: clip(list.join(', '), 180) });
-  }
   if (Array.isArray(d.enum) && d.enum.length) {
-    bullets.push({ label: 'Values', text: clip(d.enum.map((v) => String(v)).join(', '), 150) });
+    bullets.push({ label: 'Values', text: clip(d.enum.map((v) => String(v)).join(', '), 200) });
   }
   if (d.additionalProperties === false) {
     bullets.push({ label: 'Strict', text: 'Rejects unknown fields (additionalProperties: false)' });
   }
-  return bullets.slice(0, 3);
+  return bullets;
 }
 
-function schemaDefSide(name: string, d: Json): FocusSide {
-  const props = asJson(d.properties);
-  const propCount = props ? Object.keys(props).length : 0;
+function schemaDefSide(doc: Json, name: string, d: Json): FocusSide {
+  const rows = fields(doc, d, `#/$defs/${name}`);
   const badges: Array<{ label: string; tone?: SummaryTone }> = [{ label: schemaTypeLabel(d), tone: 'info' }];
-  if (propCount > 0) badges.push({ label: `${propCount} field${propCount === 1 ? '' : 's'}`, tone: 'neutral' });
+  const topCount = rows.filter((r) => r.depth === 0).length;
+  if (topCount > 0) badges.push({ label: `${topCount} field${topCount === 1 ? '' : 's'}`, tone: 'neutral' });
   const desc = strOf(d.description);
   const bullets = schemaDefBullets(d);
   return {
     heading: name,
     monoHeading: true,
     badges,
-    lead: desc ? clip(desc, 260) : bullets.length === 0 ? clip(JSON.stringify(d), 260) : undefined,
-    bullets,
+    lead: desc ? clip(desc, 260) : rows.length === 0 && bullets.length === 0 ? clip(JSON.stringify(d), 260) : undefined,
+    sections: rows.length ? [{ title: 'Fields', fields: rows }] : undefined,
+    bullets: bullets.length ? bullets : undefined,
   };
 }
 
@@ -398,43 +448,8 @@ function matchJsonSchemaDef(a: ContractSpec | undefined, b: ContractSpec | undef
     topic: `Schema: ${clip(best.nameA, 36)}`,
     compareHint: 'Same schema — compare field names, types & constraints',
     hasFocus: true,
-    sideA: schemaDefSide(best.nameA, best.dA),
-    sideB: schemaDefSide(best.nameB, best.dB),
-  };
-}
-
-function contractSurfaceItems(spec: ContractSpec | undefined): string[] {
-  if (!spec) return [];
-  if (spec.kind === 'rest' && typeof spec.document === 'object' && spec.document !== null) {
-    return operations(spec.document as Json).map((o) => `${o.method} ${o.path}`);
-  }
-  if (spec.kind === 'typescript' && typeof spec.document === 'string') {
-    return [...extractTsDecls(spec.document).keys()];
-  }
-  if (spec.kind === 'json-schema') return [...schemaEntries(spec.document).keys()];
-  return [];
-}
-
-function contractOverviewSide(spec: ContractSpec | undefined): FocusSide {
-  const surface = contractSurfaceItems(spec);
-  const choices = safeChoices(spec);
-  const guarantees = Array.isArray(spec?.intent?.guarantees)
-    ? spec.intent.guarantees.map((g) => (typeof g === 'string' || (g && typeof g === 'object' && 'text' in g) ? factText(g) : '')).filter(Boolean)
-    : [];
-  const badges: Array<{ label: string; tone?: SummaryTone }> = [];
-  if (spec?.kind) badges.push({ label: spec.kind, tone: 'info' });
-  const unit = spec?.kind === 'rest' ? 'endpoint' : spec?.kind === 'typescript' ? 'type' : 'schema';
-  if (surface.length) badges.push({ label: `${surface.length} ${unit}${surface.length === 1 ? '' : 's'}`, tone: 'neutral' });
-  if (choices.length) badges.push({ label: `${choices.length} choice${choices.length === 1 ? '' : 's'}`, tone: 'neutral' });
-  const bullets: FocusBullet[] = [];
-  if (surface.length) bullets.push({ label: 'Defines', text: clip(surface.slice(0, 6).join(', '), 170) });
-  if (guarantees.length) bullets.push({ label: 'Guarantees', text: clip(guarantees.slice(0, 2).join('; '), 190) });
-  if (choices[0]) bullets.push({ label: 'Key choice', text: clip(choices[0].decision, 170), tone: 'accent' });
-  return {
-    heading: strOf(spec?.title) || 'Contract',
-    badges,
-    lead: clip(strOf((spec?.intent as Record<string, unknown> | undefined)?.purpose), 280) || undefined,
-    bullets,
+    sideA: schemaDefSide((asJson(a.document) ?? {}), best.nameA, best.dA),
+    sideB: schemaDefSide((asJson(b.document) ?? {}), best.nameB, best.dB),
   };
 }
 
@@ -451,17 +466,7 @@ function focusContract(a: ContractSpec | undefined, b: ContractSpec | undefined)
   const sharedChoice = pickSharedTopic('Design choice', choicesA, choicesB, 'Same contract decision — compare clarity & trade-offs', true);
   if (sharedChoice) return sharedChoice;
 
-  const pA = strOf((a?.intent as Record<string, unknown> | undefined)?.purpose);
-  const pB = strOf((b?.intent as Record<string, unknown> | undefined)?.purpose);
-  if (pA && pB && pA !== pB) {
-    return {
-      topic: 'Contract overview',
-      compareHint: 'Same contract — compare scope, structure & key design choices',
-      hasFocus: true,
-      sideA: contractOverviewSide(a),
-      sideB: contractOverviewSide(b),
-    };
-  }
+  // Fall back to the full interactive contract card rather than a vague high-level summary.
   return FULL_ONLY;
 }
 
@@ -908,6 +913,12 @@ function focusSharedMarkdownSection(textA: string, textB: string): ArenaFocus | 
 }
 
 function focusMarkdown(textA: string, textB: string): ArenaFocus {
+  const trimA = textA.trimStart();
+  const trimB = textB.trimStart();
+  // Never slice raw JSON blobs into markdown "Opening takeaway" cards.
+  if (trimA.startsWith('{') || trimA.startsWith('[') || trimB.startsWith('{') || trimB.startsWith('[')) {
+    return FULL_ONLY;
+  }
   if (Math.max(textA.length, textB.length) <= 520) return FULL_ONLY;
   const shared = focusSharedMarkdownSection(textA, textB);
   if (shared) return shared;
@@ -943,10 +954,10 @@ export function extractArenaFocus(artifactA: BlindArtifact, artifactB: BlindArti
     return FULL_ONLY;
   }
   try {
-    const textA = artifactA.content ?? '';
-    const textB = artifactB.content ?? '';
-    const kind = inferArtifactKind(textA, artifactA.artifactKind) ?? inferArtifactKind(textB, artifactB.artifactKind);
-    return focusByKind(kind, textA, textB) ?? focusMarkdown(textA, textB);
+    const a = unwrapArtifactPayload(artifactA.content ?? '', artifactA.artifactKind);
+    const b = unwrapArtifactPayload(artifactB.content ?? '', artifactB.artifactKind);
+    const kind = inferArtifactKind(a.text, a.kind) ?? inferArtifactKind(b.text, b.kind);
+    return focusByKind(kind, a.text, b.text) ?? focusMarkdown(a.text, b.text);
   } catch {
     return FULL_ONLY;
   }

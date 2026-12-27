@@ -520,24 +520,89 @@ describe('Eval Arena, Taste Profile, 3-Pillar Leaderboard & Baseline Refresh UI'
     expect(schemaFocus.topic).toBe('Schema: quack.artifacts');
     expect(schemaFocus.compareHint).toMatch(/field names/i);
     expect(schemaFocus.sideA?.monoHeading).toBe(true);
-    expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('version* (integer)') && b.text.includes('+1 more'))).toBe(true);
+    expect(schemaFocus.sideA?.sections?.some((s) => s.title === 'Fields' && s.fields?.some((f) => f.name === 'version' && f.required && f.type === 'integer'))).toBe(true);
     expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Values' && b.text.includes('v1, v2'))).toBe(true);
     expect(schemaFocus.sideA?.bullets?.some((b) => b.label === 'Strict')).toBe(true);
-    expect(schemaFocus.sideB?.bullets?.some((b) => b.label === 'Fields' && b.text.includes('byKind* (object)'))).toBe(true);
+    expect(schemaFocus.sideB?.sections?.some((s) => s.title === 'Fields' && s.fields?.some((f) => f.name === 'byKind' && f.required))).toBe(true);
 
-    // Contract overview fallback (cross-kind rest vs typescript) surfaces badges, defines, guarantees, and key choice.
-    const overviewFocus = extractArenaFocus(
+    // Cross-kind contracts without a concrete shared endpoint/type/schema fall back to full interactive contract cards (not vague high-level summaries).
+    const crossKindFocus = extractArenaFocus(
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: restGoalA },
       { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ kind: 'typescript', title: 'Socket TS', version: 1, intent: { purpose: 'Typed live frames', nonGoals: [], audience: 'web', consumers: [], guarantees: ['Ordered seq'] }, document: 'export type Frame = { seq: number };', choices: [{ id: 'c1', pointer: '', decision: 'Use discriminated union', why: [] }] }) },
     );
-    expect(overviewFocus.hasFocus).toBe(true);
-    expect(overviewFocus.topic).toBe('Contract overview');
-    expect(overviewFocus.sideA?.monoHeading).toBeFalsy();
-    expect(overviewFocus.sideB?.badges?.some((b) => b.label === 'typescript')).toBe(true);
-    expect(overviewFocus.sideB?.badges?.some((b) => b.label === '1 type')).toBe(true);
-    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Defines' && b.text.includes('Frame'))).toBe(true);
-    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Guarantees' && b.text.includes('Ordered seq'))).toBe(true);
-    expect(overviewFocus.sideB?.bullets?.some((b) => b.label === 'Key choice' && b.text.includes('discriminated union'))).toBe(true);
+    expect(crossKindFocus.hasFocus).toBe(false);
+
+    // JSON-encoded GitHub review deliveries ({ commitId, event, body, comments }) normalize to github.review instead of leaking raw JSON.
+    const ghDeliveryA = JSON.stringify({
+      commitId: '91a1f0683697d7aeca819e1387922b3e7096a10',
+      event: 'APPROVE',
+      body: 'The fix does exactly what the description promises: `treeNames` degrades only on ENOENT.\n\n1 nit inline.\n\n<details><summary>What I checked</summary>\nVerified locally.\n</details>',
+      comments: [{ path: 'pr.cjs', line: 42, body: '**nit**: consider naming the helper `readTreeNames` for clarity.' }],
+    });
+    const ghDeliveryB = JSON.stringify({
+      commitId: '91a1f0683697d7aeca819e1387922b3e7096a10',
+      event: 'APPROVE',
+      body: '`treeNames` now degrades only on ENOENT and rethrows all other fs errors.\n\n<details><summary>What I checked</summary>\nRead both files.\n</details>',
+      comments: [{ path: 'pr.cjs', line: 44, body: '**nit**: `readTreeNames` would better describe what this helper returns.' }],
+    });
+    const ghFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghDeliveryA },
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghDeliveryB },
+    );
+    expect(ghFocus.hasFocus).toBe(true);
+    expect(ghFocus.topic).toBe('Finding: pr.cjs:42');
+    expect(ghFocus.sideA?.markdown).not.toContain('commitId');
+    expect(ghFocus.sideB?.markdown).not.toContain('commitId');
+
+    // Bold **Not anchored to a diff line** and **Approach & scope** blocks normalize into Findings/Approach rather than staying in Takeaway.
+    const ghUnanchoredA = JSON.stringify({
+      commitId: 'abc123',
+      event: 'REQUEST_CHANGES',
+      body: 'Summary A.\n\n**Approach & scope**\n- **suggestion**: split the handler.\n\n**Not anchored to a diff line**\n- **blocking (defect)** (`src/a.ts:90`): missing guard before write.',
+      comments: [],
+    });
+    const ghUnanchoredB = JSON.stringify({
+      commitId: 'abc123',
+      event: 'REQUEST_CHANGES',
+      body: 'Summary B.\n\n**Not anchored to a diff line**\n- **blocking (defect)** (`src/a.ts:91`): check bounds before writing to store.',
+      comments: [],
+    });
+    const unanchoredFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghUnanchoredA },
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: ghUnanchoredB },
+    );
+    expect(unanchoredFocus.hasFocus).toBe(true);
+    expect(unanchoredFocus.topic).toBe('Finding: src/a.ts:90');
+
+    // TypeScript declaration slicing captures adjacent JSDoc without swallowing file headers or intervening helpers.
+    const tsHeaderA = JSON.stringify({
+      kind: 'typescript', title: 'TS A', version: 1,
+      intent: { purpose: 'Types', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: '/** File header */\nconst helper = 1;\n\n/** Live frame */\nexport type Frame = { seq: number; kind: "a" };',
+      choices: [],
+    });
+    const tsHeaderB = JSON.stringify({
+      kind: 'typescript', title: 'TS B', version: 1,
+      intent: { purpose: 'Types', nonGoals: [], audience: 'web', consumers: [], guarantees: [] },
+      document: '/** Same-line doc */ export type Frame = { seq: number; kind: "b"; ts: string };',
+      choices: [],
+    });
+    const tsDocFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: tsHeaderA },
+      { kind: 'text', artifactKind: 'contract.spec', renderModality: 'text', previewUrl: null, sourceUrl: null, content: tsHeaderB },
+    );
+    expect(tsDocFocus.hasFocus).toBe(true);
+    expect(tsDocFocus.sideA?.markdown).toContain('/** Live frame */');
+    expect(tsDocFocus.sideA?.markdown).not.toContain('File header');
+    expect(tsDocFocus.sideA?.markdown).not.toContain('helper');
+    expect(tsDocFocus.sideB?.markdown).toContain('/** Same-line doc */');
+
+    // Arbitrary raw JSON blobs must NEVER fall into markdown "Opening takeaway" slices.
+    const rawJsonFocus = extractArenaFocus(
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ foo: 'a'.repeat(600) }) },
+      { kind: 'text', artifactKind: null, renderModality: 'text', previewUrl: null, sourceUrl: null, content: JSON.stringify({ foo: 'b'.repeat(600) }) },
+    );
+    expect(rawJsonFocus.hasFocus).toBe(false);
 
     // Serve contract.spec pair from /arena/next.
     const prevFetch = fetchMock.getMockImplementation()!;
