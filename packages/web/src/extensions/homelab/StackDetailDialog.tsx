@@ -1,7 +1,7 @@
 import { useId, useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { Alert, Badge, Button, IconButton, Textarea } from '../../ui/index.ts';
+import { Alert, Badge, Button, Field, IconButton, Textarea } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getHomelabStack, pullHomelabStack, updateHomelabStack, type HomelabStackDetail } from './api.ts';
 import { stateTone } from './formatters.tsx';
@@ -45,6 +45,10 @@ function EnvironmentKeys({ keys }: { keys: readonly string[] }) {
   );
 }
 
+function parseSkipServices(raw: string): string[] {
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
 function StackDetailEditor({ initial, onClose, onSaved, onActionDone }: {
   initial: HomelabStackDetail;
   onClose: () => void;
@@ -55,18 +59,22 @@ function StackDetailEditor({ initial, onClose, onSaved, onActionDone }: {
   const [fileContents, setFileContents] = useState(initial.fileContents);
   const [autoUpdate, setAutoUpdate] = useState(initial.autoUpdate);
   const [pollForUpdates, setPollForUpdates] = useState(initial.pollForUpdates);
+  const [skipText, setSkipText] = useState(initial.autoUpdateSkipServices.join(', '));
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [pulling, setPulling] = useState(false);
 
-  const dirty = fileContents !== saved.fileContents || autoUpdate !== saved.autoUpdate || pollForUpdates !== saved.pollForUpdates;
+  const skipServices = parseSkipServices(skipText);
+  const skipChanged = skipServices.join('\n') !== saved.autoUpdateSkipServices.join('\n');
+  const dirty = fileContents !== saved.fileContents || autoUpdate !== saved.autoUpdate || pollForUpdates !== saved.pollForUpdates || skipChanged;
 
   const handleSave = async () => {
     setSaving(true);
     setError('');
     try {
-      const updated = await updateHomelabStack(saved.id, { fileContents, autoUpdate, pollForUpdates });
+      const updated = await updateHomelabStack(saved.id, { fileContents, autoUpdate, pollForUpdates, autoUpdateSkipServices: skipServices });
       setSaved(updated);
+      setSkipText(updated.autoUpdateSkipServices.join(', '));
       onSaved(updated);
     } catch (err) {
       setError(errMsg(err));
@@ -115,6 +123,12 @@ function StackDetailEditor({ initial, onClose, onSaved, onActionDone }: {
             <span>Poll for updates</span>
           </label>
         </div>
+        <Field
+          label="Skip auto-update services"
+          value={skipText}
+          onChange={(e) => setSkipText(e.target.value)}
+          placeholder="e.g. gluetun, postgres"
+        />
         <Textarea
           label="Compose file"
           grow={false}

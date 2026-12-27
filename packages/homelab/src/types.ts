@@ -61,11 +61,8 @@ export type KomodoStackDetailRaw = {
     ignore_services?: string[];
   } | null;
   info?: {
-    server_id?: string;
-    server_name?: string;
-    state?: string;
-    status?: string | null;
-    services?: KomodoStackServiceRaw[];
+    missing_files?: string[];
+    latest_services?: Array<{ service_name?: string; image?: string }>;
   } | null;
 };
 
@@ -80,7 +77,7 @@ export type KomodoContainerRaw = {
   health?: string | null;
   compose_project?: string | null;
   stats?: {
-    cpu_perc?: number | null;
+    cpu_perc?: number | string | null;
     mem_usage?: string | null;
   } | null;
 };

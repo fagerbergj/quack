@@ -39,7 +39,7 @@ export type KomodoClient = {
   listContainers: (server: string) => Promise<HomelabContainer[]>;
   getContainerLog: (server: string, container: string, tail: number) => Promise<HomelabContainerLogs>;
   listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
-  checkStackForUpdate: (stack: string) => Promise<HomelabStackCheckResult>;
+  checkStackForUpdate: (stack: string, opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabStackCheckResult>;
   deployStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
   pullStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
   restartStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
@@ -135,17 +135,21 @@ function normalizeStack(raw: KomodoStackListItemRaw): HomelabStack {
   };
 }
 
-function normalizeStackDetail(raw: KomodoStackDetailRaw): HomelabStackDetail {
+function normalizeStackDetail(raw: KomodoStackDetailRaw, summary?: HomelabStack): HomelabStackDetail {
   const cfg = raw.config ?? undefined;
-  const info = raw.info ?? undefined;
-  const services = normalizeServices(info?.services);
+  const fallbackServices: HomelabStackService[] = (raw.info?.latest_services ?? []).map((s) => ({
+    service: s.service_name ?? '',
+    image: s.image ?? '',
+    updateAvailable: false,
+  }));
+  const services = summary ? summary.services : fallbackServices;
   return {
     id: extractId(raw),
     name: raw.name ?? '',
-    serverId: info?.server_id ?? cfg?.server_id ?? '',
-    serverName: info?.server_name ?? '',
-    state: (info?.state ?? 'unknown').toLowerCase(),
-    status: info?.status ?? '',
+    serverId: summary?.serverId || cfg?.server_id || '',
+    serverName: summary?.serverName ?? '',
+    state: summary?.state ?? 'unknown',
+    status: summary?.status ?? '',
     services,
     updatesAvailable: countUpdates(services),
     description: raw.description ?? '',
@@ -163,11 +167,21 @@ function trimmedString(raw: unknown): string | undefined {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
 }
 
+function parsePercent(raw: number | string | null | undefined): number | undefined {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : undefined;
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.trim().replace(/%$/, '').trim();
+  if (!cleaned) return undefined;
+  const value = Number(cleaned);
+  return Number.isFinite(value) ? value : undefined;
+}
+
 function normalizeContainer(raw: KomodoContainerRaw, fallbackServer: string): HomelabContainer {
-  const health = trimmedString(raw.health)?.toLowerCase();
+  const rawHealth = trimmedString(raw.health)?.toLowerCase();
+  const health = rawHealth && rawHealth !== 'none' ? rawHealth : undefined;
   const composeProject = trimmedString(raw.compose_project);
   const memUsage = trimmedString(raw.stats?.mem_usage);
-  const cpuPerc = typeof raw.stats?.cpu_perc === 'number' ? raw.stats.cpu_perc : undefined;
+  const cpuPerc = parsePercent(raw.stats?.cpu_perc);
   return {
     serverId: raw.server_id ?? '',
     serverName: raw.server_name ?? fallbackServer,
@@ -251,12 +265,30 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
   const stackExec = async (action: string, stack: string, services?: string[]) =>
     normalizeActionResult(await call<KomodoUpdateRaw>('execute', action, { stack, ...(services?.length ? { services } : {}) }), action);
 
+  const listStacks = async (): Promise<HomelabStack[]> =>
+    (await call<KomodoStackListItemRaw[]>('read', 'ListStacks', { page: 0, limit: 0 }))
+      .map(normalizeStack)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const matchSummary = (stacks: readonly HomelabStack[], raw: KomodoStackDetailRaw): HomelabStack | undefined => {
+    const id = extractId(raw);
+    const name = raw.name ?? '';
+    return stacks.find((s) => (id && s.id === id) || (name && s.name === name));
+  };
+
   return {
     baseUrl,
-    listServers: async () => (await call<KomodoServerRaw[]>('read', 'ListServers', {})).map(normalizeServer),
-    listStacks: async () => (await call<KomodoStackListItemRaw[]>('read', 'ListStacks', {})).map(normalizeStack).sort((a, b) => a.name.localeCompare(b.name)),
-    getStack: async (stack) => normalizeStackDetail(await call<KomodoStackDetailRaw>('read', 'GetStack', { stack })),
-    updateStack: async (id, patch) => normalizeStackDetail(await call<KomodoStackDetailRaw>('write', 'UpdateStack', { id, config: mapPatchToKomodoConfig(patch) })),
+    listServers: async () => (await call<KomodoServerRaw[]>('read', 'ListServers', { page: 0, limit: 0 })).map(normalizeServer),
+    listStacks,
+    getStack: async (stack) => {
+      const [raw, stacks] = await Promise.all([call<KomodoStackDetailRaw>('read', 'GetStack', { stack }), listStacks()]);
+      return normalizeStackDetail(raw, matchSummary(stacks, raw));
+    },
+    updateStack: async (id, patch) => {
+      const raw = await call<KomodoStackDetailRaw>('write', 'UpdateStack', { id, config: mapPatchToKomodoConfig(patch) });
+      const stacks = await listStacks();
+      return normalizeStackDetail(raw, matchSummary(stacks, raw));
+    },
     listContainers: async (server) =>
       (await call<KomodoContainerRaw[]>('read', 'ListContainers', { server }))
         .map((c) => normalizeContainer(c, server))
@@ -280,8 +312,11 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
       }));
       return { updates, nextPage: typeof raw.next_page === 'number' ? raw.next_page : null };
     },
-    checkStackForUpdate: async (stack) => {
-      const raw = await call<KomodoCheckUpdateRaw>('write', 'CheckStackForUpdate', { stack });
+    checkStackForUpdate: async (stack, opts) => {
+      const raw = await call<KomodoCheckUpdateRaw>('write', 'CheckStackForUpdate', {
+        stack,
+        ...(opts?.skipAutoUpdate ? { skip_auto_update: true } : {}),
+      });
       const services = normalizeServices(raw.services);
       return { stack: raw.stack ?? stack, services, updatesAvailable: countUpdates(services) };
     },

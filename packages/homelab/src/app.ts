@@ -109,7 +109,7 @@ async function handleStackRoute(service: HomelabService, pathname: string, metho
   const checkMatch = /^\/stacks\/([^/]+)\/check-updates$/.exec(pathname);
   if (checkMatch) {
     if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
-    http.send(res, 200, await service.checkStackUpdates(decodeSegment(checkMatch[1]!, 'stack id')));
+    http.send(res, 200, await service.checkStackUpdates(decodeSegment(checkMatch[1]!, 'stack id'), { skipAutoUpdate: true }));
     return true;
   }
   const actionMatch = /^\/stacks\/([^/]+)\/(deploy|pull|restart)$/.exec(pathname);
@@ -152,7 +152,7 @@ async function handleTopLevelRoute(service: HomelabService, url: URL, method: st
   }
   if (url.pathname === '/check-updates') {
     if (method !== 'POST') { methodNotAllowed(res, 'POST'); return true; }
-    http.send(res, 200, await service.checkAllUpdates());
+    http.send(res, 200, await service.checkAllUpdates({ skipAutoUpdate: true }));
     return true;
   }
   if (url.pathname === '/updates') {
@@ -205,7 +205,7 @@ export function createHomelabApp(
   async function invokeAction(name: string): Promise<TriggerActionResult> {
     try {
       if (name === 'check_updates') {
-        const result = await service.checkAllUpdates();
+        const result = await service.checkAllUpdates({ skipAutoUpdate: false });
         return { ok: true, status: 200, data: result as unknown as Record<string, unknown> };
       }
       if (name === 'backup_db') {

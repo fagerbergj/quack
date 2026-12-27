@@ -29,6 +29,7 @@ const UPDATES_SCHEMA = obj({
 }, { open: true }) as unknown as Record<string, unknown>;
 const CHECK_UPDATES_SCHEMA = obj({
   stack: opt(str({ minLength: 1, description: 'Optional stack ID or name; omit to check all stacks' })),
+  skip_auto_update: opt(bool({ description: 'Check without triggering Komodo auto-update redeploys (default true)' })),
 }, { open: true }) as unknown as Record<string, unknown>;
 const CONTAINER_ACTION_SCHEMA = obj({
   container: str({ minLength: 1, description: 'Container name or ID' }),
@@ -173,7 +174,8 @@ export function homelabMcpTools(service: HomelabService): McpToolDef[] {
       ...HOMELAB_TOOL_INFOS[5]!,
       execute: async (args) => {
         const stack = optString(args, 'stack');
-        return jsonText(stack ? await service.checkStackUpdates(stack) : await service.checkAllUpdates());
+        const opts = { skipAutoUpdate: args.skip_auto_update !== false };
+        return jsonText(stack ? await service.checkStackUpdates(stack, opts) : await service.checkAllUpdates(opts));
       },
     },
     { ...HOMELAB_TOOL_INFOS[6]!, execute: execStackAction('deploy') },

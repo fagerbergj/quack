@@ -20,8 +20,7 @@ const HOMELAB_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
     description: 'Default Komodo server name used when a container request omits a server.',
     kind: 'string',
     section: 'essential',
-    default: 'jason-server',
-    placeholder: 'jason-server',
+    placeholder: 'my-server',
     aliases: ['komodo server', 'docker host'],
   },
   {

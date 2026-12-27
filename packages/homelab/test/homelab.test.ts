@@ -87,11 +87,8 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
         ignore_services: ['init'],
       },
       info: {
-        server_id: 'srv-1',
-        server_name: 'jason-server',
-        state: 'running',
-        status: 'Up 3 days',
-        services: [{ service: 'radarr', image: 'lscr.io/linuxserver/radarr:latest', update_available: true }],
+        missing_files: [],
+        latest_services: [{ service_name: 'radarr', image: 'lscr.io/linuxserver/radarr:latest' }],
       },
     }),
     '/read/ListContainers': (body) => {
@@ -119,7 +116,7 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
           status: 'Up 3 days (healthy)',
           health: 'healthy',
           compose_project: 'arr-proj',
-          stats: { cpu_perc: 0.8, mem_usage: '150MiB / 64GiB' },
+          stats: { cpu_perc: '0.80%', mem_usage: '150MiB / 64GiB' },
         },
         {
           server_id: 'srv-1',
@@ -129,6 +126,7 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
           image: 'plexinc/pms-docker:latest',
           state: 'exited',
           status: 'Exited (0) 2 hours ago',
+          health: 'none',
           compose_project: 'plex-proj',
         },
       ]);
@@ -174,7 +172,7 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
           auto_update_skip_services: cfg.auto_update_skip_services ?? [],
           ignore_services: [],
         },
-        info: { server_id: 'srv-1', server_name: 'jason-server', state: 'running', status: 'Up', services: [] },
+        info: { missing_files: [], latest_services: [] },
       });
     },
     '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-deploy-1' }, operation: 'DeployStack', status: 'Complete', success: true }),
@@ -272,7 +270,7 @@ describe('@quack/homelab', () => {
       komodoUrl: string;
       servers: Array<{ name: string; cpuPerc?: number }>;
       stacks: Array<{ name: string; updatesAvailable: number }>;
-      containers: Array<{ name: string; state: string; health?: string }>;
+      containers: Array<{ name: string; state: string; health?: string; cpuPerc?: number }>;
       counts: Record<string, number>;
     }>('/overview');
 
@@ -282,16 +280,21 @@ describe('@quack/homelab', () => {
     assert.deepEqual(res.json.servers.map((s) => s.name), ['backup-node', 'jason-server']);
     assert.deepEqual(res.json.stacks.map((s) => s.name), ['arr', 'plex']);
     assert.deepEqual(res.json.containers.map((c) => c.name), ['plex', 'radarr', 'sonarr']);
+    assert.equal(res.json.containers.find((c) => c.name === 'radarr')?.cpuPerc, 0.8);
+    assert.equal(res.json.containers.find((c) => c.name === 'sonarr')?.cpuPerc, 1.5);
+    assert.equal(res.json.containers.find((c) => c.name === 'plex')?.health, undefined);
     assert.deepEqual(res.json.counts, {
       stacksTotal: 2,
       stacksRunning: 1,
-      stacksUnhealthy: 1,
+      stacksUnhealthy: 0,
       updatesAvailable: 1,
       containersTotal: 3,
       containersRunning: 2,
-      containersUnhealthy: 2,
+      containersUnhealthy: 1,
     });
 
+    assert.deepEqual(calls.find((c) => c.path === '/read/ListServers')?.body, { page: 0, limit: 0 });
+    assert.deepEqual(calls.find((c) => c.path === '/read/ListStacks')?.body, { page: 0, limit: 0 });
     const listContainersCall = calls.find((c) => c.path === '/read/ListContainers');
     assert.deepEqual(listContainersCall?.body, { server: 'jason-server' });
     assert.equal(listContainersCall?.headers.get('x-api-key'), 'k');
@@ -305,14 +308,28 @@ describe('@quack/homelab', () => {
     );
 
     const { client, calls } = makeHarness();
-    const detail = await client.get<{ id: string; environmentKeys: string[]; autoUpdate: boolean }>('/stacks/stk-1');
+    const detail = await client.get<{
+      id: string;
+      serverName: string;
+      state: string;
+      status: string;
+      services: Array<{ service: string; updateAvailable: boolean }>;
+      updatesAvailable: number;
+      environmentKeys: string[];
+      autoUpdate: boolean;
+    }>('/stacks/stk-1');
     assert.equal(detail.status, 200);
     assert.equal(detail.json.id, 'stk-1');
+    assert.equal(detail.json.serverName, 'jason-server');
+    assert.equal(detail.json.state, 'running');
+    assert.equal(detail.json.status, 'Up 3 days');
+    assert.equal(detail.json.services.length, 2);
+    assert.equal(detail.json.updatesAvailable, 1);
     assert.deepEqual(detail.json.environmentKeys, ['DB_PASSWORD', 'API_TOKEN', 'EMPTY_KEY']);
     assert.equal(detail.text.includes(SECRET_VALUE), false);
     assert.equal(detail.text.includes(SECOND_SECRET), false);
 
-    const patched = await client.patch<{ autoUpdate: boolean; environmentKeys: string[] }>('/stacks/stk-1', {
+    const patched = await client.patch<{ autoUpdate: boolean; state: string; serverName: string; environmentKeys: string[] }>('/stacks/stk-1', {
       fileContents: 'services:\n  radarr:\n    image: test\n',
       autoUpdate: false,
       pollForUpdates: true,
@@ -320,6 +337,8 @@ describe('@quack/homelab', () => {
     });
     assert.equal(patched.status, 200);
     assert.equal(patched.json.autoUpdate, false);
+    assert.equal(patched.json.state, 'running');
+    assert.equal(patched.json.serverName, 'jason-server');
     assert.deepEqual(patched.json.environmentKeys, ['SECRET_KEY']);
     assert.equal(patched.text.includes(SECRET_VALUE), false);
 
@@ -341,6 +360,7 @@ describe('@quack/homelab', () => {
     const checkOne = await client.post<{ stack: string; updatesAvailable: number }>('/stacks/stk-1/check-updates');
     assert.equal(checkOne.status, 200);
     assert.equal(checkOne.json.updatesAvailable, 1);
+    assert.deepEqual(calls.find((c) => c.path === '/write/CheckStackForUpdate')?.body, { stack: 'stk-1', skip_auto_update: true });
 
     const deploy = await client.post<{ ok: boolean; updateId: string }>('/stacks/stk-1/deploy', { services: ['radarr'] });
     assert.equal(deploy.status, 200);
@@ -415,12 +435,15 @@ describe('@quack/homelab', () => {
   });
 
   it('executes trigger actions check_updates and backup_db and rejects unknown actions', async () => {
-    const { app, events } = makeHarness();
+    const { app, calls, events } = makeHarness();
 
     const checkRes = await app.invokeAction!('check_updates', {}, { trust: 'private' });
     assert.equal(checkRes.ok, true);
     assert.equal(checkRes.data?.updatesAvailable, 1);
     assert.equal(events.some((e) => e.type === 'homelab.updates.available'), true);
+    const checkCalls = calls.filter((c) => c.path === '/write/CheckStackForUpdate');
+    assert.equal(checkCalls.length, 2);
+    assert.equal(checkCalls.every((c) => c.body.skip_auto_update === undefined), true);
 
     const backupRes = await app.invokeAction!('backup_db', {}, { trust: 'private' });
     assert.equal(backupRes.ok, true);
@@ -546,5 +569,9 @@ describe('@quack/homelab', () => {
     // 502 Bad Gateway (Komodo 5xx + network outage)
     assert.equal((await client.get('/stacks/broken')).status, 502);
     assert.equal((await client.post('/backup')).status, 502);
+
+    // 503 when no server is available and defaultServer is unset
+    const emptyServers = makeHarness({ overrides: { '/read/ListServers': () => jsonRes([]) } });
+    assert.equal((await emptyServers.client.get('/containers/radarr/logs')).status, 503);
   });
 });

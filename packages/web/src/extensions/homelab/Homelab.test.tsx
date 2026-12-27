@@ -203,6 +203,8 @@ describe('HomelabPage', () => {
 
     const editor = within(dialog).getByLabelText('Compose file');
     fireEvent.change(editor, { target: { value: 'services:\n  plex:\n    image: lscr.io/linuxserver/plex:1.41\n' } });
+    const skipInput = within(dialog).getByLabelText('Skip auto-update services');
+    fireEvent.change(skipInput, { target: { value: 'gluetun, postgres' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(screen.getByText('Saved media.')).toBeInTheDocument());
@@ -212,6 +214,7 @@ describe('HomelabPage', () => {
       fileContents: 'services:\n  plex:\n    image: lscr.io/linuxserver/plex:1.41\n',
       autoUpdate: true,
       pollForUpdates: true,
+      autoUpdateSkipServices: ['gluetun', 'postgres'],
     });
   });
 
