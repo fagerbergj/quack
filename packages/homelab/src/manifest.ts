@@ -1,5 +1,6 @@
 import { deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from '@quack/sdk';
 import { createHomelabApp } from './app.ts';
+import { HOMELAB_DIGEST_KIND } from './digest.ts';
 import { homelabSettingsProblems } from './service.ts';
 import { homelabSessionExtensions } from './tools.ts';
 
@@ -71,6 +72,12 @@ export const manifest: ExtensionManifest = {
       type: 'homelab.stack.deployed',
       description: 'A Komodo Docker Compose stack was deployed.',
       fields: ['stack', 'services', 'updateId', 'status', 'success'],
+    },
+  ],
+  artifactNotifications: [
+    {
+      kind: HOMELAB_DIGEST_KIND,
+      label: () => 'Homelab Update Digest',
     },
   ],
   pages: [

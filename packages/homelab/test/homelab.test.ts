@@ -4,9 +4,11 @@ import { createMcpClient, inProcessFetch, type DomainEvent } from '@quack/sdk';
 import { appClient, jsonRes, makeAppContext } from '@quack/sdk/testing';
 import {
   createHomelabApp,
+  HOMELAB_DIGEST_KIND,
   HOMELAB_TOOL_INFOS,
   homelabSessionExtensions,
   homelabSettingsProblems,
+  homelabUpdateDigestKind,
   manifest,
   parseEnvironmentKeys,
   UNCONFIGURED_MESSAGE,
@@ -454,13 +456,13 @@ describe('@quack/homelab', () => {
     assert.equal(unknownRes.status, 404);
   });
 
-  it('exposes all 11 MCP tools with secret masking, filtering, mutations, and readOnly vs mutation gating', async () => {
+  it('exposes all 12 MCP tools with secret masking, policy-enforced safe updates, and mutation gating', async () => {
     const { mcp, calls, events } = makeHarness();
     const init = await mcp.initialize();
     assert.equal(init.serverInfo.name, 'quack-homelab');
 
     const listed = await mcp.listTools();
-    assert.equal(listed.length, 11);
+    assert.equal(listed.length, 12);
     assert.deepEqual(listed.map((t) => t.name), HOMELAB_TOOL_INFOS.map((t) => t.name));
 
     const overviewRes = await mcp.callTool('homelab_overview', {});
@@ -494,6 +496,17 @@ describe('@quack/homelab', () => {
     assert.equal(checkAllRes.isError, false);
     assert.equal(events.some((e) => e.type === 'homelab.updates.available'), true);
 
+    const safeUpdateRes = await mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'], reason: 'patch bugfix release' });
+    assert.equal(safeUpdateRes.isError, false);
+    assert.equal((JSON.parse(safeUpdateRes.text) as { updateId: string }).updateId, 'upd-deploy-1');
+
+    const noPendingRes = await mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['sonarr'] });
+    assert.equal(noPendingRes.isError, true);
+    assert.match(noPendingRes.text, /does not have a pending image update/);
+
+    const unknownSvcRes = await mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['postgres'] });
+    assert.equal(unknownSvcRes.isError, true);
+
     const deployRes = await mcp.callTool('homelab_deploy_stack', { stack: 'arr', services: ['radarr'] });
     assert.equal(deployRes.isError, false);
     assert.equal(events.some((e) => e.type === 'homelab.stack.deployed'), true);
@@ -515,16 +528,64 @@ describe('@quack/homelab', () => {
     assert.equal(cfgRes.text.includes(SECRET_VALUE), false);
     assert.equal(calls.find((c) => c.path === '/write/UpdateStack')?.body.id, 'stk-2');
 
-    // Verify session gating: 5 read-only ungated, 6 mutating gated.
-    const [ext] = homelabSessionExtensions({ deferred: true });
-    const tools = (ext as { tools?: Array<{ name: string; description: string; deferred?: boolean }> }).tools ?? [];
-    assert.equal(tools.length, 11);
-    const readOnlyNames = new Set(['homelab_overview', 'homelab_get_stack', 'homelab_containers', 'homelab_container_logs', 'homelab_updates']);
+    // Verify session gating: 6 read-only + policy-enforced safe update ungated; 5 manual mutations gated.
+    const exts = homelabSessionExtensions({ deferred: true });
+    assert.equal(exts.length, 2);
+    const tools = (exts[0] as { tools?: Array<{ name: string; description: string; deferred?: boolean }> }).tools ?? [];
+    assert.equal(tools.length, 12);
+    const ungated = new Set([
+      'homelab_overview', 'homelab_get_stack', 'homelab_containers', 'homelab_container_logs',
+      'homelab_updates', 'homelab_check_updates', 'homelab_apply_safe_update',
+    ]);
     for (const tool of tools) {
       assert.equal(tool.deferred, true);
       const isGated = /Requires person approval/i.test(tool.description);
-      assert.equal(isGated, !readOnlyNames.has(tool.name), `${tool.name} gating mismatch`);
+      assert.equal(isGated, !ungated.has(tool.name), `${tool.name} gating mismatch`);
     }
+  });
+
+  it('enforces Komodo autoUpdate and skip-list policies on homelab_apply_safe_update and validates update digests', async () => {
+    const disabled = makeHarness({
+      overrides: {
+        '/read/GetStack': () => jsonRes({
+          _id: { $oid: 'stk-1' },
+          name: 'arr',
+          config: { server_id: 'srv-1', auto_update: false, auto_update_skip_services: [], ignore_services: [] },
+          info: { missing_files: [], latest_services: [] },
+        }),
+      },
+    });
+    const disabledRes = await disabled.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(disabledRes.isError, true);
+    assert.match(disabledRes.text, /auto-update disabled/);
+
+    const skipped = makeHarness({
+      overrides: {
+        '/read/GetStack': () => jsonRes({
+          _id: { $oid: 'stk-1' },
+          name: 'arr',
+          config: { server_id: 'srv-1', auto_update: true, auto_update_skip_services: ['radarr'], ignore_services: [] },
+          info: { missing_files: [], latest_services: [] },
+        }),
+      },
+    });
+    const skippedRes = await skipped.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(skippedRes.isError, true);
+    assert.match(skippedRes.text, /excluded from auto-updates/);
+
+    assert.equal(homelabUpdateDigestKind.kind, HOMELAB_DIGEST_KIND);
+    const valid = JSON.stringify({
+      title: 'Homelab Updates — 2026-12-27',
+      summary: 'Updated Sonarr and held Immich for migration review.',
+      checkedStacks: 17,
+      highlights: ['Sonarr adds faster RSS sync.'],
+      updated: [{ stack: 'torrent', service: 'sonarr', image: 'lscr.io/linuxserver/sonarr:latest', fromVersion: '4.0.10', toVersion: '4.0.11', summary: 'Patch bugfixes.', releaseUrl: 'https://github.com/Sonarr/Sonarr/releases/tag/v4.0.11' }],
+      skipped: [{ stack: 'photos', service: 'immich-server', image: 'ghcr.io/immich-app/immich-server:release', reason: 'Stateful DB migration', actionNeeded: 'Back up DB first' }],
+    });
+    assert.deepEqual(homelabUpdateDigestKind.validate!(valid), []);
+    assert.match(homelabUpdateDigestKind.summarize!(valid), /1 updated, 1 skipped/);
+    assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Empty', summary: 'None', checkedStacks: 17, updated: [], skipped: [] })).length > 0, true);
+    assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad URL', summary: 'x', checkedStacks: 1, updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd', releaseUrl: 'javascript:alert(1)' }], skipped: [] })).length > 0, true);
   });
 
   it('returns accurate 400, 404, 405, 422, and 502 error responses', async () => {

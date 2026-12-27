@@ -1,10 +1,12 @@
-import { lazy } from 'react';
-import { textArg, type Extension } from '../../extension.ts';
+import { createElement, lazy, Suspense } from 'react';
+import { lazyPick, textArg, type Extension } from '../../extension.ts';
 import { plural } from '../../format.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getHomelabOverview } from './api.ts';
+import { parseHomelabDigest } from './HomelabDigestCard.tsx';
 
 const HomelabPage = lazy(() => import('./HomelabPage.tsx').then((m) => ({ default: m.HomelabPage })));
+const HomelabDigestCard = lazyPick(() => import('./HomelabDigestCard.tsx'), 'HomelabDigestCard');
 
 const ICON = 'M4 5h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm0 8h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Zm3-5h.01M7 16h.01';
 
@@ -19,6 +21,12 @@ function useHomelabStatus() {
 }
 
 export const homelabExtension: Extension = {
+  artifact: (a) => (a.kind === 'homelab.update_digest' ? { name: 'Homelab Updates' } : undefined),
+  card: (a) => {
+    if (a.kind !== 'homelab.update_digest') return undefined;
+    const digest = parseHomelabDigest(a.content);
+    return digest && createElement(Suspense, { key: a.hash, fallback: null }, createElement(HomelabDigestCard, { a, digest }));
+  },
   nav: {
     route: 'homelab',
     label: 'Homelab',
@@ -34,6 +42,7 @@ export const homelabExtension: Extension = {
     homelab_container_logs: (a) => (textArg(a, 'container') ? `Reading logs for "${textArg(a, 'container')}"` : 'Reading container logs'),
     homelab_updates: () => 'Listing Komodo activity',
     homelab_check_updates: (a) => (textArg(a, 'stack') ? `Checking updates for "${textArg(a, 'stack')}"` : 'Checking homelab image updates'),
+    homelab_apply_safe_update: (a) => (textArg(a, 'stack') ? `Applying safe updates to "${textArg(a, 'stack')}"` : 'Applying safe homelab updates'),
     homelab_deploy_stack: (a) => (textArg(a, 'stack') ? `Deploying stack "${textArg(a, 'stack')}"` : 'Deploying Komodo stack'),
     homelab_pull_stack: (a) => (textArg(a, 'stack') ? `Pulling images for "${textArg(a, 'stack')}"` : 'Pulling stack images'),
     homelab_restart_stack: (a) => (textArg(a, 'stack') ? `Restarting stack "${textArg(a, 'stack')}"` : 'Restarting Komodo stack'),

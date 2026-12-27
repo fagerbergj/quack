@@ -28,6 +28,7 @@ export type HomelabService = {
   updateStackByNameOrId: (stack: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
   checkStackUpdates: (idOrName: string, opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabStackCheckResult>;
   checkAllUpdates: (opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabCheckUpdatesResult>;
+  applySafeUpdate: (idOrName: string, services: string[]) => Promise<HomelabActionResult>;
   runStackAction: (action: StackAction, idOrName: string, services?: string[]) => Promise<HomelabActionResult>;
   listContainers: (opts?: { server?: string; project?: string; state?: string }) => Promise<HomelabContainer[]>;
   getContainerLogs: (container: string, opts?: { server?: string; tail?: number }) => Promise<HomelabContainerLogs>;
@@ -175,6 +176,38 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
     return { checked: stacks.length, updatesAvailable, stacks: checkedStacks };
   }
 
+  async function applySafeUpdate(idOrName: string, services: string[]): Promise<HomelabActionResult> {
+    if (!services.length) {
+      throw new HttpError(422, 'At least one service name is required for applySafeUpdate.', { code: 'homelab_services_required' });
+    }
+    const client = requireClient();
+    const detail = await client.getStack(idOrName);
+    if (!detail.autoUpdate) {
+      throw new HttpError(403, `Stack "${detail.name}" has auto-update disabled in Komodo; use homelab_deploy_stack for approval.`, {
+        code: 'homelab_safe_update_disallowed',
+      });
+    }
+    const blocked = new Set([...detail.autoUpdateSkipServices, ...detail.ignoreServices]);
+    const byName = new Map(detail.services.map((s) => [s.service, s]));
+    for (const name of services) {
+      const svc = byName.get(name);
+      if (!svc) {
+        throw new HttpError(422, `Service "${name}" was not found in stack "${detail.name}".`, { code: 'homelab_service_not_found' });
+      }
+      if (blocked.has(name)) {
+        throw new HttpError(403, `Service "${name}" in stack "${detail.name}" is excluded from auto-updates; use homelab_deploy_stack for approval.`, {
+          code: 'homelab_safe_update_disallowed',
+        });
+      }
+      if (!svc.updateAvailable) {
+        throw new HttpError(409, `Service "${name}" in stack "${detail.name}" does not have a pending image update.`, {
+          code: 'homelab_no_update_available',
+        });
+      }
+    }
+    return runStackAction('deploy', detail.id || idOrName, services);
+  }
+
   async function runStackAction(action: StackAction, idOrName: string, services?: string[]): Promise<HomelabActionResult> {
     const client = requireClient();
     const result = action === 'deploy'
@@ -214,6 +247,7 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
     },
     checkStackUpdates: (idOrName, opts) => requireClient().checkStackForUpdate(idOrName, opts),
     checkAllUpdates,
+    applySafeUpdate,
     runStackAction,
     listContainers,
     getContainerLogs: async (container, opts = {}) => {

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonRes } from '../../test-harness.ts';
 import type { HomelabOverview, HomelabStackDetail, HomelabUpdatesPage } from './api.ts';
+import { HomelabDigestCard, parseHomelabDigest } from './HomelabDigestCard.tsx';
 import { HomelabPage } from './HomelabPage.tsx';
 
 afterEach(() => {
@@ -298,5 +299,35 @@ describe('HomelabPage', () => {
     expect(within(list).getByText('jason')).toBeInTheDocument();
     expect(within(list).getByText('Backup Core Database')).toBeInTheDocument();
     expect(within(list).queryByText('000000000000000000000004')).not.toBeInTheDocument();
+  });
+
+  it('renders a sealed homelab.update_digest artifact card with highlights, updated, and skipped sections', () => {
+    const raw = JSON.stringify({
+      title: 'Homelab Updates — 2026-12-27',
+      summary: 'Updated Sonarr safely and held Immich for migration review.',
+      checkedStacks: 17,
+      highlights: ['Sonarr improves RSS sync speed.'],
+      updated: [
+        { stack: 'torrent', service: 'sonarr', image: 'lscr.io/linuxserver/sonarr:latest', fromVersion: '4.0.10', toVersion: '4.0.11', summary: 'Patch release.', releaseUrl: 'https://github.com/Sonarr/Sonarr/releases/tag/v4.0.11' },
+      ],
+      skipped: [
+        { stack: 'photos', service: 'immich-server', image: 'ghcr.io/immich-app/immich-server:release', reason: 'Schema migration', actionNeeded: 'Back up Immich DB first' },
+      ],
+    });
+    const digest = parseHomelabDigest(raw)!;
+    expect(digest).toBeDefined();
+    render(
+      <HomelabDigestCard
+        a={{ kind: 'homelab.update_digest', version: 1, hash: 'h1', content: raw, sealedAt: 1_700_000_000_000, verdict: null }}
+        digest={digest}
+      />,
+    );
+    expect(screen.getByText('Homelab Updates — 2026-12-27')).toBeInTheDocument();
+    expect(screen.getByText('Sonarr improves RSS sync speed.')).toBeInTheDocument();
+    expect(screen.getByText('torrent/sonarr')).toBeInTheDocument();
+    expect(screen.getByText('4.0.10 → 4.0.11')).toBeInTheDocument();
+    expect(screen.getByText('photos/immich-server')).toBeInTheDocument();
+    expect(screen.getByText('Next: Back up Immich DB first')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Notes' })).toHaveAttribute('href', 'https://github.com/Sonarr/Sonarr/releases/tag/v4.0.11');
   });
 });
