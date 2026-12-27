@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { plural } from '../../format.ts';
-import { Button, Card, EmptyState, ListCard, Section } from '../../ui/index.ts';
-import type { NewsSummary, Run } from './api.ts';
-import { ChevronIcon, formatShortDate, formatShortTime } from './icons.tsx';
+import { Button, Card, DisclosureCard, EmptyState, IconButton, ListCard, Section } from '../../ui/index.ts';
+import type { NewsItem, NewsSummary, Run } from './api.ts';
+import { ChevronIcon, formatShortDate, formatShortTime, RefreshIcon } from './icons.tsx';
 
 const RUN_DOT: Partial<Record<Run['status'], string>> = {
   completed: 'bg-success',
@@ -16,8 +16,14 @@ function runDuration(start: string | null, end: string | null): string {
   return sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
 }
 
-export function RunsTab({ summary, runs, running, onRunNow, onOpenReport }: {
-  summary: NewsSummary | undefined; runs: Run[]; running: boolean; onRunNow: () => void; onOpenReport: (reportId: string) => void;
+export function RunsTab({ summary, runs, filteredItems, running, onRunNow, onOpenReport, onRestoreFiltered }: {
+  summary: NewsSummary | undefined;
+  runs: Run[];
+  filteredItems: NewsItem[];
+  running: boolean;
+  onRunNow: () => void;
+  onOpenReport: (reportId: string) => void;
+  onRestoreFiltered: (item: NewsItem) => void;
 }) {
   const [expanded, setExpanded] = useState<string | null>(null);
   const latest = runs[0];
@@ -102,6 +108,27 @@ export function RunsTab({ summary, runs, running, onRunNow, onOpenReport }: {
           </ListCard>
         )}
       </Section>
+
+      {filteredItems.length > 0 && (
+        <DisclosureCard
+          title="Filtered out"
+          meta={<span className="text-muted">{plural(filteredItems.length, 'item')}</span>}
+        >
+          <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
+            {filteredItems.map((f) => (
+              <li key={f.id} className="flex items-start gap-3 py-2.5 first:pt-0 last:pb-0">
+                <div className="min-w-0 flex-1">
+                  <p className="m-0 text-sm font-medium text-ink">{f.title}</p>
+                  <p className="mt-0.5 mb-0 text-xs text-muted">{f.skipRationale || 'Filtered out by curator.'}</p>
+                </div>
+                <IconButton size="sm" label={`Restore ${f.title}`} onClick={() => onRestoreFiltered(f)}>
+                  <RefreshIcon size={15} />
+                </IconButton>
+              </li>
+            ))}
+          </ul>
+        </DisclosureCard>
+      )}
     </div>
   );
 }

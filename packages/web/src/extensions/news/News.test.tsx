@@ -113,17 +113,13 @@ describe('NewsCard', () => {
 });
 
 describe('NewsPage', () => {
-  it('renders feed with merged badge, restores filtered item, tests & adds a source, updates interests, and links Automations in Runs', async () => {
+  it('renders clean feed without duplicate summary card, restores filtered item from Runs, tests & adds a source, and updates interests', async () => {
     const fetchSpy = mockNewsFetch();
     render(<NewsPage />);
 
     await waitFor(() => expect(screen.getByText('Engine 2.4.1 — faster runtime')).toBeInTheDocument());
-    expect(screen.getByText('2 sources merged')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Filtered out/i }));
-    expect(screen.getByText('Sponsored roundup #9')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Restore Sponsored roundup #9' }));
-    await waitFor(() => expect(screen.getByText(/Restored “Sponsored roundup #9”/)).toBeInTheDocument());
+    expect(screen.getByText('Codeberg +1')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Filtered out/i })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: /Sources/i }));
     expect(await screen.findByText('Engine releases')).toBeInTheDocument();
@@ -151,6 +147,10 @@ describe('NewsPage', () => {
 
     fireEvent.click(screen.getByRole('tab', { name: 'Runs' }));
     expect(await screen.findByRole('link', { name: /Manage in Automations/i })).toHaveAttribute('href', '#/automations');
+    fireEvent.click(screen.getByRole('button', { name: /Filtered out/i }));
+    expect(screen.getByText('Sponsored roundup #9')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Restore Sponsored roundup #9' }));
+    await waitFor(() => expect(screen.getByText(/Restored “Sponsored roundup #9”/)).toBeInTheDocument());
   });
 });
 
