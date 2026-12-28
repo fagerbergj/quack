@@ -371,7 +371,7 @@ test('Event triggers appear in unified Automations list, visualize in Pipeline t
   fireEvent.click(screen.getByRole('button', { name: 'New automation' }));
   const dialog = screen.getByRole('dialog', { name: 'New automation' });
   await vi.waitFor(() => expect(within(dialog).getByLabelText('Target')).not.toBeDisabled());
-  setVal(within(dialog).getByLabelText('Trigger type'), 'event');
+  fireEvent.click(within(within(dialog).getByRole('group', { name: 'Trigger type' })).getByRole('button', { name: 'Event' }));
   setVal(within(dialog).getByLabelText('Trust tier'), 'public');
   setVal(within(dialog).getByLabelText(/Match filters/), 'label=quack:implement, author!=dependabot[bot]');
   setVal(within(dialog).getByLabelText('Max rounds (optional)'), '3');
@@ -433,7 +433,7 @@ test('Event trigger modal rejects invalid max rounds or malformed match rules in
   fireEvent.click(await screen.findByRole('button', { name: 'New automation' }));
   const dialog = screen.getByRole('dialog', { name: 'New automation' });
   await vi.waitFor(() => expect(within(dialog).getByLabelText('Target')).not.toBeDisabled());
-  setVal(within(dialog).getByLabelText('Trigger type'), 'event');
+  fireEvent.click(within(within(dialog).getByRole('group', { name: 'Trigger type' })).getByRole('button', { name: 'Event' }));
   setVal(within(dialog).getByLabelText('Max rounds (optional)'), 'abc');
   setVal(within(dialog).getByLabelText('Input'), 'Run');
   fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
@@ -486,8 +486,7 @@ test('Trigger graph shows live status and supports inline editing while preservi
   fireEvent.click(nodeBtn);
   expect(graph).toHaveTextContent('ci:acme/widgets#42 (2/3)');
   const clearBtn = within(canvas).getByRole('button', { name: 'Clear selection' });
-  expect(clearBtn.className).toContain('min-h-7');
-  expect(clearBtn.className).toContain('px-2');
+  expect(clearBtn.className).toContain('min-h-11');
 
   fireEvent.click(within(graph).getByRole('button', { name: 'Edit trigger' }));
   setVal(within(graph).getByLabelText('Max rounds'), '5');
@@ -652,16 +651,16 @@ test('global Pause/Resume button and paused banner call /pause and /resume and r
   }));
   render(<Automations rows={undefined} />);
   await screen.findByRole('link', { name: 'morning' });
-  expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull();
+  expect(screen.queryByRole('status')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Pause automations' }));
 
-  const banner = await screen.findByRole('status', { name: 'Automations paused' });
-  expect(banner).toHaveTextContent("Automations paused — scheduled runs and event triggers won't fire until resumed");
+  const banner = await screen.findByRole('status');
+  expect(banner).toHaveTextContent(/Automations paused/);
   expect(screen.getByRole('button', { name: 'Resume automations' })).toBeInTheDocument();
   expect(posts).toEqual(['apps/automations/pause']);
 
   fireEvent.click(within(banner).getByRole('button', { name: 'Resume' }));
-  await vi.waitFor(() => expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull());
+  await vi.waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(screen.getByRole('button', { name: 'Pause automations' })).toBeInTheDocument();
   expect(posts).toEqual(['apps/automations/pause', 'apps/automations/resume']);
 });
@@ -674,8 +673,8 @@ test('initially paused state shows reason in banner and header Resume automation
     return jsonRes({ automations: [], paused, pausedAt: paused ? '2026-11-24T10:00:00Z' : null, reason: paused ? 'maintenance window' : null });
   }));
   render(<Automations rows={undefined} />);
-  expect(await screen.findByRole('status', { name: 'Automations paused' })).toHaveTextContent('maintenance window');
+  expect(await screen.findByRole('status')).toHaveTextContent('maintenance window');
   fireEvent.click(screen.getByRole('button', { name: 'Resume automations' }));
-  await vi.waitFor(() => expect(screen.queryByRole('status', { name: 'Automations paused' })).toBeNull());
+  await vi.waitFor(() => expect(screen.queryByRole('status')).toBeNull());
   expect(posts).toEqual(['apps/automations/resume']);
 });

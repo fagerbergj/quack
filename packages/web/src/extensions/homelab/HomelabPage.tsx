@@ -33,15 +33,11 @@ function TabLabel({ label, count }: { label: string; count?: number }) {
 }
 
 function HomelabLead({ data }: { data: ConfiguredOverview }) {
-  const unhealthy = data.counts.stacksUnhealthy + data.counts.containersUnhealthy;
-  const healthy = unhealthy === 0;
-  const label = unhealthy > 0
-    ? `${plural(unhealthy, 'workload')} need attention`
-    : `${data.counts.stacksRunning}/${data.counts.stacksTotal} stacks running`;
+  const healthy = data.counts.stacksUnhealthy + data.counts.containersUnhealthy === 0;
   return (
-    <span title={data.komodoUrl} className="inline-flex items-center gap-1.5 tabular-nums">
+    <span title={data.komodoUrl} className="inline-flex items-center gap-1.5 tabular-nums text-ink-2">
       <span aria-hidden="true" className={`h-2 w-2 flex-none rounded-full ${healthy ? 'bg-success' : 'bg-danger'}`} />
-      <span className={healthy ? 'text-ink-2' : 'font-semibold text-danger'}>{label}</span>
+      <span>{`${data.counts.stacksRunning}/${data.counts.stacksTotal} stacks running`}</span>
     </span>
   );
 }
@@ -146,11 +142,7 @@ function HomelabBody({ data, loadError, onRefresh }: {
 
       {loadError && <Alert tone="danger">{loadError}</Alert>}
       {notice && (
-        notice.tone === 'danger' ? (
-          <Alert tone="danger" onDismiss={() => setNotice(null)}>{notice.text}</Alert>
-        ) : (
-          <StatusStrip tone={notice.tone} message={notice.text} actionLabel="Dismiss" onAction={() => setNotice(null)} />
-        )
+        <StatusStrip tone={notice.tone} message={notice.text} actionLabel="Dismiss" onAction={() => setNotice(null)} />
       )}
 
       <ServerSummary servers={data.servers} counts={data.counts} />

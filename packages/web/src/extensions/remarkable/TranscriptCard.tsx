@@ -1,5 +1,5 @@
 import { Markdown } from '../../Markdown.tsx';
-import { Badge } from '../../ui/index.ts';
+import { Badge, Card } from '../../ui/index.ts';
 
 type ParsedTranscript = {
   document?: { name?: string };
@@ -21,15 +21,15 @@ export function TranscriptCard({ content }: { content: string }) {
   const parsed = parseTranscript(content);
   if (!parsed) {
     return (
-      <section aria-label="Transcript" className="rounded-[22px] border border-line bg-surface p-5 text-sm leading-relaxed text-ink shadow-card">
+      <Card as="section" aria-label="Transcript" className="p-5 text-sm leading-relaxed text-ink">
         <Markdown text={content} />
-      </section>
+      </Card>
     );
   }
   const pages = parsed.pages ?? [];
   const name = parsed.document?.name || 'Transcript';
   return (
-    <section aria-label="Transcript" className="flex flex-col gap-5 rounded-[22px] border border-line bg-surface p-5 text-sm leading-relaxed text-ink shadow-card">
+    <Card as="section" aria-label="Transcript" className="flex flex-col gap-5 p-5 text-sm leading-relaxed text-ink">
       <header className="flex flex-wrap items-center gap-2 border-b border-line pb-3">
         <h2 className="m-0 text-base font-semibold text-ink">{name}</h2>
         {parsed.topic && <Badge tone="neutral">{parsed.topic}</Badge>}
@@ -43,7 +43,7 @@ export function TranscriptCard({ content }: { content: string }) {
           </article>
         ))}
       </div>
-    </section>
+    </Card>
   );
 }
 

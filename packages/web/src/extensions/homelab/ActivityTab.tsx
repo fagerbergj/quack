@@ -1,32 +1,45 @@
 import { useCallback, useState } from 'react';
 import { errMsg, relativeTime } from '../../format.ts';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { Alert, Badge, Button, EmptyState, ListCard } from '../../ui/index.ts';
+import { Alert, Button, EmptyState, IconTile, ListCard, StatusMark } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { listHomelabUpdates, type HomelabUpdate } from './api.ts';
-import { humanizeOp, isReadableUser } from './formatters.tsx';
+import { BoxIcon, humanizeOp, isReadableUser, LayersIcon } from './formatters.tsx';
+
+function ActivityIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polyline points="22 12 18 12 15 21 9 3 6 12 2 12" />
+    </svg>
+  );
+}
+
+function targetIcon(targetType?: string) {
+  const kind = targetType?.trim().toLowerCase();
+  if (kind === 'stack') return <LayersIcon />;
+  if (kind === 'container' || kind === 'deployment') return <BoxIcon />;
+  return <ActivityIcon />;
+}
 
 function UpdateRow({ update }: { update: HomelabUpdate }) {
   const inProgress = update.status.toLowerCase() === 'inprogress' || update.status.toLowerCase() === 'in_progress';
   const showUser = isReadableUser(update.username);
   const subtitle = showUser ? update.username : (update.targetType || undefined);
+  const tone = inProgress ? 'info' : update.success ? 'success' : 'danger';
+  const mark = inProgress ? 'need' : update.success ? 'ok' : 'bad';
+  const label = inProgress ? 'Running' : update.success ? (update.status || 'Complete') : 'Failed';
 
   return (
-    <li className="flex min-h-14 items-center justify-between gap-3 px-4 py-2.5">
+    <li className="flex min-h-15 items-center justify-between gap-3 px-4 py-2.5">
       <div className="flex min-w-0 flex-1 items-center gap-3">
-        <StatusMark
-          mark={inProgress ? 'need' : update.success ? 'ok' : 'bad'}
-          label={update.status || (update.success ? 'Complete' : 'Failed')}
-        />
+        <IconTile tone={tone}>{targetIcon(update.targetType)}</IconTile>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[14.5px] font-semibold text-ink">{humanizeOp(update.operation)}</span>
-          {subtitle && <span className="truncate text-xs text-muted">{subtitle}</span>}
+          <span className="truncate text-[15px] font-semibold text-ink">{humanizeOp(update.operation)}</span>
+          {subtitle && <span className="truncate text-[13px] text-muted">{subtitle}</span>}
         </div>
       </div>
       <div className="flex flex-none items-center gap-2.5 text-xs tabular-nums">
-        {!update.success && !inProgress && <Badge tone="danger">Failed</Badge>}
-        {inProgress && <Badge tone="info">Running</Badge>}
         <span className="whitespace-nowrap text-muted">{relativeTime(update.startTs)}</span>
+        <StatusMark mark={mark} label={label} />
       </div>
     </li>
   );

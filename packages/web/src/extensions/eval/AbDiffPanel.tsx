@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { errMsg, plural } from '../../format.ts';
-import { Badge, Button, Field } from '../../ui/index.ts';
+import { Badge, Button, Card, Field, StatusMark, Switch } from '../../ui/index.ts';
 import {
   arenaNext, arenaSkip, arenaVote, fetchArenaPairSources, getEvalSession, savePreference,
   type AbSourceBreakdown, type AbWinner, type ArenaWinner, type BlindArtifact, type BlindPair, type BlindSlotPayload, type EvalSessionRecord,
@@ -23,6 +23,35 @@ const slotFromArenaArtifact = (a: BlindArtifact): BlindSlotPayload => ({
   artifacts: a.content ? { [a.artifactKind || 'output']: [{ version: 1, content: a.content }] } : {},
 });
 
+function ArtifactVersionBlock({ kind, version, content, verdict, showVerdict, raw, isLatest, defaultOpen }: {
+  kind: string; version: number; content: string; verdict?: { passed: boolean; score: number } | null; showVerdict: boolean; raw: boolean; isLatest: boolean; defaultOpen: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="border-t border-line pt-2 first:border-t-0 first:pt-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="focus-ring flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border-0 bg-transparent py-1 text-left text-xs font-medium text-ink"
+      >
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+          <span>{kind} v{version}{isLatest ? ' (latest)' : ''}</span>
+          {showVerdict && verdict && (
+            <StatusMark mark={verdict.passed ? 'ok' : 'bad'} label={`${verdict.passed ? 'Passed' : 'Failed'} (${verdict.score.toFixed(2)})`} />
+          )}
+        </span>
+        <span aria-hidden="true" className={`text-base leading-none text-muted transition-transform ${open ? 'rotate-90' : ''}`}>›</span>
+      </button>
+      {open && (
+        <div className="mt-2">
+          <RenderedArtifact content={content} artifactKind={kind} sideId={`${kind}-${version}`} raw={raw} maxHeightClass="max-h-96" />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; showVerdict: boolean }) {
   const [raw, setRaw] = useState(false);
   const kinds = Object.entries(slot.artifacts);
@@ -37,24 +66,26 @@ function ArtifactInspector({ slot, showVerdict }: { slot: BlindSlotPayload; show
   return (
     <div className="flex flex-col gap-2">
       <div className="flex justify-end">
-        <button type="button" onClick={() => setRaw((v) => !v)} className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-accent-ink underline">
+        <Button size="sm" variant="ghost" onClick={() => setRaw((v) => !v)}>
           {raw ? 'View card' : 'View raw'}
-        </button>
+        </Button>
       </div>
       {kinds.map(([kind, versions]) => {
         const ordered = [...versions].reverse();
         return (
           <div key={kind} className="flex flex-col gap-1.5">
             {ordered.map((v, i) => (
-              <details key={`${kind}-${v.version}`} open={i === 0} className="rounded-lg border border-line bg-soft/40 p-2">
-                <summary className="cursor-pointer font-medium text-ink">
-                  <span className="inline-flex flex-wrap items-center gap-2">
-                    <span>{kind} v{v.version}{ordered.length > 1 && i === 0 ? ' (latest)' : ''}</span>
-                    {showVerdict && v.verdict && <Badge tone={v.verdict.passed ? 'success' : 'warning'}>{v.verdict.passed ? 'passed' : 'failed'} ({v.verdict.score.toFixed(2)})</Badge>}
-                  </span>
-                </summary>
-                <div className="mt-2"><RenderedArtifact content={v.content} artifactKind={kind} sideId={`${kind}-${v.version}`} raw={raw} maxHeightClass="max-h-96" /></div>
-              </details>
+              <ArtifactVersionBlock
+                key={`${kind}-${v.version}`}
+                kind={kind}
+                version={v.version}
+                content={v.content}
+                verdict={v.verdict}
+                showVerdict={showVerdict}
+                raw={raw}
+                isLatest={ordered.length > 1 && i === 0}
+                defaultOpen={i === 0}
+              />
             ))}
           </div>
         );
@@ -71,10 +102,10 @@ function UiPreviewPane({ art, label, uiView, sourceText, onToggleUiView }: {
     <div className="flex flex-col gap-2">
       <div className="flex items-center justify-between text-[11px] text-muted">
         <span>{art.kind} preview</span>
-        <button type="button" onClick={onToggleUiView} className="cursor-pointer border-0 bg-transparent p-0 text-accent-ink underline">{uiView === 'source' ? 'View preview' : 'View source'}</button>
+        <Button size="sm" variant="ghost" onClick={onToggleUiView}>{uiView === 'source' ? 'View preview' : 'View source'}</Button>
       </div>
       {uiView !== 'source' && previewSrc ? (
-        <iframe sandbox="allow-scripts" src={previewSrc} title={`Generated UI preview — ${label}`} className="block h-[360px] w-full rounded-lg border border-line bg-white" />
+        <iframe sandbox="allow-scripts" src={previewSrc} title={`Generated UI preview — ${label}`} className="block h-[360px] w-full rounded-lg border border-line bg-canvas" />
       ) : (
         <pre className="m-0 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-soft/40 p-2 font-mono text-[11px] text-ink">{sourceText ?? 'Loading source…'}</pre>
       )}
@@ -88,7 +119,7 @@ function ResponseCard({ label, view, showIdentity, uiView, sourceText, onToggleU
   const id = showIdentity ? view.identity : undefined;
   const art = view.blindArtifact;
   return (
-    <div className="rounded-xl border border-line bg-surface p-3">
+    <div className="min-w-0">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="font-semibold text-ink">{id ? `${label} — ${id.runName}` : label}</span>
@@ -197,10 +228,10 @@ function AbDiffHeader({ index, total, title, blind, blindDisabled, showPrev, nex
       <div className="flex flex-wrap items-center gap-2.5">
         <Badge tone="neutral">Case {Math.min(index + 1, Math.max(1, total))} of {Math.max(1, total)}</Badge>
         <span className="font-semibold text-ink">{title}</span>
-        <label className="inline-flex cursor-pointer items-center gap-1.5 text-ink-2">
-          <input type="checkbox" checked={blind} disabled={blindDisabled} onChange={(e) => onBlind(e.target.checked)} />
-          Blind mode
-        </label>
+        <span className="inline-flex items-center gap-2 text-ink-2">
+          <Switch checked={blind} disabled={blindDisabled} onChange={onBlind} label="Blind mode" />
+          <span aria-hidden="true">Blind mode</span>
+        </span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {showPrev && <Button size="sm" variant="ghost" disabled={index <= 0} onClick={onPrev}>Previous</Button>}
@@ -286,7 +317,7 @@ export function AbDiffPanel({ datasetId, baseRunId, candRunId, baseName, candNam
   const ready = !loading && Boolean(slotA && slotB);
 
   return (
-    <div role="region" aria-label="Side-by-side A/B diff" className="flex flex-col gap-3 rounded-xl border border-line bg-soft p-3.5 text-xs">
+    <Card as="section" aria-label="Side-by-side A/B diff" className="flex flex-col gap-3.5 text-xs">
       <AbDiffHeader
         index={index} total={ctx.total} title={ctx.title} blind={blind} blindDisabled={queue.kind === 'arena' && !ctx.clientCase}
         showPrev={queue.kind === 'client'} nextDisabled={ctx.nextDisabled} onBlind={setBlind}
@@ -294,20 +325,22 @@ export function AbDiffPanel({ datasetId, baseRunId, candRunId, baseName, candNam
       />
 
       {!ready ? <p className="m-0 py-4 text-center text-muted">Loading case responses…</p> : (
-        <div className="grid gap-2.5 md:grid-cols-2">
+        <div className="grid gap-4 border-t border-line pt-3 md:grid-cols-2 md:divide-x md:divide-line [&>*:nth-child(2)]:border-t [&>*:nth-child(2)]:border-line [&>*:nth-child(2)]:pt-3 md:[&>*:nth-child(2)]:border-t-0 md:[&>*:nth-child(2)]:pt-0 md:[&>*:nth-child(2)]:pl-4">
           <ResponseCard label="Response A" view={slotA!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.a} onToggleUiView={() => void toggleUiView()} />
           <ResponseCard label="Response B" view={slotB!} showIdentity={showIdentity} uiView={uiView} sourceText={uiSources.b} onToggleUiView={() => void toggleUiView()} />
         </div>
       )}
 
-      <AbVoteBar note={note} saving={saving} ready={ready} voteRec={voteRec} onNote={setNote} onVote={(c) => void vote(c)} />
+      <div className="border-t border-line pt-3">
+        <AbVoteBar note={note} saving={saving} ready={ready} voteRec={voteRec} onNote={setNote} onVote={(c) => void vote(c)} />
+      </div>
 
       {hasAbSummaryData(initialAb) && (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-xs tabular-nums">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3 text-xs tabular-nums">
           <span className="font-medium text-ink-2">Running summary</span>
           <AbSummaryBadges ab={initialAb} agreementLabel="Human–LLM agreement" />
         </div>
       )}
-    </div>
+    </Card>
   );
 }

@@ -189,12 +189,11 @@ async function renderDiagramCard() {
 }
 
 test.each([
-  ['a touch screen', true, 'Tap a box to see what it is; tap again to centre on it.'],
-  ['a mouse', false, 'Point at a box to see what it is; click it to centre on it.'],
-])('on %s the diagram says only what works there, and one finger scrolls the page only on touch', async (_n, coarse, says) => {
+  ['a touch screen', true],
+  ['a mouse', false],
+])('on %s one finger scrolls the page only on touch and React Flow drags only with a mouse', async (_n, coarse) => {
   vi.stubGlobal('matchMedia', (q: string) => ({ matches: coarse && q.includes('coarse'), addEventListener() {}, removeEventListener() {} }));
   const diagram = await renderDiagramCard();
-  expect(diagram).toHaveAccessibleDescription(`An arrow leaves from the field that names a type. ${says}`);
   expect(diagram.querySelector('.class-diagram')!.classList.contains('diagram-touch'), 'the pan-y pane').toBe(coarse);
   await within(diagram).findAllByRole('button', { name: /^Centre the diagram on/ });
   expect(diagram.querySelector('.react-flow__pane')!.classList.contains('draggable'), 'React Flow drags the pane only with a mouse').toBe(!coarse);

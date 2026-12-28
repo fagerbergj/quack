@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { lazyPick } from '../../extension.ts';
 import { errMsg, plural, usePoll } from '../../format.ts';
-import { Alert, IconButton, PageHeader, TabBar, UndoBanner } from '../../ui/index.ts';
+import { Alert, IconButton, PageHeader, StatusStrip, TabBar, UndoBanner } from '../../ui/index.ts';
 import {
   batchUpdateNewsItems, createNewsMute, createNewsSource, deleteNewsMute, deleteNewsSource,
   getInterestProfile, getNewsRun, getNewsSummary, listFilteredNewsItems, listNewsItems,
@@ -125,8 +125,11 @@ export function NewsPage() {
       setActiveRun(null);
       void refreshAll(run.reportId);
       setToast({ message: runDoneMessage(run) });
-    } catch {
-      if (mounted.current) setActiveRun(null);
+    } catch (err) {
+      if (mounted.current) {
+        setActiveRun(null);
+        setError(errMsg(err));
+      }
     }
   }, 1000);
 
@@ -165,7 +168,11 @@ export function NewsPage() {
       applyBatch((await batchUpdateNewsItems({ itemIds: ids, state: 'read' })).updated);
       setToast({
         message: 'Marked all as read.',
-        undo: () => { void batchUpdateNewsItems({ itemIds: ids, state: 'unread' }).then((r) => applyBatch(r.updated)); },
+        undo: () => {
+          safe(async () => {
+            applyBatch((await batchUpdateNewsItems({ itemIds: ids, state: 'unread' })).updated);
+          });
+        },
       });
     });
   };
@@ -234,6 +241,12 @@ export function NewsPage() {
     setProfile(await replaceInterestProfile(next));
     setToast({ message: toastMsg });
   });
+
+  useEffect(() => {
+    if (!toast || toast.undo) return;
+    const id = setTimeout(() => setToast(null), 4_000);
+    return () => clearTimeout(id);
+  }, [toast]);
 
   const lead = buildLead(summary, unreadCount);
   return (
@@ -319,15 +332,19 @@ export function NewsPage() {
         </Suspense>
       )}
 
-      {toast && (
+      {toast && (toast.undo ? (
         <UndoBanner
           message={toast.message}
-          actionLabel={toast.undo ? 'Undo' : 'OK'}
+          actionLabel="Undo"
           onUndo={() => { toast.undo?.(); setToast(null); }}
           onDismiss={() => setToast(null)}
           autoFocus={false}
         />
-      )}
+      ) : (
+        <div className="fixed bottom-[calc(64px+var(--safe-b))] left-1/2 z-40 w-fit max-w-[calc(100vw-2rem)] -translate-x-1/2 lg:bottom-8 lg:left-[calc(50%+9rem)]">
+          <StatusStrip tone="info" message={toast.message} actionLabel="Dismiss" onAction={() => setToast(null)} className="bg-surface shadow-lift" />
+        </div>
+      ))}
     </div>
   );
 }

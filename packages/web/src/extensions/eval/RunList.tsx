@@ -1,8 +1,7 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
 import { probeSignIn } from '../../auth.ts';
 import { errMsg } from '../../format.ts';
-import { StatusMark, type Mark } from '../../StatusIcon.tsx';
-import { ActionMenu, Badge, Button, Card, Field, ListCard, MenuItem, Meter, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Button, Card, Field, ListCard, MenuItem, StatusMark, Textarea, type Mark } from '../../ui/index.ts';
 import { cancelEvalRun, compareEvalRuns, regradeEvalRun, setRunBaseline, splitModel, startEvalRun, type ComparisonReport, type Dataset, type DeploymentModelRow, type EvalRun, type EvalTrack } from './api.ts';
 import { ComparisonView } from './ComparisonView.tsx';
 import { fmtCost, fmtDuration, fmtPct, passRateOf, plural, trackLabel } from './format.ts';
@@ -93,6 +92,7 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
   const [networkMode, setNetworkMode] = useState('strict-offline');
   const [sleeperMode, setSleeperMode] = useState('');
   const [promptOverride, setPromptOverride] = useState('');
+  const [promptOpen, setPromptOpen] = useState(false);
   const [artifactKind, setArtifactKind] = useState('github.review');
   const [rubricName, setRubricName] = useState('');
   const [judgeModel, setJudgeModel] = useState('');
@@ -128,10 +128,20 @@ export function LaunchForm({ datasets, models, onStarted, onCancel, onError }: {
             <Field label="Agent" list="eval-target-list" value={agent} onChange={(e) => setAgent(e.target.value)} />
             <Field label="Model override (provider/model)" list="eval-model-list" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" />
             <AgentEnvFields networkMode={networkMode} onNetworkMode={setNetworkMode} sleeperMode={sleeperMode} onSleeperMode={setSleeperMode} />
-            <details className="rounded-xl border border-line bg-soft px-3 py-2 text-xs sm:col-span-2">
-              <summary className="cursor-pointer font-medium text-ink-2">Prompt override (A/B)</summary>
-              <Textarea label="Prompt override (Markdown)" wrapperClassName="mt-2" rows={3} value={promptOverride} onChange={(e) => setPromptOverride(e.target.value)} placeholder="Optional full system prompt override" className="bg-surface font-mono text-xs" />
-            </details>
+            <div className="border-t border-line pt-2.5 sm:col-span-2">
+              <button
+                type="button"
+                aria-expanded={promptOpen}
+                onClick={() => setPromptOpen((v) => !v)}
+                className="focus-ring flex w-full cursor-pointer items-center justify-between rounded-md border-0 bg-transparent py-1 text-left text-xs font-medium text-ink-2 hover:text-ink"
+              >
+                <span>Prompt override (A/B)</span>
+                <span aria-hidden="true" className={`text-base leading-none text-muted transition-transform ${promptOpen ? 'rotate-90' : ''}`}>›</span>
+              </button>
+              {promptOpen && (
+                <Textarea label="Prompt override (Markdown)" wrapperClassName="mt-2" rows={3} value={promptOverride} onChange={(e) => setPromptOverride(e.target.value)} placeholder="Optional full system prompt override" className="bg-surface font-mono text-xs" />
+              )}
+            </div>
           </>
         ) : (
           <>
@@ -174,48 +184,57 @@ export function RunStatus({ run }: { run?: EvalRun }) {
 }
 
 export function ScoreColumn({ run }: { run?: EvalRun }) {
-  if (!run?.summary) return null;
+  if (!run) return null;
+  if (run.status === 'running' || run.status === 'queued') {
+    const p = run.progress;
+    const done = p ? p.completedTrials + p.failedTrials : 0;
+    if (done <= 0 || !p) return null;
+    return (
+      <div className="flex flex-none flex-col items-end tabular-nums">
+        <span className="text-[12px] font-medium text-muted">{p.passedTrials}/{done} passed</span>
+        {p.failedTrials > 0 && <span className="text-[11px] text-warning">{plural(p.failedTrials, 'error')}</span>}
+      </div>
+    );
+  }
+  if (!run.summary) return null;
   const rate = passRateOf(run.summary);
   const tone = rate >= 1 && !run.summary.failedTrials ? 'text-success' : rate === 0 ? 'text-danger' : 'text-ink';
   return (
     <div className="flex flex-none flex-col items-end tabular-nums">
       <span className={`text-[14.5px] leading-tight font-semibold ${tone}`}>{fmtPct(rate)}</span>
       <span className="text-[11.5px] text-muted">{run.summary.passedTrials}/{run.summary.totalTrials}</span>
+      {run.summary.failedTrials > 0 && <span className="text-[11px] text-warning">{plural(run.summary.failedTrials, 'error')}</span>}
     </div>
   );
 }
 
-function ActiveRunMeter({ run }: { run: EvalRun }) {
+function ActiveRunSubtitle({ run }: { run: EvalRun }) {
   const p = run.progress ?? run.summary;
   const total = p?.totalTrials ?? 0;
   const failed = p?.failedTrials ?? 0;
   const passed = p?.passedTrials ?? 0;
   const done = p ? p.completedTrials + failed : 0;
   const running = run.status === 'running';
-  const tone: 'warning' | 'info' | 'accent' = failed > 0 ? 'warning' : running ? 'info' : 'accent';
-  const detail = total > 0 ? `${done}/${total} trials (${Math.round((done / total) * 100)}%)` : running ? 'Starting trials…' : 'Waiting in queue';
-  return (
-    <div className="flex max-w-md flex-col gap-0.5 pt-0.5">
-      <Meter value={total > 0 ? done : 0} max={Math.max(1, total)} label={running ? 'Running' : 'Queued'} tone={tone} detail={detail} />
-      {done > 0 && (
-        <div className="flex items-center justify-between text-[11px] text-muted tabular-nums">
-          <span>{passed}/{done} passed</span>
-          {failed > 0 && <span className="text-warning">{plural(failed, 'error')}</span>}
-        </div>
-      )}
-    </div>
-  );
+  const text = total > 0
+    ? `${running ? 'Running' : 'Queued'} — ${done}/${total} trials (${Math.round((done / total) * 100)}%)`
+    : running ? 'Starting trials…' : 'Waiting in queue';
+  const title = done > 0 ? `${passed}/${done} passed${failed > 0 ? `, ${plural(failed, 'error')}` : ''}` : undefined;
+  return <span title={title} className="truncate text-[12.5px] text-muted tabular-nums">{text}</span>;
 }
 
 function RunDetails({ run }: { run: EvalRun }) {
-  if (run.status === 'running' || run.status === 'queued') return <ActiveRunMeter run={run} />;
+  if (run.status === 'running' || run.status === 'queued') return <ActiveRunSubtitle run={run} />;
   if (!run.summary) return <span className="text-[12.5px] text-muted">{run.status === 'cancelled' ? 'Cancelled' : 'Failed'}</span>;
   const s = run.summary;
+  const detailTitle = [
+    run.isBaseline && (run.baselineTag ?? 'Baseline'),
+    `Total cost ${fmtCost(s.totalCostUsd)}`,
+    `${trackLabel(run.track)} v${run.datasetVersion}`,
+    run.gitSha.slice(0, 8),
+  ].filter(Boolean).join(', ');
   return (
-    <span className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-muted tabular-nums">
-      {run.isBaseline && <Badge tone="accent">{run.baselineTag ?? 'Baseline'}</Badge>}
-      <span title={`Total cost ${fmtCost(s.totalCostUsd)}`}>{fmtDuration(s.medianActiveMs)} median</span>
-      {s.failedTrials > 0 && <Badge tone="warning">{plural(s.failedTrials, 'error')}</Badge>}
+    <span title={detailTitle} className="truncate text-[12.5px] text-muted tabular-nums">
+      {fmtDuration(s.medianActiveMs)} median
     </span>
   );
 }
@@ -248,10 +267,6 @@ function RunRow({ run, base, onCompare, onInspect, onRegrade, onToggleBaseline, 
             <MenuItem onSelect={onInspect}>Inspect trials</MenuItem>
             {run.status === 'completed' && run.track === 'judge' && <MenuItem onSelect={onRegrade}>Regrade</MenuItem>}
             {run.status === 'completed' && <MenuItem onSelect={onToggleBaseline}>{run.isBaseline ? 'Unset baseline' : 'Set baseline'}</MenuItem>}
-            <div title={`Commit ${run.gitSha.slice(0, 8)}`} className="mt-1 flex items-center justify-between gap-2 border-t border-line px-3 py-1.5 font-mono text-[11px] text-muted">
-              <span>{trackLabel(run.track)} v{run.datasetVersion}</span>
-              <span>{run.gitSha.slice(0, 8)}</span>
-            </div>
           </ActionMenu>
         )}
       </div>

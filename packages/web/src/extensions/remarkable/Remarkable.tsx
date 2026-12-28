@@ -1,17 +1,17 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { errMsg, isAppMissing, plural, usePoll } from '../../format.ts';
 import type { Row } from '../../sessions.ts';
-import { Alert, Badge, Button, EmptyState, IconButton, ListCard, PageHeader, TabBar, TriStateCheckbox, type BadgeTone } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, Card, EmptyState, IconButton, IconTile, ListCard, MenuItem, PageHeader, StatusMark, Switch, TabBar, TriStateCheckbox, type BadgeTone, type Mark } from '../../ui/index.ts';
 import { documentTree, ingest, notebooks, stateCounts, type Entry, type State } from './api.ts';
 
 type ViewMode = 'folders' | 'attention';
 type AttentionItem = { entry: Entry; folderPath: string };
 
-const STATE_BADGE: Partial<Record<State, { label: string; tone: BadgeTone }>> = {
-  changed: { label: 'Changed', tone: 'warning' },
-  new: { label: 'New', tone: 'success' },
-  failed: { label: 'Ingest failed', tone: 'danger' },
-  ingesting: { label: 'Ingesting', tone: 'info' },
+const STATE_MARK: Partial<Record<State, { mark: Mark; label: string }>> = {
+  changed: { mark: 'need', label: 'Changed' },
+  new: { mark: 'draft', label: 'New' },
+  failed: { mark: 'bad', label: 'Ingest failed' },
+  ingesting: { mark: 'draft', label: 'Ingesting' },
 };
 const ATTENTION_RANK: Partial<Record<State, number>> = { failed: 0, changed: 1, ingesting: 2 };
 const DAY_FMT = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
@@ -105,6 +105,15 @@ function collectAttention(entries: Entry[], trail: string[] = []): AttentionItem
   return trail.length === 0 ? items.sort((a, b) => (ATTENTION_RANK[a.entry.state!] ?? 9) - (ATTENTION_RANK[b.entry.state!] ?? 9)) : items;
 }
 
+function folderStatus(entries: Entry[]): { tone: BadgeTone; mark?: { mark: Mark; label: string } } {
+  const { failed, changed, ingesting } = stateCounts(entries);
+  const label = [failed && `${failed} failed`, changed && `${changed} changed`, ingesting && `${ingesting} ingesting`].filter(Boolean).join(', ');
+  if (failed > 0) return { tone: 'danger', mark: { mark: 'bad', label } };
+  if (changed > 0) return { tone: 'warning', mark: { mark: 'need', label } };
+  if (ingesting > 0) return { tone: 'info', mark: { mark: 'draft', label } };
+  return { tone: 'neutral' };
+}
+
 function FolderRow({ entry, picked, open, onToggleIds }: {
   entry: Entry; picked: ReadonlySet<string>; open: () => void; onToggleIds: (ids: string[], allSelected: boolean) => void;
 }) {
@@ -114,25 +123,21 @@ function FolderRow({ entry, picked, open, onToggleIds }: {
   const selectedCount = allNotebooks.filter((nb) => picked.has(nb.id)).length;
   const allSelected = n > 0 && selectedCount === n;
   const partial = selectedCount > 0 && selectedCount < n;
-  const { failed, changed, ingesting } = stateCounts(children);
+  const status = folderStatus(children);
   return (
     <li className={`flex items-center transition-colors ${allSelected || partial ? 'bg-soft/40' : ''}`}>
       <div className="flex items-center pl-3.5 sm:pl-4">
         <TriStateCheckbox checked={allSelected} mixed={partial} disabled={n === 0} label={`Select folder ${entry.name}`} onChange={() => onToggleIds(allNotebooks.map((nb) => nb.id), allSelected)} />
       </div>
       <button type="button" onClick={open} className="focus-ring flex min-h-12 min-w-0 flex-1 cursor-pointer items-center gap-3 border-0 bg-transparent py-2.5 pr-3.5 pl-3 text-left text-ink hover:bg-soft sm:pr-4">
-        <span aria-hidden="true" className="grid size-8 flex-none place-items-center rounded-lg bg-soft text-ink-2">
+        <IconTile tone={status.tone} aria-hidden="true">
           <Svg size={16} d={FOLDER_PATH} />
-        </span>
+        </IconTile>
         <span className="min-w-0 flex-1">
-          <span className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate text-[14px] font-semibold text-ink">{entry.name}</span>
-            {failed > 0 && <Badge tone="danger" className="tabular-nums">{failed} failed</Badge>}
-            {changed > 0 && <Badge tone="warning" className="tabular-nums">{changed} changed</Badge>}
-            {ingesting > 0 && <Badge tone="info" className="tabular-nums">{ingesting} ingesting</Badge>}
-          </span>
+          <span className="block truncate text-[14.5px] font-semibold text-ink">{entry.name}</span>
           <span className="block text-xs text-muted tabular-nums">{plural(n, 'notebook')}</span>
         </span>
+        {status.mark && <StatusMark mark={status.mark.mark} label={status.mark.label} />}
         <span aria-hidden="true" className="text-muted">›</span>
       </button>
     </li>
@@ -142,38 +147,38 @@ function FolderRow({ entry, picked, open, onToggleIds }: {
 function NotebookRow({ entry, folderPath, on, busy, retrying, toggle, onRetry }: {
   entry: Entry; folderPath?: string; on: boolean; busy: boolean; retrying: boolean; toggle: () => void; onRetry: () => void;
 }) {
-  const badge = STATE_BADGE[entry.state ?? 'current'];
+  const switchId = useId();
+  const mark = STATE_MARK[entry.state ?? 'current'];
   const modified = day(entry.modified);
-  const linkLabel = entry.state === 'failed' || entry.state === 'ingesting' ? 'View session' : 'View transcript';
+  const isFailed = entry.state === 'failed';
+  const errText = entry.error || 'Ingest failed.';
+  const linkLabel = isFailed || entry.state === 'ingesting' ? 'View session' : 'View transcript';
+  const href = `#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`;
+  const hasMenu = entry.state !== 'new';
   return (
-    <li className={`px-3.5 py-2.5 transition-colors sm:px-4 ${on ? 'bg-soft/60' : ''}`}>
-      <div className="flex items-center gap-3">
-        <label className="flex min-h-8 min-w-0 flex-1 cursor-pointer items-center gap-3">
-          <input type="checkbox" checked={on} onChange={toggle} aria-label={`Select ${entry.name}`} className="size-4 flex-none cursor-pointer accent-accent" />
-          <span className="min-w-0 flex-1">
-            <span className="flex flex-wrap items-center gap-2">
-              <span className="truncate text-[14px] font-medium text-ink">{entry.name}</span>
-              {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
-            </span>
-            {folderPath && <span className="block truncate text-xs text-muted">{folderPath}</span>}
-          </span>
-        </label>
-        <div className="flex flex-none items-center gap-2">
-          {modified && <span className="text-xs text-muted tabular-nums whitespace-nowrap">{modified}</span>}
-          {entry.state !== 'new' && (
-            <a href={`#/s/${encodeURIComponent(`remarkable:${entry.id}`)}`} className="focus-ring inline-flex min-h-8 flex-none items-center rounded-md px-2.5 text-xs font-medium text-link no-underline hover:bg-soft hover:underline">
-              {linkLabel}
-            </a>
-          )}
-        </div>
+    <li className={`flex min-h-14 items-center gap-3 py-2.5 pr-2 pl-3.5 transition-colors sm:pl-4 ${on ? 'bg-soft/60' : ''}`}>
+      <Switch id={switchId} checked={on} onChange={toggle} label={`Select ${entry.name}`} />
+      <label htmlFor={switchId} className="min-w-0 flex-1 cursor-pointer">
+        <span className="block truncate text-[14.5px] font-semibold text-ink">{entry.name}</span>
+        {isFailed ? (
+          <span title={folderPath ? `${folderPath}: ${errText}` : errText} className="block truncate text-xs text-danger">{errText}</span>
+        ) : folderPath ? (
+          <span className="block truncate text-xs text-muted">{folderPath}</span>
+        ) : null}
+      </label>
+      <div className="flex flex-none items-center gap-2">
+        {mark && <StatusMark mark={mark.mark} label={mark.label} />}
+        {modified && <span className="text-xs text-muted tabular-nums whitespace-nowrap">{modified}</span>}
       </div>
-      {entry.state === 'failed' && (
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-bg px-3 py-2 sm:ml-7">
-          <p className="m-0 min-w-0 flex-1 text-xs break-words text-danger">{entry.error || 'Ingest failed.'}</p>
-          <Button size="sm" variant="danger" disabled={busy} aria-label={retrying ? `Retrying ${entry.name}` : `Retry ${entry.name}`} onClick={onRetry} className="flex-none">
-            {retrying ? 'Retrying…' : 'Retry'}
-          </Button>
-        </div>
+      {hasMenu && (
+        <ActionMenu label={`Actions for ${entry.name}`}>
+          {isFailed && (
+            <MenuItem disabled={busy} onSelect={onRetry}>
+              {retrying ? 'Retrying…' : 'Retry'}
+            </MenuItem>
+          )}
+          <MenuItem href={href}>{linkLabel}</MenuItem>
+        </ActionMenu>
       )}
     </li>
   );
@@ -231,11 +236,6 @@ function subtitleOf(tree: Entry[]): string {
   return parts.length ? parts.join(', ') : 'Everything is up to date';
 }
 
-function attentionBadgeTone(tree: Entry[]): BadgeTone {
-  const { failed, changed } = stateCounts(tree);
-  return failed > 0 ? 'danger' : changed > 0 ? 'warning' : 'info';
-}
-
 function AttentionPane({ items, picked, onToggleIds, renderRow }: {
   items: AttentionItem[]; picked: ReadonlySet<string>; onToggleIds: (ids: string[], all: boolean) => void;
   renderRow: (entry: Entry, folderPath?: string) => ReactNode;
@@ -267,20 +267,22 @@ function FolderBrowserPane({ tree, path, here, picked, onSetPathIds, onToggleIds
   return (
     <div className="flex flex-col gap-3 lg:grid lg:grid-cols-[240px_minmax(0,1fr)] lg:items-start lg:gap-5">
       <aside className="hidden lg:sticky lg:top-6 lg:block">
-        <nav aria-label="Notebook folders" className="rounded-[22px] border border-line bg-surface p-2 shadow-card">
-          <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
-            <li>
-              <TreeRowButton
-                active={path.length === 0} label="All notebooks" count={notebooks(tree).length} dot={severityDot(tree)}
-                icon="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zM8 8h8M8 12h8M8 16h5"
-                onClick={() => onSetPathIds([])}
-              />
-            </li>
-            {tree.filter((e) => e.folder).map((folder) => (
-              <FolderTreeNode key={folder.id} entry={folder} ancestors={[]} depth={1} activeId={path.at(-1)?.id ?? null} onSelect={onSetPathIds} />
-            ))}
-          </ul>
-        </nav>
+        <Card padding="none" className="p-2">
+          <nav aria-label="Notebook folders">
+            <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+              <li>
+                <TreeRowButton
+                  active={path.length === 0} label="All notebooks" count={notebooks(tree).length} dot={severityDot(tree)}
+                  icon="M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5zM8 8h8M8 12h8M8 16h5"
+                  onClick={() => onSetPathIds([])}
+                />
+              </li>
+              {tree.filter((e) => e.folder).map((folder) => (
+                <FolderTreeNode key={folder.id} entry={folder} ancestors={[]} depth={1} activeId={path.at(-1)?.id ?? null} onSelect={onSetPathIds} />
+              ))}
+            </ul>
+          </nav>
+        </Card>
       </aside>
       <section aria-label="Folder contents" className="flex min-w-0 flex-col gap-3">
         <Crumbs
@@ -352,7 +354,7 @@ export function Remarkable(_props: { rows: Row[] | undefined }) {
             label="reMarkable views" value={view} onChange={setView}
             options={[
               ['folders', 'All folders'],
-              ['attention', <><span>Needs attention</span>{attentionItems.length > 0 && <Badge tone={attentionBadgeTone(tree)} className="tabular-nums">{attentionItems.length}</Badge>}</>],
+              ['attention', <span key="att" className="inline-flex items-center gap-1.5"><span>Needs attention</span>{attentionItems.length > 0 && <span className="text-xs font-medium tabular-nums text-muted">{attentionItems.length}</span>}</span>],
             ]}
           />
           {view === 'attention'

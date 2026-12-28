@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errMsg } from '../../format.ts';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { Badge, Button, Card, EmptyState, FilterButton, Segmented, Select, ToggleChip } from '../../ui/index.ts';
+import { Badge, Button, Card, EmptyState, Field, FilterButton, Segmented, Select, StatusMark, ToggleChip } from '../../ui/index.ts';
 import {
   arenaNext, arenaSkip, arenaVote, fetchArenaPairSources,
   type BlindPair, type BlindSide, type EvalSuite, type Modality, type PostVoteReveal, type RevealedSide,
@@ -106,7 +105,7 @@ function VoteNotesPanel({ why, tags, quickTags, onWhy, onToggleTag }: {
 }) {
   return (
     <div className="mb-2 border-b border-line pb-2">
-      <input aria-label="Why did you prefer this output?" value={why} onChange={(e) => onWhy(e.target.value)} maxLength={500} placeholder="Optional note — teaches your Taste Profile" className="block w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-ink" />
+      <Field aria-label="Why did you prefer this output?" value={why} onChange={(e) => onWhy(e.target.value)} maxLength={500} placeholder="Optional note — teaches your Taste Profile" className="w-full bg-surface text-xs" />
       <div className="mt-1.5 flex flex-wrap gap-1">
         {quickTags.map((t) => <ToggleChip key={t} active={tags.includes(t)} onToggle={() => onToggleTag(t)}>{t}</ToggleChip>)}
       </div>
@@ -124,7 +123,7 @@ function ArenaVoteBar({ score, why, tags, quickTags, submitting, onScore, onWhy,
   const noteCount = tags.length + (why.trim() ? 1 : 0);
   const label = preferenceLabel(score);
   return (
-    <div className="sticky bottom-2 z-10 rounded-2xl border border-line bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur">
+    <div className="sticky bottom-2 z-10 rounded-[22px] border border-line bg-surface/95 px-3.5 py-2.5 shadow-card backdrop-blur">
       {notesOpen && <VoteNotesPanel why={why} tags={tags} quickTags={quickTags} onWhy={onWhy} onToggleTag={onToggleTag} />}
       <div className="flex items-center gap-2">
         <button type="button" onClick={() => onScore(-1)} className={sideTone(score !== null && score < 0)}>A</button>
@@ -159,13 +158,13 @@ function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, 
     <>
       <PromptHeader key={pair.pairToken} pair={pair} suiteName={suiteName} focus={focus} displayMode={displayMode} isUiPair={isUiPair} onDisplayMode={onDisplayMode} />
       {!stackBothOnMobile && (
-        <div role="tablist" aria-label="Choose model output on mobile" className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-soft p-1 sm:hidden">
-          {(['A', 'B'] as const).map((s) => (
-            <button key={s} type="button" role="tab" aria-selected={mobileSide === s} onClick={() => onMobileSide(s)} className={`cursor-pointer rounded-lg border-0 py-1.5 text-xs font-semibold ${mobileSide === s ? 'bg-surface text-ink shadow-thumb' : 'bg-transparent text-muted'}`}>
-              Model {s}
-            </button>
-          ))}
-        </div>
+        <Segmented
+          label="Choose model output on mobile"
+          value={mobileSide}
+          options={[['A', 'Model A'], ['B', 'Model B']]}
+          onChange={onMobileSide}
+          className="w-full sm:hidden [&>button]:flex-1"
+        />
       )}
       {isUiPair && (
         <div className="flex flex-wrap items-center gap-2">
@@ -179,7 +178,7 @@ function ArenaPairBody({ pair, suiteName, reveal, score, why, tags, submitting, 
         <SidePanel label="B" side={pair.sideB} revealedModel={reveal?.sideB.modelId} focusSide={focus.sideB} displayMode={displayMode} viewport={uiViewport} theme={uiTheme} sourceText={sources.b} hiddenOnMobile={!stackBothOnMobile && mobileSide !== 'B'} />
       </div>
       {reveal ? (
-        <div className="sticky bottom-2 z-10 rounded-2xl border border-line bg-surface/95 p-3 shadow-card backdrop-blur">
+        <div className="sticky bottom-2 z-10 rounded-[22px] border border-line bg-surface/95 p-3 shadow-card backdrop-blur">
           <div className="flex flex-wrap items-center gap-2">
             <strong className="text-xs font-semibold text-ink">Vote recorded</strong>
             <Badge tone="neutral">{preferenceLabel(reveal.score)}</Badge>

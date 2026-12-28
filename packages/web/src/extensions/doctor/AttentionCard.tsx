@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { plural } from '../../format.ts';
-import { Button, IconButton } from '../../ui/index.ts';
+import { Button, Card, IconButton, StatusMark, type Mark } from '../../ui/index.ts';
 import { GROUP_LABELS, groupLabelForSignal, relativeTime, type Action, type CheckItem, type Diagnosis, type EvidenceItem, type Signal } from './api.ts';
 
 function RefreshIcon({ spin }: { spin?: boolean }) {
@@ -26,23 +26,31 @@ function PrimaryActionIcon({ type }: { type: Action['type'] }) {
   );
 }
 
-const OUTCOME_META: Record<Diagnosis['outcome'], { label: string; tone: string }> = {
-  still_failing: { label: 'Still failing', tone: 'text-danger' },
-  cleared: { label: 'Cleared', tone: 'text-success' },
-  inconclusive: { label: 'Inconclusive', tone: 'text-warning' },
+const OUTCOME_META: Record<Diagnosis['outcome'], { mark: Mark; label: string }> = {
+  still_failing: { mark: 'bad', label: 'Still failing' },
+  cleared: { mark: 'ok', label: 'Cleared' },
+  inconclusive: { mark: 'need', label: 'Inconclusive' },
 };
-const PRIMARY_LINK_CLS = 'focus-ring inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border-0 bg-ink px-3.5 text-[13.5px] font-semibold text-on-ink no-underline transition hover:bg-ink-2 sm:min-h-[34px] sm:text-[13px]';
 
 function PrimaryActionControl({ action, onCleanup, onRetest, onFixPr }: {
   action: Action; onCleanup: (checkId: string) => void; onRetest: (checkId: string) => void; onFixPr: (action: Action) => void;
 }) {
   if (action.type === 'open_settings' && action.settingsPath?.startsWith('#/')) {
-    return <a href={action.settingsPath} title={action.settingsPath} className={PRIMARY_LINK_CLS}><PrimaryActionIcon type={action.type} /><span>{action.label}</span></a>;
+    return (
+      <a
+        href={action.settingsPath}
+        title={action.settingsPath}
+        className="focus-ring inline-flex min-h-11 items-center justify-center gap-1.5 rounded-[10px] border border-line bg-surface px-3.5 text-[13.5px] font-medium text-ink-2 no-underline transition hover:bg-soft hover:text-ink sm:min-h-[34px] sm:text-[13px]"
+      >
+        <PrimaryActionIcon type={action.type} />
+        <span>{action.label}</span>
+      </a>
+    );
   }
   const onClick = action.type === 'cleanup' ? () => onCleanup(action.checkId ?? 'runtime.disk')
     : action.type === 'retest' && action.checkId ? () => onRetest(action.checkId!)
     : () => onFixPr(action);
-  return <Button variant="primary" size="md" onClick={onClick}><PrimaryActionIcon type={action.type} /><span>{action.label}</span></Button>;
+  return <Button variant="secondary" size="md" onClick={onClick}><PrimaryActionIcon type={action.type} /><span>{action.label}</span></Button>;
 }
 
 function AttentionCardShell({ eyebrow, eyebrowTitle, severe, severityLabel, title, body, subline, evidence, diagnosis, subjectName, onViewCheckup, primaryAction, trailingAction }: {
@@ -52,7 +60,7 @@ function AttentionCardShell({ eyebrow, eyebrowTitle, severe, severityLabel, titl
 }) {
   const meta = diagnosis ? OUTCOME_META[diagnosis.outcome] : undefined;
   return (
-    <article className="rounded-[22px] border border-line bg-surface p-4 shadow-card sm:px-4.5">
+    <Card as="article" className="sm:px-4.5">
       <div className="flex items-center justify-between gap-2">
         <span title={eyebrowTitle} className="truncate text-xs font-medium text-muted">{eyebrow}</span>
         <span className={`inline-flex flex-none items-center gap-1.5 text-xs font-semibold ${severe ? 'text-danger' : 'text-warning'}`}>
@@ -64,7 +72,7 @@ function AttentionCardShell({ eyebrow, eyebrowTitle, severe, severityLabel, titl
       {body && <p className="m-0 text-[13.5px] leading-relaxed text-ink-2">{body}</p>}
       {subline}
       {evidence && evidence.length > 0 && (
-        <dl aria-label="Evidence" className="mt-3 mb-0 divide-y divide-line rounded-xl border border-line bg-soft/45 px-3">
+        <dl aria-label="Evidence" className="mt-3 mb-0 divide-y divide-line border-t border-line">
           {evidence.map((e, i) => (
             <div key={`${e.label}-${i}`} className="flex items-baseline justify-between gap-3 py-1.5 text-xs">
               <dt className="min-w-0 truncate text-muted">{e.label}</dt>
@@ -74,14 +82,20 @@ function AttentionCardShell({ eyebrow, eyebrowTitle, severe, severityLabel, titl
         </dl>
       )}
       {diagnosis && meta && (
-        <div className="mt-3.5 rounded-[10px] border border-line bg-soft p-3.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className={`rounded-full border border-line-strong px-2.5 py-0.5 text-xs font-bold ${meta.tone}`}>{meta.label}</span>
+        <div className="mt-3 border-t border-line pt-3">
+          <div className="flex items-center gap-2">
+            <StatusMark mark={meta.mark} label={meta.label} />
             <span className="text-[11px] font-bold tracking-[0.06em] text-muted uppercase">Doctor checkup</span>
           </div>
-          <p className="mt-2 mb-0 text-[13.5px] leading-relaxed text-ink-2">{diagnosis.summary}</p>
-          <p className="mt-1.5 mb-0 text-[13.5px] leading-relaxed text-ink"><strong>Recommendation:</strong> {diagnosis.recommendation}</p>
-          <button type="button" onClick={() => onViewCheckup(diagnosis, subjectName)} className="focus-ring mt-2 cursor-pointer border-0 bg-transparent p-0 text-[13.5px] font-semibold text-link hover:underline">View checkup</button>
+          <p className="mt-1.5 mb-0 text-[13.5px] leading-relaxed text-ink-2">{diagnosis.summary}</p>
+          <p className="mt-1 mb-0 text-[13.5px] leading-relaxed text-ink"><strong>Recommendation:</strong> {diagnosis.recommendation}</p>
+          <button
+            type="button"
+            onClick={() => onViewCheckup(diagnosis, subjectName)}
+            className="focus-ring mt-1 inline-flex min-h-11 cursor-pointer items-center border-0 bg-transparent p-0 text-[13.5px] font-semibold text-link hover:underline sm:min-h-[34px]"
+          >
+            View checkup
+          </button>
         </div>
       )}
       <div className="mt-3.5 flex items-center gap-2">
@@ -89,7 +103,7 @@ function AttentionCardShell({ eyebrow, eyebrowTitle, severe, severityLabel, titl
         <span className="flex-1" />
         {trailingAction}
       </div>
-    </article>
+    </Card>
   );
 }
 

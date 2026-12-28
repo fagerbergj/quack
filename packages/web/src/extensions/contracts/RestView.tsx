@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode }
 import { Markdown } from '../../Markdown.tsx';
 import { StatusIcon } from '../../StatusIcon.tsx';
 import type { Verdict } from '../../api.ts';
+import { IconButton } from '../../ui/index.ts';
 import { opUnits, useAnyMark, useMark } from './diff.ts';
 import { CommentButton, docTarget } from './Comments.tsx';
 import { choicesAt, Info, unplaced } from './Info.tsx';
@@ -14,8 +15,6 @@ import { asJson, fields, jsonContent, operations, paramFields, resolve, restPoin
 
 const METHOD: Record<string, string> = { GET: 'bg-link-bg text-link', POST: 'bg-success-bg text-success', DELETE: 'bg-danger-bg text-danger' };
 const dt = 'w-20 flex-none whitespace-nowrap';
-// The pane header's actions: one 44px icon button each, named by aria-label and title.
-const round = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-ink-2 no-underline hover:bg-soft hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
 const svg = (d: string) => <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
 
 function Method({ m }: { m: string }) {
@@ -107,7 +106,7 @@ function Detail({ o, spec, ctx }: { o: Operation; spec: ContractSpec; ctx: Ctx }
 function Route({ o, doc, current, onPick }: { o: Operation; doc: Json; current: boolean; onPick: () => void }) {
   const changed = useAnyMark(opUnits(doc, o).keys());
   return (
-    <button type="button" aria-current={current ? 'true' : undefined} onClick={onPick} className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-xl border-0 bg-transparent px-3 text-left text-[13px] text-ink-2 aria-[current=true]:bg-soft aria-[current=true]:text-ink">
+    <button type="button" aria-current={current ? 'true' : undefined} onClick={onPick} className="focus-ring flex min-h-11 w-full cursor-pointer items-center gap-2.5 rounded-xl border-0 bg-transparent px-3 text-left text-[13px] text-ink-2 aria-[current=true]:bg-soft aria-[current=true]:text-ink">
       <Method m={o.method} /><span className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono">{o.path}</span>
       {changed && <span role="img" aria-label="Changed" className="inline-flex"><Glyph m="changed" /></span>}
     </button>
@@ -196,7 +195,7 @@ export function Header({ spec, count, file, verdict, info = [] }: { spec: Contra
           <span className="rounded-md bg-soft px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-ink-2">v{spec.version}</span>
         </div>
       </div>
-      <button type="button" aria-label={`Download ${file.label}`} title={`Download ${file.label}`} onClick={file.save} className={round}>{svg('M12 4v11M7 10l5 5 5-5M5 20h14')}</button>
+      <IconButton label={`Download ${file.label}`} title={`Download ${file.label}`} onClick={file.save}>{svg('M12 4v11M7 10l5 5 5-5M5 20h14')}</IconButton>
     </header>
   );
 }

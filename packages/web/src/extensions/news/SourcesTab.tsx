@@ -1,7 +1,7 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState } from 'react';
 import { ConfirmDialog, Dialog } from '../../Dialog.tsx';
 import { errMsg, plural } from '../../format.ts';
-import { ActionMenu, Button, EmptyState, Field, IconTile, ListCard, MenuDivider, MenuItem, SearchBar, Select, ToggleChip, type BadgeTone } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, EmptyState, Field, IconTile, ListCard, MenuDivider, MenuItem, SearchBar, Select, StatusStrip, ToggleChip, type BadgeTone } from '../../ui/index.ts';
 import { testNewsSourceDraft, type Source, type SourceKind, type SourceTestResult } from './api.ts';
 import { formatRelativeAge, PlusIcon, SourceKindIcon } from './icons.tsx';
 
@@ -109,19 +109,13 @@ function sourceTooltip(s: Source): string {
   return `${strVal(c.repository)} (${strVal(c.tagPattern) || 'all tags'})`;
 }
 
-function Labeled({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="flex flex-col gap-1 text-xs font-semibold text-ink">{label}{children}</label>;
-}
-
 function SourceKindFields({ kind, draft, setField }: {
   kind: SourceKind;
   draft: DraftFields;
   setField: <K extends keyof DraftFields>(k: K, v: DraftFields[K]) => void;
 }) {
   const text = (label: string, key: keyof DraftFields, placeholder: string) => (
-    <Labeled label={label}>
-      <Field value={draft[key]} onChange={(e) => setField(key, e.target.value as never)} placeholder={placeholder} />
-    </Labeled>
+    <Field label={label} value={draft[key]} onChange={(e) => setField(key, e.target.value as never)} placeholder={placeholder} />
   );
   if (kind === 'rss') return text('Feed URL', 'url', 'https://example.com/feed.xml');
   if (kind === 'huggingface') {
@@ -136,31 +130,25 @@ function SourceKindFields({ kind, draft, setField }: {
   if (kind === 'git_releases') {
     return (
       <>
-        <Labeled label="Provider">
-          <Select value={draft.provider} onChange={(e) => setField('provider', e.target.value as 'github' | 'codeberg')}>
-            <option value="github">GitHub</option>
-            <option value="codeberg">Codeberg</option>
-          </Select>
-        </Labeled>
+        <Select label="Provider" value={draft.provider} onChange={(e) => setField('provider', e.target.value as 'github' | 'codeberg')}>
+          <option value="github">GitHub</option>
+          <option value="codeberg">Codeberg</option>
+        </Select>
         {text('Repository', 'repo', 'owner/repo')}
-        <Labeled label="Watch">
-          <Select value={draft.watch} onChange={(e) => setField('watch', e.target.value as 'releases' | 'tags' | 'both')}>
-            <option value="releases">Releases</option>
-            <option value="tags">Tags</option>
-            <option value="both">Releases &amp; tags</option>
-          </Select>
-        </Labeled>
+        <Select label="Watch" value={draft.watch} onChange={(e) => setField('watch', e.target.value as 'releases' | 'tags' | 'both')}>
+          <option value="releases">Releases</option>
+          <option value="tags">Tags</option>
+          <option value="both">Releases &amp; tags</option>
+        </Select>
       </>
     );
   }
   return (
     <>
-      <Labeled label="Registry">
-        <Select value={draft.registry} onChange={(e) => setField('registry', e.target.value as 'docker_hub' | 'oci')}>
-          <option value="docker_hub">Docker Hub</option>
-          <option value="oci">OCI registry</option>
-        </Select>
-      </Labeled>
+      <Select label="Registry" value={draft.registry} onChange={(e) => setField('registry', e.target.value as 'docker_hub' | 'oci')}>
+        <option value="docker_hub">Docker Hub</option>
+        <option value="oci">OCI registry</option>
+      </Select>
       {text('Image repository', 'dockerRepo', 'namespace/image')}
       {text('Tag pattern (optional)', 'tagPattern', 'e.g. v* or latest')}
     </>
@@ -168,6 +156,19 @@ function SourceKindFields({ kind, draft, setField }: {
 }
 
 const defaultSourceName = (d: DraftFields) => [d.url, d.repo, d.dockerRepo, d.search].map((v) => v.trim()).find(Boolean) ?? 'Source';
+
+function SourceModalFeedback({ localError, testResult }: { localError: string; testResult: SourceTestResult | null }) {
+  return (
+    <>
+      {localError && <Alert tone="danger" className="mt-3">{localError}</Alert>}
+      {testResult && (
+        testResult.valid
+          ? <StatusStrip tone="success" className="mt-3" message={testResult.message || 'Source is reachable.'} />
+          : <Alert tone="danger" className="mt-3">{testResult.message || 'Source test failed.'}</Alert>
+      )}
+    </>
+  );
+}
 
 function SourceModal({ editing, onClose, onSave }: {
   editing: Source | null;
@@ -217,40 +218,35 @@ function SourceModal({ editing, onClose, onSave }: {
     <Dialog
       labelledBy="news-source-modal-title"
       onClose={onClose}
-      className="fixed inset-x-0 bottom-0 z-50 max-h-[88vh] w-full overflow-auto rounded-t-2xl border border-line bg-surface p-5 shadow-lift sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-w-[540px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl"
+      className="fixed inset-x-0 bottom-0 z-50 max-h-[88vh] w-full overflow-auto rounded-t-[24px] border border-line bg-surface p-5 shadow-lift sm:inset-auto sm:top-1/2 sm:left-1/2 sm:max-w-[540px] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[24px]"
     >
-      <h2 id="news-source-modal-title" className="mt-0 mb-3 text-[18px] font-semibold text-ink">
-        {editing ? 'Edit source' : 'Add a source'}
-      </h2>
-
-      <div role="group" aria-label="Source type" className="mb-4 flex flex-wrap gap-1.5">
-        {SOURCE_KINDS.map((k) => (
-          <button
-            key={k}
-            type="button"
-            disabled={Boolean(editing)}
-            aria-pressed={kind === k}
-            onClick={() => { setKind(k); setTestResult(null); setLocalError(''); }}
-            className={`focus-ring cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition disabled:opacity-60 ${kind === k ? 'border-accent bg-accent text-white' : 'border-line-strong bg-surface text-ink-2 hover:bg-soft'}`}
-          >
-            {KIND_LABELS[k]}
-          </button>
-        ))}
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 id="news-source-modal-title" className="m-0 text-[18px] font-semibold text-ink">
+          {editing ? 'Edit source' : 'Add a source'}
+        </h2>
+        {editing && <span className="text-xs font-medium text-muted">{KIND_LABELS[kind]}</span>}
       </div>
 
+      {!editing && (
+        <div role="group" aria-label="Source type" className="mb-4 flex flex-wrap gap-1.5">
+          {SOURCE_KINDS.map((k) => (
+            <ToggleChip
+              key={k}
+              active={kind === k}
+              onToggle={() => { setKind(k); setTestResult(null); setLocalError(''); }}
+            >
+              {KIND_LABELS[k]}
+            </ToggleChip>
+          ))}
+        </div>
+      )}
+
       <div className="flex flex-col gap-3">
-        <Labeled label="Name">
-          <Field value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Project updates" />
-        </Labeled>
+        <Field label="Name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Project updates" />
         <SourceKindFields kind={kind} draft={draft} setField={setField} />
       </div>
 
-      {localError && <p className="mt-3 mb-0 text-xs font-medium text-danger">{localError}</p>}
-      {testResult && (
-        <p className={`mt-3 mb-0 text-xs font-medium ${testResult.valid ? 'text-success' : 'text-danger'}`}>
-          {testResult.message || (testResult.valid ? 'Source is reachable.' : 'Source test failed.')}
-        </p>
-      )}
+      <SourceModalFeedback localError={localError} testResult={testResult} />
 
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <Button size="sm" variant="secondary" onClick={onClose}>Cancel</Button>

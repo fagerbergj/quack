@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { IconTile, ListCard, SearchBar, Section, type BadgeTone } from '../../ui/index.ts';
+import { Button, EmptyState, IconTile, ListCard, PageHeader, SearchBar, Section, Textarea, VersionMark, type BadgeTone } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
-import { VersionMark } from '../../StatusIcon.tsx';
 import { contractRecords, contractRows, startContract, type Contract, type ContractRecord } from './status.ts';
 
 // Approved contracts past this many wait behind a button.
@@ -51,10 +50,13 @@ function NewContract({ onClose }: { onClose: () => void }) {
   const { busy, error, go } = useAction(() => startContract(text).then((key) => void (location.hash = `#/s/${encodeURIComponent(key)}`)), onClose);
   return (
     <Modal title="New contract" onClose={onClose} onSubmit={() => text.trim() && go()} action="Start" busy={busy} error={error}>
-      <label className="flex flex-col gap-1 text-[13px] text-muted">
-        What should it do, and for whom?
-        <textarea autoFocus value={text} onChange={(e) => setText(e.target.value)} className="field-grow focus-ring min-h-[3lh] max-h-[12lh] rounded-xl border border-line bg-surface px-3 py-2 text-[15px] text-ink" />
-      </label>
+      <Textarea
+        label="What should it do, and for whom?"
+        autoFocus
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        className="min-h-[3lh] max-h-[12lh]"
+      />
     </Modal>
   );
 }
@@ -114,21 +116,25 @@ export function Contracts({ rows }: { rows: Row[] | undefined }) {
   const needle = query.trim().toLowerCase();
   const filtered = needle ? list.filter((c) => matchesQuery(c, needle)) : list;
   return (
-    <div className="mx-auto w-full max-w-[960px] px-4 pt-4 pb-10 sm:px-6 lg:pt-8">
-      <h1 className="m-0 mb-4 hidden text-[22px] font-bold tracking-[-0.02em] lg:block">Contracts</h1>
-      <div className="mb-4 flex items-center gap-2">
-        <SearchBar
-          label="Search contracts"
-          value={query}
-          onChange={setQuery}
-          onClear={() => setQuery('')}
+    <div className="mx-auto flex w-full max-w-[960px] flex-col gap-4 px-4 pt-3 pb-10 sm:px-6 lg:pt-8">
+      <PageHeader
+        title="Contracts"
+        desktopOnlyTitle
+        actions={<Button variant="primary" size="sm" onClick={() => setAdding(true)}>New contract</Button>}
+      />
+      <SearchBar
+        label="Search contracts"
+        value={query}
+        onChange={setQuery}
+        onClear={() => setQuery('')}
+      />
+      {rows && !list.length && (
+        <EmptyState
+          title="No contracts yet"
+          detail="A contract is the agreed shape of an interface, such as a REST endpoint, that you approve before anyone builds against it."
         />
-        <button type="button" aria-label="New contract" title="New contract" onClick={() => setAdding(true)} className="focus-ring grid h-10 w-10 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink transition hover:bg-ink-2 sm:h-9 sm:w-9">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-        </button>
-      </div>
-      {rows && !list.length && <p className="text-sm text-muted">A contract is the agreed shape of an interface, such as a REST endpoint, that you approve before anyone builds against it.</p>}
-      {list.length > 0 && !filtered.length && <p className="text-sm text-muted">No contracts match.</p>}
+      )}
+      {list.length > 0 && !filtered.length && <EmptyState title="No contracts match." />}
       <Group label="In progress" items={filtered.filter((c) => !c.approved)} />
       <Group label="Approved" items={filtered.filter((c) => c.approved)} limit={needle ? undefined : SHOWN} />
       {adding && <NewContract onClose={() => setAdding(false)} />}

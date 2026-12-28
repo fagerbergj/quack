@@ -1,7 +1,6 @@
 import type { SealedArtifact } from '../../api.ts';
 import { plural } from '../../format.ts';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { Card } from '../../ui/index.ts';
+import { Card, StatusMark } from '../../ui/index.ts';
 
 export type HomelabDigestItem = {
   stack: string;
@@ -54,12 +53,12 @@ function DigestSection({ title, items, kind }: {
   return (
     <div className="flex flex-col gap-1.5">
       <h3 className="m-0 text-xs font-semibold tracking-wider text-muted uppercase">{title}</h3>
-      <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-2xl border border-line bg-soft/40 p-0">
+      <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0">
         {items.map((item) => {
           const ver = versionRange(item);
           const body = kind === 'updated' ? item.summary : item.reason;
           return (
-            <li key={`${item.stack}:${item.service}`} className="flex flex-col gap-1 px-3.5 py-2.5">
+            <li key={`${item.stack}:${item.service}`} className="flex flex-col gap-1 py-2.5 last:pb-0">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <StatusMark mark={mark} label={markLabel} />
@@ -72,7 +71,7 @@ function DigestSection({ title, items, kind }: {
                       href={item.releaseUrl}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-medium text-link no-underline hover:underline"
+                      className="focus-ring rounded font-medium text-link no-underline hover:underline"
                     >
                       Notes
                     </a>
@@ -128,7 +127,7 @@ export function HomelabDigestCard({ digest }: { a: SealedArtifact; digest: Homel
       <DigestSection title="Skipped" items={digest.skipped} kind="skipped" />
 
       <div className="flex justify-end">
-        <a href="#/homelab" className="text-xs font-medium text-link no-underline hover:underline">Open Homelab →</a>
+        <a href="#/homelab" className="focus-ring rounded text-xs font-medium text-link no-underline hover:underline">Open Homelab →</a>
       </div>
     </Card>
   );

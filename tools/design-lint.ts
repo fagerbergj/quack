@@ -11,14 +11,17 @@ const STOCK_PALETTE = new RegExp(
   `(?<![\\w-])${COLOR_PREFIX}-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3}(?:\\/\\d+)?\\b`,
   'g',
 );
-const DUP_CONST = /\b(?:export\s+)?const\s+(ICON_BTN|MENU_ITEM)\b/g;
+const DUP_CONST = /\b(?:export\s+)?const\s+(ICON_BTN|MENU_ITEM|PRIMARY_LINK_CLS|TOOL_BTN|DATE_INPUT_CLS|iconBtn)\b/g;
 const UI_EXT_IMPORT = /from\s+['"][^'"]*\/extensions\//g;
 const BLUE_FOCUS = /focus(?:-visible|-within)?:(?:after:)?(?:outline|border|ring)-link\b/;
 const RAW_SEARCH_INPUT = /\btype\s*=\s*['"]search['"]/;
+const RAW_CHECKBOX_RADIO = /\btype\s*=\s*['"](?:checkbox|radio)['"]/;
+const RAW_OPAQUE_WHITE = /(?<![\w-])bg-white\b(?!\/)/;
 const LEGACY_CARD = /\brounded-xl\b.*\bshadow-card\b|\bshadow-card\b.*\brounded-xl\b/;
 const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
 const SPLIT_MIDDOT = /\.split\(\s*['"]\s*·\s*['"]\s*\)/g;
 const SEARCH_PRIMITIVES = new Set(['ui/Controls.tsx', 'SearchFilter.tsx']);
+const CHECKBOX_PRIMITIVES = new Set(['ui/Field.tsx']);
 const SKIP_FILES = new Set(['test-harness.ts', 'setup.ts']);
 
 function scanLine(rel: string, line: string, lineNo: number, file: string, out: DesignFinding[]): void {
@@ -28,6 +31,12 @@ function scanLine(rel: string, line: string, lineNo: number, file: string, out: 
   if (LEGACY_CARD.test(line)) out.push({ file, line: lineNo, message: 'legacy rounded-xl shadow-card surface (use Card/ListCard/DisclosureCard or rounded-[22px])' });
   if (RAW_SEARCH_INPUT.test(line) && !SEARCH_PRIMITIVES.has(rel)) {
     out.push({ file, line: lineNo, message: 'raw type="search" input (use SearchBar or SearchFilter from src/ui/)' });
+  }
+  if (RAW_CHECKBOX_RADIO.test(line) && !CHECKBOX_PRIMITIVES.has(rel)) {
+    out.push({ file, line: lineNo, message: 'raw checkbox/radio input (use Switch, SwitchRow, ToggleChip, Segmented, or TriStateCheckbox from src/ui/)' });
+  }
+  if (RAW_OPAQUE_WHITE.test(line)) {
+    out.push({ file, line: lineNo, message: 'raw "bg-white" utility (use Mallard bg-surface or bg-canvas token)' });
   }
   if (!COMMENT_LINE.test(line) && line.replace(SPLIT_MIDDOT, '').includes('·')) {
     out.push({ file, line: lineNo, message: 'middot-joined metadata (show one fact per line, move detail to a title tooltip, or separate with layout slots)' });

@@ -23,11 +23,13 @@ test('lintWebDesignFile catches raw colors, stock palettes, duplicate constants,
 
   const drift = lintWebDesignFile(
     'packages/web/src/extensions/x/Drift.tsx',
-    '<div className="rounded-xl border border-line bg-surface shadow-card focus-visible:outline-link"><input type="search" /><span>{a} · {b}</span></div>',
+    '<div className="rounded-xl border border-line bg-white shadow-card focus-visible:outline-link"><input type="search" /><input type="checkbox" /><span>{a} · {b}</span></div>',
   );
-  assert.equal(drift.length, 4);
+  assert.equal(drift.length, 6);
   assert.ok(drift.some((f) => f.message.includes('rounded-xl shadow-card')));
   assert.ok(drift.some((f) => f.message.includes('type="search"')));
+  assert.ok(drift.some((f) => f.message.includes('checkbox/radio')));
+  assert.ok(drift.some((f) => f.message.includes('bg-white')));
   assert.ok(drift.some((f) => f.message.includes('blue focus ring')));
   assert.ok(drift.some((f) => f.message.includes('middot-joined metadata')));
 
@@ -53,6 +55,14 @@ test('lintWebDesignFile allows Mallard tokens, rounded-[22px] cards, type="searc
   );
   assert.deepEqual(
     lintWebDesignFile('packages/web/src/SearchFilter.tsx', '<input type="search" />'),
+    [],
+  );
+  assert.deepEqual(
+    lintWebDesignFile('packages/web/src/ui/Field.tsx', '<input type="checkbox" />'),
+    [],
+  );
+  assert.deepEqual(
+    lintWebDesignFile('packages/web/src/Attach.tsx', '<button className="bg-white/15" />'),
     [],
   );
   assert.deepEqual(

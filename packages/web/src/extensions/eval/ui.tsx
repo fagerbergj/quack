@@ -1,4 +1,4 @@
-import { Card, Field, Select } from '../../ui/index.ts';
+import { Card, Field, Select, ToggleChip } from '../../ui/index.ts';
 import type { Dataset, EvalTrack } from './api.ts';
 
 export type ScatterPoint = { id: string; label: string; x: number; y: number; pareto: boolean };
@@ -115,15 +115,9 @@ export function JudgeOptionFields({ rubricName, onRubricName, reuse, onReuse, de
   return (
     <>
       <Field label="Rubric name (optional)" value={rubricName} onChange={(e) => onRubricName(e.target.value)} placeholder="default for artifact kind" />
-      <div className="flex flex-wrap items-center gap-4 self-end pb-2 text-xs text-ink-2">
-        <label className="inline-flex cursor-pointer items-center gap-1.5">
-          <input type="checkbox" checked={reuse} onChange={(e) => onReuse(e.target.checked)} />
-          <span>Reuse across versions</span>
-        </label>
-        <label className="inline-flex cursor-pointer items-center gap-1.5">
-          <input type="checkbox" checked={decisionOnly} onChange={(e) => onDecisionOnly(e.target.checked)} />
-          <span>Decision model only</span>
-        </label>
+      <div className="flex flex-wrap items-center gap-2 self-end pb-0.5">
+        <ToggleChip active={reuse} onToggle={() => onReuse(!reuse)}>Reuse across versions</ToggleChip>
+        <ToggleChip active={decisionOnly} onToggle={() => onDecisionOnly(!decisionOnly)}>Decision model only</ToggleChip>
       </div>
     </>
   );

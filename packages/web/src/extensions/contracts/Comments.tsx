@@ -1,16 +1,15 @@
-import { createContext, useContext, useId, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { decideApproval, type Approval } from '../../api.ts';
 import { errMsg, plural } from '../../format.ts';
-import { MoreIcon } from '../../MoreIcon.tsx';
+import { ActionMenu, Badge, Button, Card, IconButton, MenuItem, StatusMark, StatusStrip, Switch, Textarea, type Mark } from '../../ui/index.ts';
 import { useMedia } from '../../useDesktop.ts';
 import { useLoad } from '../../useLoad.ts';
-import { useMenu } from '../../useMenu.ts';
 import {
   anchorKey, AppError, createComment, deleteComment, editComment, getReview, isMe,
   listComments, prepareReview, readReason, releaseReview, resolveComment, whoName,
   type Anchor, type Comment, type Principal, type Review,
 } from './comments.ts';
-import { prim, sec, Sheet } from './Sheet.tsx';
+import { Sheet } from './Sheet.tsx';
 
 /** A place a person can comment on, as the page names it: `tag` says which part of the page, `text` what it says there. */
 export type Target = { anchor: Anchor; tag: string; name: string; text?: string };
@@ -33,15 +32,12 @@ const BUBBLE = 'M5 5h14v10H10l-4 4v-4H5z';
 const MAX_BODY = 1000;
 const MAX_PER_REVIEW = 20;
 const SEGMENT_SKIP = new Set(['properties', 'items', 'content', 'application/json', 'schema', 'components', 'schemas', '$defs']);
-const STATE: Record<Comment['state'], [string, string]> = {
-  draft: ['Draft', 'bg-soft text-muted'], sent: ['Sent', 'bg-link-bg text-link'],
-  answered: ['Answered', 'bg-link-bg text-link'], addressed: ['Addressed', 'bg-success-bg text-success'], resolved: ['Resolved', 'bg-soft text-muted'],
+const STATE_LABEL: Record<Comment['state'], string> = {
+  draft: 'Draft', sent: 'Sent', answered: 'Answered', addressed: 'Addressed', resolved: 'Resolved',
 };
-
-const icon = 'grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-link focus-visible:outline-2 focus-visible:outline-accent-ink';
-const field = 'focus-ring rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink';
-const tagCls = 'flex-none rounded bg-soft px-1.5 py-0.5 font-mono text-[11px] tracking-wide text-muted uppercase';
-const chip = 'rounded px-1.5 py-0.5 text-[12px] font-semibold';
+const STATE_MARK: Record<Comment['state'], Mark> = {
+  draft: 'draft', sent: 'need', answered: 'need', addressed: 'ok', resolved: 'ok',
+};
 const bubble = <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><path d={BUBBLE} /></svg>;
 
 const time = (iso: string) => new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -83,17 +79,22 @@ export const CommentGlyph = () => <svg width="12" height="12" viewBox="0 0 24 24
 /** The comments on a declaration or anything under it, as a diagram box counts them. */
 export const commentsUnder = (all: Comment[], ptr: string) => all.filter((c) => c.anchor.on === 'document' && (c.anchor.ptr === ptr || c.anchor.ptr.startsWith(`${ptr}/`)));
 
-function RowMenu({ target }: { target: Target }) {
+function RowCommentMenu({ target }: { target: Target }) {
   const { open } = useComments();
-  const menu = useMenu();
+  const wrapRef = useRef<HTMLDivElement>(null);
   return (
-    <div ref={menu.root} onKeyDown={menu.keys} className="relative -my-2 flex-none">
-      <button ref={menu.button} type="button" aria-label={`More for ${target.name}`} aria-haspopup="menu" aria-expanded={menu.open} onClick={menu.toggle} className={icon}><MoreIcon /></button>
-      {menu.open && (
-        <div role="menu" aria-label={`More for ${target.name}`} className="absolute right-0 z-20 mt-1 min-w-44 rounded-xl border border-line-strong bg-surface py-1 shadow-float">
-          <button type="button" role="menuitem" onClick={() => { menu.close(); open({ kind: 'new', target }); }} className="flex min-h-11 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 text-left text-[14px] text-ink hover:bg-soft focus-visible:bg-soft focus-visible:outline-none">{bubble}Comment</button>
-        </div>
-      )}
+    <div ref={wrapRef} className="-my-2 flex-none">
+      <ActionMenu label={`More for ${target.name}`}>
+        <MenuItem
+          className="gap-2"
+          onSelect={() => {
+            wrapRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')?.focus();
+            open({ kind: 'new', target });
+          }}
+        >
+          {bubble}Comment
+        </MenuItem>
+      </ActionMenu>
     </div>
   );
 }
@@ -103,14 +104,21 @@ export function CommentButton({ target }: { target: Target }) {
   const { canComment, byKey, open } = useComments();
   const touch = useMedia('(pointer: coarse)');
   const n = byKey.get(anchorKey(target.anchor))?.length ?? 0;
-  const action = canComment && (touch ? <RowMenu target={target} /> : (
-    <button type="button" aria-label={`Comment on ${target.name}`} title="Comment" onClick={() => open({ kind: 'new', target })} className={`${icon} opacity-0 group-hover/c:opacity-100 group-focus-within/c:opacity-100 focus:opacity-100`}>{bubble}</button>
+  const action = canComment && (touch ? <RowCommentMenu target={target} /> : (
+    <IconButton
+      label={`Comment on ${target.name}`}
+      title="Comment"
+      onClick={() => open({ kind: 'new', target })}
+      className="opacity-0 group-hover/c:opacity-100 group-focus-within/c:opacity-100 focus:opacity-100"
+    >
+      {bubble}
+    </IconButton>
   ));
   if (!n && !action) return null;
   return (
     <span className="-my-2 ml-1 inline-flex flex-none items-center align-middle">
       {n > 0 && (
-        <button type="button" aria-label={`${plural(n, 'comment')} on ${target.name}`} onClick={() => open({ kind: 'thread', target })} className="-my-2 inline-flex min-h-11 min-w-11 flex-none cursor-pointer items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1 text-[12px] font-semibold text-link hover:bg-soft focus-visible:outline-2 focus-visible:outline-accent-ink">
+        <button type="button" aria-label={`${plural(n, 'comment')} on ${target.name}`} onClick={() => open({ kind: 'thread', target })} className="focus-ring -my-2 inline-flex min-h-11 min-w-11 flex-none cursor-pointer items-center justify-center gap-1 rounded-full border-0 bg-transparent px-1 text-[12px] font-semibold text-link hover:bg-soft">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={BUBBLE} /></svg>{n}
         </button>
       )}
@@ -123,11 +131,10 @@ export function CommentButton({ target }: { target: Target }) {
 export function StripComment({ target }: { target: Target }) {
   const { canComment, byKey, open } = useComments();
   const n = byKey.get(anchorKey(target.anchor))?.length ?? 0;
-  const btn = 'flex min-h-11 cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
   return (
     <>
-      {canComment && <button type="button" onClick={() => open({ kind: 'new', target })} className={btn}>{bubble}Comment</button>}
-      {n > 0 && <button type="button" onClick={() => open({ kind: 'thread', target })} className={btn}>{plural(n, 'comment')}</button>}
+      {canComment && <Button onClick={() => open({ kind: 'new', target })}>{bubble}Comment</Button>}
+      {n > 0 && <Button onClick={() => open({ kind: 'thread', target })}>{plural(n, 'comment')}</Button>}
     </>
   );
 }
@@ -149,20 +156,22 @@ function NewComment({ sessionKey, target, onClose }: { sessionKey: string; targe
   };
   const chars = Array.from(body).length;
   const long = chars > MAX_BODY;
-  const actions = <><button type="button" onClick={onClose} className={sec}>Cancel</button><button type="submit" form={form} disabled={busy || !body.trim() || long} className={prim}>{busy ? 'Adding…' : 'Add to review'}</button></>;
+  const actions = (
+    <>
+      <Button variant="ghost" onClick={onClose}>Cancel</Button>
+      <Button type="submit" form={form} variant="primary" disabled={busy || !body.trim() || long}>{busy ? 'Adding…' : 'Add to review'}</Button>
+    </>
+  );
   return (
     <Sheet title="Comment" onClose={onClose} actions={actions}>
       <div className="flex gap-3 rounded-xl bg-soft/60 p-3">
-        <span className={`${tagCls} self-start`}>{target.tag}</span>
+        <Badge shape="tag" tone="neutral" className="self-start">{target.tag}</Badge>
         <span className="flex min-w-0 flex-col gap-0.5 [overflow-wrap:anywhere]"><code className="font-mono text-[13px] font-semibold text-ink">{target.name}</code>{target.text && <span className="text-[13.5px] text-ink-2">{target.text}</span>}</span>
       </div>
       <form id={form} className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); void add(); }}>
-        <label className="flex flex-col gap-1 text-[14px] font-semibold text-ink">
-          Your comment
-          <textarea required data-autofocus value={body} onChange={(e) => setBody(e.target.value)} rows={4} aria-describedby={`${form}-note`} className={field} />
-        </label>
+        <Textarea label="Your comment" required data-autofocus value={body} onChange={(e) => setBody(e.target.value)} rows={4} aria-describedby={`${form}-note`} />
         {long && <p role="alert" className="m-0 text-[13px] text-danger">A comment is at most {MAX_BODY} characters; this one has {chars}.</p>}
-        <p id={`${form}-note`} className="m-0 text-[13px] text-muted">It waits in your review of {pending!.name} until you send the review, which asks for changes to {pending!.name}.</p>
+        <p id={`${form}-note`} className="m-0 text-[13px] text-muted">Waits in your review of {pending!.name} until sent.</p>
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       </form>
     </Sheet>
@@ -185,18 +194,26 @@ function Draft({ sessionKey, c, held, checked, onToggle }: { sessionKey: string;
   const [error, setError] = useState('');
   const { tag, name } = anchorName(c.anchor);
   const run = (p: Promise<unknown>) => void p.then(() => { setEditing(undefined); reload(); }, (e: unknown) => setError(errMsg(e)));
-  const link = 'min-h-11 cursor-pointer border-0 bg-transparent px-2 text-[14px] font-semibold text-link hover:underline focus-ring';
   return (
     <li className="flex flex-col gap-1.5 border-t border-line py-3 first:border-t-0">
       <div className="flex items-center gap-2">
-        {onToggle && <input type="checkbox" checked={checked} onChange={onToggle} aria-label={`Include comment on ${name}`} className="h-4 w-4 flex-none cursor-pointer accent-link" />}
-        <span className={tagCls}>{tag}</span><code className="min-w-0 flex-1 font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
-        {!held && editing === undefined && <><button type="button" aria-label={`Edit comment on ${name}`} onClick={() => setEditing(c.body)} className={link}>Edit</button><button type="button" aria-label={`Remove comment on ${name}`} onClick={() => run(deleteComment(sessionKey, c.id))} className={link}>Remove</button></>}
+        {onToggle && <Switch checked={Boolean(checked)} onChange={onToggle} label={`Include comment on ${name}`} />}
+        <Badge shape="tag" tone="neutral">{tag}</Badge>
+        <code className="min-w-0 flex-1 font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
+        {!held && editing === undefined && (
+          <>
+            <Button size="sm" variant="ghost" aria-label={`Edit comment on ${name}`} onClick={() => setEditing(c.body)}>Edit</Button>
+            <Button size="sm" variant="ghost" aria-label={`Remove comment on ${name}`} onClick={() => run(deleteComment(sessionKey, c.id))}>Remove</Button>
+          </>
+        )}
       </div>
       {editing === undefined ? <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{c.body}</p> : (
         <form className="flex flex-col gap-2" onSubmit={(e) => { e.preventDefault(); run(editComment(sessionKey, c.id, editing.trim())); }}>
-          <textarea aria-label={`Comment on ${name}`} data-autofocus value={editing} onChange={(e) => setEditing(e.target.value)} rows={3} className={field} />
-          <span className="flex justify-end gap-2"><button type="button" onClick={() => setEditing(undefined)} className={sec}>Cancel</button><button type="submit" disabled={!editing.trim()} className={prim}>Save</button></span>
+          <Textarea aria-label={`Comment on ${name}`} data-autofocus value={editing} onChange={(e) => setEditing(e.target.value)} rows={3} />
+          <span className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setEditing(undefined)}>Cancel</Button>
+            <Button type="submit" size="sm" variant="primary" disabled={!editing.trim()}>Save</Button>
+          </span>
         </form>
       )}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
@@ -237,13 +254,33 @@ function useSend(sessionKey: string, decided: (id: string) => void, onClose: () 
 function ReviewActions({ held, busy, count, words, onClose, onRelease, onResend, onSend }: {
   held?: string; busy: boolean; count: number; words: string; onClose: () => void; onRelease: (id: string) => void; onResend: (id: string) => void; onSend: () => void;
 }) {
-  if (held) return <><button type="button" disabled={busy} onClick={() => onRelease(held)} className={sec}>Release</button><button type="button" disabled={busy} onClick={() => onResend(held)} className={prim}>{busy ? 'Sending…' : 'Send again'}</button></>;
-  return <><button type="button" onClick={onClose} className={sec}>Keep editing</button><button type="button" disabled={busy || !count || count > MAX_PER_REVIEW} onClick={onSend} className={prim}>{busy ? 'Sending…' : `Send ${words}`}</button></>;
+  if (held) {
+    return (
+      <>
+        <Button disabled={busy} onClick={() => onRelease(held)}>Release</Button>
+        <Button variant="primary" disabled={busy} onClick={() => onResend(held)}>{busy ? 'Sending…' : 'Send again'}</Button>
+      </>
+    );
+  }
+  return (
+    <>
+      <Button variant="ghost" onClick={onClose}>Keep editing</Button>
+      <Button variant="primary" disabled={busy || !count || count > MAX_PER_REVIEW} onClick={onSend}>{busy ? 'Sending…' : `Send ${words}`}</Button>
+    </>
+  );
 }
 
 function ReviewHeader({ held, stuckWhy, name, count, words }: { held?: string; stuckWhy?: string; name: string; count: number; words: string }) {
-  if (held) return <p role="status" className="m-0 rounded-xl bg-warning-bg px-3 py-2 text-warning">Your review is ready but was not sent{stuckWhy ? `: ${stuckWhy}` : ''}. Send it again, or release it to edit its comments.</p>;
-  return <p className="m-0 text-ink-2">{count ? `${words}. Sending them asks for changes to ${name}; each stays attached to what it is about.` : 'No draft comments. Comment on a part of the diagram or the spec first.'}</p>;
+  if (held) {
+    return (
+      <StatusStrip
+        tone="warning"
+        message={`Your review is ready but was not sent${stuckWhy ? `: ${stuckWhy}` : ''}. Send it again, or release it to edit its comments.`}
+        className="[&>span>span:last-child]:whitespace-normal"
+      />
+    );
+  }
+  return <p className="m-0 text-ink-2">{count ? `${words} on ${name}.` : 'No draft comments yet.'}</p>;
 }
 
 function ReviewSheet({ sessionKey, decided, onClose }: { sessionKey: string; decided: (id: string) => void; onClose: () => void }) {
@@ -265,10 +302,7 @@ function ReviewSheet({ sessionKey, decided, onClose }: { sessionKey: string; dec
       {pick && <p role={count > MAX_PER_REVIEW ? 'alert' : undefined} className={`m-0 text-[13px] ${count > MAX_PER_REVIEW ? 'text-danger' : 'text-warning'}`}>A review sends at most {MAX_PER_REVIEW} comments; choose which to include ({count} of {n} selected).</p>}
       {n > 0 && <ul className="m-0 list-none p-0">{drafts.map((c) => <Draft key={c.id} sessionKey={sessionKey} c={c} held={!!held} checked={selected.has(c.id)} onToggle={pick ? () => toggle(c.id) : undefined} />)}</ul>}
       {!held && n > 0 && (
-        <label className="flex flex-col gap-1 text-[14px] font-semibold text-ink">
-          Overall note (optional)
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Anything that is not about one part" className={field} />
-        </label>
+        <Textarea label="Overall note (optional)" value={note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Anything that is not about one part" />
       )}
       {s.error && <p role="alert" className="m-0 text-[13px] text-danger">{s.error}</p>}
     </Sheet>
@@ -284,31 +318,31 @@ function Stranded({ sessionKey, c }: { sessionKey: string; c: Comment }) {
     <>
       <p className="m-0 text-[13px] text-warning">{strandedWhy(c, newest, versionName(c.artifact))}</p>
       <span className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => run(deleteComment(sessionKey, c.id))} className={sec}>Remove</button>
-        {pending && <button type="button" onClick={() => run(move())} className={sec}>Move to {pending.name}</button>}
+        <Button size="sm" onClick={() => run(deleteComment(sessionKey, c.id))}>Remove</Button>
+        {pending && <Button size="sm" onClick={() => run(move())}>Move to {pending.name}</Button>}
       </span>
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
     </>
   );
 }
 
-function CommentCard({ sessionKey, c }: { sessionKey: string; c: Comment }) {
+function CommentRow({ sessionKey, c }: { sessionKey: string; c: Comment }) {
   const { caller, versionName, reload, stranded } = useComments();
   const [error, setError] = useState('');
   const { tag, name } = anchorName(c.anchor);
-  const [stateName, stateCls] = STATE[c.state];
+  const stateLabel = c.addressedIn ? `Addressed in ${versionName(c.addressedIn)}` : STATE_LABEL[c.state];
   const resolvable = isMe(c.author, caller) && (c.state === 'sent' || c.state === 'answered' || c.state === 'addressed');
   return (
-    <li className="flex flex-col gap-2 rounded-xl border border-line p-3">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <code className="font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
-        <span className={tagCls}>{tag}</span>
-        <span className={tagCls} title={`On ${versionName(c.artifact)}`}>{versionName(c.artifact)}</span>
+    <li className="flex flex-col gap-2 py-3 first:pt-0 last:pb-0">
+      <div className="flex items-center gap-2">
+        <StatusMark mark={STATE_MARK[c.state]} label={stateLabel} />
+        <code className="min-w-0 flex-1 font-mono text-[13px] font-semibold [overflow-wrap:anywhere]">{name}</code>
+        <span className="flex-none text-xs text-muted" title={`On ${versionName(c.artifact)}`}>{tag} {versionName(c.artifact)}</span>
       </div>
-      <div className="flex flex-wrap gap-1.5">
-        <span className={`${chip} ${stateCls}`}>{c.addressedIn ? `Addressed in ${versionName(c.addressedIn)}` : stateName}</span>
-        {c.outdated && <span className={`${chip} bg-warning-bg text-warning`}>Outdated: {c.outdated.mark} in {versionName(c.outdated.in)}</span>}
-        {c.state === 'resolved' && c.addressedIn && <span className={`${chip} bg-soft text-muted`}>Resolved</span>}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="font-medium text-ink-2">{stateLabel}</span>
+        {c.outdated && <span className="font-medium text-warning">Outdated: {c.outdated.mark} in {versionName(c.outdated.in)}</span>}
+        {c.state === 'resolved' && c.addressedIn && <span className="text-muted">Resolved</span>}
       </div>
       {c.outdated && <blockquote className="m-0 border-l-2 border-line pl-2 text-[13px] whitespace-pre-wrap text-muted [overflow-wrap:anywhere]">On {versionName(c.artifact)}: {c.quote}</blockquote>}
       <div className="flex flex-col gap-0.5">
@@ -322,7 +356,7 @@ function CommentCard({ sessionKey, c }: { sessionKey: string; c: Comment }) {
         </div>
       ))}
       {stranded.includes(c) && <Stranded sessionKey={sessionKey} c={c} />}
-      {resolvable && <button type="button" onClick={() => void resolveComment(sessionKey, c.id).then(reload, (e: unknown) => setError(errMsg(e)))} className={`${sec} self-start`}>Resolve</button>}
+      {resolvable && <Button size="sm" onClick={() => void resolveComment(sessionKey, c.id).then(reload, (e: unknown) => setError(errMsg(e)))} className="self-start">Resolve</Button>}
       {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
     </li>
   );
@@ -331,7 +365,7 @@ function CommentCard({ sessionKey, c }: { sessionKey: string; c: Comment }) {
 function Thread({ sessionKey, title, comments, onClose }: { sessionKey: string; title: string; comments: Comment[]; onClose: () => void }) {
   return (
     <Sheet title={title} onClose={onClose}>
-      {comments.length ? <ul className="m-0 flex list-none flex-col gap-3 p-0">{comments.map((c) => <CommentCard key={c.id} sessionKey={sessionKey} c={c} />)}</ul> : <p className="m-0 text-muted">No comments here any more.</p>}
+      {comments.length ? <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">{comments.map((c) => <CommentRow key={c.id} sessionKey={sessionKey} c={c} />)}</ul> : <p className="m-0 text-muted">No comments here any more.</p>}
     </Sheet>
   );
 }
@@ -377,10 +411,10 @@ export function ChangesAsked({ content }: { content: string }) {
   try { record = JSON.parse(content) as typeof record; } catch { /* shows what it can */ }
   const r = readReason(record.note ?? '');
   return (
-    <div className="flex flex-col gap-2 rounded-[22px] border border-line bg-surface p-5 text-sm leading-relaxed text-ink-2 shadow-card [overflow-wrap:anywhere]">
+    <Card className="flex flex-col gap-2 text-sm leading-relaxed text-ink-2 [overflow-wrap:anywhere]">
       <p className="m-0 font-semibold text-ink">Changes asked for v{record.version ?? '?'}</p>
       {r.note && <p className="m-0 whitespace-pre-wrap">{r.note}</p>}
       {r.comments !== undefined && <p className="m-0 flex items-center gap-1.5 text-muted">{bubble}{plural(r.comments, 'review comment')}</p>}
-    </div>
+    </Card>
   );
 }

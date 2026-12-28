@@ -1,8 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { VersionMark } from '../../StatusIcon.tsx';
-import { Button, EmptyState, ListCard, PageHeader, Section } from '../../ui/index.ts';
+import { Button, EmptyState, ListCard, PageHeader, Section, Textarea, VersionMark } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { mockupRecords, mockupRows, startMockup, type MockupRecord, type MockupRowItem } from './api.ts';
 
@@ -17,16 +16,14 @@ function CreateMockupDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="New mockup" onClose={onClose} onSubmit={() => brief.trim() && go()} action="Start" busy={busy} error={error}>
-      <label className="flex flex-col gap-1.5 text-[13px] text-ink-2">
-        What screen or flow should we mock up?
-        <textarea
-          autoFocus
-          value={brief}
-          onChange={(e) => setBrief(e.target.value)}
-          placeholder="e.g. A personal budget dashboard with monthly category caps, upcoming bills, and a mobile view"
-          className="field-grow focus-ring min-h-[3lh] max-h-[12lh] rounded-xl border border-line bg-surface px-3 py-2 text-[15px] text-ink"
-        />
-      </label>
+      <Textarea
+        label="What screen or flow should we mock up?"
+        autoFocus
+        value={brief}
+        onChange={(e) => setBrief(e.target.value)}
+        placeholder="e.g. A personal budget dashboard with monthly category caps, upcoming bills, and a mobile view"
+        className="min-h-[3lh] max-h-[12lh]"
+      />
     </Modal>
   );
 }

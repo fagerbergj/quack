@@ -1,7 +1,7 @@
 import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { plural } from '../../format.ts';
 import {
-  ActionMenu, Button, Card, EmptyState, FilterButton, IconButton, ListCard, MenuDivider, MenuItem, SearchBar, Segmented,
+  ActionMenu, Button, Card, EmptyState, FilterButton, FilterChip, IconButton, ListCard, MenuDivider, MenuItem, SearchBar, Segmented, StatusStrip, ToggleChip,
 } from '../../ui/index.ts';
 import type { Category, ItemFeedback, NewsItem, Report, Run } from './api.ts';
 import {
@@ -10,12 +10,6 @@ import {
 } from './icons.tsx';
 
 type StatusFilter = 'all' | 'unread' | 'saved';
-
-const PHASE_STEPS: ReadonlyArray<readonly [string, string]> = [
-  ['polling', 'Checking sources'],
-  ['curating', 'Curating'],
-  ['publishing', 'Publishing'],
-];
 
 const pressedCls = (on: boolean) => (on ? 'bg-soft text-accent-ink' : '');
 
@@ -28,24 +22,10 @@ function toggleSet(setter: Dispatch<SetStateAction<ReadonlySet<string>>>, id: st
 }
 
 function RunBanner({ run }: { run: Run }) {
-  const stepIdx = run.phase === 'publishing' ? 2 : run.phase === 'curating' ? 1 : 0;
-  const pct = run.status === 'completed' || run.status === 'partially_completed' ? 100 : (stepIdx + 1) * 30;
   const title = run.phase === 'curating'
     ? 'Curating — choosing what matters…'
     : run.phase === 'publishing' ? 'Publishing your report…' : 'Checking your sources…';
-  return (
-    <Card role="status" className="flex flex-col gap-2.5">
-      <p className="m-0 text-sm font-semibold text-ink">{title}</p>
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {PHASE_STEPS.map(([key, label], idx) => (
-          <span key={key} className={idx < stepIdx ? 'font-medium text-success' : idx === stepIdx ? 'font-medium text-ink' : 'text-muted'}>{label}</span>
-        ))}
-      </div>
-      <div className="h-1 overflow-hidden rounded-full bg-soft">
-        <div className="h-full rounded-full bg-accent transition-all" style={{ width: `${pct}%` }} />
-      </div>
-    </Card>
-  );
+  return <StatusStrip tone="info" message={title} />;
 }
 
 function FeedItemMenu({ item, isRead, expanded, onToggleExpand, onToggleRead, onToggleSave, onFeedback, onDismiss, onMuteSource }: {
@@ -94,7 +74,7 @@ function FeedItemRow({ item, categoryName, expanded, onToggleExpand, onToggleRea
           <div className="flex items-center gap-2">
             {!isRead && <span className="h-2 w-2 flex-none rounded-full bg-accent" title="Unread" aria-label="Unread" />}
             <h3 className={`m-0 min-w-0 flex-1 truncate font-sans text-[15px] leading-snug font-semibold tracking-[-0.01em] ${isRead ? 'text-ink-2' : 'text-ink'}`}>
-              <a href={item.url} target="_blank" rel="noreferrer" onClick={markRead} className="text-inherit no-underline hover:text-link hover:underline">
+              <a href={item.url} target="_blank" rel="noreferrer" onClick={markRead} className="focus-ring rounded-sm text-inherit no-underline hover:text-link hover:underline">
                 {item.title}
               </a>
             </h3>
@@ -141,7 +121,7 @@ function FeedItemRow({ item, categoryName, expanded, onToggleExpand, onToggleRea
           {item.summary && <p className="mt-0 mb-2.5 leading-relaxed">{item.summary}</p>}
           <div className="flex flex-col gap-1">
             {sources.map((ref, idx) => (
-              <a key={`${ref.sourceId}-${idx}`} href={ref.url} target="_blank" rel="noreferrer" className="truncate text-xs font-medium text-link hover:underline">
+              <a key={`${ref.sourceId}-${idx}`} href={ref.url} target="_blank" rel="noreferrer" className="focus-ring w-fit max-w-full truncate rounded-sm text-xs font-medium text-link hover:underline">
                 {ref.sourceName || ref.sourceKind}
               </a>
             ))}
@@ -168,6 +148,40 @@ function ReportSwitcher({ reports, reportIdx, currentReport, onSelectReport }: {
       </IconButton>
     </div>
   );
+}
+
+function FeedCategoryFilters({ categories, filterDrawerOpen, hiddenCats, onToggle, onClear }: {
+  categories: Category[]; filterDrawerOpen: boolean; hiddenCats: ReadonlySet<string>;
+  onToggle: (id: string) => void; onClear: () => void;
+}) {
+  if (filterDrawerOpen && categories.length > 0) {
+    return (
+      <Card className="flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="m-0 font-sans text-xs font-semibold tracking-wider text-muted uppercase">Categories</h3>
+          {hiddenCats.size > 0 && <Button size="sm" variant="ghost" onClick={onClear}>Clear filters</Button>}
+        </div>
+        <div role="group" aria-label="Filter categories" className="flex flex-wrap items-center gap-1.5">
+          {categories.map((cat) => (
+            <ToggleChip key={cat.id} active={!hiddenCats.has(cat.id)} onToggle={() => onToggle(cat.id)} className="inline-flex items-center gap-1.5">
+              <span className={`h-2 w-2 rounded-full ${categoryDotClass(cat.id)}`} aria-hidden="true" />
+              <span>{cat.name}</span>
+            </ToggleChip>
+          ))}
+        </div>
+      </Card>
+    );
+  }
+  if (!filterDrawerOpen && hiddenCats.size > 0) {
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {categories.filter((c) => hiddenCats.has(c.id)).map((cat) => (
+          <FilterChip key={cat.id} label={`Hidden: ${cat.name}`} onRemove={() => onToggle(cat.id)} />
+        ))}
+      </div>
+    );
+  }
+  return null;
 }
 
 export function FeedTab({
@@ -241,21 +255,13 @@ export function FeedTab({
             )}
           </div>
 
-          {filterDrawerOpen && categories.length > 0 && (
-            <Card className="flex flex-col gap-2">
-              <h3 className="m-0 font-sans text-xs font-semibold tracking-wider text-muted uppercase">Categories</h3>
-              <div className="flex flex-col gap-1">
-                {categories.map((cat) => (
-                  <label key={cat.id} className="flex cursor-pointer items-center gap-2.5 py-1 text-sm text-ink">
-                    <input type="checkbox" checked={!hiddenCats.has(cat.id)} onChange={() => toggleSet(setHiddenCats, cat.id)} className="h-4 w-4 accent-accent" />
-                    <span className={`h-2 w-2 rounded-full ${categoryDotClass(cat.id)}`} aria-hidden="true" />
-                    <span>{cat.name}</span>
-                  </label>
-                ))}
-              </div>
-              {hiddenCats.size > 0 && <div className="pt-1"><Button size="sm" variant="secondary" onClick={() => setHiddenCats(new Set())}>Clear filters</Button></div>}
-            </Card>
-          )}
+          <FeedCategoryFilters
+            categories={categories}
+            filterDrawerOpen={filterDrawerOpen}
+            hiddenCats={hiddenCats}
+            onToggle={(id) => toggleSet(setHiddenCats, id)}
+            onClear={() => setHiddenCats(new Set())}
+          />
 
           {visibleItems.length === 0 ? (
             <EmptyState

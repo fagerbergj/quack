@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errMsg, plural } from '../../format.ts';
-import { Alert, Button, Card, IconButton, Meter, PageHeader, StatusStrip } from '../../ui/index.ts';
+import { Alert, Button, DisclosureCard, EmptyState, IconButton, PageHeader, StatusMark, StatusStrip } from '../../ui/index.ts';
 import {
   createDoctorCheckup, createDoctorRun, dismissDoctorSignal, formatBytes, getDoctorCheckup, getDoctorCleanupJob,
   getDoctorRun, getDoctorStatus, GROUP_LABELS, GROUP_ORDER, listDoctorSignals, relativeTime, retestDoctorCheck,
@@ -17,10 +17,6 @@ const STATUS_STYLE: Record<OverallStatus, { label: string; text: string; dot: st
   degraded: { label: 'Degraded', text: 'text-warning', dot: 'bg-warning' },
   healthy: { label: 'Healthy', text: 'text-success', dot: 'bg-success' },
 };
-
-const Chevron = ({ open }: { open: boolean }) => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`flex-none text-muted transition-transform ${open ? 'rotate-180' : ''}`}><path d="m6 9 6 6 6-6" /></svg>
-);
 
 function StatusLead({ snapshot, initializing }: { snapshot: HealthSnapshot | null; initializing: boolean }) {
   if (!snapshot) {
@@ -39,97 +35,94 @@ function StatusLead({ snapshot, initializing }: { snapshot: HealthSnapshot | nul
   );
 }
 
-function CleanupProgressCard({ cleanup }: { cleanup: ActiveCleanup }) {
+function CleanupProgressStrip({ cleanup }: { cleanup: ActiveCleanup }) {
   const pct = cleanup.totalTargets > 0 ? Math.round((cleanup.completedTargets / cleanup.totalTargets) * 100) : 0;
   return (
-    <Card padding="sm" className="mt-3 flex flex-col gap-1.5" role="status" aria-label="Storage cleanup progress">
-      <Meter value={cleanup.completedTargets} max={Math.max(1, cleanup.totalTargets)} label="Cleaning up storage" tone="info" detail={`${cleanup.completedTargets.toLocaleString()}/${cleanup.totalTargets.toLocaleString()} (${pct}%)`} />
-      <div className="flex items-center justify-between text-xs tabular-nums text-muted">
-        <span>{`${formatBytes(cleanup.reclaimedBytes)} of ${formatBytes(cleanup.totalBytes)} freed`}</span>
-        <span>Runs in background</span>
-      </div>
-    </Card>
+    <StatusStrip
+      tone="info"
+      className="mt-3"
+      message={`Cleaning up storage — ${formatBytes(cleanup.reclaimedBytes)} of ${formatBytes(cleanup.totalBytes)} freed (${pct}%)`}
+    />
   );
 }
 
-function PassingChecksAccordion({ checks, expanded, retestingId, onToggle, onRetest }: {
-  checks: readonly CheckItem[]; expanded: boolean; retestingId: string | null; onToggle: () => void; onRetest: (checkId: string) => void;
+function PassingChecksDisclosure({ checks, retestingId, onRetest }: {
+  checks: readonly CheckItem[]; retestingId: string | null; onRetest: (checkId: string) => void;
 }) {
   const passingCount = checks.filter((c) => c.status === 'passing').length;
   const skippedCount = checks.filter((c) => c.status === 'skipped').length;
+  const groups = GROUP_ORDER
+    .map((group) => ({ group, rows: checks.filter((c) => c.group === group && (c.status === 'passing' || c.status === 'skipped')) }))
+    .filter((g) => g.rows.length > 0);
   return (
-    <section aria-label="Healthy checks" className="mt-7">
-      <button type="button" aria-expanded={expanded} aria-controls="doctor-healthy-groups" onClick={onToggle} className="focus-ring flex w-full cursor-pointer items-center gap-2.5 rounded-[22px] border border-line bg-surface px-4.5 py-3.5 text-left text-[15px] font-semibold tabular-nums text-ink shadow-card transition hover:bg-soft">
-        <Chevron open={expanded} />
-        <span>{plural(passingCount, 'check')} passing</span>
-        {skippedCount > 0 && <span className="rounded-full bg-soft px-2 py-0.5 text-xs font-medium text-muted">{skippedCount} skipped</span>}
-        <span className="ml-auto text-[13.5px] font-medium whitespace-nowrap text-muted">4 groups</span>
-      </button>
-      {expanded && (
-        <div id="doctor-healthy-groups" className="mt-3 rounded-[22px] border border-line bg-surface px-4.5 pt-1.5 pb-3 shadow-card">
-          {GROUP_ORDER.map((group) => {
-            const rows = checks.filter((c) => c.group === group && (c.status === 'passing' || c.status === 'skipped'));
-            if (!rows.length) return null;
-            return (
-              <div key={group}>
-                <p className="mt-4 mb-0.5 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">{GROUP_LABELS[group]}</p>
-                <div className="divide-y divide-line">
-                  {rows.map((c) => (
-                    <div key={c.id} className="flex flex-wrap items-center gap-2.5 py-2.5 sm:flex-nowrap">
-                      <span className={`h-2 w-2 flex-none rounded-full ${c.status === 'skipped' ? 'bg-muted' : 'bg-success'}`} aria-hidden="true" />
-                      <span className="font-semibold whitespace-nowrap text-ink">{c.name}</span>
-                      <span className="order-3 basis-full pl-4.5 text-[13.5px] text-muted sm:order-none sm:min-w-0 sm:basis-auto sm:truncate sm:pl-0">{c.passingDetail ?? c.title}</span>
-                      <span className="ml-auto text-[13.5px] tabular-nums whitespace-nowrap text-ink-2">{c.status === 'skipped' || c.durationMs === undefined ? '—' : `${c.durationMs} ms`}</span>
-                      <button type="button" disabled={retestingId === c.id} onClick={() => onRetest(c.id)} aria-label={`Retest ${c.name}`} title="Retest" className="focus-ring inline-flex h-[34px] w-[34px] flex-none cursor-pointer items-center justify-center rounded-[9px] border border-line bg-surface text-ink-2 hover:bg-soft disabled:opacity-55">
-                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={retestingId === c.id ? 'animate-spin' : ''}><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg>
-                      </button>
-                    </div>
-                  ))}
+    <DisclosureCard
+      className="mt-6"
+      title={<span>{plural(passingCount, 'check')} passing</span>}
+      subtitle={skippedCount > 0 ? `${skippedCount} skipped` : undefined}
+      meta={<span className="text-muted">{plural(groups.length, 'group')}</span>}
+    >
+      <div className="flex flex-col gap-3">
+        {groups.map(({ group, rows }) => (
+          <div key={group}>
+            <p className="mt-1 mb-1 text-[11.5px] font-bold tracking-[0.07em] text-muted uppercase">{GROUP_LABELS[group]}</p>
+            <div className="divide-y divide-line">
+              {rows.map((c) => (
+                <div key={c.id} className="flex flex-wrap items-center gap-2.5 py-2 sm:flex-nowrap">
+                  <StatusMark mark={c.status === 'skipped' ? 'draft' : 'ok'} label={c.status === 'skipped' ? 'Skipped' : 'Passing'} />
+                  <span className="font-semibold whitespace-nowrap text-ink">{c.name}</span>
+                  <span className="order-3 basis-full pl-6 text-[13.5px] text-muted sm:order-none sm:min-w-0 sm:basis-auto sm:truncate sm:pl-0">{c.passingDetail ?? c.title}</span>
+                  <span className="ml-auto text-[13.5px] tabular-nums whitespace-nowrap text-ink-2">{c.status === 'skipped' || c.durationMs === undefined ? '—' : `${c.durationMs} ms`}</span>
+                  <IconButton size="sm" disabled={retestingId === c.id} onClick={() => onRetest(c.id)} label={`Retest ${c.name}`} title="Retest">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={retestingId === c.id ? 'animate-spin' : ''}><path d="M21 12a9 9 0 1 1-2.64-6.36" /><path d="M21 3v6h-6" /></svg>
+                  </IconButton>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </section>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </DisclosureCard>
   );
 }
 
-function SignalHistoryAccordion({ expanded, items, loading, hasMore, onToggle, onLoadMore }: {
-  expanded: boolean; items: readonly Signal[]; loading: boolean; hasMore: boolean; onToggle: () => void; onLoadMore: () => void;
+function SignalHistoryBody({ items, loading, hasMore, onMount, onLoadMore }: {
+  items: readonly Signal[]; loading: boolean; hasMore: boolean; onMount: () => void; onLoadMore: () => void;
 }) {
+  useEffect(() => { onMount(); }, [onMount]);
+  if (loading && !items.length) return <p className="m-0 py-1 text-sm text-muted">Loading signal history…</p>;
+  if (!items.length) return <p className="m-0 py-1 text-sm text-muted">No dismissed or resolved signals yet.</p>;
   return (
-    <section aria-label="Signal history" className="mt-7">
-      <button type="button" aria-expanded={expanded} aria-controls="doctor-signal-history" onClick={onToggle} className="focus-ring flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-1 py-2.5 text-left text-sm font-semibold text-ink-2 hover:text-ink">
-        <Chevron open={expanded} />
-        <span>Signal history</span>
-        {items.length > 0 && <span className="font-medium tabular-nums text-muted">{items.length}</span>}
-      </button>
-      {expanded && (
-        <div id="doctor-signal-history" className="mt-1 rounded-[22px] border border-line bg-surface px-4.5 py-2 shadow-card">
-          {loading && !items.length ? <p className="py-2 text-sm text-muted">Loading signal history…</p>
-            : !items.length ? <p className="py-2 text-sm text-muted">No dismissed or resolved signals yet.</p> : (
-              <>
-                <div className="divide-y divide-line">
-                  {items.map((h) => (
-                    <div key={h.id} className="flex flex-wrap items-center justify-between gap-2.5 py-2.5">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                        <span className="font-semibold text-ink">{h.title}</span>
-                        <span className="rounded-full bg-soft px-2 py-0.5 text-[11px] font-medium text-muted">{h.source}</span>
-                      </div>
-                      <div className="flex flex-none items-center gap-3">
-                        <span title={`Seen ${plural(h.occurrenceCount, 'time')}`} className="text-[13px] tabular-nums whitespace-nowrap text-muted">{relativeTime(h.lastSeenAt)}</span>
-                        <span className={`text-[13px] font-semibold whitespace-nowrap capitalize ${h.state === 'resolved' ? 'text-success' : 'text-muted'}`}>{h.state}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {hasMore && <div className="pt-2 pb-1"><button type="button" disabled={loading} onClick={onLoadMore} className="focus-ring cursor-pointer border-0 bg-transparent p-0 text-sm font-semibold text-link hover:underline disabled:opacity-50">{loading ? 'Loading…' : 'Load more'}</button></div>}
-              </>
-            )}
+    <>
+      <div className="divide-y divide-line">
+        {items.map((h) => (
+          <div key={h.id} className="flex flex-wrap items-center justify-between gap-2.5 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-semibold text-ink">{h.title}</div>
+              <div className="text-xs text-muted">{h.source}</div>
+            </div>
+            <div className="flex flex-none items-center gap-2.5">
+              <span title={`Seen ${plural(h.occurrenceCount, 'time')}`} className="text-[13px] tabular-nums whitespace-nowrap text-muted">{relativeTime(h.lastSeenAt)}</span>
+              <StatusMark mark={h.state === 'resolved' ? 'ok' : 'draft'} label={h.state === 'resolved' ? 'Resolved' : 'Dismissed'} />
+            </div>
+          </div>
+        ))}
+      </div>
+      {hasMore && (
+        <div className="pt-2">
+          <Button variant="ghost" size="sm" disabled={loading} onClick={onLoadMore}>{loading ? 'Loading…' : 'Load more'}</Button>
         </div>
       )}
-    </section>
+    </>
+  );
+}
+
+function SignalHistoryDisclosure({ items, loading, hasMore, onOpen, onLoadMore }: {
+  items: readonly Signal[]; loading: boolean; hasMore: boolean; onOpen: () => void; onLoadMore: () => void;
+}) {
+  return (
+    <DisclosureCard className="mt-4" title="Signal history" meta={items.length > 0 ? <span className="text-muted">{items.length}</span> : undefined}>
+      <SignalHistoryBody items={items} loading={loading} hasMore={hasMore} onMount={onOpen} onLoadMore={onLoadMore} />
+    </DisclosureCard>
   );
 }
 
@@ -173,13 +166,7 @@ function AttentionSection({ attentionChecks, activeSignals, retestingId, dismiss
         </h2>
       </div>
       {totalAttention === 0 ? (
-        <div className="rounded-[22px] border border-line bg-surface px-6 py-9 text-center shadow-card">
-          <span className="mb-3 inline-flex h-11 w-11 items-center justify-center rounded-full bg-success-bg text-success">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 12.5 9.5 18 20 6.5" /></svg>
-          </span>
-          <h3 className="mt-0 mb-1.5 font-display text-[19px] text-ink">All healthy</h3>
-          <p className="mx-auto my-0 max-w-[420px] text-sm text-ink-2">No issues found.</p>
-        </div>
+        <EmptyState title="All healthy" detail="No issues found." />
       ) : (
         <div className="flex flex-col gap-3">
           {attentionChecks.map((check) => <CheckAttentionCard key={check.id} check={check} busy={retestingId === check.id} onRetest={onRetest} onCleanup={onCleanup} onFixPr={onFixPr} onViewCheckup={onViewCheckup} />)}
@@ -200,7 +187,7 @@ function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id
             <div className="text-sm font-semibold">{t.title}</div>
             {t.body && <div className="mt-0.5 text-[13px] opacity-85">{t.body}</div>}
           </div>
-          <button type="button" aria-label="Dismiss notification" onClick={() => onDismiss(t.id)} className="cursor-pointer border-0 bg-transparent p-0.5 text-on-ink opacity-70 hover:opacity-100">×</button>
+          <button type="button" aria-label="Dismiss notification" onClick={() => onDismiss(t.id)} className="focus-ring grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-on-ink opacity-75 hover:opacity-100 sm:h-8 sm:w-8">×</button>
         </div>
       ))}
     </div>
@@ -218,11 +205,10 @@ export function DoctorPage() {
   const [lastCheckup, setLastCheckup] = useState<Checkup | null>(null);
   const [retestingId, setRetestingId] = useState<string | null>(null);
   const [dismissingId, setDismissingId] = useState<string | null>(null);
-  const [healthyExpanded, setHealthyExpanded] = useState(false);
-  const [historyExpanded, setHistoryExpanded] = useState(false);
   const [historyItems, setHistoryItems] = useState<Signal[]>([]);
   const [historyCursor, setHistoryCursor] = useState<string | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const historyRequestedRef = useRef(false);
   const [cleanupCheckId, setCleanupCheckId] = useState<string | null>(null);
   const [drawerData, setDrawerData] = useState<CheckupDrawerData | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -336,6 +322,12 @@ export function DoctorPage() {
     } catch (err) { setError(errMsg(err)); } finally { setHistoryLoading(false); }
   }, []);
 
+  const ensureHistoryLoaded = useCallback(() => {
+    if (historyRequestedRef.current) return;
+    historyRequestedRef.current = true;
+    void loadHistory();
+  }, [loadHistory]);
+
   const attentionChecks = useMemo(() => (snapshot?.checks ?? [])
     .filter((c) => c.status === 'failing' || c.status === 'warning')
     .sort((a, b) => (a.status === 'failing' ? 0 : 1) - (b.status === 'failing' ? 0 : 1)), [snapshot]);
@@ -365,7 +357,7 @@ export function DoctorPage() {
           onAction={activeCheckupId ? () => setDrawerData({ title: 'Checkup in progress', active: snapshot?.activeCheckup, sessionKey: snapshot?.activeCheckup?.sessionKey }) : undefined}
         />
       )}
-      {activeCleanup && <CleanupProgressCard cleanup={activeCleanup} />}
+      {activeCleanup && <CleanupProgressStrip cleanup={activeCleanup} />}
       {error && <Alert className="mt-3">{error}</Alert>}
 
       {snapshot && (
@@ -374,13 +366,13 @@ export function DoctorPage() {
             attentionChecks={attentionChecks} activeSignals={snapshot.activeSignals} retestingId={retestingId} dismissingId={dismissingId}
             onRetest={(id) => void onRetest(id)} onCleanup={setCleanupCheckId} onDismiss={(s) => void onDismissSignal(s)} onFixPr={onFixPr} onViewCheckup={openDiagnosisDrawer}
           />
-          <PassingChecksAccordion checks={snapshot.checks} expanded={healthyExpanded} retestingId={retestingId} onToggle={() => setHealthyExpanded((v) => !v)} onRetest={(id) => void onRetest(id)} />
+          <PassingChecksDisclosure checks={snapshot.checks} retestingId={retestingId} onRetest={(id) => void onRetest(id)} />
         </>
       )}
 
-      <SignalHistoryAccordion
-        expanded={historyExpanded} items={historyItems} loading={historyLoading} hasMore={Boolean(historyCursor)}
-        onToggle={() => { const next = !historyExpanded; setHistoryExpanded(next); if (next && !historyItems.length) void loadHistory(); }}
+      <SignalHistoryDisclosure
+        items={historyItems} loading={historyLoading} hasMore={Boolean(historyCursor)}
+        onOpen={ensureHistoryLoaded}
         onLoadMore={() => { if (historyCursor) void loadHistory(historyCursor); }}
       />
 

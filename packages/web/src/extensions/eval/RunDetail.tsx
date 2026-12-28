@@ -1,35 +1,43 @@
-import { Badge, Button, Card, EmptyState, type BadgeTone } from '../../ui/index.ts';
+import { Button, Card, EmptyState, StatusMark, type Mark } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { listRunTrials, type EvalRun, type EvalTrial } from './api.ts';
 import { fmtCost, fmtDuration, trackLabel } from './format.ts';
 
-function trialBadge(t: EvalTrial): { label: string; tone: BadgeTone } {
-  if (t.status === 'failed' || t.error) return { label: t.failureCategory ?? 'error', tone: 'danger' };
-  if (t.passed === true) return { label: 'pass', tone: 'success' };
-  if (t.passed === false) return { label: 'fail', tone: 'warning' };
-  return { label: t.status, tone: 'neutral' };
+function trialMark(t: EvalTrial): { mark: Mark; label: string; detail?: string } {
+  if (t.status === 'failed' || t.error) return { mark: 'bad', label: t.failureCategory ?? 'Error', detail: t.failureCategory ?? 'Error' };
+  if (t.passed === true) return { mark: 'ok', label: 'Passed' };
+  if (t.passed === false) return { mark: 'bad', label: 'Failed', detail: 'Failed' };
+  return { mark: 'draft', label: t.status, detail: t.status };
+}
+
+function runStatusMark(status: EvalRun['status']): { mark: Mark; label: string } {
+  if (status === 'completed') return { mark: 'ok', label: 'Completed' };
+  if (status === 'failed') return { mark: 'bad', label: 'Failed' };
+  if (status === 'running') return { mark: 'need', label: 'Running' };
+  return { mark: 'draft', label: status };
 }
 
 /** Single-run trial and error inspector when there is no comparison baseline or a person inspects one run directly. */
 export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void }) {
   const { data: trials, error } = useLoad(() => listRunTrials(run.id), [run.id], undefined);
+  const runMark = runStatusMark(run.status);
 
   return (
     <Card className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
+            <StatusMark mark={runMark.mark} label={runMark.label} />
             <h3 className="m-0 truncate text-[15px] font-semibold text-ink">{run.name}</h3>
-            <Badge tone={run.status === 'failed' ? 'danger' : run.status === 'completed' ? 'success' : 'neutral'}>{run.status}</Badge>
           </div>
           <p
             title={`Dataset v${run.datasetVersion}, commit ${run.gitSha.slice(0, 8)}`}
-            className="m-0 text-xs text-muted tabular-nums"
+            className="m-0 mt-0.5 text-xs text-muted tabular-nums"
           >
             {trackLabel(run.track)}
           </p>
         </div>
-        <Button size="sm" onClick={onClose}>Close</Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
       </div>
       {error && <p role="alert" className="m-0 text-xs text-danger">{error}</p>}
       {!trials && !error ? (
@@ -37,19 +45,28 @@ export function RunDetail({ run, onClose }: { run: EvalRun; onClose: () => void 
       ) : trials && trials.length === 0 ? (
         <EmptyState title="No trials recorded for this run." />
       ) : trials ? (
-        <ul className="m-0 flex list-none flex-col divide-y divide-line p-0">
+        <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0">
           {trials.map((t) => {
-            const badge = trialBadge(t);
+            const status = trialMark(t);
+            const subtitle = [
+              status.detail,
+              t.score != null && `Score ${t.score.toFixed(2)}`,
+            ].filter(Boolean).join(', ');
             return (
-              <li key={t.id} className="flex flex-col gap-1 py-2.5 first:pt-0 last:pb-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="font-mono font-medium text-ink">{t.caseId}</span>
-                  {t.repeatIndex > 0 && <span className="text-muted">#{t.repeatIndex + 1}</span>}
-                  <Badge tone={badge.tone}>{badge.label}</Badge>
-                  {t.score != null && <span className="text-muted tabular-nums">score {t.score.toFixed(2)}</span>}
+              <li key={t.id} className="flex flex-col gap-1.5 py-2.5 last:pb-0">
+                <div className="flex items-center justify-between gap-3 text-xs">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <StatusMark mark={status.mark} label={status.label} />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono font-medium text-ink">
+                        {t.caseId}{t.repeatIndex > 0 ? ` #${t.repeatIndex + 1}` : ''}
+                      </div>
+                      {subtitle && <div className="truncate text-[11.5px] text-muted tabular-nums">{subtitle}</div>}
+                    </div>
+                  </div>
                   <span
                     title={`Estimated cost: ${fmtCost(t.metrics.estimatedCostUsd)}`}
-                    className="ml-auto text-muted tabular-nums"
+                    className="flex-none text-muted tabular-nums"
                   >
                     {fmtDuration(t.metrics.activeMs || t.metrics.wallMs)}
                   </span>

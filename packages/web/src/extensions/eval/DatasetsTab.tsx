@@ -50,22 +50,22 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
           </div>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          <Field value={note} onChange={(e) => setNote(e.target.value)} placeholder="Version note" />
+          <Field aria-label="Version note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Version note" />
           <Button variant="primary" onClick={onPin}>Pin v{ds.latestVersion + 1}</Button>
         </div>
       </div>
 
       <form onSubmit={onCapture} className="grid gap-2 sm:grid-cols-[1fr_auto_auto]">
-        <Field value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" />
-        <Field value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Artifact kind (optional)" className="sm:w-44" />
+        <Field aria-label="Capture from session key" value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder="Capture from session key (e.g. github:owner/repo#123)" />
+        <Field aria-label="Artifact kind" value={artifactKind} onChange={(e) => setArtifactKind(e.target.value)} placeholder="Artifact kind (optional)" className="sm:w-44" />
         <Button type="submit">Capture</Button>
       </form>
 
       {drafts.length > 0 && (
         <Section title="Draft cases">
-          <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line p-0">
+          <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0">
             {drafts.map((c) => (
-              <li key={c.hash} className="flex items-center justify-between gap-3 px-3 py-2 text-xs">
+              <li key={c.hash} className="flex items-center justify-between gap-3 py-2 text-xs">
                 <span title={c.title} className="min-w-0 flex-1 truncate font-medium text-ink">{c.title}</span>
                 <Select
                   compact aria-label={`Label for ${c.title}`}
@@ -83,9 +83,9 @@ export function DatasetDetail({ ds, reload, setError, embedded }: { ds: Dataset;
 
       {versions.length > 0 && (
         <Section title="Pinned versions">
-          <ul className="m-0 flex list-none flex-col divide-y divide-line rounded-xl border border-line p-0">
+          <ul className="m-0 flex list-none flex-col divide-y divide-line border-t border-line p-0">
             {versions.map((v) => (
-              <li key={v.version} className="flex items-center justify-between gap-3 px-3 py-2 text-xs tabular-nums">
+              <li key={v.version} className="flex items-center justify-between gap-3 py-2 text-xs tabular-nums">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="flex-none font-mono font-medium text-ink">v{v.version}</span>
                   <span className="truncate text-muted">{v.note || v.createdAt.slice(0, 10)}</span>
@@ -142,7 +142,7 @@ export function DatasetsTab({ datasets, initialDatasetId, reload, setError, onBa
               const metaTitle = [trackLabel(d.track), version, d.draftCount > 0 && plural(d.draftCount, 'draft')].filter(Boolean).join(', ');
               return (
                 <li key={d.id}>
-                  <button type="button" aria-current={isSelected ? 'true' : undefined} onClick={() => setSelectedId(d.id)} className={`flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}>
+                  <button type="button" aria-current={isSelected ? 'true' : undefined} onClick={() => setSelectedId(d.id)} className={`focus-ring flex min-h-13 w-full cursor-pointer items-center justify-between gap-3 border-0 px-4 py-2.5 text-left transition ${isSelected ? 'bg-soft' : 'bg-transparent hover:bg-soft/60'}`}>
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span title={d.name} className="truncate text-[14.5px] font-semibold text-ink">{d.name}</span>
                       <span title={d.description || trackLabel(d.track)} className={`truncate text-[12.5px] ${isSelected ? 'text-ink-2' : 'text-muted'}`}>{d.description || trackLabel(d.track)}</span>

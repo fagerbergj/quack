@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { errMsg } from '../../format.ts';
-import { ActionMenu, Button, Card, EmptyState, Field, MenuItem, PageHeader, Section, Select } from '../../ui/index.ts';
+import { ActionMenu, Button, Card, DisclosureCard, EmptyState, Field, MenuItem, PageHeader, Section, Select } from '../../ui/index.ts';
 import { runSuite, splitModel, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite } from './api.ts';
 import { DashboardTab } from './DashboardTab.tsx';
 import { DatasetDetail } from './DatasetsTab.tsx';
@@ -28,6 +28,7 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
   const [rubricName, setRubricName] = useState('');
   const [reuse, setReuse] = useState(false);
   const [decisionOnly, setDecisionOnly] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const activeModel = selectedModel || (models[0] ? `${models[0].provider}/${models[0].modelId}` : '');
 
@@ -55,35 +56,42 @@ function SuiteRunPanel({ suite, models, agent, onAgent, artifactKind, onArtifact
         </Select>
         <Button variant="primary" disabled={busy} onClick={launch}>{busy ? 'Starting…' : 'Start'}</Button>
       </div>
-      <details className="text-xs">
-        <summary className="cursor-pointer text-ink-2">Target options</summary>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          {suite.track === 'agent' ? (
-            <label className="flex items-center gap-1.5 text-ink-2">Agent<Field list="eval-target-list" value={agent} onChange={(e) => onAgent(e.target.value)} className="w-36" /></label>
-          ) : (
-            <>
-              <Field label="Judge kind" value={artifactKind} onChange={(e) => onArtifactKind(e.target.value)} />
-              <Field label="Decision model (optional)" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
-              <JudgeOptionFields rubricName={rubricName} onRubricName={setRubricName} reuse={reuse} onReuse={setReuse} decisionOnly={decisionOnly} onDecisionOnly={setDecisionOnly} />
-            </>
-          )}
-        </div>
-      </details>
+      <div className="border-t border-line pt-2.5 text-xs">
+        <button
+          type="button"
+          aria-expanded={optionsOpen}
+          onClick={() => setOptionsOpen((v) => !v)}
+          className="focus-ring flex w-full cursor-pointer items-center justify-between rounded-md border-0 bg-transparent py-1 text-left font-medium text-ink-2 hover:text-ink"
+        >
+          <span>Target options</span>
+          <span aria-hidden="true" className={`text-base leading-none text-muted transition-transform ${optionsOpen ? 'rotate-90' : ''}`}>›</span>
+        </button>
+        {optionsOpen && (
+          <div className="mt-2 grid gap-2 sm:grid-cols-2">
+            {suite.track === 'agent' ? (
+              <Field label="Agent" list="eval-target-list" value={agent} onChange={(e) => onAgent(e.target.value)} className="w-40" />
+            ) : (
+              <>
+                <Field label="Judge kind" value={artifactKind} onChange={(e) => onArtifactKind(e.target.value)} />
+                <Field label="Decision model (optional)" value={decisionModel} onChange={(e) => setDecisionModel(e.target.value)} placeholder="clef/clef" />
+                <JudgeOptionFields rubricName={rubricName} onRubricName={setRubricName} reuse={reuse} onReuse={setReuse} decisionOnly={decisionOnly} onDecisionOnly={setDecisionOnly} />
+              </>
+            )}
+          </div>
+        )}
+      </div>
     </Card>
   );
 }
 
 function SuiteDatasetCard({ dataset, reload, setError }: { dataset: Dataset; reload: () => void; setError: (m: string) => void }) {
   return (
-    <Card>
-      <details>
-        <summary className="flex min-h-8 cursor-pointer items-center justify-between text-[14.5px] font-semibold text-ink">
-          <span>Dataset: {dataset.name}</span>
-          <span className="text-xs font-normal text-muted tabular-nums">{dataset.latestVersion > 0 ? `v${dataset.latestVersion}` : 'No versions'}</span>
-        </summary>
-        <div className="mt-3"><DatasetDetail ds={dataset} reload={reload} setError={setError} embedded /></div>
-      </details>
-    </Card>
+    <DisclosureCard
+      title={`Dataset: ${dataset.name}`}
+      meta={<span className="text-muted">{dataset.latestVersion > 0 ? `v${dataset.latestVersion}` : 'No versions'}</span>}
+    >
+      <DatasetDetail ds={dataset} reload={reload} setError={setError} embedded />
+    </DisclosureCard>
   );
 }
 

@@ -1,9 +1,11 @@
 import { useContext, useState, type ReactNode } from 'react';
 import { formatTargetName, SessionNamingContext, type SessionNaming } from '../../extension.ts';
-import { ActionMenu, Badge, Button, EmptyState, ListCard, MenuDivider, MenuItem, Section } from '../../ui/index.ts';
+import { ActionMenu, Button, EmptyState, IconTile, ListCard, MenuDivider, MenuItem, Section, StatusMark } from '../../ui/index.ts';
 import type { ArchivedSession, SearchHit } from './api.ts';
 import { ChunkViewer, SourceUrls } from './ChunkViewer.tsx';
 import { kindLabel, plural } from './format.ts';
+
+const DEFAULT_ICON = 'M4 6h16M4 12h16M4 18h10';
 
 function displayTitle(naming: SessionNaming, key: string, title: string, agent = ''): string {
   if (title && title !== key) return title;
@@ -30,6 +32,16 @@ function highlightSnippet(text: string, query: string): ReactNode {
   ));
 }
 
+function RowIcon({ icon, title, tone = 'neutral' }: { icon: string; title?: string; tone?: 'neutral' | 'accent' | 'danger' }) {
+  return (
+    <IconTile tone={tone} title={title} aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <path d={icon || DEFAULT_ICON} />
+      </svg>
+    </IconTile>
+  );
+}
+
 function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
   const [open, setOpen] = useState(false);
   const naming = useContext(SessionNamingContext);
@@ -40,24 +52,27 @@ function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
     : hit.artifactKind
       ? kindLabel(hit.artifactKind)
       : undefined;
+  const icon = naming.iconOf({ key: hit.sessionKey, agent: '', title: undefined });
   return (
     <li className="flex flex-col gap-2 px-4 py-3.5">
-      <div className="flex items-start justify-between gap-2">
-        <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
-          {title}
-        </a>
-        <div className="flex flex-none items-center gap-2 whitespace-nowrap">
-          {hitKind && <Badge tone="neutral">{hitKind}</Badge>}
-          {hit.date && <span className="text-xs text-muted tabular-nums">{hit.date}</span>}
+      <div className="flex items-start gap-3">
+        <RowIcon icon={icon} title={hitKind} tone={hit.sourceKind === 'artifact' ? 'accent' : 'neutral'} />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <a href={href} title={title} className="focus-ring line-clamp-2 text-[14.5px] font-semibold leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
+              {title}
+            </a>
+            {hit.date && <span title={hitKind} className="flex-none text-xs whitespace-nowrap text-muted tabular-nums">{hit.date}</span>}
+          </div>
+          {hit.heading && <p className="m-0 text-xs font-medium text-ink-2">{hit.heading}</p>}
+          <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{highlightSnippet(hit.snippet, query)}</p>
+          <SourceUrls urls={hit.urls} maxVisible={3} />
+          <div className="flex items-center gap-2 pt-0.5">
+            <Button size="sm" variant="ghost" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="-ml-2.5 text-link hover:text-link">
+              {open ? 'Hide context' : 'Read context'}
+            </Button>
+          </div>
         </div>
-      </div>
-      {hit.heading && <p className="m-0 text-xs font-medium text-ink-2">{hit.heading}</p>}
-      <p className="m-0 text-[13.5px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{highlightSnippet(hit.snippet, query)}</p>
-      <SourceUrls urls={hit.urls} maxVisible={3} />
-      <div className="flex items-center gap-2 pt-0.5">
-        <Button size="sm" variant="secondary" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-          {open ? 'Hide context' : 'Read context'}
-        </Button>
       </div>
       {open && (
         <ChunkViewer
@@ -65,7 +80,6 @@ function SearchHitRow({ hit, query }: { hit: SearchHit; query: string }) {
           initialStart={Math.max(0, hit.chunkIdx - 1)}
           initialEnd={hit.chunkIdx + 2}
           focusChunkIdx={hit.chunkIdx}
-          onClose={() => setOpen(false)}
         />
       )}
     </li>
@@ -125,23 +139,22 @@ function SessionRow({
   ];
   const agentName = formatTargetName(session.agent);
   const chunkLabel = plural(session.chunks, 'chunk');
+  const icon = naming.iconOf({ key: session.sessionKey, agent: session.agent, title: undefined });
+  const metaTip = [chunkLabel, ...kindTags].filter(Boolean).join(', ');
 
   return (
     <li className="px-4 py-3">
-      <div className="flex items-start gap-3">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <a href={href} title={title} className="focus-ring line-clamp-2 text-[14px] font-medium leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
-              {title}
-            </a>
-            {session.excluded && <Badge tone="danger">Excluded</Badge>}
-            {kindTags.map((tag) => <Badge key={tag} tone="neutral">{tag}</Badge>)}
-          </div>
-          {agentName && <span className="truncate text-[12px] text-muted">{agentName}</span>}
+      <div className="flex items-center gap-3">
+        <RowIcon icon={icon} title={kindTags.join(', ') || undefined} tone={session.excluded ? 'danger' : kindTags.length ? 'accent' : 'neutral'} />
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <a href={href} title={title} className="focus-ring line-clamp-2 text-[14.5px] font-semibold leading-snug text-ink no-underline hover:underline [overflow-wrap:anywhere]">
+            {title}
+          </a>
+          {agentName && <span title={kindTags.join(', ') || undefined} className="truncate text-xs text-muted">{agentName}</span>}
         </div>
-        <div className="flex flex-none flex-col items-end gap-0.5 text-right text-xs tabular-nums whitespace-nowrap text-muted">
-          {session.date && <span>{session.date}</span>}
-          <span className="text-[11px]">{chunkLabel}</span>
+        <div className="flex flex-none items-center gap-2 text-xs tabular-nums whitespace-nowrap text-muted">
+          {session.excluded && <StatusMark mark="bad" label="Excluded" />}
+          {session.date && <span title={metaTip}>{session.date}</span>}
         </div>
         <ActionMenu label={`Actions for ${title}`}>
           <MenuItem onSelect={() => setInspecting((v) => !v)}>
