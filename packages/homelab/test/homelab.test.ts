@@ -74,6 +74,41 @@ function defaultKomodoHandlers(): Record<string, KomodoHandler> {
         },
       },
     ]),
+    '/read/ListFullStacks': () => jsonRes([
+      {
+        _id: { $oid: 'stk-1' },
+        name: 'arr',
+        config: {
+          server_id: 'srv-1',
+          project_name: 'arr-proj',
+          environment: `DB_PASSWORD=${SECRET_VALUE}\n`,
+          auto_update: true,
+          poll_for_updates: false,
+          auto_update_skip_services: ['postgres'],
+          ignore_services: ['init'],
+        },
+        info: { missing_files: [], latest_services: [] },
+      },
+      {
+        _id: { $oid: 'stk-2' },
+        name: 'plex',
+        config: {
+          server_id: 'srv-1',
+          project_name: 'plex-proj',
+          auto_update: false,
+          poll_for_updates: true,
+          auto_update_skip_services: [],
+          ignore_services: [],
+        },
+        info: { missing_files: [], latest_services: [] },
+      },
+    ]),
+    '/read/GetUpdate': (body) => jsonRes({
+      _id: { $oid: String(body.id) },
+      operation: 'DeployStack',
+      status: 'Complete',
+      success: true,
+    }),
     '/read/GetStack': (body) => jsonRes({
       _id: { $oid: body.stack === 'plex' ? 'stk-2' : String(body.stack) },
       name: body.stack === 'stk-2' || body.stack === 'plex' ? 'plex' : 'arr',
@@ -194,6 +229,10 @@ function makeHarness(opts: {
   env?: NodeJS.ProcessEnv;
   settings?: Record<string, unknown>;
   overrides?: Record<string, KomodoHandler>;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  updatePollIntervalMs?: number;
+  updateTimeoutMs?: number;
 } = {}) {
   const calls: KomodoCall[] = [];
   const events: DomainEvent[] = [];
@@ -213,7 +252,13 @@ function makeHarness(opts: {
     settings: opts.settings ?? {},
     emit: (ev) => { events.push(ev); },
   });
-  const app = createHomelabApp(ctx, { fetch: komodoFetch, now: () => 1_700_000_123_000 });
+  const app = createHomelabApp(ctx, {
+    fetch: komodoFetch,
+    now: opts.now ?? (() => 1_700_000_123_000),
+    sleep: opts.sleep,
+    updatePollIntervalMs: opts.updatePollIntervalMs,
+    updateTimeoutMs: opts.updateTimeoutMs,
+  });
   const client = appClient(app);
   const mcp = createMcpClient({ url: 'http://app.test/mcp', fetch: inProcessFetch((req, res) => app.handle(req, res)) });
   return { app, client, mcp, calls, events };
@@ -274,7 +319,7 @@ describe('@quack/homelab', () => {
       configured: boolean;
       komodoUrl: string;
       servers: Array<{ name: string; cpuPerc?: number }>;
-      stacks: Array<{ name: string; updatesAvailable: number }>;
+      stacks: Array<{ name: string; updatesAvailable: number; autoUpdate?: boolean; pollForUpdates?: boolean }>;
       containers: Array<{ name: string; state: string; health?: string; cpuPerc?: number }>;
       counts: Record<string, number>;
     }>('/overview');
@@ -284,6 +329,11 @@ describe('@quack/homelab', () => {
     assert.equal(res.json.komodoUrl, 'http://komodo.local:9120');
     assert.deepEqual(res.json.servers.map((s) => s.name), ['backup-node', 'jason-server']);
     assert.deepEqual(res.json.stacks.map((s) => s.name), ['arr', 'plex']);
+    assert.equal(res.json.stacks.find((s) => s.name === 'arr')?.autoUpdate, true);
+    assert.equal(res.json.stacks.find((s) => s.name === 'arr')?.pollForUpdates, false);
+    assert.equal(res.json.stacks.find((s) => s.name === 'plex')?.autoUpdate, false);
+    assert.equal(res.json.stacks.find((s) => s.name === 'plex')?.pollForUpdates, true);
+    assert.equal(res.text.includes(SECRET_VALUE), false);
     assert.deepEqual(res.json.containers.map((c) => c.name), ['plex', 'radarr', 'sonarr']);
     assert.equal(res.json.containers.find((c) => c.name === 'radarr')?.cpuPerc, 0.8);
     assert.equal(res.json.containers.find((c) => c.name === 'sonarr')?.cpuPerc, 1.5);
@@ -304,6 +354,13 @@ describe('@quack/homelab', () => {
     assert.deepEqual(listContainersCall?.body, { server: 'jason-server' });
     assert.equal(listContainersCall?.headers.get('x-api-key'), 'k');
     assert.equal(listContainersCall?.headers.get('x-api-secret'), 's');
+
+    const fallback = makeHarness({ overrides: { '/read/ListFullStacks': () => jsonRes({ error: 'forbidden' }, 403) } });
+    const fallbackRes = await fallback.client.get<{ configured: boolean; stacks: Array<{ name: string; autoUpdate?: boolean }> }>('/overview');
+    assert.equal(fallbackRes.status, 200);
+    assert.equal(fallbackRes.json.configured, true);
+    assert.equal(fallbackRes.json.stacks.length, 2);
+    assert.equal(fallbackRes.json.stacks[0]?.autoUpdate, undefined);
   });
 
   it('parses environment keys safely and never leaks secret values on GET/PATCH stack', async () => {
@@ -607,6 +664,106 @@ describe('@quack/homelab', () => {
     assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad highlights', summary: 'x', checkedStacks: 1, highlights: 'not-an-array', updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
     assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Bad highlight item', summary: 'x', checkedStacks: 1, highlights: [123], updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
     assert.equal(homelabUpdateDigestKind.validate!(JSON.stringify({ title: 'Too many highlights', summary: 'x', checkedStacks: 1, highlights: ['1', '2', '3', '4', '5', '6'], updated: [{ stack: 'a', service: 'b', image: 'c', summary: 'd' }], skipped: [] })).length > 0, true);
+  });
+
+  it('awaits Komodo deploy completion in applySafeUpdate for success, failure, and timeout without real sleeps', async () => {
+    let clock = 1_700_000_000_000;
+    const sleeps: number[] = [];
+    const fakeSleep = async (ms: number) => {
+      sleeps.push(ms);
+      clock += ms;
+    };
+
+    let pollCount = 0;
+    const okHarness = makeHarness({
+      now: () => clock,
+      sleep: fakeSleep,
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 10_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-async-ok' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': (body) => {
+          pollCount += 1;
+          return jsonRes({
+            _id: { $oid: String(body.id) },
+            operation: 'DeployStack',
+            status: pollCount >= 2 ? 'Complete' : 'InProgress',
+            success: pollCount >= 2,
+          });
+        },
+        '/read/ListContainers': () => jsonRes([
+          {
+            server_id: 'srv-1',
+            server_name: 'jason-server',
+            name: 'radarr',
+            id: 'cid-new',
+            image: 'lscr.io/linuxserver/radarr:latest',
+            state: 'running',
+            status: 'Up 2 seconds (healthy)',
+            health: 'healthy',
+            compose_project: 'arr-proj',
+          },
+        ]),
+      },
+    });
+    const okRes = await okHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'], reason: 'patch fix' });
+    assert.equal(okRes.isError, false);
+    const okBody = JSON.parse(okRes.text) as {
+      updateId: string;
+      status: string;
+      success: boolean;
+      timedOut?: boolean;
+      containers?: Array<{ name: string; status: string; health?: string }>;
+    };
+    assert.equal(okBody.updateId, 'upd-async-ok');
+    assert.equal(okBody.status, 'Complete');
+    assert.equal(okBody.success, true);
+    assert.equal(okBody.timedOut, undefined);
+    assert.deepEqual(sleeps, [2_000, 2_000]);
+    assert.equal(okHarness.calls.filter((c) => c.path === '/read/GetUpdate').length, 2);
+    assert.equal(okBody.containers?.[0]?.name, 'radarr');
+    assert.equal(okBody.containers?.[0]?.status, 'Up 2 seconds (healthy)');
+    assert.equal(okHarness.events.some((e) => e.type === 'homelab.stack.deployed' && e.data.status === 'Complete' && e.data.success === true), true);
+
+    const failSleeps: number[] = [];
+    const failHarness = makeHarness({
+      now: () => clock,
+      sleep: async (ms) => { failSleeps.push(ms); clock += ms; },
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 10_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-async-fail' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': (body) => jsonRes({ _id: { $oid: String(body.id) }, operation: 'DeployStack', status: 'Complete', success: false }),
+      },
+    });
+    const failRes = await failHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(failRes.isError, false);
+    const failBody = JSON.parse(failRes.text) as { status: string; success: boolean; timedOut?: boolean };
+    assert.equal(failBody.status, 'Complete');
+    assert.equal(failBody.success, false);
+    assert.equal(failBody.timedOut, undefined);
+    assert.deepEqual(failSleeps, [2_000]);
+    assert.equal(failHarness.events.some((e) => e.type === 'homelab.stack.deployed' && e.data.status === 'Complete' && e.data.success === false), true);
+
+    const timeoutSleeps: number[] = [];
+    const timeoutHarness = makeHarness({
+      now: () => clock,
+      sleep: async (ms) => { timeoutSleeps.push(ms); clock += ms; },
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 6_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-async-slow' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': (body) => jsonRes({ _id: { $oid: String(body.id) }, operation: 'DeployStack', status: 'InProgress', success: false }),
+      },
+    });
+    const timeoutRes = await timeoutHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(timeoutRes.isError, false);
+    const timeoutBody = JSON.parse(timeoutRes.text) as { status: string; success: boolean; timedOut?: boolean };
+    assert.equal(timeoutBody.status, 'InProgress');
+    assert.equal(timeoutBody.success, false);
+    assert.equal(timeoutBody.timedOut, true);
+    assert.deepEqual(timeoutSleeps, [2_000, 2_000, 2_000]);
+    assert.equal(timeoutHarness.events.some((e) => e.type === 'homelab.stack.deployed' && e.data.timedOut === true && e.data.success === false), true);
   });
 
   it('returns accurate 400, 404, 405, 422, and 502 error responses', async () => {

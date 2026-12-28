@@ -23,6 +23,9 @@ export type HomelabAppDeps = {
   fetch?: typeof fetch;
   client?: KomodoClient;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  updatePollIntervalMs?: number;
+  updateTimeoutMs?: number;
 };
 
 const http = serviceHttp();
@@ -94,7 +97,16 @@ function resolveKomodoClient(settings: HomelabSettings, env: NodeJS.ProcessEnv, 
   const apiKey = env.KOMODO_API_KEY?.trim() || '';
   const apiSecret = env.KOMODO_API_SECRET?.trim() || '';
   if (!baseUrl || !apiKey || !apiSecret) return undefined;
-  return createKomodoClient({ baseUrl, apiKey, apiSecret, fetch: deps.fetch });
+  return createKomodoClient({
+    baseUrl,
+    apiKey,
+    apiSecret,
+    fetch: deps.fetch,
+    now: deps.now,
+    sleep: deps.sleep,
+    pollIntervalMs: deps.updatePollIntervalMs,
+    updateTimeoutMs: deps.updateTimeoutMs,
+  });
 }
 
 async function handleStackRoute(service: HomelabService, pathname: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
@@ -181,6 +193,9 @@ export function createHomelabApp(
     defaultServer: settings.defaultServer?.trim() || undefined,
     emit: ctx.emit,
     now: deps.now,
+    sleep: deps.sleep,
+    updatePollIntervalMs: deps.updatePollIntervalMs,
+    updateTimeoutMs: deps.updateTimeoutMs,
   });
   const mcp = createMcpHandler({
     name: 'quack-homelab',

@@ -42,6 +42,9 @@ export type HomelabServiceDeps = {
   defaultServer?: string;
   emit?: (event: DomainEvent) => void;
   now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  updatePollIntervalMs?: number;
+  updateTimeoutMs?: number;
 };
 
 function isValidHttpUrl(raw: string): boolean {
@@ -99,6 +102,59 @@ function matchesContainerState(container: HomelabContainer, desired: string): bo
   return container.state === wanted;
 }
 
+function mergeStackSettings(stacks: readonly HomelabStack[], fullStacks: readonly HomelabStackDetail[]): HomelabStack[] {
+  if (!fullStacks.length) return [...stacks];
+  const byId = new Map(fullStacks.filter((s) => s.id).map((s) => [s.id, s]));
+  const byName = new Map(fullStacks.filter((s) => s.name).map((s) => [s.name, s]));
+  return stacks.map((stack) => {
+    const full = byId.get(stack.id) ?? byName.get(stack.name);
+    if (!full) return stack;
+    return {
+      ...stack,
+      autoUpdate: stack.autoUpdate ?? full.autoUpdate,
+      pollForUpdates: stack.pollForUpdates ?? full.pollForUpdates,
+    };
+  });
+}
+
+function assertSafeUpdateEligible(
+  detail: HomelabStackDetail,
+  check: HomelabStackCheckResult,
+  services: readonly string[],
+): void {
+  if (!detail.autoUpdate) {
+    throw new HttpError(403, `Stack "${detail.name}" has auto-update disabled in Komodo; use homelab_deploy_stack for approval.`, {
+      code: 'homelab_safe_update_disallowed',
+    });
+  }
+  const blocked = new Set([...detail.autoUpdateSkipServices, ...detail.ignoreServices]);
+  const byName = new Map(detail.services.map((s) => [s.service, s]));
+  for (const s of check.services) byName.set(s.service, s);
+  for (const name of services) {
+    const svc = byName.get(name);
+    if (!svc) {
+      throw new HttpError(422, `Service "${name}" was not found in stack "${detail.name}".`, { code: 'homelab_service_not_found' });
+    }
+    if (blocked.has(name)) {
+      throw new HttpError(403, `Service "${name}" in stack "${detail.name}" is excluded from auto-updates; use homelab_deploy_stack for approval.`, {
+        code: 'homelab_safe_update_disallowed',
+      });
+    }
+    if (!svc.updateAvailable) {
+      throw new HttpError(409, `Service "${name}" in stack "${detail.name}" does not have a pending image update.`, {
+        code: 'homelab_no_update_available',
+      });
+    }
+  }
+}
+
+function matchesDeployedService(containerName: string, service: string, project: string): boolean {
+  const c = containerName.toLowerCase();
+  const s = service.toLowerCase();
+  const p = project.toLowerCase();
+  return c === s || c === `${p}-${s}-1` || c === `${p}_${s}_1`;
+}
+
 /** Shared domain operations backing `/apps/homelab/*`, MCP tools, and trigger actions. */
 export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
   const now = deps.now ?? Date.now;
@@ -124,7 +180,12 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
   async function getOverview(): Promise<HomelabOverview> {
     if (!deps.client) return { configured: false, message: UNCONFIGURED_MESSAGE };
     const client = deps.client;
-    const [servers, stacks] = await Promise.all([client.listServers(), client.listStacks()]);
+    const [servers, rawStacks, fullStacks] = await Promise.all([
+      client.listServers(),
+      client.listStacks(),
+      client.listFullStacks().catch(() => [] as HomelabStackDetail[]),
+    ]);
+    const stacks = mergeStackSettings(rawStacks, fullStacks);
     const sortedServers = [...servers].sort((a, b) => a.name.localeCompare(b.name));
     const targetServers = selectTargetServers(sortedServers, deps.defaultServer);
     const containers = targetServers.length ? await fetchContainersForServers(client, targetServers) : [];
@@ -176,6 +237,41 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
     return { checked: stacks.length, updatesAvailable, stacks: checkedStacks };
   }
 
+  function emitStackDeployed(stack: string, services: readonly string[], result: HomelabActionResult, reason?: string): void {
+    deps.emit?.({
+      id: `homelab.stack.deployed:${randomUUID()}`,
+      type: 'homelab.stack.deployed',
+      at: now(),
+      data: {
+        stack,
+        services: [...services],
+        updateId: result.updateId,
+        status: result.status,
+        success: result.success,
+        ...(result.timedOut ? { timedOut: true } : {}),
+        ...(reason ? { reason } : {}),
+      },
+    });
+  }
+
+  async function refreshDeployedContainers(
+    detail: HomelabStackDetail,
+    services: readonly string[],
+  ): Promise<HomelabContainer[] | undefined> {
+    try {
+      const project = detail.projectName || detail.name;
+      const projectContainers = await listContainers({
+        server: detail.serverName || undefined,
+        project: project || undefined,
+      });
+      if (!projectContainers.length) return undefined;
+      const matched = projectContainers.filter((c) => services.some((s) => matchesDeployedService(c.name, s, project)));
+      return matched.length ? matched : projectContainers;
+    } catch {
+      return undefined;
+    }
+  }
+
   async function applySafeUpdate(idOrName: string, services: string[], reason?: string): Promise<HomelabActionResult> {
     if (!services.length) {
       throw new HttpError(422, 'At least one service name is required for applySafeUpdate.', { code: 'homelab_services_required' });
@@ -185,31 +281,21 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
       client.getStack(idOrName),
       client.checkStackForUpdate(idOrName, { skipAutoUpdate: true }),
     ]);
-    if (!detail.autoUpdate) {
-      throw new HttpError(403, `Stack "${detail.name}" has auto-update disabled in Komodo; use homelab_deploy_stack for approval.`, {
-        code: 'homelab_safe_update_disallowed',
-      });
-    }
-    const blocked = new Set([...detail.autoUpdateSkipServices, ...detail.ignoreServices]);
-    const byName = new Map(detail.services.map((s) => [s.service, s]));
-    for (const s of check.services) byName.set(s.service, s);
-    for (const name of services) {
-      const svc = byName.get(name);
-      if (!svc) {
-        throw new HttpError(422, `Service "${name}" was not found in stack "${detail.name}".`, { code: 'homelab_service_not_found' });
-      }
-      if (blocked.has(name)) {
-        throw new HttpError(403, `Service "${name}" in stack "${detail.name}" is excluded from auto-updates; use homelab_deploy_stack for approval.`, {
-          code: 'homelab_safe_update_disallowed',
-        });
-      }
-      if (!svc.updateAvailable) {
-        throw new HttpError(409, `Service "${name}" in stack "${detail.name}" does not have a pending image update.`, {
-          code: 'homelab_no_update_available',
-        });
-      }
-    }
-    return runStackAction('deploy', detail.id || idOrName, services, reason);
+    assertSafeUpdateEligible(detail, check, services);
+    const stackId = detail.id || idOrName;
+    const initial = await client.deployStack(stackId, services);
+    const settled = initial.updateId && initial.status.trim().toLowerCase() !== 'complete'
+      ? await client.waitForUpdate(initial.updateId, {
+          initial,
+          pollIntervalMs: deps.updatePollIntervalMs,
+          timeoutMs: deps.updateTimeoutMs,
+          now,
+          sleep: deps.sleep,
+        })
+      : initial;
+    emitStackDeployed(stackId, services, settled, reason);
+    const containers = await refreshDeployedContainers(detail, services);
+    return containers?.length ? { ...settled, containers } : settled;
   }
 
   async function runStackAction(action: StackAction, idOrName: string, services?: string[], reason?: string): Promise<HomelabActionResult> {
@@ -219,21 +305,7 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
       : action === 'pull'
         ? await client.pullStack(idOrName, services)
         : await client.restartStack(idOrName, services);
-    if (action === 'deploy') {
-      deps.emit?.({
-        id: `homelab.stack.deployed:${randomUUID()}`,
-        type: 'homelab.stack.deployed',
-        at: now(),
-        data: {
-          stack: idOrName,
-          services: services ?? [],
-          updateId: result.updateId,
-          status: result.status,
-          success: result.success,
-          ...(reason ? { reason } : {}),
-        },
-      });
-    }
+    if (action === 'deploy') emitStackDeployed(idOrName, services ?? [], result, reason);
     return result;
   }
 
