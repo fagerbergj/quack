@@ -1,20 +1,15 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { checkedSettings, createMcpHandler, submitToSession, type App, type AppContext, type TriggerActionResult } from '@quack/sdk';
-import { createLlmCurator, type CuratorFn } from './curator.ts';
 import { openNewsDb } from './db.ts';
-import { NEWS_REPORT_KIND } from './report.ts';
 import { createNewsRouter } from './routes.ts';
-import { createNewsRunner, type PublishArtifactFn } from './runner.ts';
+import { createNewsRunner, type DispatchRunFn } from './runner.ts';
 import { newsMcpTools } from './tools.ts';
-import type { NewsReportArtifact, NewsSettings } from './types.ts';
 import { validateProfileUpdate, validateSourceCreate } from './validate.ts';
-import { NEWS_PUBLISH_WORKFLOW } from './workflow.ts';
 
 export type NewsApp = App & { waitIdle(): Promise<void>; stop(): Promise<void> };
 export type NewsAppOverrides = {
   sourceFetch?: typeof fetch;
-  llmFetch?: typeof fetch;
-  curate?: CuratorFn;
+  dispatchRun?: DispatchRunFn;
   now?: () => number;
   principalOf?: (req: IncomingMessage) => string | undefined;
 };
@@ -22,22 +17,17 @@ export type NewsAppOverrides = {
 export function newsSettingsProblems(raw: unknown): string[] {
   if (raw === undefined || raw === null) return [];
   if (typeof raw !== 'object' || Array.isArray(raw)) return ['news settings must be an object'];
-  const s = raw as Record<string, unknown>;
-  const probs: string[] = [];
-  if (s.curatorModel !== undefined && (typeof s.curatorModel !== 'string' || !s.curatorModel.includes('/'))) {
-    probs.push('news.curatorModel must be a "provider/model" reference');
-  }
-  return probs;
+  return [];
 }
 
-type AutoRow = { id?: string; label?: string; cron?: string; action?: string; enabled?: boolean; nextRun?: string | null };
+type AutoRow = { id?: string; label?: string; cron?: string; action?: string; sessionKey?: string; enabled?: boolean; nextRun?: string | null };
 
 async function lookupLinkedAutomation(peerFetch: AppContext['peerFetch']): Promise<{ automationId: string; automationLabel: string; nextScheduledRunAt: string | null } | undefined> {
   const res = await peerFetch('automations')('http://automations/');
   if (!res.ok) return undefined;
   const body = (await res.json()) as { automations?: AutoRow[] };
   const list = Array.isArray(body.automations) ? body.automations : [];
-  const hit = list.find((a) => a.action === 'news.run' || a.id?.startsWith('news'));
+  const hit = list.find((a) => a.sessionKey === 'news:reports' || a.action === 'news.run' || a.id?.startsWith('news'));
   if (!hit?.id) return undefined;
   return {
     automationId: hit.id,
@@ -46,53 +36,42 @@ async function lookupLinkedAutomation(peerFetch: AppContext['peerFetch']): Promi
   };
 }
 
-function reportSessionKey(principal: string): string {
-  if (!principal || principal === 'tailnet') return 'news:reports';
-  const slug = principal.replace(/^person:/, '').replace(/[^A-Za-z0-9._-]+/g, '-');
-  return `news:reports-${slug || 'user'}`;
+function buildRunPrompt(opts: Parameters<DispatchRunFn>[0]): string {
+  const scope = opts.sourceIds?.length
+    ? `source_ids=${JSON.stringify(opts.sourceIds)}`
+    : `force_all_sources=${Boolean(opts.forceAllSources)}`;
+  const note = opts.note?.trim() ? ` Focus note: ${opts.note.trim()}` : '';
+  return `Load the news-curator skill and run a News Report curation pass for run_id="${opts.run.id}" (${scope}).${note}`;
 }
 
-function createArtifactPublisher(distributorUrl: string, doFetch: typeof fetch): PublishArtifactFn {
+function createSessionDispatcher(distributorUrl: string, doFetch: typeof fetch): DispatchRunFn {
   const baseUrl = distributorUrl.replace(/\/+$/, '');
-  return async (principal: string, artifact: NewsReportArtifact) => {
-    const key = reportSessionKey(principal);
+  return async (opts) => {
     const res = await submitToSession(
       baseUrl,
       {
-        key,
-        workflow: NEWS_PUBLISH_WORKFLOW,
-        title: `${artifact.title} v${artifact.version}`,
-        requestId: `news-report:${artifact.reportId}`,
-        input: JSON.stringify(artifact),
-        wait: true,
+        key: opts.sessionKey,
+        agent: 'quack',
+        title: 'News Report',
+        requestId: `news-run:${opts.run.id}`,
+        input: buildRunPrompt(opts),
+        whenBusy: 'followUp',
+        wait: false,
       },
       doFetch,
     );
-    if (!res.ok) return { artifactId: `${key}/${NEWS_REPORT_KIND}`, artifactVersion: null };
-    const body = (await res.json().catch(() => null)) as { answer?: string } | null;
-    const parsed = body?.answer ? (JSON.parse(body.answer) as { seal?: { version?: number } }) : null;
-    const version = typeof parsed?.seal?.version === 'number' ? parsed.seal.version : null;
-    return {
-      artifactId: version !== null ? `${key}/${NEWS_REPORT_KIND}/${version}` : `${key}/${NEWS_REPORT_KIND}`,
-      artifactVersion: version,
-    };
+    if (!res.ok) throw new Error(`Failed to wake ${opts.sessionKey} session (HTTP ${res.status})`);
   };
 }
 
-/** Creates the in-process `/apps/news/*` app with SQLite storage, source adapters, curator runner, and MCP tools. */
+/** Creates the in-process `/apps/news/*` app with SQLite storage, source adapters, agentic curator runner, and MCP tools. */
 export function createNewsApp(
-  ctx: Pick<AppContext, 'settings' | 'dbPath' | 'distributorUrl' | 'fetch' | 'deployment' | 'env' | 'emit' | 'peerFetch'>,
+  ctx: Pick<AppContext, 'settings' | 'dbPath' | 'distributorUrl' | 'fetch' | 'env' | 'emit' | 'peerFetch'>,
   overrides: NewsAppOverrides = {},
 ): NewsApp {
-  const settings = checkedSettings<NewsSettings | undefined>('news', ctx.settings, newsSettingsProblems) ?? {};
+  checkedSettings<Record<string, unknown> | undefined>('news', ctx.settings, newsSettingsProblems);
   const now = overrides.now ?? Date.now;
   const db = openNewsDb(ctx.dbPath);
-  const curate = overrides.curate ?? createLlmCurator({
-    curatorModel: settings.curatorModel,
-    deployment: ctx.deployment,
-    env: ctx.env,
-    fetch: overrides.llmFetch ?? fetch,
-  });
   const runner = createNewsRunner({
     db,
     adapterOpts: {
@@ -101,8 +80,7 @@ export function createNewsApp(
       hfToken: ctx.env.QUACK_NEWS_HF_TOKEN,
       now,
     },
-    curate,
-    publishArtifact: createArtifactPublisher(ctx.distributorUrl, ctx.fetch),
+    dispatchRun: overrides.dispatchRun ?? createSessionDispatcher(ctx.distributorUrl, ctx.fetch),
     emit: ctx.emit,
     now,
   });
@@ -116,6 +94,7 @@ export function createNewsApp(
       ? { ok: false, error: check.errors.map((e) => `${e.field}: ${e.message}`).join('; ') }
       : { ok: true, value: apply(check.value, new Date(now()).toISOString()) }
   );
+
   const mcp = createMcpHandler({
     name: 'quack-news',
     version: '1.0.0',
@@ -126,6 +105,8 @@ export function createNewsApp(
         return res.ok ? { ok: true, source: res.value } : res;
       },
       startRun: (opts) => runner.startRun(defaultPrincipal, { triggeredBy: 'manual', ...opts }),
+      pollCandidates: (opts) => runner.pollCandidates(defaultPrincipal, opts),
+      publishReport: (input) => runner.publishReport(defaultPrincipal, input),
       latestReport: () => {
         const report = db.listReports(defaultPrincipal, { limit: 1 }).items[0];
         const items = report ? db.listItems(defaultPrincipal, { disposition: 'curated', reportId: report.id, limit: 50 }).items : [];
@@ -163,11 +144,13 @@ export function createNewsApp(
     if (name !== 'run') return { ok: false, status: 404, detail: `unknown news action: ${name}` };
     const sourceIds = Array.isArray(params.sourceIds) ? params.sourceIds.filter((x): x is string => typeof x === 'string') : undefined;
     const automationId = typeof params.automationId === 'string' ? params.automationId : null;
+    const note = typeof params.note === 'string' ? params.note : null;
     const run = runner.startRun(defaultPrincipal, {
       triggeredBy: 'automations',
       automationId,
       sourceIds,
       forceAllSources: Boolean(params.forceAllSources),
+      note,
     });
     return { ok: true, status: 202, data: { runId: run.id, status: run.status } };
   }

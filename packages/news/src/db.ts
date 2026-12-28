@@ -263,16 +263,13 @@ export function openNewsDb(dbPath: string) {
       const args: string[] = [principal];
       if (sourceIds?.length) { where.push(`source_id in (${sourceIds.map(() => '?').join(',')})`); args.push(...sourceIds); }
       return inTx(() => {
-        const rows = db.prepare(`select * from staged_candidates where ${where.join(' and ')} order by coalesce(published_at, discovered_at) desc`).all(...args) as RawRow[];
+        const rows = db.prepare(`select * from staged_candidates where ${where.join(' and ')} order by coalesce(published_at, discovered_at) desc, id asc`).all(...args) as RawRow[];
         const upd = stmt('update staged_candidates set consumed_run_id = ? where id = ? and principal = ? and consumed_run_id is null');
         return rows.filter((r) => upd.run(runId, r.id as string, principal).changes > 0).map(mapStaged);
       });
     },
-    releaseClaimedCandidates(principal: string, ids: string[], runId: string): void {
-      if (!ids.length) return;
-      const upd = stmt('update staged_candidates set consumed_run_id = null where id = ? and principal = ? and consumed_run_id = ?');
-      inTx(() => { for (const id of ids) upd.run(id, principal, runId); });
-    },
+    listClaimedCandidates: (principal: string, runId: string): StagedCandidate[] =>
+      (stmt('select * from staged_candidates where principal = ? and consumed_run_id = ? order by coalesce(published_at, discovered_at) desc, id asc').all(principal, runId) as RawRow[]).map(mapStaged),
     createRun(principal: string, opts: { triggeredBy: RunTrigger; automationId?: string | null; sourceIds: string[]; nowIso: string }): Run {
       const id = `run_${randomUUID().slice(0, 12)}`;
       stmt(`insert into runs (id, principal, status, triggered_by, automation_id, source_ids_json, created_at, phase, source_errors_json) values (?, ?, 'queued', ?, ?, ?, ?, 'polling', '[]')`)

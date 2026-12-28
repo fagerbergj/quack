@@ -28,12 +28,39 @@ function validateNewsReport(text: string): string[] {
   return issues;
 }
 
+const REPORT_SCHEMA = `JSON object returned by news_publish_report.artifact:
+{
+  "reportId": "rep_abc123",
+  "version": 1,
+  "runId": "run_abc123",
+  "title": "News Report — Dec 28, 2026",
+  "summary": "1-2 sentence plain-English overview of the highest-signal items.",
+  "highlights": ["Crisp takeaway bullet (0-5 items)"],
+  "generatedAt": "2026-12-28T13:00:00.000Z",
+  "keptCount": 3,
+  "filteredCount": 12,
+  "sourcesChecked": 6,
+  "items": [
+    {
+      "id": "itm_abc123",
+      "title": "Concrete release or story headline",
+      "url": "https://example.com/release",
+      "categoryId": "local-ai",
+      "whyItMatters": "What changed and why it matters for your setup.",
+      "sourceName": "Project Releases",
+      "mergedCount": 1
+    }
+  ]
+}
+Pass news_publish_report's returned artifact payload directly to deliver_artifact(type: "news.report", content: artifact). Skip sealing on quiet runs.`;
+
 /** Immutable versioned News Report digest artifact. */
 export const newsReportKind: ArtifactKind = {
   kind: NEWS_REPORT_KIND,
   path: NEWS_REPORT_PATH,
-  description: 'Immutable versioned News Report digest summarizing curated items across configured sources.',
-  schema: 'JSON object with reportId, version, runId, title, summary, highlights[], generatedAt, keptCount, filteredCount, sourcesChecked, items[].',
+  description: 'Immutable versioned News Report digest summarizing curated items across configured sources and web discovery.',
+  schema: REPORT_SCHEMA,
+  serialize: (input) => (typeof input === 'string' ? input : JSON.stringify(input, null, 2)),
   validate: validateNewsReport,
   summarize: (text) => {
     const r = parseNewsReport(text);

@@ -23,22 +23,37 @@ import type {
   KomodoUpdatesPageRaw,
 } from './types.ts';
 
+export type WaitForUpdateOptions = {
+  initial?: HomelabActionResult;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
 export type KomodoClientOptions = {
   baseUrl: string;
   apiKey: string;
   apiSecret: string;
   fetch?: typeof fetch;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  pollIntervalMs?: number;
+  updateTimeoutMs?: number;
 };
 
 export type KomodoClient = {
   readonly baseUrl: string;
   listServers: () => Promise<HomelabServer[]>;
   listStacks: () => Promise<HomelabStack[]>;
+  listFullStacks: () => Promise<HomelabStackDetail[]>;
   getStack: (stack: string) => Promise<HomelabStackDetail>;
   updateStack: (id: string, patch: HomelabStackConfigPatch) => Promise<HomelabStackDetail>;
   listContainers: (server: string) => Promise<HomelabContainer[]>;
   getContainerLog: (server: string, container: string, tail: number) => Promise<HomelabContainerLogs>;
   listUpdates: (page?: number) => Promise<HomelabUpdatesResponse>;
+  getUpdate: (id: string) => Promise<HomelabActionResult>;
+  waitForUpdate: (id: string, opts?: WaitForUpdateOptions) => Promise<HomelabActionResult>;
   checkStackForUpdate: (stack: string, opts?: { skipAutoUpdate?: boolean }) => Promise<HomelabStackCheckResult>;
   deployStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
   pullStack: (stack: string, services?: string[]) => Promise<HomelabActionResult>;
@@ -46,6 +61,15 @@ export type KomodoClient = {
   containerAction: (action: ContainerAction, server: string, container: string) => Promise<HomelabActionResult>;
   backupCoreDatabase: () => Promise<HomelabActionResult>;
 };
+
+const DEFAULT_UPDATE_POLL_MS = 2_000;
+const DEFAULT_UPDATE_TIMEOUT_MS = 90_000;
+
+const defaultSleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isCompleteUpdateStatus(status: string): boolean {
+  return status.trim().toLowerCase() === 'complete';
+}
 
 const CONTAINER_ACTIONS: Record<ContainerAction, string> = {
   start: 'StartContainer',
@@ -118,20 +142,30 @@ function normalizeServer(raw: KomodoServerRaw): HomelabServer {
   };
 }
 
+function normalizeStackFlags(
+  info: NonNullable<KomodoStackListItemRaw['info']>,
+): Pick<HomelabStack, 'projectMissing' | 'autoUpdate' | 'pollForUpdates'> {
+  return {
+    ...(info.project_missing !== undefined ? { projectMissing: Boolean(info.project_missing) } : {}),
+    ...(info.auto_update !== undefined ? { autoUpdate: Boolean(info.auto_update) } : {}),
+    ...(info.poll_for_updates !== undefined ? { pollForUpdates: Boolean(info.poll_for_updates) } : {}),
+  };
+}
+
 function normalizeStack(raw: KomodoStackListItemRaw): HomelabStack {
-  const info = raw.info ?? undefined;
-  const services = normalizeServices(info?.services);
+  const info = raw.info ?? {};
+  const services = normalizeServices(info.services);
   return {
     id: extractId(raw),
     name: raw.name ?? '',
     tags: stringList(raw.tags),
-    serverId: info?.server_id ?? '',
-    serverName: info?.server_name ?? '',
-    state: (info?.state ?? 'unknown').toLowerCase(),
-    ...(info?.status ? { status: info.status } : {}),
+    serverId: info.server_id ?? '',
+    serverName: info.server_name ?? '',
+    state: (info.state ?? 'unknown').toLowerCase(),
+    ...(info.status ? { status: info.status } : {}),
     services,
     updatesAvailable: countUpdates(services),
-    ...(info?.project_missing !== undefined ? { projectMissing: Boolean(info.project_missing) } : {}),
+    ...normalizeStackFlags(info),
   };
 }
 
@@ -236,6 +270,10 @@ function mapPatchToKomodoConfig(patch: HomelabStackConfigPatch): Record<string, 
 export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
   const baseUrl = opts.baseUrl.replace(/\/+$/, '');
   const doFetch = opts.fetch ?? fetch;
+  const baseNow = opts.now ?? Date.now;
+  const baseSleep = opts.sleep ?? defaultSleep;
+  const basePollMs = opts.pollIntervalMs ?? DEFAULT_UPDATE_POLL_MS;
+  const baseTimeoutMs = opts.updateTimeoutMs ?? DEFAULT_UPDATE_TIMEOUT_MS;
 
   async function call<T>(kind: 'read' | 'write' | 'execute', action: string, params: Record<string, unknown>): Promise<T> {
     let res: Response;
@@ -270,6 +308,33 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
       .map(normalizeStack)
       .sort((a, b) => a.name.localeCompare(b.name));
 
+  const listFullStacks = async (): Promise<HomelabStackDetail[]> =>
+    (await call<KomodoStackDetailRaw[]>('read', 'ListFullStacks', { page: 0, limit: 0 }))
+      .map((raw) => normalizeStackDetail(raw))
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+  const getUpdate = async (id: string): Promise<HomelabActionResult> =>
+    normalizeActionResult(await call<KomodoUpdateRaw>('read', 'GetUpdate', { id }), 'Update');
+
+  async function waitForUpdate(id: string, waitOpts: WaitForUpdateOptions = {}): Promise<HomelabActionResult> {
+    const pollMs = Math.max(1, waitOpts.pollIntervalMs ?? basePollMs);
+    const timeoutMs = Math.max(0, waitOpts.timeoutMs ?? baseTimeoutMs);
+    const clock = waitOpts.now ?? baseNow;
+    const sleep = waitOpts.sleep ?? baseSleep;
+    const start = clock();
+    let sleptMs = 0;
+    let latest = waitOpts.initial ?? await getUpdate(id);
+    while (!isCompleteUpdateStatus(latest.status)) {
+      const remaining = timeoutMs - Math.max(clock() - start, sleptMs);
+      if (remaining <= 0) return { ...latest, timedOut: true };
+      const delay = Math.min(pollMs, remaining);
+      await sleep(delay);
+      sleptMs += delay;
+      latest = await getUpdate(id);
+    }
+    return latest;
+  }
+
   const matchSummary = (stacks: readonly HomelabStack[], raw: KomodoStackDetailRaw): HomelabStack | undefined => {
     const id = extractId(raw);
     const name = raw.name ?? '';
@@ -280,6 +345,7 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
     baseUrl,
     listServers: async () => (await call<KomodoServerRaw[]>('read', 'ListServers', { page: 0, limit: 0 })).map(normalizeServer),
     listStacks,
+    listFullStacks,
     getStack: async (stack) => {
       const [raw, stacks] = await Promise.all([call<KomodoStackDetailRaw>('read', 'GetStack', { stack }), listStacks()]);
       return normalizeStackDetail(raw, matchSummary(stacks, raw));
@@ -312,6 +378,8 @@ export function createKomodoClient(opts: KomodoClientOptions): KomodoClient {
       }));
       return { updates, nextPage: typeof raw.next_page === 'number' ? raw.next_page : null };
     },
+    getUpdate,
+    waitForUpdate,
     checkStackForUpdate: async (stack, opts) => {
       const raw = await call<KomodoCheckUpdateRaw>('write', 'CheckStackForUpdate', {
         stack,

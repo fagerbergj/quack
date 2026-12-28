@@ -2,18 +2,8 @@ import { deferredFromConfig, type ConfigFieldDef, type ExtensionManifest } from 
 import { createNewsApp, newsSettingsProblems } from './app.ts';
 import { NEWS_REPORT_KIND } from './report.ts';
 import { newsSessionExtensions } from './tools.ts';
-import { NEWS_PUBLISH_WORKFLOW, newsPublishWorkflow } from './workflow.ts';
 
 const NEWS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
-  {
-    key: 'curatorModel',
-    label: 'Curator model',
-    description: 'Optional provider/model override for News Report curation runs.',
-    kind: 'string',
-    section: 'essential',
-    placeholder: 'provider/model',
-    aliases: ['news', 'curator', 'digest', 'model'],
-  },
   {
     key: 'githubToken',
     label: 'GitHub token',
@@ -36,11 +26,11 @@ const NEWS_CONFIG_SCHEMA: readonly ConfigFieldDef[] = [
   },
 ];
 
-/** News Report extension: public feed & release monitoring, interest-driven curation runs, and immutable versioned digests. */
+/** News Report extension: public feed & release monitoring, agentic curation runs, and immutable versioned digests. */
 export const manifest: ExtensionManifest = {
   name: 'news',
   description: 'Monitors public feeds, Hugging Face models, Git releases, and Docker tags into curated News Reports',
-  optional: ['automations', 'subagent', 'workflows'],
+  optional: ['automations', 'subagent'],
   settings: newsSettingsProblems,
   configSchema: NEWS_CONFIG_SCHEMA,
   emits: [
@@ -73,7 +63,7 @@ export const manifest: ExtensionManifest = {
   triggerActions: [
     {
       name: 'run',
-      description: 'Poll due News Report sources and run the curator to publish a digest.',
+      description: 'Dispatch the News Report curator session to poll due sources, scout the web, and publish a digest.',
       params: ['sourceIds', 'forceAllSources', 'note', 'automationId'],
     },
   ],
@@ -110,17 +100,6 @@ export const manifest: ExtensionManifest = {
     { method: 'GET', path: /^\/v1\/mutes\/[^/]+$/ },
     { method: 'DELETE', path: /^\/v1\/mutes\/[^/]+$/ },
   ],
-  workflows: {
-    [NEWS_PUBLISH_WORKFLOW]: {
-      build: () => newsPublishWorkflow(),
-      env: [],
-      spec: {
-        description: 'Seals a published News Report digest as a versioned news.report artifact.',
-        retention: { idleDays: 30 },
-        extensions: { news: { deferred: true } },
-      },
-    },
-  },
   app: (ctx) => createNewsApp(ctx),
   session: (config) => newsSessionExtensions({ deferred: deferredFromConfig(config) }),
 };

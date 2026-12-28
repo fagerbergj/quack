@@ -51,13 +51,13 @@ const UPDATE_STACK_CONFIG_SCHEMA = obj({
 
 /** Pre-declared MCP tool descriptors shared between `/apps/homelab/mcp` and session extensions. */
 export const HOMELAB_TOOL_INFOS: readonly McpToolInfo[] = [
-  { name: 'homelab_overview', description: 'Return Komodo servers, Docker Compose stacks, containers, and health/update counts.', inputSchema: EMPTY_SCHEMA, annotations: READ_ONLY },
+  { name: 'homelab_overview', description: 'Return Komodo servers, Docker Compose stacks (including autoUpdate and pollForUpdates flags), containers, and health/update counts.', inputSchema: EMPTY_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_get_stack', description: 'Inspect a Komodo stack including compose file, services, update settings, and environment variable names (secret values are never returned).', inputSchema: STACK_ONLY_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_containers', description: 'List Docker containers across Komodo servers with optional project, state, or server filters.', inputSchema: CONTAINERS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_container_logs', description: 'Fetch recent stdout/stderr logs for a Docker container on a Komodo server.', inputSchema: CONTAINER_LOGS_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_updates', description: 'List recent Komodo operation and deployment history.', inputSchema: UPDATES_SCHEMA, annotations: READ_ONLY },
   { name: 'homelab_check_updates', description: 'Dry-check one stack or all Komodo stacks for available container image updates without deploying.', inputSchema: CHECK_UPDATES_SCHEMA, annotations: READ_ONLY },
-  { name: 'homelab_apply_safe_update', description: 'Deploy verified safe image updates for services explicitly opted into Komodo auto-update (refuses stacks with autoUpdate=false, skipped services, or services without a pending update).', inputSchema: SAFE_UPDATE_SCHEMA },
+  { name: 'homelab_apply_safe_update', description: 'Deploy verified safe image updates for services explicitly opted into Komodo auto-update, wait for Komodo deploy completion, and return refreshed container status (refuses stacks with autoUpdate=false, skipped services, or services without a pending update).', inputSchema: SAFE_UPDATE_SCHEMA },
   { name: 'homelab_deploy_stack', description: 'Deploy a Komodo Docker Compose stack (optionally scoped to specific services).', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
   { name: 'homelab_pull_stack', description: 'Pull container images for a Komodo Docker Compose stack.', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },
   { name: 'homelab_restart_stack', description: 'Restart a Komodo Docker Compose stack (optionally scoped to specific services).', inputSchema: STACK_ACTION_SCHEMA, annotations: MUTATING },

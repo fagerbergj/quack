@@ -42,6 +42,8 @@ export type KomodoStackListItemRaw = {
     status?: string | null;
     services?: KomodoStackServiceRaw[];
     project_missing?: boolean;
+    auto_update?: boolean;
+    poll_for_updates?: boolean;
   } | null;
 };
 
@@ -138,28 +140,26 @@ export type HomelabStackService = {
   updateAvailable: boolean;
 };
 
-export type HomelabStack = {
+type HomelabStackBase = {
   id: string;
   name: string;
-  tags: string[];
   serverId: string;
   serverName: string;
   state: string;
-  status?: string;
   services: HomelabStackService[];
   updatesAvailable: number;
-  projectMissing?: boolean;
 };
 
-export type HomelabStackDetail = {
-  id: string;
-  name: string;
-  serverId: string;
-  serverName: string;
-  state: string;
+export type HomelabStack = HomelabStackBase & {
+  tags: string[];
+  status?: string;
+  projectMissing?: boolean;
+  autoUpdate?: boolean;
+  pollForUpdates?: boolean;
+};
+
+export type HomelabStackDetail = HomelabStackBase & {
   status: string;
-  services: HomelabStackService[];
-  updatesAvailable: number;
   description: string;
   projectName: string;
   fileContents: string;
@@ -237,6 +237,8 @@ export type HomelabActionResult = {
   operation: string;
   status: string;
   success: boolean;
+  timedOut?: boolean;
+  containers?: HomelabContainer[];
 };
 
 export type HomelabContainerLogs = {

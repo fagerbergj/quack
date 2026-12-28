@@ -1,4 +1,5 @@
 export type SourceKind = 'rss' | 'huggingface' | 'git_releases' | 'docker_tags';
+export type ItemSourceKind = SourceKind | 'web';
 export type SourceStatus = 'active' | 'paused';
 export type SyncStatus = 'never_polled' | 'ok' | 'degraded' | 'error';
 export type RunStatus = 'queued' | 'running' | 'completed' | 'partially_completed' | 'failed';
@@ -57,11 +58,11 @@ export type Report = {
   keptCount: number; filteredCount: number; sourcesChecked: number; unreadCount: number; itemIds: string[];
 };
 
-export type MergedSourceRef = { sourceId: string; sourceItemId: string | null; url: string; sourceName: string | null; sourceKind: SourceKind };
+export type MergedSourceRef = { sourceId: string; sourceItemId: string | null; url: string; sourceName: string | null; sourceKind: ItemSourceKind };
 export type Item = {
   id: string; disposition: ItemDisposition; state: ItemState; saved: boolean; categoryId: string | null;
   title: string; summary: string | null; whyItMatters: string | null; skipRationale: string | null;
-  url: string; canonicalUrl: string | null; sourceId: string; sourceKind: SourceKind; sourceName: string | null;
+  url: string; canonicalUrl: string | null; sourceId: string; sourceKind: ItemSourceKind; sourceName: string | null;
   author: string | null; version: string | null; mergedFrom: MergedSourceRef[]; relevanceScore: number | null;
   reportId: string | null; runId: string; publishedAt: string | null; discoveredAt: string;
   feedback: ItemFeedback; createdAt: string; updatedAt: string;
@@ -86,7 +87,38 @@ export type RawCandidate = {
   author?: string | null; version?: string | null; publishedAt?: string | null; tags?: string[];
 };
 export type StagedCandidate = RawCandidate & { id: string; sourceId: string; sourceKind: SourceKind; sourceName: string; dedupeKey: string; discoveredAt: string };
-export type NewsSettings = { curatorModel?: string };
+
+export type PolledCandidateGroup = {
+  groupIndex: number; title: string; url: string; sourceId: string; sourceName: string; sourceKind: SourceKind;
+  author: string | null; version: string | null; publishedAt: string | null; summary: string | null;
+  mergedFrom: MergedSourceRef[]; preFilteredReason: string | null;
+};
+
+export type PollCandidatesResult = {
+  runId: string; sourcesChecked: number; discoveredCount: number; newCandidateCount: number;
+  sourceErrors: RunSourceError[]; groups: PolledCandidateGroup[]; profile: InterestProfile; mutes: Mute[];
+  recentFeedback: Array<{ id: string; title: string; feedback: ItemFeedback; categoryId: string | null; sourceName: string | null }>;
+};
+
+export type PublishDecisionInput = {
+  groupIndex: number; disposition: ItemDisposition; categoryId?: string | null; title?: string;
+  summary?: string | null; whyItMatters?: string | null; skipRationale?: string | null; relevanceScore?: number | null;
+};
+
+export type DiscoveredItemInput = {
+  title: string; url: string; sourceName?: string; categoryId?: string | null; summary?: string | null;
+  whyItMatters: string; publishedAt?: string | null; author?: string | null; relevanceScore?: number | null;
+};
+
+export type PublishReportInput = {
+  runId: string; quiet?: boolean; title?: string; summary?: string; highlights?: string[];
+  decisions?: PublishDecisionInput[]; discoveredItems?: DiscoveredItemInput[]; artifactVersion?: number | null;
+};
+
+export type PublishReportResult =
+  | { ok: true; status: 'published'; runId: string; report: Report; keptCount: number; filteredCount: number; artifact: NewsReportArtifact }
+  | { ok: true; status: 'quiet'; runId: string; keptCount: 0; filteredCount: number; runStatus: RunStatus; message: string }
+  | { ok: false; error: string };
 
 export type NewsReportArtifact = {
   reportId: string; version: number; runId: string; title: string; summary: string; highlights: string[];
