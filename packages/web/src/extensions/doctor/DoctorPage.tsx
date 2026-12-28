@@ -203,6 +203,7 @@ export function DoctorPage() {
   const [initializing, setInitializing] = useState(true);
   const [initRetry, setInitRetry] = useState(0);
   const initAttemptsRef = useRef(0);
+  const hasSnapshotRef = useRef(false);
   const [error, setError] = useState('');
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeCheckupId, setActiveCheckupId] = useState<string | null>(null);
@@ -228,6 +229,7 @@ export function DoctorPage() {
 
   const applyStatusLoad = useCallback((res: Awaited<ReturnType<typeof getDoctorStatus>>) => {
     if (res.state === 'ok') {
+      hasSnapshotRef.current = true;
       initAttemptsRef.current = 0;
       setInitRetry(0);
       setSnapshot(res.snapshot); setInitializing(false);
@@ -237,6 +239,7 @@ export function DoctorPage() {
       setError('');
       return;
     }
+    if (hasSnapshotRef.current) return;
     initAttemptsRef.current += 1;
     if (initAttemptsRef.current <= MAX_INIT_RETRIES) {
       setInitializing(true);

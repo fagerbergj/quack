@@ -506,8 +506,8 @@ export function buildModels(deployment: DeploymentConfig, env?: NodeJS.ProcessEn
   const models = createModels(env ? {
     authContext: {
       env: async (name) => {
-        const value = env[name];
-        return value?.trim() ? value : undefined;
+        const trimmed = env[name]?.trim();
+        return trimmed || undefined;
       },
       fileExists: async () => false,
     },
