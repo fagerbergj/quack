@@ -58,7 +58,7 @@ test('the repo agents load without their service env set', async () => {
   const agentsDir = fileURLToPath(new URL('../../../agents', import.meta.url));
   const r = await runValidate({ 'deployment.json': config }, { agentsDir });
   assert.deepEqual(r.failures, []);
-  assert.equal(r.loaded, 10, '1 repo agent + 9 contributed workflow specs');
+  assert.equal(r.loaded, 9, '1 repo agent + 8 contributed workflow specs');
 });
 
 test('a placeholder session endpoint is primed, so the capacity gate is built', async () => {
