@@ -617,3 +617,13 @@ test('buildModels resolves provider API keys from an explicit env map without re
   const padded = await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: '  secret-val  ' }).getAuth('local');
   assert.equal(padded?.auth.apiKey, 'secret-val');
 });
+
+test('a pinned snapshot that binds a removed workflow (news.publish) loads without it', () => {
+  const dep = parseDeployment(deployment);
+  const raw = {
+    name: 'news.publish', version: 1, status: 'promoted', prompt: 'prompt.md',
+    extensions: { workflows: { workflow: 'news.publish' } },
+  };
+  const def = parseDefinition(raw, dep, catalog);
+  assert.deepEqual(def.extensions, {});
+});

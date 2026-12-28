@@ -103,9 +103,9 @@ test('sources CRUD, draft test, SSRF/422 validation, Idempotency-Key replay & 40
   assert.equal((await api.get(`/v1/sources/${src.id}`, alice)).status, 404);
 });
 
-test('agentic run dispatches news:reports session, polls merged candidates, publishes feed + web-discovered items, hard-enforces exclusions, and supports quiet runs', async () => {
+test('agentic run dispatches news:curator session, polls merged candidates, publishes feed + web-discovered items, hard-enforces exclusions, and supports quiet runs', async () => {
   const { app, api, callMcp, events, sessionSubmissions } = setup({
-    automations: [{ id: 'news-digest', label: 'Daily at 7:00 AM', sessionKey: 'news:reports', nextRun: '2026-12-25T07:00:00Z' }],
+    automations: [{ id: 'news-digest', label: 'Daily at 7:00 AM', sessionKey: 'news:curator', nextRun: '2026-12-25T07:00:00Z' }],
     sourceFetch: async (input) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       if (url.includes('codeberg.org')) return jsonRes([{ id: 1, tag_name: 'v2.4.1', name: 'Engine 2.4.1', body: 'New architecture support', html_url: 'https://codeberg.org/acme/engine/releases/tag/v2.4.1', published_at: '2026-12-24T06:30:00Z' }]);
@@ -132,7 +132,7 @@ test('agentic run dispatches news:reports session, polls merged candidates, publ
   await app.waitIdle();
 
   assert.equal(sessionSubmissions.length, 1);
-  assert.match(sessionSubmissions[0]!.url, /\/sessions\/news%3Areports\/invocations\?agent=quack$/);
+  assert.match(sessionSubmissions[0]!.url, /\/sessions\/news%3Acurator\/invocations\?agent=quack$/);
   assert.match(String(sessionSubmissions[0]!.body.input), new RegExp(`news-curator.*${runStart.json.id}`));
 
   const polled = await callMcp<PollCandidatesResult>('news_poll_candidates', { run_id: runStart.json.id, force_all_sources: true });
@@ -196,7 +196,7 @@ test('agentic run dispatches news:reports session, polls merged candidates, publ
   assert.ok(done.reportId);
 
   const rep = (await api.get<Report>(`/v1/reports/${done.reportId}`)).json;
-  assert.deepEqual([rep.version, rep.keptCount, rep.artifactId], [1, 2, 'news:reports/news.report']);
+  assert.deepEqual([rep.version, rep.keptCount, rep.artifactId], [1, 2, 'news:curator/news.report']);
   for (const t of ['news.report.published', 'news.item.curated', 'news.run.completed']) assert.ok(events.some((e) => e.type === t));
 
   const curatedPage = (await api.get<{ items: Item[] }>(`/v1/items?reportId=${rep.id}`)).json;

@@ -95,7 +95,7 @@ const UPDATE_INTERESTS_SCHEMA = obj({
 export const NEWS_TOOL_INFOS: readonly McpToolInfo[] = [
   { name: 'news_list_sources', description: 'List configured News Report sources and their sync health.', inputSchema: LIST_SOURCES_SCHEMA, annotations: READ_ONLY },
   { name: 'news_add_source', description: 'Add a new public HTTPS source (rss, huggingface, git_releases, or docker_tags).', inputSchema: ADD_SOURCE_SCHEMA },
-  { name: 'news_run', description: 'Dispatch a new News Report curation run in the news:reports curator session.', inputSchema: RUN_SCHEMA },
+  { name: 'news_run', description: 'Dispatch a new News Report curation run in the news:curator session.', inputSchema: RUN_SCHEMA },
   { name: 'news_poll_candidates', description: 'Poll configured sources, stage & merge candidates, and return them with interest profile, mutes, recent feedback, and pre-filter flags.', inputSchema: POLL_CANDIDATES_SCHEMA },
   { name: 'news_publish_report', description: 'Persist researched curation decisions and web-discovered items for a run, returning the canonical news.report payload for deliver_artifact (or finish quietly when quiet=true).', inputSchema: PUBLISH_REPORT_SCHEMA },
   { name: 'news_latest_report', description: 'Return the latest published News Report digest and its curated items.', inputSchema: LATEST_REPORT_SCHEMA, annotations: READ_ONLY },
@@ -160,7 +160,7 @@ export function newsMcpTools(deps: NewsToolDeps): McpToolDef[] {
           forceAllSources: args.force_all_sources === true,
           note: typeof args.note === 'string' ? args.note : null,
         });
-        return { text: `Dispatched curation run ${run.id} to news:reports (status=${run.status}, sources=${run.sourceIds.length}).` };
+        return { text: `Dispatched curation run ${run.id} to news:curator (status=${run.status}, sources=${run.sourceIds.length}).` };
       },
     },
     {
