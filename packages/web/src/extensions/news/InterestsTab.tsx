@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ActionMenu, Button, EmptyState, Field, IconButton, ListCard, MenuItem, Section } from '../../ui/index.ts';
+import { ActionMenu, Button, EmptyState, Field, FilterChip, IconButton, ListCard, MenuItem, Section, Switch } from '../../ui/index.ts';
 import type { Category, InterestProfile, Mute, NewsItem, Source } from './api.ts';
 import { categoryDotClass, ChevronIcon, CloseIcon } from './icons.tsx';
 
@@ -21,11 +21,7 @@ function CategoryRow({ category, expanded, onToggleExpand, onToggleEnabled, onRe
         ) : (
           <span className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-ink">{category.name}</span>
         )}
-        <label className="relative inline-flex h-6 w-10 flex-none cursor-pointer items-center">
-          <input type="checkbox" checked={category.enabled} onChange={onToggleEnabled} aria-label={`Enable ${category.name}`} className="peer sr-only" />
-          <span className="h-6 w-10 rounded-full bg-line-strong transition peer-checked:bg-accent" />
-          <span className="pointer-events-none absolute left-0.5 h-5 w-5 rounded-full bg-surface shadow-thumb transition peer-checked:translate-x-4" />
-        </label>
+        <Switch checked={category.enabled} onChange={onToggleEnabled} label={`Enable ${category.name}`} />
         <ActionMenu label={`Actions for ${category.name}`}>
           <MenuItem tone="danger" onSelect={onRemove}>Remove category</MenuItem>
         </ActionMenu>
@@ -152,12 +148,7 @@ export function InterestsTab({ profile, mutes, sources, feedbackItems, onSavePro
         {profile.exclusions.length > 0 && (
           <div className="flex flex-wrap gap-2">
             {profile.exclusions.map((ex, i) => (
-              <span key={`${ex}-${i}`} className="inline-flex items-center gap-1.5 rounded-full border border-line-strong bg-surface py-1 pr-1.5 pl-3 text-xs text-ink">
-                {ex}
-                <button type="button" aria-label={`Remove exclusion ${ex}`} onClick={() => removeFrom('exclusions', i, 'Removed from skip list.')} className="focus-ring grid h-5 w-5 cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:bg-soft hover:text-ink">
-                  <CloseIcon size={12} />
-                </button>
-              </span>
+              <FilterChip key={`${ex}-${i}`} label={ex} onRemove={() => removeFrom('exclusions', i, 'Removed from skip list.')} />
             ))}
           </div>
         )}

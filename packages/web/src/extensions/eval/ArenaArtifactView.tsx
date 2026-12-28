@@ -141,7 +141,7 @@ function SandboxedUiPane({ label, previewSrc, view, viewport, theme, sourceText 
           sandbox="allow-scripts"
           src={previewSrc}
           title={`Generated UI preview — Model ${label}`}
-          className={`block rounded-lg border border-line-strong ${theme === 'dark' ? 'bg-surface' : 'bg-white'} ${viewport === 'mobile' ? 'mx-auto h-[520px] w-full max-w-[390px]' : 'h-[420px] w-full'}`}
+          className={`block rounded-lg border border-line-strong ${theme === 'dark' ? 'bg-surface' : 'bg-canvas'} ${viewport === 'mobile' ? 'mx-auto h-[520px] w-full max-w-[390px]' : 'h-[420px] w-full'}`}
         />
       ) : (
         <pre className="m-0 max-h-[420px] overflow-auto whitespace-pre-wrap rounded-lg border border-line bg-surface p-3 font-mono text-[11.5px] text-ink">

@@ -115,8 +115,8 @@ test('the breadcrumb names where a change is: route › parameter › part, sche
 });
 
 test.each([
-  ['a person', { kind: 'person', id: 'dana' }, 'Asked by dana — nothing waits on you'],
-  ['the tailnet', { kind: 'tailnet' }, 'Asked by a reviewer — nothing waits on you'],
+  ['a person', { kind: 'person', id: 'dana' }, 'Asked by dana'],
+  ['the tailnet', { kind: 'tailnet' }, 'Asked by a reviewer'],
 ] as const)('a rejection by %s says who asked, with the first two lines of the reason, and offers no Approve', async (_n, by, sub) => {
   routes[STATUS] = status([1, 'approved'], [2, 'changes_requested']);
   routes[`GET /sessions/${KEY}/asks`] = { asks: [{ session: KEY, id: 'p/1', type: 'approval', state: 'resolved', createdAt: '2026-11-01T01:00:00.000Z', toolCall: { tool: 'propose_contract', args: { artifact: 2 } }, resolution: { by, choice: 'reject', reason: 'first\nsecond\nthird' } }] };
@@ -139,26 +139,26 @@ test('a REST or JSON Schema break names a field by its own name, and a short or 
   expect(breaking('Each report now has its own page.'), 'no whole word').toEqual(['GET /runs › 200 › runs › at: type changed false']);
 });
 
-test('the status line says what is going on and whether anything waits on you, in every state', () => {
+test('the status line says what is going on in every state', () => {
   const at = (over: Partial<Standing & { isApproved: boolean }>) => approvalState({ name: 'v2', running: false, isApproved: false, status: 'draft', approved: 'v1', ...over });
   expect(at({ status: undefined })).toEqual({ can: false, title: 'Reading where v2 stands…' });
-  expect(at({ running: true })).toEqual({ can: false, title: 'The agent is drafting v2', sub: 'Nothing waits on you (v1 is approved)' });
-  expect(at({ running: true, verdict: null })).toEqual({ can: false, title: 'Checking v2', sub: 'Nothing waits on you yet (v1 is approved)' });
-  expect(at({ running: true, verdict: fail })).toEqual({ can: false, title: 'v2 failed its checks', sub: 'The agent is revising it — nothing waits on you (v1 is approved)', detail: "Failed: A choice's link doesn't resolve" });
+  expect(at({ running: true })).toEqual({ can: false, title: 'The agent is drafting v2', sub: 'v1 is approved' });
+  expect(at({ running: true, verdict: null })).toEqual({ can: false, title: 'Checking v2', sub: 'v1 is approved' });
+  expect(at({ running: true, verdict: fail })).toEqual({ can: false, title: 'v2 failed its checks', sub: 'The agent is revising it (v1 is approved)', detail: "Failed: A choice's link doesn't resolve" });
   expect(at({ verdict: { ...fail, limitReached: true } }).sub).toBe('Tell the agent what to change');
   expect(at({})).toEqual({ can: false, title: 'v2 is a draft', sub: 'Not up for approval — send a message and the agent goes on' });
-  expect(at({ status: 'proposed', running: true })).toEqual({ can: false, title: 'v2 passed its checks', sub: 'The agent puts it up for approval when this step ends — nothing waits on you yet' });
+  expect(at({ status: 'proposed', running: true })).toEqual({ can: false, title: 'v2 passed its checks', sub: 'Putting it up for approval next' });
   expect(at({ status: 'proposed' })).toEqual({ can: false, title: 'v2 is not up for approval', sub: 'Send a message and the agent puts it up again' });
   expect(at({ status: 'proposed', proposal: proposal(2, 2) as Approval })).toEqual({ can: true, title: 'v2 waits on you', sub: 'Checks passed' });
-  expect(at({ status: 'proposed', proposal: { ...proposal(2, 2), approving: true } })).toEqual({ can: false, title: 'Approving v2…', sub: 'Nothing needs you', why: "Making sure v2 does what it says before it's approved" });
+  expect(at({ status: 'proposed', proposal: { ...proposal(2, 2), approving: true } })).toEqual({ can: false, title: 'Approving v2…', why: "Making sure v2 does what it says before it's approved" });
   expect(at({ status: 'proposed', proposal: { ...proposal(2, 2), checks: held } }), 'a failure recorded before failures rejected is approved again plainly').toEqual({ can: true, title: 'v2 waits on you', sub: 'Checks passed' });
   expect(at({ status: 'proposed', proposal: { ...proposal(2, 2), checks: { ...held, decided: false, detail: null } } }).sub).toBe("Couldn't check v2. Try approving again.");
   const byChecks = { by: { kind: 'checks' as const }, choice: 'reject', reason: held.feedback[0] };
   expect(problemsOf('v2: 0%, failed:\n- missed a.b (1 of 3): x; y\n- gate c.d\nRevise it.')).toEqual({ count: 3, sentences: ['x', 'y', 'gate c.d'] });
-  expect(at({ status: 'changes_requested', running: true, rejection: byChecks })).toEqual({ can: false, title: "v2 wasn't approved: 1 problem found", sub: 'The agent is revising it — nothing needs you', detail: 'guarantee read-only: no field carries it' });
-  expect(at({ status: 'changes_requested', running: true })).toEqual({ can: false, title: 'Changes asked for v2', sub: 'Asked by someone, the agent is revising it — nothing waits on you', detail: undefined });
-  expect(at({ status: 'approved', isApproved: true })).toEqual({ can: false, done: true, title: 'v2 is approved', sub: 'Nothing in progress — nothing waits on you' });
-  expect(at({ status: 'approved', isApproved: true, running: true }).sub).toBe('The agent is working — nothing waits on you');
+  expect(at({ status: 'changes_requested', running: true, rejection: byChecks })).toEqual({ can: false, title: "v2 wasn't approved: 1 problem found", sub: 'The agent is revising it', detail: 'guarantee read-only: no field carries it' });
+  expect(at({ status: 'changes_requested', running: true })).toEqual({ can: false, title: 'Changes asked for v2', sub: 'Asked by someone, the agent is revising it', detail: undefined });
+  expect(at({ status: 'approved', isApproved: true })).toEqual({ can: false, done: true, title: 'v2 is approved', sub: undefined });
+  expect(at({ status: 'approved', isApproved: true, running: true }).sub).toBe('The agent is working');
 });
 
 test('until the status answers, nothing is compared and no version carries a status label', async () => {
@@ -297,7 +297,7 @@ test('a request for an older seal than the newest says it is out of date and off
   open([spec(1, v1), approvedRec(1, 1), spec(2, v2), spec(3, v2, null)], [proposal(2, 2)]);
   expect(await within(bar()).findByText('The approval request for v2 is out of date: the agent has since rewritten v2.')).toBeInTheDocument();
   expect(line()).toHaveTextContent('Checking v2');
-  expect(bar()).toHaveTextContent('Nothing waits on you yet (v1 is approved)');
+  expect(bar()).toHaveTextContent('v1 is approved');
   expect(within(bar()).queryByRole('button', { name: 'Approve' })).toBeNull();
   expect(within(bar()).queryByRole('button', { name: 'Ask for changes' })).toBeNull();
 });
@@ -313,7 +313,7 @@ test('each sealed draft replaces the shown one live: approved and idle, then che
   const { ws } = open([spec(1, v1), approvedRec(1, 1)]);
   await waitFor(() => expect(shown()).toHaveAccessibleName('Version: v1, approved'));
   expect(line()).toHaveTextContent('v1 is approved');
-  expect(bar()).toHaveTextContent('Nothing in progress — nothing waits on you');
+  expect(bar()).not.toHaveTextContent(/nothing waits on you/i);
   expect(within(contract()).queryByRole('region', { name: /^Changes/ }), 'nothing is compared with an approved newest version').toBeNull();
   routes[STATUS] = status([1, 'approved'], [2, 'draft']);
   ws.frame({ type: 'artifacts', artifacts: [spec(1, v1), approvedRec(1, 1), spec(2, v2, null)] });
@@ -501,7 +501,7 @@ test('before the first version the Contract tab opens on the waiting question, s
   const question = within(pane).getByRole('region', { name: 'Question' });
   expect(screen.getAllByRole('region', { name: 'Question' }), 'the chat does not repeat it').toHaveLength(1);
   expect(within(within(pane).getByRole('region', { name: 'Progress' })).getByRole('status')).toHaveTextContent('Waiting on you');
-  expect(within(pane).getByText('Brief').closest('details')).not.toHaveAttribute('open');
+  expect(within(pane).getByRole('button', { name: 'Brief' })).toHaveAttribute('aria-expanded', 'false');
   expect(within(pane).getByText('Define GET /roster for the roster page')).toBeInTheDocument();
   const decided = (await within(pane).findByText('Cursor or offset paging')).closest('div')!;
   expect(decided.querySelector('dt')).toHaveTextContent('Cursor or offset paging');

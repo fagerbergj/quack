@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type SubmitEvent } from 'react';
 import { errMsg, usePoll } from '../../format.ts';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Alert, Button, Card, EmptyState, FilterButton, FilterChip, MenuItem, PageHeader, SearchBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, Card, EmptyState, Field, FilterButton, FilterChip, MenuItem, PageHeader, SearchBar, Segmented, StatusStrip, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { excludeSession, getMemoryStats, listArchivedSessions, restoreSession, searchArchive, startBackfill, type ArchivedSession, type MemoryStats, type SearchHit, type SearchMode, type SourceKind } from './api.ts';
-import { backfillSummary, isNotMountedError, statsLeadParts } from './format.ts';
+import { backfillSummary, isNotMountedError, plural, statsLeadParts } from './format.ts';
 import { SearchResults, SessionList } from './Results.tsx';
 
 type DatePreset = 'any' | '7d' | '30d' | '90d' | 'custom';
@@ -16,7 +16,6 @@ const POLL_MS = 2_500;
 const DAY_MS = 86_400_000;
 const EMPTY_SCOPES: ReadonlySet<SourceKind> = new Set();
 const EMPTY_DATE: DateRangeState = { preset: 'any', after: '', before: '' };
-const DATE_INPUT_CLS = 'focus-ring min-h-9 rounded-[10px] border border-line bg-canvas px-2.5 text-xs text-ink sm:min-h-[32px]';
 
 const SOURCE_OPTIONS: ReadonlyArray<readonly [SourceKind, string]> = [['artifact', 'Artifacts'], ['session', 'Sessions'], ['tool_result', 'Tool results']];
 const MODE_OPTIONS: ReadonlyArray<readonly [SearchMode, string]> = [['rrf', 'Hybrid'], ['fts', 'Keyword'], ['vector', 'Semantic']];
@@ -110,7 +109,7 @@ function useArchiveSearch(setActionError: (msg: string) => void) {
 
 function FilterRow({ heading, align = 'center', children }: { heading: string; align?: 'center' | 'start'; children: ReactNode }) {
   return (
-    <div className={`flex flex-col gap-1.5 sm:flex-row sm:items-${align} sm:gap-2`}>
+    <div className={`flex flex-col gap-1.5 sm:flex-row sm:gap-2 ${align === 'start' ? 'sm:items-start' : 'sm:items-center'}`}>
       <span className={`w-14 flex-none text-[11px] font-medium tracking-wider text-muted uppercase ${align === 'start' ? 'pt-1' : ''}`}>{heading}</span>
       {children}
     </div>
@@ -118,13 +117,9 @@ function FilterRow({ heading, align = 'center', children }: { heading: string; a
 }
 
 function StatsLead({ stats }: { stats: MemoryStats }) {
-  const parts = statsLeadParts(stats);
-  if (parts.length <= 1) return <span className="text-[12.5px] text-muted">{parts[0]}</span>;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5 text-[12px] tabular-nums">
-      {parts.map((part) => <span key={part} className="rounded-full border border-line bg-soft px-2 py-0.5 whitespace-nowrap text-ink-2">{part}</span>)}
-    </span>
-  );
+  const details = statsLeadParts(stats).join(', ');
+  const text = stats.totalSessions > 0 ? plural(stats.totalSessions, 'session') : 'No archived sessions';
+  return <span title={details} className="text-[12.5px] tabular-nums text-muted">{text}</span>;
 }
 
 function MemoryFilterPanel({ scopes, mode, date, dateInvalid, showExcluded, onToggleScope, onClearScopes, onModeChange, onDatePresetChange, onDateCustomChange, onToggleExcluded }: {
@@ -133,14 +128,11 @@ function MemoryFilterPanel({ scopes, mode, date, dateInvalid, showExcluded, onTo
   onDatePresetChange: (preset: Exclude<DatePreset, 'custom'>) => void; onDateCustomChange: (field: 'after' | 'before', value: string) => void; onToggleExcluded: () => void;
 }) {
   return (
-    <div className="flex flex-col gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
+    <Card className="flex flex-col gap-3">
       <FilterRow heading="Scope" align="start">
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div role="group" aria-label="Archive scope" className="flex flex-wrap items-center gap-1.5">
-            <ToggleChip active={scopes.size === 0} onToggle={onClearScopes}>All</ToggleChip>
-            {SOURCE_OPTIONS.map(([kind, text]) => <ToggleChip key={kind} active={scopes.has(kind)} onToggle={() => onToggleScope(kind)}>{text}</ToggleChip>)}
-          </div>
-          <span className="text-[11.5px] text-muted">{scopes.size === 0 ? 'All sources included. Pick one or more to narrow.' : 'Selecting all 3 resets to All.'}</span>
+        <div role="group" aria-label="Archive scope" className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+          <ToggleChip active={scopes.size === 0} onToggle={onClearScopes}>All</ToggleChip>
+          {SOURCE_OPTIONS.map(([kind, text]) => <ToggleChip key={kind} active={scopes.has(kind)} onToggle={() => onToggleScope(kind)}>{text}</ToggleChip>)}
         </div>
       </FilterRow>
       <FilterRow heading="Date" align="start">
@@ -152,7 +144,7 @@ function MemoryFilterPanel({ scopes, mode, date, dateInvalid, showExcluded, onTo
             {([['after', 'From', 'From date'], ['before', 'To', 'To date']] as const).map(([field, label, aria]) => (
               <label key={field} className="inline-flex items-center gap-1.5">
                 <span>{label}</span>
-                <input type="date" aria-label={aria} value={date[field]} onChange={(e) => onDateCustomChange(field, e.target.value)} className={DATE_INPUT_CLS} />
+                <Field type="date" aria-label={aria} value={date[field]} onChange={(e) => onDateCustomChange(field, e.target.value)} className="text-xs" />
               </label>
             ))}
           </div>
@@ -160,16 +152,14 @@ function MemoryFilterPanel({ scopes, mode, date, dateInvalid, showExcluded, onTo
         </div>
       </FilterRow>
       <FilterRow heading="Mode">
-        <div role="group" aria-label="Search mode" className="flex flex-wrap items-center gap-1.5">
-          {MODE_OPTIONS.map(([val, text]) => <ToggleChip key={val} active={mode === val} onToggle={() => onModeChange(val)}>{text}</ToggleChip>)}
-        </div>
+        <Segmented label="Search mode" value={mode} options={MODE_OPTIONS} onChange={onModeChange} />
       </FilterRow>
       <FilterRow heading="Archive">
         <div className="flex flex-wrap items-center gap-1.5">
           <ToggleChip active={showExcluded} onToggle={onToggleExcluded}>Show excluded sessions</ToggleChip>
         </div>
       </FilterRow>
-    </div>
+    </Card>
   );
 }
 
@@ -229,7 +219,7 @@ function MemoryStatusBanners({ stats, error }: { stats?: MemoryStats; error: str
     <>
       {error && <Alert>{error}</Alert>}
       {!stats && !error && <p className="m-0 text-sm text-muted">Loading memory archive…</p>}
-      {stats?.backfill.running && <Card role="status" padding="sm" className="border-accent/40 bg-soft text-[13px] text-ink">{backfillSummary(stats.backfill)}</Card>}
+      {stats?.backfill.running && <StatusStrip tone="info" message={backfillSummary(stats.backfill)} />}
       {stats && !stats.backfill.running && stats.backfill.lastError && <Alert tone="warning">Last backfill reported an error: {stats.backfill.lastError}</Alert>}
     </>
   );

@@ -19,7 +19,7 @@ export function SourceUrls({ urls, maxVisible = 3 }: { urls: string[]; maxVisibl
           <span className="truncate">{formatUrlLabel(raw)}</span>
         </a>
       ))}
-      {hiddenCount > 0 && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)} className="h-auto min-h-7 px-2 py-1 text-xs">+{hiddenCount} more</Button>}
+      {hiddenCount > 0 && <Button size="sm" variant="ghost" onClick={() => setExpanded(true)}>+{hiddenCount} more</Button>}
     </div>
   );
 }
@@ -37,9 +37,9 @@ function CopyChunkButton({ text, chunkIdx }: { text: string; chunkIdx: number })
   };
   return (
     <>
-      <button type="button" onClick={copy} aria-label={copied === 'ok' ? `Copied chunk #${chunkIdx}` : `Copy chunk #${chunkIdx}`} className="focus-ring inline-flex min-h-7 cursor-pointer items-center rounded-md border border-line bg-surface px-2 text-[11px] font-medium text-ink-2 hover:bg-soft hover:text-ink">
+      <Button size="sm" variant="ghost" onClick={copy} aria-label={copied === 'ok' ? `Copied chunk #${chunkIdx}` : `Copy chunk #${chunkIdx}`}>
         {copied === 'ok' ? 'Copied' : copied === 'failed' ? 'Failed' : 'Copy'}
-      </button>
+      </Button>
       {copied && <span role="status" className="sr-only">{copied === 'ok' ? 'Copied' : 'Could not copy'}</span>}
     </>
   );
@@ -64,9 +64,9 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
       </div>
       <p className={`m-0 text-[13px] leading-relaxed break-words whitespace-pre-wrap text-ink ${!expanded && longText ? 'line-clamp-6' : ''}`}>{chunk.text}</p>
       {longText && (
-        <button type="button" onClick={() => setExpanded((v) => !v)} className="focus-ring mt-1 inline-flex min-h-7 cursor-pointer items-center rounded border-0 bg-transparent px-1 py-1 text-xs font-medium text-link hover:underline">
+        <Button size="sm" variant="ghost" onClick={() => setExpanded((v) => !v)} className="mt-1 -ml-2.5 text-link hover:text-link">
           {expanded ? 'Show less' : 'Show full chunk'}
-        </button>
+        </Button>
       )}
       {chunk.context && (
         <div className="mt-2 border-l border-line pl-2.5">
@@ -80,7 +80,7 @@ function ChunkItem({ chunk, matched }: { chunk: ArchiveChunk; matched: boolean }
 }
 
 export function ChunkViewer({ sessionKey, initialStart = 0, initialEnd = 4, focusChunkIdx, onClose }: {
-  sessionKey: string; initialStart?: number; initialEnd?: number; focusChunkIdx?: number; onClose: () => void;
+  sessionKey: string; initialStart?: number; initialEnd?: number; focusChunkIdx?: number; onClose?: () => void;
 }) {
   const [range, setRange] = useState(() => {
     const start = Math.max(0, initialStart);
@@ -110,13 +110,13 @@ export function ChunkViewer({ sessionKey, initialStart = 0, initialEnd = 4, focu
   });
 
   return (
-    <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-line bg-soft p-3">
+    <div className="mt-3 flex flex-col gap-2.5 border-t border-line pt-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-medium text-ink-2">{data ? `Showing chunks ${data.startIdx}–${data.endIdx} of ${data.totalChunks}` : 'Loading context…'}</span>
         <div className="flex items-center gap-1.5">
           {data && data.startIdx > 0 && <Button size="sm" variant="secondary" disabled={loading} onClick={() => shift(-1)}>Earlier chunks</Button>}
           {data && data.endIdx + 1 < data.totalChunks && <Button size="sm" variant="secondary" disabled={loading} onClick={() => shift(1)}>More chunks</Button>}
-          <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>
+          {onClose && <Button size="sm" variant="ghost" onClick={onClose}>Close</Button>}
         </div>
       </div>
       {error && <Alert>{error}</Alert>}

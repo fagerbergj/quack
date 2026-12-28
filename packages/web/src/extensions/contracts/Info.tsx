@@ -89,7 +89,7 @@ export function Info({ choices, label }: { choices: Choice[]; label?: string }) 
         onFocus={() => (pressed.current ? (pressed.current = false) : !open && setOpen('hover'))}
         onBlur={() => ((pressed.current = false), open === 'hover' && setOpen(undefined))}
         onMouseEnter={(e) => (hold(), e.nativeEvent instanceof MouseEvent && !open && setOpen('hover'))} onMouseLeave={leave}
-        className="-my-2 inline-grid min-h-11 min-w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:text-link aria-expanded:text-link"
+        className="focus-ring -my-2 inline-grid min-h-11 min-w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-transparent text-muted hover:text-link aria-expanded:text-link"
       >
         <span className="flex items-center gap-0.5">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5" /><path d="M12 11v6M12 7.5v.01" /></svg>

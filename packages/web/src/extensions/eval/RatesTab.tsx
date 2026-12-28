@@ -1,13 +1,11 @@
 import { useState } from 'react';
 import { errMsg } from '../../format.ts';
-import { Button, Card, EmptyState, PageHeader } from '../../ui/index.ts';
+import { Button, Card, EmptyState, Field, PageHeader, Switch } from '../../ui/index.ts';
 import { useMedia } from '../../useDesktop.ts';
 import { saveModelRate, type DeploymentModelRow } from './api.ts';
 import { fmtCost } from './format.ts';
 
-const NUM_INPUT = 'focus-ring min-h-9 w-24 rounded-lg border border-line bg-soft px-2.5 py-1 text-right font-mono text-xs tabular-nums text-ink focus:border-accent focus:bg-surface';
-const CARD_INPUT = 'focus-ring min-h-11 w-full rounded-lg border border-line bg-soft px-3 py-2 text-right font-mono text-sm tabular-nums text-ink focus:border-accent focus:bg-surface';
-const SAMPLE_LABEL = 'Est. /100k in + 100k cache + 20k out';
+const SAMPLE_FORMULA = 'Estimated cost for 100k input + 100k cache read + 20k output tokens';
 const RATE_FIELDS = [['inRate', 'In $/1M'], ['cacheRate', 'Cache $/1M'], ['outRate', 'Out $/1M']] as const;
 
 type RateDraft = { inRate: string; cacheRate: string; outRate: string; localEq: boolean; saved: boolean };
@@ -32,12 +30,12 @@ function RateRow({ row, draft, onChange, onSave }: RateItemProps) {
       <td className="py-2.5 pr-3 font-mono text-[13px] font-medium text-ink whitespace-nowrap">{row.provider}/{row.modelId}</td>
       {RATE_FIELDS.map(([key, label]) => (
         <td key={key} className="py-2.5 pr-2">
-          <input aria-label={label} type="number" step="0.01" value={draft[key]} onChange={(e) => onChange({ [key]: e.target.value })} className={NUM_INPUT} />
+          <Field aria-label={label} type="number" step="0.01" value={draft[key]} onChange={(e) => onChange({ [key]: e.target.value })} className="w-24 text-right font-mono text-xs tabular-nums" />
         </td>
       ))}
-      <td className="py-2.5 pr-3 text-right font-mono text-xs tabular-nums text-ink-2 whitespace-nowrap" title={SAMPLE_LABEL}>{fmtCost(estimateSampleCost(draft))}</td>
+      <td className="py-2.5 pr-3 text-right font-mono text-xs tabular-nums text-ink-2 whitespace-nowrap" title={SAMPLE_FORMULA}>{fmtCost(estimateSampleCost(draft))}</td>
       <td className="py-2.5 pr-3 text-center">
-        <input type="checkbox" aria-label="Local equivalent" checked={draft.localEq} onChange={(e) => onChange({ localEq: e.target.checked })} className="size-4 cursor-pointer accent-accent" />
+        <Switch label="Local equivalent" checked={draft.localEq} onChange={(localEq) => onChange({ localEq })} />
       </td>
       <td className="py-2.5 text-right whitespace-nowrap">
         <div className="inline-flex items-center gap-2">
@@ -54,21 +52,18 @@ function RateCard({ row, draft, onChange, onSave }: RateItemProps) {
     <Card className="flex flex-col gap-3">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="font-mono text-[13.5px] font-semibold text-ink [overflow-wrap:anywhere]">{row.provider}/{row.modelId}</span>
-        <span className="font-mono text-xs tabular-nums text-ink-2">{SAMPLE_LABEL}: <strong className="text-ink">{fmtCost(estimateSampleCost(draft))}</strong></span>
+        <span title={SAMPLE_FORMULA} className="font-mono text-xs tabular-nums text-ink-2">Est. sample: <strong className="text-ink">{fmtCost(estimateSampleCost(draft))}</strong></span>
       </div>
-      <div className="grid grid-cols-1 gap-2.5">
+      <div className="grid grid-cols-3 gap-2">
         {RATE_FIELDS.map(([key, label]) => (
-          <label key={key} className="flex flex-col gap-1 text-xs font-medium text-muted">
-            {label}
-            <input type="number" step="0.01" value={draft[key]} onChange={(e) => onChange({ [key]: e.target.value })} className={CARD_INPUT} />
-          </label>
+          <Field key={key} label={label} type="number" step="0.01" value={draft[key]} onChange={(e) => onChange({ [key]: e.target.value })} className="w-full text-right font-mono text-sm tabular-nums" />
         ))}
       </div>
       <div className="flex items-center justify-between gap-2 pt-1">
-        <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-xs font-medium text-ink-2">
-          <input type="checkbox" checked={draft.localEq} onChange={(e) => onChange({ localEq: e.target.checked })} className="size-4 cursor-pointer accent-accent" />
-          Local equivalent
-        </label>
+        <span className="inline-flex min-h-11 items-center gap-2 text-xs font-medium text-ink-2">
+          <Switch label="Local equivalent" checked={draft.localEq} onChange={(localEq) => onChange({ localEq })} />
+          <span aria-hidden="true">Local equivalent</span>
+        </span>
         <div className="inline-flex items-center gap-2">
           {draft.saved && <span role="status" className="text-xs font-medium text-accent-ink">Saved</span>}
           <Button size="sm" onClick={onSave}>Save</Button>
@@ -116,8 +111,8 @@ export function RatesTab({ models, reload, setError, onBack }: { models: Deploym
               <tr className="border-b border-line text-muted">
                 <th className="py-2.5 pr-3 pl-4 font-medium">Model</th>
                 {RATE_FIELDS.map(([, label]) => <th key={label} className="py-2.5 pr-2 text-right font-medium whitespace-nowrap">{label}</th>)}
-                <th className="py-2.5 pr-3 text-right font-medium whitespace-nowrap" title={SAMPLE_LABEL}>
-                  Est. sample<span className="block text-[10px] font-normal">100k in + 100k cache + 20k out</span>
+                <th className="py-2.5 pr-3 text-right font-medium whitespace-nowrap" title={SAMPLE_FORMULA}>
+                  Est. sample
                 </th>
                 <th className="py-2.5 pr-3 text-center font-medium whitespace-nowrap">Local equiv.</th>
                 <th className="py-2.5 pr-4 text-right font-medium">Action</th>

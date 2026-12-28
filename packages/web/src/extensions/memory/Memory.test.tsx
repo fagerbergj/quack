@@ -96,14 +96,18 @@ describe('Memory page', () => {
     });
     render(<Memory rows={undefined} />);
 
-    for (const t of ['795 chunks', '22 sessions', '11.5 MB']) expect(await screen.findByText(t)).toBeInTheDocument();
+    const lead = await screen.findByText('22 sessions');
+    expect(lead).toHaveAttribute('title', expect.stringContaining('795 chunks'));
+    expect(lead).toHaveAttribute('title', expect.stringContaining('11.5 MB'));
     const authLink = screen.getByRole('link', { name: 'Auth architecture' });
     expect(authLink).toHaveAttribute('href', '#/s/research%3Aauth-1');
     expect(screen.getByRole('link', { name: 'Standup notes' })).toHaveAttribute('href', '#/s/remarkable%3Astandup');
     const authRow = authLink.closest('li')!;
-    for (const t of ['14 chunks', 'researcher', 'Report']) expect(within(authRow).getByText(t)).toBeInTheDocument();
+    expect(within(authRow).getByText('researcher')).toHaveAttribute('title', 'Report');
+    expect(within(authRow).getByTitle(/14 chunks/)).toBeInTheDocument();
     const standupRow = screen.getByRole('link', { name: 'Standup notes' }).closest('li')!;
-    for (const t of ['5 chunks', 'remarkable', 'Note']) expect(within(standupRow).getByText(t)).toBeInTheDocument();
+    expect(within(standupRow).getByText('remarkable')).toHaveAttribute('title', 'Note');
+    expect(within(standupRow).getByTitle(/5 chunks/)).toBeInTheDocument();
     expect(screen.queryByText('Session')).toBeNull();
     expect(screen.getByRole('heading', { name: 'Archived sessions 2' })).toBeInTheDocument();
 
@@ -230,7 +234,7 @@ describe('Memory page', () => {
     expect(firstUrl).toHaveAttribute('target', '_blank');
     expect(firstUrl).toHaveAttribute('rel', 'noreferrer');
     const moreUrlsBtn = screen.getByRole('button', { name: '+1 more' });
-    expect(moreUrlsBtn.className).toContain('min-h-7');
+    expect(moreUrlsBtn.className).toContain('min-h-11');
     fireEvent.click(moreUrlsBtn);
     expect(screen.getByRole('link', { name: 'blog.example.net/grace-window' })).toBeInTheDocument();
 
@@ -291,10 +295,10 @@ describe('Memory page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Filter memory' }));
     fireEvent.click(screen.getByRole('button', { name: 'Show excluded sessions' }));
     expect(await screen.findByRole('link', { name: 'Hidden note' })).toBeInTheDocument();
-    expect(screen.getByText('Excluded')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Excluded' })).toBeInTheDocument();
 
     openMenu('Hidden note', 'Restore to archive');
-    await vi.waitFor(() => expect(screen.queryByText('Excluded')).toBeNull());
+    await vi.waitFor(() => expect(screen.queryByRole('img', { name: 'Excluded' })).toBeNull());
   });
 
   test('shows 50 of N only when the 50-session cap truncates the active or all-sessions view', async () => {
@@ -355,13 +359,12 @@ describe('Memory page', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Read context' }));
     const expandBtn = await screen.findByRole('button', { name: 'Show full chunk' });
-    expect(expandBtn.className).toContain('min-h-7');
-    expect(expandBtn.className).toContain('py-1');
+    expect(expandBtn.className).toContain('min-h-11');
     fireEvent.click(expandBtn);
     expect(screen.getByRole('button', { name: 'Show less' })).toBeInTheDocument();
 
     const copyBtn = screen.getByRole('button', { name: 'Copy chunk #0' });
-    expect(copyBtn.className).toContain('min-h-7');
+    expect(copyBtn.className).toContain('min-h-11');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     fireEvent.click(copyBtn);
     expect(writeText).toHaveBeenCalledWith(longBody);
@@ -440,7 +443,6 @@ describe('Memory page', () => {
     render(<Memory rows={undefined} />);
     await screen.findByRole('link', { name: 'Report' });
     fireEvent.click(screen.getByRole('button', { name: 'Filter memory' }));
-    expect(screen.getByText('All sources included. Pick one or more to narrow.')).toBeInTheDocument();
 
     const g = screen.getByRole('group', { name: 'Archive scope' });
     const [allBtn, artBtn, sessBtn, toolBtn] = ['All', 'Artifacts', 'Sessions', 'Tool results'].map((n) => within(g).getByRole('button', { name: n }));
@@ -450,7 +452,6 @@ describe('Memory page', () => {
     expect(allBtn).toHaveAttribute('aria-pressed', 'false');
     expect(artBtn).toHaveAttribute('aria-pressed', 'true');
     expect(sessBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText('Selecting all 3 resets to All.')).toBeInTheDocument();
 
     fireEvent.click(toolBtn!);
     expect(allBtn).toHaveAttribute('aria-pressed', 'true');

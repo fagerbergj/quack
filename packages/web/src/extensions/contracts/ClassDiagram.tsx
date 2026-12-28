@@ -3,6 +3,7 @@ import '@xyflow/react/dist/style.css';
 import ELK, { type ElkNode } from 'elkjs/lib/elk.bundled.js';
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { Button } from '../../ui/index.ts';
 import { useMedia } from '../../useDesktop.ts';
 import { aimAt, defaultFocus, focusView, type Box, type Focused } from './class-model.ts';
 import { CommentGlyph, commentsUnder, docTarget, StripComment, useComments } from './Comments.tsx';
@@ -156,26 +157,25 @@ function fitting(flow: { nodes: BoxNode[]; width: number; height: number } | und
 function Strip({ decl, items, centred, onCentre }: { decl: Decl; items: Item[]; centred: boolean; onCentre: () => void }) {
   const { show } = useReview();
   const m = worst(items);
-  const btn = 'min-h-11 cursor-pointer rounded-full border border-line bg-surface px-4 text-[14px] font-semibold text-ink hover:bg-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink';
   return (
     <div className="flex flex-col gap-2 rounded-xl border border-link/40 bg-link-bg/60 p-3">
       <p className="m-0 flex flex-wrap items-center gap-2"><code className="font-mono text-[14px] font-semibold">{decl.name}</code><span className="rounded bg-soft px-1.5 text-[11px] tracking-wide text-muted uppercase">{decl.kind}</span></p>
       <p className="m-0 text-[14px] leading-snug text-ink-2">{lede(decl.doc) || (decl.doc ? 'Its description is in the spec.' : 'It has no description.')}</p>
       {m && <p className={`m-0 flex items-center gap-2 text-[13px] font-semibold ${m === 'breaking' ? 'text-danger' : 'text-warning'}`}><Glyph m={m} />{items.length} {items.length === 1 ? 'change' : 'changes'}: {items.map((i) => i.name.split(/[.›]/).at(-1)!.trim()).join(', ')}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => show(`/${decl.name}`)} className={btn}>Show in spec</button>
-        {!centred && <button type="button" onClick={onCentre} className={btn}>Centre here</button>}
+        <Button onClick={() => show(`/${decl.name}`)}>Show in spec</Button>
+        {!centred && <Button onClick={onCentre}>Centre here</Button>}
         {decl.exported && <StripComment target={docTarget(`/${decl.name}`, lede(decl.doc) || decl.doc, 'Diagram')} />}
       </div>
     </div>
   );
 }
 
-function Caption({ id, legend, touch }: { id: string; legend: boolean; touch: boolean }) {
+function ChangeLegend() {
   return (
-    <p id={id} className="m-0 text-[13px] leading-relaxed text-muted">
-      An arrow leaves from the field that names a type. {touch ? 'Tap a box to see what it is; tap again to centre on it.' : 'Point at a box to see what it is; click it to centre on it.'}
-      {legend && <> <span className="whitespace-nowrap"><span className="inline-flex align-middle"><Glyph m="changed" /></span> changed</span> <span className="whitespace-nowrap"><span className="inline-flex align-middle"><Glyph m="breaking" /></span> breaks a caller</span></>}
+    <p className="m-0 flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="changed" /> changed</span>
+      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="breaking" /> breaks a caller</span>
     </p>
   );
 }
@@ -224,7 +224,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
   }, [aim, aimTarget]);
   const view = useMemo(() => (focus ? focusView(decls, focus) : { boxes: [], edges: [] }), [decls, focus]);
   const flow = useFlow(view, review.items);
-  const tipId = useId(), note = useId();
+  const tipId = useId();
   const { show } = review;
   // A touch selects first and centres on a second tap; a mouse or key centres at once. A press on the centred box goes to the spec.
   const acts = useMemo<Act>(() => ({
@@ -255,7 +255,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
   const selected = decls.find((d) => d.name === (sel ?? focus));
   if (!view.boxes.length) return null;
   return (
-    <section ref={section} aria-label="Class diagram" aria-describedby={note} className="flex min-w-0 scroll-mt-16 flex-col gap-3 rounded-[18px] border border-line bg-surface p-4">
+    <section ref={section} aria-label="Class diagram" className="flex min-w-0 scroll-mt-16 flex-col gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
       <h2 className="m-0 text-[17px] font-semibold">Class diagram <span className="font-normal text-muted">around {focus}</span></h2>
       <div ref={frame} onPointerDownCapture={(e) => void (pointer.current = e.pointerType)} style={height ? { height } : undefined} className={`class-diagram h-[420px] overflow-hidden rounded-xl border border-line sm:h-[520px] ${touch ? 'diagram-touch' : ''}`}>
         <Acts value={acts}>
@@ -273,7 +273,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
           )}
         </Acts>
       </div>
-      <Caption id={note} legend={review.items.length > 0} touch={touch} />
+      {review.items.length > 0 && <ChangeLegend />}
       <div aria-live="polite">{selected && <Strip decl={selected} items={itemsUnder(review.items, `/${selected.name}`)} centred={selected.name === focus} onCentre={() => setFocus(selected.name)} />}</div>
       {tip && decls.some((d) => d.name === tip.name) && <Tip id={tipId} decl={decls.find((d) => d.name === tip.name)!} at={tip.at} />}
     </section>

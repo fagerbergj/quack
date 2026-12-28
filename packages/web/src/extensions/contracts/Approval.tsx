@@ -1,11 +1,12 @@
 import { useId, useState } from 'react';
 import { decideApproval, type Approval, type ApprovalChecks, type Verdict } from '../../api.ts';
 import { CheckResult } from '../../CheckResult.tsx';
+import { Button, DisclosureCard, StatusStrip, Textarea } from '../../ui/index.ts';
 import { Inline } from './Info.tsx';
 import { Glyph } from './Review.tsx';
 import { lede, type Item } from './review.ts';
 import { label } from './Sections.tsx';
-import { prim, sec, Sheet } from './Sheet.tsx';
+import { Sheet } from './Sheet.tsx';
 import { listedBreaks, type ContractSpec, type Listed } from './spec.ts';
 
 /** One break the contracts app's code checker found between the approved version and this one. */
@@ -39,9 +40,8 @@ const wasCut = (b: Break) => b.text.endsWith('…') || (!!b.id && b.id in SIDE &
 function CheckerOutput({ found }: { found: Break[] }) {
   const groups = Map.groupBy(found, where);
   return (
-    <details className="text-[13px]">
-      <summary className="flex min-h-11 cursor-pointer items-center text-link">Checker output ({found.length})</summary>
-      <ul className="m-0 flex list-none flex-col gap-2 p-0">
+    <DisclosureCard title={`Checker output (${found.length})`} className="mt-2">
+      <ul className="m-0 flex list-none flex-col gap-2 p-0 text-[13px]">
         {[...groups].map(([at, bs]) => (
           <li key={at} className="flex min-w-0 flex-col gap-1">
             <span className="font-mono text-[12px] font-semibold text-ink [overflow-wrap:anywhere]">{at}</span>
@@ -55,7 +55,7 @@ function CheckerOutput({ found }: { found: Break[] }) {
           </li>
         ))}
       </ul>
-    </details>
+    </DisclosureCard>
   );
 }
 
@@ -69,9 +69,7 @@ function Checker({ spec, found }: { spec: ContractSpec; found: Break[] }) {
     : `Every ${one} the code checker found breaking (${n}) is named in the spec's breaks.`;
   return (
     <div className="flex flex-col">
-      <p className={`m-0 flex gap-2 text-[13px] [overflow-wrap:anywhere] ${unnamed.length ? 'rounded-xl bg-warning-bg px-3 py-2 text-warning' : 'text-ink-2'}`}>
-        <span aria-hidden="true">{unnamed.length ? '⚠' : '✓'}</span><span>{line}</span>
-      </p>
+      <StatusStrip tone={unnamed.length ? 'warning' : 'success'} message={line} className="[&>span>span:last-child]:whitespace-normal" />
       {found.length > 0 && <CheckerOutput found={found} />}
     </div>
   );
@@ -152,7 +150,12 @@ function Unchecked({ name, checks }: { name: string; checks: ApprovalChecks }) {
 
 // Over checks that could not run: try again, or approve anyway with that as the reason.
 function heldActions(busy: string | undefined, act: (d: 'approve' | 'reject', reason?: string) => void) {
-  return <><button type="button" disabled={!!busy} onClick={() => act('approve', 'Approved without the checks')} className={sec}>{busy === 'approve' ? 'Approving…' : 'Approve anyway'}</button><button type="button" disabled={!!busy} onClick={() => act('approve')} title="Check it again" className={prim}>Try again</button></>;
+  return (
+    <>
+      <Button disabled={!!busy} onClick={() => act('approve', 'Approved without the checks')}>{busy === 'approve' ? 'Approving…' : 'Approve anyway'}</Button>
+      <Button variant="primary" disabled={!!busy} onClick={() => act('approve')} title="Check it again">Try again</Button>
+    </>
+  );
 }
 
 /** The confirmation before approving: one line per change, the breaks with their callers, and the judge's checks. When the checks could
@@ -161,8 +164,8 @@ export function ApproveSheet({ pending, busy, error, decide, onClose }: { pendin
   const { spec, verdict, found, base, name, checks } = pending;
   const lines = linesOf(pending);
   const act = (decision: 'approve' | 'reject', reason?: string) => void decide(decision, reason).then((ok) => ok && onClose());
-  const approve = <button type="button" disabled={!!busy} onClick={() => act('approve')} className={prim}>{busy === 'approve' ? 'Approving…' : `Approve ${name}`}</button>;
-  const actions = <><button type="button" onClick={onClose} className={sec}>Not yet</button>{checks ? heldActions(busy, act) : approve}</>;
+  const approve = <Button variant="primary" disabled={!!busy} onClick={() => act('approve')}>{busy === 'approve' ? 'Approving…' : `Approve ${name}`}</Button>;
+  const actions = <><Button variant="ghost" onClick={onClose}>Not yet</Button>{checks ? heldActions(busy, act) : approve}</>;
   return (
     <Sheet title={`Approve ${name}?`} onClose={onClose} actions={actions}>
       {checks && <Unchecked name={name} checks={checks} />}
@@ -185,14 +188,16 @@ export function ApproveSheet({ pending, busy, error, decide, onClose }: { pendin
 export function AskSheet({ name, busy, error, decide, onClose }: { name: string } & Deciding) {
   const [reason, setReason] = useState('');
   const form = useId();
-  const actions = <><button type="button" onClick={onClose} className={sec}>Cancel</button><button type="submit" form={form} disabled={!!busy || !reason.trim()} className={prim}>{busy === 'reject' ? 'Sending…' : 'Send to the agent'}</button></>;
+  const actions = (
+    <>
+      <Button variant="ghost" onClick={onClose}>Cancel</Button>
+      <Button type="submit" form={form} variant="primary" disabled={!!busy || !reason.trim()}>{busy === 'reject' ? 'Sending…' : 'Send to the agent'}</Button>
+    </>
+  );
   return (
     <Sheet title={`Ask for changes to ${name}`} onClose={onClose} actions={actions}>
       <form id={form} className="flex flex-col gap-2" onSubmit={(e) => (e.preventDefault(), void decide('reject', reason.trim()).then((ok) => ok && onClose()))}>
-        <label className="flex flex-col gap-1 text-[14px] text-ink-2">
-          What should change?
-          <textarea required data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} rows={4} className="focus-ring rounded-lg border border-line bg-surface px-3 py-2 text-[15px] text-ink" />
-        </label>
+        <Textarea label="What should change?" required data-autofocus value={reason} onChange={(e) => setReason(e.target.value)} rows={4} />
         <p className="m-0 text-[13px] text-muted">The agent reads this and drafts the next version. Nothing is approved.</p>
         {error && <p role="alert" className="m-0 text-[13px] text-danger">{error}</p>}
       </form>

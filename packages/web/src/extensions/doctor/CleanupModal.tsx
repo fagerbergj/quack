@@ -1,10 +1,10 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { Alert, Button, TriStateCheckbox } from '../../ui/index.ts';
+import { Alert, Button, Switch, TriStateCheckbox } from '../../ui/index.ts';
 import { confirmDoctorCleanup, DoctorApiError, formatBytes, previewDoctorCleanup, relativeTime, type CleanupJob, type CleanupPreview, type CleanupTarget } from './api.ts';
 
-const MODAL_CLASS = 'fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] w-full flex-col overflow-auto rounded-t-[22px] border border-line bg-surface p-5 shadow-float sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[min(560px,calc(100vw-2rem))] sm:max-h-[88vh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[22px]';
+const MODAL_CLASS = 'fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] w-full flex-col overflow-auto rounded-t-[24px] border border-line bg-surface p-5 shadow-float sm:inset-auto sm:top-1/2 sm:left-1/2 sm:w-[min(560px,calc(100vw-2rem))] sm:max-h-[88vh] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[24px]';
 const GROUP_THRESHOLD = 8;
 const MAX_EXPANDED_ROWS = 40;
 
@@ -17,6 +17,8 @@ const GROUP_META: Record<TargetKind, { label: string; detail: string }> = {
 };
 const GROUP_KINDS: readonly TargetKind[] = ['eval-sessions', 'session-workdir', 'other'];
 
+const basenameOf = (path: string) => path.split('/').filter(Boolean).at(-1) ?? path;
+
 function groupTargets(targets: readonly CleanupTarget[]): TargetGroup[] {
   const byKind = new Map<TargetKind, CleanupTarget[]>();
   for (const t of targets) (byKind.get(t.kind) ?? (byKind.set(t.kind, []), byKind.get(t.kind)!)).push(t);
@@ -26,27 +28,20 @@ function groupTargets(targets: readonly CleanupTarget[]): TargetGroup[] {
   });
 }
 
-function StepDots({ step }: { step: 1 | 2 }) {
-  return (
-    <div aria-hidden="true" className="mt-3.5 mb-1 flex gap-1.5">
-      {[1, 2].map((n) => <span key={n} className={`h-[3px] w-[22px] rounded-full ${step === n ? 'bg-accent' : 'bg-line-strong'}`} />)}
-    </div>
-  );
-}
-
 function TargetRow({ target, checked, onToggle }: { target: CleanupTarget; checked: boolean; onToggle: () => void }) {
+  const id = useId();
   return (
-    <label className="flex cursor-pointer flex-wrap items-start gap-3 py-2.5">
-      <input type="checkbox" checked={checked} onChange={onToggle} className="mt-0.5 h-[18px] w-[18px] flex-none accent-accent" />
-      <span className="min-w-0 flex-1">
-        <span className="block break-all font-mono text-[13px] font-semibold text-ink">{target.path}</span>
-        <span className="block text-[12.5px] text-muted">{target.reason}</span>
-      </span>
-      <span className="ml-auto text-right text-[13px] tabular-nums whitespace-nowrap text-ink-2">
+    <div className="flex items-start gap-3 py-2.5">
+      <Switch id={id} checked={checked} onChange={onToggle} label={target.path} className="mt-0.5" />
+      <label htmlFor={id} className="min-w-0 flex-1 cursor-pointer">
+        <span title={target.path} className="block truncate font-mono text-[13px] font-semibold text-ink">{basenameOf(target.path)}</span>
+        <span className="block truncate text-[12.5px] text-muted">{target.reason}</span>
+      </label>
+      <span className="ml-auto flex-none text-right text-[13px] tabular-nums whitespace-nowrap text-ink-2">
         <span className="block font-medium">{formatBytes(target.bytes)}</span>
-        {target.lastUsedAt && <span className="block text-xs text-muted">Last used {relativeTime(target.lastUsedAt)}</span>}
+        {target.lastUsedAt && <span className="block text-xs text-muted">{relativeTime(target.lastUsedAt)}</span>}
       </span>
-    </label>
+    </div>
   );
 }
 
@@ -72,13 +67,18 @@ function GroupedTargetRow({ group, selected, onToggleMany, onToggleOne }: {
           <p className="mt-0.5 mb-0 text-[12.5px] text-muted tabular-nums" title={group.detail}>
             {`${pickedCount.toLocaleString()} of ${group.targets.length.toLocaleString()} folder${group.targets.length === 1 ? '' : 's'}`}
           </p>
-          <button type="button" aria-expanded={expanded} onClick={() => setExpanded((v) => !v)} className="focus-ring mt-1.5 cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+            className="focus-ring mt-1 inline-flex min-h-11 cursor-pointer items-center border-0 bg-transparent p-0 text-xs font-semibold text-link hover:underline sm:min-h-[30px]"
+          >
             {expanded ? 'Hide folders' : 'Show largest folders'}
           </button>
         </div>
       </div>
       {expanded && (
-        <div className="mt-2 ml-7 divide-y divide-line rounded-xl border border-line bg-soft/45 px-3">
+        <div className="mt-2 ml-7 divide-y divide-line border-t border-line pl-1">
           {visible.map((t) => <TargetRow key={t.id} target={t} checked={selected.has(t.id)} onToggle={() => onToggleOne(t.id)} />)}
           {hiddenCount > 0 && <p className="m-0 py-2 text-xs text-muted tabular-nums">{`+${hiddenCount.toLocaleString()} more smaller folder${hiddenCount === 1 ? '' : 's'} included with this category`}</p>}
         </div>
@@ -139,22 +139,26 @@ export function CleanupModal({ checkId, onStarted, onClose }: { checkId: string;
             <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
             <span>Scanning storage…</span>
           </div>
-          <p className="mt-2 mb-0 text-xs text-muted">Measuring completed eval runs and stale workspaces.</p>
           <div className="mt-4 flex justify-end"><Button variant="secondary" size="md" data-autofocus onClick={onClose}>Cancel</Button></div>
         </div>
       ) : step === 1 ? (
         <>
           <h3 id={headingId} className="m-0 font-sans text-[19px] font-semibold text-ink">Clean up storage</h3>
-          <p className="mt-1.5 mb-0 text-sm text-ink-2">These are old files that are safe to remove. Removing them does not affect your current sessions.</p>
-          <StepDots step={1} />
-          {error && <Alert className="mt-3 text-xs" action={<button type="button" onClick={reloadPreview} className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-danger underline">Try again</button>}>{error}</Alert>}
+          {error && (
+            <Alert
+              className="mt-3 text-xs"
+              action={<button type="button" onClick={reloadPreview} className="focus-ring cursor-pointer rounded border-0 bg-transparent px-1 py-1 font-semibold text-danger underline">Try again</button>}
+            >
+              {error}
+            </Alert>
+          )}
           {targets.length === 0 ? <p className="mt-4 mb-0 text-sm text-muted">Nothing to clean up.</p>
             : targets.length > GROUP_THRESHOLD ? (
-              <div className="mt-2 divide-y divide-line">
+              <div className="mt-3 divide-y divide-line">
                 {groupTargets(targets).map((g) => <GroupedTargetRow key={g.kind} group={g} selected={selected} onToggleMany={toggleMany} onToggleOne={(id) => toggleMany([id], selected.has(id))} />)}
               </div>
             ) : (
-              <div className="mt-2 divide-y divide-line">
+              <div className="mt-3 divide-y divide-line">
                 {targets.map((t) => <TargetRow key={t.id} target={t} checked={selected.has(t.id)} onToggle={() => toggleMany([t.id], selected.has(t.id))} />)}
               </div>
             )}
@@ -167,9 +171,15 @@ export function CleanupModal({ checkId, onStarted, onClose }: { checkId: string;
       ) : (
         <>
           <h3 id={headingId} className="m-0 font-sans text-[19px] font-semibold text-ink">{`Delete ${picked.length.toLocaleString()} item${picked.length === 1 ? '' : 's'}?`}</h3>
-          <p className="mt-1.5 mb-0 text-sm text-ink-2">This frees <strong>{formatBytes(totalBytes)}</strong>. These files can be recreated if needed, but the deletion itself cannot be undone.</p>
-          <StepDots step={2} />
-          {error && <Alert className="mt-3 text-xs" action={stale ? <button type="button" onClick={reloadPreview} className="cursor-pointer border-0 bg-transparent p-0 font-semibold text-danger underline">Refresh preview</button> : undefined}>{error}</Alert>}
+          <p className="mt-1.5 mb-0 text-sm text-ink-2">Frees <strong>{formatBytes(totalBytes)}</strong>. Deletion cannot be undone.</p>
+          {error && (
+            <Alert
+              className="mt-3 text-xs"
+              action={stale ? <button type="button" onClick={reloadPreview} className="focus-ring cursor-pointer rounded border-0 bg-transparent px-1 py-1 font-semibold text-danger underline">Refresh preview</button> : undefined}
+            >
+              {error}
+            </Alert>
+          )}
           <ul className="mt-3 mb-0 list-none divide-y divide-line p-0">
             {picked.length > GROUP_THRESHOLD
               ? groupTargets(picked).map((g) => (
@@ -180,8 +190,8 @@ export function CleanupModal({ checkId, onStarted, onClose }: { checkId: string;
               ))
               : picked.map((t) => (
                 <li key={t.id} className="flex items-baseline justify-between gap-3 py-2 text-sm tabular-nums">
-                  <span className="break-all font-mono text-[13px] text-ink">{t.path}</span>
-                  <span className="whitespace-nowrap text-ink-2">{formatBytes(t.bytes)}</span>
+                  <span title={t.path} className="min-w-0 truncate font-mono text-[13px] text-ink">{basenameOf(t.path)}</span>
+                  <span className="flex-none whitespace-nowrap text-ink-2">{formatBytes(t.bytes)}</span>
                 </li>
               ))}
           </ul>

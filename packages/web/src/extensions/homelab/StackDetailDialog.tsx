@@ -1,28 +1,10 @@
 import { useId, useState } from 'react';
 import { Dialog } from '../../Dialog.tsx';
 import { errMsg } from '../../format.ts';
-import { ActionMenu, Alert, Button, Field, IconButton, IconTile, MenuItem, Textarea } from '../../ui/index.ts';
+import { ActionMenu, Alert, Button, Field, IconButton, IconTile, MenuItem, SwitchRow, Textarea } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { getHomelabStack, pullHomelabStack, updateHomelabStack, type HomelabStackDetail } from './api.ts';
 import { LayersIcon, stateTone } from './formatters.tsx';
-
-function SwitchRow({ label, checked, onChange }: { label: string; checked: boolean; onChange: (next: boolean) => void }) {
-  return (
-    <div className="flex items-center justify-between gap-3 py-2.5">
-      <span className="text-[14px] text-ink">{label}</span>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={checked}
-        aria-label={label}
-        onClick={() => onChange(!checked)}
-        className={`focus-ring relative inline-flex h-6 w-11 flex-none cursor-pointer items-center rounded-full border-0 p-0.5 transition-colors ${checked ? 'bg-accent' : 'bg-line-strong'}`}
-      >
-        <span className={`block size-5 rounded-full bg-surface shadow-sm transition-transform ${checked ? 'translate-x-5' : 'translate-x-0'}`} />
-      </button>
-    </div>
-  );
-}
 
 function ServicesSection({ detail }: { detail: HomelabStackDetail }) {
   return (

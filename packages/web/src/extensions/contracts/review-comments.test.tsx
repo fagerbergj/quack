@@ -247,10 +247,10 @@ test('with more than 20 drafts, the review sheet lets the caller choose up to 20
   routes[ASK] = { resolved: true };
   const { sheet } = await reviewOpen(many);
   expect(sheet).toHaveTextContent('A review sends at most 20 comments; choose which to include (20 of 21 selected).');
-  const boxes = within(sheet).getAllByRole('checkbox');
+  const boxes = within(sheet).getAllByRole('switch');
   expect(boxes).toHaveLength(21);
-  expect(boxes.slice(0, 20).every((b) => (b as HTMLInputElement).checked)).toBe(true);
-  expect((boxes[20] as HTMLInputElement).checked).toBe(false);
+  expect(boxes.slice(0, 20).every((b) => b.getAttribute('aria-checked') === 'true')).toBe(true);
+  expect(boxes[20]).toHaveAttribute('aria-checked', 'false');
   fireEvent.click(boxes[20]!);
   expect(within(sheet).getByRole('button', { name: 'Send 21 comments' })).toBeDisabled();
   expect(within(sheet).getByRole('alert')).toHaveTextContent('21 of 21 selected');

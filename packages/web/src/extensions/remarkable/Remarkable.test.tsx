@@ -31,22 +31,23 @@ test('each notebook shows its ingest state, complete header counts, and only cha
   render(<Remarkable rows={undefined} />);
   expect(await screen.findByText('1 failed, 2 changed, 2 new')).toBeInTheDocument();
   for (const [name, label] of [['Campaign Notes', 'Changed'], ['Fresh pad', 'New'], ['Broken pad', 'Ingest failed']]) {
-    expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByText(label)).toBeInTheDocument();
+    expect(within(screen.getByLabelText(`Select ${name}`).closest('li')!).getByRole('img', { name: label })).toBeInTheDocument();
   }
-  expect(within(screen.getByLabelText('Select Old pad').closest('li')!).queryByText('Up to date')).toBeNull();
+  expect(within(screen.getByLabelText('Select Old pad').closest('li')!).queryByRole('img')).toBeNull();
   expect(screen.getByLabelText('Select Campaign Notes')).toBeChecked();
   expect(screen.getByLabelText('Select Fresh pad')).not.toBeChecked();
   expect(screen.getByText('2 selected')).toBeInTheDocument();
 });
 
-test('a failed notebook shows its error inline with a direct Retry button', async () => {
+test('a failed notebook shows its error subtitle and exposes Retry inside its action menu', async () => {
   render(<Remarkable rows={undefined} />);
   await screen.findByText('Broken pad');
   const row = screen.getByLabelText('Select Broken pad').closest('li')!;
   expect(row.querySelector('details')).toBeNull();
   expect(within(row).getByText('distributor answered 500')).toBeInTheDocument();
 
-  fireEvent.click(within(row).getByRole('button', { name: 'Retry Broken pad' }));
+  fireEvent.click(within(row).getByRole('button', { name: 'Actions for Broken pad' }));
+  fireEvent.click(within(row).getByRole('menuitem', { name: 'Retry' }));
   await waitFor(() => expect(calls.some(([, i]) => i?.method === 'POST')).toBe(true));
   const post = calls.find(([, i]) => i?.method === 'POST')!;
   expect(post[0]).toBe('apps/remarkable/ingest');
@@ -64,16 +65,15 @@ test('FolderRow rolls up recursive failed, changed, and ingesting counts and hea
 
   const contents = screen.getByRole('region', { name: 'Folder contents' });
   const workBtn = within(contents).getByRole('button', { name: /Work/ });
-  for (const text of ['1 failed', '1 changed', '1 ingesting']) expect(within(workBtn).getByText(text)).toBeInTheDocument();
-  expect(within(within(contents).getByRole('button', { name: /Archive/ })).queryByText(/failed|changed|ingesting/)).toBeNull();
+  expect(within(workBtn).getByRole('img', { name: '1 failed, 1 changed, 1 ingesting' })).toBeInTheDocument();
+  expect(within(within(contents).getByRole('button', { name: /Archive/ })).queryByRole('img')).toBeNull();
 });
 
-test('breadcrumbs, transcript links, and retry controls meet minimum target sizing', async () => {
+test('breadcrumbs and action menu items meet minimum target sizing', async () => {
   render(<Remarkable rows={undefined} />);
   await screen.findByText('Campaign Notes');
-  for (const link of screen.getAllByRole('link', { name: /View (?:transcript|session)/ })) {
-    expect(link.className).toContain('min-h-8');
-  }
+  fireEvent.click(screen.getByRole('button', { name: 'Actions for Campaign Notes' }));
+  expect(screen.getByRole('menuitem', { name: 'View transcript' }).className).toContain('min-h-11');
   fireEvent.click(within(screen.getByRole('region', { name: 'Folder contents' })).getByRole('button', { name: /Personal/ }));
   expect(within(screen.getByRole('navigation', { name: 'Folder' })).getByRole('button', { name: 'My files' }).className).toContain('min-h-8');
 });
@@ -110,12 +110,16 @@ test('More lists every app as a row and the reMarkable row says how many changed
   expect(await within(link).findByText('2 changed')).toBeInTheDocument();
 });
 
-test('ingested notebooks link to their session while new notebooks do not', async () => {
+test('ingested notebooks link to their session via ActionMenu while new notebooks do not', async () => {
   render(<Remarkable rows={undefined} />);
   await screen.findByText('Campaign Notes');
-  expect(screen.getAllByRole('link', { name: /View (?:transcript|session)/ }).map((l) => l.getAttribute('href'))).toEqual([
-    '#/s/remarkable%3Aa', '#/s/remarkable%3Ac', '#/s/remarkable%3Ad',
-  ]);
+  expect(screen.queryByRole('button', { name: 'Actions for Fresh pad' })).toBeNull();
+  const hrefs: Array<string | null> = [];
+  for (const [name, item] of [['Campaign Notes', 'View transcript'], ['Broken pad', 'View session'], ['Old pad', 'View transcript']] as const) {
+    fireEvent.click(screen.getByRole('button', { name: `Actions for ${name}` }));
+    hrefs.push(within(screen.getByRole('menu', { name: `Actions for ${name}` })).getByRole('menuitem', { name: item }).getAttribute('href'));
+  }
+  expect(hrefs).toEqual(['#/s/remarkable%3Aa', '#/s/remarkable%3Ac', '#/s/remarkable%3Ad']);
 });
 
 test('status reports failed or new notebooks instead of saying everything is up to date', async () => {
@@ -125,7 +129,8 @@ test('status reports failed or new notebooks instead of saying everything is up 
   expect(screen.queryByText('Everything is up to date')).toBeNull();
   const row = screen.getByLabelText('Select Broken pad').closest('li')!;
   expect(within(row).getByText('Ingest failed.')).toBeInTheDocument();
-  expect(within(row).getByRole('button', { name: 'Retry Broken pad' })).toBeInTheDocument();
+  fireEvent.click(within(row).getByRole('button', { name: 'Actions for Broken pad' }));
+  expect(within(row).getByRole('menuitem', { name: 'Retry' })).toBeInTheDocument();
 });
 
 test('remarkable.transcript artifact renders readable document pages instead of raw JSON', () => {
@@ -190,8 +195,9 @@ test('Needs attention tab surfaces failed, changed, and ingesting notebooks acro
   expect(within(deepChanged.closest('li')!).getByText(/Work \/ Q4/)).toBeInTheDocument();
   const failedRow = screen.getByLabelText('Select Nested failed').closest('li')!;
   expect(within(failedRow).getByText('OCR crashed')).toBeInTheDocument();
-  expect(within(failedRow).getByRole('link', { name: 'View session' })).toHaveAttribute('href', '#/s/remarkable%3Ac');
-  fireEvent.click(within(failedRow).getByRole('button', { name: 'Retry Nested failed' }));
+  fireEvent.click(within(failedRow).getByRole('button', { name: 'Actions for Nested failed' }));
+  expect(within(failedRow).getByRole('menuitem', { name: 'View session' })).toHaveAttribute('href', '#/s/remarkable%3Ac');
+  fireEvent.click(within(failedRow).getByRole('menuitem', { name: 'Retry' }));
   await waitFor(() => expect(calls.some(([u, i]) => u === 'apps/remarkable/ingest' && JSON.parse(i?.body as string).ids[0] === 'c')).toBe(true));
 });
 

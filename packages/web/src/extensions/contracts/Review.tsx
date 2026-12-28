@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ListCard } from '../../ui/index.ts';
 import type { Mark } from './diff.ts';
 import { CommentButton, CommentsRow } from './Comments.tsx';
 import { Inline, Reasons } from './Info.tsx';
@@ -125,7 +126,7 @@ const sectionTitle = 'm-0 text-[17px] font-semibold';
 function ItemList() {
   const { items, at, go } = useReview();
   return (
-    <ol className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface p-0">
+    <ListCard>
       {items.map((it, i) => (
         <li key={`${it.ptr}${it.line}`}>
           <button type="button" aria-current={at === i ? 'true' : undefined} onClick={() => go(i)} className="flex min-h-11 w-full cursor-pointer items-center gap-2.5 border-0 bg-transparent px-3 py-2 text-left text-[14px] text-ink hover:bg-soft aria-[current=true]:bg-link-bg focus-ring">
@@ -135,7 +136,7 @@ function ItemList() {
           </button>
         </li>
       ))}
-    </ol>
+    </ListCard>
   );
 }
 
@@ -299,10 +300,10 @@ export function MoreAbout({ spec, extra = [] }: { spec: ContractSpec; extra?: Pa
   return (
     <section aria-labelledby={id} className="flex flex-col gap-2">
       <h2 id={id} className={sectionTitle}>More about this contract</h2>
-      <ul className="m-0 flex list-none flex-col divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface p-0">
+      <ListCard>
         {list.map((p) => <PartButton key={p.ptr} p={p} onOpen={() => setOpen(p.ptr)} />)}
         <CommentsRow />
-      </ul>
+      </ListCard>
       {shown && <Sheet title={shown.title} onClose={() => setOpen(undefined)}>{changed && <ShortChange item={changed} />}{shown.body}</Sheet>}
     </section>
   );

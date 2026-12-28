@@ -1,6 +1,5 @@
 import { plural } from '../../format.ts';
-import { StatusMark } from '../../StatusIcon.tsx';
-import { Badge, Card, Meter, StatusStrip } from '../../ui/index.ts';
+import { Badge, Card, Meter, StatusMark, StatusStrip } from '../../ui/index.ts';
 import type { HomelabCounts, HomelabServer } from './api.ts';
 import { formatGbPair, formatPercent, meterTone, stateTone } from './formatters.tsx';
 

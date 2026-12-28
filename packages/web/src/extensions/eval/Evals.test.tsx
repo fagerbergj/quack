@@ -154,25 +154,25 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'cand-v2' }));
     expect(await screen.findByRole('region', { name: 'Comparison report' })).toBeInTheDocument();
     expect(sentBody('POST', 'apps/eval/comparisons')).toEqual({ baselineRunId: 'r1', candidateRunId: 'r2' });
-    for (const t of ['regression', 'F1', '120ms → 140ms', 'McNemar p=0.031 (significant)', 'code gate ×2', 'Human 100% (1/0/0)', 'LLM 88% (3/1/0)', 'Agree 100% (n=1)']) {
+    for (const t of ['regression', 'F1', 'Median time', '120ms → 140ms', 'Human 100% (1/0/0)', 'LLM 88% (3/1/0)', 'Agree 100% (n=1)']) {
+      expect(screen.getByText(t)).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole('button', { name: /Statistical details/ }));
+    for (const t of ['McNemar p=0.031 (significant)', 'code gate ×2']) {
       expect(screen.getByText(t)).toBeInTheDocument();
     }
 
     fireEvent.click(screen.getByRole('button', { name: 'Run blind A/B' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/ab')).toEqual({ leftRunId: 'r1', rightRunId: 'r2', judgeModel: { provider: 'local', modelId: 'qwen' } }));
-    expect(await screen.findByRole('status')).toHaveTextContent('Ran local/qwen: 1W/1T/0L (1 splits)');
+    expect(await screen.findByText('Ran local/qwen: 1W/1T/0L (1 splits)')).toBeInTheDocument();
 
-    const [baseBtn, candBtn, diffBtn] = ['base', 'cand', 'A/B diff'].map((name) => screen.getByRole('button', { name }));
-    for (const btn of [baseBtn!, candBtn!, diffBtn!]) {
-      expect(btn.className).toContain('min-h-7');
-      expect(btn.className).toContain('px-1.5');
-    }
-    fireEvent.click(candBtn!);
+    openMenuItem('Sessions for Case 1', 'Inspect candidate');
     expect(await screen.findByRole('region', { name: 'Trial session' })).toBeInTheDocument();
     expect(screen.getByText('LGTM review body')).toBeInTheDocument();
 
+    const diffBtn = screen.getByRole('button', { name: 'A/B diff' });
     const randSpy = vi.spyOn(Math, 'random').mockReturnValue(0.1);
-    fireEvent.click(diffBtn!);
+    fireEvent.click(diffBtn);
     expect(await screen.findByRole('region', { name: 'Side-by-side A/B diff' })).toBeInTheDocument();
     expect(screen.getByText('Case 1 of 1')).toBeInTheDocument();
     expect(screen.getByText('Response A')).toBeInTheDocument();
@@ -400,8 +400,8 @@ describe('Evals', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New run' }));
     fireEvent.change(screen.getByLabelText('Judge model (provider/model)'), { target: { value: 'local/qwen' } });
     fireEvent.change(screen.getByLabelText('Rubric name (optional)'), { target: { value: 'research.v16' } });
-    fireEvent.click(screen.getByLabelText('Reuse across versions'));
-    fireEvent.click(screen.getByLabelText('Decision model only'));
+    fireEvent.click(screen.getByRole('button', { name: 'Reuse across versions' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decision model only' }));
     fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
     await waitFor(() => expect(sentBody('POST', 'apps/eval/runs')).toMatchObject({ track: 'judge', subject: { track: 'judge', rubricName: 'research.v16', reuse: true, decisionOnly: true } }));
 
@@ -611,7 +611,7 @@ describe('Evals', () => {
     expect(within(panel).queryByText('Server-swapped cand content')).toBeNull();
   });
 
-  test('RunList renders Mallard Meter progress bars with trial counts and pass-so-far for running and queued arms', async () => {
+  test('RunList renders calm progress subtitles with trial counts and pass-so-far for running and queued arms', async () => {
     routes['GET /apps/eval/runs'] = {
       runs: [
         { ...RUNS[1], id: 'r-arm-1', name: 'matrix / qwen4', status: 'running', summary: undefined, progress: { totalTrials: 10, completedTrials: 6, failedTrials: 0, passedTrials: 5, runningTrials: 1 } },
@@ -623,18 +623,13 @@ describe('Evals', () => {
     expect(screen.getByText('matrix / flash')).toBeInTheDocument();
 
     const sec = screen.getByRole('region', { name: 'Running' });
-    const bars = within(sec).getAllByRole('progressbar');
-    expect(bars).toHaveLength(2);
-    expect(bars[0]).toHaveAttribute('aria-valuenow', '6');
-    expect(bars[0]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(sec).getByText('6/10 trials (60%)')).toBeInTheDocument();
+    expect(within(sec).queryByRole('progressbar')).toBeNull();
+    expect(within(sec).getByText('Running — 6/10 trials (60%)')).toBeInTheDocument();
     expect(within(sec).getByText('5/6 passed')).toBeInTheDocument();
-    expect(bars[1]).toHaveAttribute('aria-valuenow', '0');
-    expect(bars[1]).toHaveAttribute('aria-valuemax', '10');
-    expect(within(sec).getByText('0/10 trials (0%)')).toBeInTheDocument();
+    expect(within(sec).getByText('Queued — 0/10 trials (0%)')).toBeInTheDocument();
   });
 
-  test('ComparisonView renders Human-LLM Agreement strip with observed %, Cohen kappa, and paired count when pairedCount > 0 and hides it at 0', async () => {
+  test('ComparisonView renders Human-LLM Agreement strip with plain-English strength and paired count when pairedCount > 0 and hides it at 0', async () => {
     routes['GET /apps/eval/comparisons/cmp1/agreement'] = mkAgreement({
       comparisonId: 'cmp1', leftRunId: 'r1', rightRunId: 'r2', pairedCount: 5, humanCount: 6, llmCount: 5,
       observedAgreement: 0.8, expectedAgreement: 0.36, kappa: 0.6875,
@@ -647,7 +642,8 @@ describe('Evals', () => {
     await screen.findByRole('region', { name: 'Comparison report' });
 
     const strip = await screen.findByRole('region', { name: 'Human-LLM agreement' });
-    for (const t of ['Human–LLM agreement', 'Observed 80%', 'κ 0.69', '5 paired']) expect(strip).toHaveTextContent(t);
+    for (const t of ['Human–LLM agreement', 'Strong (80%)', '5 paired']) expect(strip).toHaveTextContent(t);
+    expect(strip.querySelector('[title*="0.69"]')).not.toBeNull();
     unmount();
 
     routes['GET /apps/eval/comparisons/cmp1/agreement'] = mkAgreement({ comparisonId: 'cmp1', leftRunId: 'r1', rightRunId: 'r2', humanCount: 2 });

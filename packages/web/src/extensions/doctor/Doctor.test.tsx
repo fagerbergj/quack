@@ -88,7 +88,8 @@ describe('DoctorCard', () => {
       results: [{ subjectType: 'check', subjectId: 'integrations.github', name: 'GitHub App', outcome: 'still_failing', summary: 'Webhook secret mismatch confirmed.', recommendation: 'Update the webhook secret in GitHub settings.' }],
     };
     render(<DoctorCard a={{ kind: 'doctor.report', version: 1, hash: 'h1', sealedAt: 1 }} report={report} />);
-    for (const t of ['unhealthy', 'GitHub App', 'Still failing', 'Update the webhook secret in GitHub settings.']) expect(screen.getByText(t)).toBeInTheDocument();
+    for (const t of ['unhealthy', 'GitHub App', 'Update the webhook secret in GitHub settings.']) expect(screen.getByText(t)).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Still failing' })).toBeInTheDocument();
   });
 });
 
@@ -103,10 +104,13 @@ describe('DoctorPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'View checkup' }));
     const drawer = await screen.findByRole('dialog', { name: 'Checkup — GitHub App' });
     expect(within(drawer).getByText(/The saved webhook secret does not match GitHub/)).toBeInTheDocument();
+    expect(within(drawer).getByRole('img', { name: 'Still failing' })).toBeInTheDocument();
     fireEvent.click(within(drawer).getByRole('button', { name: 'Close transcript' }));
 
     expect(screen.queryByText('Encryption key active (env, v1)')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /2 checks passing/ }));
+    const passingBtn = screen.getByRole('button', { name: /2 checks passing/ });
+    expect(passingBtn).toHaveTextContent('3 groups');
+    fireEvent.click(passingBtn);
     expect(screen.getByText('Encryption key active (env, v1)')).toBeInTheDocument();
     expect(screen.getByText('Automations')).toBeInTheDocument();
 
@@ -128,7 +132,7 @@ describe('DoctorPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean up' }));
     const modal = await screen.findByRole('dialog', { name: 'Clean up storage' });
-    await waitFor(() => expect(within(modal).getByText('eval-sessions/run-1')).toBeInTheDocument());
+    await waitFor(() => expect(within(modal).getByText('run-1')).toHaveAttribute('title', 'eval-sessions/run-1'));
     fireEvent.click(within(modal).getByRole('button', { name: 'Continue' }));
     expect(within(modal).getByText('Delete 2 items?')).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('button', { name: /Delete selected/ }));

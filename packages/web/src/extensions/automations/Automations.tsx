@@ -4,7 +4,7 @@ import { formatTargetName, lazyPick, SessionNamingContext, type SessionNaming } 
 import { errMsg, isAppMissing } from '../../format.ts';
 import { Modal, useAction } from '../../Housekeeping.tsx';
 import type { Row } from '../../sessions.ts';
-import { ActionMenu, Alert, Badge, Button, EmptyState, FilterButton, FilterChip, ListCard, MenuItem, PageHeader, SearchBar, Section, TabBar, ToggleChip, UndoBanner } from '../../ui/index.ts';
+import { ActionMenu, Alert, Badge, Button, Card, EmptyState, Field, FilterButton, FilterChip, IconButton, IconTile, ListCard, MenuItem, PageHeader, SearchBar, Section, Segmented, Select, StatusStrip, TabBar, Textarea, ToggleChip, UndoBanner } from '../../ui/index.ts';
 import { useLoad } from '../../useLoad.ts';
 import { deleteAutomation, getTriggerCatalog, loadAutomations, patchAutomation, pauseAutomations, resumeAutomations, upsertAutomation, type AutomationInput, type AutomationItem, type AutomationsSnapshot, type TriggerCatalog } from './api.ts';
 import { EventTriggerList, groupTriggers } from './EventTriggers.tsx';
@@ -20,7 +20,6 @@ const DEFAULT_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const UNDO_MS = 5000;
 const REPEAT = 'M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3';
-const FIELD = 'focus-ring min-h-11 rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink';
 const NO_TARGETS: { agents: AgentSummary[]; workflows: WorkflowSummary[]; targets: string[] } = { agents: [], workflows: [], targets: [] };
 const NO_CATALOG: TriggerCatalog = { events: [], actions: [] };
 
@@ -103,9 +102,9 @@ function Item({ e, onToggle, remove }: { e: Entry; onToggle: () => void; remove:
   return (
     <li className="relative flex min-h-14 items-center gap-3 py-2 pr-1.5 pl-3.5 hover:bg-soft">
       <span className={`w-[4.5rem] flex-none text-[13.5px] font-semibold tabular-nums ${dim}`}><span className={e.repeat ? 'sr-only' : ''}>{e.time}</span></span>
-      <span aria-hidden="true" className={`hidden size-8 flex-none place-items-center rounded-lg bg-soft text-ink-2 sm:grid ${dim}`}>
+      <IconTile tone="neutral" aria-hidden="true" className={`hidden sm:grid ${dim}`}>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={icon} /></svg>
-      </span>
+      </IconTile>
       <span className={`flex min-w-0 flex-1 flex-col gap-0.5 ${dim}`}>
         <span className="flex min-w-0 items-center gap-1.5">
           {href ? <a href={href} className="truncate text-[14.5px] font-semibold text-ink no-underline after:absolute after:inset-0">{title}</a> : <span className="truncate text-[14.5px] font-semibold">{title}</span>}
@@ -202,10 +201,6 @@ function buildAutomationPayload(args: ModalPayloadArgs): AutomationInput {
   return { ...base, cron: args.cron.trim(), ...(args.tz.trim() && { tz: args.tz.trim() }) };
 }
 
-function FormField({ label, children }: { label: string; children: ReactNode }) {
-  return <label className="flex flex-col gap-1 text-[13px] text-muted">{label}{children}</label>;
-}
-
 function validateModal(mode: 'time' | 'event', target: string, isAction: boolean, cron: string, eventName: string, input: string): string {
   if (!target) return 'Wait for targets to finish loading before creating an automation.';
   if (mode === 'time' && !cron.trim()) return 'Enter a cron expression.';
@@ -221,20 +216,20 @@ function TriggerScheduleFields({ mode, cron, tz, eventName, matchText, maxRounds
   if (mode === 'time') {
     return (
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <FormField label="Cron expression"><input value={cron} onChange={(e) => onCron(e.target.value)} placeholder="0 8 * * *" className={FIELD} /></FormField>
-        <FormField label="Time zone"><input value={tz} onChange={(e) => onTz(e.target.value)} placeholder="UTC" className={FIELD} /></FormField>
+        <Field label="Cron expression" value={cron} onChange={(e) => onCron(e.target.value)} placeholder="0 8 * * *" />
+        <Field label="Time zone" value={tz} onChange={(e) => onTz(e.target.value)} placeholder="UTC" />
       </div>
     );
   }
   const matchedEvent = catalog.events.find((e) => e.type === eventName.trim());
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <FormField label="Event name">
-        <input list="quack-event-catalog" value={eventName} onChange={(e) => onEventName(e.target.value)} placeholder="github.issue.labeled" className={FIELD} />
+      <div>
+        <Field label="Event name" list="quack-event-catalog" value={eventName} onChange={(e) => onEventName(e.target.value)} placeholder="github.issue.labeled" />
         {catalog.events.length > 0 && <datalist id="quack-event-catalog">{catalog.events.map((ev) => <option key={ev.type} value={ev.type}>{ev.description}</option>)}</datalist>}
-      </FormField>
-      <FormField label="Match filters (key=value, key!=value)"><input value={matchText} onChange={(e) => onMatchText(e.target.value)} placeholder="label=quack:implement" className={FIELD} /></FormField>
-      <FormField label="Max rounds (optional)"><input value={maxRounds} onChange={(e) => onMaxRounds(e.target.value)} placeholder="e.g. 3" className={FIELD} /></FormField>
+      </div>
+      <Field label="Match filters (key=value, key!=value)" value={matchText} onChange={(e) => onMatchText(e.target.value)} placeholder="label=quack:implement" />
+      <Field label="Max rounds (optional)" value={maxRounds} onChange={(e) => onMaxRounds(e.target.value)} placeholder="e.g. 3" />
       {matchedEvent && matchedEvent.fields.length > 0 && (
         <div className="flex flex-col justify-center gap-0.5 text-[12px] text-muted sm:col-span-2">
           <span>{matchedEvent.description}</span>
@@ -249,14 +244,12 @@ function TargetSelect({ target, firstTarget, loadError, agents, workflows, actio
   target: string; firstTarget: string; loadError: string; agents: string[]; workflows: string[]; actions: TriggerCatalog['actions']; onChange: (v: string) => void;
 }) {
   return (
-    <FormField label="Target">
-      <select value={target} onChange={(e) => onChange(e.target.value)} disabled={!firstTarget} className={FIELD}>
-        {!firstTarget && <option value="">{loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
-        {agents.length > 0 && <optgroup label="Agents">{agents.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}</optgroup>}
-        {workflows.length > 0 && <optgroup label="Workflows">{workflows.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}</optgroup>}
-        {actions.length > 0 && <optgroup label="Actions">{actions.map((a) => <option key={`action:${a.id}`} value={`action:${a.id}`}>{a.id}</option>)}</optgroup>}
-      </select>
-    </FormField>
+    <Select label="Target" value={target} onChange={(e) => onChange(e.target.value)} disabled={!firstTarget}>
+      {!firstTarget && <option value="">{loadError ? 'Targets unavailable' : 'Loading targets…'}</option>}
+      {agents.length > 0 && <optgroup label="Agents">{agents.map((a) => <option key={`agent:${a}`} value={`agent:${a}`}>{a}</option>)}</optgroup>}
+      {workflows.length > 0 && <optgroup label="Workflows">{workflows.map((w) => <option key={`workflow:${w}`} value={`workflow:${w}`}>{w}</option>)}</optgroup>}
+      {actions.length > 0 && <optgroup label="Actions">{actions.map((a) => <option key={`action:${a.id}`} value={`action:${a.id}`}>{a.id}</option>)}</optgroup>}
+    </Select>
   );
 }
 
@@ -295,29 +288,24 @@ function NewAutomationModal({ onClose, onCreated }: { onClose: () => void; onCre
     <Modal title="New automation" onClose={onClose} onSubmit={submit} action="Create" busy={busy} error={error}>
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <FormField label="Trigger type">
-            <select value={mode} onChange={(e) => setMode(e.target.value as 'time' | 'event')} className={FIELD}>
-              <option value="time">Time (cron)</option><option value="event">Event</option>
-            </select>
-          </FormField>
-          <FormField label="Trust tier">
-            <select value={trust} onChange={(e) => setTrust(e.target.value)} className={FIELD}>
-              <option value="">Inherit event / default</option>
-              <option value="public">Public (no personal MCPs)</option>
-              <option value="private">Private (all MCPs)</option>
-            </select>
-          </FormField>
+          <div className="flex flex-col gap-1">
+            <span className="text-xs font-medium text-ink-2">Trigger type</span>
+            <Segmented label="Trigger type" value={mode} options={[['time', 'Time'], ['event', 'Event']]} onChange={setMode} />
+          </div>
+          <Select label="Trust tier" value={trust} onChange={(e) => setTrust(e.target.value)}>
+            <option value="">Inherit event / default</option>
+            <option value="public">Public (no personal MCPs)</option>
+            <option value="private">Private (all MCPs)</option>
+          </Select>
         </div>
         <TargetSelect target={target} firstTarget={firstTarget} loadError={loadError} agents={agents} workflows={workflows} actions={catalog.actions} onChange={setPickedTarget} />
         <TriggerScheduleFields mode={mode} cron={cron} tz={tz} eventName={eventName} matchText={matchText} maxRounds={maxRounds} catalog={catalog} onCron={setCron} onTz={setTz} onEventName={setEventName} onMatchText={setMatchText} onMaxRounds={setMaxRounds} />
         {isAction ? (
-          <FormField label="Parameters (key=value, ...)">
-            <input value={paramsText} onChange={(e) => setParamsText(e.target.value)} placeholder={selectedAction?.params.map((k) => `${k}={{${k}}}`).join(', ') || 'key={{field}}'} className={`${FIELD} font-mono text-[13px]`} />
-          </FormField>
+          <Field label="Parameters (key=value, ...)" value={paramsText} onChange={(e) => setParamsText(e.target.value)} placeholder={selectedAction?.params.map((k) => `${k}={{${k}}}`).join(', ') || 'key={{field}}'} className="font-mono" />
         ) : (
           <>
-            <FormField label="Session key (optional)"><input value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder={mode === 'event' ? 'impl:{{fullRepo}}#{{number}}' : 'Auto: new session each run'} className={FIELD} /></FormField>
-            <FormField label="Input"><textarea value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each run" className="field-grow focus-ring min-h-[3lh] max-h-[10lh] rounded-xl border border-line bg-surface px-3 py-2 text-[14.5px] text-ink" /></FormField>
+            <Field label="Session key (optional)" value={sessionKey} onChange={(e) => setSessionKey(e.target.value)} placeholder={mode === 'event' ? 'impl:{{fullRepo}}#{{number}}' : 'Auto: new session each run'} />
+            <Textarea label="Input" value={input} onChange={(e) => setInput(e.target.value)} rows={3} placeholder="Prompt or JSON input for each run" />
           </>
         )}
       </div>
@@ -341,7 +329,7 @@ function AutomationsFilterPanel({ open, typeFilter, statusFilter, activeGroup, g
 }) {
   if (open) {
     return (
-      <div className="flex flex-col gap-2.5 rounded-[22px] border border-line bg-surface p-4 shadow-card">
+      <Card className="flex flex-col gap-2.5">
         <FilterRow title="Type" groupLabel="Automation type">
           {TYPE_OPTIONS.map(([val, label]) => <ToggleChip key={val} active={typeFilter === val} onToggle={() => onType(val)}>{label}</ToggleChip>)}
         </FilterRow>
@@ -354,7 +342,7 @@ function AutomationsFilterPanel({ open, typeFilter, statusFilter, activeGroup, g
             {groups.map((g) => <ToggleChip key={g.key} active={activeGroup === g.key} onToggle={() => onGroup(g.key)}>{`${g.label} (${g.items.length})`}</ToggleChip>)}
           </FilterRow>
         )}
-      </div>
+      </Card>
     );
   }
   if (!activeFilterCount) return null;
@@ -427,17 +415,15 @@ function AutomationsView({ timeItems, eventItems, rows, now, onToggle, onSave, o
 
 function PausedBanner({ pausedAt, reason, busy, onResume }: { pausedAt: string | null; reason: string | null; busy: boolean; onResume: () => void }) {
   const since = pausedAt && !Number.isNaN(Date.parse(pausedAt)) ? WHEN.format(new Date(pausedAt)) : undefined;
+  const detail = reason ? `Automations paused — ${reason}` : since ? `Automations paused since ${since}` : 'Automations paused — runs won\u2019t fire until resumed';
   return (
-    <div role="status" aria-label="Automations paused" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-bg px-3.5 py-2.5 text-[13px] text-ink">
-      <div className="flex min-w-0 flex-1 items-start gap-2.5">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="mt-0.5 flex-none text-warning"><circle cx="12" cy="12" r="10" /><path d="M10 15V9M14 15V9" /></svg>
-        <div className="min-w-0 flex-1">
-          <p className="m-0 font-medium text-ink">Automations paused — scheduled runs and event triggers won&apos;t fire until resumed</p>
-          {(since || reason) && <p className="m-0 mt-0.5 text-[12px] text-muted" title={since ? `Paused ${since}` : undefined}>{reason || (since ? `Paused ${since}` : '')}</p>}
-        </div>
-      </div>
-      <Button variant="secondary" size="sm" onClick={onResume} disabled={busy} className="flex-none">{busy ? 'Resuming…' : 'Resume'}</Button>
-    </div>
+    <StatusStrip
+      tone="warning"
+      message={<span title={since ? `Paused ${since}` : undefined}>{detail}</span>}
+      actionLabel={busy ? 'Resuming…' : 'Resume'}
+      actionDisabled={busy}
+      onAction={onResume}
+    />
   );
 }
 
@@ -454,9 +440,9 @@ function AutomationsHeaderActions({ hasSnapshot, paused, togglingPause, onToggle
           <span>{paused ? 'Resume automations' : 'Pause automations'}</span>
         </Button>
       )}
-      <button type="button" aria-label="New automation" title="New automation" onClick={onCreate} className="grid h-11 w-11 flex-none cursor-pointer place-items-center rounded-full border-0 bg-ink text-on-ink hover:bg-ink-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-ink">
+      <IconButton label="New automation" title="New automation" onClick={onCreate}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
-      </button>
+      </IconButton>
     </>
   );
 }

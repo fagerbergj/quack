@@ -15,8 +15,8 @@ Import shared primitives from `src/ui/index.ts` (or extend `src/ui/` when a patt
 | Pill search bar (icon-only submit when needed) & circular filter button | `SearchBar`, `FilterButton`, `FilterChip` |
 | Actions and icon-only buttons | `Button` (`primary` \| `secondary` \| `ghost` \| `danger`, `sm` \| `md`), `IconButton` |
 | Overflow `⋯` action menu | `ActionMenu`, `MenuItem`, `MenuDivider` |
-| Status pill or uppercase verdict tag | `Badge` (`neutral` \| `accent` \| `info` \| `success` \| `warning` \| `danger` \| `merged`) |
-| Top tabs, inline track switcher, or pressable filter chip | `TabBar`, `Segmented`, `ToggleChip` |
+| Status pill or checkmark mark | `Badge` (`neutral` \| `accent` \| `info` \| `success` \| `warning` \| `danger` \| `merged`), `StatusMark`, `VersionMark` |
+| Top tabs, inline switcher, pressable chip, or on/off switch | `TabBar`, `Segmented`, `ToggleChip`, `Switch`, `SwitchRow` |
 | Inputs, dropdowns, auto-growing textareas | `Field`, `Select`, `Textarea` |
 | Progress or budget bar (avoid inside dense ranking cards) | `Meter` (`accent` \| `info` \| `success` \| `warning` \| `danger`) |
 | Empty state or undoable delete toast | `EmptyState`, `UndoBanner` |
@@ -24,7 +24,7 @@ Import shared primitives from `src/ui/index.ts` (or extend `src/ui/` when a patt
 ## Mallard Tokens & Styling
 
 - Use only semantic tokens from `src/index.css` (`canvas`, `surface`, `soft`, `line`, `line-strong`, `ink`, `ink-2`, `muted`, `on-ink`, `accent`, `accent-ink`, `info`/`info-bg`, `success`/`success-bg`, `warning`/`warning-bg`, `danger`/`danger-bg`/`danger-line`, `link`/`link-bg`, `merged`/`merged-bg`, `shadow-card`, `shadow-float`, `shadow-lift`).
-- `tools/design-lint.ts` (run by `npm run sloplint`) fails on raw hex/rgb/hsl/oklch utility classes, Tailwind stock palettes (`gray-*`, `slate-*`, `blue-*`, `red-*`, etc.), duplicate `ICON_BTN`/`MENU_ITEM` constants outside `src/ui/`, `src/ui/` imports from `src/extensions/`, raw `type="search"` inputs outside `SearchBar`/`SearchFilter`, legacy `rounded-xl shadow-card` surfaces, blue focus rings, and middot-joined (`·`) metadata strings.
+- `tools/design-lint.ts` (run by `npm run sloplint`) fails on raw hex/rgb/hsl/oklch utility classes, opaque `bg-white`, Tailwind stock palettes (`gray-*`, `slate-*`, `blue-*`, `red-*`, etc.), duplicate `ICON_BTN`/`MENU_ITEM` constants outside `src/ui/`, `src/ui/` imports from `src/extensions/`, raw `type="search"` inputs outside `SearchBar`/`SearchFilter`, raw `type="checkbox"`/`type="radio"` inputs outside `ui/Field.tsx`, legacy `rounded-xl shadow-card` surfaces, blue focus rings, and middot-joined (`·`) metadata strings.
 - Add new color tokens in `src/index.css` with `light-dark(...)` rather than hardcoding colors in TSX.
 
 ## Reference Screens & Product Taste

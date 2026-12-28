@@ -106,7 +106,7 @@ describe('Mockup Studio extension', () => {
     expect(await screen.findByText('Pin on hero')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText(/What should change here/i), { target: { value: 'Make the header more compact' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add comment' }));
-    expect(screen.getByText('Make the header more compact')).toBeInTheDocument();
+    expect(screen.getByText('hero: Make the header more compact')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Request changes (1)' }));
     fireEvent.change(screen.getByPlaceholderText(/Optional overall note/i), { target: { value: 'Tighter spacing overall.' } });
@@ -179,7 +179,7 @@ describe('Mockup Studio extension', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Send 1 comment' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/no longer waiting/i);
-    expect(screen.getByText('Keep this draft')).toBeInTheDocument();
+    expect(screen.getByText('Whole page: Keep this draft')).toBeInTheDocument();
     expect(decided).not.toHaveBeenCalled();
 
     expect(mockupRows([mkRow({ key: 'mockups:old', agent: 'quack', title: '', state: 'archived' })], new Map())).toEqual([]);
