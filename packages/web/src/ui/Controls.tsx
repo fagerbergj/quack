@@ -3,11 +3,11 @@ import { useId, type KeyboardEvent, type ReactNode } from 'react';
 const SEG_WRAP = 'inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[10px] border border-line bg-soft/80 p-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden';
 
 /** Exclusive option switcher for compact inline form settings. */
-export function Segmented<T extends string>({ label, value, options, onChange, className = '' }: {
-  label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void; className?: string;
+export function Segmented<T extends string>({ label, value, options, onChange, disabled = false, className = '' }: {
+  label: string; value: T; options: ReadonlyArray<readonly [T, string]>; onChange: (v: T) => void; disabled?: boolean; className?: string;
 }) {
   return (
-    <div role="group" aria-label={label} className={`${SEG_WRAP} ${className}`.trim()}>
+    <div role="group" aria-label={label} className={`${SEG_WRAP} ${disabled ? 'opacity-60' : ''} ${className}`.trim()}>
       {options.map(([v, text]) => {
         const active = value === v;
         return (
@@ -15,8 +15,9 @@ export function Segmented<T extends string>({ label, value, options, onChange, c
             key={v}
             type="button"
             aria-pressed={active}
+            disabled={disabled}
             onClick={() => onChange(v)}
-            className={`focus-ring min-h-8 flex-none cursor-pointer rounded-[7px] border-0 px-2.5 py-1 text-[13px] transition focus-visible:outline-offset-[-2px] sm:min-h-[28px] ${active ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink'}`}
+            className={`focus-ring min-h-8 flex-none cursor-pointer rounded-[7px] border-0 px-2.5 py-1 text-[13px] transition focus-visible:outline-offset-[-2px] disabled:cursor-default sm:min-h-[28px] ${active ? 'bg-surface font-semibold text-ink shadow-thumb' : 'bg-transparent font-medium text-ink-2 hover:text-ink disabled:hover:text-ink-2'}`}
           >
             {text}
           </button>
@@ -229,7 +230,7 @@ export function Switch({ checked, onChange, label, id, disabled = false, classNa
       aria-label={label}
       disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`focus-ring relative inline-flex h-6 w-10 flex-none cursor-pointer items-center rounded-full border-0 p-0.5 transition disabled:cursor-default disabled:opacity-50 ${checked ? 'bg-accent' : 'bg-line-strong'} ${className}`.trim()}
+      className={`focus-ring relative inline-flex h-6 w-10 flex-none cursor-pointer items-center rounded-full border-0 p-0.5 transition after:absolute after:-inset-2.5 after:content-[''] disabled:cursor-default disabled:opacity-50 sm:after:inset-0 ${checked ? 'bg-accent' : 'bg-line-strong'} ${className}`.trim()}
     >
       <span
         aria-hidden="true"

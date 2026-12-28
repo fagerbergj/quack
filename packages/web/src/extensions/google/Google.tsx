@@ -135,7 +135,7 @@ function AccountRow({ account, onUpdated, onReconnect, onError }: {
             <StatusMark mark="ok" label="Connected" />
           )}
           <ActionMenu label={`Actions for ${account.email}`}>
-            <MenuItem onSelect={() => { setLabel(account.label); setEditing((v) => !v); }}>Edit label</MenuItem>
+            <MenuItem onSelect={() => { setLabel(account.label ?? ''); setEditing((v) => !v); }}>Edit label</MenuItem>
             {!account.isDefault && <MenuItem onSelect={() => void updateGoogleAccount(account.email, { isDefault: true }).then(onUpdated, (e) => onError(errMsg(e)))}>Set as default</MenuItem>}
             <MenuItem onSelect={onReconnect}>Reconnect</MenuItem>
             <MenuItem tone="danger" onSelect={() => setConfirmDisconnect(true)}>Disconnect</MenuItem>

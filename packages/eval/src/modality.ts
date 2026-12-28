@@ -73,6 +73,42 @@ const escapeHtml = (s: string): string =>
 const strOf = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
+function lookupPath(root: unknown, rawPath: string): unknown {
+  const parts = rawPath.replace(/^\/+/, '').split('/').filter(Boolean);
+  let cur: unknown = root;
+  for (const part of parts) {
+    if (!isObj(cur)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function applyDataUpdate(target: Record<string, unknown>, rawPath: string, value: unknown): void {
+  const parts = rawPath.replace(/^\/+/, '').split('/').filter(Boolean);
+  if (!parts.length) {
+    if (isObj(value)) Object.assign(target, value);
+    return;
+  }
+  let cur: Record<string, unknown> = target;
+  for (const part of parts.slice(0, -1)) {
+    if (!isObj(cur[part])) cur[part] = {};
+    cur = cur[part] as Record<string, unknown>;
+  }
+  cur[parts.at(-1)!] = value;
+}
+
+function resolveBoundString(v: unknown, dataModel: Record<string, unknown>, scope: unknown): string {
+  let resolved: unknown = v;
+  if (isObj(v)) {
+    if (typeof v.literalString === 'string') return v.literalString.trim();
+    const p = typeof v['@path'] === 'string' ? v['@path'] : typeof v.path === 'string' ? v.path : '';
+    if (!p) return '';
+    resolved = p.startsWith('/') ? lookupPath(dataModel, p) : (lookupPath(scope, p) ?? lookupPath(dataModel, p));
+  }
+  if (typeof resolved === 'string') return resolved.trim();
+  return typeof resolved === 'number' || typeof resolved === 'boolean' ? String(resolved) : '';
+}
+
 function collectA2uiMessages(raw: unknown): { title: string; messages: unknown[] } {
   if (Array.isArray(raw)) return { title: '', messages: raw };
   if (isObj(raw)) {
@@ -83,17 +119,20 @@ function collectA2uiMessages(raw: unknown): { title: string; messages: unknown[]
   return { title: '', messages: [] };
 }
 
-function extractA2uiComponents(raw: unknown): { title: string; components: Array<Record<string, unknown>> } {
+function extractA2uiComponents(raw: unknown): { title: string; components: Array<Record<string, unknown>>; dataModel: Record<string, unknown> } {
   const { title, messages } = collectA2uiMessages(raw);
   const components: Array<Record<string, unknown>> = [];
+  const dataModel: Record<string, unknown> = isObj(raw) && isObj(raw.data) ? { ...raw.data } : {};
   for (const msg of messages) {
     if (!isObj(msg)) continue;
     const update = isObj(msg.surfaceUpdate) ? msg.surfaceUpdate : isObj(msg.updateComponents) ? msg.updateComponents : msg;
     if (Array.isArray(update.components)) {
       for (const c of update.components) if (isObj(c)) components.push(c);
     }
+    const dm = isObj(msg.updateDataModel) ? msg.updateDataModel : isObj(msg.dataModelUpdate) ? msg.dataModelUpdate : undefined;
+    if (dm) applyDataUpdate(dataModel, strOf(dm.path), dm.value);
   }
-  return { title, components };
+  return { title, components, dataModel };
 }
 
 function unwrapComp(comp: Record<string, unknown>): { type: string; props: Record<string, unknown> } {
@@ -104,51 +143,54 @@ function unwrapComp(comp: Record<string, unknown>): { type: string; props: Recor
 
 type RefRenderer = (id: unknown) => string;
 type ListRenderer = (refs: unknown) => string;
+type StrResolver = (v: unknown) => string;
 
-const LEAF_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer) => string> = {
+const LEAF_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer, str: StrResolver) => string> = {
   Divider: () => '<hr class="a2ui-div" />',
-  Callout: (props) => {
-    const title = escapeHtml(strOf(props.title) || strOf(props.label));
-    const body = escapeHtml(strOf(props.body) || strOf(props.text));
-    const tone = escapeHtml(strOf(props.tone) || 'info');
-    return `<div class="a2ui-callout a2ui-tone-${tone}">${title ? `<div class="a2ui-ctitle">${title}</div>` : ''}${body ? `<p class="a2ui-text">${body}</p>` : ''}</div>`;
+  Callout: (props, renderRef, str) => {
+    const title = escapeHtml(str(props.title) || str(props.label));
+    const body = escapeHtml(str(props.body) || str(props.text));
+    const tone = escapeHtml(str(props.tone) || 'info');
+    const child = renderRef(props.child);
+    return `<div class="a2ui-callout a2ui-tone-${tone}">${title ? `<div class="a2ui-ctitle">${title}</div>` : ''}${body ? `<p class="a2ui-text">${body}</p>` : ''}${child ? `<div style="margin-top:8px">${child}</div>` : ''}</div>`;
   },
-  StatTile: (props) => {
-    const label = escapeHtml(strOf(props.label) || strOf(props.title));
-    const val = escapeHtml(strOf(props.value));
-    const detail = escapeHtml(strOf(props.detail));
+  StatTile: (props, _, str) => {
+    const label = escapeHtml(str(props.label) || str(props.title));
+    const val = escapeHtml(str(props.value));
+    const detail = escapeHtml(str(props.detail));
     return `<div class="a2ui-stat"><div class="a2ui-tag">${label}</div><div class="a2ui-val">${val}</div>${detail ? `<div class="a2ui-muted">${detail}</div>` : ''}</div>`;
   },
-  EventRow: (props) => {
-    const title = escapeHtml(strOf(props.title) || strOf(props.label));
-    const when = [strOf(props.day), strOf(props.time)].filter(Boolean).join(' ');
-    const sub = [strOf(props.location), strOf(props.detail), strOf(props.account)].filter(Boolean).join(' — ');
-    return `<div class="a2ui-rowcard"><div class="a2ui-rowhead"><strong>${title}</strong>${when ? `<span class="a2ui-muted">${escapeHtml(when)}</span>` : ''}</div>${sub ? `<div class="a2ui-muted">${escapeHtml(sub)}</div>` : ''}</div>`;
+  EventRow: (props, renderRef, str) => {
+    const title = escapeHtml(str(props.title) || str(props.label));
+    const when = [str(props.day), str(props.time)].filter(Boolean).join(' ');
+    const sub = [str(props.location), str(props.meta), str(props.note), str(props.detail), str(props.account)].filter(Boolean).join(' — ');
+    const child = renderRef(props.child);
+    return `<div class="a2ui-rowcard"><div class="a2ui-rowhead"><strong>${title}</strong>${when ? `<span class="a2ui-muted">${escapeHtml(when)}</span>` : ''}</div>${sub ? `<div class="a2ui-muted">${escapeHtml(sub)}</div>` : ''}${child ? `<div style="margin-top:6px">${child}</div>` : ''}</div>`;
   },
-  EmailRow: (props) => {
-    const sender = escapeHtml(strOf(props.sender) || 'Sender');
-    const subj = escapeHtml(strOf(props.subject));
-    const body = escapeHtml(strOf(props.summary) || strOf(props.body));
-    const time = escapeHtml(strOf(props.time));
+  EmailRow: (props, _, str) => {
+    const sender = escapeHtml(str(props.sender) || 'Sender');
+    const subj = escapeHtml(str(props.subject));
+    const body = escapeHtml(str(props.summary) || str(props.body));
+    const time = escapeHtml(str(props.time));
     return `<div class="a2ui-rowcard"><div class="a2ui-rowhead"><strong>${sender}</strong>${time ? `<span class="a2ui-muted">${time}</span>` : ''}</div>${subj ? `<div class="a2ui-subj">${subj}</div>` : ''}${body ? `<div class="a2ui-muted">${body}</div>` : ''}</div>`;
   },
-  Button: (props, renderRef) => {
-    const inner = renderRef(props.child) || escapeHtml(strOf(props.label) || strOf(props.title)) || 'Action';
+  Button: (props, renderRef, str) => {
+    const inner = renderRef(props.child) || escapeHtml(str(props.label) || str(props.title)) || 'Action';
     return `<button type="button" class="a2ui-btn">${inner}</button>`;
   },
-  Text: (props) => `<p class="a2ui-text">${escapeHtml(strOf(props.text) || strOf(props.body) || strOf(props.title))}</p>`,
-  Heading: (props) => `<p class="a2ui-ctitle">${escapeHtml(strOf(props.text) || strOf(props.title))}</p>`,
+  Text: (props, _, str) => `<p class="a2ui-text">${escapeHtml(str(props.text) || str(props.body) || str(props.title))}</p>`,
+  Heading: (props, _, str) => `<p class="a2ui-ctitle">${escapeHtml(str(props.text) || str(props.title))}</p>`,
 };
 
-function renderA2uiLeaf(type: string, props: Record<string, unknown>, renderRef: RefRenderer): string {
+function renderA2uiLeaf(type: string, props: Record<string, unknown>, renderRef: RefRenderer, str: StrResolver): string {
   const fn = LEAF_RENDERERS[type];
-  if (fn) return fn(props, renderRef);
-  const title = escapeHtml(strOf(props.title) || strOf(props.label));
-  const body = escapeHtml(strOf(props.body) || strOf(props.text) || strOf(props.summary));
+  if (fn) return fn(props, renderRef, str);
+  const title = escapeHtml(str(props.title) || str(props.label));
+  const body = escapeHtml(str(props.body) || str(props.text) || str(props.summary));
   return `<div class="a2ui-card"><span class="a2ui-tag">${escapeHtml(type)}</span>${title ? `<div><strong>${title}</strong></div>` : ''}${body ? `<div class="a2ui-muted">${body}</div>` : ''}</div>`;
 }
 
-const CONTAINER_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer, renderList: ListRenderer) => string> = {
+const CONTAINER_RENDERERS: Record<string, (props: Record<string, unknown>, renderRef: RefRenderer, renderList: ListRenderer, str: StrResolver) => string> = {
   Column: (props, _, renderList) => `<div class="a2ui-col">${renderList(props.children)}</div>`,
   List: (props, _, renderList) => `<div class="a2ui-col">${renderList(props.children)}</div>`,
   Row: (props, _, renderList) => `<div class="a2ui-row">${renderList(props.children)}</div>`,
@@ -157,33 +199,61 @@ const CONTAINER_RENDERERS: Record<string, (props: Record<string, unknown>, rende
     return `<div class="a2ui-grid a2ui-grid-${cols}">${renderList(props.children)}</div>`;
   },
   Card: (props, renderRef, renderList) => `<div class="a2ui-card">${renderRef(props.child) || renderList(props.children)}</div>`,
-  Details: (props, renderRef, renderList) => {
-    const sum = escapeHtml(strOf(props.summary) || strOf(props.title) || 'Details');
-    return `<details class="a2ui-card"><summary class="a2ui-ctitle">${sum}</summary><div class="a2ui-col" style="margin-top:8px">${renderRef(props.child) || renderList(props.children)}</div></details>`;
+  Details: (props, renderRef, renderList, str) => {
+    const sum = escapeHtml(str(props.summary) || str(props.title) || 'Details');
+    const openAttr = props.open === true ? ' open' : '';
+    return `<details${openAttr} class="a2ui-card"><summary class="a2ui-ctitle">${sum}</summary><div class="a2ui-col" style="margin-top:8px">${renderRef(props.child) || renderList(props.children)}</div></details>`;
   },
-  Tabs: (props, renderRef) => {
+  Tabs: (props, renderRef, _, str) => {
     const tabs = Array.isArray(props.tabs) ? props.tabs.filter(isObj) : [];
-    return `<div class="a2ui-col">${tabs.map((t) => `<section class="a2ui-tabsec"><h3 class="a2ui-sec">${escapeHtml(strOf(t.title) || 'Section')}</h3>${renderRef(t.child)}</section>`).join('')}</div>`;
+    return `<div class="a2ui-col">${tabs.map((t) => `<section class="a2ui-tabsec"><h3 class="a2ui-sec">${escapeHtml(str(t.title) || 'Section')}</h3>${renderRef(t.child)}</section>`).join('')}</div>`;
   },
 };
+
+function renderTemplateChildList(
+  refs: Record<string, unknown>,
+  byId: ReadonlyMap<string, Record<string, unknown>>,
+  seen: Set<string>,
+  dataModel: Record<string, unknown>,
+  scope: unknown,
+): string {
+  const cid = strOf(refs.componentId);
+  if (!cid) return '';
+  const path = strOf(refs.path);
+  const tmpl = byId.get(cid);
+  const items = path ? (path.startsWith('/') ? lookupPath(dataModel, path) : (lookupPath(scope, path) ?? lookupPath(dataModel, path))) : undefined;
+  if (Array.isArray(items)) {
+    if (!items.length) return '<div class="a2ui-muted">No items</div>';
+    if (tmpl) return items.map((item) => renderA2uiNode(tmpl, byId, new Set(seen), dataModel, item)).join('');
+  }
+  return `<div class="a2ui-muted">Template items (${escapeHtml(path || cid)})</div>`;
+}
 
 function renderA2uiNode(
   comp: Record<string, unknown>,
   byId: ReadonlyMap<string, Record<string, unknown>>,
   seen: Set<string>,
+  dataModel: Record<string, unknown>,
+  scope?: unknown,
 ): string {
   const id = strOf(comp.id);
   if (id && seen.has(id)) return '';
   if (id) seen.add(id);
+  const str: StrResolver = (v) => resolveBoundString(v, dataModel, scope);
   const renderRef: RefRenderer = (ref) => {
     const cid = typeof ref === 'string' ? ref : isObj(ref) ? strOf(ref.id) : '';
     const child = cid ? byId.get(cid) : undefined;
-    return child ? renderA2uiNode(child, byId, seen) : '';
+    return child ? renderA2uiNode(child, byId, seen, dataModel, scope) : '';
   };
-  const renderList: ListRenderer = (refs) => (Array.isArray(refs) ? refs.map(renderRef).join('') : '');
+  const renderList: ListRenderer = (refs) => {
+    if (Array.isArray(refs)) return refs.map(renderRef).join('');
+    if (!isObj(refs)) return '';
+    if (Array.isArray(refs.explicitList)) return refs.explicitList.map(renderRef).join('');
+    return renderTemplateChildList(refs, byId, seen, dataModel, scope);
+  };
   const { type, props } = unwrapComp(comp);
   const container = CONTAINER_RENDERERS[type];
-  return container ? container(props, renderRef, renderList) : renderA2uiLeaf(type, props, renderRef);
+  return container ? container(props, renderRef, renderList, str) : renderA2uiLeaf(type, props, renderRef, str);
 }
 
 function renderA2uiStyle(dark: boolean): string {
@@ -200,7 +270,7 @@ function renderA2uiStyle(dark: boolean): string {
 export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): string {
   const style = renderA2uiStyle(theme === 'dark');
   try {
-    const { title, components } = extractA2uiComponents(JSON.parse(rawJson));
+    const { title, components, dataModel } = extractA2uiComponents(JSON.parse(rawJson));
     if (components.length > 0) {
       const byId = new Map<string, Record<string, unknown>>();
       for (const c of components) {
@@ -210,8 +280,8 @@ export function renderA2uiPreviewHtml(rawJson: string, theme?: string | null): s
       const seen = new Set<string>();
       const root = byId.get('root');
       const bodyHtml = root
-        ? renderA2uiNode(root, byId, seen)
-        : components.map((c) => renderA2uiNode(c, byId, seen)).join('');
+        ? renderA2uiNode(root, byId, seen, dataModel)
+        : components.map((c) => renderA2uiNode(c, byId, seen, dataModel)).join('');
       const heading = title ? `<h2 class="a2ui-title">${escapeHtml(title)}</h2>` : '';
       return wrapSandboxHtml(`${style}<main class="a2ui-wrap" data-a2ui-preview="true">${heading}${bodyHtml}</main>`, theme);
     }

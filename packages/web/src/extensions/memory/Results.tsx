@@ -154,7 +154,9 @@ function SessionRow({
         </div>
         <div className="flex flex-none items-center gap-2 text-xs tabular-nums whitespace-nowrap text-muted">
           {session.excluded && <StatusMark mark="bad" label="Excluded" />}
-          {session.date && <span title={metaTip}>{session.date}</span>}
+          {session.date
+            ? <span title={metaTip}>{session.date}</span>
+            : <span title={kindTags.join(', ') || undefined}>{chunkLabel}</span>}
         </div>
         <ActionMenu label={`Actions for ${title}`}>
           <MenuItem onSelect={() => setInspecting((v) => !v)}>

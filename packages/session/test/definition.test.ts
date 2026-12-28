@@ -610,6 +610,8 @@ test('buildModels resolves provider API keys from an explicit env map without re
     },
   });
   assert.equal(await buildModels(dep).getAuth('local'), undefined);
+  assert.equal(await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: '' }).getAuth('local'), undefined);
+  assert.equal(await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: '   \t\n  ' }).getAuth('local'), undefined);
   const resolved = await buildModels(dep, { QUACK_PROVIDER_LOCAL_API_KEY_TEST_ONLY: 'secret-val' }).getAuth('local');
   assert.equal(resolved?.auth.apiKey, 'secret-val');
 });

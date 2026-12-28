@@ -62,7 +62,9 @@ function GroupedTargetRow({ group, selected, onToggleMany, onToggleOne }: {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="text-[14px] font-semibold text-ink">{group.label}</span>
-            <span className="text-[13px] font-semibold tabular-nums whitespace-nowrap text-ink-2">{formatBytes(pickedBytes || group.bytes)}</span>
+            <span className={`text-[13px] font-semibold tabular-nums whitespace-nowrap ${pickedCount > 0 ? 'text-ink-2' : 'text-muted'}`}>
+              {pickedCount > 0 ? formatBytes(pickedBytes) : 'None selected'}
+            </span>
           </div>
           <p className="mt-0.5 mb-0 text-[12.5px] text-muted tabular-nums" title={group.detail}>
             {`${pickedCount.toLocaleString()} of ${group.targets.length.toLocaleString()} folder${group.targets.length === 1 ? '' : 's'}`}
@@ -135,6 +137,7 @@ export function CleanupModal({ checkId, onStarted, onClose }: { checkId: string;
       {loading ? (
         <div className="py-2">
           <h3 id={headingId} className="m-0 font-sans text-[19px] font-semibold text-ink">Clean up storage</h3>
+          <p className="mt-1 mb-0 text-xs text-muted">Old files safe to remove — active sessions are untouched.</p>
           <div className="mt-3 flex items-center gap-2.5 text-sm text-ink-2">
             <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-line-strong border-t-accent" aria-hidden="true" />
             <span>Scanning storage…</span>
@@ -144,6 +147,7 @@ export function CleanupModal({ checkId, onStarted, onClose }: { checkId: string;
       ) : step === 1 ? (
         <>
           <h3 id={headingId} className="m-0 font-sans text-[19px] font-semibold text-ink">Clean up storage</h3>
+          <p className="mt-1 mb-0 text-xs text-muted">Old files safe to remove — active sessions are untouched.</p>
           {error && (
             <Alert
               className="mt-3 text-xs"

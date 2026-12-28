@@ -62,7 +62,7 @@ function TreeRowButton({ active, label, count, dot, icon, paddingLeft, onClick }
     >
       <Svg size={14} d={icon} className="flex-none text-muted" />
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      {dot && <span title={dot.label} aria-label={dot.label} className={`size-2 flex-none rounded-full ${dot.cls}`} />}
+      {dot && <span role="img" title={dot.label} aria-label={dot.label} className={`size-2 flex-none rounded-full ${dot.cls}`} />}
       <span className="flex-none text-[11.5px] font-normal tabular-nums text-muted">{count}</span>
     </button>
   );
@@ -286,14 +286,14 @@ function FolderBrowserPane({ tree, path, here, picked, onSetPathIds, onToggleIds
       </aside>
       <section aria-label="Folder contents" className="flex min-w-0 flex-col gap-3">
         <Crumbs
-          path={path} go={(depth) => onSetPathIds((prev) => prev.slice(0, depth))}
+          path={path} go={(depth) => onSetPathIds(path.slice(0, depth).map((p) => p.id))}
           hasNotebooks={hereNotebooks.length > 0} allSelected={allHereSelected}
           onToggleAll={() => onToggleIds(hereNotebooks.map((n) => n.id), allHereSelected)}
         />
         {here.length === 0 ? <EmptyState title="Nothing in this folder." /> : (
           <ListCard>
             {[...here].sort((a, b) => Number(b.folder) - Number(a.folder)).map((e) => (e.folder
-              ? <FolderRow key={e.id} entry={e} picked={picked} open={() => onSetPathIds((prev) => [...prev, e.id])} onToggleIds={onToggleIds} />
+              ? <FolderRow key={e.id} entry={e} picked={picked} open={() => onSetPathIds([...path.map((p) => p.id), e.id])} onToggleIds={onToggleIds} />
               : renderNotebook(e)))}
           </ListCard>
         )}

@@ -351,7 +351,11 @@ function parseRotationKey(source: MasterKeyStatus['source'], newKeyRaw?: string)
 }
 
 function copyEnvKeys(out: NodeJS.ProcessEnv, baseEnv: NodeJS.ProcessEnv, keys: readonly string[]): void {
-  for (const k of keys) if (Object.hasOwn(baseEnv, k) && baseEnv[k] !== undefined) out[k] = baseEnv[k];
+  for (const k of keys) {
+    if (!Object.hasOwn(baseEnv, k)) continue;
+    const val = baseEnv[k]?.trim();
+    if (val) out[k] = val;
+  }
 }
 
 /** Opens the encrypted SQLite configuration and secret store in dataDir/config.sqlite. */

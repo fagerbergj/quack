@@ -171,11 +171,16 @@ function Strip({ decl, items, centred, onCentre }: { decl: Decl; items: Item[]; 
   );
 }
 
-function ChangeLegend() {
+function DiagramCaption({ id, legend, touch }: { id: string; legend: boolean; touch: boolean }) {
   return (
-    <p className="m-0 flex flex-wrap items-center gap-3 text-[12.5px] text-muted">
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="changed" /> changed</span>
-      <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="breaking" /> breaks a caller</span>
+    <p id={id} className="m-0 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted">
+      <span>{touch ? 'Tap a box to inspect; tap again to centre.' : 'Hover a box to inspect; click to centre.'}</span>
+      {legend && (
+        <>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="changed" /> changed</span>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap"><Glyph m="breaking" /> breaks a caller</span>
+        </>
+      )}
     </p>
   );
 }
@@ -224,7 +229,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
   }, [aim, aimTarget]);
   const view = useMemo(() => (focus ? focusView(decls, focus) : { boxes: [], edges: [] }), [decls, focus]);
   const flow = useFlow(view, review.items);
-  const tipId = useId();
+  const tipId = useId(), note = useId();
   const { show } = review;
   // A touch selects first and centres on a second tap; a mouse or key centres at once. A press on the centred box goes to the spec.
   const acts = useMemo<Act>(() => ({
@@ -255,7 +260,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
   const selected = decls.find((d) => d.name === (sel ?? focus));
   if (!view.boxes.length) return null;
   return (
-    <section ref={section} aria-label="Class diagram" className="flex min-w-0 scroll-mt-16 flex-col gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
+    <section ref={section} aria-label="Class diagram" aria-describedby={note} className="flex min-w-0 scroll-mt-16 flex-col gap-3 rounded-[22px] border border-line bg-surface p-4 shadow-card">
       <h2 className="m-0 text-[17px] font-semibold">Class diagram <span className="font-normal text-muted">around {focus}</span></h2>
       <div ref={frame} onPointerDownCapture={(e) => void (pointer.current = e.pointerType)} style={height ? { height } : undefined} className={`class-diagram h-[420px] overflow-hidden rounded-xl border border-line sm:h-[520px] ${touch ? 'diagram-touch' : ''}`}>
         <Acts value={acts}>
@@ -273,7 +278,7 @@ export function ClassDiagram({ decls }: { decls: Decl[] }) {
           )}
         </Acts>
       </div>
-      {review.items.length > 0 && <ChangeLegend />}
+      <DiagramCaption id={note} legend={review.items.length > 0} touch={touch} />
       <div aria-live="polite">{selected && <Strip decl={selected} items={itemsUnder(review.items, `/${selected.name}`)} centred={selected.name === focus} onCentre={() => setFocus(selected.name)} />}</div>
       {tip && decls.some((d) => d.name === tip.name) && <Tip id={tipId} decl={decls.find((d) => d.name === tip.name)!} at={tip.at} />}
     </section>

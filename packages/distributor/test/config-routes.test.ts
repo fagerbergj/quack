@@ -398,22 +398,34 @@ test('config routes support ETag/If-Match 412, Idempotency-Key on rotate-key, an
   assert.equal(staleGen.json.code, 'precondition_failed');
   assert.equal(store.getSnapshot().general.defaultPermissions, 'auto');
 
-  // Matching If-Match succeeds on PATCH /config/general and changes the ETag.
-  assert.equal((await api.patch('/config/general', { defaultModel: 'local/qwen', defaultPermissions: 'ask' }, { 'if-match': etag1 })).status, 200);
-  const etag2 = (await api.get('/config')).headers.get('etag')!;
+  // Matching If-Match succeeds on PATCH /config/general and returns the fresh ETag directly.
+  const genRes = await api.patch('/config/general', { defaultModel: 'local/qwen', defaultPermissions: 'ask' }, { 'if-match': etag1 });
+  assert.equal(genRes.status, 200);
+  const etag2 = genRes.headers.get('etag')!;
+  assert.ok(etag2 && etag2.startsWith('W/"'));
   assert.notEqual(etag2, etag1);
+  assert.equal(etag2, (await api.get('/config')).headers.get('etag'));
 
-  // PUT /config/providers/:id rejects stale If-Match (412) and accepts current ETag.
+  // PUT /config/providers/:id rejects stale If-Match (412), accepts etag2 directly, and returns fresh etag3.
   const provBody = { baseUrl: 'https://llm.local/v1', apiKey: { source: 'stored', value: 'sk-local-1234' } };
   assert.equal((await api.put('/config/providers/local', provBody, { 'if-match': etag1 })).status, 412);
   assert.equal(store.getSnapshot().providers.length, 0);
-  assert.equal((await api.put('/config/providers/local', provBody, { 'if-match': etag2 })).status, 200);
-  const etag3 = (await api.get('/config')).headers.get('etag')!;
+  const provRes = await api.put('/config/providers/local', provBody, { 'if-match': etag2 });
+  assert.equal(provRes.status, 200);
+  const etag3 = provRes.headers.get('etag')!;
+  assert.ok(etag3 && etag3.startsWith('W/"'));
+  assert.notEqual(etag3, etag2);
+  assert.equal(etag3, (await api.get('/config')).headers.get('etag'));
 
-  // PATCH /config/extensions/:name rejects stale If-Match (412) and accepts wildcard *.
+  // PATCH /config/extensions/:name rejects stale If-Match (412), accepts etag3 or *, and returns fresh ETag.
   assert.equal((await api.patch('/config/extensions/github', { values: { owner: 'alice' } }, { 'if-match': etag1 })).status, 412);
-  assert.equal((await api.patch('/config/extensions/github', { values: { owner: 'alice' } }, { 'if-match': '*' })).status, 200);
-  assert.notEqual((await api.get('/config')).headers.get('etag'), etag3);
+  const extPatchRes = await api.patch('/config/extensions/github', { values: { owner: 'alice' } }, { 'if-match': etag3 });
+  assert.equal(extPatchRes.status, 200);
+  const etag4 = extPatchRes.headers.get('etag')!;
+  assert.ok(etag4 && etag4.startsWith('W/"'));
+  assert.notEqual(etag4, etag3);
+  assert.equal(etag4, (await api.get('/config')).headers.get('etag'));
+  assert.equal((await api.patch('/config/extensions/github', { values: { owner: 'bob' } }, { 'if-match': '*' })).status, 200);
 
   // Referential integrity on active provider secret DELETE: 409 without force, 200 with ?force=true.
   const sec409 = await api.del<{ code: string }>('/config/secrets/provider:local/apiKey');

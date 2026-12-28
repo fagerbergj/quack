@@ -106,7 +106,7 @@ export function RatesTab({ models, reload, setError, onBack }: { models: Deploym
       <PageHeader title="Model rates" back={{ label: 'Evals', onClick: onBack }} />
       {!models.length ? <EmptyState title="No deployment models configured." /> : isSm ? (
         <Card padding="none" className="overflow-x-auto">
-          <table className="hidden w-full border-collapse text-left text-xs sm:table">
+          <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-line text-muted">
                 <th className="py-2.5 pr-3 pl-4 font-medium">Model</th>

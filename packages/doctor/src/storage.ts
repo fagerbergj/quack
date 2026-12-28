@@ -25,6 +25,7 @@ const DU_MAX_BUFFER = 16 * 1024 * 1024;
 const DU_BATCH_SIZE = 128;
 const DU_CONCURRENCY = 4;
 const STAT_CONCURRENCY = 32;
+const SHALLOW_STAT_CONCURRENCY = 8;
 const RM_CONCURRENCY = 8;
 const RM_BATCH_TIMEOUT_MS = 120_000;
 const SHALLOW_STAT_LIMIT = 128;
@@ -54,14 +55,50 @@ function parseDuOutput(stdout: string): Map<string, number> {
   return out;
 }
 
-function runDuBatch(paths: readonly string[]): Promise<Map<string, number>> {
+const partialMeasureMaps = new WeakSet<Map<string, number>>();
+
+function parseCompletedDuOutput(stdout: string): Map<string, number> {
+  const lastNl = stdout.lastIndexOf('\n');
+  return lastNl >= 0 ? parseDuOutput(stdout.slice(0, lastNl)) : new Map();
+}
+
+export type DuExec = (
+  file: string,
+  args: readonly string[],
+  options: { timeout: number; maxBuffer: number },
+  cb: (err: (Error & { killed?: boolean }) | null, stdout: string) => void,
+) => unknown;
+
+export function runDuBatch(paths: readonly string[], exec: DuExec = execFile as DuExec): Promise<Map<string, number>> {
   return new Promise((res, rej) => {
-    execFile('du', ['-sb', '--', ...paths], { timeout: DU_TIMEOUT_MS, maxBuffer: DU_MAX_BUFFER }, (err, stdout) => {
-      if (err?.killed) return rej(Object.assign(new Error('Storage scan timed out.'), { code: 'ETIMEDOUT', killed: true }));
+    exec('du', ['-sb', '--', ...paths], { timeout: DU_TIMEOUT_MS, maxBuffer: DU_MAX_BUFFER }, (err, stdout) => {
+      if (err?.killed) {
+        const partial = parseCompletedDuOutput(stdout ?? '');
+        if (partial.size > 0) {
+          partialMeasureMaps.add(partial);
+          return res(partial);
+        }
+        return rej(Object.assign(new Error('Storage scan timed out.'), { code: 'ETIMEDOUT', killed: true }));
+      }
       // GNU du exits 1 when a path vanishes mid-scan while still printing the rest.
       res(err && !stdout ? new Map() : parseDuOutput(stdout));
     });
   });
+}
+
+function limitStat(fs: StorageFs, limit: number): StorageFs {
+  let active = 0;
+  const queue: Array<() => void> = [];
+  const boundedStat: StorageFs['stat'] = async (path) => {
+    if (active >= limit) await new Promise<void>((r) => queue.push(r));
+    active++;
+    try { return await fs.stat(path); }
+    finally {
+      active--;
+      queue.shift()?.();
+    }
+  };
+  return { ...fs, stat: boundedStat };
 }
 
 export const nodeStorageFs: StorageFs = {
@@ -86,7 +123,8 @@ export const nodeStorageFs: StorageFs = {
     const chunks: string[][] = [];
     for (let i = 0; i < unique.length; i += DU_BATCH_SIZE) chunks.push(unique.slice(i, i + DU_BATCH_SIZE));
     const out = new Map<string, number>();
-    for (const batch of await mapLimit(chunks, DU_CONCURRENCY, runDuBatch)) {
+    for (const batch of await mapLimit(chunks, DU_CONCURRENCY, (chunk) => runDuBatch(chunk))) {
+      if (partialMeasureMaps.has(batch)) partialMeasureMaps.add(out);
       for (const [k, v] of batch) out.set(k, v);
     }
     return out;
@@ -105,7 +143,8 @@ async function shallowNewestMtimeMs(fs: StorageFs, path: string, prefetchedEntri
   const st = await fs.stat(path);
   if (!st) return 0;
   if (!st.isDirectory) return Math.trunc(st.mtimeMs);
-  const childStats = await Promise.all(selectShallowChildNames(prefetchedEntries ?? await fs.readdir(path)).map((n) => fs.stat(join(path, n))));
+  const childNames = selectShallowChildNames(prefetchedEntries ?? await fs.readdir(path));
+  const childStats = await mapLimit(childNames, SHALLOW_STAT_CONCURRENCY, (n) => fs.stat(join(path, n)));
   return Math.trunc(childStats.reduce((max, c) => (c && c.mtimeMs > max ? c.mtimeMs : max), st.mtimeMs));
 }
 
@@ -126,6 +165,7 @@ async function measureDirSizes(fs: StorageFs, paths: readonly string[]): Promise
     try { measured = await fs.measureDirs(unique); }
     catch (err) { if (isStorageScanTimeout(err)) throw err; }
   }
+  if (partialMeasureMaps.has(measured)) return measured;
   for (const p of unique) if (!measured.has(p)) measured.set(p, await measureTreeBytes(fs, p));
   return measured;
 }
@@ -218,7 +258,7 @@ export async function scanStorage(opts: {
   dataDir?: string; fs?: StorageFs; activeSessionKeys: readonly string[]; staleDays: number; nowMs: number; reclaimableOnly?: boolean;
 }): Promise<StorageBreakdown> {
   if (!opts.dataDir) return { totalBytes: 0, evalSessionsBytes: 0, staleWorkdirBytes: 0, otherReclaimableBytes: 0, reclaimableBytes: 0, targets: [] };
-  const fs = opts.fs ?? nodeStorageFs;
+  const fs = limitStat(opts.fs ?? nodeStorageFs, STAT_CONCURRENCY);
   const activeHashes = new Set(opts.activeSessionKeys.map(sessionDirHash));
   const cutoffMs = opts.nowMs - opts.staleDays * 86_400_000;
   const reclaimableOnly = opts.reclaimableOnly === true;
@@ -299,7 +339,8 @@ export function createCleanupManager(opts: { dataDir?: string; fs?: StorageFs; n
       resolved.push({ target, absPath: check.absPath });
     }
     // Shallow mtime guard paired with per-chunk active-session checks keeps confirm fast without re-running du.
-    const mtimes = await mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(fs, absPath));
+    const boundedFs = limitStat(fs, STAT_CONCURRENCY);
+    const mtimes = await mapLimit(resolved, STAT_CONCURRENCY, ({ absPath }) => shallowNewestMtimeMs(boundedFs, absPath));
     for (let i = 0; i < resolved.length; i++) {
       const { target } = resolved[i]!;
       const expected = entry.fingerprints.get(target.id);

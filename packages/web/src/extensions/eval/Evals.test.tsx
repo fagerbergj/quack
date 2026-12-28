@@ -236,7 +236,9 @@ describe('Evals', () => {
     openMenuItem('Eval actions', 'New run');
     fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'no-slash' } });
     fireEvent.click(screen.getByRole('button', { name: 'Start run' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent('provider/model');
+    const errAlert = await screen.findByRole('alert');
+    expect(errAlert).toHaveTextContent('provider/model');
+    expect(errAlert).not.toHaveTextContent('local/qwen');
     expect(fetchMock.mock.calls.some(([u, init]) => u === 'apps/eval/runs' && init?.method === 'POST')).toBe(false);
 
     fireEvent.change(screen.getByLabelText(/Judge model/), { target: { value: 'local/qwen' } });
@@ -483,8 +485,8 @@ describe('Evals', () => {
     openMenuItem('Eval actions', 'Model rates');
     expect(await screen.findByText('local/qwen')).toBeInTheDocument();
     const table = screen.getByRole('table');
-    expect(table.className).toContain('hidden');
-    expect(table.className).toContain('sm:table');
+    expect(table.className).not.toContain('hidden');
+    expect(table.className).not.toContain('sm:table');
     expect(screen.getByText('$0.15')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('In $/1M'), { target: { value: '100' } });
     expect(screen.getByText('$10.05')).toBeInTheDocument();
@@ -650,5 +652,24 @@ describe('Evals', () => {
     await openComparisonReport();
     await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u) === 'apps/eval/comparisons/cmp1/agreement')).toBe(true));
     expect(screen.queryByRole('region', { name: 'Human-LLM agreement' })).toBeNull();
+  });
+
+  test('ComparisonView renders each warning in its own readable StatusStrip instead of joining with em dashes', async () => {
+    routes['POST /apps/eval/comparisons'] = {
+      ...REPORT,
+      warnings: [
+        { code: 'git-sha-change', message: 'Code revision changed between baseline and candidate' },
+        { code: 'dataset-version-change', message: 'Dataset version changed from v1 to v2' },
+      ],
+    };
+    const region = await openComparisonReport();
+    const statuses = within(region).getAllByRole('status');
+    expect(statuses.map((el) => el.textContent)).toEqual([
+      'Code revision changed between baseline and candidate',
+      'Dataset version changed from v1 to v2',
+    ]);
+    expect(region).not.toHaveTextContent(' — ');
+    expect(within(region).getByTitle('Code revision changed between baseline and candidate')).toBeInTheDocument();
+    expect(within(region).getByTitle('Dataset version changed from v1 to v2')).toBeInTheDocument();
   });
 });

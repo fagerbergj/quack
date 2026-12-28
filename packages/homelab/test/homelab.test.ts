@@ -505,7 +505,7 @@ describe('@quack/homelab', () => {
     assert.equal(events.some((e) => e.type === 'homelab.updates.available'), true);
     const checkCalls = calls.filter((c) => c.path === '/write/CheckStackForUpdate');
     assert.equal(checkCalls.length, 2);
-    assert.equal(checkCalls.every((c) => c.body.skip_auto_update === undefined), true);
+    assert.equal(checkCalls.every((c) => c.body.skip_auto_update === true), true);
 
     const backupRes = await app.invokeAction!('backup_db', {}, { trust: 'private' });
     assert.equal(backupRes.ok, true);
@@ -764,6 +764,80 @@ describe('@quack/homelab', () => {
     assert.equal(timeoutBody.timedOut, true);
     assert.deepEqual(timeoutSleeps, [2_000, 2_000, 2_000]);
     assert.equal(timeoutHarness.events.some((e) => e.type === 'homelab.stack.deployed' && e.data.timedOut === true && e.data.success === false), true);
+  });
+
+  it('retries transient GetUpdate errors in waitForUpdate, propagates 4xx immediately, and omits unmatched containers', async () => {
+    let clock = 1_700_000_000_000;
+    const retrySleeps: number[] = [];
+    let attempt = 0;
+    const retryHarness = makeHarness({
+      now: () => clock,
+      sleep: async (ms) => { retrySleeps.push(ms); clock += ms; },
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 10_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-transient' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': (body) => {
+          attempt += 1;
+          if (attempt === 1) return jsonRes({ error: 'temporary gateway error' }, 502);
+          if (attempt === 2) return Promise.reject(new Error('ECONNRESET'));
+          return jsonRes({ _id: { $oid: String(body.id) }, operation: 'DeployStack', status: 'Complete', success: true });
+        },
+        // Return only an unrelated container in the project so refreshDeployedContainers omits `containers`.
+        '/read/ListContainers': () => jsonRes([
+          {
+            server_id: 'srv-1',
+            server_name: 'jason-server',
+            name: 'sonarr',
+            id: 'cid-unrelated',
+            image: 'lscr.io/linuxserver/sonarr:latest',
+            state: 'running',
+            status: 'Up 2 days',
+            compose_project: 'arr-proj',
+          },
+        ]),
+      },
+    });
+    const retryRes = await retryHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(retryRes.isError, false);
+    const retryBody = JSON.parse(retryRes.text) as { status: string; success: boolean; timedOut?: boolean; containers?: unknown };
+    assert.deepEqual([retryBody.status, retryBody.success, retryBody.timedOut, retryBody.containers], ['Complete', true, undefined, undefined]);
+    assert.deepEqual(retrySleeps, [2_000, 2_000, 2_000]);
+
+    // Persistent transient errors time out cleanly instead of throwing.
+    const persistSleeps: number[] = [];
+    const persistHarness = makeHarness({
+      now: () => clock,
+      sleep: async (ms) => { persistSleeps.push(ms); clock += ms; },
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 4_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-persist-502' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': () => jsonRes({ error: 'komodo restarting' }, 503),
+      },
+    });
+    const persistRes = await persistHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(persistRes.isError, false);
+    const persistBody = JSON.parse(persistRes.text) as { status: string; success: boolean; timedOut?: boolean };
+    assert.deepEqual([persistBody.status, persistBody.success, persistBody.timedOut], ['InProgress', false, true]);
+    assert.deepEqual(persistSleeps, [2_000, 2_000]);
+
+    // Non-transient 4xx errors propagate immediately on the first poll without further retries.
+    const fourXxSleeps: number[] = [];
+    const fourXxHarness = makeHarness({
+      now: () => clock,
+      sleep: async (ms) => { fourXxSleeps.push(ms); clock += ms; },
+      updatePollIntervalMs: 2_000,
+      updateTimeoutMs: 10_000,
+      overrides: {
+        '/execute/DeployStack': () => jsonRes({ _id: { $oid: 'upd-404' }, operation: 'DeployStack', status: 'InProgress', success: false }),
+        '/read/GetUpdate': () => jsonRes({ error: 'update not found' }, 404),
+      },
+    });
+    const fourXxRes = await fourXxHarness.mcp.callTool('homelab_apply_safe_update', { stack: 'arr', services: ['radarr'] });
+    assert.equal(fourXxRes.isError, true);
+    assert.match(fourXxRes.text, /update not found/);
+    assert.deepEqual(fourXxSleeps, [2_000]);
   });
 
   it('returns accurate 400, 404, 405, 422, and 502 error responses', async () => {

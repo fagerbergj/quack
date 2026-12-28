@@ -4,7 +4,7 @@ import { plural } from '../../format.ts';
 import { StatusMark, type Mark } from '../../StatusIcon.tsx';
 import { Badge, EmptyState, ListCard, MenuDivider, MenuItem, SearchBar } from '../../ui/index.ts';
 import type { HomelabStack } from './api.ts';
-import { HomelabListRow, LayersIcon, stateTone, useConfirmAction } from './formatters.tsx';
+import { HomelabListRow, LayersIcon, stateTone, useConfirmAction, WARN_STATES } from './formatters.tsx';
 
 type PendingStackAction = {
   stack: HomelabStack;
@@ -26,9 +26,10 @@ function stackSubtitle(stack: HomelabStack): string {
 }
 
 function stackMark(state: string): { mark: Mark; label: string } {
-  const s = state.toLowerCase();
+  const s = state.trim().toLowerCase();
   if (s === 'running') return { mark: 'ok', label: 'Running' };
   if (s === 'stopped' || s === 'down' || s === 'paused' || s === 'created') return { mark: 'draft', label: state };
+  if (WARN_STATES.has(s)) return { mark: 'need', label: state };
   return { mark: 'bad', label: state };
 }
 

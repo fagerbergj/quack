@@ -1,11 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonRes } from '../../test-harness.ts';
 import type { CleanupPreview, DoctorReportData, HealthSnapshot, Signal } from './api.ts';
 import { DoctorCard } from './DoctorCard.tsx';
 import { DoctorPage } from './DoctorPage.tsx';
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 const nowIso = (deltaMs = 0) => new Date(Date.now() + deltaMs).toISOString();
 
@@ -199,11 +199,52 @@ describe('DoctorPage', () => {
     resolvePreview(jsonRes({ id: 'cln_big', checkId: 'runtime.disk', expiresAt: nowIso(600_000), totalBytes: 12_000_000_000, targets: manyTargets }));
 
     await waitFor(() => expect(within(modal).getByText(/Completed eval sessions/)).toBeInTheDocument());
+    expect(within(modal).getByText('Old files safe to remove — active sessions are untouched.')).toBeInTheDocument();
     expect(within(modal).getByText(/Stale session workspaces/)).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('checkbox', { name: /Stale session workspaces/ }));
+    expect(within(modal).getByText('None selected')).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('button', { name: 'Continue' }));
     expect(within(modal).getByText('Delete 10 items?')).toBeInTheDocument();
     fireEvent.click(within(modal).getByRole('button', { name: /Delete selected/ }));
     await waitFor(() => expect(confirmedTargetIds).toEqual([manyTargets.slice(0, 10).map((t) => t.id)]));
+  });
+
+  it('retries multiple startup 503 responses with backoff and surfaces an error after exhausting retries', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let statusCalls = 0;
+    stubDoctor((url) => {
+      if (url.includes('apps/doctor/status')) {
+        statusCalls += 1;
+        return statusCalls <= 2 ? jsonRes({ error: 'starting' }, 503) : jsonRes(SAMPLE_SNAPSHOT);
+      }
+      return jsonRes({}, 404);
+    });
+
+    const first = render(<DoctorPage />);
+    expect(screen.getByText('Checking…')).toBeInTheDocument();
+    await act(async () => { await Promise.resolve(); });
+    expect(statusCalls).toBe(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(statusCalls).toBe(2);
+    expect(screen.getByText('Checking…')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(statusCalls).toBe(3);
+    expect(screen.getByText('Unhealthy')).toBeInTheDocument();
+    first.unmount();
+
+    let always503Calls = 0;
+    stubDoctor((url) => {
+      if (url.includes('apps/doctor/status')) { always503Calls += 1; return jsonRes({ error: 'starting' }, 503); }
+      return jsonRes({}, 404);
+    });
+    render(<DoctorPage />);
+    await act(async () => { await Promise.resolve(); });
+    for (const ms of [1000, 2000, 3000, 4000, 5000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    }
+    expect(always503Calls).toBe(6);
+    expect(screen.getByRole('alert')).toHaveTextContent(/still starting up/i);
+    expect(screen.getByText('Not checked')).toBeInTheDocument();
+    expect(screen.queryByText('Checking…')).toBeNull();
   });
 });

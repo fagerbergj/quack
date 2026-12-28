@@ -12,6 +12,7 @@ export type NewsAppOverrides = {
   dispatchRun?: DispatchRunFn;
   now?: () => number;
   principalOf?: (req: IncomingMessage) => string | undefined;
+  staleRunMs?: number;
 };
 
 export function newsSettingsProblems(raw: unknown): string[] {
@@ -83,6 +84,7 @@ export function createNewsApp(
     dispatchRun: overrides.dispatchRun ?? createSessionDispatcher(ctx.distributorUrl, ctx.fetch),
     emit: ctx.emit,
     now,
+    staleRunMs: overrides.staleRunMs,
   });
 
   const defaultPrincipal = 'tailnet';

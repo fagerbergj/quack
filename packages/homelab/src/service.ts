@@ -266,7 +266,7 @@ export function createHomelabService(deps: HomelabServiceDeps): HomelabService {
       });
       if (!projectContainers.length) return undefined;
       const matched = projectContainers.filter((c) => services.some((s) => matchesDeployedService(c.name, s, project)));
-      return matched.length ? matched : projectContainers;
+      return matched.length ? matched : undefined;
     } catch {
       return undefined;
     }

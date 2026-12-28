@@ -23,6 +23,12 @@ function parseDockerProbeDetail(code: number, body: string): string {
 function defaultDockerPing(rawHost: string, now: () => number): Promise<{ ok: boolean; latencyMs: number; detail: string }> {
   const t0 = now();
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: { ok: boolean; latencyMs: number; detail: string }) => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
     const opts = rawHost.startsWith('tcp://') || rawHost.startsWith('http://')
       ? (() => {
         const u = new URL(rawHost.replace(/^tcp:/, 'http:'));
@@ -39,14 +45,18 @@ function defaultDockerPing(rawHost: string, now: () => number): Promise<{ ok: bo
           total += chunk.length;
         }
       });
+      res.on('error', (err) => finish({ ok: false, latencyMs: Math.max(0, now() - t0), detail: err.message.slice(0, 120) }));
+      res.on('close', () => {
+        if (!res.complete) finish({ ok: false, latencyMs: Math.max(0, now() - t0), detail: 'Response stream closed prematurely' });
+      });
       res.on('end', () => {
         const ok = code >= 200 && code < 300;
         const body = total <= MAX_DOCKER_PROBE_BYTES ? Buffer.concat(chunks).toString('utf8') : '';
-        resolve({ ok, latencyMs: Math.max(0, now() - t0), detail: parseDockerProbeDetail(code, body) });
+        finish({ ok, latencyMs: Math.max(0, now() - t0), detail: parseDockerProbeDetail(code, body) });
       });
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', (err) => resolve({ ok: false, latencyMs: Math.max(0, now() - t0), detail: err.message.slice(0, 120) }));
+    req.on('error', (err) => finish({ ok: false, latencyMs: Math.max(0, now() - t0), detail: err.message.slice(0, 120) }));
     req.end();
   });
 }

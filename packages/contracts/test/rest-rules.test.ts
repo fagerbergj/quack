@@ -101,10 +101,12 @@ test('quack-nullable-enum-includes-null flags nullable type arrays whose enum om
     const problem = d.components.schemas.Problem as { properties: Record<string, Obj> };
     problem.properties.state = { type: ['string', 'null'], enum: ['open', 'closed'] };
     problem.properties.stringNull = { type: ['string', 'null'], enum: ['open', 'null'] };
+    problem.properties.onlyNull = { type: 'null', enum: ['none'] };
     route(d).parameters = [{ name: 'filter', in: 'query', schema: { type: ['string', 'null'], enum: ['active'] } }];
   });
   const found = await byCode(bad, 'quack-nullable-enum-includes-null');
   assert.deepEqual(found.map((f) => f.path).sort(), [
+    '/components/schemas/Problem/properties/onlyNull/enum',
     '/components/schemas/Problem/properties/state/enum',
     '/components/schemas/Problem/properties/stringNull/enum',
     '/paths/~1apps~1sleeper~1schedule/get/parameters/0/schema/enum',
@@ -113,6 +115,7 @@ test('quack-nullable-enum-includes-null flags nullable type arrays whose enum om
   const clean = mutated((d) => {
     const problem = d.components.schemas.Problem as { properties: Record<string, Obj> };
     problem.properties.state = { type: ['string', 'null'], enum: ['open', 'closed', null] };
+    problem.properties.onlyNullValid = { type: 'null', enum: [null] };
     problem.properties.nonNullable = { type: 'string', enum: ['open', 'closed'] };
     problem.properties.multiNonNull = { type: ['string', 'integer'], enum: ['open', 1] };
     problem.properties.noEnum = { type: ['string', 'null'] };
@@ -142,16 +145,44 @@ test('quack-allof-additional-properties flags allOf combined with additionalProp
     d.components.schemas.Transitive = { allOf: [{ $ref: '#/components/schemas/Mid' }], additionalProperties: false };
     d.components.schemas.RequiredOnly = { allOf: [{ type: 'object', required: ['secret'] }], additionalProperties: false };
     d.components.schemas.Cyclic = { allOf: [{ $ref: '#/components/schemas/Cyclic' }, { $ref: '#/components/schemas/Problem' }], additionalProperties: false };
+    const THEN = 'then' as const;
+    d.components.schemas.ConditionalThen = {
+      type: 'object',
+      properties: { kind: { type: 'string' } },
+      allOf: [{ if: { properties: { kind: { const: 'a' } } }, [THEN]: { properties: { extraA: { type: 'string' } } } }],
+      additionalProperties: false,
+    };
+    d.components.schemas.ConditionalElse = {
+      type: 'object',
+      properties: { kind: { type: 'string' } },
+      allOf: [{ if: { properties: { kind: { const: 'a' } } }, else: { required: ['fallback'] } }],
+      additionalProperties: false,
+    };
+    d.components.schemas['My Base/1'] = { type: 'object', properties: { encodedProp: { type: 'string' } } };
+    d.components.schemas.EncodedRef = { allOf: [{ $ref: '#/components/schemas/My%20Base~11' }], additionalProperties: false };
+    d.components.schemas.MalformedRef = { allOf: [{ $ref: '#/components/schemas/Bad%ZZ' }], additionalProperties: false };
   });
   const found = await byCode(bad, 'quack-allof-additional-properties');
   assert.deepEqual(found.map((f) => f.path).sort(), [
+    '/components/schemas/ConditionalElse/additionalProperties',
+    '/components/schemas/ConditionalThen/additionalProperties',
     '/components/schemas/Cyclic/additionalProperties',
+    '/components/schemas/EncodedRef/additionalProperties',
     '/components/schemas/InlineAllOf/additionalProperties',
     '/components/schemas/RefOnly/additionalProperties',
     '/components/schemas/RefPlusSibling/additionalProperties',
     '/components/schemas/RequiredOnly/additionalProperties',
     '/components/schemas/Transitive/additionalProperties',
   ]);
+
+  const oas30 = mutated((d) => {
+    d.openapi = '3.0.3';
+    d.components.schemas.RefOnly = {
+      allOf: [{ $ref: '#/components/schemas/Problem' }],
+      additionalProperties: false,
+    };
+  });
+  assert.deepEqual(await byCode(oas30, 'quack-allof-additional-properties'), []);
 });
 
 test('quack-allof-additional-properties allows unevaluatedProperties, re-declared properties, patternProperties, and constraint-only allOf', async () => {

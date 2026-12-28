@@ -458,6 +458,33 @@ describe('Memory page', () => {
     for (const b of [artBtn!, sessBtn!, toolBtn!]) expect(b).toHaveAttribute('aria-pressed', 'false');
     expect(screen.getByRole('link', { name: 'Tool log' })).toBeInTheDocument();
   });
+
+  test('raises session fetch limit to 200 for multi-scope filters and shows chunk count visibly for undated sessions', async () => {
+    const allSessions = [
+      ...Array.from({ length: 50 }, (_, i) => makeSession(`s:tool-${i}`, { title: `Tool ${i}`, sourceKinds: ['tool_result'], artifactKinds: [] })),
+      makeSession('s:late-art', { title: 'Deep archived report', date: '', chunks: 7, sourceKinds: ['artifact'], artifactKinds: ['research.report'] }),
+    ];
+    const api = createMockServer({
+      sessions: (p) => {
+        const limit = Number(p.get('limit') ?? 50);
+        const k = p.get('sourceKind');
+        const matching = k ? allSessions.filter((s) => s.sourceKinds.includes(k as 'artifact' | 'session' | 'tool_result')) : allSessions;
+        return matching.slice(0, limit);
+      },
+    });
+    render(<Memory rows={undefined} />);
+    await screen.findByRole('link', { name: 'Tool 0' });
+    expect(screen.queryByRole('link', { name: 'Deep archived report' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Filter memory' }));
+    const scopeGroup = screen.getByRole('group', { name: 'Archive scope' });
+    fireEvent.click(within(scopeGroup).getByRole('button', { name: 'Artifacts' }));
+    fireEvent.click(within(scopeGroup).getByRole('button', { name: 'Sessions' }));
+
+    const reportLink = await screen.findByRole('link', { name: 'Deep archived report' });
+    expect(within(reportLink.closest('li')!).getByText('7 chunks')).toBeInTheDocument();
+    expect(api.calls.some((c) => c.method === 'GET' && c.url.includes('apps/memory/sessions') && c.url.includes('limit=200'))).toBe(true);
+  });
 });
 
 describe('memory extension transcript step labels', () => {

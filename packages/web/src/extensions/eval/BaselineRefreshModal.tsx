@@ -7,8 +7,10 @@ import {
   type BaselineRefreshJob, type Dataset, type DeploymentModelRow, type EvalRun, type EvalSuite,
 } from './api.ts';
 
+const DECISION_APIS = new Set(['systemone', 'openai-decisions', 'llama-cpp-classify', 'pi-decision']);
+
 const isCandidateModel = (m: DeploymentModelRow) =>
-  m.provider !== 'clef' && m.api !== 'systemone' && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId);
+  m.provider !== 'clef' && !(m.api && DECISION_APIS.has(m.api)) && !/^(clef\b|.*(embed|asr|diariz|whisper|transcrib))/i.test(m.modelId);
 
 const suiteLatestVersion = (suite: EvalSuite, datasets: Dataset[]) =>
   Math.max(1, datasets.find((d) => d.id === suite.datasetId)?.latestVersion ?? (typeof suite.datasetVersion === 'number' ? suite.datasetVersion : 1));

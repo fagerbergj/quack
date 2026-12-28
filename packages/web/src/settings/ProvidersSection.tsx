@@ -118,10 +118,23 @@ export function ProviderIdentityFields({ id, name, baseUrl, idDisabled = false, 
   );
 }
 
+function ProviderCapabilityWarnings({ models }: { models: ProviderTestResult['models'] }) {
+  const noTools = models.filter((m) => m.toolsSupported === false).length;
+  const missingCtx = models.filter((m) => !m.contextWindow).length;
+  return (
+    <>
+      {noTools > 0 && (
+        <StatusStrip tone="warning" message={`${noTools} discovered ${noTools === 1 ? 'model does' : 'models do'} not report tool calling support.`} />
+      )}
+      {missingCtx > 0 && (
+        <StatusStrip tone="warning" message={`${missingCtx} discovered ${missingCtx === 1 ? 'model did' : 'models did'} not report a context window size.`} />
+      )}
+    </>
+  );
+}
+
 /** Shared connection test result strip showing latency, model count, and capability notes. */
 export function ProviderTestBanner({ result, onImportModels }: { result: ProviderTestResult; onImportModels?: () => void }) {
-  const noTools = result.models.filter((m) => m.toolsSupported === false);
-  const missingCtx = result.models.filter((m) => !m.contextWindow);
   const count = result.models.length;
   return (
     <div className="flex flex-col gap-1.5">
@@ -132,28 +145,18 @@ export function ProviderTestBanner({ result, onImportModels }: { result: Provide
             <span className="font-semibold text-ink" title={`${result.latencyMs} ms`}>
               {result.ok ? 'Connected' : 'Connection failed'}
             </span>
-            {result.ok && count > 0 ? (
+            {result.ok && count > 0 && (
               <span className="truncate text-muted tabular-nums">{plural(count, 'model')} discovered</span>
-            ) : result.detail ? (
-              <span className="truncate text-muted">{result.detail}</span>
-            ) : null}
+            )}
           </span>
         )}
         actionLabel={result.ok && count > 0 && onImportModels ? `Import ${count} discovered models` : undefined}
         onAction={onImportModels}
       />
-      {result.ok && noTools.length > 0 && (
-        <StatusStrip
-          tone="warning"
-          message={`${noTools.length} discovered ${noTools.length === 1 ? 'model does' : 'models do'} not report tool calling support.`}
-        />
+      {result.detail && (!result.ok || count === 0) && (
+        <p className="m-0 px-1 text-xs text-muted [overflow-wrap:anywhere]">{result.detail}</p>
       )}
-      {result.ok && missingCtx.length > 0 && (
-        <StatusStrip
-          tone="warning"
-          message={`${missingCtx.length} discovered ${missingCtx.length === 1 ? 'model did' : 'models did'} not report a context window size.`}
-        />
-      )}
+      {result.ok && <ProviderCapabilityWarnings models={result.models} />}
     </div>
   );
 }
@@ -331,6 +334,55 @@ function ProviderEditor({ provider, isNew, highlightField, onCancel, onSaved }: 
   );
 }
 
+function ProviderRow({ provider: p, isOpen, highlightField, onToggle, onDelete, onSaved }: {
+  provider: ProviderConfigView; isOpen: boolean; highlightField?: string;
+  onToggle: () => void; onDelete: () => void; onSaved: (next: ConfigSnapshot) => void;
+}) {
+  const keyInfo = secretRefBadge(p.apiKey, 'No API key');
+  const externalKey = p.apiKey && p.apiKey.source !== 'stored' ? p.apiKey : undefined;
+  const unresolvedKey = Boolean(externalKey && !externalKey.resolved);
+  const fieldPrefix = `providers.${p.id}`;
+  const protoTip = `${p.id} (${resolvedApis(p).map((proto) => API_LABELS[proto]).join(', ')})`;
+  return (
+    <li data-field-key={fieldPrefix} className={highlightField?.startsWith(fieldPrefix) ? 'ring-2 ring-accent/60' : undefined}>
+      <div className="flex items-center gap-1 px-3 py-2 sm:px-4">
+        <button
+          type="button"
+          aria-expanded={isOpen}
+          onClick={onToggle}
+          className="focus-ring flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] border-0 bg-transparent px-1 py-1 text-left transition hover:bg-soft/60"
+        >
+          <IconTile tone={unresolvedKey ? 'warning' : 'accent'}><ProviderIcon /></IconTile>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span className="truncate text-[14.5px] font-semibold text-ink" title={protoTip}>{p.name}</span>
+            <span className="truncate font-mono text-xs text-muted">{p.baseUrl}</span>
+          </span>
+          <span className="flex flex-none items-center gap-2">
+            <span className="hidden text-xs text-muted tabular-nums sm:inline">{plural(Object.keys(p.models).length, 'model')}</span>
+            {externalKey && (
+              <span className="inline-flex max-w-36 items-center gap-1.5 text-xs sm:max-w-48">
+                <StatusMark mark={unresolvedKey ? 'need' : 'ok'} label={unresolvedKey ? `${keyInfo.text} (missing)` : `${keyInfo.text} (resolved)`} />
+                <span className={`truncate font-mono ${unresolvedKey ? 'text-warning' : 'text-muted'}`}>{keyInfo.text}</span>
+              </span>
+            )}
+            <span aria-hidden="true" className={`text-[18px] leading-none text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`}>›</span>
+          </span>
+        </button>
+        <ActionMenu label={`Actions for ${p.name}`}>
+          <MenuItem onSelect={onToggle}>{isOpen ? 'Close' : 'Configure'}</MenuItem>
+          <MenuDivider />
+          <MenuItem tone="danger" onSelect={onDelete}>Remove</MenuItem>
+        </ActionMenu>
+      </div>
+      {isOpen && (
+        <div className="border-t border-line px-4 pt-3 pb-4">
+          <ProviderEditor provider={p} isNew={false} highlightField={highlightField} onCancel={onToggle} onSaved={onSaved} />
+        </div>
+      )}
+    </li>
+  );
+}
+
 export function ProvidersSection({ snapshot, focusedProvider, highlightField, onSnapshot }: {
   snapshot: ConfigSnapshot; focusedProvider?: string; highlightField?: string; onSnapshot: (next: ConfigSnapshot) => void;
 }) {
@@ -376,42 +428,16 @@ export function ProvidersSection({ snapshot, focusedProvider, highlightField, on
           <ListCard>
             {snapshot.providers.map((p) => {
               const isOpen = activeExpanded === p.id;
-              const keyInfo = secretRefBadge(p.apiKey, 'No API key');
-              const unresolvedKey = Boolean(p.apiKey && p.apiKey.source !== 'stored' && !p.apiKey.resolved);
-              const fieldPrefix = `providers.${p.id}`;
-              const protoTip = `${p.id} (${resolvedApis(p).map((proto) => API_LABELS[proto]).join(', ')})`;
               return (
-                <li key={p.id} data-field-key={fieldPrefix} className={highlightField?.startsWith(fieldPrefix) ? 'ring-2 ring-accent/60' : undefined}>
-                  <div className="flex items-center gap-1 px-3 py-2 sm:px-4">
-                    <button
-                      type="button"
-                      aria-expanded={isOpen}
-                      onClick={() => setExpandedId(isOpen ? null : p.id)}
-                      className="focus-ring flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] border-0 bg-transparent px-1 py-1 text-left transition hover:bg-soft/60"
-                    >
-                      <IconTile tone={unresolvedKey ? 'warning' : 'accent'}><ProviderIcon /></IconTile>
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="truncate text-[14.5px] font-semibold text-ink" title={protoTip}>{p.name}</span>
-                        <span className="truncate font-mono text-xs text-muted">{p.baseUrl}</span>
-                      </span>
-                      <span className="flex flex-none items-center gap-2">
-                        <span className="hidden text-xs text-muted tabular-nums sm:inline">{plural(Object.keys(p.models).length, 'model')}</span>
-                        {unresolvedKey && <StatusMark mark="need" label={keyInfo.text} />}
-                        <span aria-hidden="true" className={`text-[18px] leading-none text-muted transition-transform ${isOpen ? 'rotate-90' : ''}`}>›</span>
-                      </span>
-                    </button>
-                    <ActionMenu label={`Actions for ${p.name}`}>
-                      <MenuItem onSelect={() => setExpandedId(isOpen ? null : p.id)}>{isOpen ? 'Close' : 'Configure'}</MenuItem>
-                      <MenuDivider />
-                      <MenuItem tone="danger" onSelect={() => setConfirmDelete(p)}>Remove</MenuItem>
-                    </ActionMenu>
-                  </div>
-                  {isOpen && (
-                    <div className="border-t border-line px-4 pt-3 pb-4">
-                      <ProviderEditor provider={p} isNew={false} highlightField={highlightField} onCancel={() => setExpandedId(null)} onSaved={(next) => { onSnapshot(next); setNotice(`Saved provider ${p.name}.`); }} />
-                    </div>
-                  )}
-                </li>
+                <ProviderRow
+                  key={p.id}
+                  provider={p}
+                  isOpen={isOpen}
+                  highlightField={highlightField}
+                  onToggle={() => setExpandedId(isOpen ? null : p.id)}
+                  onDelete={() => setConfirmDelete(p)}
+                  onSaved={(next) => { onSnapshot(next); setNotice(`Saved provider ${p.name}.`); }}
+                />
               );
             })}
           </ListCard>

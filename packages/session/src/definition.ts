@@ -503,7 +503,15 @@ function buildOneProvider(id: string, p: ProviderConfig) {
 }
 
 export function buildModels(deployment: DeploymentConfig, env?: NodeJS.ProcessEnv): MutableModels {
-  const models = createModels(env ? { authContext: { env: async (name) => env[name], fileExists: async () => false } } : undefined);
+  const models = createModels(env ? {
+    authContext: {
+      env: async (name) => {
+        const value = env[name];
+        return value?.trim() ? value : undefined;
+      },
+      fileExists: async () => false,
+    },
+  } : undefined);
   for (const [id, p] of Object.entries(deployment.providers)) models.setProvider(buildOneProvider(id, p));
   return models;
 }

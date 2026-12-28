@@ -220,7 +220,7 @@ export function createHomelabApp(
   async function invokeAction(name: string): Promise<TriggerActionResult> {
     try {
       if (name === 'check_updates') {
-        const result = await service.checkAllUpdates({ skipAutoUpdate: false });
+        const result = await service.checkAllUpdates({ skipAutoUpdate: true });
         return { ok: true, status: 200, data: result as unknown as Record<string, unknown> };
       }
       if (name === 'backup_db') {

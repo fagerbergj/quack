@@ -98,6 +98,7 @@ function ContainerRow({ container, busy, onOpenLogs, onConfirmAction }: {
       menuLabel={`Actions for ${container.name}`}
       trailing={(
         <>
+          {running && cpu && <span className="hidden w-12 text-right text-muted sm:inline-block">{cpu}</span>}
           {running && mem && <span className="hidden w-18 text-right text-muted sm:inline-block">{mem}</span>}
           <StatusMark mark={status.mark} label={status.label} />
         </>

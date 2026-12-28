@@ -113,13 +113,20 @@ function EmailRowMeta({ time, account }: { time: string; account: string }) {
   return null;
 }
 
-function EmailTrashDialog({ sender, subject, busy, onCancel, onConfirm }: {
-  sender: string; subject: string; busy: boolean; onCancel: () => void; onConfirm: () => void;
+function EmailTrashDialog({ sender, subject, busy, error, onCancel, onConfirm }: {
+  sender: string; subject: string; busy: boolean; error: string; onCancel: () => void; onConfirm: () => void;
 }) {
   return (
     <ConfirmDialog
       title="Move email to Trash?"
-      message={subject ? `"${subject}" from ${sender} will be moved to Trash.` : `This message from ${sender} will be moved to Trash.`}
+      message={(
+        <div className="flex flex-col gap-2">
+          <p className="m-0 leading-relaxed">
+            {subject ? `"${subject}" from ${sender} will be moved to Trash.` : `This message from ${sender} will be moved to Trash.`}
+          </p>
+          {error && <Alert tone="danger" className="py-1.5 text-xs">{error}</Alert>}
+        </div>
+      )}
       confirmLabel={busy ? 'Trashing…' : 'Confirm trash'}
       danger
       busy={busy}
@@ -129,6 +136,20 @@ function EmailTrashDialog({ sender, subject, busy, onCancel, onConfirm }: {
   );
 }
 
+function parseEmailProps(props: Record<string, unknown>) {
+  return {
+    sender: strProp(props.sender) || 'Unknown sender',
+    subject: strProp(props.subject),
+    summary: strProp(props.summary),
+    account: strProp(props.account),
+    threadId: strProp(props.threadId),
+    badge: strProp(props.badge),
+    tone: asTone(props.tone),
+    replyPrompt: strProp(props.replyPrompt),
+    replyLabel: strProp(props.replyLabel) || 'Draft reply',
+  };
+}
+
 function EmailRowView({ props }: { props: Record<string, unknown> }) {
   const dispatch = useContext(A2uiActionContext);
   const [triage, setTriage] = useState<TriageState>('idle');
@@ -136,16 +157,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
   const [confirmTrash, setConfirmTrash] = useState(false);
   const [sentReply, setSentReply] = useState(false);
   const [err, setErr] = useState('');
-
-  const sender = strProp(props.sender) || 'Unknown sender';
-  const subject = strProp(props.subject);
-  const summary = strProp(props.summary);
-  const account = strProp(props.account);
-  const threadId = strProp(props.threadId);
-  const badge = strProp(props.badge);
-  const tone = asTone(props.tone);
-  const replyPrompt = strProp(props.replyPrompt);
-  const replyLabel = strProp(props.replyLabel) || 'Draft reply';
+  const { sender, subject, summary, account, threadId, badge, tone, replyPrompt, replyLabel } = parseEmailProps(props);
 
   const run = async (key: string, actionName: string, ctx: Record<string, unknown>, nextState?: TriageState) => {
     setErr('');
@@ -184,7 +196,7 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
             busy={busy}
             onArchive={() => void run('archive', 'gmail_archive', { account, threadId }, 'archived')}
             onMarkRead={() => void run('read', 'gmail_mark_read', { account, threadId }, 'read')}
-            onRequestTrash={() => setConfirmTrash(true)}
+            onRequestTrash={() => { setErr(''); setConfirmTrash(true); }}
           />
         </div>
       </div>
@@ -195,13 +207,14 @@ function EmailRowView({ props }: { props: Record<string, unknown> }) {
           </Button>
         </div>
       )}
-      {err && <Alert tone="danger" className="py-1.5 text-xs">{err}</Alert>}
+      {err && !confirmTrash && <Alert tone="danger" className="py-1.5 text-xs">{err}</Alert>}
       {confirmTrash && (
         <EmailTrashDialog
           sender={sender}
           subject={subject}
           busy={busy === 'trash'}
-          onCancel={() => setConfirmTrash(false)}
+          error={err}
+          onCancel={() => { setErr(''); setConfirmTrash(false); }}
           onConfirm={() => void run('trash', 'gmail_trash', { account, threadId }, 'trashed')}
         />
       )}

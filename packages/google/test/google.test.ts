@@ -263,11 +263,24 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
         end: { dateTime: '2026-12-09T14:00:00Z' },
       });
     }
-    if (url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=') && method === 'PATCH') {
-      const b = JSON.parse(rawBody!);
+    if (url.endsWith('/calendar/v3/calendars/primary/events/ev-email-fallback') && method === 'GET') {
       return Response.json({
-        id: 'ev-w',
-        summary: b.summary ?? 'Standup',
+        id: 'ev-email-fallback',
+        summary: 'Design Sync',
+        start: { dateTime: '2026-12-09T15:00:00Z' },
+        end: { dateTime: '2026-12-09T15:30:00Z' },
+        attendees: [
+          { email: 'boss@corp.com', organizer: true, responseStatus: 'accepted' },
+          { email: 'Work@Corp.com', responseStatus: 'needsAction' },
+        ],
+      });
+    }
+    if ((url.includes('/calendar/v3/calendars/primary/events/ev-w?sendUpdates=') || url.includes('/calendar/v3/calendars/primary/events/ev-email-fallback?sendUpdates=')) && method === 'PATCH') {
+      const b = JSON.parse(rawBody!);
+      const isFallback = url.includes('/ev-email-fallback?');
+      return Response.json({
+        id: isFallback ? 'ev-email-fallback' : 'ev-w',
+        summary: b.summary ?? (isFallback ? 'Design Sync' : 'Standup'),
         start: { dateTime: '2026-12-09T10:00:00+01:00' },
         end: { dateTime: '2026-12-09T10:30:00+01:00' },
         ...(b.attendees && { attendees: b.attendees }),
@@ -353,6 +366,20 @@ test('multi-account Gmail and Calendar tools fan out reads and strictly gate eve
     });
     assert.equal((await appFetch('http://g.test/calendar/events/respond', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-solo', responseStatus: 'declined' }) })).status, 422);
     assert.equal((await appFetch('http://g.test/calendar/events/respond', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', responseStatus: 'maybe' }) })).status, 400);
+    assert.equal((await appFetch('http://g.test/calendar/events/respond', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w', responseStatus: 'accepted', sendUpdates: 'everyone' }) })).status, 400);
+    const fallbackRes = await appFetch('http://g.test/calendar/events/respond', {
+      method: 'POST',
+      body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-email-fallback', responseStatus: 'tentative', sendUpdates: 'none' }),
+    });
+    assert.equal(fallbackRes.status, 200);
+    const fallbackPatch = sentRequests.find((r) => r.method === 'PATCH' && r.url.includes('/ev-email-fallback?sendUpdates=none'));
+    assert.ok(fallbackPatch, 'RSVP matches attendee by case-insensitive email when self flag is absent');
+    assert.deepEqual(fallbackPatch.body, {
+      attendees: [
+        { email: 'boss@corp.com', organizer: true, responseStatus: 'accepted' },
+        { email: 'Work@Corp.com', responseStatus: 'tentative' },
+      ],
+    });
     assert.equal((await appFetch('http://g.test/calendar/events/delete', { method: 'POST', body: JSON.stringify({ account: 'work@corp.com', eventId: 'ev-w' }) })).status, 200);
     assert.equal(sentRequests.some((r) => r.method === 'PATCH' && r.url.includes('/ev-w?sendUpdates=none')), true);
     assert.equal(sentRequests.some((r) => r.method === 'DELETE' && r.url.includes('/ev-w?sendUpdates=none')), true);

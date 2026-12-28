@@ -270,6 +270,23 @@ export function openNewsDb(dbPath: string) {
     },
     listClaimedCandidates: (principal: string, runId: string): StagedCandidate[] =>
       (stmt('select * from staged_candidates where principal = ? and consumed_run_id = ? order by coalesce(published_at, discovered_at) desc, id asc').all(principal, runId) as RawRow[]).map(mapStaged),
+    releaseStaleRuns(principal: string, staleBeforeIso: string, nowIso: string, error: SourceError, excludeRunId?: string): string[] {
+      return inTx(() => {
+        const sql = excludeRunId
+          ? `select id from runs where principal = ? and status in ('queued', 'running') and coalesce(started_at, created_at) <= ? and id != ?`
+          : `select id from runs where principal = ? and status in ('queued', 'running') and coalesce(started_at, created_at) <= ?`;
+        const rows = (excludeRunId ? stmt(sql).all(principal, staleBeforeIso, excludeRunId) : stmt(sql).all(principal, staleBeforeIso)) as Array<{ id: string }>;
+        if (!rows.length) return [];
+        const rel = stmt('update staged_candidates set consumed_run_id = null where principal = ? and consumed_run_id = ?');
+        const fail = stmt(`update runs set status = 'failed', phase = null, completed_at = ?, error_json = ? where id = ? and principal = ?`);
+        const errJson = JSON.stringify(error);
+        for (const r of rows) {
+          rel.run(principal, r.id);
+          fail.run(nowIso, errJson, r.id, principal);
+        }
+        return rows.map((r) => r.id);
+      });
+    },
     createRun(principal: string, opts: { triggeredBy: RunTrigger; automationId?: string | null; sourceIds: string[]; nowIso: string }): Run {
       const id = `run_${randomUUID().slice(0, 12)}`;
       stmt(`insert into runs (id, principal, status, triggered_by, automation_id, source_ids_json, created_at, phase, source_errors_json) values (?, ?, 'queued', ?, ?, ?, ?, 'polling', '[]')`)
@@ -308,10 +325,6 @@ export function openNewsDb(dbPath: string) {
         input.sourcesChecked, input.unreadCount, JSON.stringify(input.itemIds),
       );
       return getReport(principal, id)!;
-    },
-    setReportArtifact(principal: string, id: string, artifactId: string, artifactVersion: number | null): Report | undefined {
-      stmt('update reports set artifact_id = ?, artifact_version = ? where id = ? and principal = ?').run(artifactId, artifactVersion, id, principal);
-      return getReport(principal, id);
     },
     getReport,
     listReports(principal: string, f: ReportFilter): CursorPage<Report> {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { MutableModels } from '@earendil-works/pi-ai';
 import {
-  badRequest, checkedSettings, conflict, isPlainObject, methodNotAllowed, notFound, openSseStream,
+  badRequest, checkedSettings, conflict, isDecisionApi, isPlainObject, methodNotAllowed, notFound, openSseStream,
   sendError, sendProblem, unprocessable, workflowBundles, type App, type AppContext, type EvalAdapter,
 } from '@quack/sdk';
 import { buildModels, parseDeployment, resolveDeployment } from '@quack/session';
@@ -212,7 +212,7 @@ export function createEvalApp(ctx: AppContext, deps: EvalAppDeps = {}): EvalApp 
 
   async function listActiveModelKeys(track: EvalTrack = 'agent'): Promise<string[]> {
     return (await listModels()).models
-      .filter((m) => !NON_EVAL_MODEL_RE.test(m.modelId) && !(track === 'agent' && (m.provider === 'clef' || m.api === 'systemone' || /^clef\b/i.test(m.modelId))))
+      .filter((m) => !NON_EVAL_MODEL_RE.test(m.modelId) && !(track === 'agent' && (m.provider === 'clef' || isDecisionApi(m.api) || /^clef\b/i.test(m.modelId))))
       .map((m) => `${m.provider}/${m.modelId}`);
   }
 

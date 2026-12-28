@@ -3,6 +3,7 @@ import { afterEach, test } from 'node:test';
 import { createCapacityService } from '@quack/capacity';
 import { inProcessFetch } from '@quack/sdk';
 import { appClient } from '@quack/sdk/testing';
+import { createTrialCapacity } from '../src/capacity-lease.ts';
 import { classifyTrialFailure, compareRuns, createScheduler, mcnemarPValue, renderComparisonMarkdown, summarizeFailures, summarizeRun, wilsonInterval } from '../src/index.ts';
 import type { EvalRun, EvalTrial } from '../src/types.ts';
 import { createEvalHarness, evalReq, mkMetrics, mkRun, mkTrial, seedStoreRuns } from './helpers.ts';
@@ -210,4 +211,53 @@ test('createEvalApp shares live capacity leases and limits with sessions, falls 
   await capApi.del('/endpoints/local%2Fdeepseek-v4.1-flash/leases/session%3Ablock', undefined, holdLease.leaseToken ? { 'x-lease-token': holdLease.leaseToken } : {});
   await app.waitIdle();
   assert.deepEqual([executedCancelled, app.store.getRun(cancelledRun.id)?.status, app.store.listTrials(cancelledRun.id).every((t) => t.status === 'cancelled')], [false, 'cancelled', true]);
+});
+
+test('createTrialCapacity clears heartbeat timer, marks lease lost, and invokes onLost when heartbeat returns undefined', async () => {
+  let tick: (() => void) | undefined;
+  let cleared = 0;
+  let heartbeats = 0;
+  let releases = 0;
+  const lostEvents: string[] = [];
+  const heartbeatResults: Array<Promise<{ state: 'granted'; expireTime?: string; leaseToken?: string } | undefined>> = [
+    Promise.reject(new Error('transient network blip')),
+    Promise.resolve(undefined),
+  ];
+
+  const cap = createTrialCapacity({ deployment: { providers: {} } as never, peerFetch: () => async () => new Response('{}', { status: 404 }) }, {
+    now: () => 1_700_000_000_000,
+    onLost: (bucket, holder) => lostEvents.push(`opt:${bucket}:${holder}`),
+    setInterval: (fn) => ((tick = fn), 42),
+    clearInterval: (id) => {
+      if (id === 42) {
+        cleared++;
+        tick = undefined;
+      }
+    },
+    client: {
+      acquire: async () => ({ state: 'granted', expireTime: new Date(1_700_000_030_000).toISOString(), leaseToken: 'tok-1' }),
+      heartbeat: () => heartbeatResults[heartbeats++] ?? Promise.resolve(undefined),
+      release: async () => { releases++; },
+    },
+  });
+
+  const lease = await cap.acquire('local/model-a', 'eval:t1', undefined, () => lostEvents.push('acquire:lost'));
+  assert.equal(lease.lost, false);
+  assert.ok(tick);
+
+  // Transient error must keep the lease alive and timer running.
+  tick();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual([lease.lost, cleared, lostEvents.length], [false, 0, 0]);
+
+  // Explicit undefined response (403/404/409) clears timer immediately and notifies callers.
+  tick!();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual([lease.lost, cleared, tick, lostEvents], [true, 1, undefined, ['acquire:lost', 'opt:local/model-a:eval:t1']]);
+
+  // Releasing an already-lost lease does not hammer the capacity service again.
+  await lease.release();
+  assert.deepEqual([heartbeats, releases], [2, 0]);
 });

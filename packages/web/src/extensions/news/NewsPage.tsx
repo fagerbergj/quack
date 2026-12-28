@@ -265,7 +265,7 @@ export function NewsPage() {
       {error && <Alert tone="danger">{error}</Alert>}
 
       <TabBar<TabKey>
-        label="News Report sections"
+        label="News sections"
         value={tab}
         onChange={setTab}
         options={[

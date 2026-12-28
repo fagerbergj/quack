@@ -8,6 +8,13 @@ function pctOf(used?: number, total?: number): number {
   return (used / total) * 100;
 }
 
+function serverDotClass(state: string): string {
+  const tone = stateTone(state);
+  if (tone === 'success') return 'bg-success';
+  if (tone === 'danger') return 'bg-danger';
+  return 'bg-muted';
+}
+
 function ServerCard({ server, counts, showStatus }: { server: HomelabServer; counts: HomelabCounts; showStatus: boolean }) {
   const load = server.loadAverage1m ?? server.loadOne;
   const cpuTitle = [
@@ -18,7 +25,7 @@ function ServerCard({ server, counts, showStatus }: { server: HomelabServer; cou
   const cpuVal = server.cpuPerc ?? 0;
   const memPct = pctOf(server.memUsedGb, server.memTotalGb);
   const diskPct = pctOf(server.diskUsedGb, server.diskTotalGb);
-  const online = stateTone(server.state) === 'success';
+  const dotClass = serverDotClass(server.state);
 
   return (
     <Card padding="md" className="flex flex-col gap-4">
@@ -26,7 +33,7 @@ function ServerCard({ server, counts, showStatus }: { server: HomelabServer; cou
         <div title={serverTitle} className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
-            className={`h-2 w-2 flex-none rounded-full ${online ? 'bg-success' : 'bg-danger'}`}
+            className={`h-2 w-2 flex-none rounded-full ${dotClass}`}
           />
           <span className="truncate text-[15px] font-semibold text-ink">{server.name}</span>
         </div>
@@ -68,7 +75,7 @@ function ServerCard({ server, counts, showStatus }: { server: HomelabServer; cou
 
 export function ServerSummary({ servers, counts }: { servers: readonly HomelabServer[]; counts: HomelabCounts }) {
   const unhealthy = counts.stacksUnhealthy + counts.containersUnhealthy;
-  if (servers.length === 0 && unhealthy === 0) return null;
+  if (servers.length === 0 && unhealthy === 0 && counts.updatesAvailable === 0) return null;
 
   return (
     <section aria-label="Server summary" className="flex flex-col gap-2.5">
@@ -77,6 +84,11 @@ export function ServerSummary({ servers, counts }: { servers: readonly HomelabSe
           tone="danger"
           message={`${plural(unhealthy, 'unhealthy workload')} need attention`}
         />
+      )}
+      {servers.length === 0 && counts.updatesAvailable > 0 && (
+        <div className="flex items-center px-1">
+          <Badge tone="info">{plural(counts.updatesAvailable, 'update')}</Badge>
+        </div>
       )}
       {servers.map((server, idx) => (
         <ServerCard key={server.id} server={server} counts={counts} showStatus={idx === 0} />
